@@ -1,13 +1,13 @@
-//! packages/movement-lang/expression/order_limit.ts: what one hop pushes to the
-//! adapter for its fetch (`hopPushdown`, closed over the hop's scope as
-//! expression.ts `closedHopPushdown` closes it), and the hop's ORDER BY /
-//! LIMIT applied to what came back (`applyHopOrderLimit`).
+//! What one hop pushes to the adapter for its fetch (`hop_pushdown`, closed
+//! over the hop's scope), and the hop's ORDER BY / LIMIT applied to what came
+//! back (`apply_hop_order_limit`). This is the one implementation: the
+//! TypeScript this was ported from is gone.
 //!
 //! Pushing is an optimisation: the adapter may honour any of it or none,
 //! and the engine filters, sorts and slices what comes back regardless.
-//! What the adapter is ASKED is part of the contract all the same, so it is
-//! built here exactly as the TypeScript builds it, key for key
-//! (tests/order_limit_pin.rs holds it to the TypeScript's own answers).
+//! What the adapter is ASKED is part of the contract all the same, so its keys
+//! and their order stay as a module already receives them
+//! (tests/order_limit_pin.rs holds them to a frozen fixture).
 
 use std::cmp::Ordering;
 
@@ -52,7 +52,7 @@ fn direction_text(direction: Option<OrderDirection>) -> &'static str {
     }
 }
 
-/// `hopPushdown`: the WHERE when it is pure, the ORDER BY when its key is a
+/// `hop_pushdown`: the WHERE when it is pure, the ORDER BY when its key is a
 /// bare property, and the LIMIT when the sort it came with is pushed too (a
 /// truncated fetch the engine then sorts would answer the wrong records)
 /// and the WHERE is absent or sent whole (a module's first N records, the
@@ -114,7 +114,7 @@ pub fn membership_on_fields(where_: &Expression, field: &dyn Fn(&Expression) -> 
 }
 
 /// A leaf of the pushed WHERE swapped for the scalar, or list of scalars,
-/// the hop's scope already holds (`closedHopPushdown`): by node, as
+/// the hop's scope already holds (`hop_pushdown`): by node, as
 /// `replacePureLeaves` keys by identity.
 pub struct Substitution<'e> {
     pub leaf: &'e Expression,
@@ -135,7 +135,7 @@ impl Pushdown<'_> {
     }
 
     /// The pushdown's members as the getRelated input spreads them, in
-    /// `hopPushdown`'s key order: `where`, `orderBy`, `limit`.
+    /// `hop_pushdown`'s key order: `where`, `orderBy`, `limit`.
     pub fn members(&self, substitutions: &[Substitution<'_>]) -> Vec<(String, Js)> {
         let mut members = Vec::new();
         if let Some(where_) = self.where_ {
@@ -229,7 +229,7 @@ pub fn pushable_value(value: &Js) -> Option<Js> {
     }
 }
 
-/// `applyHopOrderLimit` over `count` items whose ORDER BY keys `keys` holds
+/// `apply_hop_order_limit` over `count` items whose ORDER BY keys `keys` holds
 /// (read only when the hop orders): the items' indices, sorted and sliced.
 pub fn apply_hop_order_limit(count: usize, cardinality: Option<&Cardinality>, keys: Option<&[Js]>) -> Vec<usize> {
     let mut order: Vec<usize> = (0..count).collect();

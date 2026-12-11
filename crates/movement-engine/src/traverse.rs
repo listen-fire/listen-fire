@@ -12,7 +12,7 @@
 //! 1. the head's graph: the instance resolved as a source (once per
 //!    instance, `instanceSourceRead`) from its meta position; a handle's own
 //!    graph from its record; the event's source from the seeded position;
-//! 2. the hop's fetch (`closedHopPushdown`): its pure WHERE with the leaves
+//! 2. the hop's fetch (`hop_pushdown`): its pure WHERE with the leaves
 //!    the scope already holds as scalars swapped in, its ORDER BY when the
 //!    key is a bare field, its LIMIT when the sort goes with it
 //!    (crate::order_limit);
@@ -26,7 +26,7 @@
 //!    the WHERE, decided as `hopFilterKeeps` decides it (a pure WHERE a
 //!    conjunct at a time, each leaf read once; any other through the
 //!    evaluator), the hop's alias naming the record;
-//! 5. ORDER BY / LIMIT over what was kept (`applyHopOrderLimit`), each key
+//! 5. ORDER BY / LIMIT over what was kept (`apply_hop_order_limit`), each key
 //!    read off its record;
 //! 6. the body once per landing, in order, at the iteration's address
 //!    (`s1.i0.s0`), in a scope of its own holding the alias.
@@ -1071,7 +1071,7 @@ impl Run<'_> {
         self.ordered(kept, step, scope, span).await
     }
 
-    /// What one hop's fetch is asked beyond its edge (`closedHopPushdown`):
+    /// What one hop's fetch is asked beyond its edge (`hop_pushdown`):
     /// its WHERE closed over the scope, its ORDER BY and LIMIT where they go
     /// with it.
     async fn pushdown_args(&self, start: &Js, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
@@ -1237,7 +1237,7 @@ impl Run<'_> {
             .collect())
     }
 
-    /// ORDER BY / LIMIT over what one fetch kept (`applyHopOrderLimit`),
+    /// ORDER BY / LIMIT over what one fetch kept (`apply_hop_order_limit`),
     /// each key read off its record (all at once, as `sortByOrderKey`'s
     /// `Promise.all` reads them).
     async fn ordered(&self, kept: Vec<Rc<Landed>>, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
@@ -1285,7 +1285,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// `closedHopPushdown`: each leaf of the pushed WHERE that names a
+    /// `hop_pushdown`: each leaf of the pushed WHERE that names a
     /// scalar, or a list of scalars, the hop's scope already holds, with
     /// that value. What reads the hop's own record stays a reference — its
     /// alias, a bare field, a bare name on an edge that can carry inline

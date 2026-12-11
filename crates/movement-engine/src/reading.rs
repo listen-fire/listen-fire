@@ -703,7 +703,7 @@ impl Run<'_> {
         })
     }
 
-    /// `applyHopOrderLimit` over records of any kind, each key read in its
+    /// `apply_hop_order_limit` over records of any kind, each key read in its
     /// record's own scope (all at once, as `sortByOrderKey` reads them).
     async fn ordered_bindings(&self, kept: Vec<Binding>, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Binding>, Failure> {
         let cardinality = step.cardinality.as_ref();

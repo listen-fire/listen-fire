@@ -1,6 +1,6 @@
-//! The priced-plugin cap, held to the TypeScript's own answers
-//! (tests/oracle/priced.json, written by tests/oracle/priced_oracle.ts through
-//! generate.ts): the same refusal and account for a priced plugin.
+//! The priced-plugin cap, held to a frozen fixture (tests/oracle/priced.json,
+//! recorded from the TypeScript before it was deleted; nothing regenerates
+//! it): the same refusal and account for a priced plugin.
 
 use movement_engine::ledger::{Ledger, Spend};
 use movement_parser::catalog::types::{JsMap, PluginSpec};

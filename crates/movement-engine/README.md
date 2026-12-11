@@ -58,7 +58,7 @@ the checker. The conformance corpora run on this engine.
 | `verbs` | `match`, `link`, `unlink`, `delete`: the identity half of a write on its own, edges between two handles, a record removed |
 | `traverse` | traversal blocks over adapter edges: the head's graph, the hop's fetch, the member gate, the WHERE per landed record, ORDER BY / LIMIT, the body per landing; the walks an expression reads, `EXISTS` and a pick |
 | `is_test` | a condition's `IS <type>`: the event, a handle, a landing, a node declaration's structure |
-| `order_limit` | packages/movement-lang/expression/order_limit.ts: a hop's pushdown (closed over its scope) and its ORDER BY / LIMIT over what came back, sorted as V8 sorts |
+| `order_limit` | a hop's pushdown (closed over its scope) and its ORDER BY / LIMIT over what came back, sorted as V8 sorted (the TypeScript it was ported from is gone) |
 | `address` | address.ts's lexical addresses: `s`, `b`, fan-out `i` and call `c` steps |
 | `unique` | `unique by`: the clauses split into keys and narrowings, the search record, the rules that decide without a judge, the identity lock |
 | `node` | node and graph literals: value entries, nested nodes, declared edges with their landing shapes, traversal entries, reference entries and record copies (the checker's stamps) |
@@ -253,8 +253,8 @@ module; `frozen::…` is tests/stdlib_frozen.rs).
 | a dict whose `kind` names a binding kind | data, as every dict is: only an engine object (`Js::Record`) is a record, so the content of data never changes how it is treated (Henry's ruling, 2026-10-10) | `record::tests::a_dict_is_never_a_record_whatever_its_kind`, lf-platform's apps/api `rust_engine.unit.test.ts` ("host data is never read as an engine object") |
 
 `tests/priced_pin.rs` holds the priced-plugin cap to tests/oracle/priced.json:
-80 priced-plugin ledgers. It is written by tests/oracle/generate.ts with the
-others, and CI diffs it too. (Until the extraction keyword was retired,
+80 priced-plugin ledgers, a frozen fixture whose generator is gone, as for the
+order and limit fixture above. (Until the extraction keyword was retired,
 2026-10-16, an extraction.json pinned the keyword's specs, prompts and reply
 reading as well; that code is gone.)
 
@@ -580,7 +580,7 @@ through the graph it was landed in):
 
 1. the head's graph: the instance resolved as a source, once per
    instance (`instanceSourceRead`); the event's source for the event;
-2. the hop's fetch, `closedHopPushdown` (crate::order_limit): its WHERE when
+2. the hop's fetch, `hop_pushdown` (crate::order_limit): its WHERE when
    pure, with every leaf the scope already holds as a string, number or
    boolean swapped for that `static`, and one it holds as a list of them for
    a written list of `static`s (a body binding by name, a field of the
@@ -608,7 +608,7 @@ through the graph it was landed in):
    the WHERE with the hop's alias naming the record (`hopFilterKeeps`): a pure
    WHERE decided a top-level conjunct at a time, each leaf read once when its
    conjunct is reached (`decidePurePredicate`), any other evaluated whole;
-5. ORDER BY / LIMIT over what was kept (`applyHopOrderLimit`): every key read
+5. ORDER BY / LIMIT over what was kept (`apply_hop_order_limit`): every key read
    at once (`Promise.all`), the sort V8's (empty keys last, ties in arrival
    order, a comparator's NaN read as 0, the leading run reversed when
    strictly descending, then binary insertion), the limit `slice(0, n)`;
@@ -684,7 +684,7 @@ expression.ts and run.ts run it:
 - **A walk read in an expression** (`traverseFrom` → `readAdapterTraverse`,
   `walkAdapterPositions`): hops off the event, an instance, a handle (its
   record), a hop alias or a pick, each hop's pushdown closed over the scope
-  once (`closedHopPushdown`), then one `getRelated` per origin record —
+  once (`hop_pushdown`), then one `getRelated` per origin record —
   never a page stream, even for an instance that streams, as the
   TypeScript's expression walk asks — each origin's records gated, filtered,
   ordered and bounded on their own. Read for a field it is each landing's
@@ -777,12 +777,12 @@ host is asked once the run has spent its cap (`Ledger::plugin_refusal`,
 by the registered name, so an aliased import is priced too); a `through`
 stage's plugin is refused the same way.
 
-**tests/order_limit_pin.rs** holds `order_limit` to the TypeScript's own
-answers (tests/oracle/order_limit.json, 601 seeded brackets: the pushdown's
-JSON text with seeded leaves substituted, and the items kept in order for
-seeded keys of every kind, mixed text and numbers included), written by
-tests/oracle/order_limit_oracle.ts through generate.ts; CI regenerates and diffs it
-with the rest of the oracle.
+**tests/order_limit_pin.rs** holds `order_limit` to a frozen fixture
+(tests/oracle/order_limit.json, 601 seeded brackets: the pushdown's JSON text
+with seeded leaves substituted, and the items kept in order for seeded keys of
+every kind, mixed text and numbers included). It records what the TypeScript
+pushdown answered before it was deleted (its generator went on 2026-10-21);
+nothing regenerates it, so it changes only where the Rust's answer is meant to.
 
 ### Nodes
 
