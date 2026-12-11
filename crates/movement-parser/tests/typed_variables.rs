@@ -56,3 +56,25 @@ fn a_closure_inside_an_expression_declares_its_return_type() {
     let plain = serde_json::to_value(movement_parser::expr::parse_expression("map(xs, (x) => x)").expect("parses")).unwrap();
     assert!(plain["args"][1]["value"].get("returns").is_none());
 }
+
+fn refused(source: &str) -> String {
+    match movement_parser::stmt::parse_program(source, false) {
+        Ok(_) => panic!("{source} parsed"),
+        Err(refusal) => refusal.message,
+    }
+}
+
+/// A typed variable named with a statement word is refused for its name, as
+/// `link = …` is, not as a malformed `link` statement.
+#[test]
+fn a_typed_variable_named_with_a_statement_word_is_refused_for_its_name() {
+    assert_eq!(refused("link: <text> = \"x\""), refused("link = \"x\""));
+}
+
+/// `| null` after a union of records on a variable's type is refused naming
+/// the variable as well as the parameter, and the fallback.
+#[test]
+fn a_variable_s_type_that_may_be_absent_is_refused_naming_the_fallback() {
+    let message = refused("s: <crm-[:A]-> | crm-[:B]-> | null> = x");
+    assert!(message.contains("typed variable") && message.contains("??"), "{message}");
+}

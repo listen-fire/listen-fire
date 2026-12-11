@@ -462,13 +462,15 @@ impl Parser {
         self.src.starts_with(self.pos, text)
     }
 
-    /// `word = …` here: the word, blanks, then `=` (not `==`).
+    /// `word = …` or `word: <…> = …` here: the word, blanks, then `=` (not
+    /// `==`) or `:`.
     fn assigned_after(&self, word: &str) -> bool {
         let mut i = self.pos + word.len();
         while matches!(self.src.at(i), Some(u) if u == unit(' ') || u == unit('\t')) {
             i += 1;
         }
-        self.src.at(i) == Some(unit('=')) && self.src.at(i + 1) != Some(unit('='))
+        // `link: <text> = …` is a typed variable named so.
+        (self.src.at(i) == Some(unit('=')) && self.src.at(i + 1) != Some(unit('='))) || self.src.at(i) == Some(unit(':'))
     }
 
     fn starts_hop(&self) -> bool {
@@ -793,7 +795,7 @@ impl Parser {
             let member_start = self.pos;
             if self.at_word("null") {
                 return self.fail_at(
-                    "A union type's members are records, and a parameter is never missing: '| null' is written only on an extraction field's annotation or a declared node's field",
+                    "A union type's members are records, and a parameter or a typed variable is never missing (fill a value first: 'x ?? …'): '| null' is written only on an extraction field's annotation or a declared node's field",
                     member_start,
                 );
             }
