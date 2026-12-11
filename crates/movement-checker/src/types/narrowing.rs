@@ -258,42 +258,23 @@ fn non_blank_proof(subject: &Expression) -> Vec<PresenceProof> {
     }
 }
 
-/// `presenceProofs`: what `expr` proves present when it holds. `type_of`
-/// types the other side of an `==`.
-pub fn presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
-    proofs_when_true(expr, type_of, Choices::Skipped)
-}
-
-/// `negativePresenceProofs`: what `expr` proves present when it fails.
-pub fn negative_presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
-    proofs_when_false(expr, type_of, Choices::Skipped)
-}
-
 /// What an `if`'s condition proves of the names in it when it holds: what
 /// is present, and what a field compared with a written text is
-/// (`PresenceProof::Choice`), composed as presence is.
+/// (`PresenceProof::Choice`), composed as presence is. `type_of` types the
+/// other side of an `==`.
 pub fn condition_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
-    proofs_when_true(expr, type_of, Choices::Read)
+    proofs_when_true(expr, type_of)
 }
 
 /// `condition_proofs` where the condition fails.
 pub fn negative_condition_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
-    proofs_when_false(expr, type_of, Choices::Read)
+    proofs_when_false(expr, type_of)
 }
 
-/// Whether a comparison of a field with a written text is read as a proof
-/// (`Choice`): every narrowing reads it (`condition_proofs`); the proofs of
-/// presence alone (`presence_proofs`) do not.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Choices {
-    Read,
-    Skipped,
-}
-
-fn proofs_when_true(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>, choices: Choices) -> Vec<PresenceProof> {
+fn proofs_when_true(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
     match expr {
-        Expression::Logical { op: LogicalOp::And, operands } => operands.iter().flat_map(|o| proofs_when_true(o, type_of, choices)).collect(),
-        Expression::Not { expression } => proofs_when_false(expression, type_of, choices),
+        Expression::Logical { op: LogicalOp::And, operands } => operands.iter().flat_map(|o| proofs_when_true(o, type_of)).collect(),
+        Expression::Not { expression } => proofs_when_false(expression, type_of),
         _ => {
             if let Some(root) = exists_subject(expr) {
                 return vec![PresenceProof::Binding { root: root.to_string() }];
@@ -324,27 +305,23 @@ fn proofs_when_true(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> O
                     _ => {}
                 }
             }
-            if choices == Choices::Read {
-                proofs.extend(choice_proof(*op, left, right, true));
-            }
+            proofs.extend(choice_proof(*op, left, right, true));
             proofs
         }
     }
 }
 
-fn proofs_when_false(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>, choices: Choices) -> Vec<PresenceProof> {
+fn proofs_when_false(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
     match expr {
-        Expression::Logical { op: LogicalOp::Or, operands } => operands.iter().flat_map(|o| proofs_when_false(o, type_of, choices)).collect(),
-        Expression::Not { expression } => proofs_when_true(expression, type_of, choices),
+        Expression::Logical { op: LogicalOp::Or, operands } => operands.iter().flat_map(|o| proofs_when_false(o, type_of)).collect(),
+        Expression::Not { expression } => proofs_when_true(expression, type_of),
         Expression::Function { fn_, args } if fn_ == "isnull" && args.len() == 1 => presence_subject(&args[0]).into_iter().collect(),
         Expression::Compare { op, left, right } => {
             let mut proofs = match blank_test(*op, left, right) {
                 Some((subject, Blank::Blank)) => non_blank_proof(subject),
                 _ => Vec::new(),
             };
-            if choices == Choices::Read {
-                proofs.extend(choice_proof(*op, left, right, false));
-            }
+            proofs.extend(choice_proof(*op, left, right, false));
             if *op != FilterOperator::Eq {
                 return proofs;
             }

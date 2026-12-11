@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use movement_checker::types::field::*;
 use movement_checker::types::infer::{EmptyEnv, TypeEnv, Typing};
-use movement_checker::types::narrowing::{PresenceProof, negative_presence_proofs, presence_proofs};
+use movement_checker::types::narrowing::{PresenceProof, condition_proofs, negative_condition_proofs};
 use movement_checker::types::position::*;
 use movement_checker::slots::expression_of_text;
 use movement_parser::ast::{Loc, Span};
@@ -274,20 +274,21 @@ fn a_choice_may_hold_a_record() {
 }
 
 #[test]
-fn presence_proofs_read_conditions() {
+fn condition_proofs_read_conditions() {
     let mut no_type = |_: &movement_parser::lowering::expression::Expression| -> Option<Ty> { Some(Ty::Text) };
     let expr = expression_of_text("x != NULL AND y.f == \"a\"").unwrap();
     assert_eq!(
-        presence_proofs(&expr, &mut no_type),
+        condition_proofs(&expr, &mut no_type),
         vec![
             PresenceProof::Binding { root: "x".to_string() },
             PresenceProof::NonBlank { root: "y".to_string(), property: Some("f".to_string()) },
             PresenceProof::Field { root: "y".to_string(), path: vec!["f".to_string()] },
+            PresenceProof::Choice { root: "y".to_string(), field: "f".to_string(), text: "a".to_string(), equal: true },
         ]
     );
     let negated = expression_of_text("ISNULL(x) OR y == NULL").unwrap();
     assert_eq!(
-        negative_presence_proofs(&negated, &mut no_type),
+        negative_condition_proofs(&negated, &mut no_type),
         vec![PresenceProof::Binding { root: "x".to_string() }, PresenceProof::Binding { root: "y".to_string() }]
     );
 }
