@@ -153,6 +153,8 @@ Other runs answer differently as well, and the checker says nothing about them. 
   - The LIMIT goes to the module only when the walk has no WHERE, or the module applies the whole WHERE. That is a plain `AND` of tests, each a comparison of one field of the record with a value, by an operator the module declares for that field, or an `OR` of `==` or membership tests on one field. A module that declares nothing about its filters is trusted.
   - Otherwise the engine reads what the edge answers, filters, orders and limits itself. An answer can only gain records that were wrongly missing.
   - Such a walk reads the whole edge and does not stop once it holds N records. A module outside this repository that pages and honours `limit` is called for every page of the edge, where it was called for the first page.
+  - What that costs, with Dealroom as the example. `dealroom-[c:Companies WHERE NOT (c.\`Growth Stage\` == "seed") ORDER BY c.Name LIMIT 5]->` was one request in 0.16, and it answered the wrong companies: Dealroom took the first 5 by name and the engine then dropped the seed ones. In 0.17 a `NOT` is not a test the module is known to apply, so the LIMIT is withheld and the module reads every company on the edge, 100 at a time. The Dealroom module fails the run once it is asked for a row past 10,000, with `Dealroom paging past 10000 results … Narrow the WHERE … or put a LIMIT on the walk`. A LIMIT on this walk does not avoid that, since the LIMIT is what is withheld.
+  - The remedy is a WHERE the module declares for that field. Dealroom declares `==` and `IN` for `Growth Stage`, and no form of it says "not seed" (`!=` and `NOT` are not declared). Name the stages you want instead, with a list the program holds: `dealroom-[c:Companies WHERE c.\`Growth Stage\` IN stages ORDER BY c.Name LIMIT 5]->`. That is one request for 5 companies. The module does not list the stages it knows, so write them as Dealroom spells them.
 - **Run time: a list a module leaves out reads `[]`, at every depth.** A list field the catalog declares never absent, left out or answered null by the module, reads as `[]` in a record held in a field and in a list's members too, by the type the catalog gives where the walk lands. `count(x.Extra.Items) == 0` is true where `Extra` is there and lacks `Items`; in 0.16 `Items` was absent. Records walked off a connection (`game-[:notes]->`) are read as the collection's target type, whatever type the module stamps on them. A listen's filter reads the same, so `listen to store-[x:Book WHERE count(x.Mark?.Items) == 0]-> fire m` now fires where it was skipped.
 - **Run time: a field the module said it could not read stays unread.** An arrival can name a field its module could not read. It is never filled: `x.Tags` is absent, and `[...x.Tags, "n"]` fails the run (`'...' splices a list's members into a list, and this value is null`), where filling would write `["n"]` over a list nobody read. After `refresh`, it stays unread unless the refresh answered a value for it.
 - **Run time: a list written to a list field is sent as a list.** The field is a list in the catalog, but the module's `describe` leaves out `many`. 0.16 joined the list into one text with `", "`. No bundled module's field changes.
@@ -196,6 +198,7 @@ An empty list is not absent. In 0.16 `walk.F ?? "none"` took the fallback for no
 | `monster-[:Lair]->.Title == null` | refused: always false |
 | `monster-[:Lair]->.Title ? "a" : "b"` | refused: a list is always true, even empty |
 | `exists(ys)` with `ys` a list | refused: always true; `exists(monster-[:Lair]->)` on the walk itself stays clean |
+| `exists(none)` with `none = monster-[c:Lair]-> { return c.Title }`, a name that holds a block's returned records | refused: always true; test `count(none) == 0` |
 | `count(monster-[:Lair]->.Title) == 0 ? "none" : "some"` | clean: ask whether it is empty by counting |
 
 - Use `count(xs) == 0` and `count(xs) > 0`. The same holds for `Text.split(…)` and a list written in place.
@@ -246,6 +249,7 @@ A module's field may offer functions as its value. Slack's message text offers `
 ## 12. Smaller changes
 
 - **An old spelling in a listen, await or block head is refused like anywhere else.** `listen to w-[m:Monster WHERE LOWER(m.Name) == "dragon"]->` is refused (`MOV_V5_SPELLING`) and written `Text.lower`. `upgrade` rewrites it: the safe spellings unasked, the rest with `--all`.
+- **A field read off a list of texts or numbers is refused.** `titles = map(posts, (p) => p.Title)` then `titles.Title`, or `titles.Title == null`, checked clean in 0.16. In 0.17 each is `MOV_TEXT_HAS_NO_FIELDS`: "'titles' is a list of texts, and a text has no fields — 'Title' is not something its members hold. Use the members themselves ('titles'), or read 'Title' off the records the texts came from". Write `titles` where you meant the texts, or read `Title` off `posts`.
 - **A field read off a value with no record is typed from that value alone.** With `j` a JSON value and `x = 5` in scope, `j.x` was a number. It is a value the checker does not know. A sort keyed on it is now refused.
 - **`members(<T>)` is the list of its type's options wherever it is bound to a name.** `first(theses) == "Bogus"` is refused, since `"Bogus"` is no option.
 - **A date and time with a space between date and time keeps its time.** `DateTime.parse("2026-03-12 10:00:30+01:00")` is `"2026-03-12T09:00:30.000Z"`, where 0.16 answered midnight.
@@ -328,6 +332,7 @@ Codes keep their names across releases; only their texts change.
 | `MOV_WRITE_FIELD_TYPE` | a list written into a field that holds one value |
 | `MOV_COMPARE_TYPE_MISMATCH` | a list compared with one value |
 | `MOV_LIST_NEVER_ABSENT` | a fallback, a null test (`exists(xs)` included) or a condition on a list |
+| `MOV_TEXT_HAS_NO_FIELDS` | a field read off a list of texts or numbers (`xs.Title`, `xs.Title == null`), as off one text |
 | `MOV_ABSENT_REQUIRED` | a read through a record or an edge that may be absent (`x?.F` included, where a value is needed), or `null` into a required field |
 | `MOV_FUNCTION_UNKNOWN` | a method call, or a field's function used outside its field (a closure's body in that field's value included) |
 | `MOV_EXPR_PARSE` | `?.` two fields deep |
