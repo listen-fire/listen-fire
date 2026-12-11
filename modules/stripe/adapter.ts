@@ -223,8 +223,11 @@ export class StripeAdapter extends BaseAdapter implements Adapter {
     );
     const byId = new Map(attempts.flat().map((charge) => [typeof charge['id'] === 'string' ? charge['id'] : '', charge]));
     const newestFirst = [...byId.values()].sort((a, b) => Number(b['created']) - Number(a['created']));
+    // The WHERE is not applied here, so the newest n of every attempt may
+    // hold none the engine keeps: a LIMIT cuts only when there is none.
     const ordered = input.orderBy === undefined || (input.orderBy.fieldId === 'Created' && input.orderBy.direction === 'desc');
-    return (ordered && input.limit !== undefined ? newestFirst.slice(0, input.limit) : newestFirst).map(chargePosition);
+    const limit = ordered && input.where === undefined ? input.limit : undefined;
+    return (limit !== undefined ? newestFirst.slice(0, limit) : newestFirst).map(chargePosition);
   }
 
   /** The invoice a charge tried to pay: the invoice payment of its payment

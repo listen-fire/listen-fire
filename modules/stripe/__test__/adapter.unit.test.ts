@@ -293,6 +293,12 @@ describe('charges', () => {
     expect(await walk(invoice!, 'Charges', { limit: 1, orderBy: { fieldId: 'Created', direction: 'desc' } })).toHaveLength(1);
   });
 
+  it('cuts an invoice’s Charges to a LIMIT only with no WHERE: the WHERE is the engine’s, so the newest n may hold none it keeps', async () => {
+    const [invoice] = await walk(delivered(stripeEvent('invoice.payment_failed', stripeInvoice())), 'Invoice');
+    const older = await walk(invoice!, 'Charges', { where: eq('Id', 'ch_try1'), limit: 1, orderBy: { fieldId: 'Created', direction: 'desc' } });
+    expect(await Promise.all(older.map((c) => read(c, 'Id')))).toEqual(['ch_try2', 'ch_try1']);
+  });
+
   it('is an invoice’s Charges through a charge made outside any payment intent, and none for a payment record', async () => {
     fake.invoice(stripeInvoice({ id: 'in_legacy', customer: 'cus_ada' }));
     fake.charge(stripeCharge({ id: 'ch_legacy', created: 1690000000 }));
