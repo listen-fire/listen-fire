@@ -186,7 +186,7 @@ impl Checker<'_> {
             return;
         }
         if let Ty::Dict { shape: Some(keys), .. } = strip_absent(target) {
-            let literal = written.is_some_and(|(slot, _)| slot.raw.trim().starts_with('{'));
+            let literal = matches!(parsed, Some(movement_parser::lowering::expression::Expression::Object { .. }));
             self.fit_keys(keys, strip_absent(&got), literal, (&opening, this, taker.code()), span);
             return;
         }

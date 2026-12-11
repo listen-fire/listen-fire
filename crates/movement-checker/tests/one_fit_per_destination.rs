@@ -63,6 +63,7 @@ const ROWS: &[(&str, &str, bool)] = &[
     // A record literal type.
     ("{ stage: \"Seed\" }", "{ stage: S }", false),
     ("{ stage: \"Seed\", extra: 1 }", "{ stage: S }", true),
+    ("({ stage: \"Seed\", extra: 1 })", "{ stage: S }", true),
     ("{ stage: t }", "{ stage: S }", true),
     ("{ stage: o }", "{ stage: S }", true),
     ("{ stage: o }", "{ stage?: S }", false),
