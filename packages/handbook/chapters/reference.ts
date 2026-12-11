@@ -40,6 +40,8 @@ inc = (v: <number>) => v + 1                   # an expression body; a closure b
 
 \`=\` binds a name (instance, handle, extract graph, a bound block, a call's value, a closure, a plain value). Statements run top-to-bottom; a handle must be written before it is read. A function may call itself, declaring what it returns (\`f(n: <number>): <number>\`). A listened automation takes exactly one parameter; a library automation takes any number.
 
+A variable may declare its type, written as a parameter's or borrowed from a field (\`stage: <crm-[:Companies]->.Stage> = flag ? "Seed" : "Series A"\`); the value must fit it, and the name has it.
+
 \`return\` is the one way a value leaves a body — an automation's, a block's, or a closure's — and a \`return\` inside an \`if\` arm belongs to the body around it. A body with no \`return\` hands nothing back, so it runs as a statement and cannot be bound. A closure is a value but not data: keep it in a variable, hand it to \`until\`, \`race\` or \`all\`, or pass it to a parameter whose type is a closure type (\`<(c: <Company>) => <text>>\`) — never in a list, under a key or in a field.
 
 ### types-and-brackets

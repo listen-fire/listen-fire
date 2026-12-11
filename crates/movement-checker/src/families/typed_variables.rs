@@ -1,0 +1,86 @@
+//! A variable's declared type (0.17), `s: <Thesis> = …`, written as a
+//! parameter's is, or a field's type borrowed by path: TypeScript's
+//! `const s: Thesis = …`. The value is held to the type by the fit an
+//! argument meets for a typed parameter (MOV_BINDING_TYPE), and the name has
+//! the declared type, not the value's.
+
+use movement_parser::ast::{AssignStatement, ParamTypeRef, RValue};
+
+use crate::checker::Checker;
+use crate::codes;
+use crate::families::plain_text::{Met, Taker};
+use crate::scope::ScopeId;
+use crate::types::field::{Ty, brand_required_message, field_assignable, is_maybe_absent, lacks_a_brand, spell_type, strip_absent, unvouched_for_a_brand};
+use crate::types::position::{describe_position, positions_match};
+use crate::types::scope_env::SymbolTypes;
+
+impl Checker<'_> {
+    /// `s: <T> = …`: the type's own refusals, the value against it, and the
+    /// types the name has. `bound` is what the value was typed as.
+    pub(crate) fn check_typed_variable(&mut self, assign: &AssignStatement, written: &ParamTypeRef, bound: Option<&SymbolTypes>, scope: ScopeId) -> Option<SymbolTypes> {
+        match written {
+            ParamTypeRef::Name(reference) if reference.field.is_some() => {
+                let borrowed = crate::binding_types::borrowed_spelling(reference)?;
+                self.resolve_named_type(&borrowed, reference.span, scope)?;
+            }
+            ParamTypeRef::Value(value) => self.report_value_type(value, scope),
+            _ => {
+                self.check_param_type(written, scope);
+                self.report_param_position(written, scope);
+            }
+        }
+        let declared = self.plane_type_of(written, scope);
+        let name = &assign.name;
+        let expected = format!("'{name}' is declared");
+        let span = match &assign.value {
+            RValue::Expr { expr } => expr.span,
+            _ => assign.span,
+        };
+        if let Some(target) = &declared.field {
+            if let RValue::Expr { expr } = &assign.value {
+                let taker = Taker { takes: expected.clone(), after: String::new(), written: Some(crate::families::listens::spell_param_type(written)) };
+                if let Some(met) = self.meet_declared(expr, scope, target, &taker) {
+                    if let Met::Refused(refused) = met {
+                        self.push(refused);
+                    }
+                    return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
+                }
+            }
+            let got = bound.and_then(|b| b.field.clone().or_else(|| b.pos.clone().map(|p| Ty::record(Some(p)))));
+            if unvouched_for_a_brand(got.as_ref(), target) {
+                self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", got.as_ref()), span);
+            } else if let Some(got) = got {
+                let misfit = if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
+                    Some("this may be absent — fill it first ('x ?? …'), or declare a type that may be absent".to_string())
+                } else {
+                    match strip_absent(target) {
+                        Ty::Dict { shape: Some(keys), .. } => crate::families::returns::record_return_misfit(keys, strip_absent(&got)),
+                        _ if field_assignable(&got, target) => None,
+                        _ if lacks_a_brand(&got, target) => {
+                            self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", Some(&got)), span);
+                            None
+                        }
+                        _ => Some(format!("this is {}", spell_type(strip_absent(&got)))),
+                    }
+                };
+                if let Some(misfit) = misfit {
+                    self.report(codes::BINDING_TYPE, format!("{expected} {}, but {misfit}", spell_type(target)), span);
+                }
+            }
+            return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
+        }
+        let target = declared.pos.as_deref()?;
+        match bound.and_then(|b| b.pos.as_ref()) {
+            Some(source) if positions_match(source, target) == Some(false) => {
+                self.report(codes::BINDING_TYPE, format!("{expected} {}, but this is {}", describe_position(target), describe_position(source)), span);
+            }
+            Some(_) => {}
+            None => {
+                if let Some(field) = bound.and_then(|b| b.field.as_ref()) {
+                    self.report(codes::BINDING_TYPE, format!("{expected} {}, a record, but this is {}", describe_position(target), spell_type(field)), span);
+                }
+            }
+        }
+        Some(SymbolTypes { pos: Some(target.clone()), ..Default::default() })
+    }
+}

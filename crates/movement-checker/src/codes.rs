@@ -221,6 +221,8 @@ pub const RETURN_OUTSIDE_BODY: &str = "MOV_RETURN_OUTSIDE_BODY";
 pub const RETURN_PLANE_MISMATCH: &str = "MOV_RETURN_PLANE_MISMATCH";
 pub const RECURSIVE_RETURN_TYPE: &str = "MOV_RECURSIVE_RETURN_TYPE";
 pub const RETURN_TYPE: &str = "MOV_RETURN_TYPE";
+/// From 0.17: a value that does not fit its variable's declared type (`s: <T> = …`).
+pub const BINDING_TYPE: &str = "MOV_BINDING_TYPE";
 pub const RETURN_NOT_A_VALUE: &str = "MOV_RETURN_NOT_A_VALUE";
 /// A binding, function or closure whose inferred type has more than
 /// `TYPE_PARTS_LIMIT` distinct parts: a safety limit on every version.

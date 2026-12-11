@@ -728,7 +728,8 @@ impl Parser {
         self.skip_inline_ws();
         if self.starts_hop() {
             if options.allow_field_tail {
-                let text = self.read_borrowed_field_tail(&root, context)?;
+                let (edge, field) = self.read_borrowed_field_tail(&root, context)?;
+                let text = format!("{root}.{edge}.{field}");
                 let nullable = self.read_null_suffix(&format!("{root}-[:…]->.…"), options.allow_null)?;
                 self.expect(">", &format!("to close the type '<{root}-[:…]->.…'"))?;
                 return Ok(Marker { text, hops_raw: None, position: None, nullable, span: self.span_from(start), union_rest: Vec::new() });
@@ -913,7 +914,7 @@ impl Parser {
 
     /// A borrowed field type: `<crm-[:companies]->.\`funding_stage\`>`, stored
     /// as the resolver's `<instance>.<root>.<field>` segments.
-    fn read_borrowed_field_tail(&mut self, root: &str, context: &str) -> SResult<String> {
+    fn read_borrowed_field_tail(&mut self, root: &str, context: &str) -> SResult<(String, String)> {
         self.expect("-[", "to begin the borrowed type’s edge")?;
         self.skip_inline_ws();
         self.expect(":", "after '-[' in the borrowed type")?;
@@ -929,7 +930,7 @@ impl Parser {
         }
         self.pos += 1;
         let field = self.read_name(&format!("the borrowed field name {context}"))?;
-        Ok(format!("{root}.{edge}.{field}"))
+        Ok((edge, field))
     }
 
     /// A backtick-quoted name (single line).
@@ -1246,11 +1247,15 @@ impl Parser {
     /// keyed to a bare keyword-shaped word only.
     fn parse_identifier_led_statement(&mut self, word: String, start: usize, quoted: bool) -> SResult<Statement> {
         self.skip_inline_ws();
+        let type_ = self.read_variable_type(&word)?;
+        if type_.is_some() && !(self.is('=') && !self.is_at(1, '=')) {
+            return self.fail(format!("Expected '=' after the type of '{word}', found {} — a typed variable is written `{word}: <type> = value`", self.describe_here()));
+        }
         if self.is('=') && !self.is_at(1, '=') {
             self.pos += 1;
             let value = self.parse_rvalue()?;
             self.expect_statement_end()?;
-            return Ok(Statement::Assign(AssignStatement { name: word, value, span: self.span_from(start) }));
+            return Ok(Statement::Assign(AssignStatement { name: word, type_, value, span: self.span_from(start) }));
         }
         if self.starts_hop() {
             self.pos = start;
@@ -4269,6 +4274,54 @@ impl Parser {
         Ok(ParamTypeRef::Union(UnionTypeRef { members, span: self.span_from(start) }))
     }
 
+    /// `s: <Thesis> = …`: a variable's type, written as a parameter's is,
+    /// or a field's type borrowed by path (`<crm-[:Companies]->.Stage>`), as
+    /// an extraction field's may be. Consumes nothing where no `: <` follows.
+    fn read_variable_type(&mut self, name: &str) -> SResult<Option<ParamTypeRef>> {
+        let save = self.pos;
+        if !self.is(':') {
+            return Ok(None);
+        }
+        self.pos += 1;
+        self.skip_inline_ws();
+        if !self.is('<') {
+            self.pos = save;
+            return Ok(None);
+        }
+        let type_ = if self.at_borrowed_field_type() {
+            let start = self.pos;
+            self.pos += 1;
+            self.skip_inline_ws();
+            let graph = self.read_name("a type name inside '<…>'")?;
+            let context = format!("for the variable '{name}'");
+            let (edge, field) = self.read_borrowed_field_tail(&graph, &context)?;
+            self.skip_inline_ws();
+            self.expect(">", &format!("to close the type '<{graph}-[:{edge}]->.{field}'"))?;
+            let hops_raw = format!("-[:{edge}]->");
+            ParamTypeRef::Name(TypeRef { graph, position: Some(edge), hops_raw: Some(hops_raw), field: Some(field), span: self.span_from(start) })
+        } else {
+            self.read_param_type(name, Some(&format!("for the variable '{name}' (e.g. <text>, or a field's type by path, <crm-[:Companies]->.Stage>)")))?
+        };
+        self.skip_inline_ws();
+        Ok(Some(type_))
+    }
+
+    /// At `<root-[:Edge]->.field>`: a type borrowed from a field, which a
+    /// record type (`<root-[:Edge]->>`) is not.
+    fn at_borrowed_field_type(&self) -> bool {
+        let units = self.src.units();
+        let Some((_, mut at)) = scan_name(units, self.pos + 1) else { return false };
+        while at < units.len() && (units[at] == unit(' ') || units[at] == unit('\t')) {
+            at += 1;
+        }
+        if !(at + 1 < units.len() && units[at] == unit('-') && units[at + 1] == unit('[')) {
+            return false;
+        }
+        let rest = self.text(at, units.len());
+        let line = rest.lines().next().unwrap_or("");
+        line.find("]->").is_some_and(|close| line[close + 3..].starts_with('.'))
+    }
+
     /// `): <number>` — the type a function declares it returns.
     fn parse_return_annotation(&mut self) -> SResult<Option<ParamTypeRef>> {
         let save = self.pos;
@@ -4677,7 +4730,7 @@ impl Parser {
         };
         let type_ = match landing {
             Some(stated) => stated.clone(),
-            None => TypeRef { graph: instance.to_string(), position: None, hops_raw: Some(path.hops_raw.clone()), span: path.span },
+            None => TypeRef { graph: instance.to_string(), position: None, hops_raw: Some(path.hops_raw.clone()), field: None, span: path.span },
         };
         MovementParam { name, type_: Some(ParamTypeRef::Name(type_)), span }
     }
@@ -5033,7 +5086,7 @@ impl Parser {
 
 /// A `<…>` type marker → `TypeRef`.
 fn type_ref_from_marker(marker: Marker) -> TypeRef {
-    TypeRef { graph: marker.text, position: marker.position, hops_raw: marker.hops_raw, span: marker.span }
+    TypeRef { graph: marker.text, position: marker.position, hops_raw: marker.hops_raw, field: None, span: marker.span }
 }
 
 /// The whole-file entry: a program, or the one error that stopped the parse.

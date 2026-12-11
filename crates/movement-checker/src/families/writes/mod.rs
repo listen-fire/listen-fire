@@ -336,7 +336,7 @@ impl Checker<'_> {
                 self.check_expr_slot_with(&field.value, scope, crate::checker::SlotOptions { offered, ..crate::checker::SlotOptions::default() });
             }
             let path = root_address.as_ref().map(|address| format!("{address}.{}", spell_name(&field.name)));
-            let (value_type, held) = self.write_field_value(&field.value, scope, target_type.as_ref(), path);
+            let (value_type, held) = self.write_field_value(&field.value, scope, target_type.as_ref(), path.clone());
             // Against a target the walk typed, or a linked one it refused
             // (a maybe-empty parent): the TypeScript holds every field to it.
             // Not against a node this run built that the walk could not
@@ -382,7 +382,15 @@ impl Checker<'_> {
                 target_type.as_ref(),
                 value_type.as_ref(),
                 (&field.value, scope),
-                FieldFit { relationship, declared: declared_target, held: held.as_ref(), fill: field.semantics == Some(FieldWriteMode::Fill), append: matches!(field.semantics, Some(FieldWriteMode::Append | FieldWriteMode::AppendMissing)), one_record: one_record.as_deref() },
+                FieldFit {
+                    relationship,
+                    declared: declared_target,
+                    held: held.as_ref(),
+                    fill: field.semantics == Some(FieldWriteMode::Fill),
+                    append: matches!(field.semantics, Some(FieldWriteMode::Append | FieldWriteMode::AppendMissing)),
+                    one_record: one_record.as_deref(),
+                    path: path.as_deref(),
+                },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));
         }
@@ -1366,7 +1374,8 @@ impl Checker<'_> {
             return;
         }
         if let Some(misfit) = plain_text_misfit(against.as_ref().unwrap_or(value), target) {
-            self.push(crate::families::plain_text::plain_text_refusal(misfit, (field_name, subject), target, written.0));
+            let taker = crate::families::plain_text::Taker { takes: format!("'{field_name}' on {subject} is"), after: String::new(), written: fit.path.map(str::to_string) };
+            self.push(crate::families::plain_text::plain_text_refusal(misfit, &taker, target, written.0));
             return;
         }
         self.report(
@@ -1453,7 +1462,7 @@ impl Checker<'_> {
                 target_type.as_ref(),
                 value_type.as_ref(),
                 (&field.value, scope),
-                FieldFit { relationship: false, declared: false, held: held.as_ref(), fill: false, append: false, one_record: one_record.as_deref() },
+                FieldFit { relationship: false, declared: false, held: held.as_ref(), fill: false, append: false, one_record: one_record.as_deref(), path: None },
             );
             self.check_enum_literal_write(&field.value, target_type.as_ref(), &format!("'{}' on {root_description}", field.name));
         }
@@ -1551,6 +1560,8 @@ struct FieldFit<'h> {
     /// program writes it). The write types it as data, so no list is refused
     /// by the type: it is refused here.
     one_record: Option<&'h str>,
+    /// The field's address (`c-[:Companies]->.Stage`): its type borrowed by path.
+    path: Option<&'h str>,
 }
 
 /// The record a field of a writable root holds, where the catalog says it

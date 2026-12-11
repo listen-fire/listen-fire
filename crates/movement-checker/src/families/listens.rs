@@ -499,7 +499,8 @@ pub fn spell_param_type(type_: &ParamTypeRef) -> String {
 
 /// A named type as written, without the brackets.
 fn spell_type_ref(reference: &movement_parser::ast::TypeRef) -> String {
-    format!("{}{}", reference.graph, reference.hops_raw.as_deref().unwrap_or(""))
+    let field = reference.field.as_ref().map_or_else(String::new, |field| format!(".{field}"));
+    format!("{}{}{field}", reference.graph, reference.hops_raw.as_deref().unwrap_or(""))
 }
 
 /// `spellValueType`.

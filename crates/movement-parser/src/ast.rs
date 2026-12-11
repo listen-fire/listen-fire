@@ -54,6 +54,11 @@ pub struct TypeRef {
     pub position: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hops_raw: Option<String>,
+    /// A field's type borrowed by path, `<crm-[:Companies]->.Stage>`: the
+    /// field read off the records the address lands on. Only a variable's
+    /// type is written so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
     pub span: Span,
 }
 
@@ -184,6 +189,10 @@ pub struct ImportStatement {
 #[serde(tag = "kind", rename = "assign")]
 pub struct AssignStatement {
     pub name: String,
+    /// `s: <Thesis> = …`: the type the variable declares, written as a
+    /// parameter's is. The value is held to it, and the name has it.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_: Option<ParamTypeRef>,
     pub value: RValue,
     pub span: Span,
 }

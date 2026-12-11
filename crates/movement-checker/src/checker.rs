@@ -483,7 +483,11 @@ impl<'c> Checker<'c> {
                         self.bind_closure_holder(id, closure.span);
                     }
                 }
-                if let Some(mut types) = self.bound_types(Some(&assign.name), &assign.value, &bound, scope) {
+                let mut types = self.bound_types(Some(&assign.name), &assign.value, &bound, scope);
+                if let Some(written) = &assign.type_ {
+                    types = self.check_typed_variable(assign, written, types.as_ref(), scope).or(types);
+                }
+                if let Some(mut types) = types {
                     self.within_type_limit(&assign.name, &mut types.field, &mut types.may_hold, Some(assign.span));
                     self.note_bound_entry(&assign.value, assign.span, &types);
                     self.set_types(scope, &assign.name, types);

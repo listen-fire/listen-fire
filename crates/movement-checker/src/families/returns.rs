@@ -23,6 +23,9 @@ use crate::types::position::{PlaneType, Position, ReturnShape, describe_position
 pub struct Returned {
     pub span: Span,
     pub shape: ReturnShape,
+    /// The value as written, where it is an expression, and its scope: a
+    /// declared return type meets it (`meet_declared`).
+    pub written: Option<(movement_parser::ast::ExprSlot, ScopeId)>,
 }
 
 /// `ReturnCollector`: a body's `return`s, as they are met.
@@ -126,7 +129,11 @@ impl Checker<'_> {
         {
             keeps.present.push(present);
         }
-        self.collect_return(statement.span, shape);
+        let written = match &statement.value {
+            RValue::Expr { expr } => Some((expr.clone(), scope)),
+            _ => None,
+        };
+        self.collect_return(statement.span, shape, written);
     }
 
     /// `keepsPresent`: whether a filter's function, answering at this
@@ -172,7 +179,7 @@ impl Checker<'_> {
     }
 
     /// `checkReturn`'s collecting half.
-    fn collect_return(&mut self, span: Span, shape: ReturnShape) {
+    fn collect_return(&mut self, span: Span, shape: ReturnShape, written: Option<(movement_parser::ast::ExprSlot, ScopeId)>) {
         match self.return_stack.last_mut() {
             None => self.report(
                 codes::RETURN_OUTSIDE_BODY,
@@ -183,7 +190,7 @@ impl Checker<'_> {
                 let why = why.clone();
                 self.report(codes::RETURN_OUTSIDE_BODY, why, span);
             }
-            Some(collector) => collector.returns.push(Returned { span, shape }),
+            Some(collector) => collector.returns.push(Returned { span, shape, written }),
         }
     }
 
@@ -315,13 +322,14 @@ impl Checker<'_> {
             );
             return;
         }
+        let taker = crate::families::plain_text::Taker { takes: format!("{what} declares it returns"), after: String::new(), written: Some(crate::families::listens::spell_param_type(written)) };
         for returned in returns {
-            self.check_return_fit(&expected, &declared, returned);
+            self.check_return_fit((&expected, &taker), &declared, returned);
         }
     }
 
     /// `checkReturnFit`: one `return` against a declared return type.
-    fn check_return_fit(&mut self, expected: &str, declared: &PlaneType, returned: &Returned) {
+    fn check_return_fit(&mut self, (expected, taker): (&str, &crate::families::plain_text::Taker), declared: &PlaneType, returned: &Returned) {
         let span = returned.span;
         let shape = &returned.shape;
         if let Some(target) = &declared.field {
@@ -345,6 +353,14 @@ impl Checker<'_> {
                     ),
                     span,
                 );
+                return;
+            }
+            if let Some((slot, scope)) = &returned.written
+                && let Some(met) = self.meet_declared(slot, *scope, target, taker)
+            {
+                if let crate::families::plain_text::Met::Refused(refused) = met {
+                    self.push(refused);
+                }
                 return;
             }
             let got = shape.plane.field.clone().or_else(|| shape.plane.pos.as_deref().map(record_of));
@@ -401,7 +417,7 @@ impl Checker<'_> {
 
 /// `recordReturnMisfit`: why a returned value does not fit a declared
 /// record type — every required key present, each one assignable.
-fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap<Option<Ty>>, source: &Ty) -> Option<String> {
+pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap<Option<Ty>>, source: &Ty) -> Option<String> {
     let Ty::Dict { shape: supplied, .. } = source else {
         return Some(format!("this returns {}", spell_type(source)));
     };

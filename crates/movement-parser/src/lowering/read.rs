@@ -171,7 +171,8 @@ pub fn expr(v: &Value) -> Read<MExpr> {
                 Some("expr") => ClosureBody::Expr { expr: expr(field(body, "expr")?)? },
                 other => return Err(format!("unknown closure body {other:?}")),
             };
-            MExpr::Closure { params: each(o, "params", param)?, body: Box::new(body), at }
+            let returns = optional(o, "returns").map(type_expr).transpose()?;
+            MExpr::Closure { params: each(o, "params", param)?, returns, body: Box::new(body), at }
         }
         "node" => MExpr::Node { entries: each(o, "entries", literal_entry)?, at },
         "graph" => MExpr::Graph {

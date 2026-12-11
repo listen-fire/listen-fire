@@ -66,6 +66,13 @@ export interface TypeRef {
    *
    */
   hopsRaw?: string;
+  /**
+   * A field's type borrowed by path — `<crm-[:Companies]->.Stage>` stores
+   * `graph: 'crm'`, `hopsRaw: '-[:Companies]->'`, `position: 'Companies'` and
+   * `field: 'Stage'`: the field read off the records the address lands on.
+   * Only a variable's type is written so.
+   */
+  field?: string;
   span: Span;
 }
 
@@ -219,6 +226,10 @@ export interface ImportStatement {
 export interface AssignStatement {
   kind: 'assign';
   name: string;
+  /** `s: <Thesis> = …` — the type the variable declares, written as a
+   *  parameter's is (or a field's, borrowed by path). Absent: the name has
+   *  the value's type. */
+  type?: ParamTypeRef;
   value: RValue;
   span: Span;
 }
@@ -1420,7 +1431,7 @@ export function typeNameOf(type: ParamTypeRef | undefined): TypeRef | undefined 
 
 /** A parameter's written type in its surface spelling, without the brackets. */
 export function spellParamType(type: ParamTypeRef): string {
-  if (!('kind' in type)) return `${type.graph}${type.hopsRaw ?? ''}`;
+  if (!('kind' in type)) return `${type.graph}${type.hopsRaw ?? ''}${type.field !== undefined ? `.${type.field}` : ''}`;
   if (type.kind === 'union') return type.members.map((member) => `${member.graph}${member.hopsRaw ?? ''}`).join(' | ');
   return spellValueType(type);
 }

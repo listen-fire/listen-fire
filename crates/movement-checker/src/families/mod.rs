@@ -21,6 +21,7 @@ pub mod members;
 pub mod names;
 pub mod nodes;
 pub mod plain_text;
+pub mod typed_variables;
 pub mod plugin_calls;
 pub mod records;
 pub mod returns;

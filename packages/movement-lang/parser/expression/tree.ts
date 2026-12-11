@@ -183,6 +183,8 @@ export type MExpr =
   | {
       kind: 'closure';
       params: Param[];
+      /** `(x): <Thesis> => …` — the type the closure declares it returns. */
+      returns?: TypeExpr;
       body: { kind: 'block'; at: At } | { kind: 'expr'; expr: MExpr };
       at: At;
     }

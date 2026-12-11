@@ -1117,7 +1117,11 @@ impl<'a> ExpressionParser<'a> {
         let Some(close) = self.sc.matching_close(open.start) else {
             return Ok(None);
         };
-        let i = self.look_past_all(close + 1);
+        let mut i = self.look_past_all(close + 1);
+        if self.sc.at(i) == Some(':' as u16) {
+            let Some(end) = self.past_return_type(self.look_past_all(i + 1)) else { return Ok(None) };
+            i = self.look_past_all(end);
+        }
         if !self.src().starts_with(i, "=>") {
             return Ok(None);
         }
@@ -1141,6 +1145,12 @@ impl<'a> ExpressionParser<'a> {
             p.expect_punct(")", "to close the parameter list")?;
             Ok(params)
         })?;
+        let returns = if self.peek_is_punct(":")? {
+            self.advance()?;
+            Some(self.parse_type_marker("for the closure's return type (e.g. <text>)")?)
+        } else {
+            None
+        };
         self.expect_op("=>", "between a closure's parameters and its body")?;
         let body_tok = self.peek()?;
         if body_tok.is_punct("{") {
@@ -1150,12 +1160,38 @@ impl<'a> ExpressionParser<'a> {
             self.consumed_to(end + 1);
             return Ok(Some(MExpr::Closure {
                 params,
+                returns,
                 body: Box::new(ClosureBody::Block { at: At { start: body_tok.start, end: end + 1 } }),
                 at: self.span(open.start),
             }));
         }
         let expr = self.parse_where()?;
-        Ok(Some(MExpr::Closure { params, body: Box::new(ClosureBody::Expr { expr }), at: self.span(open.start) }))
+        Ok(Some(MExpr::Closure { params, returns, body: Box::new(ClosureBody::Expr { expr }), at: self.span(open.start) }))
+    }
+
+    /// Past a closure's return type, `<…>` from `i`: the `>` that closes it,
+    /// an arrow's (`->`, `=>`) aside.
+    fn past_return_type(&self, mut i: usize) -> Option<usize> {
+        if self.sc.at(i) != Some('<' as u16) {
+            return None;
+        }
+        let mut depth = 0usize;
+        while let Some(unit) = self.sc.at(i) {
+            let after_arrow_head = i > 0 && matches!(self.sc.at(i - 1), Some(u) if u == '-' as u16 || u == '=' as u16);
+            match char::from_u32(u32::from(unit)) {
+                Some('<') => depth += 1,
+                Some('>') if !after_arrow_head => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                Some('\n') => return None,
+                _ => {}
+            }
+            i += 1;
+        }
+        None
     }
 
     // ── Node and graph literals, inline declarations ──

@@ -40,7 +40,7 @@ fn plain_text_into_an_option_is_refused() {
     assert_eq!(found[0].0, "MOV_ENUM_PLAIN_TEXT");
     assert_eq!(
         found[0].1,
-        "'Stage' on Company is \"Seed\" | \"Series A\", and this is text, which may be any text. Write the choices out, as `t == \"Seed\" ? \"Seed\" : \"Series A\"`, or extract the value into the option type: declare `type Choice = <\"Seed\" | \"Series A\">` and annotate a node's field `<Choice>`"
+        "'Stage' on Company is \"Seed\" | \"Series A\", and 't' is text, which may be any text. Write the choice inline (one of \"Seed\", \"Series A\", or a conditional between them), or type 't' where it is set: `t: <c-[:Company]->.Stage> = …`"
     );
 }
 
@@ -48,7 +48,8 @@ fn plain_text_into_an_option_is_refused() {
 fn computed_text_into_an_option_is_refused() {
     assert_eq!(codes("Stage: \"${t}\""), ["MOV_ENUM_PLAIN_TEXT"]);
     assert_eq!(codes("Stage: co.Name"), ["MOV_ENUM_PLAIN_TEXT"]);
-    assert!(write("", "Stage: co.Name")[0].1.contains("as `co.Name == \"Seed\" ? \"Seed\" : \"Series A\"`"));
+    // No name to type: the choice is written inline.
+    assert!(write("", "Stage: co.Name")[0].1.ends_with("and this is text, which may be any text. Write the choice inline (one of \"Seed\", \"Series A\", or a conditional between them)"));
 }
 
 #[test]
@@ -137,13 +138,14 @@ fn a_comparison_with_text_is_accepted() {
 }
 
 /// A function's argument, a `fire`'s argument and a returned value were held
-/// to an option or a date by the type the function declares before 0.17.
+/// to an option or a date by the type the function declares before 0.17;
+/// plain text there is now said under the option's or the date's own code.
 #[test]
-fn arguments_and_returns_were_already_refused() {
+fn arguments_and_returns_are_refused_under_their_own_codes() {
     let declared = "type S = <\"Seed\" | \"Series A\">\nfunction f(s: <S>, d: <date>) {\n  return 1\n}\n";
     let call = found(&format!("{declared}function m(t: <text>) {{\n  f(t, @current_date)\n  f(\"Seed\", t)\n  fire f(t, @current_date)\n}}\n"));
     let codes: Vec<&str> = call.iter().map(|(code, _)| code.as_str()).collect();
-    assert_eq!(codes, ["MOV_BRAND_REQUIRED", "MOV_CALL_ARG_TYPE", "MOV_BRAND_REQUIRED"], "{call:#?}");
+    assert_eq!(codes, ["MOV_ENUM_PLAIN_TEXT", "MOV_DATE_PLAIN_TEXT", "MOV_ENUM_PLAIN_TEXT"], "{call:#?}");
     let returned = found("type S = <\"Seed\" | \"Series A\">\nfunction f(t: <text>): <S> {\n  return t\n}\n");
-    assert_eq!(returned.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_RETURN_TYPE"]);
+    assert_eq!(returned.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_PLAIN_TEXT"]);
 }

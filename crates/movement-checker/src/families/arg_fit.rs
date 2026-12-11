@@ -564,6 +564,15 @@ impl Checker<'_> {
         let span = options.span;
         let expected = format!("{} expects {}{}", callee_words(fit), spell_type(param_ty), describe_arg_place(fit));
         let argument = fit.caller.as_ref().map_or("this argument", |caller| caller.argument.as_str());
+        if let Some((slot, scope)) = options.slot {
+            let taker = crate::families::plain_text::Taker { takes: format!("{} expects", callee_words(fit)), after: describe_arg_place(fit), written: None };
+            if let Some(met) = self.meet_declared(slot, scope, param_ty, &taker) {
+                if let crate::families::plain_text::Met::Refused(refused) = met {
+                    self.push(refused);
+                }
+                return;
+            }
+        }
         if unvouched_for_a_brand(arg_ty, param_ty) {
             self.report(codes::BRAND_REQUIRED, brand_required_message(&expected, argument, arg_ty), span);
             return;

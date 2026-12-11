@@ -431,6 +431,7 @@ impl Checker<'_> {
     pub fn plane_type_of(&self, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
         match type_ {
             ParamTypeRef::Value(value) => PlaneType { field: self.value_member_type(value, scope), pos: None },
+            ParamTypeRef::Name(reference) if reference.field.is_some() => PlaneType { field: borrowed_spelling(reference).and_then(|written| self.annotation_type(&written, scope)), pos: None },
             ParamTypeRef::Name(reference) => {
                 if reference.hops_raw.is_none() && reference.position.is_none() {
                     if let Some(scalar) = Ty::from_scalar_name(&reference.graph) {
@@ -617,4 +618,10 @@ impl ParamOf {
             function: self_name.unwrap_or("the closure").to_string(),
         }
     }
+}
+
+/// A field's type borrowed by path (`<crm-[:Companies]->.Stage>`) as an
+/// extraction field's annotation is written to be read: graph, root, field.
+pub(crate) fn borrowed_spelling(reference: &movement_parser::ast::TypeRef) -> Option<String> {
+    Some(format!("{}.{}.{}", reference.graph, reference.position.as_deref()?, reference.field.as_deref()?))
 }

@@ -467,6 +467,9 @@ pub enum MExpr {
     },
     Closure {
         params: Vec<Param>,
+        /// `(x): <Thesis> => …`: the type the closure declares it returns.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        returns: Option<TypeExpr>,
         body: Box<ClosureBody>,
         at: At,
     },
@@ -650,11 +653,14 @@ macro_rules! sub_expressions {
                         }
                     }
                     MExpr::Type { type_, .. } => type_expr(type_, f),
-                    MExpr::Closure { params, body, .. } => {
+                    MExpr::Closure { params, returns, body, .. } => {
                         for Param { type_, .. } in params {
                             if let Some(t) = type_ {
                                 type_expr(t, f);
                             }
+                        }
+                        if let Some(t) = returns {
+                            type_expr(t, f);
                         }
                         if let ClosureBody::Expr { expr } = &$($m)? **body {
                             f(expr);

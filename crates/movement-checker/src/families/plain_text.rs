@@ -1,9 +1,12 @@
 //! Plain text written where an option with fixed choices, or a date, is taken
 //! (0.17). TypeScript refuses a `string` where `"Seed" | "Series A"` is asked
 //! for, and keeps a written literal's own type where the place asks for one
-//! (its contextual typing), so `flag ? "Seed" : "Series A"` fits. The fit
-//! itself is `field_kinds_compatible`; this family types what is written
-//! against the place, and says the refusal.
+//! (its contextual typing), so `flag ? "Seed" : "Series A"` fits. A place is
+//! a write's field, a typed variable, a typed parameter's argument and a
+//! `return` against a declared return type; each meets what is written here
+//! (`meet_declared`, and the write's own fit, `field_kinds_compatible`). A
+//! name holding text with no declared type is text: nothing is inferred
+//! through it.
 
 use movement_parser::ast::ExprSlot;
 use movement_parser::lowering::expression::{Expression, ListElement, StaticValue};
@@ -11,7 +14,7 @@ use movement_parser::lowering::expression::{Expression, ListElement, StaticValue
 use crate::codes;
 use crate::diagnostic::Diagnostic;
 use crate::scope::ScopeId;
-use crate::types::field::{PlainTextMisfit, Ty, spell_type, strip_absent, unbranded, union_members, unwrap_list, value_union};
+use crate::types::field::{PlainTextMisfit, Ty, field_assignable, is_maybe_absent, plain_text_misfit, spell_type, strip_absent, unbranded, union_members, unwrap_list, value_union};
 
 /// The type of a written text where `target` is taken: the option it is one
 /// of, a date where a date is taken, or else text. Where `checked_as_written`,
@@ -67,38 +70,102 @@ fn contextual_type(e: &Expression, target: &Ty, checked_as_written: bool, infer:
 impl crate::checker::Checker<'_> {
     /// The value written in `slot` typed where `target` is taken.
     pub(crate) fn written_against(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty) -> Option<Ty> {
+        self.typed_against(slot, scope, target, true)
+    }
+
+    fn typed_against(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty, checked_as_written: bool) -> Option<Ty> {
         let e = crate::slots::expression_of_slot(slot).ok()?;
         let env = self.typing_env(scope);
-        contextual_type(&e, target, true, &mut |part| crate::types::Typing::new(&env, slot.span).infer(part))
+        contextual_type(&e, target, checked_as_written, &mut |part| crate::types::Typing::new(&env, slot.span).infer(part))
+    }
+
+    /// Where a declared type that takes only choices or dates (a typed
+    /// variable, a typed parameter, a declared return) meets the value
+    /// written in `slot`: whether the value fits it, typed against it, or its
+    /// refusal. `None` where the type takes text, or the value is no plain
+    /// text: the place's own fit judges it.
+    pub(crate) fn meet_declared(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty, taker: &Taker) -> Option<Met> {
+        plain_text_misfit(&Ty::Text, target)?;
+        let e = crate::slots::expression_of_slot(slot).ok()?;
+        if let Expression::Static { value: StaticValue::String(text) } = &e
+            && let option @ Ty::Enum { .. } = strip_absent(target)
+        {
+            return Some(match crate::families::values::check_enum_literal(text, option) {
+                Some(refused) => {
+                    let mut diagnostic = Diagnostic::error(refused.code, refused.message, slot.span);
+                    diagnostic.severity = refused.severity;
+                    Met::Refused(diagnostic)
+                }
+                None => Met::Fits,
+            });
+        }
+        let typed = self.typed_against(slot, scope, target, false)?;
+        if is_maybe_absent(Some(&typed)) && !is_maybe_absent(Some(target)) {
+            return None;
+        }
+        if field_assignable(&typed, target) {
+            return Some(Met::Fits);
+        }
+        let misfit = plain_text_misfit(&typed, target)?;
+        Some(Met::Refused(plain_text_refusal(misfit, taker, target, slot)))
     }
 }
 
-/// The refusal of plain text written into `field_name` of `target`. Its
-/// example tests or reads the value as written where that reads well: a
-/// name or a read for the test, any one short line for the conversion.
-pub(crate) fn plain_text_refusal(misfit: PlainTextMisfit, (field_name, subject): (&str, &str), target: &Ty, slot: &ExprSlot) -> Diagnostic {
+/// What `meet_declared` found.
+pub(crate) enum Met {
+    Fits,
+    Refused(Diagnostic),
+}
+
+/// What takes a value, as a refusal names it: `takes` opens the message
+/// before the type (`'Stage' on Company is`, `'s' is declared`), `after`
+/// follows it (an argument's place), and `written` is the type as a variable
+/// would be declared with it, between the brackets: the field's own type
+/// borrowed by path, or the type the place declares.
+pub(crate) struct Taker {
+    pub takes: String,
+    pub after: String,
+    pub written: Option<String>,
+}
+
+/// The most choices a refusal lists.
+const LISTED_CHOICES: usize = 5;
+
+/// The refusal of plain text written where `taker` takes `target`. A value
+/// that is a name is the variable to type.
+pub(crate) fn plain_text_refusal(misfit: PlainTextMisfit, taker: &Taker, target: &Ty, slot: &ExprSlot) -> Diagnostic {
     let raw = slot.raw.trim();
+    let Taker { takes, after, written } = taker;
     match misfit {
         PlainTextMisfit::Option => {
-            let tested = if !raw.is_empty() && raw.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '`')) { raw } else { "t" };
-            let choices: Vec<String> = union_members(&unbranded(&unwrap_list(target)))
+            let options: Vec<String> = union_members(&unbranded(&unwrap_list(target)))
                 .into_iter()
                 .find_map(|t| match t {
-                    Ty::Enum { options, .. } => Some(options.into_iter().take(2).collect()),
+                    Ty::Enum { options, .. } => Some(options),
                     _ => None,
                 })
                 .unwrap_or_default();
-            let written_out = match choices.as_slice() {
-                [one] => format!("\"{one}\""),
-                [first, second, ..] => format!("{tested} == \"{first}\" ? \"{first}\" : \"{second}\""),
-                [] => String::new(),
+            let mut choices: Vec<String> = options.iter().take(LISTED_CHOICES).map(|o| format!("\"{o}\"")).collect();
+            if options.len() > LISTED_CHOICES {
+                choices.push("…".to_string());
+            }
+            let named = crate::slots::is_bare_ident(raw).then_some(raw);
+            let this = named.map_or_else(|| "this".to_string(), |name| format!("'{name}'"));
+            let (declare, type_) = match written {
+                Some(written) => (String::new(), written.clone()),
+                None => {
+                    let list = if matches!(strip_absent(target), Ty::List { .. }) { "[]" } else { "" };
+                    (format!("declare `type Choice = <{}>`, then ", spell_type(strip_absent(&unwrap_list(target)))), format!("Choice{list}"))
+                }
             };
-            let option = spell_type(strip_absent(&unwrap_list(target)));
+            // Only a name is set somewhere it could be typed.
+            let typed = named.map_or_else(String::new, |name| format!(", or type '{name}' where it is set: {declare}`{name}: <{type_}> = …`"));
             Diagnostic::error(
                 codes::ENUM_PLAIN_TEXT,
                 format!(
-                    "'{field_name}' on {subject} is {}, and this is text, which may be any text. Write the choices out, as `{written_out}`, or extract the value into the option type: declare `type Choice = <{option}>` and annotate a node's field `<Choice>`",
-                    spell_type(target)
+                    "{takes} {}{after}, and {this} is text, which may be any text. Write the choice inline (one of {}, or a conditional between them){typed}",
+                    spell_type(target),
+                    choices.join(", ")
                 ),
                 slot.span,
             )
@@ -109,7 +176,7 @@ pub(crate) fn plain_text_refusal(misfit: PlainTextMisfit, (field_name, subject):
             Diagnostic::error(
                 codes::DATE_PLAIN_TEXT,
                 format!(
-                    "'{field_name}' on {subject} is {place}, and this is text. Read the text as a date with `Date.parse({read})`, which answers absent where the text holds no date: fill it (`Date.parse({read}) ?? …`) or write the field with '?:'"
+                    "{takes} {place}{after}, and this is text. Read the text as a date with `Date.parse({read})`, which answers absent where the text holds no date: fill it (`Date.parse({read}) ?? …`) or write the field with '?:'"
                 ),
                 slot.span,
             )
