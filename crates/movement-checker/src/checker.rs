@@ -16,7 +16,7 @@ use crate::families::returns::Body;
 use crate::types::field::{HeldHandle, Ty, mixed_tuple_message};
 use crate::types::{TypeEnv, Typing};
 
-use crate::types::narrowing::{negative_presence_proofs, presence_proofs};
+use crate::types::narrowing::{condition_proofs, negative_condition_proofs};
 use crate::types::position::Position;
 use crate::families::names::spell_name;
 use crate::scope::{Resolution, ScopeId, Scopes, Symbol, SymbolKind};
@@ -978,7 +978,7 @@ impl<'c> Checker<'c> {
         let proofs = {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, slot.span);
-            negative_presence_proofs(&expr, &mut |o| typing.infer(o))
+            negative_condition_proofs(&expr, &mut |o| typing.infer(o))
         };
         self.declare_presence(&proofs, scope, narrow_into);
     }
@@ -1008,7 +1008,7 @@ impl<'c> Checker<'c> {
         let proofs = {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, span);
-            presence_proofs(expr, &mut |o| typing.infer(o))
+            condition_proofs(expr, &mut |o| typing.infer(o))
         };
         self.declare_presence(&proofs, scope, narrow_into);
     }

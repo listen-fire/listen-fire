@@ -261,9 +261,39 @@ fn non_blank_proof(subject: &Expression) -> Vec<PresenceProof> {
 /// `presenceProofs`: what `expr` proves present when it holds. `type_of`
 /// types the other side of an `==`.
 pub fn presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
+    proofs_when_true(expr, type_of, Choices::Skipped)
+}
+
+/// `negativePresenceProofs`: what `expr` proves present when it fails.
+pub fn negative_presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
+    proofs_when_false(expr, type_of, Choices::Skipped)
+}
+
+/// What an `if`'s condition proves of the names in it when it holds: what
+/// is present, and what a field compared with a written text is
+/// (`PresenceProof::Choice`), composed as presence is.
+pub fn condition_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
+    proofs_when_true(expr, type_of, Choices::Read)
+}
+
+/// `condition_proofs` where the condition fails.
+pub fn negative_condition_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
+    proofs_when_false(expr, type_of, Choices::Read)
+}
+
+/// Whether a comparison of a field with a written text is read as a proof
+/// (`Choice`): where a name is narrowed by re-declaring it, not where a
+/// typing narrows an expression's parts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choices {
+    Read,
+    Skipped,
+}
+
+fn proofs_when_true(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>, choices: Choices) -> Vec<PresenceProof> {
     match expr {
-        Expression::Logical { op: LogicalOp::And, operands } => operands.iter().flat_map(|o| presence_proofs(o, type_of)).collect(),
-        Expression::Not { expression } => negative_presence_proofs(expression, type_of),
+        Expression::Logical { op: LogicalOp::And, operands } => operands.iter().flat_map(|o| proofs_when_true(o, type_of, choices)).collect(),
+        Expression::Not { expression } => proofs_when_false(expression, type_of, choices),
         _ => {
             if let Some(root) = exists_subject(expr) {
                 return vec![PresenceProof::Binding { root: root.to_string() }];
@@ -294,24 +324,27 @@ pub fn presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -
                     _ => {}
                 }
             }
-            proofs.extend(choice_proof(*op, left, right, true));
+            if choices == Choices::Read {
+                proofs.extend(choice_proof(*op, left, right, true));
+            }
             proofs
         }
     }
 }
 
-/// `negativePresenceProofs`: what `expr` proves present when it fails.
-pub fn negative_presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
+fn proofs_when_false(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>, choices: Choices) -> Vec<PresenceProof> {
     match expr {
-        Expression::Logical { op: LogicalOp::Or, operands } => operands.iter().flat_map(|o| negative_presence_proofs(o, type_of)).collect(),
-        Expression::Not { expression } => presence_proofs(expression, type_of),
+        Expression::Logical { op: LogicalOp::Or, operands } => operands.iter().flat_map(|o| proofs_when_false(o, type_of, choices)).collect(),
+        Expression::Not { expression } => proofs_when_true(expression, type_of, choices),
         Expression::Function { fn_, args } if fn_ == "isnull" && args.len() == 1 => presence_subject(&args[0]).into_iter().collect(),
         Expression::Compare { op, left, right } => {
             let mut proofs = match blank_test(*op, left, right) {
                 Some((subject, Blank::Blank)) => non_blank_proof(subject),
                 _ => Vec::new(),
             };
-            proofs.extend(choice_proof(*op, left, right, false));
+            if choices == Choices::Read {
+                proofs.extend(choice_proof(*op, left, right, false));
+            }
             if *op != FilterOperator::Eq {
                 return proofs;
             }
@@ -341,12 +374,12 @@ pub fn is_fail(expr: &Expression) -> bool {
 pub fn proofs_after(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -> Option<Ty>) -> Vec<PresenceProof> {
     match expr {
         Expression::Conditional { condition, then, else_ } if is_fail(then) => {
-            let mut proofs = negative_presence_proofs(condition, type_of);
+            let mut proofs = negative_condition_proofs(condition, type_of);
             proofs.extend(proofs_after(else_, type_of));
             proofs
         }
         Expression::Conditional { condition, then, else_ } if is_fail(else_) => {
-            let mut proofs = presence_proofs(condition, type_of);
+            let mut proofs = condition_proofs(condition, type_of);
             proofs.extend(proofs_after(then, type_of));
             proofs
         }
