@@ -405,6 +405,9 @@ impl<'c> Checker<'c> {
         let mut aliases = Vec::new();
         for statement in statements {
             if let Statement::Type(declaration) = statement {
+                if self.scopes.scope(scope).parent.is_some() {
+                    self.report_type_not_at_file_level(declaration);
+                }
                 let symbol = Symbol::new(&declaration.name, SymbolKind::Type, declaration.span);
                 if let Some(existing) = self.declare_authored(scope, symbol, declaration.span) {
                     self.report_duplicate_declaration(&declaration.name, existing, declaration.span);
@@ -455,16 +458,21 @@ impl<'c> Checker<'c> {
                 _ => {}
             }
         }
-        for (alias, node) in self.bind_node_aliases(&aliases, scope) {
-            let message = format!("The type '{0}' names the node '{1}', and an alias of a node is written at the top of the file: move the line `type {0} = <{1}>` to the top of the file", alias.name, node);
-            self.report(crate::codes::NODE_ALIAS_NOT_AT_FILE_LEVEL, message, alias.span);
-        }
+        self.bind_node_aliases(&aliases, scope);
         let mut visited = Vec::new();
         for statement in statements {
             if let Statement::Shape(shape) = statement {
                 self.inherit_at_hoist(shape, scope, &mut visited);
             }
         }
+    }
+
+    /// The engine refuses a `type` statement inside a function (the statement
+    /// itself is unsupported there, as of 0.17.0), so no program that has one
+    /// runs: the checker says where it goes, instead of passing it.
+    fn report_type_not_at_file_level(&mut self, declaration: &movement_parser::ast::TypeDeclaration) {
+        let message = format!("The type '{0}' is written inside a function, and a `type` is written at the top of the file: move the line `type {0} = …` to the top of the file", declaration.name);
+        self.report(crate::codes::TYPE_NOT_AT_FILE_LEVEL, message, declaration.span);
     }
 
     /// `prescanPending`: names a later `=` or `import` in this list binds.

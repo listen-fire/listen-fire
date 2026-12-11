@@ -22,8 +22,8 @@ fn an_alias_that_names_itself_is_refused_by_name() {
 }
 
 #[test]
-fn an_alias_may_be_used_before_it_is_declared_and_inside_a_body() {
-    assert_eq!(errors("function f(xs: <Scores>) {\n  type Local = <Score[]>\n  ys: <Local> = xs\n  return ys\n}\ntype Scores = <Score[]>\ntype Score = <number | null>\nfunction g() {\n  return f([1, null])\n}\n"), Vec::<String>::new());
+fn an_alias_may_be_used_before_it_is_declared() {
+    assert_eq!(errors("function f(xs: <Scores>) {\n  ys: <Local> = xs\n  return ys\n}\ntype Local = <Score[]>\ntype Scores = <Score[]>\ntype Score = <number | null>\nfunction g() {\n  return f([1, null])\n}\n"), Vec::<String>::new());
 }
 
 #[test]

@@ -175,7 +175,7 @@ pub const UNKNOWN_TYPE_NAME: &str = "MOV_UNKNOWN_TYPE_NAME";
 /// `type A = <B[]>` and `type B = <A>`: an alias that names itself.
 pub const TYPE_ALIAS_CYCLE: &str = "MOV_TYPE_ALIAS_CYCLE";
 /// `type Dl = <Deal>` written inside a function: the engine binds an alias of a node at file level only.
-pub const NODE_ALIAS_NOT_AT_FILE_LEVEL: &str = "MOV_NODE_ALIAS_NOT_AT_FILE_LEVEL";
+pub const TYPE_NOT_AT_FILE_LEVEL: &str = "MOV_TYPE_NOT_AT_FILE_LEVEL";
 pub const BORROW_MALFORMED: &str = "MOV_BORROW_MALFORMED";
 pub const BORROW_UNKNOWN_GRAPH: &str = "MOV_BORROW_UNKNOWN_GRAPH";
 pub const BORROW_UNKNOWN_ROOT: &str = "MOV_BORROW_UNKNOWN_ROOT";

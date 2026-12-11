@@ -434,12 +434,7 @@ impl Checker<'_> {
     /// `type Dl = <Deal>`, where `Deal` is a declared node: the alias is the
     /// node itself, so every place that takes the node's name (`graph<Dl>`,
     /// `extract(…, Dl)`, `extends Dl`, a listen's landing) takes it too.
-    /// Only at the top of a file is that so at run time: the engine binds
-    /// nothing inside a function. One written there is bound here all the
-    /// same, so its uses add no errors of their own, and comes back for the
-    /// caller to refuse once.
-    pub fn bind_node_aliases<'d>(&mut self, aliases: &[&'d movement_parser::ast::TypeDeclaration], scope: ScopeId) -> Vec<(&'d movement_parser::ast::TypeDeclaration, String)> {
-        let at_file_level = self.scopes.scope(scope).parent.is_none();
+    pub fn bind_node_aliases(&mut self, aliases: &[&movement_parser::ast::TypeDeclaration], scope: ScopeId) {
         let named: Vec<_> = aliases
             .iter()
             .filter_map(|alias| {
@@ -450,7 +445,7 @@ impl Checker<'_> {
                     let name = written.plain_name()?;
                     let Resolution::Found(next) = self.scopes.resolve(*declared_in, name) else { return None };
                     match self.scopes.symbol(next).kind {
-                        SymbolKind::Shape => return Some((*alias, name.to_string(), next)),
+                        SymbolKind::Shape => return Some((alias.name.clone(), next)),
                         SymbolKind::Type => at = next,
                         _ => return None,
                     }
@@ -458,14 +453,9 @@ impl Checker<'_> {
                 None
             })
             .collect();
-        let mut refused = Vec::new();
-        for (alias, node, shape) in named {
-            self.scopes.scope_mut(scope).symbols.insert(alias.name.clone(), shape);
-            if !at_file_level {
-                refused.push((alias, node));
-            }
+        for (alias, shape) in named {
+            self.scopes.scope_mut(scope).symbols.insert(alias, shape);
         }
-        refused
     }
 
     /// A parameter: the plane its declared type puts it on.
