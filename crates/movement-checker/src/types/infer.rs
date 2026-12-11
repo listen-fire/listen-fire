@@ -24,7 +24,7 @@ use crate::families::walks::{FieldRead, HeldRead};
 use crate::diagnostic::{Diagnostic, Severity};
 
 use super::field::*;
-use super::narrowing::{PresenceProof, exists_subject, is_position_terminal, negative_presence_proofs, presence_proofs};
+use super::narrowing::{PresenceProof, condition_proofs, exists_subject, is_position_terminal, negative_condition_proofs};
 use super::unions::{join_field_types, join_positions, joined_arms, joined_under, one_record_of};
 use super::pinned_member::pinned_member;
 use super::union_walk::{MemberOnly, Subject, member_only};
@@ -791,7 +791,12 @@ impl<'a> Typing<'a> {
                         self.narrowed_roots.insert(root.clone(), present);
                     }
                 }
-                PresenceProof::NonBlank { .. } | PresenceProof::Entry { .. } | PresenceProof::Choice { .. } => {}
+                PresenceProof::Choice { root, field, text, equal } => {
+                    if let Some(narrowed) = self.root_type(root).and_then(|at| super::pinned_member::narrowed_by_choice(&at, field, text, *equal)) {
+                        self.narrowed_roots.insert(root.clone(), narrowed);
+                    }
+                }
+                PresenceProof::NonBlank { .. } | PresenceProof::Entry { .. } => {}
             }
         }
         let answer = body(self, narrowed_position.as_ref());
@@ -833,8 +838,8 @@ impl<'a> Typing<'a> {
                 None => self.infer_at(o, at),
             };
             match op {
-                LogicalOp::And => presence_proofs(operand, &mut type_of),
-                LogicalOp::Or => negative_presence_proofs(operand, &mut type_of),
+                LogicalOp::And => condition_proofs(operand, &mut type_of),
+                LogicalOp::Or => negative_condition_proofs(operand, &mut type_of),
             }
         };
         self.with_presence(&proofs, at, |t, narrowed| t.walk_logical(op, operands, index + 1, narrowed));
@@ -1510,14 +1515,14 @@ impl<'a> Typing<'a> {
                 let condition_ty = self.infer_at(condition, position);
                 let proofs = {
                     let mut type_of = |o: &Expression| self.infer_at(o, position);
-                    presence_proofs(condition, &mut type_of)
+                    condition_proofs(condition, &mut type_of)
                 };
                 let then_ty = self.with_presence(&proofs, position, |t, narrowed| t.infer_at(then, narrowed));
                 // …and its ELSE by what a false condition proves, as TS
                 // narrows `x == null ? a : x.b`: each arm before they join.
                 let else_proofs = {
                     let mut type_of = |o: &Expression| self.infer_at(o, position);
-                    negative_presence_proofs(condition, &mut type_of)
+                    negative_condition_proofs(condition, &mut type_of)
                 };
                 let else_ty = self.with_presence(&else_proofs, position, |t, narrowed| t.infer_at(else_, narrowed));
                 // Choosing is an operation: `c ? e : f` is unbranded, as a

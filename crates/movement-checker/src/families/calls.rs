@@ -78,7 +78,7 @@ pub enum Callee {
 
 use crate::types::field::Ty;
 use crate::types::infer::Typing;
-use crate::types::narrowing::{negative_presence_proofs, presence_proofs};
+use crate::types::narrowing::{condition_proofs, negative_condition_proofs};
 use crate::types::position::{ClosureParam, ClosureType, PlaneType, Position, ReturnShape, describe_position};
 
 /// A call's argument rules, before its result is typed, in the order
@@ -837,7 +837,7 @@ impl Checker<'_> {
                 let env = self.typing_env(within);
                 let mut typing = Typing::new(&env, rewritten.span);
                 let mut type_of = |o: &Expression| typing.infer(o);
-                if held { presence_proofs(&test, &mut type_of) } else { negative_presence_proofs(&test, &mut type_of) }
+                if held { condition_proofs(&test, &mut type_of) } else { negative_condition_proofs(&test, &mut type_of) }
             };
             if proofs.is_empty() {
                 continue;

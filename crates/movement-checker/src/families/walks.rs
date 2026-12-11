@@ -57,6 +57,7 @@ use crate::types::scope_env::SymbolTypes;
 use crate::types::event_address::conjuncts;
 use crate::types::infer::Typing;
 use crate::types::position::{EdgeLanding, Instance, Position, describe_position, display_name_of, is_artificial_edge, position_schema_of_ref, union_reads_nothing};
+use crate::types::unions::residual_union;
 
 /// The engine-made edge to the record as it stood before a write.
 pub const OLD_EDGE: &str = "@old";
@@ -2176,26 +2177,6 @@ fn is_member_named(member: &Position, instance: &str, position: &str) -> bool {
     matches!(member, Position::Position(record) if record.instance.name == instance && (record.position == position || record.narrows.as_deref() == Some(position)))
 }
 
-/// `residualUnion`: a union with only `remaining` left; one left is that position.
-fn residual_union(union: &crate::types::position::UnionPosition, remaining: &[String]) -> Position {
-    let mut variants: Vec<String> = remaining.to_vec();
-    variants.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    variants.dedup();
-    if variants.len() == 1 {
-        return Position::record(union.instance.clone(), variants[0].clone());
-    }
-    let key = serde_json::to_string(&("union", &variants)).unwrap_or_default();
-    let display = variants.iter().map(|v| display_name_of(&union.instance, v)).collect::<Vec<_>>().join(" | ");
-    Position::Union(crate::types::position::UnionPosition {
-        instance: union.instance.clone(),
-        union: key,
-        variants,
-        narrows: None,
-        display: Some(display),
-        address: None,
-        parameter: union.parameter.clone(),
-    })
-}
 
 /// `ruledOutVariant`: the variant a failed test disproves, if any.
 fn ruled_out_variant(type_: &movement_parser::lowering::condition::IsType, union: &crate::types::position::UnionPosition) -> Option<String> {
@@ -2479,34 +2460,21 @@ impl crate::checker::Checker<'_> {
     }
 
     /// What `name.field == "text"` (`equal`) or `!=` makes of `name` where it
-    /// holds, declared into `into` as a true `is` declares: one of several
-    /// records, or a union's record, keeps the members whose field admits it
-    /// (`admitting`), as TypeScript narrows a discriminated union by
-    /// `x.kind === "a"`. Nothing narrows where the field does not tell the
-    /// members apart, or where no member is left (a text no member holds
-    /// is refused where it is written, MOV_ENUM_UNKNOWN_VALUE).
+    /// holds, declared into `into` as a true `is` declares: the members whose
+    /// field admits it (`narrowed_by_choice`), as TypeScript narrows a
+    /// discriminated union by `x.kind === "a"`.
     pub fn narrow_by_choice(&mut self, name: &str, field: &str, text: &str, equal: bool, into: ScopeId) {
-        use crate::types::pinned_member::admitting;
-        use crate::types::position::lookup_property_type;
-        if let Some(one_of) = self.one_of(name, into) {
-            let typed = one_of.members.iter().map(|member| (member, lookup_property_type(Some(member), field)));
-            let Some(kept) = admitting(typed, text, equal) else { return };
-            if kept.is_empty() || kept.len() == one_of.members.len() {
-                return;
-            }
-            if let Some(joined) = crate::types::unions::join_positions(&kept) {
-                let position = if one_of.may_be_empty { Position::MaybeEmpty(Box::new(joined.position)) } else { joined.position };
-                self.declare_one_of(name, into, into, position);
-            }
-            return;
+        let position = match self.one_of(name, into) {
+            Some(OneOf { members, may_be_empty: true }) => Position::MaybeEmpty(Box::new(Position::OneOf(members))),
+            Some(OneOf { members, may_be_empty: false }) => Position::OneOf(members),
+            None => match self.union_of(name, into) {
+                Some(union) => Position::Union(union),
+                None => return,
+            },
+        };
+        if let Some(narrowed) = crate::types::pinned_member::narrowed_by_choice(&position, field, text, equal) {
+            self.declare_one_of(name, into, into, narrowed);
         }
-        let Some(union) = self.union_of(name, into) else { return };
-        let typed = union.variants.iter().map(|variant| (variant.clone(), lookup_property_type(Some(&Position::record(union.instance.clone(), variant.clone())), field)));
-        let Some(kept) = admitting(typed, text, equal) else { return };
-        if kept.is_empty() || kept.len() == union.variants.len() {
-            return;
-        }
-        self.declare_narrowed(name, into, into, Some(residual_union(&union, &kept)));
     }
 
     /// What `subject` may be, described, where none of it can be a record of

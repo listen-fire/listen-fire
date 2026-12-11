@@ -262,3 +262,24 @@ pub fn join_field_types(types: &[Ty]) -> Option<Ty> {
     }
     value_union(types)
 }
+
+/// `residualUnion`: a union with only `remaining` left; one left is that position.
+pub fn residual_union(union: &super::position::UnionPosition, remaining: &[String]) -> Position {
+    let mut variants: Vec<String> = remaining.to_vec();
+    variants.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    variants.dedup();
+    if variants.len() == 1 {
+        return Position::record(union.instance.clone(), variants[0].clone());
+    }
+    let key = serde_json::to_string(&("union", &variants)).unwrap_or_default();
+    let display = variants.iter().map(|v| super::position::display_name_of(&union.instance, v)).collect::<Vec<_>>().join(" | ");
+    Position::Union(super::position::UnionPosition {
+        instance: union.instance.clone(),
+        union: key,
+        variants,
+        narrows: None,
+        display: Some(display),
+        address: None,
+        parameter: union.parameter.clone(),
+    })
+}

@@ -258,3 +258,17 @@ fn a_member_whose_field_may_be_the_text_or_another_survives_where_it_may() {
     assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
     assert!(found[0].1.contains("Bb refuses it"), "{found:#?}");
 }
+
+/// A conditional expression reads what an `if` reads, in both its arms,
+/// and so does the operand after `&&` or `||`.
+#[test]
+fn a_conditional_and_a_logical_operand_narrow_by_a_field_as_an_if_does() {
+    clean(Kinds::Two, "rule: <text> = x.Kind == \"LegalHold\" ? x.Rule : \"\"");
+    clean(Kinds::Two, "f: <text> = x.Kind == \"LegalHold\" ? \"\" : x.From");
+    clean(Kinds::Two, "f: <text> = x.Kind != \"LegalHold\" ? x.From : x.Rule");
+    clean(Kinds::Two, "held = x.Kind == \"LegalHold\" && x.Rule == \"R-1\"");
+    clean(Kinds::Two, "moved = x.Kind == \"LegalHold\" || x.From == \"Open\"");
+    clean(Kinds::Two, "if (x.Kind == \"LegalHold\" && x.Rule == \"R-1\") {\n  fail(\"held\")\n}");
+    // The arm still reads only what it may be.
+    assert_eq!(codes(&on_both(Kinds::Two, "rule = x.Kind == \"LegalHold\" ? x.From : \"\"")), [MEMBER_ONLY]);
+}

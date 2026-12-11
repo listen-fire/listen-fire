@@ -25,6 +25,8 @@ use movement_parser::lowering::expression::Expression;
 
 use super::event_address::conjunct_pins;
 use super::field::{Ty, is_maybe_absent, strip_absent};
+use super::position::{Position, lookup_property_type};
+use super::unions::{join_positions, residual_union};
 
 /// The members of several records, each with its type of the field that
 /// tells them apart, that may hold `literal` there (`equal`), or that may
@@ -42,6 +44,28 @@ pub fn admitting<M>(members: impl IntoIterator<Item = (M, Option<Ty>)>, literal:
         }
     }
     Some(kept)
+}
+
+/// What `position` (one of several records, or a system's union, either of
+/// which may be empty) is where its `field` is `text` (`equal`), or is other
+/// than it: the members that admit it (`admitting`). `None` where that
+/// narrows nothing: the field tells no member apart, or every member or none
+/// is left (a text no member holds is refused where it is written).
+pub fn narrowed_by_choice(position: &Position, field: &str, text: &str, equal: bool) -> Option<Position> {
+    let narrowed = |kept: usize, of: usize| kept != 0 && kept != of;
+    match position {
+        Position::MaybeEmpty(of) => narrowed_by_choice(of, field, text, equal).map(|p| Position::MaybeEmpty(Box::new(p))),
+        Position::OneOf(members) => {
+            let kept = admitting(members.iter().map(|member| (member, lookup_property_type(Some(member), field))), text, equal)?;
+            narrowed(kept.len(), members.len()).then(|| join_positions(&kept)).flatten().map(|joined| joined.position)
+        }
+        Position::Union(union) => {
+            let typed = union.variants.iter().map(|variant| (variant.clone(), lookup_property_type(Some(&Position::record(union.instance.clone(), variant.clone())), field)));
+            let kept = admitting(typed, text, equal)?;
+            narrowed(kept.len(), union.variants.len()).then(|| residual_union(union, &kept))
+        }
+        Position::Position(_) | Position::Handle(_) | Position::Meta { .. } | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => None,
+    }
 }
 
 /// The position of the member `filter` pins a hop landing on `declared` to.

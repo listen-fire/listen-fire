@@ -282,8 +282,8 @@ pub fn negative_condition_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Exp
 }
 
 /// Whether a comparison of a field with a written text is read as a proof
-/// (`Choice`): where a name is narrowed by re-declaring it, not where a
-/// typing narrows an expression's parts.
+/// (`Choice`): every narrowing reads it (`condition_proofs`); the proofs of
+/// presence alone (`presence_proofs`) do not.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choices {
     Read,
