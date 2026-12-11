@@ -34,14 +34,21 @@ use crate::scope::{Resolution, ScopeId, Symbol, SymbolId, SymbolKind};
 use crate::types::field::{CollectionOrder, Ty, collection_order_of, list_of};
 use crate::types::position::{ClosureParam, PlaneType, ReturnShape};
 
-/// Whether a body hands a value back: a `return` at its own level or in an
-/// `if` arm (a block, a closure or a movement inside it returns for itself).
+/// Whether a body hands a value back: a `return` at its own level, in an
+/// `if` arm or in a write's refusal handler (a block, a closure or a movement
+/// inside it returns for itself).
 pub fn body_returns(statements: &[Statement]) -> bool {
     statements.iter().any(|statement| match statement {
         Statement::Return(_) => true,
         Statement::If(s) => s.arms.iter().any(|arm| body_returns(&arm.body)) || s.else_arm.as_ref().is_some_and(|e| body_returns(&e.body)),
+        Statement::Write(s) => handler_returns(&s.write),
+        Statement::Assign(s) => matches!(&s.value, RValue::Write { write } if handler_returns(write)),
         _ => false,
     })
+}
+
+fn handler_returns(write: &movement_parser::ast::WriteExpression) -> bool {
+    write.refused.as_ref().is_some_and(|handler| body_returns(&handler.body))
 }
 
 fn kind_name(kind: CombinatorKind) -> &'static str {

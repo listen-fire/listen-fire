@@ -170,6 +170,13 @@ pub const UNTYPED_BINDING: &str = "MOV_INTERNAL_UNTYPED_BINDING";
 pub const WRITE_POSITION_NO_UPDATE: &str = "MOV_WRITE_POSITION_NO_UPDATE";
 pub const WRITE_POSITION_UNIQUE: &str = "MOV_WRITE_POSITION_UNIQUE";
 pub const WRITE_BIND_RETIRED: &str = "MOV_WRITE_BIND_RETIRED";
+/// `else (why) { … }` on a write no system can refuse: its record type
+/// declares no refusal, nothing describes it, or it goes into a graph the run built.
+pub const WRITE_REFUSAL_UNDECLARED: &str = "MOV_WRITE_REFUSAL_UNDECLARED";
+/// `else (why) { … }` on a write passed straight into a call.
+pub const WRITE_REFUSAL_IN_CALL: &str = "MOV_WRITE_REFUSAL_IN_CALL";
+/// `else (why) { … }` on a write whose record may be one of several types.
+pub const WRITE_REFUSAL_TYPE_UNKNOWN: &str = "MOV_WRITE_REFUSAL_TYPE_UNKNOWN";
 pub const UNKNOWN_POSITION: &str = "MOV_UNKNOWN_POSITION";
 pub const UNKNOWN_TYPE_NAME: &str = "MOV_UNKNOWN_TYPE_NAME";
 /// `type A = <B[]>` and `type B = <A>`: an alias that names itself.

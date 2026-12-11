@@ -377,6 +377,7 @@ impl Scan<'_> {
             }
             RValue::Write { write } => {
                 self.visit_write(&write.target, &write.fields, &write.unique_by, scope);
+                self.visit_refusal_handler(write, scope);
                 self.write_handle(&write.target, scope)
             }
             RValue::Match { r#match } => {
@@ -457,6 +458,13 @@ impl Scan<'_> {
         }
     }
 
+    /// A write's `else (why) { … }` walks as an `if`'s `else` does.
+    fn visit_refusal_handler(&mut self, write: &movement_parser::ast::WriteExpression, scope: &Scope) {
+        if let Some(handler) = &write.refused {
+            self.walk(&handler.body, scope);
+        }
+    }
+
     fn walk(&mut self, statements: &[Statement], outer: &Scope) {
         let mut scope = outer.clone();
         for statement in statements {
@@ -478,7 +486,10 @@ impl Scan<'_> {
                     let inner = self.block_scope(&block.block.head, &scope);
                     self.walk(&block.block.body, &inner);
                 }
-                Statement::Write(write) => self.visit_write(&write.write.target, &write.write.fields, &write.write.unique_by, &scope),
+                Statement::Write(write) => {
+                    self.visit_write(&write.write.target, &write.write.fields, &write.write.unique_by, &scope);
+                    self.visit_refusal_handler(&write.write, &scope);
+                }
                 Statement::Match(matching) => self.visit_write(&matching.r#match.target, &matching.r#match.fields, &matching.r#match.unique_by, &scope),
                 Statement::Link(link) => {
                     if let LinkTarget::Match { r#match, .. } = &link.link.to {
@@ -1006,6 +1017,18 @@ mod tests {
         let elsewhere = program(&format!("{SELECT}\n  write sheet-[:Deals]-> {{ Amount: \"1\" }}"));
         let found = checked(&refined(&elsewhere).0, &elsewhere);
         assert_eq!(found.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["MOV_LINKED_UNKNOWN_EDGE"], "the other sheet's table: {found:?}");
+    }
+
+    #[test]
+    fn a_selection_in_a_write_s_refusal_handler_narrows_as_one_in_an_else_does() {
+        let handler = "  y = s-[x:Spreadsheet WHERE x.Owner == \"sales\"]->";
+        for write in ["write", "w = write"] {
+            let source = program(&format!("{SELECT}\n  {write} sheet-[:Companies]-> {{ Name: \"Acme\" }} else (why) {{\n  {handler}\n  }}"));
+            let (schema, _) = refined(&source);
+            let mut found: Vec<String> = map(&schema, "refinements").into_iter().map(|(_, v)| v).collect();
+            found.sort();
+            assert_eq!(found, [r#"Spreadsheet "Other Sheet""#, r#"Spreadsheet "Pipeline Sheet""#], "{write}");
+        }
     }
 
     #[test]

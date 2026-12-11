@@ -356,14 +356,6 @@ impl<'c> Checker<'c> {
         }
     }
 
-    /// A write's `else (why) { … }` parses; the checker reads it from the
-    /// next release step on, and refuses it by name until then.
-    pub(crate) fn refuse_refusal_clause(&mut self, write: &WriteExpression) {
-        if let Some(refused) = &write.refused {
-            self.report(crate::codes::V5_NOT_YET, "handling a refused write is not available yet", refused.span);
-        }
-    }
-
     pub fn report(&mut self, code: &str, message: impl Into<String>, span: Span) {
         self.push(Diagnostic::error(code, message, span));
     }
@@ -557,8 +549,7 @@ impl<'c> Checker<'c> {
             Statement::Movement(movement) => self.check_movement(movement, scope),
             Statement::Listen(listen) => self.check_listen(listen, scope),
             Statement::Write(write) => {
-                self.refuse_refusal_clause(&write.write);
-                self.check_write(&write.write, scope, false);
+                self.check_handled_write(&write.write, scope, false);
             }
             Statement::Match(statement) => {
                 self.check_match(&statement.r#match, scope);
@@ -693,12 +684,11 @@ impl<'c> Checker<'c> {
                 return self.check_call_rvalue(call, scope, span);
             }
             RValue::Write { write } => {
-                self.refuse_refusal_clause(write);
-                let handle = self.check_write(write, scope, name.is_some());
+                let handled = self.check_handled_write(write, scope, name.is_some());
                 if name.is_some() && !matches!(write.target, WriteTarget::Position { .. }) {
-                    self.note_written_entry(write.span, handle.as_ref());
+                    self.note_written_entry(write.span, handled.written.as_ref());
                 }
-                return Bound::on_node_plane(handle);
+                return Bound::on_node_plane(handled.answer);
             }
             RValue::Match { r#match } => {
                 self.check_match(r#match, scope);
@@ -1322,11 +1312,13 @@ impl<'c> Checker<'c> {
         }
     }
 
-    pub(crate) fn check_write(&mut self, write: &WriteExpression, scope: ScopeId, is_bound: bool) -> Option<crate::types::Position> {
+    pub(crate) fn check_write(&mut self, write: &WriteExpression, scope: ScopeId, is_bound: bool) -> crate::families::writes::WriteLanded {
         if let Some(by_member) = self.scopes_by_member(&write.target, scope) {
-            let handles = self.every_member(&by_member, |checker, own| checker.check_write_once(write, own, is_bound));
-            let landed: Vec<Position> = handles.into_iter().collect::<Option<_>>()?;
-            return crate::types::unions::join_positions(&landed.iter().collect::<Vec<_>>()).map(|joined| joined.position);
+            let landed = self.every_member(&by_member, |checker, own| checker.check_write_once(write, own, is_bound));
+            let into_run_graph = landed.iter().any(|one| one.into_run_graph);
+            let handles: Option<Vec<Position>> = landed.into_iter().map(|one| one.handle).collect();
+            let handle = handles.and_then(|handles| crate::types::unions::join_positions(&handles.iter().collect::<Vec<_>>()).map(|joined| joined.position));
+            return crate::families::writes::WriteLanded { handle, into_run_graph };
         }
         self.check_write_once(write, scope, is_bound)
     }
@@ -1430,7 +1422,7 @@ impl<'c> Checker<'c> {
         answers
     }
 
-    fn check_write_once(&mut self, write: &WriteExpression, scope: ScopeId, is_bound: bool) -> Option<crate::types::Position> {
+    fn check_write_once(&mut self, write: &WriteExpression, scope: ScopeId, is_bound: bool) -> crate::families::writes::WriteLanded {
         self.check_target(&write.target, scope);
         // A `bind` is refused whole (MOV_WRITE_BIND_RETIRED, the writes family's).
         // Each field's value is checked where the rules reach its line
@@ -1696,7 +1688,7 @@ fn until_bound(returns: &crate::types::position::ReturnShape) -> Bound {
 
 /// `terminates` (checker/flow.ts): every path through the list leaves it —
 /// an `ERROR`, a `return`, or an `if` whose every arm and `else` leave.
-fn terminates(statements: &[Statement]) -> bool {
+pub(crate) fn terminates(statements: &[Statement]) -> bool {
     terminates_with(statements, true)
 }
 

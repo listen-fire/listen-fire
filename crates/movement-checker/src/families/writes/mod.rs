@@ -19,8 +19,10 @@ mod identity;
 pub mod literals;
 mod answer_shape;
 mod link;
+mod refusals;
 
 pub use link::LinkVerb;
+pub(crate) use refusals::WriteLanded;
 
 use movement_parser::ast::{
     FieldEntry, FieldWriteMode, MatchExpression, PathHead, PathRoot, Span, UniqueClause, WriteExpression, WriteSpread, WriteTarget,
@@ -168,13 +170,14 @@ impl Checker<'_> {
 
     // ── write ──
 
-    /// `checkWrite`, the rules half: returns the handle the write hands back.
-    pub fn check_write_rules(&mut self, write: &WriteExpression, scope: ScopeId, is_bound: bool) -> Option<Position> {
+    /// `checkWrite`, the rules half: the handle the write hands back, and
+    /// whether it goes into a graph the run built.
+    pub(crate) fn check_write_rules(&mut self, write: &WriteExpression, scope: ScopeId, is_bound: bool) -> WriteLanded {
         let spread_lines = self.expand_write_spreads(write, scope);
         let mut fields: Vec<Field> = write.fields.iter().map(Field::authored).collect();
         fields.extend(spread_lines);
         if self.refuse_shape_write(write, &fields, scope) {
-            return None;
+            return WriteLanded { handle: None, into_run_graph: false };
         }
         let mut root: Option<WritableRootSchema>;
         let mut root_description = "the write target".to_string();
@@ -405,7 +408,8 @@ impl Checker<'_> {
                 Severity::Warning,
             );
         }
-        if position_write && !local { self.position_write_result(handle, root.as_ref()) } else { handle }
+        let handle = if position_write && !local { self.position_write_result(handle, root.as_ref()) } else { handle };
+        WriteLanded { handle, into_run_graph: local }
     }
 
     /// `refuseShapeWrite`: a write rooted at a node declaration.

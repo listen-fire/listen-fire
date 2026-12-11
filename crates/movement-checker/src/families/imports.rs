@@ -127,7 +127,17 @@ fn file_import_statements<'p>(statements: &'p [Statement], out: &mut Vec<(&'p Im
                     file_import_statements(&else_arm.body, out);
                 }
             }
+            Statement::Write(w) => {
+                if let Some(handler) = &w.write.refused {
+                    file_import_statements(&handler.body, out);
+                }
+            }
             Statement::Assign(a) => match &a.value {
+                RValue::Write { write } => {
+                    if let Some(handler) = &write.refused {
+                        file_import_statements(&handler.body, out);
+                    }
+                }
                 RValue::Block { block } => file_import_statements(&block.body, out),
                 RValue::Closure { closure } => file_import_statements(&closure.body, out),
                 RValue::Combinator { combinator } => arm_bodies(Some(combinator), out),
