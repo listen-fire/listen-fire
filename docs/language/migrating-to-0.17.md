@@ -356,7 +356,7 @@ In 0.16 `d.Year`, with `d` a date, checked clean and the checker did not know wh
 
 - A text, a number or a true/false value keeps its code, `MOV_TEXT_HAS_NO_FIELDS`. A date, a date and time and a file have the new code, `MOV_VALUE_HAS_NO_FIELDS`.
 - A list has the fields its members have. A list of records reads each record's field, and a list of values has none.
-- `monster.Born.Year` was refused before as a read through a field (`MOV_READ_THROUGH_FIELD`), whose message said to name the field first. It is now refused for what the field holds, and the message says to use the value itself.
+- Two reads changed their code. `monster.Born.Year`, read through a date field, and `x.Tags.foo`, read through a list field, drew `MOV_READ_THROUGH_FIELD`, whose message said to name the field first. The first now draws `MOV_VALUE_HAS_NO_FIELDS` and the second `MOV_TEXT_HAS_NO_FIELDS`: each is refused for what the field holds, and the message says to use the value itself.
 - `upgrade` rewrites nothing. The read never gave a value, so write what the program means by hand. The refusal holds the pin.
 
 ## 17. The record before a write holds one record or none
