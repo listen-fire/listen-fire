@@ -219,19 +219,18 @@ pub fn refuse_record_key(typing: &mut Typing, operand: &Expression, index: &Expr
 }
 
 /// `AT` off one record by a position (`s[0]`, `s` a walk that holds one
-/// record or none): a record is no list, so the pick is always absent. True
-/// when it refused the read, which then has no type.
-pub fn refuse_record_index(typing: &mut Typing, operand: &Expression, operand_ty: Option<&Ty>, index_ty: Option<&Ty>) -> bool {
+/// record or none): the read is no list, so there is no position to pick.
+/// True when it refused the read, which then has no type.
+pub fn refuse_record_index(typing: &mut Typing, operand_ty: Option<&Ty>, index_ty: Option<&Ty>) -> bool {
     let (Some(operand_ty), Some(Ty::Number)) = (operand_ty, index_ty.map(strip_absent)) else { return false };
     if !matches!(strip_absent(operand_ty), Ty::Record(_)) {
         return false;
     }
-    let name = quote_name(typing.bare_name_of(operand).unwrap_or("r"));
     typing.report(
         codes::AT_RECORD_KEY,
         format!(
-            "{name}[0] picks a member of a list, and this {} a record — a record is no list, so the pick is always absent. Use the record as it is ({name}), and read a field off it with ?. where it may be absent ({name}?.`Name`)",
-            if is_maybe_absent(Some(operand_ty)) { "may be" } else { "is" }
+            "a pick by position ([0]) takes a member of a list, and this {} — not a list, so there is no position to pick. Use the record as it is, and read a field off it with ?. where it may be absent (?.`Name`)",
+            if is_maybe_absent(Some(operand_ty)) { "holds one record or none" } else { "is one record" }
         ),
     );
     true
