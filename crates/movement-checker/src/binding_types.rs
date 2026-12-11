@@ -489,7 +489,11 @@ impl Checker<'_> {
             // is refused where it is written (`check_union_type`,
             // `report_param_position`).
             ParamTypeRef::Union(union) => {
-                let members: Option<Vec<Position>> = union.members.iter().map(|member| self.position_from_type_ref(member, scope)).collect();
+                let member_position = |member: &TypeRef| match self.declared_plane_in(&member.graph, scope).filter(|_| member.hops_raw.is_none() && member.position.is_none()) {
+                    Some(plane) => plane.pos.map(|pos| *pos).filter(|pos| !matches!(pos, Position::MaybeEmpty(_))),
+                    None => self.position_from_type_ref(member, scope),
+                };
+                let members: Option<Vec<Position>> = union.members.iter().map(member_position).collect();
                 let joined = members.and_then(|members| crate::types::unions::join_positions(&members.iter().collect::<Vec<_>>()));
                 PlaneType { pos: joined.map(|joined| Box::new(joined.position)), field: None }
             }
@@ -503,7 +507,7 @@ impl Checker<'_> {
 
     /// The type a `type` declaration names, on either plane: an alias may
     /// name a record.
-    fn declared_plane_in(&self, name: &str, scope: ScopeId) -> Option<PlaneType> {
+    pub(crate) fn declared_plane_in(&self, name: &str, scope: ScopeId) -> Option<PlaneType> {
         match self.scopes.resolve(scope, name) {
             Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Type => match self.aliases.get(&id) {
                 Some((written, declared_in)) => Some(self.plane_type_of(written, *declared_in)),
@@ -756,6 +760,23 @@ fn names_in_value(value: &ValueType, names: &mut Vec<String>) {
             params.iter().filter_map(|param| param.type_.as_ref()).for_each(|type_| names_in_type(type_, names));
             names_in_type(returns, names);
         }
+    }
+}
+
+/// Why the alias `name`, of `plane`, cannot be a union's member: its type
+/// written in place could not be one either. None for a record type, and
+/// for an alias with no type (refused where it is declared).
+pub(crate) fn alias_member_refusal(name: &str, plane: &PlaneType) -> Option<String> {
+    match (plane.pos.as_deref(), &plane.field) {
+        (Some(Position::MaybeEmpty(of)), _) => Some(format!(
+            "'{name}' names a record that may be absent ({}), and a union type's members are records — write the record in the union, and '| null' once at its end ('<crm-[:Memo]-> | crm-[:Remark]-> | null>')",
+            describe_position(of)
+        )),
+        (Some(_), _) | (None, None) => None,
+        (None, Some(Ty::Enum { .. })) => Some(format!(
+            "'{name}' is a value type, and a union type's members are records ('<crm-[:Memo]-> | crm-[:Remark]->>') — a closed set of values is declared as its own type (`type Stage = <\"A\" | \"B\">`)"
+        )),
+        (None, Some(value)) => Some(format!("'{name}' names {}, a value, and a union type's members are records ('<crm-[:Memo]-> | crm-[:Remark]->>')", spell_type(value))),
     }
 }
 

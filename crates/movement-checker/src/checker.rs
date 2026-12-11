@@ -1189,8 +1189,12 @@ impl<'c> Checker<'c> {
     fn check_union_type(&mut self, union: &movement_parser::ast::UnionTypeRef, scope: ScopeId) {
         for member in &union.members {
             if member.position.is_none() && member.hops_raw.is_none() {
-                let declared = matches!(self.scopes.resolve(scope, &member.graph), Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Type);
-                if declared || SCALAR_TYPE_NAMES.contains(&member.graph.as_str()) {
+                // An alias of a record type is that type written in place.
+                if let Some(refusal) = self.declared_plane_in(&member.graph, scope).and_then(|plane| crate::binding_types::alias_member_refusal(&member.graph, &plane)) {
+                    self.report(crate::codes::UNKNOWN_TYPE_NAME, refusal, member.span);
+                    continue;
+                }
+                if SCALAR_TYPE_NAMES.contains(&member.graph.as_str()) {
                     let message = format!(
                         "'{}' is a value type, and a union type's members are records ('<crm-[:Memo]-> | crm-[:Remark]->>') — a closed set of values is declared as its own type (`type Stage = <\"A\" | \"B\">`)",
                         member.graph

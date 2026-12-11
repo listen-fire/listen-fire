@@ -305,12 +305,27 @@ impl<'p> DeclaringFile<'p> {
             // A record is held to the union whole, as the checker holds a
             // call's argument; a value, to the nodes among its members.
             ParamTypeRef::Union(union) => {
-                let records: Vec<&TypeRef> = union.members.iter().filter(|member| member.hops_raw.is_some()).collect();
-                let nodes = union.members.iter().filter(|member| member.hops_raw.is_none()).map(|member| self.wanted_name(&member.graph, None));
+                let members = self.union_members(&union.members, 0);
+                let records: Vec<&TypeRef> = members.iter().copied().filter(|member| member.hops_raw.is_some()).collect();
+                let nodes = members.iter().filter(|member| member.hops_raw.is_none()).map(|member| self.wanted_name(&member.graph, None));
                 let record = (!records.is_empty()).then(|| self.wanted_record(&records, checked));
                 Wanted::AnyOf(record.into_iter().chain(nodes).collect())
             }
         }
+    }
+
+    /// A union's members, each alias read as its type written in place: a
+    /// record by path, or another union's members (as the checker reads them).
+    fn union_members<'u>(&'u self, members: &'u [TypeRef], depth: usize) -> Vec<&'u TypeRef> {
+        let mut out = Vec::new();
+        for member in members {
+            match self.scope.alias(&member.graph).filter(|_| member.hops_raw.is_none() && depth < 16) {
+                Some(ParamTypeRef::Name(aliased)) => out.extend(self.union_members(std::slice::from_ref(aliased), depth + 1)),
+                Some(ParamTypeRef::Union(aliased)) if aliased.nullable != Some(true) => out.extend(self.union_members(&aliased.members, depth + 1)),
+                _ => out.push(member),
+            }
+        }
+        out
     }
 
     fn wanted_value(&self, value: &ValueType) -> Wanted {
@@ -835,6 +850,20 @@ mod tests {
             let [place, alias] = [in_place, aliased].map(|source| fits(source, "Decide", &[object(arrived.clone())]));
             assert_eq!(place.is_ok(), fit, "{arrived}: {place:?}");
             assert_eq!(format!("{alias:?}"), format!("{place:?}"), "{arrived}");
+        }
+    }
+
+    /// A union's member written as an alias of a record type is judged as
+    /// the record type written in place.
+    #[test]
+    fn a_union_member_written_as_an_alias_is_the_record_in_place() {
+        let source = |member: &str| format!("{CHAT}crm = connect chat using team\ntype Co = <crm-[:Company]->>\ntype Co2 = <Co>\nfunction Decide(c: <{member} | crm-[:Channel]->>) {{\n}}\n");
+        for arrived in ["Company", "Channel", "Deal"] {
+            let place = fits(&source("crm-[:Company]->"), "Decide", &[record("crm", "team", arrived)]);
+            assert_eq!(place.is_ok(), arrived != "Deal", "{arrived}: {place:?}");
+            for alias in ["Co", "Co2"] {
+                assert_eq!(format!("{:?}", fits(&source(alias), "Decide", &[record("crm", "team", arrived)])), format!("{place:?}"), "{alias} {arrived}");
+            }
         }
     }
 

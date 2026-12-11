@@ -60,3 +60,20 @@ fn an_is_test_reads_an_alias_as_its_type_written_in_place() {
         assert!(found.len() == 1 && found[0].starts_with(&format!("MOV_UNKNOWN_TYPE_NAME 'T' names {named}")) && found[0].contains("IS tests what record a value is"), "{alias}: {found:?}");
     }
 }
+
+/// A union's member may be an alias of a record type, as the record type
+/// written in place may be; an alias of anything else is refused naming
+/// what it names.
+#[test]
+fn a_union_takes_an_alias_of_a_record_where_it_takes_the_record_in_place() {
+    let union = |member: &str| crm_errors(&format!("function f(x: <{member} | c-[:People]->>) {{\n  return 1\n}}\nfunction g(y: <c-[:Company]->>) {{\n  return f(y)\n}}\n"));
+    assert_eq!(union("c-[:Company]->"), Vec::<String>::new());
+    for alias in ["Co", "Co2", "Dl"] {
+        assert_eq!(union(alias), union(if alias == "Dl" { "Deal" } else { "c-[:Company]->" }), "{alias}");
+    }
+    for (alias, said) in [("<number>", "'T' names number"), ("<{ a: number }>", "'T' names { a: number }"), ("<c-[:Company]-> | null>", "'T' names a record that may be absent"), ("<\"A\" | \"B\">", "a closed set of values is declared as its own type")] {
+        let found = crm_errors(&format!("type T = {alias}\nfunction f(x: <T | c-[:People]->>) {{\n  return 1\n}}\n"));
+        assert!(found.len() == 1 && found[0].starts_with("MOV_UNKNOWN_TYPE_NAME") && found[0].contains(said), "{alias}: {found:?}");
+        assert_eq!(found[0].contains("type Stage"), alias.starts_with("<\""), "{alias}: {found:?}");
+    }
+}
