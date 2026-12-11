@@ -106,6 +106,7 @@ A program that connects this module as `weather` reads its cities with `weather-
 - `listEntryPoints` lists the collections a program can start from: here, `Cities`.
 - `describe` gives each kind of record its fields and links: the top record links to the cities, and a city has a name and a temperature.
 - `getRelated` fetches the cities, every page of them, with the token from the credential the program connects with.
+- A service that holds thousands of records is better read a page at a time: add `iterateRelatedPage`, and declare the order its pages come in on the edge (`naturalOrder`, on a number, a date or a date and time). Then a program that asks for the first five by that order makes one call, not every page. The module must return its pages in that declared order, and must take a `limit` only when it applied every test of the program's `WHERE` exactly.
 - `retryingFetch` sends a request again when the service asks the module to slow down or fails for a moment.
 - `CredentialRefusedError` tells listen-fire the service refused the token.
 - `baseUrlOverride` is the address given with `--base-url`, in place of the service's own. When you test the module, it is the fake's address.

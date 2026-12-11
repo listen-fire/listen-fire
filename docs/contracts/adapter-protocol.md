@@ -593,7 +593,14 @@ Listen-Fire's credential or construction args.
 
 - Every position you return must name its `recordType`; a typeless one is rejected.
 - `where`, `orderBy` and `limit` may arrive as hints. You may ignore them;
-  Listen-Fire applies them again.
+  Listen-Fire applies them again. If you apply one, hold to these:
+  - Take the `limit` only when you applied every test exactly. Where you
+    could not, answer more records than the `limit`; Listen-Fire cuts.
+  - Never apply a test more narrowly than the program wrote it. A record you
+    leave out is a record the program never sees.
+  - A module read page by page returns its pages in the order the edge
+    declares (`naturalOrder`), and Listen-Fire may stop asking before the
+    last page.
 - For a large collection, implement [`iterateRelatedPage`](#paging) too.
 
 ### createRecord
@@ -1950,6 +1957,10 @@ A module built with the module kit may be compiled to a WebAssembly component an
 - The first call has no `cursor`. Return `nextCursor` while more remain and
   omit it on the last page.
 - The cursor is any JSON value you like. Listen-Fire echoes it back unchanged.
+- Listen-Fire stops asking for pages once a walk has the records its `limit`
+  asks for, when the walk has no `orderBy` or its `orderBy` is the edge's
+  declared `naturalOrder` on a number, a date or a date and time. Your pages
+  must come in that order, whether or not you were sent the `limit`.
 - Returning the same cursor you were given fails the walk (it would never
   end), and so does a walk past 10,000 pages.
 - Refuse a cursor you did not mint with `bad_request` (not retryable). On

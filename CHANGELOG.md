@@ -38,6 +38,8 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Changed
 
+- A walk the engine limits stops asking a module for pages once it has the records its `LIMIT` needs. It does so only when all of these hold: the module reads page by page (`iterateRelatedPage`); the `LIMIT` is a finite number, zero or more; and the walk has no `ORDER BY`, or its `ORDER BY` is the edge's declared natural order, the same field and the same direction, on a number, a date or a date and time. It stops whether or not the `LIMIT` was sent to the module. No answer changes: the walk answers what reading every page answers. No bundled module is read page by page yet, so bundled walks cost what they cost in 0.17.0. A module that reads page by page must return its pages in the order its edge declares.
+- A recorded run's trace says how many pages a walk read: the walk's `block` entry gains `pages` when its module is read page by page, and `listen-fire runs show` prints it (`read in 1 page`).
 - A timestamp as Postgres prints it, `2026-03-12 10:00:30+01` (an offset of hours alone), was read as its date and nothing else: `DateTime.parse` answered midnight, and a sort, a total or a comparison found no instant in it. It is now read as the instant, the same as `2026-03-12T10:00:30+01:00`.
 - A break in a patch: a list whose members may be absent, such as `[1, null, 3]`, no longer fits `<number[]>` in a typed variable, an argument or a `return`. 0.17.0 took it, though the engine already refused it as a fired run's argument. Declare `<(number | null)[]>`, or keep the members that are present, `filter(xs, (x) => x != null)`. It is narrow: no program in this repository or its examples wrote one, and a write's field and a module function's argument still take it.
 
