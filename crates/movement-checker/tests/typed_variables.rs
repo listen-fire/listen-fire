@@ -141,3 +141,43 @@ fn a_typed_variable_at_file_scope() {
     let found = found("s: <S> = \"Seed\"\nfunction m() {\n  write c-[:Companies]-> { Stage: s }\n}\n");
     assert!(found.is_empty(), "{found:#?}");
 }
+
+/// The record before a write (`company-[:@old]->`) holds one record or none.
+const WRITTEN: &str = "  company = write c-[:Companies]-> { Name: \"x\" }\n";
+
+/// A declared type never says "or none": `| null` is refused on a variable's
+/// type, as on a parameter's. So the record before a write is named without
+/// a type, or tested first and then typed.
+#[test]
+fn a_typed_variable_holding_the_record_before_a_write() {
+    assert_eq!(codes(&format!("{WRITTEN}  was: <c-[:Companies]->> = company-[:@old]->")), ["MOV_BINDING_TYPE"]);
+    let source = format!("{HEAD}function m() {{\n{WRITTEN}  was: <c-[:Companies]-> | null> = company-[:@old]->\n}}\n");
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    assert!(check_source(&source, &CatalogSnapshot::load(CRM).unwrap(), options).is_err(), "'| null' is no variable's type");
+    assert_eq!(codes(&format!("{WRITTEN}  was = company-[:@old]->\n  write c-[:Companies]-> {{ Stage: was?.Stage ?? \"Seed\" }}")), CLEAN);
+    assert_eq!(codes(&format!("{WRITTEN}  was = company-[:@old]->\n  if (was == null) {{ fail(\"created\") }}\n  w: <c-[:Companies]->> = was")), CLEAN);
+}
+
+/// The old record's stage is an option of the field's own choices, and the
+/// default a written choice: the fallback fits the field.
+#[test]
+fn the_old_record_s_option_with_a_written_default_fits_the_field() {
+    assert_eq!(codes(&format!("{WRITTEN}  write c-[:Companies]-> {{ Stage: company-[:@old]->?.Stage ?? \"Seed\" }}")), CLEAN);
+    assert_eq!(codes(&format!("{WRITTEN}  write c-[:Companies]-> {{ Stage: company-[:@old]->?.Stage ?? \"Bogus\" }}")), ["MOV_ENUM_UNKNOWN_VALUE"]);
+}
+
+/// Into a typed variable the same fallback is refused: the written choice
+/// after `??` loses its choice where the left may be absent. This is a gap,
+/// not a rule (it holds off any record that may be absent, `o = only(…)`,
+/// not only the record before a write); when it is fixed the first
+/// assertion is clean. Meanwhile an author tests the record first.
+#[test]
+fn the_old_record_s_option_with_a_written_default_in_a_typed_variable() {
+    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Companies]->.Stage> = company-[:@old]->?.Stage ?? \"Seed\"")), ["MOV_BRAND_REQUIRED"]);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Companies]->.Stage> = o?.Stage ?? \"Seed\""), ["MOV_BRAND_REQUIRED"]);
+    assert_eq!(
+        codes(&format!("{WRITTEN}  was = company-[:@old]->\n  s: <c-[:Companies]->.Stage> = was == null ? \"Seed\" : was.Stage\n  write c-[:Companies]-> {{ Stage: s }}")),
+        CLEAN
+    );
+    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Companies]->.Stage> = company-[:@old]->?.Stage")), ["MOV_BINDING_TYPE"]);
+}
