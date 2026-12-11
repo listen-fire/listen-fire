@@ -127,7 +127,7 @@ export const CONCEPTS: readonly FrontEntry[] = [
   {
     anchor: 'identity',
     title: 'A write creates or updates, by identity',
-    text: '`unique by (…)` names the fields that make it the same record, so a repeat updates. Match a strong key first, then a fuzzy name as a second `unique by` line (lines are OR). A line missing its key is skipped; never skip the record. Write related records off the parent\'s handle. `-[:@old]->` is the record a write found, empty when it created.',
+    text: '`unique by (…)` names the fields that make it the same record, so a repeat updates. Match a strong key first, then a fuzzy name as a second `unique by` line (lines are OR). A line missing its key is skipped; never skip the record. Write related records off the parent\'s handle. `-[:@old]->` is the record a write found, or none when it created one.',
     example: {
       body: 'co = write crm-[:Companies]-> { unique by (Name), Name: m.Subject }\nwrite co-[:Team]-> {\n  unique by (Email)\n  unique by (FUZZY Name)\n  Email: m.From\n  Name: m.From\n}',
     },

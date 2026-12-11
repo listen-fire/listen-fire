@@ -593,6 +593,11 @@ fn placed_absent_read_fixes(slot: &movement_parser::ast::ExprSlot, diagnostics: 
         let Some(i) = found else { continue };
         taken[i] = true;
         let (object, name, _) = reads[i];
+        // A read through the record before a write is mended by hand, never
+        // by `upgrade` (the 0.17 ruling: the less rewritten unasked, the better).
+        if matches!(object, movement_parser::tree::MExpr::Path { hops, .. } if hops.iter().any(|hop| is_artificial_edge(&hop.label.text))) {
+            continue;
+        }
         let Some(dot) = (object.at().end..name.at.start).rev().find(|&u| units[u] == u16::from(b'.')) else { continue };
         let span = crate::families::calls::span_of_extent(slot, movement_parser::tree::At { start: dot, end: dot });
         diagnostic.fix = Some(serde_json::json!({ "edits": [{ "span": span, "text": "?" }], "safe": true }));

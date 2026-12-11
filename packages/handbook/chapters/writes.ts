@@ -25,24 +25,24 @@ company = write crm-[:Companies]-> {
 
 ### what-the-write-did
 
-A handle reaches the record as it stood before the write through the engine-made edge \`-[:@old]->\`, so a later message can say what the write did:
+A handle reaches the record as it stood before the write through the engine-made edge \`-[:@old]->\`, which holds one record or none, so a later message can say what the write did:
 
 \`\`\`
-was     = first(company-[:@old]->)
+was     = company-[:@old]->
 verb    = was == null ? "Added" : "Updated"
 changed = was != null && was.Domains != company.Domains
 \`\`\`
 
 | The write | \`company-[:@old]->\` |
 |---|---|
-| created the record | empty, so \`first\` is null |
+| created the record | none, so \`was\` is null |
 | matched an existing record | a snapshot: a distinct position holding the values as they stood, with the fields the lookup fetched and every field this write set |
 | matched, every \`?:\` declined | a snapshot: same values, still its own position |
 
 - A write off a record found earlier (\`x = write c { … }\` on a traversal's landing or a matched record) is a write handle too: \`x-[:@old]->\` carries the fields the walk fetched plus those written.
-- \`write org { … }\` updates the record \`org\` names, and \`org\` reads the new values afterwards; \`x = write org { … }\` names the same record as \`org\`. After a second write, \`org-[:@old]->\` is the handle as it stood before that write, with its own \`@old\`: \`prev = first(org-[:@old]->)\`, then \`first(prev-[:@old]->)\`, two steps because a hop off a call inside a formula does not parse.
+- \`write org { … }\` updates the record \`org\` names, and \`org\` reads the new values afterwards; \`x = write org { … }\` names the same record as \`org\`. After a second write, \`org-[:@old]->\` is the handle as it stood before that write, with its own \`@old\`: \`org-[:@old]->-[:@old]->\` is the record before the first write.
 - So \`exists(org-[:@old]->)\` after a second write is always true. To know whether a write created the record, read the walk right after that write, or walk the chain.
-- Under \`dryRun\` every write that matched, an in-place \`write org { … }\` included, lands the walk on the handle itself (\`first(org-[:@old]->) == org\`), since nothing is written; a dry-run create has an empty walk.
+- Under \`dryRun\` every write that matched, an in-place \`write org { … }\` included, lands the walk on the handle itself (\`org-[:@old]-> == org\`), since nothing is written; a dry-run create lands on none.
 - A field this write did not set with \`:\` reads off the handle as the record was found.
 - \`@\` is reserved for engine-made edges. \`created\` and \`committed\` are not fields of a handle; \`committed\` is a fact of the run log.
 

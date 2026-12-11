@@ -87,9 +87,10 @@ fn walk_starts_with_old_edge(expr: &Expression) -> bool {
 }
 
 /// Where a read off a record in a graph starts: one record (the event, a
-/// record a walk landed on), which a walk off counts by its edges, or a
-/// place a walk off holds many from (a graph's collections, a write's
-/// handle, as the checker types them).
+/// record a walk landed on, a handle whose type the catalog describes),
+/// which a walk off counts by its edges, or a place a walk off holds many
+/// from (a graph's collections, a handle of a type the catalog does not
+/// describe, as the checker types them).
 enum Start {
     One(Rc<Landed>),
     Many(Rc<Landed>),
@@ -263,10 +264,15 @@ impl Run<'_> {
                     self.read_adapter(expr, name, &format!("the '{name}' graph"), Start::Many(start), scope, span).await
                 }
                 Binding::Handle(handle) => {
+                    // A handle is one record: a walk off it is counted by its
+                    // edges, as off the type the catalog describes it as.
+                    let schema = handle.graph.schema.as_ref();
+                    let described = crate::write::position_type(schema, &handle.target_type).map(str::to_string);
                     // `-[:@old]->` is answered from the handle itself; past it,
                     // the walk goes on from the record it landed on, as any
                     // walk off a landing does.
                     if walk_starts_with_old_edge(expr) {
+                        let holds = crate::edge_count::walk_holds(schema, described.as_deref(), steps);
                         let exists = exists_terminal(expr, name, true)?;
                         let subject = vec![Binding::Handle(handle)];
                         if let Some((hops, where_)) = exists
@@ -280,11 +286,15 @@ impl Run<'_> {
                             let found = self.exists(hops, where_, reached, scope, span).await?;
                             return Ok(Evaluated { value: Js::Bool(found), prov: none() });
                         }
-                        return self.read_landings(expr, reached, name, "a write handle").await;
+                        if holds == WalkHolds::Many {
+                            return self.read_landings(expr, reached, name, "a write handle").await;
+                        }
+                        return self.read_landing(expr, reached, name, "a write handle").await;
                     }
                     if !steps.is_empty() || exists_terminal(expr, name, true)?.is_some() {
                         let (start, _) = self.walk_start(name, &Binding::Handle(handle)).await?;
-                        return self.read_adapter(expr, name, "a write handle", Start::Many(start), scope, span).await;
+                        let start = if described.is_some() { Start::One(start) } else { Start::Many(start) };
+                        return self.read_adapter(expr, name, "a write handle", start, scope, span).await;
                     }
                     let field = direct_field(expr, name, "a write handle")?;
                     self.binding_field(&Binding::Handle(handle), field).map_err(|e| Failure::of_eval(e, ""))
@@ -556,6 +566,27 @@ impl Run<'_> {
 
     /// `readLandings`: the records themselves (a value landing as its
     /// value), or each one's field, as a list.
+    /// `read_landings` over a walk that holds one record or none: the
+    /// record, or its field, or absent where it reached none. At most one is
+    /// reached: the record before a write is one, and each hop after it held
+    /// its edge to its count as it fetched.
+    async fn read_landing(&self, expr: &Expression, landed: Vec<Binding>, name: &str, what: &str) -> Result<Evaluated, Failure> {
+        let (_, terminal) = parts(expr);
+        let Some((field, members)) = read_terminal(terminal) else {
+            return Err(unsupported(&format!("this read shape on {what} ('{name}')")));
+        };
+        let Some(one) = landed.into_iter().next() else { return Ok(Evaluated { value: Js::Null, prov: none() }) };
+        if field == POSITION_SENTINEL && members.is_empty() {
+            let origins = self.entity_origins(&one)?;
+            let value = match one {
+                Binding::Value(value) => value.value,
+                other => record::held(other),
+            };
+            return Ok(Evaluated { value, prov: Prov::Built(Trail { origins, direct: None }) });
+        }
+        Ok(read_on(self.landing_field(&one, field, name).await?, &members))
+    }
+
     async fn read_landings(&self, expr: &Expression, landed: Vec<Binding>, name: &str, what: &str) -> Result<Evaluated, Failure> {
         let (_, terminal) = parts(expr);
         let Some((field, members)) = read_terminal(terminal) else {

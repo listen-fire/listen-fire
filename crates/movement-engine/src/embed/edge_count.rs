@@ -501,29 +501,63 @@ fn mixed_rows() -> Vec<Row> {
     ]
 }
 
-/// The record before a write (`-[:@old]->`): none after a create, the
-/// record as it stood after an update. No edge's count bears on it.
+/// The record before a write (`-[:@old]->`) holds one record or none, as an
+/// edge declared so does: none after a create, the record as it stood after
+/// an update. Each row: what it reads after a create, then after an update.
 fn old_rows() -> Vec<Row> {
-    let one = |lines: &'static str, ty: Option<&'static str>, value: Result<Json, String>| (lines, ty, vec![(Answers::all(1), value)]);
-    vec![
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = h-[:@old]->.Title\n", Some("text[]"), ok(json!([]))),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = u-[:@old]->.Title\n", Some("text[]"), ok(json!(["x"]))),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = only(u-[:@old]->)?.Title\n", Some("text | null"), ok(json!("x"))),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = only(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null)),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = count(u-[:@old]->)\n", Some("number"), ok(json!(1.0))),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = exists(h-[:@old]->)\n", Some("boolean"), ok(json!(false))),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = exists(u-[:@old]->)\n", Some("boolean"), ok(json!(true))),
-        // The record before, picked: none after a create, the record as it
-        // stood after an update.
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  v = first(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null)),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = first(u-[:@old]->)?.Title\n", Some("text | null"), ok(json!("x"))),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = List.last(u-[:@old]->)?.Title\n", Some("text | null"), ok(json!("x"))),
-        one("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = \"${u-[:@old]->.Title}\"\n", Some("text"), Err("refused MOV_TEXT_PART_LIST".into())),
+    let created = "  h = write game-[:notes]-> { Title: \"x\" }\n";
+    let updated = "  h0 = write game-[:notes]-> { Title: \"x\" }\n  h = write h0 { Title: \"y\" }\n";
+    let both = |read: &'static str, ty: Option<&'static str>, after_create: Result<Json, String>, after_update: Result<Json, String>| -> [Row; 2] {
+        let lines = |pre: &str| -> &'static str { Box::leak(format!("{pre}{read}").into_boxed_str()) };
+        [(lines(created), ty, vec![(Answers::all(1), after_create)]), (lines(updated), ty, vec![(Answers::all(1), after_update)])]
+    };
+    let refused = |code: &str| Err(format!("refused {code}"));
+    [
+        both("  v = h-[:@old]->?.Title\n", Some("text | null"), ok(Json::Null), ok(json!("x"))),
+        both("  v = h-[:@old]->.Title\n", Some("text"), refused("MOV_ABSENT_REQUIRED"), refused("MOV_ABSENT_REQUIRED")),
+        both("  v = h-[:@old]->?.Title ?? \"none\"\n", Some("text"), ok(json!("none")), ok(json!("x"))),
+        both("  v = \"${h-[:@old]->?.Title}\"\n", Some("text"), ok(json!("")), ok(json!("x"))),
+        both("  v = h-[:@old]->?.Title == \"x\"\n", Some("boolean"), ok(json!(false)), ok(json!(true))),
+        both("  s = h-[:@old]->\n  v = s?.Title\n", Some("text | null"), ok(Json::Null), ok(json!("x"))),
+        both("  s = h-[:@old]->\n  v = s.Title\n", Some("text"), refused("MOV_ABSENT_REQUIRED"), refused("MOV_ABSENT_REQUIRED")),
+        both("  s = h-[:@old]->\n  if (s == null) { fail(\"created\") }\n  v = s.Title\n", Some("text"), Err("created".into()), ok(json!("x"))),
+        both("  v = count(h-[:@old]->)\n", Some("number"), ok(json!(0.0)), ok(json!(1.0))),
+        both("  v = exists(h-[:@old]->)\n", Some("boolean"), ok(json!(false)), ok(json!(true))),
+        // Picked, as over an edge declared to hold one or none: the record
+        // itself, so each answers as the walk does.
+        both("  v = only(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null), ok(json!("x"))),
+        both("  v = first(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null), ok(json!("x"))),
+        both("  v = List.last(h-[:@old]->)?.Title\n", Some("text | null"), ok(Json::Null), ok(json!("x"))),
+        // A WHERE in its brackets keeps it one or none.
+        both("  v = h-[n:@old WHERE n.Title == \"x\"]->?.Title\n", Some("text | null"), ok(Json::Null), ok(json!("x"))),
+        both("  v = h-[n:@old WHERE n.Title == \"z\"]->?.Title\n", Some("text | null"), ok(Json::Null), ok(Json::Null)),
+        // A block over it runs once or not at all.
+        both("  v = h-[n:@old]-> { return n.Title }\n", Some("text[]"), ok(json!([])), ok(json!(["x"]))),
+        // A list's treatments refuse it as one value.
+        both("  v = map(h-[:@old]->, (n) => n.Title)\n", None, refused("MOV_COLLECTION_OP_NOT_A_COLLECTION"), refused("MOV_COLLECTION_OP_NOT_A_COLLECTION")),
+        both("  v = [...h-[:@old]->?.Title]\n", Some("[...?[]]"), refused("MOV_ABSENT_REQUIRED"), refused("MOV_ABSENT_REQUIRED")),
+        // A pick by position off it was always absent: refused.
+        both("  s = h-[:@old]->\n  v = s[0]\n", Some("Note | null"), refused("MOV_AT_RECORD_KEY"), refused("MOV_AT_RECORD_KEY")),
+        // On past it, the walk is counted by the edges after it: `Site`
+        // holds exactly one, so one or none in all; `Team` many.
+        both("  v = h-[:@old]->-[:Site]->?.Title\n", Some("text | null"), ok(Json::Null), ok(json!("A"))),
+        both("  v = h-[:@old]->-[:Team]->.Title\n", Some("text[]"), ok(json!([])), ok(json!(["A"]))),
+        // The handbook's forms: tested, then read; compared with the handle.
+        both("  was = h-[:@old]->\n  v = was != null && was.Title != h.Title\n", Some("boolean"), ok(json!(false)), ok(json!(true))),
+        both("  v = h-[:@old]-> == h\n", Some("boolean"), ok(json!(false)), ok(json!(false))),
     ]
+    .into_iter()
+    .flatten()
+    .chain([(
+        // Two updates: the record before the first of them, a chain of two.
+        "  h0 = write game-[:notes]-> { Title: \"x\" }\n  h1 = write h0 { Title: \"y\" }\n  h = write h1 { Title: \"z\" }\n  v = [h-[:@old]->?.Title, h-[:@old]->-[:@old]->?.Title]\n",
+        Some("[text | null, text | null]"),
+        vec![(Answers::all(1), ok(json!(["y", "x"])))],
+    )])
+    .collect()
 }
 
-/// `-[:@old]->` read for a field: the checker types it a list, and the run
-/// gives one.
+/// `-[:@old]->` read as the checker types it: one record or none.
 #[test]
 fn the_record_before_a_write_is_read_as_the_checker_types_it() {
     let wrong = disagreements(old_rows());
@@ -719,14 +753,12 @@ fn a_member_absent_on_a_record_is_read_deep_as_it_is_shallow() {
 /// A walk off each kind of record a name can hold one of, over an edge off
 /// that record that holds exactly one (`Site`), one or none (`Spot`) and
 /// many (`Team`). Only the walked edge's count varies; every other edge
-/// answers one note. A record a walk reached, a pick, a block's variable is
-/// one record to the checker, so the walk is counted by its edges. A
+/// answers one note. A record a walk reached, a pick, a block's variable, a
 /// write's handle (a create, a find or create, an update in place) and a
-/// match's are not: the checker types a walk off one as many, and so does
-/// the run; the edge's count is still enforced at the hop.
+/// match's are each one record, so the walk is counted by its edges.
 fn start_rows() -> Vec<Row> {
-    let handle_site = |lines| varying(lines, Some("text[]"), &["Site"], [failed_off("Note", "n1", "Site", 0), ok(json!(["A"])), failed_off("Note", "n1", "Site", 2)]);
-    let handle_spot = |lines| varying(lines, Some("text[]"), &["Spot"], [ok(json!([])), ok(json!(["A"])), failed_off("Note", "n1", "Spot", 2)]);
+    let handle_site = |lines| varying(lines, Some("text"), &["Site"], [failed_off("Note", "n1", "Site", 0), ok(json!("A")), failed_off("Note", "n1", "Site", 2)]);
+    let handle_spot = |lines| varying(lines, Some("text | null"), &["Spot"], [ok(Json::Null), ok(json!("A")), failed_off("Note", "n1", "Spot", 2)]);
     let team = |lines| varying(lines, Some("text[]"), &["Team"], [ok(json!([])), ok(json!(["A"])), ok(json!(["A", "B"]))]);
     let landed = |id: &'static str, lines| varying(lines, Some("text"), &["Site"], [failed_off("Note", id, "Site", 0), ok(json!("A")), failed_off("Note", id, "Site", 2)]);
     let landed_spot = |id: &'static str, lines| varying(lines, Some("text | null"), &["Spot"], [ok(Json::Null), ok(json!("A")), failed_off("Note", id, "Spot", 2)]);
@@ -739,9 +771,11 @@ fn start_rows() -> Vec<Row> {
         handle_site("  h = write game-[:notes]-> { unique by (Title)\n Title: \"x\" }\n  v = h-[:Site]->.Title\n"),
         // An update of a handle in place, and of a record a walk landed on.
         handle_site("  h = write game-[:notes]-> { Title: \"x\" }\n  u = write h { Title: \"y\" }\n  v = u-[:Site]->.Title\n"),
-        varying("  d = monster-[:Den]->\n  u = write d { Title: \"y\" }\n  v = u-[:Site]->.Title\n", Some("text[]"), &["Site"], [failed_off("Note", "note-A", "Site", 0), ok(json!(["A"])), failed_off("Note", "note-A", "Site", 2)]),
+        landed("note-A", "  d = monster-[:Den]->\n  u = write d { Title: \"y\" }\n  v = u-[:Site]->.Title\n"),
+        // Picked off a handle, the one record the edge holds.
+        varying("  h = write game-[:notes]-> { Title: \"x\" }\n  v = first(h-[:Site]->).Title\n", Some("text"), &["Site"], [failed_off("Note", "n1", "Site", 0), ok(json!("A")), failed_off("Note", "n1", "Site", 2)]),
         // A match that found its note, tested first.
-        varying("  f = match game-[:notes]-> { unique by (Title)\n Title: \"match-me\" }\n  if (f == null) { fail(\"no note\") }\n  v = f-[:Site]->.Title\n", Some("text[]"), &["Site"], [failed_off("Note", "found", "Site", 0), ok(json!(["A"])), failed_off("Note", "found", "Site", 2)]),
+        landed("found", "  f = match game-[:notes]-> { unique by (Title)\n Title: \"match-me\" }\n  if (f == null) { fail(\"no note\") }\n  v = f-[:Site]->.Title\n"),
         // A name bound to `only(…)` and to `first(…)`, tested first.
         landed("note-A", "  o = only(monster-[:Lair]->)\n  if (o == null) { fail(\"no lair\") }\n  v = o-[:Site]->.Title\n"),
         landed_spot("note-A", "  o = only(monster-[:Lair]->)\n  if (o == null) { fail(\"no lair\") }\n  v = o-[:Spot]->?.Title\n"),
@@ -1085,8 +1119,8 @@ fn every_producer_of_a_walked_record_reads_it_as_its_landing_type() {
         ("  v = monster-[n:Lair WHERE n-[:Site]->.Title == \"A\"]->.Title\n", "text[]", json!(["A"])),
         ("  v = exists(monster-[n:Lair WHERE n-[:Site]->.Title == \"A\"]->)\n", "boolean", json!(true)),
         ("  r = monster-[n:Lair]-> {\n    q = n-[s:Team]-> { return s-[:Site]->.Title }\n    return q\n  }\n  v = r\n", "text[][]", json!([["A"]])),
-        // A walk off a handle is typed many, whatever its edge holds.
-        ("  h = write game-[:notes]-> { Title: \"x\" }\n  s = h-[:Site]->\n  v = s-[:Site]->.Title\n", "text[]", json!(["A"])),
+        // A walk off a handle is counted by its edges, as off any record.
+        ("  h = write game-[:notes]-> { Title: \"x\" }\n  s = h-[:Site]->\n  v = s-[:Site]->.Title\n", "text", json!("A")),
         ("  h = write game-[:notes]-> { Title: \"x\" }\n  r = h-[s:Site]-> { return s-[:Site]->.Title }\n  v = r\n", "text[]", json!(["A"])),
         ("  ds = monster-[:Lair]->\n  r = ds-[s:Site]-> { return s-[:Site]->.Title }\n  v = r\n", "text[]", json!(["A"])),
         ("  top = only(monster-[:Lair]->)\n  if (top == null) {\n    return 0\n  }\n  v = top-[:Site]->.Title\n", "text", json!("A")),
@@ -1149,3 +1183,5 @@ fn a_state_parked_without_declared_type_reads_the_record_by_its_stamp() {
     assert_eq!(resumed(false), json!("A"));
     assert_eq!(resumed(true), json!(["A"]));
 }
+
+

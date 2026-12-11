@@ -135,13 +135,13 @@ fn typed(body: &str) -> (Option<String>, Vec<String>) {
     (type_of(body, "v"), codes(body))
 }
 
+type Row = (Option<&'static str>, &'static [&'static str]);
+
 /// The design's table over the three counts: `Lair` holds many, `Home` one
 /// or none, `Den` exactly one. Each row: the program, then what it is typed
 /// as and draws over each edge.
-#[test]
-fn a_walk_is_typed_by_the_count_its_edges_hold() {
-    type Row = (Option<&'static str>, &'static [&'static str]);
-    let rows: [(&str, Row, Row, Row); 18] = [
+fn count_table() -> [(&'static str, Row, Row, Row); 18] {
+    [
         ("  v = @W", (Some("Note[]"), &[]), (Some("Note | null"), &[]), (Some("Note"), &[])),
         ("  v = @W.Title", (Some("text[]"), &[]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
         ("  v = \"${@W.Title}\"", (Some("text"), &["MOV_TEXT_PART_LIST"]), (Some("text"), &["MOV_ABSENT_REQUIRED"]), (Some("text"), &[])),
@@ -163,8 +163,12 @@ fn a_walk_is_typed_by_the_count_its_edges_hold() {
         ("  v = monster-[n:E ORDER BY n.Title]->", (Some("Note[]"), &[]), (Some("Note | null"), &[]), (Some("Note"), &[])),
         // A backwards hop holds many, whatever the edge says.
         ("  v = monster<-[:E]-.Title", (Some("text[]"), &[]), (Some("text[]"), &[]), (Some("text[]"), &[])),
-    ];
-    for (form, many, maybe, one) in rows {
+    ]
+}
+
+#[test]
+fn a_walk_is_typed_by_the_count_its_edges_hold() {
+    for (form, many, maybe, one) in count_table() {
         for (edge, (ty, drawn)) in [("Lair", many), ("Home", maybe), ("Den", one)] {
             let body = form.replace("@W", &format!("monster-[:{edge}]->")).replace(":E", &format!(":{edge}"));
             assert_eq!(typed(&body), (ty.map(str::to_string), drawn.iter().map(|c| c.to_string()).collect()), "{body}");
@@ -187,6 +191,71 @@ fn a_walk_is_typed_by_the_count_its_edges_hold() {
     assert_eq!(typed("  v = monster-[:Home]->-[:Team]->"), (Some("Note[]".into()), vec![]));
     // An edge that lands on one of several types holds many, whatever it says.
     assert_eq!(typed("  v = monster-[:Kin]->"), (Some("Kind[]".into()), vec![]));
+}
+
+/// The record before a write (`h-[:@old]->`) is typed, and refused, as a
+/// walk over an edge declared to hold one record or none: the table's
+/// `Home` column, row by row.
+#[test]
+fn the_record_before_a_write_is_typed_as_an_edge_that_holds_one_or_none() {
+    let written = "  h = write game-[:notes]-> { Title: \"t\" }\n";
+    for (form, _, maybe, _) in count_table().into_iter().filter(|(form, ..)| !form.contains("<-")) {
+        let body = format!("{written}{}", form.replace("monster", "h").replace("@W", "h-[:@old]->").replace(":E", ":@old"));
+        let (ty, drawn) = maybe;
+        // The record itself is the write's handle, and is named so.
+        let ty = ty.map(|ty| if ty == "Note | null" { "a Note handle (which may be empty)".to_string() } else { ty.to_string() });
+        assert_eq!(typed(&body), (ty, drawn.iter().map(|c| c.to_string()).collect()), "{body}");
+    }
+    assert_eq!(codes(&format!("{written}  write game-[:notes]-> {{ Title: h-[:@old]->.Title }}")), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes(&format!("{written}  write game-[:notes]-> {{ Title: h-[:@old]->?.Title ?? \"none\" }}")), Vec::<String>::new());
+    // The message prints the forms to write, each clean.
+    assert_eq!(
+        said(&format!("{written}  v = h-[:@old]->.Title")),
+        ["MOV_ABSENT_REQUIRED 'h-[:@old]->' may hold no record, and 'h-[:@old]->.Title' reads through it. Read it with `h-[:@old]->?.Title` (absent when it holds none), or name the record and test the name first: `x = h-[:@old]->`, then `exists(x)`. (see handbook: front#maybe-absent)"]
+    );
+    for body in ["  v = h-[:@old]->?.Title", "  x = h-[:@old]->\n  v = exists(x)"] {
+        assert_eq!(codes(&format!("{written}{body}")), Vec::<String>::new(), "{body}");
+    }
+    // `upgrade` rewrites no read of it: the read is mended by hand.
+    for body in ["  v = h-[:@old]->.Title", "  v = \"${h-[:@old]->.Title}\"", "  v = h-[:@old]->-[:Site]->.Title"] {
+        let found = told_of(&src(&format!("{written}{body}")));
+        assert_eq!(found.iter().map(|d| (d.code.as_str(), d.fix.is_some())).collect::<Vec<_>>(), [("MOV_ABSENT_REQUIRED", false)], "{body}");
+    }
+}
+
+/// A pick by position (`s[0]`) off one record, or one that may be absent,
+/// is refused: a record is no list, so the pick was always absent. A list's
+/// member is still picked.
+#[test]
+fn a_pick_by_position_off_one_record_is_refused() {
+    let written = "  h = write game-[:notes]-> { Title: \"t\" }\n";
+    for body in ["  s = monster-[:Home]->\n  v = s[0]", "  s = monster-[:Den]->\n  v = s[0]", &format!("{written}  s = h-[:@old]->\n  v = s[0]"), "  s = only(monster-[:Lair]->)\n  v = s[0]"] {
+        assert_eq!(codes(body), ["MOV_AT_RECORD_KEY"], "{body}");
+    }
+    assert_eq!(
+        said(&format!("{written}  s = h-[:@old]->\n  v = s[0]")),
+        ["MOV_AT_RECORD_KEY s[0] picks a member of a list, and this may be a record — a record is no list, so the pick is always absent. Use the record as it is (s), and read a field off it with ?. where it may be absent (s?.`Name`)"]
+    );
+    assert_eq!(typed("  s = monster-[n:Lair ORDER BY n.Title]->\n  v = s[0]"), (Some("Note | null".into()), vec![]));
+    assert_eq!(typed("  v = Text.split(\"a,b\", \",\")[0]"), (Some("text | null".into()), vec![]));
+}
+
+/// A walk off a write's handle, or a match's, is counted by its edges, as a
+/// walk off any one record is.
+#[test]
+fn a_walk_off_a_handle_is_counted_by_its_edges() {
+    for start in ["  h = write game-[:notes]-> { Title: \"t\" }\n", "  h = match game-[:notes]-> { unique by (Title)\n Title: \"t\" }\n  if (h == null) { fail(\"none\") }\n"] {
+        for (read, ty, drawn) in [
+            ("  v = h-[:Site]->.Title", "text", vec![]),
+            ("  v = h-[:Owner]->?.Title", "text | null", vec![]),
+            ("  v = h-[:Owner]->.Title", "text", vec!["MOV_ABSENT_REQUIRED"]),
+            ("  v = h-[:Team]->.Title", "text[]", vec![]),
+            ("  v = first(h-[:Site]->)", "Note", vec![]),
+        ] {
+            let body = format!("{start}{read}");
+            assert_eq!(typed(&body), (Some(ty.to_string()), drawn.iter().map(|c| c.to_string()).collect()), "{body}");
+        }
+    }
 }
 
 /// The absence diagnostic over a walk that may hold none prints the read
@@ -712,3 +781,5 @@ fn a_refused_rootless_walk_drops_only_the_comparison_it_is_part_of() {
     // The same comparison written twice: each walk is refused, each follow-on dropped.
     assert_eq!(codes("  v = (-[:Lair]->.Title == \"a\") && (-[:Lair]->.Title == \"a\")"), ["MOV_WALK_ROOTLESS", "MOV_WALK_ROOTLESS"]);
 }
+
+

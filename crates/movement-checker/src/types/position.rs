@@ -1140,10 +1140,15 @@ fn landing_of(from: &Position, edge: &str) -> EdgeLanding {
         return EdgeLanding::Untyped { edge: None };
     }
     // `stepArtificialEdge`: `@old` off a write's handle is the same kind of
-    // record; any other `@` edge lands nowhere (the walks family says why).
+    // record, and the engine that makes the edge declares it holds one record
+    // or none (none where the write created the record); any other `@` edge
+    // lands nowhere (the walks family says why).
     if is_artificial_edge(edge) && !matches!(from, Position::MaybeEmpty(_)) {
         return match from {
-            Position::Handle(h) if h.written && edge == "@old" => EdgeLanding::Landed { landing: from.clone(), edge: None },
+            Position::Handle(h) if h.written && edge == "@old" => {
+                let declared = EdgeSchema { holds: Some(movement_parser::catalog::types::EdgeHolds::OneOrZero), ..edge_schema_to(&h.written_type) };
+                EdgeLanding::Landed { landing: from.clone(), edge: Some(declared) }
+            }
             _ => EdgeLanding::Untyped { edge: None },
         };
     }

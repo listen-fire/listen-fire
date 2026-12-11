@@ -33,7 +33,14 @@ pub(crate) fn declared(schema: Option<&InstanceSchema>, from: Option<&str>, step
     if step.direction != EdgeDirection::Outgoing {
         return None;
     }
-    let edge = schema.positions.get(from?)?.edges.get(&step.edge_type_id)?;
+    let from = from?;
+    let position = schema.positions.get(from)?;
+    // `-[:@old]->` is the engine's own edge, and it holds the record as it
+    // stood before the write, or none where the write created it.
+    if crate::reading::is_old_edge(step) {
+        return Some((EdgeHolds::OneOrZero, from.to_string()));
+    }
+    let edge = position.edges.get(&step.edge_type_id)?;
     let one_landing = edge.polymorphic != Some(true) && !schema.unions.as_ref().is_some_and(|unions| unions.contains_key(&edge.target));
     Some((edge.holds.filter(|_| one_landing)?, edge.target.clone()))
 }
