@@ -3611,6 +3611,34 @@ mod relaxed {
         assert_eq!(titles(&world), vec!["typed", "borrowed"]);
     }
 
+    /// A typed variable that may be absent (`<S | null>`) is set, held across
+    /// a park, and after the resume read through a null check: its saved type
+    /// says it may be absent, so the resume's check takes the guard and the
+    /// run writes the choice in one run and leaves the field out in the other.
+    #[test]
+    fn a_typed_variable_that_may_be_absent_is_held_across_a_park() {
+        let functions = "type S = <\"a\" | \"b\">\n";
+        let body = "  s: <S | null> = monster.Name == \"Dragon\" ? \"a\" : null\n  await sleep(1h)\n  if (s != null) {\n    write game-[:notes]-> { Title: \"set\", Stage: s }\n  } else {\n    write game-[:notes]-> { Title: \"absent\" }\n  }\n";
+        let source = movement_with(functions, body);
+        let (state, mut world, mut parks) = park_under(&source, &[], OLD);
+        assert!(plain(&state).to_string().contains("\"s\""), "the run holds s");
+        let outcome = resume_under(&source, &[], OLD, (&state, &mut world, &mut parks), false);
+        assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        assert_eq!(titles(&world).len(), 1, "{:?}", titles(&world));
+    }
+
+    /// The example of the 0.17 guide: a function whose declared return may
+    /// be absent answers 42 for "Acme" and absent otherwise, and the
+    /// caller's `?? 0` fills it.
+    #[test]
+    fn a_function_whose_return_may_be_absent_runs() {
+        let functions = "function findScore(name: <text>): <number | null> {\n  if (name == \"Acme\") { return 42 }\n  return null\n}\n";
+        let body = "  hit = findScore(\"Acme\")\n  miss = findScore(\"Other\")\n  write game-[:notes]-> { Title: \"${hit ?? 0}/${miss ?? 0}\" }\n  await sleep(1h)\n";
+        let source = movement_with(functions, body);
+        let (_, world, _) = park_under(&source, &[], OLD);
+        assert_eq!(titles(&world), vec!["42/0"]);
+    }
+
     /// `f` calls itself before its wait, so a park inside the inner call holds
     /// `v` in two frames, from one declaration. A real park saves both with
     /// one type (both read `v` under one catalog), so the state is edited to

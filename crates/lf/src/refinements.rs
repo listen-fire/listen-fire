@@ -1136,6 +1136,20 @@ mod tests {
         assert_eq!(found.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["MOV_UNKNOWN_POSITION"], "{found:?}");
     }
 
+    /// `<… | null>` grounds as the type alone: the record may be absent,
+    /// and its type is still one the refinement grafts.
+    #[test]
+    fn a_type_that_may_be_absent_grounds_as_the_type_alone() {
+        let source = "import { sheets } from adapters\ns = connect sheets\n\nfunction g(n: <s-[:`Company Note`]-> | null>): <s-[:`Company Note`]-> | null> {\n  w: <s-[:`Company Note`]-> | null> = n\n  return w\n}\n";
+        let plain = source.replace(" | null", "");
+        let (schema, asked) = refined(source);
+        let (plain_schema, plain_asked) = refined(&plain);
+        assert_eq!(asked, plain_asked);
+        assert_eq!(schema.to_json(), plain_schema.to_json());
+        assert_eq!(chains(source).len(), chains(&plain).len());
+        assert!(!chains(source).is_empty());
+    }
+
     #[test]
     fn a_listen_on_a_traversal_walks_its_hops_and_one_in_the_settings_form_walks_none() {
         let source = "import { sheets } from adapters\ns = connect sheets\n\nfunction f(c: <s-[:Company]->>) {\n  return c\n}\n\nlisten to s-[x:Spreadsheet WHERE x.Title == \"A\"]->-[:Companies]-> fire f\nlisten to s { events: [\"row.created\"] } fire f\n";

@@ -924,3 +924,27 @@ fn a_date_argument_meets_a_text_parameter_of_a_changed_function() {
     let answer = ask(waiting(old, vec![at(5, 3)]), Some(now), json!({}));
     assert_eq!((verdict(&answer), unchanged(&answer)), (FITS, 0), "{answer:#}");
 }
+
+/// `<text | null>` (0.17): a parameter that may be absent takes a value
+/// that may be absent, as the engine takes null for it; one that no longer
+/// may be absent refuses it; a value of another kind is judged as before.
+#[test]
+fn a_parameter_that_may_be_absent_takes_an_absent_value() {
+    let old = "function Decide(d: <text | null>) { }\nfunction Go(t: <text | null>) {\n  fire Decide(t)\n}\n";
+    let taken = ask(waiting(old, vec![at(5, 3)]), Some("function Decide(d: <text | null>) { }\n"), json!({}));
+    assert_eq!((findings(&taken).len(), counts(&taken)), (0, (1, 0)), "{taken:#}");
+    let null = "function Decide(d: <text | null>) { }\nfunction Go() {\n  fire Decide(null)\n}\n";
+    let taken = ask(waiting(null, vec![at(5, 3)]), Some("function Decide(d: <text | null>) { }\n"), json!({}));
+    assert_eq!((findings(&taken).len(), counts(&taken)), (0, (1, 0)), "{taken:#}");
+    let refused = ask(waiting(old, vec![at(5, 3)]), Some("function Decide(d: <text>) { }\n"), json!({}));
+    assert_eq!((findings(&refused).len(), counts(&refused)), (1, (1, 0)), "{refused:#}");
+    assert!(message(&findings(&refused)[0]).contains("can be null"), "{refused:#}");
+    let kind = ask(waiting(old, vec![at(5, 3)]), Some("function Decide(d: <number | null>) { }\n"), json!({}));
+    assert_eq!((findings(&kind).len(), counts(&kind)), (1, (1, 0)), "{kind:#}");
+    // The record plane: a record that may be absent, into a record type that may be.
+    let record = "function Decide(r: <c-[:Companies]-> | null>) { }\nfunction Go(r: <c-[:Companies]-> | null>) {\n  fire Decide(r)\n}\n";
+    let taken = ask(waiting(record, vec![at(5, 3)]), Some("function Decide(r: <c-[:Companies]-> | null>) { }\n"), json!({}));
+    assert_eq!((findings(&taken).len(), counts(&taken)), (0, (1, 0)), "{taken:#}");
+    let other = ask(waiting(record, vec![at(5, 3)]), Some("function Decide(r: <c-[:People]-> | null>) { }\n"), json!({}));
+    assert_eq!((findings(&other).len(), counts(&other)), (1, (1, 0)), "{other:#}");
+}

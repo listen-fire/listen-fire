@@ -491,6 +491,17 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
         };
     }
     let Some(pos) = param.plane.pos.as_deref() else { return Judged::Unjudged };
+    // `<crm-[:Companies]-> | null>`: null is taken, and a record is judged
+    // as it is for the record type alone.
+    let (pos, absent_taken) = match pos {
+        Position::MaybeEmpty(of) => (&**of, true),
+        pos => (pos, false),
+    };
+    let present = |arg: &Ty, judge: &dyn Fn(&Ty) -> Verdict| match arg {
+        Ty::Absent if absent_taken => Verdict::Fits,
+        Ty::MaybeAbsent(of) if absent_taken => judge(of),
+        arg => judge(arg),
+    };
     // Data meets a declared node by kind, field by field; a node this
     // comparison cannot read as the engine does, it cannot judge.
     let node = match (a_declared_nodes_root(pos), node) {
@@ -501,8 +512,8 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
     let Some(record) = &handed.record else {
         let takes = Takes::Record { nodes: !takes_only_systems_records(pos) };
         return match node {
-            Some(node) => by_value(&|arg, exact| value_against_node(arg, exact, node, &takes), describe_position(pos)),
-            None => by_value(&|arg, exact| value_refused(arg, exact, &takes), describe_position(pos)),
+            Some(node) => by_value(&|arg, exact| present(arg, &|arg| value_against_node(arg, exact, node, &takes)), describe_position(pos)),
+            None => by_value(&|arg, exact| present(arg, &|arg| value_refused(arg, exact, &takes)), describe_position(pos)),
         };
     };
     if let Some(node) = node
@@ -510,6 +521,10 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
     {
         return said(verdict, describe_position(pos));
     }
+    let record = match record {
+        Position::MaybeEmpty(of) if absent_taken => &**of,
+        record => record,
+    };
     let (record, pos) = (&as_the_engine_addresses(record, catalog), &as_the_engine_addresses(pos, catalog));
     match judge_record_handed(record, pos) {
         HandedFit::Fits => Judged::Fits,
@@ -763,6 +778,8 @@ enum Takes {
     /// Nothing arrives that it takes, and why (the engine's
     /// `Wanted::Unjudged`, a refusal whatever arrives).
     Nothing(String),
+    /// `<T | null>`: what `T` takes, or null (the engine's `Wanted::OrAbsent`).
+    OrAbsent(Box<Takes>),
     /// A type the engine's judgement has no clear counterpart for.
     Unknown,
 }
@@ -784,6 +801,7 @@ impl Takes {
             // A brand narrows the type for the checker; the value is its base's.
             Ty::Branded { of, .. } => Takes::of(of),
             Ty::Record(Some(position)) if position.is_closure() => Takes::Nothing("takes a function, which no fire can hand to a new run".into()),
+            Ty::MaybeAbsent(of) => Takes::OrAbsent(Box::new(Takes::of(of))),
             _ => Takes::Unknown,
         }
     }
@@ -793,7 +811,7 @@ impl Takes {
     fn surely(&self) -> bool {
         match self {
             Takes::Text | Takes::Number | Takes::Boolean | Takes::Any | Takes::OneOf(_) | Takes::File | Takes::Record { .. } => true,
-            Takes::List(item) => item.surely(),
+            Takes::List(item) | Takes::OrAbsent(item) => item.surely(),
             Takes::Object(keys) => keys.iter().all(|(_, _, takes)| takes.surely()),
             Takes::Nothing(_) | Takes::Unknown => false,
         }
@@ -902,7 +920,8 @@ fn value_refused(arg: &Ty, exact: Option<&str>, takes: &Takes) -> Verdict {
         // before it is judged.
         (Ty::Record(Some(position)), _) if position.is_closure() => Verdict::Unjudged,
         // Absent arrives as null, which only `json` takes.
-        (Ty::Absent, Takes::Any) => Verdict::Fits,
+        (Ty::Absent, Takes::Any | Takes::OrAbsent(_)) => Verdict::Fits,
+        (_, Takes::OrAbsent(of)) => value_refused(arg, exact, of),
         (Ty::Absent, _) => Verdict::Null(None),
 
         (Ty::Text | Ty::Date | Ty::Datetime | Ty::Owned(_) | Ty::Enum { .. }, Takes::Text) => Verdict::Fits,

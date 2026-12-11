@@ -2970,7 +2970,11 @@ fn spell_value_type(value: &ast::ValueType) -> String {
 fn spell_param_type(type_: &ast::ParamTypeRef) -> String {
     match type_ {
         ast::ParamTypeRef::Value(value) => spell_value_type(value),
-        ast::ParamTypeRef::Name(name) => format!("{}{}", name.graph, name.hops_raw.as_deref().unwrap_or("")),
+        ast::ParamTypeRef::Name(name) => {
+            let field = name.field.as_ref().map_or_else(String::new, |field| format!(".{field}"));
+            let absent = if name.nullable == Some(true) { " | null" } else { "" };
+            format!("{}{}{field}{absent}", name.graph, name.hops_raw.as_deref().unwrap_or(""))
+        }
         ast::ParamTypeRef::Union(union) => union.members.iter().map(|name| format!("{}{}", name.graph, name.hops_raw.as_deref().unwrap_or(""))).collect::<Vec<_>>().join(" | "),
     }
 }

@@ -277,6 +277,17 @@ impl<'p> DeclaringFile<'p> {
 
     /// `checked`: the record the checker types the whole parameter as taking.
     fn wanted(&self, declared: &ParamTypeRef, checked: Option<&Position>) -> Wanted {
+        // `<text | null>`: no value fits, as for a record key left out.
+        if let ParamTypeRef::Name(type_ref) = declared
+            && type_ref.nullable == Some(true)
+        {
+            let present = ParamTypeRef::Name(TypeRef { nullable: None, ..type_ref.clone() });
+            let checked = match checked {
+                Some(Position::MaybeEmpty(of)) => Some(&**of),
+                checked => checked,
+            };
+            return Wanted::OrAbsent(Box::new(self.wanted(&present, checked)));
+        }
         match declared {
             ParamTypeRef::Name(type_ref) if type_ref.hops_raw.is_some() => self.wanted_record(&[type_ref], checked),
             ParamTypeRef::Name(type_ref) => self.wanted_name(&type_ref.graph, checked),
@@ -446,6 +457,8 @@ enum Wanted {
     /// Each key: its name, whether it may be left out, and what it takes.
     Object(Vec<(String, bool, Wanted)>),
     AnyOf(Vec<Wanted>),
+    /// `<T | null>`: `T`, or no value.
+    OrAbsent(Box<Wanted>),
     /// A type no argument can be judged to fit, and why.
     Unjudged(String),
 }
@@ -463,6 +476,7 @@ impl Wanted {
             Wanted::List(_) => "a list".into(),
             Wanted::Object(_) => "an object".into(),
             Wanted::AnyOf(members) => members.iter().map(Wanted::describe).collect::<Vec<_>>().join(" or "),
+            Wanted::OrAbsent(of) => format!("{} or no value", of.describe()),
             Wanted::Unjudged(_) => "a value no fire can judge".into(),
         }
     }
@@ -474,6 +488,9 @@ impl Wanted {
             (Wanted::Unjudged(reason), _) => Some(format!("{at} {reason}")),
             (Wanted::AnyOf(members), _) if members.iter().any(|member| member.misfit(arrived, at, catalog).is_none()) => None,
             (Wanted::AnyOf(_), _) => mismatch(arrived.describe()),
+            (Wanted::OrAbsent(_), Arrived::Data(Json::Null)) => None,
+            // Any other value is judged as the type alone judges it.
+            (Wanted::OrAbsent(of), _) => of.misfit(arrived, at, catalog),
             (_, Arrived::Data(Json::Null)) if !matches!(self, Wanted::Value(ValueKind::Any)) => mismatch("no value".into()),
             (Wanted::Value(kind), Arrived::Data(value)) if kind.fits(value) => None,
             (Wanted::Value(ValueKind::OneOf(_)), Arrived::Data(Json::String(option))) => mismatch(Json::String(option.clone()).to_string()),
@@ -760,6 +777,23 @@ mod tests {
     fn an_absent_value_misfits_a_required_parameter() {
         let message = misfit(fits("function Decide(a: <text>) {\n}\n", "Decide", &[value(Js::Null)]));
         assert_eq!(message, "Decide's parameter `a` takes text, and no value arrived");
+    }
+
+    /// `<text | null>`: an absent value fits a parameter that may be absent,
+    /// as it does a record key that may be left out; any other value is
+    /// still judged against the type.
+    #[test]
+    fn an_absent_value_fits_a_parameter_that_may_be_absent() {
+        let source = "type Stage = <\"A\" | \"B\">\nfunction Decide(a: <text | null>, s: <Stage | null>) {\n}\n";
+        assert_eq!(fits(source, "Decide", &[value(Js::Null), value(Js::Null)]), Ok(()));
+        assert_eq!(fits(source, "Decide", &[value(Js::str("x")), value(Js::str("A"))]), Ok(()));
+        let message = misfit(fits(source, "Decide", &[value(Js::str("x")), value(Js::str("Qualified"))]));
+        assert_eq!(message, "Decide's parameter `s` takes one of \"A\", \"B\", and \"Qualified\" arrived");
+        let declared = format!("{CHAT}crm = connect chat using team\nfunction Decide(c: <crm-[:Company]-> | null>) {{\n}}\n");
+        assert_eq!(fits(&declared, "Decide", &[value(Js::Null)]), Ok(()));
+        assert_eq!(fits(&declared, "Decide", &[record("crm", "team", "Company")]), Ok(()));
+        let message = misfit(fits(&declared, "Decide", &[record("crm", "team", "Deal")]));
+        assert_eq!(message, "Decide's parameter `c` takes a Company record of `crm`, and a Deal record arrived");
     }
 
     #[test]
