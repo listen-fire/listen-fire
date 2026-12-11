@@ -22,7 +22,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Added
 
-- `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score>` or `<Score[]>` anywhere a type goes. It may name a list, a record written out, a record by path, a union of records, a field's type by path, or another `type`. A `type` that names itself, directly or through others, is refused (`MOV_TYPE_ALIAS_CYCLE`).
+- `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score>` or `<Score[]>` wherever `<number | null>` written in place goes: a parameter, a return, a typed variable, a list's member, a record's key, a closure's types, a union of records (an alias of a record type), an `is` test (an alias of a record type or a node), and a node's or an extraction's field (an alias of a primitive or of text choices; an alias of a list or a record is refused there, as the list or record written in place is). It may name a list, a record written out, a record by path, a union of records, a field's type by path, or another `type`. A `type` that names itself, directly or through others, is refused (`MOV_TYPE_ALIAS_CYCLE`).
 - A grouping, `<(number | null)[]>`: a list whose members may be absent.
 - `| null` after a record type written out (`<{ a: number } | null>`) and after a union of records, on a parameter, a return and a typed variable.
 - Written choices in place: `s: <"Seed" | "Series A"> = …`, on a parameter, a return and a typed variable. `type Thesis = <"Seed" | "Series A">` means what it did.
@@ -30,6 +30,9 @@ named in [`RELEASING.md`](RELEASING.md).
 ### Fixed
 
 - `e: <text> = [1, null]` checked clean, though `e: <text> = [1, 2]` was refused: a `null` member hid the list's type from a typed variable. It is refused now.
+- A typed variable took a list whose members share no type, whatever it declared: `v: <number[]> = [1, "a"]` checked clean, as an argument and a `return` did not. It is refused now, as there.
+- `[null]` did not fit `<(number | null)[]>`, though `[1, null]` did. It fits now, as TypeScript's `null[]` does.
+- An alias in an `is` test was not read: `x is <L>` with `type L = <number[]>` checked clean, and the engine's test was always false. An alias of a record type or a node now tests as that type does; an alias of anything an `is` test does not take in place is refused (`MOV_UNKNOWN_TYPE_NAME`).
 
 - Starting a run of a program that holds a deeply nested map, such as `{ a: { a: { a: … } } }`, took twice as long with each level (new in 0.17.0; 0.18 s at 16 levels, 3.9 s at 20, never finishing at 30), because the type saved beside each variable repeated the inner map's type twice per level. A type too large to save (past 10,000 parts, about 12 levels) is now left unsaved, and starting takes 2 ms at 16 levels. One consequence: when the run later parks, a value of such a type has no saved type, so a resume checks the whole program text afresh where code ahead names that value, and an error in an edited program that a resume would otherwise forgive in code the run has passed refuses the resume.
 

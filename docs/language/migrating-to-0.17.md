@@ -418,11 +418,14 @@ A choice is written inline, or held by a name whose type says so. The checker do
 - From 0.17.1, a list whose members may be absent no longer fits a list type whose members may not, in a typed variable, an argument and a `return` (`MOV_BINDING_TYPE`, `MOV_CALL_ARG_TYPE`, `MOV_RETURN_TYPE`). 0.17.0 took it. It fits a list type that says so, `<(number | null)[]>`, and `<json>`. Declare that type, or keep the members that are present:
 
   ```
-  scores: <number[]> = [1, null, 3]                     # refused: a member may be absent
-  held: <(number | null)[]> = [1, null, 3]              # declared
-  present: <number[]> = filter(held, (s) => s != null)  # kept
+  function kept() {
+    scores: <number[]> = [1, null, 3]                     # refused: a member may be absent
+    held: <(number | null)[]> = [1, null, 3]              # declared
+    present: <number[]> = filter(held, (s) => s != null)  # kept
+    return present
+  }
   ```
-- From 0.17.1, `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score[]>` is `<(number | null)[]>`. Written choices are also written in place: `s: <"Seed" | "Series A"> = …`. An alias that names itself is refused (`MOV_TYPE_ALIAS_CYCLE`).
+- From 0.17.1, `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score[]>` is `<(number | null)[]>`. Written choices are also written in place on a parameter, a return and a typed variable: `s: <"Seed" | "Series A"> = …`; a node's or an extraction's field takes them by a `type`'s name only. An alias that names itself is refused (`MOV_TYPE_ALIAS_CYCLE`).
 - An option the module says may hold more choices than it lists takes text, as before. So does a value the checker cannot type, a field read off a JSON value, as it does in a number or a text field. A value read from such an option is no choice: where fixed choices are taken it is plain text.
 - `upgrade` rewrites nothing. Write the choices out, type the variable, or read the text as a date, by hand. The refusal holds the pin.
 
