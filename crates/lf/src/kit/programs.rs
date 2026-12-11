@@ -27,12 +27,16 @@ const MOST_HOPS: usize = 3;
 /// How many records of each list the read program follows links from.
 pub const LINKS_FOLLOWED_FROM: usize = 3;
 
+/// The refusal kinds a module declares, by the record type a write of it may be refused on.
+pub type Refusals = std::collections::BTreeMap<String, Vec<String>>;
+
 pub struct ReadPlan {
     pub collections: Vec<CollectionRead>,
     /// The record types a program can create.
     pub writable: Vec<String>,
     /// Links of record types the read program cannot follow.
     pub unfollowed: Vec<Unfollowed>,
+    pub refusals: Refusals,
 }
 
 pub struct CollectionRead {
@@ -125,7 +129,14 @@ pub fn read_plan_of_module(show: &Js) -> Result<ReadPlan, String> {
             shapes.writable.push(target);
         }
     }
-    Ok(plan_of(&shapes))
+    let mut plan = plan_of(&shapes);
+    for record in list(show, "records")? {
+        let kinds: Vec<String> = record.get("refusals").and_then(Js::as_array).into_iter().flatten().filter_map(|kind| kind.as_str().map(str::to_string)).collect();
+        if !kinds.is_empty() {
+            plan.refusals.insert(text(record, "name", "a record")?, kinds);
+        }
+    }
+    Ok(plan)
 }
 
 /// From `catalog --json`, for a module whose types come from the connected account.
@@ -176,7 +187,16 @@ pub fn read_plan_of_catalog(snapshot: &Js, adapter: &str) -> Result<ReadPlan, St
     if let Some(Js::Obj(roots)) = schema.get("writableRoots") {
         shapes.writable = roots.keys().cloned().collect();
     }
-    Ok(plan_of(&shapes))
+    let mut plan = plan_of(&shapes);
+    if let Some(Js::Obj(declared)) = schema.get("refusals") {
+        for (type_name, refusals) in declared {
+            let kinds: Vec<String> = refusals.as_array().into_iter().flatten().filter_map(|refusal| refusal.get("kind").and_then(Js::as_str).map(str::to_string)).collect();
+            if !kinds.is_empty() {
+                plan.refusals.insert(type_name.clone(), kinds);
+            }
+        }
+    }
+    Ok(plan)
 }
 
 fn list<'a>(value: &'a Js, key: &str) -> Result<&'a [Js], String> {
@@ -239,7 +259,7 @@ fn plan_of(shapes: &Shapes) -> ReadPlan {
             unfollowed.push(Unfollowed { type_name: type_name.clone(), link: link.clone(), why: why.clone() });
         }
     }
-    ReadPlan { collections, writable: shapes.writable.clone(), unfollowed }
+    ReadPlan { collections, writable: shapes.writable.clone(), unfollowed, refusals: Refusals::new() }
 }
 
 /// Every type reached from `starts` along readable edges, the starts included.

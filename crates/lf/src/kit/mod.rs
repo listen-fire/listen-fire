@@ -113,13 +113,15 @@ struct Judging<'r> {
     pass: Pass,
     clean: &'r ProgramRun,
     run: &'r ProgramRun,
+    /// What the module declares it may refuse a write with.
+    refusals: &'r programs::Refusals,
 }
 
 /// A run the kit could not read back is that program's failure in this pass; the kit goes on.
 /// (A program whose clean run could not be read back is skipped before any trouble pass runs it.)
 /// A run that stopped before it started is judged as a failed run where the pass expects one.
 fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
-    let Judging { pass, clean, run } = judging;
+    let Judging { pass, clean, run, .. } = judging;
     let failed = |why: &str| ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: vec![why.to_string()], note: None };
     let refresh_path = facts.oauth.as_ref().map(|oauth| oauth.token_path.as_str());
     let observed = |clean_result, result| Observed {
@@ -130,6 +132,7 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
         repeat_header: facts.repeat_header.as_deref(),
         module: &facts.module,
         refresh_path,
+        refusals: judging.refusals,
     };
     match (&clean.result, &run.result) {
         (Err(no_run), _) => failed(no_run.why()),
@@ -293,7 +296,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let reads = runs.next().ok_or("the read program did not run")?;
     let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
     let every_program = || std::iter::once(&clean.reads).chain(&clean.writes);
-    let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| program_report(&facts, Judging { pass: Pass::Clean, clean: run, run })).collect() }];
+    let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| program_report(&facts, Judging { pass: Pass::Clean, clean: run, run, refusals: &plan.refusals })).collect() }];
     for pass in TROUBLE_PASSES {
         let trouble = pass.trouble(facts.slow_down.as_ref());
         let mut programs = Vec::new();
@@ -303,7 +306,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
                 continue;
             }
             let run = bench.run(&clean_run.program, trouble.clone()).await?;
-            programs.push(program_report(&facts, Judging { pass, clean: clean_run, run: &run }));
+            programs.push(program_report(&facts, Judging { pass, clean: clean_run, run: &run, refusals: &plan.refusals }));
         }
         passes.push(PassReport { pass, programs });
     }
@@ -622,11 +625,11 @@ mod tests {
     #[test]
     fn a_run_that_stopped_before_it_started_passes_where_the_pass_expects_a_failure() {
         let (facts, folder) = facts_with("");
-        let report = program_report(&facts, Judging { pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(5)) });
+        let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(5)) });
         assert_eq!((report.failures, report.note.as_deref(), report.skipped), (Vec::<String>::new(), Some("gave up after 5 tries, 2.0 s, before the run started"), false));
 
         let refused = stopped("credential \"kit_test\" was refused — module \"@lf/x\" says: refused (401)", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]);
-        let report = program_report(&facts, Judging { pass: Pass::NotSignedIn, clean: &clean_reads(), run: &refused });
+        let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &refused });
         assert_eq!((report.failures, report.note.as_deref()), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started")));
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -637,7 +640,7 @@ mod tests {
         let clean = ProgramRun { program: "create_thing".into(), result: Ok(passes::tests::created_run()), exchanges: Vec::new() };
         let refused = vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })];
         let run = ProgramRun { program: "create_thing".into(), ..stopped("credential \"kit_test\" was refused", refused) };
-        let report = program_report(&facts, Judging { pass: Pass::NotSignedIn, clean: &clean, run: &run });
+        let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean, run: &run });
         assert_eq!((report.failures, report.note.as_deref(), report.run_id), (Vec::<String>::new(), Some("1 try, error names the connection kit_test, before the run started"), None));
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -645,9 +648,9 @@ mod tests {
     #[test]
     fn a_run_that_stopped_before_it_started_is_held_to_the_passes_limits() {
         let (facts, folder) = facts_with("");
-        let report = program_report(&facts, Judging { pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(11)) });
+        let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(11)) });
         assert_eq!(report.failures, vec!["kept trying: 11 attempts of GET /v0/meta/bases".to_string()]);
-        let report = program_report(&facts, Judging { pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("refused", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]) });
+        let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("refused", vec![passes::tests::exchange("GET", "/v0/meta/bases", "", proxy::Answered::Troubled { status: 401, asked_wait: None, at: std::time::Instant::now() })]) });
         assert_eq!(report.failures, vec!["the error does not name the connection".to_string()]);
         let _ = std::fs::remove_dir_all(folder);
     }
@@ -655,13 +658,13 @@ mod tests {
     #[test]
     fn a_run_that_stopped_before_it_started_fails_where_the_pass_expects_the_clean_result() {
         let (facts, folder) = facts_with("");
-        let report = program_report(&facts, Judging { pass: Pass::ServerErrorReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(1)) });
+        let report = program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::ServerErrorReads, clean: &clean_reads(), run: &stopped(GAVE_UP, types_read_failing(1)) });
         assert_eq!(report.failures, vec![format!("listen-fire run kit_reads: {GAVE_UP}")]);
         let (oauth, oauth_folder) = facts_with(r#", "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "i", "clientSecret": "s" }"#);
-        let report = program_report(&oauth, Judging { pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("refused by kit_test", types_read_failing(1)) });
+        let report = program_report(&oauth, Judging { refusals: &Default::default(), pass: Pass::NotSignedIn, clean: &clean_reads(), run: &stopped("refused by kit_test", types_read_failing(1)) });
         assert_eq!(report.failures, vec!["listen-fire run kit_reads: refused by kit_test".to_string()]);
         let unreadable = ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: types_read_failing(5) };
-        assert_eq!(program_report(&facts, Judging { pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &unreadable }).failures, vec!["listen-fire run kit_reads printed no JSON".to_string()]);
+        assert_eq!(program_report(&facts, Judging { refusals: &Default::default(), pass: Pass::FailsEveryTimeReads, clean: &clean_reads(), run: &unreadable }).failures, vec!["listen-fire run kit_reads printed no JSON".to_string()]);
         let _ = std::fs::remove_dir_all(folder);
         let _ = std::fs::remove_dir_all(oauth_folder);
     }
@@ -785,7 +788,7 @@ mod tests {
         std::fs::write(&exe, "#!/bin/sh\necho 'movements/kit_reads.mvt:3: no type Pipeline Tracker' >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let facts = facts::facts_in("@lf/x", &module).unwrap();
-        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new() };
+        let plan = ReadPlan { collections: Vec::new(), writable: Vec::new(), unfollowed: Vec::new(), refusals: Default::default() };
         let in_place = InPlace { facts: &facts, plan: &plan, connect_with: None, only_reads: true };
 
         let live = Tool::at(Place { exe: exe.clone(), dir: project.clone() }, &facts).withholding_output();

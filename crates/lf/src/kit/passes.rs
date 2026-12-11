@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::compare::{first_difference, RunResult};
 use super::facts::SlowDownAnswer;
+use super::programs::Refusals;
 use super::proxy::{Answered, Call, Exchange, Side, Trouble};
 use super::tool::CREDENTIAL;
 use crate::json::Js;
@@ -108,6 +109,8 @@ pub struct Observed<'a> {
     pub module: &'a str,
     /// The token path of a module that signs in with OAuth: on "not signed in" it refreshes there once.
     pub refresh_path: Option<&'a str>,
+    /// The refusal kinds the module's own description declares.
+    pub refusals: &'a Refusals,
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,6 +139,7 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
     if !judged.failures.iter().any(|failure| failure == SAID_NOT_APPLIED_BUT_MAY_HAVE) {
         judged.failures.extend(not_applied_after_a_write(observed));
     }
+    judged.failures.extend(refused_undeclared(observed));
     if pass != Pass::Clean {
         judged.failures.extend(more_writes_than_clean(observed));
         judged.failures.extend(sent_again_by_one_call(observed));
@@ -147,10 +151,18 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
     judged
 }
 
+/// A write the module refused with a kind its description never declares for that record type: a user's handler could not name it, so the author hears of it here.
+/// A declared kind is judged as any write that was not applied.
+fn refused_undeclared(observed: &Observed<'_>) -> Option<String> {
+    let refused = observed.run.write_refused.as_ref()?;
+    let declared = observed.refusals.get(&refused.record_type).is_some_and(|kinds| kinds.contains(&refused.kind));
+    (!declared).then(|| format!("`{}` refused a write of `{}` as `{}`, which it never declares", observed.module, refused.record_type, refused.kind))
+}
+
 /// A run that stopped before it started, as the judge reads it: failed with its error, having returned and written nothing.
 /// Its tries are counted from the messages the proxy saw, as for any run.
 pub fn stopped_before_start(error: &str, took: Duration) -> RunResult {
-    RunResult { run_id: String::new(), status: "failed".into(), returned: Js::Null, write_records: Vec::new(), error: Some(error.to_string()), write_failed: None, took }
+    RunResult { run_id: String::new(), status: "failed".into(), returned: Js::Null, write_records: Vec::new(), error: Some(error.to_string()), write_failed: None, write_refused: None, took }
 }
 
 fn clean_pass(observed: &Observed<'_>) -> Judged {
@@ -531,6 +543,7 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::segment::WriteRefused;
     use crate::kit::compare::tests::run_returning;
 
     pub(crate) fn exchange(method: &str, path: &str, query: &str, answer: Answered) -> Exchange {
@@ -626,14 +639,15 @@ pub(crate) mod tests {
         exchanges: Vec<Exchange>,
         repeat_header: Option<&'static str>,
         refresh_path: Option<&'static str>,
+        refusals: Refusals,
     }
 
     fn reads(run: RunResult, exchanges: Vec<Exchange>) -> Case {
-        Case { clean: read_all(), clean_exchanges: vec![sent("GET", 0, passed(200))], run, exchanges, repeat_header: None, refresh_path: None }
+        Case { clean: read_all(), clean_exchanges: vec![sent("GET", 0, passed(200))], run, exchanges, repeat_header: None, refresh_path: None, refusals: Refusals::new() }
     }
 
     fn writes(run: RunResult, exchanges: Vec<Exchange>) -> Case {
-        Case { clean: created(), clean_exchanges: vec![sent("POST", 0, passed(201))], run, exchanges, repeat_header: None, refresh_path: None }
+        Case { clean: created(), clean_exchanges: vec![sent("POST", 0, passed(201))], run, exchanges, repeat_header: None, refresh_path: None, refusals: Refusals::new() }
     }
 
     impl Case {
@@ -652,6 +666,7 @@ pub(crate) mod tests {
                     repeat_header: self.repeat_header,
                     module: "@lf/kit-fixture",
                     refresh_path: self.refresh_path,
+                    refusals: &self.refusals,
                 },
             )
         }
@@ -1259,6 +1274,32 @@ pub(crate) mod tests {
     fn a_lost_answer_the_run_calls_not_applied_is_said_once() {
         let case = writes(failed("network error", NOT_APPLIED), vec![sent("POST", 0, dropped(1))]);
         assert_eq!(case.judged(Pass::LostAnswerWrites), fails(&["the run failed and said the write was not applied, but it may have been"]));
+    }
+
+    // A refusal's kind is held to what the module declares
+
+    fn refused_as(kind: &str, record_type: &str) -> RunResult {
+        RunResult { write_refused: Some(WriteRefused { kind: kind.into(), record_type: record_type.into() }), ..failed("Kestrel refused the write as Frozen", NOT_APPLIED) }
+    }
+
+    fn declaring(record_type: &str, kinds: &[&str]) -> Refusals {
+        Refusals::from([(record_type.to_string(), kinds.iter().map(|kind| kind.to_string()).collect())])
+    }
+
+    #[test]
+    fn a_refusal_of_a_declared_kind_passes() {
+        let case = Case { refusals: declaring("Deal", &["Locked", "Frozen"]), ..writes(refused_as("Frozen", "Deal"), vec![sent("POST", 0, passed(422))]) };
+        assert_eq!(case.judged(Pass::Clean).failures, vec!["the run failed: Kestrel refused the write as Frozen".to_string()]);
+    }
+
+    #[test]
+    fn a_refusal_of_an_undeclared_kind_fails_by_name() {
+        let case = Case { refusals: declaring("Deal", &["Locked"]), ..writes(refused_as("Frozen", "Deal"), vec![sent("POST", 0, passed(422))]) };
+        assert!(case.judged(Pass::Clean).failures.contains(&"`@lf/kit-fixture` refused a write of `Deal` as `Frozen`, which it never declares".to_string()), "{:?}", case.judged(Pass::Clean).failures);
+        let nothing_declared = writes(refused_as("Frozen", "Deal"), vec![sent("POST", 0, passed(422))]);
+        assert!(nothing_declared.judged(Pass::Clean).failures.iter().any(|f| f.contains("which it never declares")));
+        let other_type = Case { refusals: declaring("Contact", &["Frozen"]), ..writes(refused_as("Frozen", "Deal"), vec![sent("POST", 0, passed(422))]) };
+        assert!(other_type.judged(Pass::Clean).failures.iter().any(|f| f.contains("which it never declares")));
     }
 
     // Notes and the slow down answer's wait

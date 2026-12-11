@@ -12,6 +12,7 @@ use super::facts::Facts;
 use super::Stop;
 use crate::http_out::{send, Outgoing};
 use crate::json::Js;
+use crate::segment::WriteRefused;
 
 /// The credential every kit program connects with.
 pub const CREDENTIAL: &str = "kit_test";
@@ -406,6 +407,7 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun
         write_records: run.get("writeRecords").and_then(Js::as_array).map(<[Js]>::to_vec).unwrap_or_default(),
         error: text("error"),
         write_failed: text("writeFailed"),
+        write_refused: WriteRefused::of_outcome(run),
         took,
     })
 }

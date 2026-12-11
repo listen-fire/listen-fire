@@ -702,3 +702,33 @@ test('SIGTERM stops the kit as its own error, with its fake and its temporary pr
     rmSync(cache, { recursive: true, force: true });
   }
 });
+
+/** The module is served by this checkout's `serve-module`, which knows refusals. */
+const SERVED_HERE = { LF_SERVE_MODULE: process.env.LF_SERVE_MODULE ?? join(REPO, 'apps/cli/node_modules/.bin/serve-module') };
+
+/** The fixture's copy, its Thing declaring one refusal (`Locked`) and its create refused with `kind`. */
+function refusingFixtureCopy(kind: string): { modules: string } {
+  const { modules, folder } = fixtureCopy();
+  const source = readFileSync(join(folder, 'index.ts'), 'utf8');
+  const declared = source
+    .replace("import { defineModule, type ModuleContext } from 'module-kit';", "import { defineModule, WriteRefusedError, type ModuleContext } from 'module-kit';")
+    .replace("  references: [OWNER],\n};\n\nconst PERSON", "  references: [OWNER],\n  refusals: [{ kind: 'Locked', description: 'The thing is locked.', fields: {} }],\n};\n\nconst PERSON")
+    .replace('    const name = fields[\'name\'];\n', `    throw new WriteRefusedError({ kind: '${kind}', message: 'the thing is refused as ${kind}', fields: {} });\n    const name = fields['name'];\n`);
+  assert.notEqual(declared, source);
+  writeFileSync(join(folder, 'index.ts'), declared);
+  return { modules };
+}
+
+test('a module that refuses with a kind it never declared fails by name; one that refuses with a declared kind is judged as any write not applied', (t) => {
+  const undeclared = refusingFixtureCopy('Frozen');
+  t.after(() => rmSync(undeclared.modules, { recursive: true, force: true }));
+  const ran = kit([], { modules: undeclared.modules, env: SERVED_HERE });
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /`@lf\/kit-fixture` refused a write of `Thing` as `Frozen`, which it never declares/);
+
+  const declared = refusingFixtureCopy('Locked');
+  t.after(() => rmSync(declared.modules, { recursive: true, force: true }));
+  const again = kit([], { modules: declared.modules, env: SERVED_HERE });
+  assert.doesNotMatch(again.out, /which it never declares/);
+  assert.match(again.out, /Locked/);
+});

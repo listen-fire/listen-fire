@@ -211,6 +211,8 @@ throw new WriteRefusedError({ kind: 'LegalHold', message: 'Held for case C-7', f
 
 The `message` is the sentence a person reads. A refusal is a write that was not applied, so it answers `write_not_applied` and sending it again is safe. A module written in Rust declares the kind with `TypeDescriptor::refuses(Refusal::new("LegalHold", "The record is under legal hold").field("caseId", RefusalFieldKind::String))` (`list_field` for a list) and answers with `ModuleError::write_refused("LegalHold", "Held for case C-7", fields)`.
 
+`modules test` holds your module to what it declares: a write it refuses with a kind the record type does not declare fails the test, as "`weather` refused a write of `Forecast` as `Frozen`, which it never declares".
+
 ## Publish it
 
 You publish a module to a container registry, such as GitHub's. Check first:

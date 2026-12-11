@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::json::Js;
+use crate::segment::WriteRefused;
 
 pub struct RunResult {
     pub run_id: String,
@@ -12,6 +13,8 @@ pub struct RunResult {
     pub write_records: Vec<Js>,
     pub error: Option<String>,
     pub write_failed: Option<String>,
+    /// The kind a module refused the run's write with, and the record type written.
+    pub write_refused: Option<WriteRefused>,
     pub took: Duration,
 }
 
@@ -97,6 +100,7 @@ pub(crate) mod tests {
             write_records: vec![],
             error: None,
             write_failed: None,
+            write_refused: None,
             took: Duration::from_millis(100),
         }
     }

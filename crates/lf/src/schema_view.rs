@@ -129,13 +129,20 @@ impl SchemaView {
         });
         obj! {
             "collections" => Js::Arr(self.edges.iter().map(collection).collect()),
-            "records" => Js::Arr(self.records.iter().map(|record| Js::Obj(obj! {
-                "name" => Js::str(&record.name),
-                "description" => record.described.description.as_deref().map_or(Js::Null, Js::str),
-                "fields" => Js::Arr(read_fields(&record.described.fields).map(|f| Js::Obj(obj! { "name" => Js::str(&f.name), "type" => Js::str(&f.type_) })).collect()),
-                "pinned" => Js::strings(read_fields(&record.described.fields).filter(|f| f.pinned).map(|f| &f.name)),
-                "edges" => Js::Arr(record.described.edges.iter().filter(|e| e.can.read || e.can.fires).map(|e| Js::Obj(edge(e))).collect()),
-            })).collect()),
+            "records" => Js::Arr(self.records.iter().map(|record| {
+                let mut shown = obj! {
+                    "name" => Js::str(&record.name),
+                    "description" => record.described.description.as_deref().map_or(Js::Null, Js::str),
+                    "fields" => Js::Arr(read_fields(&record.described.fields).map(|f| Js::Obj(obj! { "name" => Js::str(&f.name), "type" => Js::str(&f.type_) })).collect()),
+                    "pinned" => Js::strings(read_fields(&record.described.fields).filter(|f| f.pinned).map(|f| &f.name)),
+                    "edges" => Js::Arr(record.described.edges.iter().filter(|e| e.can.read || e.can.fires).map(|e| Js::Obj(edge(e))).collect()),
+                };
+                // Only a type that declares refusals says so, so no other module's JSON changes.
+                if !record.described.refusals.is_empty() {
+                    shown.insert("refusals".into(), Js::strings(record.described.refusals.iter().map(|refusal| &refusal.kind)));
+                }
+                Js::Obj(shown)
+            }).collect()),
             "writes" => Js::Arr(root_writes.chain(record_writes).collect()),
         }
     }
