@@ -21,9 +21,9 @@
   },
   "type": "commonjs",
   "peerDependencies": {
-    "@listen-fire/engine": ">=0.17.0 <1.0.0",
-    "@listen-fire/engine-contracts": ">=0.17.0 <1.0.0",
-    "@listen-fire/movement-lang": ">=0.17.0 <1.0.0"
+    "@listen-fire/engine": ">=0.17.1 <1.0.0",
+    "@listen-fire/engine-contracts": ">=0.17.1 <1.0.0",
+    "@listen-fire/movement-lang": ">=0.17.1 <1.0.0"
   },
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
