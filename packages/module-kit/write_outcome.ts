@@ -18,6 +18,20 @@ export class WriteNotAppliedError extends Error {
   }
 }
 
+/** The vendor refused the write for a reason a program may handle, named by a
+ *  `kind` the module declared on the record type (`refusals` on its
+ *  descriptor): it is a write that was not applied, and answers
+ *  `write_not_applied` with the kind and the fields beside the code. */
+export class WriteRefusedError extends WriteNotAppliedError {
+  readonly code = 'write_not_applied';
+  readonly refusal: { kind: string; fields: Record<string, unknown> };
+  constructor(refusal: { kind: string; message: string; fields?: Record<string, unknown> }, options?: WriteErrorOptions) {
+    super(refusal.message, options);
+    this.name = 'WriteRefusedError';
+    this.refusal = { kind: refusal.kind, fields: refusal.fields ?? {} };
+  }
+}
+
 /** The write may have been applied (its answer was lost, or it failed in a way
  *  that does not say): sending it again may apply it twice. Answers
  *  `write_may_have_applied`. */

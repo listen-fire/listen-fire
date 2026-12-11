@@ -71,6 +71,9 @@ pub const CREDENTIAL_REFUSED_CODE: &str = "credential_refused";
 /// A write the vendor refused or never received: nothing changed there, and
 /// sending it again is safe.
 pub const WRITE_NOT_APPLIED_CODE: &str = "write_not_applied";
+/// The member of a `write_not_applied` error that names the kind of refusal a
+/// program may handle: `refusal: { kind, fields? }`. A host passes it on whole.
+pub const REFUSAL_MEMBER: &str = "refusal";
 /// A write that may have reached the vendor (its answer was lost, or it failed
 /// in a way that does not say): sending it again may apply it twice.
 pub const WRITE_MAY_HAVE_APPLIED_CODE: &str = "write_may_have_applied";

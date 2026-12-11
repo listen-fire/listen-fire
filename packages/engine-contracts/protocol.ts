@@ -215,6 +215,10 @@ export const RpcError = z.object({
   code: z.string(),
   message: z.string(),
   retryable: z.boolean(),
+  /** A refused write's kind and fields (`{ kind, fields? }`), beside
+   *  `write_not_applied`. A host passes it on and judges nothing: the engine
+   *  decides whether it is usable. */
+  refusal: z.unknown().optional(),
 });
 export type RpcErrorShape = z.infer<typeof RpcError>;
 

@@ -191,6 +191,26 @@ no failures. Report written to /home/you/weather/kit-report.json
 
 [The adapter protocol](contracts/adapter-protocol.md#testing-a-module-listen-fire-modules-test) has what else you can put in `lf.kit`, such as programs to test a module that writes records.
 
+## Refuse a write
+
+A service sometimes refuses a write for a reason a program could act on. Say a records service puts a record under legal hold, and answers a change to it with "held for case C-7". If your module only throws, the run fails with that sentence. If your module names the reason, a program that expects it can handle it.
+
+Name each reason on the record type, in its `describe` answer, as a kind with the facts it carries:
+
+```ts
+refusals: [{ kind: 'LegalHold', description: 'The record is under legal hold', fields: { caseId: { kind: 'string' } } }],
+```
+
+A field's `kind` is `string`, `number`, `boolean`, `date` or `datetime`, and `cardinality: 'many'` makes it a list. Then throw `WriteRefusedError` from `createRecord` or `updateRecord` when the service refuses:
+
+```ts
+import { WriteRefusedError } from '@listen-fire/module-kit';
+
+throw new WriteRefusedError({ kind: 'LegalHold', message: 'Held for case C-7', fields: { caseId: 'C-7' } });
+```
+
+The `message` is the sentence a person reads. A refusal is a write that was not applied, so it answers `write_not_applied` and sending it again is safe. A module written in Rust declares the kind with `TypeDescriptor::refuses(Refusal::new("LegalHold", "The record is under legal hold").field("caseId", RefusalFieldKind::String))` (`list_field` for a list) and answers with `ModuleError::write_refused("LegalHold", "Held for case C-7", fields)`.
+
 ## Publish it
 
 You publish a module to a container registry, such as GitHub's. Check first:

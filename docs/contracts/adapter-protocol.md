@@ -2090,6 +2090,8 @@ Inside the envelope (HTTP 200, `ok: false`):
 | `bad_request` | false | `params` did not match the method's schema (the message is `<method>: <path>: <problem>`), or you refused the request (a cursor you never minted) |
 | `protocol_version` | false | The request's `protocolVersion` is not `"2"` |
 
+A `write_not_applied` error may also carry `refusal: { kind, fields? }`, beside `code`, when the module refuses a `createRecord` or `updateRecord` for a reason it declared in the type's `refusals` ([Describing a type](#describe)): `{ "ok": false, "error": { "code": "write_not_applied", "message": "Held for case C-7", "retryable": false, "refusal": { "kind": "LegalHold", "fields": { "caseId": "C-7" } } } }`. The `message` is the module's sentence for a person. A host passes `refusal` on whole and judges nothing in it. Absent means a plain refused write, as before. It is a member a host that does not know it ignores, so the minor stays as it is.
+
 Both write codes are about the whole call, not one request of it:
 
 - A call that makes more than one request answers `write_not_applied` only if none of its requests changed anything at the vendor.

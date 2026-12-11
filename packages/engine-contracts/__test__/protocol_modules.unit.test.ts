@@ -63,6 +63,11 @@ describe('a version-2 message from before the module additions', () => {
     const failure = { ok: false, error: { code: 'adapter_error', message: 'CRM timed out', retryable: true } };
     expect(RpcResponse.parse(failure)).toEqual(failure);
   });
+
+  it('validates: an error with a refusal member, and keeps it', () => {
+    const refused = { ok: false, error: { code: 'write_not_applied', message: 'held', retryable: false, refusal: { kind: 'LegalHold', fields: { caseId: 'C-7' } } } };
+    expect(RpcResponse.parse(refused)).toEqual(refused);
+  });
 });
 
 describe('a module manifest', () => {

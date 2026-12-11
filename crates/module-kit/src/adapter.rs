@@ -197,10 +197,88 @@ impl Field {
 }
 
 impl TypeDescriptor {
+    /// A way a write of this type may be refused, which a program may handle
+    /// by its kind. Declared once per kind.
+    pub fn refuses(mut self, refusal: Refusal) -> TypeDescriptor {
+        match self.rest.get_mut("refusals") {
+            Some(Js::Arr(declared)) => declared.push(refusal.descriptor()),
+            _ => {
+                self.rest.insert("refusals".into(), Js::Arr(vec![refusal.descriptor()]));
+            }
+        }
+        self
+    }
+
     /// What a record of this type is: shown when an author hovers it.
     pub fn description(mut self, text: impl Into<String>) -> TypeDescriptor {
         self.rest.insert("description".into(), Js::Str(text.into()));
         self
+    }
+}
+
+/// What a refusal says of itself in one of its fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalFieldKind {
+    String,
+    Number,
+    Boolean,
+    Date,
+    Datetime,
+}
+
+impl RefusalFieldKind {
+    fn name(self) -> &'static str {
+        match self {
+            RefusalFieldKind::String => "string",
+            RefusalFieldKind::Number => "number",
+            RefusalFieldKind::Boolean => "boolean",
+            RefusalFieldKind::Date => "date",
+            RefusalFieldKind::Datetime => "datetime",
+        }
+    }
+}
+
+/// A way a write of a type may be refused, which a program may handle by its
+/// `kind`: declared with [`TypeDescriptor::refuses`], answered with
+/// [`ModuleError::write_refused`].
+#[derive(Debug, Clone)]
+pub struct Refusal {
+    kind: String,
+    description: String,
+    fields: Obj,
+}
+
+impl Refusal {
+    pub fn new(kind: &str, description: &str) -> Refusal {
+        Refusal { kind: kind.into(), description: description.into(), fields: Obj::new() }
+    }
+
+    /// What the module says of the refusal: one value of `kind`.
+    pub fn field(self, name: &str, kind: RefusalFieldKind) -> Refusal {
+        self.declared(name, kind, None)
+    }
+
+    /// What the module says of the refusal: a list of values of `kind`.
+    pub fn list_field(self, name: &str, kind: RefusalFieldKind) -> Refusal {
+        self.declared(name, kind, Some("many"))
+    }
+
+    fn declared(mut self, name: &str, kind: RefusalFieldKind, cardinality: Option<&str>) -> Refusal {
+        let mut field = Obj::new();
+        field.insert("kind".into(), Js::str(kind.name()));
+        if let Some(cardinality) = cardinality {
+            field.insert("cardinality".into(), Js::str(cardinality));
+        }
+        self.fields.insert(name.into(), Js::Obj(field));
+        self
+    }
+
+    fn descriptor(self) -> Js {
+        let mut refusal = Obj::new();
+        refusal.insert("kind".into(), Js::str(&self.kind));
+        refusal.insert("description".into(), Js::str(&self.description));
+        refusal.insert("fields".into(), Js::Obj(self.fields));
+        Js::Obj(refusal)
     }
 }
 
@@ -482,5 +560,36 @@ mod tests {
         assert_eq!(json["neverEmpty"], true);
         assert_eq!(json["cardinality"], "one");
         assert!(serde_json::to_value(owner("one")).unwrap().get("neverEmpty").is_none());
+    }
+
+    #[test]
+    fn a_type_declares_its_refusals() {
+        let descriptor = TypeDescriptor {
+            type_id: "Note".into(),
+            display_name: "Note".into(),
+            fields: Vec::new(),
+            references: Vec::new(),
+            deletable: None,
+            rest: Obj::new(),
+        };
+        let bare = serde_json::to_value(&descriptor).unwrap();
+        assert!(bare.get("refusals").is_none());
+        let json = serde_json::to_value(
+            descriptor
+                .refuses(Refusal::new("LegalHold", "The record is under legal hold").field("caseId", RefusalFieldKind::String).list_field("heldUntil", RefusalFieldKind::Date))
+                .refuses(Refusal::new("Locked", "Someone has it open")),
+        )
+        .unwrap();
+        assert_eq!(
+            json["refusals"],
+            serde_json::json!([
+                {
+                    "kind": "LegalHold",
+                    "description": "The record is under legal hold",
+                    "fields": { "caseId": { "kind": "string" }, "heldUntil": { "kind": "date", "cardinality": "many" } }
+                },
+                { "kind": "Locked", "description": "Someone has it open", "fields": {} }
+            ])
+        );
     }
 }

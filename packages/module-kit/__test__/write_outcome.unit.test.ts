@@ -8,7 +8,7 @@ import { answerEnvelope, type EnvelopeHost } from '../answer_envelope';
 import { errorAnswer, thrownFor } from '../adapter_protocol';
 import { defineModule } from '../define';
 import { refusingFiles, refusingKv } from '../in_process';
-import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError, WriteRefusedError } from '../write_outcome';
 
 const quietLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
 
@@ -98,4 +98,45 @@ test('a component answers the same', async () => {
   const sent = { protocolVersion: PROTOCOL_VERSION, cacheScopeId: 's', method: 'createRecord', params: { recordType: 'T', fields: {}, evidence: {}, mutationContext: { source: {}, occurredAt: '2026-10-11T00:00:00.000Z' } } };
   const answer = await answerEnvelope(definition, { tenant: 't', envelope: sent }, host);
   expect(answer.body).toMatchObject({ ok: false, error: { code: 'write_may_have_applied', retryable: false } });
+});
+
+const legalHold = { kind: 'LegalHold', message: 'Record is under legal hold', fields: { caseId: 'C-7' } };
+
+test('a WriteRefusedError is a WriteNotAppliedError', () => {
+  const refused = new WriteRefusedError(legalHold);
+  expect(refused).toBeInstanceOf(WriteRefusedError);
+  expect(refused).toBeInstanceOf(WriteNotAppliedError);
+  expect(refused.code).toBe('write_not_applied');
+  expect(refused.refusal).toEqual({ kind: 'LegalHold', fields: { caseId: 'C-7' } });
+});
+
+test('a refused write answers write_not_applied with the kind and the fields', () => {
+  expect(errorAnswer('createRecord', new WriteRefusedError(legalHold))).toEqual({
+    ok: false,
+    error: { code: 'write_not_applied', message: 'Record is under legal hold', retryable: false, refusal: { kind: 'LegalHold', fields: { caseId: 'C-7' } } },
+  });
+});
+
+test('a refusal two causes deep is still answered as a refusal', () => {
+  const wrapped = new Error('outer', { cause: new Error('middle', { cause: new WriteRefusedError({ kind: 'LegalHold', message: 'held' }) }) });
+  expect(errorAnswer('updateRecord', wrapped)).toEqual({
+    ok: false,
+    error: { code: 'write_not_applied', message: 'outer', retryable: false, refusal: { kind: 'LegalHold', fields: {} } },
+  });
+});
+
+test('a refused answer read back throws a WriteRefusedError', () => {
+  const answer = errorAnswer('createRecord', new WriteRefusedError(legalHold));
+  if (answer.ok) throw new Error('expected a failure');
+  const thrown = thrownFor(answer.error);
+  expect(thrown).toBeInstanceOf(WriteRefusedError);
+  expect(thrown.name).toBe('WriteRefusedError');
+  expect(thrown).toMatchObject({ message: 'Record is under legal hold', refusal: { kind: 'LegalHold', fields: { caseId: 'C-7' } } });
+});
+
+test('a not-applied answer with no refusal is thrown as today', () => {
+  const thrown = thrownFor({ code: 'write_not_applied', message: 'x', retryable: false });
+  expect(thrown).toBeInstanceOf(WriteNotAppliedError);
+  expect(thrown).not.toBeInstanceOf(WriteRefusedError);
+  expect(thrown).not.toHaveProperty('refusal');
 });

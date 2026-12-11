@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 
-use module_wire::envelope::{ADAPTER_ERROR_CODE, BAD_REQUEST_CODE, CREDENTIAL_REFUSED_CODE, METHOD_NOT_IMPLEMENTED_CODE, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE};
+use module_wire::envelope::{ADAPTER_ERROR_CODE, BAD_REQUEST_CODE, CREDENTIAL_REFUSED_CODE, METHOD_NOT_IMPLEMENTED_CODE, REFUSAL_MEMBER, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE};
 use module_wire::json::{Js, Obj};
 use serde::Serialize;
 
@@ -105,11 +105,14 @@ pub struct ModuleError {
     pub message: String,
     pub retryable: bool,
     pub data: Option<Box<Js>>,
+    /// `{ kind, fields }`, set by [`ModuleError::write_refused`]: the kind of
+    /// refusal a program may handle.
+    pub refusal: Option<Box<Js>>,
 }
 
 impl ModuleError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> ModuleError {
-        ModuleError { code: code.into(), message: message.into(), retryable: false, data: None }
+        ModuleError { code: code.into(), message: message.into(), retryable: false, data: None, refusal: None }
     }
 
     /// The module's own code failed (retryable, as the protocol's
@@ -144,6 +147,19 @@ impl ModuleError {
         ModuleError::new(WRITE_MAY_HAVE_APPLIED_CODE, message)
     }
 
+    /// The vendor refused the write for a reason a program may handle, named
+    /// by a `kind` the module declared on the record type
+    /// (`TypeDescriptor::refuses`). Nothing changed there, so it answers
+    /// `write_not_applied`, with the kind and `fields` beside the code.
+    pub fn write_refused(kind: &str, message: impl Into<String>, fields: Obj) -> ModuleError {
+        let mut refusal = Obj::new();
+        refusal.insert("kind".into(), Js::str(kind));
+        refusal.insert("fields".into(), Js::Obj(fields));
+        let mut error = ModuleError::write_not_applied(message);
+        error.refusal = Some(Box::new(Js::Obj(refusal)));
+        error
+    }
+
     pub fn retryable(mut self, retryable: bool) -> ModuleError {
         self.retryable = retryable;
         self
@@ -161,6 +177,9 @@ impl ModuleError {
         error.insert("retryable".into(), Js::Bool(self.retryable));
         if let Some(data) = &self.data {
             error.insert("data".into(), Js::clone(data));
+        }
+        if let Some(refusal) = &self.refusal {
+            error.insert(REFUSAL_MEMBER.into(), Js::clone(refusal));
         }
         Js::Obj(error)
     }
@@ -195,5 +214,16 @@ mod write_failure_tests {
     fn the_two_write_failures_cross_as_their_codes_and_are_not_retryable() {
         assert_eq!(ModuleError::write_not_applied("m").to_wire().to_json(), r#"{"code":"write_not_applied","message":"m","retryable":false}"#);
         assert_eq!(ModuleError::write_may_have_applied("m").to_wire().to_json(), r#"{"code":"write_may_have_applied","message":"m","retryable":false}"#);
+    }
+
+    #[test]
+    fn a_refused_write_reaches_the_wire_with_its_kind_and_fields() {
+        let mut fields = Obj::new();
+        fields.insert("caseId".into(), Js::str("C-7"));
+        let error = ModuleError::write_refused("LegalHold", "Record is under legal hold", fields);
+        assert_eq!(
+            error.to_wire().to_json(),
+            r#"{"code":"write_not_applied","message":"Record is under legal hold","retryable":false,"refusal":{"kind":"LegalHold","fields":{"caseId":"C-7"}}}"#
+        );
     }
 }

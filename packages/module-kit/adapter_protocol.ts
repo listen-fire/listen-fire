@@ -38,7 +38,7 @@ import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOC
 import type { z } from 'zod';
 import type { Adapter } from 'module-runtime/adapter';
 import type { ServedFile } from './served_files';
-import { WriteMayHaveAppliedError, WriteNotAppliedError } from './write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError, WriteRefusedError } from './write_outcome';
 import type { MethodName, RpcErrorShape, RpcResponseShape, WireCredentialShape, WireHostLimitsDoorShape } from 'engine-contracts';
 
 /**
@@ -389,8 +389,10 @@ export function thrownFor(error: RpcErrorShape): Error {
       return new AdapterBadRequestError(error.message);
     case CREDENTIAL_REFUSED_CODE:
       return new CredentialRefusedError(error.message);
-    case WRITE_NOT_APPLIED_CODE:
-      return new WriteNotAppliedError(error.message);
+    case WRITE_NOT_APPLIED_CODE: {
+      const refusal = refusalOf(error.refusal);
+      return refusal === undefined ? new WriteNotAppliedError(error.message) : new WriteRefusedError({ message: error.message, ...refusal });
+    }
     case WRITE_MAY_HAVE_APPLIED_CODE:
       return new WriteMayHaveAppliedError(error.message);
     case 'adapter_error':
@@ -408,7 +410,11 @@ export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (err instanceof AdapterBadRequestError) return errorEnvelope('bad_request', `${method}: ${err.message}`, false);
   if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, messageOf(err), false);
   const write = writeErrorUnder(err);
-  if (write !== undefined) return errorEnvelope(write.code, messageOf(err), false);
+  if (write !== undefined) {
+    const answer = errorEnvelope(write.code, messageOf(err), false);
+    if (write.refusal !== undefined && !answer.ok) answer.error.refusal = write.refusal;
+    return answer;
+  }
   return errorEnvelope('adapter_error', messageOf(err), true);
 }
 
@@ -421,12 +427,27 @@ function messageOf(err: unknown): string {
 /** The first write error on `err` or its `cause` chain (as deep as
  *  `networkErrorCode` looks), so a module that wraps the helper's error in its
  *  own keeps the distinction. */
-function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE } | undefined {
+function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: { kind: string; fields: Record<string, unknown> } } | undefined {
   for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
+    if (isError(e, { kind: WriteRefusedError, name: 'WriteRefusedError' })) {
+      const refusal = refusalOf(Reflect.get(e, 'refusal'));
+      if (refusal !== undefined) return { code: WRITE_NOT_APPLIED_CODE, refusal: { kind: refusal.kind, fields: refusal.fields ?? {} } };
+    }
     if (isError(e, { kind: WriteNotAppliedError, name: 'WriteNotAppliedError' })) return { code: WRITE_NOT_APPLIED_CODE };
     if (isError(e, { kind: WriteMayHaveAppliedError, name: 'WriteMayHaveAppliedError' })) return { code: WRITE_MAY_HAVE_APPLIED_CODE };
   }
   return undefined;
+}
+
+/** A refusal as an answer's error states it: an object with a text `kind`
+ *  and, when it has them, an object of `fields`. Anything else is no refusal. */
+function refusalOf(value: unknown): { kind: string; fields?: Record<string, unknown> } | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const kind: unknown = Reflect.get(value, 'kind');
+  if (typeof kind !== 'string') return undefined;
+  const fields: unknown = Reflect.get(value, 'fields');
+  if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) return { kind };
+  return { kind, fields: Object.fromEntries(Object.entries(fields)) };
 }
 
 /** `instanceof`, or any object of the same name: a module that loads its own
