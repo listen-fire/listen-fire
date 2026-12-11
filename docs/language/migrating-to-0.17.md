@@ -355,13 +355,43 @@ A choice is written inline, or held by a name whose type says so. The checker do
   g(only(crm-[:Companies]->) ?? fail("no company"))   # g(c: <crm-[:Companies]->>)
   h(only(crm-[:Companies]->))                          # h(c: <crm-[:Companies]-> | null>)
   ```
-- A function or closure with no declared return answers what all its `return`s answer together, as `c ? a : b` answers its two arms. One that returns `null` on some path, or can reach its end without a `return`, answers a value that may be absent, whatever the order of its returns. 0.16 typed its call as present, or left it untyped where the `null` came first. Where a present value is taken, the answer is now refused (`MOV_BINDING_TYPE`, `MOV_CALL_ARG_TYPE`, and `MOV_ABSENT_REQUIRED` for a read without `?.`). Fill it, or declare the return `<… | null>`. With `function early(flag: <boolean>, d: <number>) { if (flag) { return null } return d }`:
+- A function or closure with no declared return answers what all its `return`s answer together, as `c ? a : b` answers its two arms. One that returns `null` on some path, or can reach its end without a `return`, answers a value that may be absent, whatever the order of its returns. 0.16 typed its call as present, or left it untyped where the `null` came first. A function one of whose returns the checker cannot type (a field read off a JSON value) now has an untyped answer whatever the order of its returns; 0.16 left it untyped only when that return came first. Where a present value is taken, the answer is now refused (`MOV_BINDING_TYPE`, `MOV_CALL_ARG_TYPE`, and `MOV_ABSENT_REQUIRED` for a read without `?.`). Fill it, or declare the return `<… | null>`. With `function early(flag: <boolean>, d: <number>) { if (flag) { return null } return d }`:
 
   ```
   w: <number> = early(flag, d)          # refused: early may answer null
   w: <number> = early(flag, d) ?? 0     # filled
   w: <number | null> = early(flag, d)   # or allowed to be absent
   ```
+- A typed variable, an argument and a `return` now hold a value to a declared type by one fit, so a value gets the same verdict in each (`v: <T> = …`, `f(…)`, `return …`). Each kind of value below was refused in one place and clean in another in 0.16, and is now refused in all three. With `function ft(t: <text>)`, `function fd(d: <Deal>)` (`node Deal { Name: <text> }`) `function h(flag: <boolean>, c: <crm-[:Company]->>) { return flag ? c : "x" }` and `type S = <"Seed" | "Series A">`:
+  - A name bound to `null` is absent, as a written `null` is (`MOV_CALL_ARG_TYPE`, `MOV_BINDING_TYPE`, `MOV_RETURN_TYPE`). 0.16 took the name and refused only the written `null`:
+
+    ```
+    n = null
+    ft(n)        # refused: null is absent, and this type may not be
+    ```
+  - A value that may hold a record is refused in a typed variable (`MOV_BINDING_TYPE`), as an argument already was. Narrow it with `is`, or fill every arm with a value:
+
+    ```
+    x = flag ? c : "x"
+    v: <text> = x   # refused: 'x' may be Company — a record, not a value
+    ```
+  - A call that may answer a record is refused as an argument to a value parameter written inline (`MOV_CALL_ARG_MAYBE_RECORD`), as it was held in a name:
+
+    ```
+    ft(h(flag, c))   # refused, as x = h(flag, c) then ft(x) was
+    ```
+  - A record literal with a key its declared type lacks is refused in a typed variable (`MOV_BINDING_TYPE`) and a `return` (`MOV_RETURN_TYPE`), as an argument already was. This is TypeScript's excess property check:
+
+    ```
+    r: <{ stage: S }> = { stage: "Seed", extra: 1 }   # refused: no key 'extra'
+    ```
+  - A value that may be absent is refused as an argument to a declared node type, or returned under one (`MOV_CALL_ARG_TYPE`, `MOV_RETURN_TYPE`), as a typed variable already refused it. Fill it (`?? fail("…")`), or declare `<Deal | null>`:
+
+    ```
+    d = extractOne([t], Deal)
+    fd(d)        # refused: this argument may be absent
+    ```
+- Two forms 0.16 refused now fit: a node that fits a declared node type, in a typed variable (`w: <Deal> = node { Name: t }`), as it did as an argument; and `flag ? null : null` where `null` is allowed (`e: <text | null> = flag ? null : null`).
 - Plain text given a typed parameter or returned under a declared option or date type, written or the answer of a call, is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
 - A written text in a write's date field stays clean. A typed variable, an argument or a `return` under `<date>` takes no written text, as in 0.16: write `Date.parse("2026-01-01") ?? …`, or pass a date.
 - A written number fits only where its text is a choice (`Rating: 3` where the choices are "1", "2", "3"); one that is no choice is named as a written text is.
@@ -376,7 +406,7 @@ In 0.16 `d.Year`, with `d` a date, checked clean and the checker did not know wh
 
 | 0.16 | 0.17 |
 |---|---|
-| `d.Year` with `d: <date>` | refused (`MOV_VALUE_HAS_NO_FIELDS`): "'d' is a date, and a date has no fields". Use the date itself, or a date function: `Date.format(d, "YYYY")` |
+| `d.Year` with `d: <date>` | refused (`MOV_TEXT_HAS_NO_FIELDS`): "'d' is a date, and a date has no fields". Use the date itself, or a date function: `Date.format(d, "YYYY")` |
 | `born = monster.Born` then `born.Year`, or `monster.Born.Year` | refused the same way |
 | `ds.Year` with `ds` a list of dates (`monster.Dates`, `map(xs, (x) => x.Born)`) | refused the same way: "'ds' is a list of dates" |
 | `d?.Year`, `d.Year == null` | refused the same way: `?.` reads past an absent value, not past one with no fields |
@@ -385,9 +415,9 @@ In 0.16 `d.Year`, with `d` a date, checked clean and the checker did not know wh
 | `monster-[:Lair]->.Title`, `posts.Title` with `posts` a list of records | clean: a field read across records |
 | `j.x` with `j` a JSON value, or a value the checker cannot type | clean, as before |
 
-- A text, a number or a true/false value keeps its code, `MOV_TEXT_HAS_NO_FIELDS`. A date, a date and time and a file have the new code, `MOV_VALUE_HAS_NO_FIELDS`.
+- Every such read draws the code a field read off text already drew, `MOV_TEXT_HAS_NO_FIELDS`: off a date, a date and time and a file as off text, a number and a true/false value.
 - A list has the fields its members have. A list of records reads each record's field, and a list of values has none.
-- Two reads changed their code. `monster.Born.Year`, read through a date field, and `x.Tags.foo`, read through a list field, drew `MOV_READ_THROUGH_FIELD`, whose message said to name the field first. The first now draws `MOV_VALUE_HAS_NO_FIELDS` and the second `MOV_TEXT_HAS_NO_FIELDS`: each is refused for what the field holds, and the message says to use the value itself.
+- Two reads changed their code. `monster.Born.Year`, read through a date field, and `x.Tags.foo`, read through a list field, drew `MOV_READ_THROUGH_FIELD`, whose message said to name the field first. Both now draw `MOV_TEXT_HAS_NO_FIELDS`: each is refused for what the field holds, and the message says to use the value itself.
 - `upgrade` rewrites nothing. The read never gave a value, so write what the program means by hand. The refusal holds the pin.
 
 ## 17. The record before a write holds one record or none
@@ -454,8 +484,8 @@ Codes keep their names across releases; only their texts change.
 | `MOV_WRITE_FIELD_TYPE` | a list written into a field that holds one value; a number, a boolean, a date or a date and time written into an option |
 | `MOV_COMPARE_TYPE_MISMATCH` | a list compared with one value |
 | `MOV_LIST_NEVER_ABSENT` | a fallback, a null test (`exists(xs)` included) or a condition on a list |
-| `MOV_TEXT_HAS_NO_FIELDS` | a field read off a list of texts or numbers (`xs.Title`, `xs.Title == null`), as off one text, a list of lists of them, and a member of a record or a map that holds one |
-| `MOV_VALUE_HAS_NO_FIELDS` | a field read off a date, a date and time or a file, or off a list of them |
+| `MOV_TEXT_HAS_NO_FIELDS` | a field read off a list of texts or numbers (`xs.Title`, `xs.Title == null`), as off one text, a list of lists of them, and a member of a record or a map that holds one; a field read off a date, a date and time or a file, or off a list of them |
+| `MOV_BRAND_REQUIRED` | plain text returned under a declared return type that asks for a brand (it was `MOV_RETURN_TYPE`), as a typed variable and an argument already said |
 | `MOV_AT_RECORD_KEY` | a key, or a position (`was[0]`), looked up off one record |
 | `MOV_COLLECTION_OP_NOT_A_COLLECTION` | `map(…)` or `filter(…)` of the record before a write (`company-[:@old]->`) |
 | `MOV_ABSENT_REQUIRED` | a read through a record or an edge that may be absent (`x?.F` included, where a value is needed), or `null` into a required field |
