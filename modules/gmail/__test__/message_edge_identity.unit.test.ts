@@ -95,7 +95,7 @@ function Triage(m: <mail-[:Message]->>) {
 }
 function lister(go: <mail-[:Message]->>) {
   found = mail-[m:Messages ORDER BY m.Date]-> { return m }
-  Triage(found[0])
+  Triage(found[0] ?? fail("no message"))
 }
 `;
     expect(errors(source)).toEqual([]);
