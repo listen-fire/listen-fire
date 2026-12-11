@@ -162,7 +162,9 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
     if (edgeId !== GMAIL_MESSAGE_ATTACHMENTS_EDGE) return [];
 
     const attachments = Array.isArray(data['attachments']) ? data['attachments'] : [];
-    return bounded(attachments, input.orderBy === undefined ? input.limit : undefined)
+    // The module tests nothing on this edge, so a LIMIT taken before the
+    // engine's WHERE would cut away the record the WHERE keeps.
+    return bounded(attachments, input.orderBy === undefined && input.where === undefined ? input.limit : undefined)
       .map(objectAt)
       .filter((entry): entry is Record<string, unknown> => entry !== undefined)
       .map(attachmentPosition);

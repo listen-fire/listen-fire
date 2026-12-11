@@ -247,3 +247,48 @@ describe('a walk of Messages with a LIMIT', () => {
     expect(fetched()).toBe(3);
   });
 });
+
+describe('a walk of a message\'s Attachments with a LIMIT', () => {
+  const withAttachments: GmailMessage = {
+    ...wire('m1', ['INBOX']),
+    payload: {
+      mimeType: 'multipart/mixed',
+      filename: '',
+      headers: [{ name: 'Subject', value: 'Two files' }],
+      parts: [
+        { mimeType: 'text/plain', filename: '', body: { size: 2, data: Buffer.from('hi').toString('base64url') } },
+        { mimeType: 'application/pdf', filename: 'a.pdf', body: { attachmentId: 'att-a', size: 10 } },
+        { mimeType: 'application/pdf', filename: 'b.pdf', body: { attachmentId: 'att-b', size: 20 } },
+      ],
+    },
+  };
+  const client = {
+    credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
+    async listLabels() {
+      return LABELS;
+    },
+    async listMessages() {
+      return { messages: [{ id: 'm1' }] };
+    },
+    async getMessage() {
+      return withAttachments;
+    },
+  } as unknown as GmailApiClient;
+  const nameIs = (value: string): Expression =>
+    ({ type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'Name' }, right: { type: 'static', value } }) as Expression;
+
+  async function attachments(options: { where?: Expression; limit?: number }) {
+    const adapter = adapterOver(client);
+    const [message] = await adapter.getRelated({ position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing' });
+    const found = await adapter.getRelated({ position: message!.position, fieldId: 'Attachments', direction: 'outgoing', ...options });
+    return Promise.all(found.map((r) => adapter.getFieldValue({ position: r.position, fieldId: 'Name' })));
+  }
+
+  it('returns every attachment when a WHERE rides along, so the engine can keep the second one', async () => {
+    expect(await attachments({ where: nameIs('b.pdf'), limit: 1 })).toEqual(['a.pdf', 'b.pdf']);
+  });
+
+  it('stops at the LIMIT with no WHERE', async () => {
+    expect(await attachments({ limit: 1 })).toEqual(['a.pdf']);
+  });
+});
