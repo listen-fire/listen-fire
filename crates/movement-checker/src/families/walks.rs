@@ -2235,41 +2235,6 @@ impl crate::checker::Checker<'_> {
         Some(OneOf { members, may_be_empty })
     }
 
-    /// May a record of `position` in `instance` pass `is <declaration>`?
-    /// The arm of the test keeps every member for which it may. Answered as
-    /// the engine decides the test (`is_test.rs`, `declared_node_test`):
-    /// - A system's record is decided by its record type, through the
-    ///   checker's own comparator (`check.compatible`), so the answer is
-    ///   the type's: it may unless it is known not to conform.
-    /// - A declared node's record, or a refused write's kind, may be a node
-    ///   the run built, which passes when it carries every field the
-    ///   declaration names, whatever the field holds: it may when the member
-    ///   declares each of those fields.
-    fn may_pass_is_test(&self, instance: &crate::types::position::InstanceRef, position: &str, declaration: crate::scope::SymbolId) -> bool {
-        if instance.declared.is_none() {
-            return self.conforms_to_declared_node(instance, position, declaration) != Some(false);
-        }
-        let Some(required) = self.declared_node(declaration).and_then(|d| d.instance.schema.positions.get(&d.instance.name)) else { return true };
-        if crate::types::declared::surface_not_enumerated(Some(required)) {
-            return true;
-        }
-        let Some(member) = crate::types::declared::schema_surface(&instance.schema, position) else { return true };
-        required.properties.keys().all(|field| member.properties.iter().any(|(name, _)| name == field))
-    }
-
-    /// Does every record of `position` in `instance` pass `is <declaration>`?
-    /// The `else`, and the code below an arm that leaves, rules out only the
-    /// members for which it does. Answered as the engine decides the test:
-    /// - A system's record: when its record type is known to conform.
-    /// - A declared node's record, or a refused write's kind: never. The
-    ///   value may be a record the run holds as data (a refused write's
-    ///   `why`, or a parameter it was passed to), which the engine's test
-    ///   never passes; a node the run built fails it where a field the
-    ///   member may leave out is missing.
-    fn every_value_passes_is_test(&self, instance: &crate::types::position::InstanceRef, position: &str, declaration: crate::scope::SymbolId) -> bool {
-        instance.declared.is_none() && self.conforms_to_declared_node(instance, position, declaration) == Some(true)
-    }
-
     /// Re-declares `name` (resolved from `scope`) into `into` as `position`,
     /// its value's record with it.
     fn declare_one_of(&mut self, name: &str, scope: ScopeId, into: ScopeId, position: Position) {
@@ -2323,28 +2288,10 @@ impl crate::checker::Checker<'_> {
             // A structural test: the arm keeps every member that conforms
             // (or that nothing could compare).
             if let Some(into) = narrow_into
-                && let Some(one_of) = self.one_of(subject, scope)
-            {
-                let conforming: Vec<&Position> = one_of
-                    .members
-                    .iter()
-                    .filter(|member| match member {
-                        Position::Position(record) => self.may_pass_is_test(&record.instance, &record.position, graph_id),
-                        _ => true,
-                    })
-                    .collect();
-                if conforming.len() != one_of.members.len()
-                    && let Some(joined) = crate::types::unions::join_positions(&conforming)
-                {
-                    let position = if one_of.may_be_empty { Position::MaybeEmpty(Box::new(joined.position)) } else { joined.position };
-                    self.declare_one_of(subject, scope, into, position);
-                }
-                return;
-            }
-            if let Some(into) = narrow_into
                 && let Some(union) = self.union_of(subject, scope)
             {
-                let conforming: Vec<String> = union.variants.iter().filter(|v| self.may_pass_is_test(&union.instance, v, graph_id)).cloned().collect();
+                let conforming: Vec<String> =
+                    union.variants.iter().filter(|v| self.conforms_to_declared_node(&union.instance, v, graph_id) != Some(false)).cloned().collect();
                 if conforming.len() != union.variants.len() {
                     self.declare_narrowed(subject, scope, into, Some(residual_union(&union, &conforming)));
                 }
@@ -2522,28 +2469,14 @@ impl crate::checker::Checker<'_> {
             return;
         }
         let Resolution::Found(graph) = self.scopes.resolve(scope, &type_.graph) else { return };
-        let is_shape = self.scopes.symbol(graph).kind == crate::scope::SymbolKind::Shape;
-        if is_shape
-            && type_.position.is_none()
-            && type_.hops_raw.is_none()
-            && let Some(one_of) = self.one_of(subject, scope)
-        {
-            let eliminated = ruled_out.entry(subject.to_string()).or_default();
-            for member in &one_of.members {
-                let Position::Position(record) = member else { continue };
-                let test = one_of_test(&record.instance, &record.position);
-                if self.every_value_passes_is_test(&record.instance, &record.position, graph) && !eliminated.contains(&test) {
-                    eliminated.push(test);
-                }
-            }
-            return;
-        }
         let Some(union) = self.union_of(subject, scope) else { return };
-        if is_shape {
+        if self.scopes.symbol(graph).kind == crate::scope::SymbolKind::Shape {
             if type_.position.is_some() || type_.hops_raw.is_some() {
                 return;
             }
-            let conforming: Vec<String> = union.variants.iter().filter(|v| self.every_value_passes_is_test(&union.instance, v, graph)).cloned().collect();
+            // Only a member proved to conform is ruled out by the failure.
+            let conforming: Vec<String> =
+                union.variants.iter().filter(|v| self.conforms_to_declared_node(&union.instance, v, graph) == Some(true)).cloned().collect();
             let eliminated = ruled_out.entry(subject.to_string()).or_default();
             for variant in conforming {
                 if !eliminated.contains(&variant) {

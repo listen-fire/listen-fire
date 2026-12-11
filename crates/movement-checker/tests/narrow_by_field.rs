@@ -167,71 +167,95 @@ fn inside_an_is_test_the_fields_test_ruled_out_the_value_is_what_the_field_left(
     assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
 }
 
-/// `is` with a declared node narrows a value that is one of several
-/// records too: inside, the members that declare every field the node
-/// names. The `else` keeps them all (a refused write's `why` never passes
-/// the engine's test; see `a_declared_nodes_record_is_never_ruled_out_by_a_failed_is`).
-#[test]
-fn is_a_declared_node_narrows_one_of_several_records() {
-    clean(Kinds::Two, "if (x is <LegalHold>) {\n  t: <text> = x.Rule\n}");
-    let found = on_both(Kinds::Two, "if (x is <LegalHold>) {\n  t: <text> = x.Rule\n} else {\n  f: <text> = x.From\n}");
-    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
-    let found = on_both(Kinds::Three, "if (x is <Frozen>) {\n  return 0\n}\nif (x is <LegalHold>) {\n  t: <text> = x.Rule\n} else {\n  f: <text> = x.From\n}");
-    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
-    assert_eq!(codes(&on_both(Kinds::Three, "if (x is <LegalHold>) {\n} else {\n  f = x.From\n}")), [MEMBER_ONLY]);
-}
-
 /// Members of declared nodes, as `node` declarations to put before a function.
 fn declared(nodes: &[(&str, &str)]) -> String {
     nodes.iter().map(|(name, fields)| format!("node {name} {{\n{}}}\n", fields.split(", ").map(|f| format!("  {f}\n")).collect::<String>())).collect()
 }
 
-/// An `is` test asks two questions of each member, as the engine decides
-/// the test: may a record of it pass (the arm keeps it), and does every one
-/// pass (the `else` rules it out). A record whose `Rule` may be absent may
-/// pass `is <NeedRule>`, and may fail it: a node the run built without the
-/// field fails it, so the `else` may hold one.
-#[test]
-fn an_is_test_keeps_in_its_else_a_member_whose_field_may_be_absent() {
-    let nodes = declared(&[("Opt", "Rule: <text | null>, A: <text>"), ("Other", "B: <text>"), ("NeedRule", "Rule: <text>")]);
-    let found = errors(&format!("{nodes}function g(x: <Opt | Other>) {{\n  if (x is <NeedRule>) {{\n    a = x.A\n  }} else {{\n    b = x.B\n  }}\n  return 2\n}}\n"));
-    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
-    assert!(found[0].1.contains("Opt refuses it"), "{found:#?}");
+/// `is <Node>` narrows nothing for a value that is one of several declared
+/// nodes, as on release 0.17.0: a record may hold more fields than the type
+/// names, so a `Wide` fits `Oth` by shape and passes `is <NeedRule>` by its
+/// field names, whichever member the type says it is. Every expectation
+/// below is what the 0.17.0 tool drew for the same program.
+fn is_over_declared_nodes(body: &str) -> Vec<(String, String)> {
+    let nodes = declared(&[("Opt", "Rule: <text>, A: <text>"), ("Oth", "B: <text>"), ("Wide", "Rule: <text>, B: <text>"), ("NeedRule", "Rule: <text>")]);
+    errors(&format!("{nodes}function g(x: <Opt | Oth>) {{\n{body}  return 1\n}}\n"))
 }
 
-/// A record of a system is decided by its record type: a member whose type
-/// conforms is ruled out in the `else`, and one that does not is left out
-/// of the arm.
+fn refused(field: &str, member: &str, has: &str, other: &str) -> (String, String) {
+    (
+        MEMBER_ONLY.to_string(),
+        format!(
+            "'{field}' can't be read here: this may be Opt | Oth, and it reads only what every one of them has — {member} refuses it ({member} has no field '{field}' — it has: {has} — did you mean '{other}'?). Read it where you know which record you hold"
+        ),
+    )
+}
+
+fn refused_without_a_near_name(field: &str, member: &str, has: &str) -> (String, String) {
+    (
+        MEMBER_ONLY.to_string(),
+        format!(
+            "'{field}' can't be read here: this may be Opt | Oth, and it reads only what every one of them has — {member} refuses it ({member} has no field '{field}' — it has: {has}). Read it where you know which record you hold"
+        ),
+    )
+}
+
 #[test]
-fn a_systems_record_that_certainly_conforms_is_ruled_out_in_the_else() {
-    let program = |test: &str| format!("node Moody {{\n  Mood: <text>\n}}\nfunction go(n: <crm-[:Memo]-> | crm-[:Remark]->>) {{\n  {test}\n  return 1\n}}\n");
-    assert_eq!(errors(&program("if (n is <Moody>) {\n    mood: <text> = n.Mood\n  } else {\n    tone: <text> = n.Tone\n  }")), []);
+fn is_a_declared_node_narrows_nothing_in_the_arm_and_a_wide_record_is_passed_in() {
+    // The program that showed the fault: the arm reads `A`, which a `Wide`
+    // passed in as an `Oth` does not have. It is refused, and `g(w)` is fit.
+    let nodes = declared(&[("Opt", "Rule: <text>, A: <text>"), ("Oth", "B: <text>"), ("Wide", "Rule: <text>, B: <text>"), ("NeedRule", "Rule: <text>")]);
+    let found = errors(&format!(
+        "{nodes}function g(x: <Opt | Oth>) {{\n  if (x is <NeedRule>) {{\n    a: <text> = x.A\n  }}\n  return 1\n}}\nfunction h(w: <Wide>) {{\n  g(w)\n  return 1\n}}\n"
+    ));
+    assert_eq!(found, [refused("A", "Oth", "B", "B")]);
+}
+
+#[test]
+fn is_a_declared_node_narrows_nothing_in_the_else() {
+    let found = is_over_declared_nodes("  if (x is <NeedRule>) {\n    return 0\n  } else {\n    b: <text> = x.B\n  }\n");
+    assert_eq!(found, [refused("B", "Opt", "Rule, A", "A")]);
+}
+
+#[test]
+fn is_a_declared_node_narrows_nothing_after_an_arm_that_leaves() {
+    let found = is_over_declared_nodes("  if (x is <NeedRule>) {\n    return 0\n  }\n  b: <text> = x.B\n");
+    assert_eq!(found, [refused("B", "Opt", "Rule, A", "A")]);
+}
+
+#[test]
+fn is_under_a_not_is_refused_as_it_was_and_narrows_nothing() {
+    let found = is_over_declared_nodes("  if (!(x is <NeedRule>)) {\n    b: <text> = x.B\n  } else {\n    a: <text> = x.A\n  }\n");
+    assert_eq!(
+        found,
+        [
+            ("MOV_EXPR_PARSE".to_string(), "IS type tests under OR/NOT (or nested in parentheses) are not yet supported — use IS only as a top-level AND conjunct".to_string()),
+            refused("B", "Opt", "Rule, A", "A"),
+            refused("A", "Oth", "B", "B"),
+        ]
+    );
+}
+
+#[test]
+fn is_a_declared_node_leaves_a_field_the_other_member_lacks_unread_in_the_arm() {
+    let found = is_over_declared_nodes("  if (x is <NeedRule>) {\n    r: <text> = x.Rule\n  }\n");
+    assert_eq!(found, [refused_without_a_near_name("Rule", "Oth", "B")]);
+}
+
+/// The field comparison narrows beside an `is` that narrows nothing.
+#[test]
+fn a_field_comparison_narrows_beside_an_is_over_declared_nodes() {
+    clean(
+        Kinds::Two,
+        "if (x is <InvalidTransition>) {\n  return 0\n}\nif (x.Kind == \"LegalHold\") {\n  t: <text> = x.Rule\n}",
+    );
+}
+
+/// A record of a system is still decided by its record type.
+#[test]
+fn a_walks_union_of_a_module_is_narrowed_by_is_as_before() {
     let walk = "node Aged {\n  Age: <number>\n}\nfunction go() {\n  crm-[s:Subjects]-> {\n    if (s is <Aged>) {\n      a: <number> = s.Age\n    } else {\n      z: <number> = s.Size\n    }\n  }\n  return 1\n}\n";
     assert_eq!(errors(walk), []);
-}
-
-/// A node the run built passes `is` when it carries every field the
-/// declaration names, whatever the field holds: a member whose `Kind` is
-/// wider than the tested node's may pass, and may fail.
-#[test]
-fn a_member_with_a_wider_choice_set_survives_both_arms() {
-    let nodes = declared(&[("Wide", "Kind: <AB>, W: <text>"), ("Other", "Q: <text>"), ("OnlyA", "Kind: <JA>")]);
-    let types = "type AB = <\"A\" | \"B\">\ntype JA = <\"A\">\n";
-    let program = |arm: &str, otherwise: &str| errors(&format!("{types}{nodes}function g(x: <Wide | Other>) {{\n  if (x is <OnlyA>) {{\n    {arm}\n  }} else {{\n    {otherwise}\n  }}\n  return 2\n}}\n"));
-    assert_eq!(program("w: <text> = x.W", "k = 1"), []);
-    let found = program("k = 1", "q = x.Q");
-    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
-    assert!(found[0].1.contains("Wide refuses it"), "{found:#?}");
-}
-
-/// A declared node's record is never ruled out by a failed `is`: the value
-/// may be a refused write's `why`, or a parameter it was passed to, which
-/// the engine holds as data and whose test is always false.
-#[test]
-fn a_declared_nodes_record_is_never_ruled_out_by_a_failed_is() {
-    let nodes = declared(&[("Opt", "Rule: <text>, A: <text>"), ("Other", "B: <text>"), ("NeedRule", "Rule: <text>")]);
-    let found = errors(&format!("{nodes}function g(x: <Opt | Other>) {{\n  if (x is <NeedRule>) {{\n    a: <text> = x.A\n  }} else {{\n    b = x.B\n  }}\n  return 2\n}}\n"));
-    assert_eq!(codes(&found), [MEMBER_ONLY], "{found:#?}");
 }
 
 /// The field's test keeps a member in each arm where its field may hold
