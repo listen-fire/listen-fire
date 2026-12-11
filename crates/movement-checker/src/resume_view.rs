@@ -575,7 +575,7 @@ mod tests {
         view["held"] = json!([held([8, 3], "stage", json!([{ "field": { "kind": "enum", "options": ["a", "b"] } }]))]);
         let found = answer(PASS_STAGE, Some(view));
         let refused: Vec<_> = errors(&found).into_iter().filter(|(_, line, _)| *line == 9).collect();
-        assert_eq!(refused, [(crate::codes::CALL_ARG_TYPE.to_string(), 9, false)], "the run holds one of a or b, and a is not one of the parameter's: {found:#}");
+        assert_eq!(refused, [(crate::codes::ENUM_UNKNOWN_VALUE.to_string(), 9, false)], "the run holds one of a or b, and a is not one of the parameter's: {found:#}");
     }
 
     /// `name`, on line 7, handed to a parameter that takes text.

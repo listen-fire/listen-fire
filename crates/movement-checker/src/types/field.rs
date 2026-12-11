@@ -1610,21 +1610,25 @@ pub fn field_kinds_compatible(value: &Ty, target: &Ty) -> bool {
         && option_misfit(&written, target).is_none()
 }
 
-/// What no closed option of a field takes, in a value that is no plain text.
+/// Why a value does not fit where an option with fixed choices is taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionMisfit {
-    /// A number: `"Seed" | "Series A"` takes no `number`.
-    Number,
-    /// Choices of another option the field's options lack: `"Seed" |
+    /// Plain text, or an option that may hold more choices than it lists:
+    /// TypeScript's `"Web" | string` is `string`.
+    PlainText,
+    /// A kind no choice is: a number, a boolean, a date, a date and time.
+    Kind,
+    /// Choices of another option the target's options lack: `"Seed" |
     /// "Exit"` does not fit `"Seed" | "Series A"`, as in TypeScript.
     Choices(Vec<String>),
 }
 
-/// Where every member of `target` that takes text is an option with fixed
-/// choices (as `plain_text_misfit` reads it): a number among `value`'s
-/// members, or the choices of a closed option among them that none of the
-/// target's options has. An option whose list may be incomplete is read as
-/// before: it may hold any text, and takes any.
+/// The one fit of a value where an option with fixed choices is taken: a
+/// field, a typed variable, a typed parameter, a declared return. Where every
+/// member of `target` that takes text is such an option, `value` fits when
+/// every value it can hold is among their choices, in any order (a narrower
+/// option fits). `None` where it fits, or `target` takes text another way.
+/// A value the checker types as JSON is left to the place's own fit.
 pub fn option_misfit(value: &Ty, target: &Ty) -> Option<OptionMisfit> {
     let takers = union_members(&unbranded(&unwrap_list(target)));
     let mut choices: Vec<&String> = Vec::new();
@@ -1638,19 +1642,20 @@ pub fn option_misfit(value: &Ty, target: &Ty) -> Option<OptionMisfit> {
         return None;
     }
     let members = union_members(&unwrap_list(value));
-    let numbers_taken = takers.iter().any(|t| member_base_kind(t) == BaseKind::Number);
-    if !numbers_taken && members.iter().any(|m| matches!(unbranded(m), Ty::Number)) {
-        return Some(OptionMisfit::Number);
+    let other_kinds: Vec<BaseKind> = takers.iter().map(member_base_kind).filter(|kind| *kind != BaseKind::Text).collect();
+    let mut lacked: Vec<String> = Vec::new();
+    let mut kind = false;
+    for member in &members {
+        match unbranded(member) {
+            Ty::Enum { open: None, options } => lacked.extend(options.iter().filter(|o| !choices.contains(o)).cloned()),
+            Ty::Enum { open: Some(_), .. } | Ty::Text | Ty::Owned(_) => return Some(OptionMisfit::PlainText),
+            Ty::Json | Ty::Absent | Ty::Never => {}
+            other => kind |= !other_kinds.contains(&member_base_kind(&other)),
+        }
     }
-    let lacked: Vec<String> = members
-        .iter()
-        .filter_map(|m| match unbranded(m) {
-            Ty::Enum { open: None, options } => Some(options),
-            _ => None,
-        })
-        .flatten()
-        .filter(|o| !choices.contains(&o))
-        .collect();
+    if kind {
+        return Some(OptionMisfit::Kind);
+    }
     (!lacked.is_empty()).then_some(OptionMisfit::Choices(lacked))
 }
 

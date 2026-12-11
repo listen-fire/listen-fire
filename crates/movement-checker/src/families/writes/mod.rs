@@ -35,7 +35,7 @@ use crate::families::names::spell_name;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::slots::{expression_of_slot, is_bare_ident};
 use crate::types::field::{
-    HeldHandle, HeldWalk, Ty, closure_not_data_message, spell_type, field_assignable, field_kinds_compatible, field_type_compatible, handle_within, plain_text_misfit,
+    HeldHandle, HeldWalk, Ty, closure_not_data_message, spell_type, field_assignable, field_kinds_compatible, field_type_compatible, handle_within,
     holds_records, is_list, is_maybe_absent, may_be_closure, may_be_list, spell_held_steps, strip_absent, takes_a_list, unbranded,
 };
 use crate::types::position::{HandlePosition, InstanceRef, Position, describe_position, display_name_of, position_schema_of_ref};
@@ -1281,14 +1281,14 @@ impl Checker<'_> {
                 None => {
                     let literals = match static_literal_text_of(value) {
                         Some(literal) => vec![literal],
-                        None => written_literals(value, false),
+                        None => written_literals(value, 0),
                     };
                     literals.iter().filter_map(|literal| crate::families::values::check_enum_literal(literal, target)).collect()
                 }
             },
             Some(Ty::List { of, .. }) if matches!(strip_absent(of), Ty::Enum { .. }) => {
                 let element = strip_absent(of);
-                written_literals(value, true).iter().filter_map(|literal| crate::families::values::check_enum_literal(literal, element)).collect()
+                written_literals(value, 1).iter().filter_map(|literal| crate::families::values::check_enum_literal(literal, element)).collect()
             }
             _ => return,
         };
@@ -1376,14 +1376,12 @@ impl Checker<'_> {
             self.push(refused);
             return;
         }
-        if let Some(misfit) = plain_text_misfit(against.as_ref().unwrap_or(value), target) {
-            let taker = crate::families::plain_text::Taker { takes: format!("'{field_name}' on {subject} is"), after: String::new(), written: fit.path.map(str::to_string) };
-            self.push(crate::families::plain_text::plain_text_refusal(misfit, &taker, target, written.0));
-            return;
-        }
-        if let Some(crate::types::field::OptionMisfit::Choices(lacked)) = crate::types::field::option_misfit(against.as_ref().unwrap_or(value), target) {
-            self.push(crate::families::plain_text::lacked_choices_refusal(&format!("'{field_name}' on {subject} is {}", spell_type(target)), &lacked, target, written.0));
-            return;
+        use crate::families::plain_text::{Meeting, Met, Place, Taker};
+        let taker = Taker { takes: format!("'{field_name}' on {subject} is"), after: String::new(), written: fit.path.map(str::to_string), place: Place::Field };
+        match self.meet_declared(Meeting { written: Some(written), found: Some(value), span }, target, &taker) {
+            Some(Met::Refused(refused)) => return self.push(refused),
+            Some(Met::Fits | Met::Said) => return,
+            None => {}
         }
         self.report(
             codes::WRITE_FIELD_TYPE,
@@ -1884,10 +1882,10 @@ fn static_literal_text_of(slot: &movement_parser::ast::ExprSlot) -> Option<Strin
 /// The texts written in a value that the check of written options judges
 /// (`plain_text::written_texts`). Any other value is unknown at author time
 /// and adds nothing.
-fn written_literals(slot: &movement_parser::ast::ExprSlot, into_list: bool) -> Vec<String> {
+fn written_literals(slot: &movement_parser::ast::ExprSlot, depth: usize) -> Vec<String> {
     let mut literals = Vec::new();
     if let Ok(expression) = expression_of_slot(slot) {
-        crate::families::plain_text::written_texts(&expression, into_list, &mut literals);
+        crate::families::plain_text::written_texts(&expression, depth, true, &mut literals);
     }
     literals
 }

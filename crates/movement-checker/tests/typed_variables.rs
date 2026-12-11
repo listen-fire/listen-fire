@@ -100,7 +100,7 @@ fn plain_text_given_to_a_typed_variable_is_refused() {
     assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_PLAIN_TEXT"], "{found:#?}");
     assert_eq!(
         found[0].1,
-        "'s' is declared \"Seed\" | \"Series A\", and 't' is text, which may be any text. Write the choice inline (one of \"Seed\", \"Series A\", or a conditional between them), or type 't' where it is set: `t: <S> = …`"
+        "'s' is declared \"Seed\" | \"Series A\", and 't' is text, which may be any text. Write the choice inline (one of \"Seed\", \"Series A\", or a conditional between them), or declare the parameter as the option: `t: <S>`"
     );
 }
 
@@ -166,15 +166,12 @@ fn the_old_record_s_option_with_a_written_default_fits_the_field() {
     assert_eq!(codes(&format!("{WRITTEN}  write c-[:Companies]-> {{ Stage: company-[:@old]->?.Stage ?? \"Bogus\" }}")), ["MOV_ENUM_UNKNOWN_VALUE"]);
 }
 
-/// Into a typed variable the same fallback is refused: the written choice
-/// after `??` loses its choice where the left may be absent. This is a gap,
-/// not a rule (it holds off any record that may be absent, `o = only(…)`,
-/// not only the record before a write); when it is fixed the first
-/// assertion is clean. Meanwhile an author tests the record first.
+/// Into a typed variable the same fallback fits, as into the field: what
+/// `??` falls back from is present where it is taken.
 #[test]
 fn the_old_record_s_option_with_a_written_default_in_a_typed_variable() {
-    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Companies]->.Stage> = company-[:@old]->?.Stage ?? \"Seed\"")), ["MOV_BRAND_REQUIRED"]);
-    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Companies]->.Stage> = o?.Stage ?? \"Seed\""), ["MOV_BRAND_REQUIRED"]);
+    assert_eq!(codes(&format!("{WRITTEN}  s: <c-[:Companies]->.Stage> = company-[:@old]->?.Stage ?? \"Seed\"")), CLEAN);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Companies]->.Stage> = o?.Stage ?? \"Seed\""), CLEAN);
     assert_eq!(
         codes(&format!("{WRITTEN}  was = company-[:@old]->\n  s: <c-[:Companies]->.Stage> = was == null ? \"Seed\" : was.Stage\n  write c-[:Companies]-> {{ Stage: s }}")),
         CLEAN

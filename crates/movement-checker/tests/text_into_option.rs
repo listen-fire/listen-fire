@@ -40,7 +40,7 @@ fn plain_text_into_an_option_is_refused() {
     assert_eq!(found[0].0, "MOV_ENUM_PLAIN_TEXT");
     assert_eq!(
         found[0].1,
-        "'Stage' on Company is \"Seed\" | \"Series A\", and 't' is text, which may be any text. Write the choice inline (one of \"Seed\", \"Series A\", or a conditional between them), or type 't' where it is set: `t: <c-[:Company]->.Stage> = …`"
+        "'Stage' on Company is \"Seed\" | \"Series A\", and 't' is text, which may be any text. Write the choice inline (one of \"Seed\", \"Series A\", or a conditional between them), or declare the parameter as the option: `t: <\"Seed\" | \"Series A\">`"
     );
 }
 
@@ -208,7 +208,7 @@ fn the_message_lists_the_choices() {
     let found = write("", "Round: t");
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(
-        found[0].1.contains("Write the choice inline (one of \"Pre\", \"Seed\", \"A\", \"B\", \"C\", …, or a conditional between them), or type 't' where it is set: `t: <c-[:Company]->.Round> = …`"),
+        found[0].1.contains("Write the choice inline (one of \"Pre\", \"Seed\", \"A\", \"B\", \"C\", …, or a conditional between them), or declare the parameter as the option: `t: <\"Pre\" | \"Seed\" | \"A\" | \"B\" | \"C\" | \"D\" | \"E\">`"),
         "{found:#?}"
     );
 }

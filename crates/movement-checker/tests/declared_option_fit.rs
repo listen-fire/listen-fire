@@ -1,0 +1,193 @@
+//! One fit for an option (0.17), wherever a declared type meets a value: a
+//! write's field, a typed variable, a typed parameter's argument and a
+//! `return` against a declared return type. A value fits an option when
+//! every value it can hold is among the option's choices, in any order, as
+//! TypeScript's union of literals takes a narrower union. A written number
+//! fits only where its text is a choice; any other number, a boolean, a date,
+//! a date and time, and an option that may hold more choices than it lists
+//! do not. A value that is a call is judged by what it answers.
+
+use movement_checker::{CheckOptions, check_source};
+use movement_parser::catalog::types::CatalogSnapshot;
+
+/// `Company`: `Stage` ("Seed" | "Series A"), `Tags` (a list of "Hot" |
+/// "Warm"), `Source` (lists "Web", may hold more), `Rating` ("1" | "2" |
+/// "3"), a date and a number. `Deal`: `Stage` with fewer choices, and
+/// `Phase` with a choice `Company.Stage` lacks.
+const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Rating":{"kind":"enum","options":["1","2","3"]},"Founded":"date","Size":"number"},"edges":{}},"Deal":{"properties":{"Stage":{"kind":"enum","options":["Seed"]},"Phase":{"kind":"enum","options":["Seed","Exit"]}},"edges":{}}},"collections":{"Companies":{"target":"Company"},"Deals":{"target":"Deal"}},"writableRoots":{"Company":{"fields":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Rating":{"kind":"enum","options":["1","2","3"]},"Founded":"date","Size":"number"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{}}"#;
+
+const HEAD: &str = "import { crm } from adapters\nc = connect crm\ntype S = <\"Seed\" | \"Series A\">\ntype Thesis = <\"Hot\" | \"Warm\">\nfunction f(s: <S>) {\n  return 1\n}\nfunction pick(t: <text>): <text> {\n  return t\n}\n";
+
+fn found(body: &str) -> Vec<(String, String)> {
+    let source = format!("{HEAD}{body}");
+    let catalog = CatalogSnapshot::load(CRM).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.code != "MOV_LISTEN_MISSING").map(|d| (d.code, d.message)).collect()
+}
+
+const PARAMS: &str = "flag: <boolean>, t: <text>, n: <number>, xs: <number[]>, co: <c-[:Companies]->>, d: <c-[:Deals]->>";
+
+/// `lines` inside a function with the review's parameters.
+fn inside(lines: &str) -> Vec<(String, String)> {
+    found(&format!("function m({PARAMS}) {{\n{lines}\n}}\n"))
+}
+
+fn codes(lines: &str) -> Vec<String> {
+    inside(lines).into_iter().map(|(code, _)| code).collect()
+}
+
+/// `value` returned from a function declaring `<declared>`.
+fn returned(declared: &str, value: &str) -> Vec<String> {
+    found(&format!("function g({PARAMS}): <{declared}> {{\n  return {value}\n}}\n")).into_iter().map(|(code, _)| code).collect()
+}
+
+const CLEAN: [&str; 0] = [];
+
+/// C1: a written number that is no choice is named in every place, alone
+/// and inside a conditional, a fallback and a list.
+#[test]
+fn a_written_number_that_is_no_choice_is_named_everywhere() {
+    let variable = inside("  s: <S> = 3");
+    assert_eq!(variable.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_UNKNOWN_VALUE"], "{variable:#?}");
+    assert!(variable[0].1.contains('3'), "{variable:#?}");
+    assert_eq!(codes("  f(3)"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(returned("S", "3"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: flag ? \"Seed\" : 3 }"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: co.Stage ?? 7 }"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Tags: [\"Hot\", 4] }"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("  s: <S> = flag ? \"Seed\" : 3"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("  f(co.Stage ?? 7)"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(returned("Thesis[]", "[\"Hot\", 4]"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+}
+
+/// A written number whose text is a choice fits.
+#[test]
+fn a_written_number_whose_text_is_a_choice_fits() {
+    assert_eq!(codes("  write c-[:Companies]-> { Rating: 3 }"), CLEAN);
+    assert_eq!(codes("  write c-[:Companies]-> { Rating: flag ? 1 : 2 }"), CLEAN);
+    assert_eq!(codes("  r: <c-[:Companies]->.Rating> = 3\n  write c-[:Companies]-> { Rating: r }"), CLEAN);
+}
+
+/// I1: an option with fewer choices, the same choices in another order, and
+/// a choice the declared type lacks, judged alike in all four places.
+#[test]
+fn an_option_is_judged_by_its_choices_in_every_place() {
+    assert_eq!(codes("  s: <c-[:Companies]->.Stage> = d.Stage"), CLEAN);
+    assert_eq!(codes("  s: <S> = d.Stage"), CLEAN);
+    assert_eq!(found(&format!("type S2 = <\"Series A\" | \"Seed\">\nfunction m({PARAMS}) {{\n  s: <S2> = co.Stage\n}}\n")), []);
+    assert_eq!(found(&format!("type Wide = <\"Seed\" | \"Series A\" | \"Exit\">\nfunction m({PARAMS}) {{\n  a: <S> = \"Seed\"\n  b: <Wide> = a\n}}\n")), []);
+    assert_eq!(codes("  s: <S> = flag ? \"Seed\" : d.Stage"), CLEAN);
+    assert_eq!(codes("  f(d.Stage)"), CLEAN);
+    assert_eq!(returned("S", "d.Stage"), CLEAN);
+    assert_eq!(returned("S", "flag ? \"Seed\" : d.Stage"), CLEAN);
+    let wider = inside("  e: <S> = d.Phase");
+    assert_eq!(wider.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_UNKNOWN_VALUE"], "{wider:#?}");
+    assert!(wider[0].1.contains("\"Exit\""), "{wider:#?}");
+    assert_eq!(codes("  f(d.Phase)"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(returned("S", "d.Phase"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: d.Phase }"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+}
+
+/// The first gap the merge found: a fallback behind `?.` reaches its written
+/// choice in a typed variable as in the field.
+#[test]
+fn a_fallback_behind_an_optional_read_fits_a_typed_variable() {
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <c-[:Companies]->.Stage> = o?.Stage ?? \"Seed\""), CLEAN);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  f(o?.Stage ?? \"Seed\")"), CLEAN);
+    assert_eq!(returned("S", "only(c-[:Companies]->)?.Stage ?? \"Seed\""), CLEAN);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <S> = o?.Stage ?? \"Bogus\""), ["MOV_ENUM_UNKNOWN_VALUE"]);
+}
+
+/// The second gap the merge found, pinned and left: `o ?? co`, a record
+/// that may be absent with one that never is, is typed as one that may be
+/// absent wherever it is written, a name with no declared type included
+/// (`v = o ?? co` is `Company | null`). It is how `??` types records, not
+/// how a declared type meets it; when that is fixed both lines are clean.
+#[test]
+fn a_fallback_to_a_record_never_absent_is_typed_as_one_that_may_be() {
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o ?? co"), ["MOV_BINDING_TYPE"]);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  v = o ?? co\n  w: <c-[:Companies]->> = v"), ["MOV_BINDING_TYPE"]);
+}
+
+/// I2: a value that is a call is judged by what it answers, under the
+/// option's own code, in each place.
+#[test]
+fn a_call_is_judged_by_what_it_answers() {
+    assert_eq!(codes("  s: <S> = pick(t)"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(returned("S", "pick(t)"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("  f(pick(t))"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("  ys = map(xs, (x): <S> => pick(t))"), ["MOV_ENUM_PLAIN_TEXT"]);
+}
+
+/// I3: the remedy for a parameter is one its author can write.
+#[test]
+fn the_remedy_for_a_parameter_is_writable() {
+    let field = inside("  write c-[:Companies]-> { Stage: t }");
+    assert_eq!(field.len(), 1, "{field:#?}");
+    assert!(!field[0].1.contains("where it is set"), "{field:#?}");
+    assert!(field[0].1.contains("`t: <S>`"), "{field:#?}");
+    let argument = inside("  f(t)");
+    assert_eq!(argument.len(), 1, "{argument:#?}");
+    assert!(!argument[0].1.contains("type Choice"), "{argument:#?}");
+    assert!(argument[0].1.contains("`t: <S>`"), "{argument:#?}");
+    let computed = inside("  f(\"${t}\")");
+    assert!(computed[0].1.ends_with("or pass a value typed as the option"), "{computed:#?}");
+    let bound = inside("  u = pick(t)\n  f(u)");
+    assert_eq!(bound.len(), 1, "{bound:#?}");
+    assert!(bound[0].1.contains("`u: <S> = …`"), "{bound:#?}");
+}
+
+/// I4: no remedy a variable's type cannot take.
+#[test]
+fn a_value_that_may_be_absent_names_only_the_fallback() {
+    let found = inside("  s: <S> = flag ? \"Seed\" : null");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(!found[0].1.contains("declare a type that may be absent"), "{found:#?}");
+}
+
+/// I6: a nested list reaches its written texts.
+#[test]
+fn a_nested_list_names_its_written_text() {
+    assert_eq!(codes("  s: <S[][]> = [[\"Bogus\"]]"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("  s: <S[][]> = [[\"Seed\"]]"), CLEAN);
+}
+
+/// I7: a written text takes no declared date in an argument, a return or a
+/// typed variable; a write's date field takes it as before.
+#[test]
+fn a_written_text_takes_no_declared_date() {
+    let declared = "function h(day: <date>) {\n  return 1\n}\n";
+    let call = found(&format!("{declared}function m() {{\n  h(\"next tuesday\")\n}}\n"));
+    assert_eq!(call.len(), 1, "{call:#?}");
+    let variable = inside("  v: <date> = \"hello\"");
+    assert_eq!(variable.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_DATE_PLAIN_TEXT"]);
+    // Only a write's field may be left unset with '?:'.
+    assert!(!variable[0].1.contains("?:"), "{variable:#?}");
+    assert_eq!(returned("date", "\"2026-01-01\"").len(), 1);
+    assert_eq!(codes("  write c-[:Companies]-> { Founded: \"2026-01-01\" }"), CLEAN);
+    assert_eq!(codes("  v: <date> = Date.parse(\"2026-01-01\") ?? @current_date"), CLEAN);
+}
+
+/// I8: an option that may hold more choices than it lists is no option
+/// with fixed choices.
+#[test]
+fn an_option_that_may_hold_more_is_plain_text_into_fixed_choices() {
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: co.Source }"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("  s: <S> = co.Source"), ["MOV_ENUM_PLAIN_TEXT"]);
+}
+
+/// I9: a boolean, a date and a number are no choice.
+#[test]
+fn a_boolean_or_a_date_is_no_choice() {
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: flag }"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: co.Founded }"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: n }"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("  s: <S> = flag"), ["MOV_BINDING_TYPE"]);
+}
+
+/// M5: a conditional of a written text that is no choice and plain text
+/// is said once.
+#[test]
+fn a_mixed_conditional_is_said_once() {
+    assert_eq!(codes("  write c-[:Companies]-> { Stage: flag ? \"Bogus\" : t }").len(), 1);
+}

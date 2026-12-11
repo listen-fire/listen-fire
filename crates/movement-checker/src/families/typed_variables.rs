@@ -8,7 +8,7 @@ use movement_parser::ast::{AssignStatement, ParamTypeRef, RValue};
 
 use crate::checker::Checker;
 use crate::codes;
-use crate::families::plain_text::{Met, Taker};
+use crate::families::plain_text::{Meeting, Met, Place, Taker};
 use crate::scope::ScopeId;
 use crate::types::field::{Ty, brand_required_message, field_assignable, is_maybe_absent, lacks_a_brand, spell_type, strip_absent, unvouched_for_a_brand};
 use crate::types::position::{describe_position, positions_match};
@@ -37,21 +37,23 @@ impl Checker<'_> {
             _ => assign.span,
         };
         if let Some(target) = &declared.field {
-            if let RValue::Expr { expr } = &assign.value {
-                let taker = Taker { takes: expected.clone(), after: String::new(), written: Some(crate::families::listens::spell_param_type(written)) };
-                if let Some(met) = self.meet_declared(expr, scope, target, &taker) {
-                    if let Met::Refused(refused) = met {
-                        self.push(refused);
-                    }
-                    return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
-                }
-            }
             let got = bound.and_then(|b| b.field.clone().or_else(|| b.pos.clone().map(|p| Ty::record(Some(p)))));
+            let taker = Taker { takes: expected.clone(), after: String::new(), written: Some(crate::families::listens::spell_param_type(written)), place: Place::Variable };
+            let written = match &assign.value {
+                RValue::Expr { expr } => Some((expr, scope)),
+                _ => None,
+            };
+            if let Some(met) = self.meet_declared(Meeting { written, found: got.as_ref(), span }, target, &taker) {
+                if let Met::Refused(refused) = met {
+                    self.push(refused);
+                }
+                return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
+            }
             if unvouched_for_a_brand(got.as_ref(), target) {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", got.as_ref()), span);
             } else if let Some(got) = got {
                 let misfit = if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
-                    Some("this may be absent — fill it first ('x ?? …'), or declare a type that may be absent".to_string())
+                    Some("this may be absent — fill it first ('x ?? …')".to_string())
                 } else {
                     match strip_absent(target) {
                         Ty::Dict { shape: Some(keys), .. } => crate::families::returns::record_return_misfit(keys, strip_absent(&got)),
