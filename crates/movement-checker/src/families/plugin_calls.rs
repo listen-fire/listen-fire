@@ -69,7 +69,7 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, callee: &str, 
             continue;
         }
         let Some(value) = value else { continue };
-        if crate::types::field::is_maybe_absent(Some(value)) && !crate::types::field::is_maybe_absent(Some(&declared)) {
+        if crate::types::field::absence_misfit(value, &declared).is_some() {
             typing.report(
                 codes::ABSENT_REQUIRED,
                 format!("{expected}, and this may be missing — nothing is asked about a missing value. Test it first: `x != null AND {callee}(x)`"),

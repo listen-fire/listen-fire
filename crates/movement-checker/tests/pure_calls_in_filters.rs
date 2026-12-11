@@ -339,3 +339,11 @@ fn a_bound_answer_that_may_be_none_is_read_as_any_value_that_may_be_absent() {
     let found = errors_of("function go(e: <text & Brand<\"claim:email/address\">>) {\n  u = t.userFor(e)\n  if (u != null) {\n    return u.Level\n  }\n  return \"none\"\n}\n");
     assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
 }
+
+/// A value always absent is held to a plugin's argument by the one absence
+/// test, as one that may be absent is.
+#[test]
+fn a_null_argument_to_a_pure_call_is_refused_as_absent() {
+    let found = listen("t.isMember(null)");
+    assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"], "{found:#?}");
+}
