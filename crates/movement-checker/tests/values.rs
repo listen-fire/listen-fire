@@ -72,3 +72,20 @@ fn a_graph_spread_through_a_path_carries_the_keys_it_reads() {
     assert_eq!(unknown.len(), 1, "{found:?}");
     assert!(unknown[0].1.contains("'nope'"), "{found:?}");
 }
+
+/// A value that is always absent (a name bound to `null`, a function whose
+/// every return is `null`) tested against `null` is said to be always null:
+/// `== null` is always true and `!= null` always false.
+#[test]
+fn a_value_always_absent_tested_against_null_is_said_to_be_null() {
+    for (setup, label) in [("  n = null\n", "n"), ("  n = nothing()\n", "n"), ("", "nothing()")] {
+        let source = format!("function nothing() {{\n  return null\n}}\nfunction m(s: <text>) {{\n{setup}  a = {label} == null\n  b = {label} != null\n}}");
+        let found = codes_of(&source);
+        let constant: Vec<&String> = found.iter().filter(|(c, _)| c == "MOV_PRESENCE_TEST_CONSTANT").map(|(_, m)| m).collect();
+        assert_eq!(constant.len(), 2, "{source}\n{found:?}");
+        // A call is named by the name it is hoisted to (a gap of its own).
+        let label = if label == "nothing()" { constant[0].split('\'').nth(1).unwrap().to_string() } else { label.to_string() };
+        assert!(constant[0].starts_with(&format!("'{label}' is always null here, so '{label} == null' is always true")), "{found:?}");
+        assert!(constant[1].contains("is always null here, so '") && constant[1].contains(" != null' is always false"), "{found:?}");
+    }
+}

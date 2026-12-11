@@ -43,7 +43,7 @@ use movement_parser::ast::{ExprSlot, Span};
 use movement_parser::tree::MExpr;
 use crate::types::field::{
     BaseKind, CollectionOrder, Ty, base_kinds, collection_element_of, collection_order_of, comparison_category, spell_type,
-    field_type_equals, is_list_never_absent, is_maybe_absent, may_be_list_never_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
+    field_type_equals, is_list_never_absent, is_maybe_absent, may_be_absent, may_be_list_never_absent, is_record, may_be_closure, may_be_list, closure_not_data_message, members_comparable, strip_absent,
     union_members, unwrap_list, ComparisonCategory,
 };
 use crate::types::infer::Typing;
@@ -892,22 +892,21 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
             continue;
         }
         let Some(label) = subject_label(subject) else { continue };
+        let test = format!("'{label} {} null'", if eq { "==" } else { "!=" });
+        if matches!(subject_ty, Some(Ty::Absent)) {
+            let always = if eq { "always true" } else { "always false" };
+            typing.report_with(codes::PRESENCE_TEST_CONSTANT, format!("'{label}' is always null here, so {test} is {always} — nothing on this path gives it a value."), Severity::Info);
+            continue;
+        }
         let absent = match subject_ty {
-            Some(ty) => Some(is_maybe_absent(Some(ty))),
+            Some(ty) => Some(may_be_absent(ty)),
             None => typing.name_may_be_absent(bare_name(subject).unwrap_or("")),
         };
         if absent != Some(false) || refused_as_read_through_absent(typing, subject) {
             continue;
         }
-        typing.report_with(
-            codes::PRESENCE_TEST_CONSTANT,
-            format!(
-                "'{label}' always has a value here, so '{label} {} null' is {} — nothing on this path can make it absent.",
-                if eq { "==" } else { "!=" },
-                if eq { "always false" } else { "always true" }
-            ),
-            Severity::Info,
-        );
+        let always = if eq { "always false" } else { "always true" };
+        typing.report_with(codes::PRESENCE_TEST_CONSTANT, format!("'{label}' always has a value here, so {test} is {always} — nothing on this path can make it absent."), Severity::Info);
     }
 }
 
