@@ -273,20 +273,28 @@ export function writeRefusalOf(refusal: unknown, message: unknown): WriteRefusal
  * one. A module that wraps the kit's error in its own keeps the distinction;
  * a refusal answers with its own message, not the wrapper's. The kit's classes
  * are known by name, since a module may load its own copy of the kit and a
- * bundler may rename a class (the name is set in the constructor).
+ * bundler may rename a class (the name is set in the constructor). A caller
+ * that holds the classes passes `classify`, so a module's own subclass with
+ * another name is still known by its class.
  */
-export function writeFailureUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: WriteRefusal } | undefined {
+export function writeFailureUnder(err: unknown, classify?: WriteClassOf): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: WriteRefusal } | undefined {
   for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
     const name: unknown = Reflect.get(e, 'name');
-    if (name === 'WriteRefusedError') {
+    const kind = classify?.(e) ?? (name === 'WriteRefusedError' || name === 'WriteNotAppliedError' || name === 'WriteMayHaveAppliedError' ? name : undefined);
+    if (kind === 'WriteRefusedError') {
       const refusal = writeRefusalOf(Reflect.get(e, 'refusal'), thrownMessage(e));
       if (refusal !== undefined) return { code: WRITE_NOT_APPLIED_CODE, refusal };
     }
-    if (name === 'WriteRefusedError' || name === 'WriteNotAppliedError') return { code: WRITE_NOT_APPLIED_CODE };
-    if (name === 'WriteMayHaveAppliedError') return { code: WRITE_MAY_HAVE_APPLIED_CODE };
+    if (kind === 'WriteRefusedError' || kind === 'WriteNotAppliedError') return { code: WRITE_NOT_APPLIED_CODE };
+    if (kind === 'WriteMayHaveAppliedError') return { code: WRITE_MAY_HAVE_APPLIED_CODE };
   }
   return undefined;
 }
+
+/** Which of the kit's write classes an object is, by the caller's own test
+ *  (the kit's `instanceof`, which a renamed subclass passes). The object's
+ *  name is the fallback, so a second copy of the kit still matches. */
+export type WriteClassOf = (e: object) => 'WriteRefusedError' | 'WriteNotAppliedError' | 'WriteMayHaveAppliedError' | undefined;
 
 /** The provider's throttle signal, in seconds: it asked for no further call
  *  on this credential (or install) for that long. The host's limiter holds

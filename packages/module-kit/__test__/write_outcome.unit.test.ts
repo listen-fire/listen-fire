@@ -149,3 +149,39 @@ test('a refusal with an empty kind is no refusal: the write answers as a plain n
 test('a refusal read back from an answer has its fields as an object, {} when the answer sent none or not an object', () => {
   expect(thrownFor({ code: 'write_not_applied', message: 'held', retryable: false, refusal: { kind: 'LegalHold', fields: 'C-7' } })).toMatchObject({ refusal: { kind: 'LegalHold', fields: {} } });
 });
+
+// A module's own subclass names itself, and was classified by `instanceof` before the rule was shared.
+class StageLocked extends WriteNotAppliedError {
+  constructor() {
+    super('stage locked');
+    this.name = 'StageLocked';
+  }
+}
+class Unsent extends WriteMayHaveAppliedError {
+  constructor() {
+    super('unsent');
+    this.name = 'Unsent';
+  }
+}
+class OnHold extends WriteRefusedError {
+  constructor() {
+    super(legalHold);
+    this.name = 'OnHold';
+  }
+}
+
+test.each([
+  ['a renamed WriteNotAppliedError', () => new StageLocked(), 'write_not_applied'],
+  ['a renamed WriteMayHaveAppliedError', () => new Unsent(), 'write_may_have_applied'],
+  ['a renamed WriteRefusedError', () => new OnHold(), 'write_not_applied'],
+])('%s is classified by its class, bare and wrapped one deep', (_label, make, code) => {
+  expect(errorAnswer('createRecord', make())).toMatchObject({ ok: false, error: { code } });
+  expect(errorAnswer('createRecord', new Error('outer', { cause: make() }))).toMatchObject({ ok: false, error: { code } });
+});
+
+test('a renamed WriteRefusedError still sends its refusal', () => {
+  expect(errorAnswer('createRecord', new OnHold())).toEqual({
+    ok: false,
+    error: { code: 'write_not_applied', message: 'Record is under legal hold', retryable: false, refusal: { kind: 'LegalHold', fields: { caseId: 'C-7' } } },
+  });
+});
