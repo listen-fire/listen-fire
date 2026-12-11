@@ -29,7 +29,7 @@ customers = connect mcp using crm_mcp
 function triage(company: <crm-[:Company]->>) {
   issue = write tracker-[:create_issue]-> { title: "Follow up \${company.Name}", team: "ENG" }
   tracker-[r:search_issues WHERE r.query == company.Name]-> {
-    write crm-[:Company]-> { Name: "\${r.count} found: \${r.titles}; \${issue.text}" }
+    write crm-[:Company]-> { Name: "\${r.count} found: \${Text.join(r.titles, ",")}; \${issue.text}" }
   }
   note = write customers-[:add_note]-> { customer: company.Name, body: "hello" }
   customers-[c:find_customer WHERE c.email == "ada@vireo.example"]-> {

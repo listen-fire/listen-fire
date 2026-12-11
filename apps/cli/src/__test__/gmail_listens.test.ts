@@ -102,7 +102,7 @@ listen to mail ${settings} fire triage`));
       assert.equal(checked.code, 0, checked.out);
     };
 
-    upgrades('{ query: "from:acme" }', 'm.Query == "from:acme" AND m.Labels CONTAINS "INBOX"');
+    upgrades('{ query: "from:acme" }', 'm.Query == "from:acme" AND List.includes(m.Labels, "INBOX")');
     // It hears mail that arrived in the inbox, and not the mailbox's own sent mail.
     const armed = lf(dir, 'run', '--poll', 'triage');
     assert.match(armed.out, /armed; it fires on changes from now/, armed.out);
@@ -112,8 +112,8 @@ listen to mail ${settings} fire triage`));
     assert.equal(fired.out.split('hello:triage completed').length - 1, 1, fired.out);
     assert.match(fired.out, /returned "Arrived"/, fired.out);
 
-    upgrades('{}', 'm.Labels CONTAINS "INBOX"');
-    upgrades('{ events: ["message_received"] }', 'm.Labels CONTAINS "INBOX"');
+    upgrades('{}', 'List.includes(m.Labels, "INBOX")');
+    upgrades('{ events: ["message_received"] }', 'List.includes(m.Labels, "INBOX")');
   } finally {
     await fake.stop();
   }
@@ -137,7 +137,7 @@ listen to mail { query: "from:acme", labels: ["INBOX", "SPAM"], every: 5m } fire
     assert.equal(held.code, 1, held.out);
     assert.match(
       held.out,
-      /MOV_LISTEN_SETTINGS_RETIRED .*Write `listen to mail-\[m:Messages WHERE m\.Query == "from:acme" AND \(m\.Labels CONTAINS "INBOX" OR m\.Labels CONTAINS "SPAM"\)\]-> fire triage` \(`every` is gone: the module sets the interval; set `pollEvery` for this connection in lf\.yaml\)/,
+      /MOV_LISTEN_SETTINGS_RETIRED .*Write `listen to mail-\[m:Messages WHERE m\.Query == "from:acme" AND \(List\.includes\(m\.Labels, "INBOX"\) OR List\.includes\(m\.Labels, "SPAM"\)\)\]-> fire triage` \(`every` is gone: the module sets the interval; set `pollEvery` for this connection in lf\.yaml\)/,
     );
     assert.equal(readFileSync(file, 'utf8'), old);
 
@@ -149,7 +149,7 @@ listen to mail { query: "from:acme", labels: ["INBOX", "SPAM"], every: 5m } fire
         .replace('<mail-[:Message]->>', '<mail-[:Messages]->>')
         .replace(
           'listen to mail { query: "from:acme", labels: ["INBOX", "SPAM"], every: 5m } fire triage',
-          'listen to mail-[m:Messages WHERE m.Query == "from:acme" AND (m.Labels CONTAINS "INBOX" OR m.Labels CONTAINS "SPAM")]-> fire triage',
+          'listen to mail-[m:Messages WHERE m.Query == "from:acme" AND (List.includes(m.Labels, "INBOX") OR List.includes(m.Labels, "SPAM"))]-> fire triage',
         ),
     );
     const checked = lf(dir, 'check');
@@ -229,7 +229,7 @@ listen to mail { labels: ["Label_12"] } fire triage`));
       assert.match(held.out, /^movements\/hello\.mvt:\d+:\d+ warning MOV_FIELD_MEANING_CHANGED 'Labels' changed meaning in 0\.13\.0/m);
       assert.match(held.out, /engine: left at 0\.12\.13 until the 1 warning\(s\) are checked/);
       assert.match(readFileSync(lfYaml, 'utf8'), /^engine: 0\.12\.13$/m);
-      assert.match(readFileSync(file, 'utf8'), /listen to mail-\[m:Messages WHERE m\.Labels CONTAINS "Label_12"\]-> fire triage/);
+      assert.match(readFileSync(file, 'utf8'), /listen to mail-\[m:Messages WHERE List\.includes\(m\.Labels, "Label_12"\)\]-> fire triage/);
     }
     const moved = lf(dir, 'upgrade', '--all');
     assert.equal(moved.code, 0, moved.out);
@@ -254,7 +254,7 @@ listen to mail { labels: ["INBOX", "UNREAD"] } fire triage`));
     const upgraded = lf(dir, 'upgrade');
     assert.equal(upgraded.code, 0, upgraded.out);
     assert.doesNotMatch(upgraded.out, /MOV_FIELD_MEANING_CHANGED/);
-    assert.match(readFileSync(file, 'utf8'), /listen to mail-\[m:Messages WHERE m\.Labels CONTAINS "INBOX" OR m\.Labels CONTAINS "UNREAD"\]-> fire triage/);
+    assert.match(readFileSync(file, 'utf8'), /listen to mail-\[m:Messages WHERE List\.includes\(m\.Labels, "INBOX"\) OR List\.includes\(m\.Labels, "UNREAD"\)\]-> fire triage/);
     assert.match(upgraded.out, new RegExp(String.raw`engine: ${RELEASE_RE} \(was 0\.12\.13\)`));
     assert.equal(lf(dir, 'check').code, 0);
   } finally {
@@ -356,7 +356,7 @@ listen to mail { labels: ["Deals", "Hiring"] } fire triage`));
     assert.match(readFileSync(lfYaml, 'utf8'), /^engine: 0\.12\.13$/m);
     const upgraded = lf(dir, 'upgrade', '--all');
     assert.equal(upgraded.code, 0, upgraded.out);
-    assert.match(readFileSync(file, 'utf8'), /listen to mail-\[m:Messages WHERE m\.Labels CONTAINS "Deals" OR m\.Labels CONTAINS "Hiring"\]-> fire triage/);
+    assert.match(readFileSync(file, 'utf8'), /listen to mail-\[m:Messages WHERE List\.includes\(m\.Labels, "Deals"\) OR List\.includes\(m\.Labels, "Hiring"\)\]-> fire triage/);
     assert.equal(lf(dir, 'check').code, 0);
 
     const armed = lf(dir, 'run', '--poll', 'triage');
@@ -384,7 +384,7 @@ test('a walk of Messages by a user label name returns its messages, whose Labels
     writeFileSync(join(dir, 'movements/hello.mvt'), program(`function look(run: <manual-[:Invocations]->>) {
   m = only(mail-[x:Messages WHERE List.includes(x.Labels, "Deals")]->)
   if (m == null) { fail("no Deals mail") }
-  return "\${m.Subject} / \${m.Labels}"
+  return "\${m.Subject} / \${Text.join(m.Labels, ", ")}"
 }
 
 listen to manual-[:Invocations]-> fire look`));

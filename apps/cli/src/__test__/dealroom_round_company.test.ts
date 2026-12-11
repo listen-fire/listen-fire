@@ -49,7 +49,7 @@ deals = connect dealroom using deals_key
 
 function triage(r: <deals-[:\`Funding Rounds\`]->>) {
   company = r-[:Company]->
-  fail("\${r.Round} for \${company.Name}")
+  fail("\${r.Round} for \${company?.Name}")
 }
 
 listen to deals-[r:\`Funding Rounds\`]-> fire triage

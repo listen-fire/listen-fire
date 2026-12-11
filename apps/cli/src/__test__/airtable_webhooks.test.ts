@@ -745,7 +745,7 @@ import { henry_airtable } from credentials
 hiring = connect airtable using henry_airtable { base: "Hiring" }
 
 function touched(c: <hiring-[:\`Candidates Change\`]->>) {
-  return "\${c.Kind} \${c.\`Record Id\`} in \${c.\`Table Id\`} of \${c.\`Base Id\`}: \${c.\`Changed Fields\`}"
+  return "\${c.Kind} \${c.\`Record Id\`} in \${c.\`Table Id\`} of \${c.\`Base Id\`}: \${Text.join(c.\`Changed Fields\`, ",")}"
 }
 
 listen to hiring-[t:Tables WHERE t.Name == "Candidates"]->-[c:Changes]-> fire touched

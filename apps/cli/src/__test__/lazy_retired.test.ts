@@ -98,7 +98,7 @@ const CLOSURES = LAZY.replace('return lazy s-', 'return s-')
   .replace('count(tables-', 'count(tables()-')
   .replace('labelled = lazy s-[t:Tables]-> node { label: t.Name }', 'labelled = () => {\n    return s-[t:Tables]-> {\n      return node { label: t.Name }\n    }\n  }')
   .replace('labelled.label', 'labelled().label')
-  .replace('${tables.Name}', '${tables().Name}')
+  .replace('${tables.Name}', '${Text.join(Text.sort(tables().Name), ",")}')
   .replace('tabs: lazy s-', 'tabs: s-');
 
 /** What the run of LAZY returned under 0.13 (listen-fire at c9fe6ec6f0). */
