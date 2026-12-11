@@ -209,7 +209,24 @@ import { WriteRefusedError } from '@listen-fire/module-kit';
 throw new WriteRefusedError({ kind: 'LegalHold', message: 'Held for case C-7', fields: { caseId: 'C-7' } });
 ```
 
-The `message` is the sentence a person reads. A refusal is a write that was not applied, so it answers `write_not_applied` and sending it again is safe. A module written in Rust declares the kind with `TypeDescriptor::refuses(Refusal::new("LegalHold", "The record is under legal hold").field("caseId", RefusalFieldKind::String))` (`list_field` for a list) and answers with `ModuleError::write_refused("LegalHold", "Held for case C-7", fields)`.
+The `message` is the sentence a person reads. In Rust, declare the kind on the type and refuse with it:
+
+```rust
+use module_kit::{Js, ModuleError, Obj, Refusal, RefusalFieldKind};
+
+// in the type's descriptor
+let descriptor = descriptor.refuses(Refusal::new("LegalHold", "The record is under legal hold").field("caseId", RefusalFieldKind::String));
+
+// in create_record or update_record
+let mut fields = Obj::new();
+fields.insert("caseId".into(), Js::str("C-7"));
+return Err(ModuleError::write_refused("LegalHold", "Held for case C-7", fields));
+```
+
+Use `list_field` for a list.
+
+- Refuse only when nothing changed in the service. A refusal answers `write_not_applied`, so a program that sends the write again must not apply it twice. When the write may have gone through, throw `WriteMayHaveAppliedError` instead.
+- Declare the kind on the record type first. A program can handle only the kinds the type lists.
 
 `modules test` holds your module to what it declares: a write it refuses with a kind the record type does not declare fails the test, as "`@lf/weather` refused a write of `Forecast` as `Frozen`, which it never declares".
 

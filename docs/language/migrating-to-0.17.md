@@ -507,6 +507,9 @@ Codes keep their names across releases; only their texts change.
 | `MOV_TYPE_ALIAS_CYCLE` | a `type` that names itself, directly or through other types (0.17.1) |
 | `MOV_TYPE_ALIAS_CHAIN_TOO_LONG` | a `type` whose chain of aliases (`type A = <B>`, `type B = <C>`, …) passes through more than 16 (0.17.1) |
 | `MOV_TYPE_NOT_AT_FILE_LEVEL` | a `type` written inside a function, which the engine does not run; move it to the top of the file (0.17.1) |
+| `MOV_WRITE_REFUSAL_UNDECLARED` | a write's `else (why) { … }` on a record type that declares no refusal, or on a write the checker cannot type (0.17.1) |
+| `MOV_WRITE_REFUSAL_IN_CALL` | a write with a handler written inside a call's arguments; bind the write first (0.17.1) |
+| `MOV_WRITE_REFUSAL_TYPE_UNKNOWN` | a write's handler where the record may be one of several types (0.17.1) |
 | `MOV_DATE_PLAIN_TEXT` | plain text written where a date is taken |
 | `MOV_EXTRACT_TYPE_CONFLICT` | an extracted field annotated `<text>` and written where an option with fixed choices is taken |
 | `MOV_BUILTIN_ARG_TYPE` | a function handed the wrong type, or a value the checker cannot type |

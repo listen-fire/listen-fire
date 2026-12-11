@@ -296,6 +296,11 @@
   },
   {
     "chapter": "branching",
+    "construct": "a field compared with a written text narrows a value that is one of several records",
+    "source": "\ntype HoldKind = <\"Hold\">\ntype MoveKind = <\"Move\">\n\nnode Hold {\n  Kind: <HoldKind>\n  Rule: <text>\n}\n\nnode Move {\n  Kind: <MoveKind>\n  From: <text>\n}\n\nfunction `Describe`(r: <Hold | Move>) {\n  if (r.Kind == \"Hold\") {\n    return \"held by ${r.Rule}\"\n  } else {\n    return \"moved from ${r.From}\"\n  }\n}\n"
+  },
+  {
+    "chapter": "branching",
     "construct": "is type tests (union narrowing through a branch)",
     "source": "\ncrm = connect `@lf/attio` using acme\n\nfunction `Route`(ev: <crm-[:CompanyChange]->>) {\n  if (ev is <crm-[x:CompanyChange WHERE x.Kind == \"created\"]->>) {\n    ev-[rec:Company]-> {\n      write rec { Description: \"logged on creation\" }\n    }\n  }\n}\n"
   },

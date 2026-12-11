@@ -113,6 +113,15 @@ export const CONTROL_FORMS: readonly ControlForm[] = [
     anchor: 'reviews#await-and-await-new',
   },
   {
+    name: 'else (why)',
+    signature: 'write … else (why) { … }  # runs when the system refused the write; why.Kind, why.Message, and the fields of the kind refused',
+    purpose: 'handle a write a system refused, for a reason its record type lists, instead of failing the run',
+    example: {
+      body: 'crm-[deal:Deals WHERE deal.Name == m.Subject]-> {\n  write deal { Stage: "Closed" } else (why) {\n    if (why.Kind == "LegalHold") {\n      write crm-[:Requests]-> { Deal: deal.Name, Rule: why.Rule }\n    } else {\n      fail("deal not closed: ${why.Message}")\n    }\n  }\n}',
+    },
+    anchor: 'writes#when-a-system-refuses',
+  },
+  {
     name: 'fire',
     signature: 'fire Name(arguments)  # a new run of a top level function, on the text the project holds now',
     purpose: 'hand off to a new run on the current text after a wait; the firing run does not wait for it',

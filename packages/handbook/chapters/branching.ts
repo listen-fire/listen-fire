@@ -52,6 +52,36 @@ node Contact {
   }
 \`\`\`
 
+A value that is one of several records narrows by comparing a field they all have with a text. The field is written text choices in each record, a different choice in each:
+
+\`\`\`
+type HoldKind = <"Hold">
+type MoveKind = <"Move">
+
+node Hold {
+  Kind: <HoldKind>
+  Rule: <text>
+}
+
+node Move {
+  Kind: <MoveKind>
+  From: <text>
+}
+
+function \`Describe\`(r: <Hold | Move>) {
+  if (r.Kind == "Hold") {
+    return "held by \${r.Rule}"
+  } else {
+    return "moved from \${r.From}"
+  }
+}
+\`\`\`
+
+- Inside the \`if\`, \`r\` is the records whose \`Kind\` may be \`"Hold"\`, so \`r.Rule\` reads. The \`else\`, and the code after an arm that returns or fails, hold the rest.
+- \`!=\`, \`&&\`, \`||\`, \`!\` and a conditional (\`r.Kind == "Hold" ? r.Rule : ""\`) narrow the same way.
+- A text no record admits (\`r.Kind == "Frozen"\`), or one an earlier test ruled out, is refused (\`MOV_ENUM_UNKNOWN_VALUE\`).
+- \`is\` does not narrow a value that is one of several declared nodes.
+
 Presence narrows the same way: \`== null\` / \`!= null\` settles whether a value that might be missing is there — see *values that may not be there* in the expressions chapter, and the guard below.
 
 ### guard-with-error
@@ -81,6 +111,32 @@ function \`Notify Company Change\`(evt: <crm-[:CompanyChange]->>) {
 - **Binding a field just to test it.** Compare a field off a record directly — \`if (x?.Field != null) { … }\`, \`if (x?.Field == null) { fail("…") }\` — and that narrows that field, and the record it came off, for what follows. \`?.\` reads through a record that may be absent; on one that is present, \`x.Field\` tests the same.
 - **Using \`fail(…)\` for an ordinary skip.** A plain \`if\` with no \`else\` already does nothing; keep \`fail(…)\` for failures worth surfacing.`,
   engineClaims: [
+    {
+      construct: 'a field compared with a written text narrows a value that is one of several records',
+      status: 'runs',
+      probe: `
+type HoldKind = <"Hold">
+type MoveKind = <"Move">
+
+node Hold {
+  Kind: <HoldKind>
+  Rule: <text>
+}
+
+node Move {
+  Kind: <MoveKind>
+  From: <text>
+}
+
+function \`Describe\`(r: <Hold | Move>) {
+  if (r.Kind == "Hold") {
+    return "held by \${r.Rule}"
+  } else {
+    return "moved from \${r.From}"
+  }
+}
+`,
+    },
     {
       construct: 'is type tests (union narrowing through a branch)',
       status: 'runs',

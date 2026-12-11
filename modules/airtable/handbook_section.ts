@@ -43,6 +43,26 @@ A connection started at its base (\`\`connect \`@lf/airtable\` using … { base:
 
 Airtable leaves an empty cell out of a row, so a field that can be empty may be absent: text of every kind, a number, a date, a single select, a collaborator, a formula, a rollup. Test it or give it a fallback before you use it (\`coalesce(r.Owner, "Unassigned")\`, \`r.Amount != null && r.Amount > 0\`). An unchecked checkbox reads \`false\`, a list field with nothing in it (a multiple select, attachments, linked rows) reads \`[]\`, and an autonumber, a count and the created time are always there.
 
+### a-select-option-the-table-lacks
+
+A write checks a select value written in the program against the field's choices when you save. A value worked out while the run goes can be one the field lacks (a choice another table offers, or one added since). Airtable then refuses the write, and the module reports it as \`UnknownOption\`, with the \`Field\` and the \`Option\`. Nothing is written, so a program may handle it:
+
+\`\`\`
+crm-[lead:Leads]-> {
+  write crm-[:Companies]-> {
+    Name:  lead.Lead ?? "unnamed"
+    Stage: lead.Phase ?? "Open"
+  } else (why) {
+    write crm-[:Companies]-> {
+      Name:  lead.Lead ?? "unnamed"
+      Notes: "no \${why.Field} option \${why.Option}"
+    }
+  }
+}
+\`\`\`
+
+Without \`else\` the run fails with Airtable's sentence.
+
 ### a-renamed-table
 
 The bases and tables a listen names are looked up again whenever Airtable reports that a base's tables changed: a table renamed to "Expenses" is heard from that moment, and the one renamed away from it no longer is. Changes a table had before it matched are never replayed. \`listen-fire listens\` shows which tables a listen hears now and when they were last looked up.

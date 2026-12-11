@@ -161,6 +161,14 @@ export const CHECK_EXEMPT: ReadonlyArray<{ match: string; why: string }> = [
     why: 'imports a movement from another FILE; the checker needs a file resolver, not a catalog',
   },
   {
+    match: 'write refusal handler',
+    why: 'no captured system declares a refusal, so the handbook catalog cannot type `why`. The example is checked clean with the built `listen-fire check` against the fake deals module of apps/cli/src/__test__/refusals_module, and apps/cli/src/__test__/write_refusals.test.ts runs it.',
+  },
+  {
+    match: 'language search: else (why)',
+    why: 'no captured system declares a refusal, so the handbook catalog cannot type `why`; the same program is the writes chapter\'s, checked with the built `listen-fire check` against the fake deals module.',
+  },
+  {
     match: 'tuple-path multi-parent writes',
     why: 'no captured system publishes a real many-to-many JOIN record. Attio comes closest — `Notes`/`Tasks`/`files` are writable from Companies, People and Deals — but each of those children carries a single scalar `parent_object`/`parent_record_id`, so it belongs to exactly ONE record. The checker WOULD accept `write (co-[:Notes]->, p-[:Notes]->) { … }`, because the captured schema has no way to express single-parent-ness; validating it there would buy a green test for an example that is false about Attio, which is the exact failure this file exists to prevent. Revisit when a system with a genuine join type is connected.',
   },

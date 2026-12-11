@@ -322,6 +322,37 @@ A drain keeps these rules:
 - Each park is its own write, as the engine makes it. Unlike `listen-fire`'s run host, this one doesn't hold a segment's parks to its end.
 - Each step ends in one write (`parks.commitSegment`) that finishes the step it resumed and records the races its branch won. So a drain that dies before settling a race leaves it to the run's next drain.
 
+### A refused write
+
+A module can refuse a write for a reason a program may handle: a record under legal hold, say. The module answers the call `write_not_applied` with the reason's kind. A program that wrote `write deal { … } else (why) { … }` then runs its handler, and the engine decides that. Your host passes on what the module sent and judges nothing:
+
+- Copy the module's `code` into `detail.code`.
+- Copy the module's `refusal` into `detail.refusal`, with the module's own sentence as its `message`.
+- Keep your own text in the failure's `message`; the handler reads the module's.
+
+For a `LegalHold` the host's answer to `adapters.call` is:
+
+```json
+{
+  "error": {
+    "kind": "adapter_error",
+    "message": "write_not_applied (LegalHold) — Held for case C-7",
+    "name": "WriteRefusedError",
+    "detail": {
+      "code": "write_not_applied",
+      "refusal": { "kind": "LegalHold", "message": "Held for case C-7", "fields": { "Rule": "R-12" } }
+    }
+  }
+}
+```
+
+- `fields` is `{}` when the module sent none.
+- A host that copies nothing loses only the handler: the run fails with the module's sentence, as before.
+- A run that fails because a handler is written and the module refused with a kind its record type never lists ends with `MOVENG_WRITE_REFUSAL_UNDECLARED`, and the error carries `refusedBy`, the `ref` your host gave the refused call. Use it only to report that the write was not applied.
+- A run that waits inside a handler continues there and does not send the refused write again. If the module has removed the kind, or a field the rest of the handler reads, the resume is refused by name.
+
+[host-families.md](contracts/host-families.md) has the shapes.
+
 ## 4. The host's slots
 
 A run needs four more things from its host besides your modules: AI models, a judge, storage and files. Each is a slot you fill with your own code, through the embedded host's `engine` and `store` options, or passed to `inProcessHost` directly. A `listen-fire` project has ten such [core slots](core-slots.md), set in `lf.yaml`. The other six are `listen-fire`'s own.

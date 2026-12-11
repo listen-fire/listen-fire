@@ -223,6 +223,31 @@ crm-[record:Companies WHERE List.includes(record.Categories, "Lead")]-> {
 
 \`write <alias> { … }\` updates the record the alias already stands on — traversed, or a write's handle, which then reads the new values (a match's handle stays the record as found) — and \`write m.k { … }\` updates the one a map's key holds, as \`x = m.k\` then \`write x { … }\` would. Nothing is left to resolve, so \`unique by\` is rejected, and there is no create to gate: set only the fields that change, and use \`link\`/\`unlink\` for connections. A target that can't update by id (an append-only channel, a drive that only creates files) is flagged at save.
 
+### when-a-system-refuses
+
+A deal under legal hold cannot be closed. The CRM says so when the program tries, and the program files a request with legal instead:
+
+\`\`\`
+crm-[deal:Deals WHERE deal.Name == "Vireo"]-> {
+  write deal { Stage: "Closed" } else (why) {
+    if (why.Kind == "LegalHold") {
+      write crm-[:Requests]-> { Deal: deal.Name, Rule: why.Rule }
+    } else {
+      fail("deal not closed: \${why.Message}")
+    }
+  }
+}
+\`\`\`
+
+- \`else (why) { … }\` after a write's body runs when the system refuses that write. Nothing was changed there, and the run goes on after the block.
+- A system lists the refusals it may give for each record type, each with a kind and its own fields. \`else\` on a type that lists none is refused when you save.
+- \`why\` has \`Kind\`, \`Message\` (the system's sentence for a person) and the fields of the kind it refused with. Compare \`why.Kind\` with a kind's name to read that kind's fields (*narrowing* in the branching chapter); \`why.Rule\` outside such a test is refused.
+- A kind you do not act on is dropped, unless you end the block with \`fail\`.
+- A write that fails any other way fails the run, with or without \`else\`: the system may have applied it, the credential was refused, or a retry ran out. A system that refuses with a kind its type never lists fails the run and names the kind.
+- \`d = write … else (why) { … }\` is the record, or absent when the block ran and finished. When every path of the block fails the run, \`d\` is the record. Bind the write first to use it in a call: \`write … else\` inside a call's arguments is refused.
+- The block may wait for a person's answer and write again. A run that waits inside it resumes inside it, and the refused write is not sent twice.
+- A dry run sends nothing to the system, so the block never runs in one.
+
 ### removal
 
 \`\`\`
@@ -232,6 +257,29 @@ delete stale                           # remove the record itself
 
 \`unlink\` is the exact inverse of \`link\`'s handle form; severing an edge that isn't there is a quiet no-op. \`delete\` removes the record a position stands on, so it works wherever an in-place update does — reach for it only when removal is the point, never as cleanup for an identity you got wrong. Both are capability-gated: a target that can't sever or delete rejects the statement up front.`,
   engineClaims: [
+    {
+      construct: 'write refusal handler (else (why) after a write, narrowed by why.Kind)',
+      status: 'runs',
+      probe: `
+import { deals } from adapters
+
+crm = connect deals
+
+function \`Close\`(run: <manual-[:Invocations]->>) {
+  crm-[deal:Deals WHERE deal.Name == "Vireo"]-> {
+    write deal { Stage: "Closed" } else (why) {
+      if (why.Kind == "LegalHold") {
+        write crm-[:Requests]-> { Deal: deal.Name, Rule: why.Rule }
+      } else {
+        fail("deal not closed: \${why.Message}")
+      }
+    }
+  }
+}
+
+listen to manual-[:Invocations]-> fire \`Close\`
+`,
+    },
     {
       construct: 'bare-handle link statements between written handles',
       status: 'runs',
