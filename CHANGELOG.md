@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Fixed
+
+- Starting a run of a program that holds a deeply nested map, such as `{ a: { a: { a: … } } }`, took twice as long with each level (new in 0.17.0; 0.18 s at 16 levels, 3.9 s at 20, never finishing at 30), because the type saved beside each variable repeated the inner map's type twice per level. A type too large to save (past 10,000 parts, about 12 levels) is now left unsaved, and starting takes 2 ms at 16 levels. One consequence: when the run later parks, a value of such a type has no saved type, so a resume checks the whole program text afresh where code ahead names that value, and an error in an edited program that a resume would otherwise forgive in code the run has passed refuses the resume.
+
 ### Changed
 
 - A timestamp as Postgres prints it, `2026-03-12 10:00:30+01` (an offset of hours alone), was read as its date and nothing else: `DateTime.parse` answered midnight, and a sort, a total or a comparison found no instant in it. It is now read as the instant, the same as `2026-03-12T10:00:30+01:00`.

@@ -81,12 +81,42 @@ pub fn write_types(types: &SymbolTypes, text_only: TextOnly) -> Option<Written> 
     if matches!(strip_absent(ty), Ty::File) {
         return Some(Written::Live);
     }
+    if !fits_budget(ty, &mut 0) {
+        return None;
+    }
     let schema = ty.to_schema();
     let back = Ty::from_schema(&schema);
     if exactly(ty, &back) {
         return Some(Written::Field(serde_json::to_value(&schema).expect("a field type is always JSON")));
     }
     only_records_and_files(ty, text_only).then_some(Written::Live)
+}
+
+/// The most parts a plain type may have to be written. A map's type holds the
+/// inner map's type twice (`of`, any value's, and `shape`, each key's), shared
+/// in memory but copied in the written form, so a map nested n levels writes
+/// 2^n parts: past this budget the writing would not finish. A map nested 12
+/// levels with one key per level (8,191 parts) is the deepest that fits.
+const WRITTEN_PARTS_BUDGET: usize = 10_000;
+
+/// Whether `ty` written has at most `WRITTEN_PARTS_BUDGET` parts, counting a
+/// shared part once per place it is written. Stops one part past the budget,
+/// so its cost is bounded however deep `ty` is; `visited` is the count so far.
+fn fits_budget(ty: &Ty, visited: &mut usize) -> bool {
+    *visited += 1;
+    if *visited > WRITTEN_PARTS_BUDGET {
+        return false;
+    }
+    let slot = |slot: &Option<Ty>, visited: &mut usize| slot.as_ref().is_none_or(|ty| fits_budget(ty, visited));
+    match ty {
+        Ty::List { of, .. } | Ty::MaybeAbsent(of) | Ty::Branded { of, .. } => fits_budget(of, visited),
+        Ty::Tuple { of, rest } => {
+            of.iter().all(|part| slot(part, visited)) && rest.as_ref().is_none_or(|rest| rest.of.as_deref().is_none_or(|of| fits_budget(of, visited)))
+        }
+        Ty::Dict { of, shape } => fits_budget(of, visited) && shape.as_ref().is_none_or(|shape| shape.0.values().all(|part| slot(part, visited))),
+        Ty::Union(members) => members.iter().all(|member| fits_budget(member, visited)),
+        _ => true,
+    }
 }
 
 /// The type a written `field` reads back as (`None` inside: untyped);
@@ -329,6 +359,46 @@ mod tests {
         assert_eq!(written_union(&[field(json!(null)), field(json!("text"))]), None, "untyped beside typed would check less");
         assert_eq!(written_union(&[Some(Written::Live), field(json!("text"))]), None);
         assert_eq!(written_union(&[field(json!("text")), None]), None);
+    }
+
+    fn map_nested(levels: usize) -> crate::types::Ty {
+        use std::rc::Rc;
+
+        use crate::types::Ty;
+        use movement_parser::catalog::types::JsMap;
+
+        let mut ty = Ty::Number;
+        for _ in 0..levels {
+            let shape = JsMap([("a".to_string(), Some(ty.clone()))].into_iter().collect());
+            ty = Ty::Dict { of: Rc::new(ty), shape: Some(Rc::new(shape)) };
+        }
+        ty
+    }
+
+    fn written_map(levels: usize) -> Option<Written> {
+        super::write_types(&crate::types::scope_env::SymbolTypes { field: Some(map_nested(levels)), ..Default::default() }, &|_| false)
+    }
+
+    #[test]
+    fn a_small_map_is_written_in_full() {
+        let Some(Written::Field(field)) = written_map(2) else { panic!("written") };
+        let inner = json!({ "kind": "dict", "of": "number", "shape": { "a": "number" } });
+        assert_eq!(field, json!({ "kind": "dict", "of": inner, "shape": { "a": inner } }));
+    }
+
+    #[test]
+    fn a_map_is_written_up_to_the_budget_and_not_past_it() {
+        assert!(matches!(written_map(12), Some(Written::Field(_))));
+        assert_eq!(written_map(13), None);
+    }
+
+    #[test]
+    fn counting_a_deep_map_stops_at_the_budget() {
+        let ty = map_nested(30);
+        let mut visited = 0;
+        assert!(!super::fits_budget(&ty, &mut visited));
+        assert!(visited <= super::WRITTEN_PARTS_BUDGET + 1, "{visited}");
+        assert_eq!(written_map(30), None);
     }
 
     /// A union of records or a write's record is live where it is of a
