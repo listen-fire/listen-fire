@@ -47,6 +47,18 @@ describe('built-ins come from the registry', () => {
     for (const b of left) expect(index.some((e) => e.name === b.name)).toBe(false);
   });
 
+  it('prints a parameter type as a program writes it', () => {
+    const signatures = index.filter((e) => e.kind === 'function').map((e) => e.detail ?? '');
+    expect(signatures.some((signature) => /: (number|text|date|datetime)\[\]/.test(signature))).toBe(true);
+    expect(signatures.filter((signature) => /: \w*(numberList|textList|dateList|datetimeList)\b/.test(signature))).toEqual([]);
+  });
+
+  it('never teaches the spelling of a row the release refuses by name', () => {
+    const sum = retiredBuiltins().find((b) => b.name === 'SUM');
+    if (!sum) throw new Error('the standard library has no SUM entry');
+    expect(builtinName(sum)).toBe('SUM');
+  });
+
   it('every section of the builtins chapter is headed by a name an author writes', () => {
     const written = new Set(searchableBuiltins().map(builtinName));
     for (const entry of index.filter((e) => e.anchor?.startsWith('builtins#'))) {

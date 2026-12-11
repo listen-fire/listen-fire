@@ -17,6 +17,7 @@
 // explainable from the entry itself.
 
 import {
+  READABLE_PARAM_TYPE,
   standardLibraryTable,
   type StandardBuiltin,
   type StandardBuiltinParam,
@@ -144,13 +145,20 @@ export function controlFormClaims(): EngineClaim[] {
 // ── Building the index ──────────────────────────────────────────────────────
 
 function describeParam(param: StandardBuiltinParam): string {
-  return `${param.rest ? '…' : ''}${param.name}${param.optional ? '?' : ''}: ${param.type}`;
+  return `${param.rest ? '…' : ''}${param.name}${param.optional ? '?' : ''}: ${READABLE_PARAM_TYPE[param.type]}`;
 }
 
 /** The registry names built-ins canonically (`JOIN`); the language a saved
  *  automation is written in today spells them as the surface table says. */
-function spelling(entry: StandardBuiltin): SpellingRow | undefined {
+function spellingRow(entry: StandardBuiltin): SpellingRow | undefined {
   return surfaceTable().spellings.find((row) => row.canonical === entry.name && !row.newOnly);
+}
+
+/** The spelling an author is taught: a row this release refuses by name is
+ *  never one. */
+function spelling(entry: StandardBuiltin): SpellingRow | undefined {
+  const row = spellingRow(entry);
+  return row?.retired || row?.removed ? undefined : row;
 }
 
 /** Calls the table does not respell keep their own core-word spelling. */
@@ -197,7 +205,7 @@ export function builtinSignature(entry: StandardBuiltin): string {
  *  call the surface writes as an operator (`x == null`, `xs[i]`) is not a
  *  function an author calls. */
 function isRetired(entry: StandardBuiltin): boolean {
-  const row = spelling(entry);
+  const row = spellingRow(entry);
   return entry.summary.startsWith('RETIRED') || row?.oldOnly === true || row?.retired === true || row?.removed === true;
 }
 
