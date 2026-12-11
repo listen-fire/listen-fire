@@ -46,8 +46,11 @@ import {
 } from './api_client';
 import { DEALROOM_MANIFEST } from './manifest';
 import {
+  appliesWhereExactly,
   askedCompanyTerms,
   orderIsPushable,
+  SUB_RESOURCE,
+  TEAM_SUB_RESOURCE,
   searchFromWhere,
   type AskedTerms,
   sortFromOrderBy,
@@ -341,7 +344,8 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
     const edgeId = await this.resolveEdgeReadId(input.position.recordType, input.fieldId);
     const data = (positionData(input.position) ?? {}) as Record<string, unknown>;
     const parentId = recordIdOf(data);
-    const cap = limitWithoutOrder(input);
+    const cap = limitWithoutOrder(input, SUB_RESOURCE);
+    const teamCap = limitWithoutOrder(input, TEAM_SUB_RESOURCE);
 
     switch (edgeId) {
       case DEALROOM_COMPANY_ROUNDS_EDGE: {
@@ -368,7 +372,7 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
         const roles = teamRequestFromWhere(input.where);
         const members = await pageThrough(
           (page) => client.listCompanyTeam(parentId, { ...page, ...roles }),
-          cap,
+          teamCap,
         );
         return members.map((member) => teamMemberPosition(parentId, member));
       }
@@ -420,7 +424,7 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
         const roles = teamRequestFromWhere(input.where);
         const members = await pageThrough(
           (page) => client.listInvestorTeam(parentId, { ...page, ...roles }),
-          cap,
+          teamCap,
         );
         return members.map((member) => teamMemberPosition(parentId, member));
       }
@@ -542,7 +546,9 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
   /**
    * Walk one of the searches. The hop's LIMIT rides along only when its ORDER BY
    * did — a limit taken without the sort it came with answers a different
-   * question (`GetRelatedInput.limit`). Paging past 10,000 rows throws from the
+   * question (`GetRelatedInput.limit`) — and only when the search answered the
+   * whole WHERE exactly: the first n of a looser search can hold fewer than n
+   * of the rows the engine keeps. Paging past 10,000 rows throws from the
    * client rather than returning a prefix.
    */
   private async searchAll<T>(
@@ -555,7 +561,7 @@ export class DealroomAdapter extends BaseAdapter implements Adapter {
     const where = searchFromWhere(typeId, input.where);
     const base = { ...where, must: { ...where.must, ...must } };
     const sort = sortFromOrderBy(typeId, input.orderBy);
-    const cap = orderIsPushable(typeId, input.orderBy) ? input.limit : undefined;
+    const cap = orderIsPushable(typeId, input.orderBy) && appliesWhereExactly(typeId, input.where) ? input.limit : undefined;
     const fields = DEALROOM_SEARCH_FIELDS[typeId];
 
     const rows: T[] = [];
@@ -694,11 +700,13 @@ function bounded<T>(rows: T[], limit: number | undefined): T[] {
 /**
  * The LIMIT a sub-resource fetch may take, per the contract on
  * `GetRelatedInput.limit`: a limit only travels alongside the sort it came with,
- * and Dealroom's sub-resources take no sort at all. A hop that asked for an
- * order therefore fetches the whole list and lets the engine sort and slice it.
+ * and Dealroom's sub-resources take no sort at all. Nor do they take a WHERE,
+ * a team's role flags aside. A hop that
+ * asked for an order or a filter therefore fetches the whole list and lets the
+ * engine filter, sort and slice it.
  */
-function limitWithoutOrder(input: GetRelatedInput): number | undefined {
-  return input.orderBy === undefined ? input.limit : undefined;
+function limitWithoutOrder(input: GetRelatedInput, fetch: typeof SUB_RESOURCE | typeof TEAM_SUB_RESOURCE): number | undefined {
+  return input.orderBy === undefined && appliesWhereExactly(fetch, input.where) ? input.limit : undefined;
 }
 
 /**

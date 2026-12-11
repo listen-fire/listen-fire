@@ -720,17 +720,73 @@ describe('DealroomAdapter.getRelated — root collections', () => {
       position: meta,
       fieldId: 'Companies',
       direction: 'outgoing',
-      where: cmp(prop('Industries'), 'eq', value('fintech')),
+      where: cmp(prop('Growth Stage'), 'eq', value('early growth')),
       orderBy: { fieldId: 'Total Funding', direction: 'desc' },
       limit: 5,
     });
     expect(searchCompanies).toHaveBeenCalledTimes(1);
     const request = searchCompanies.mock.calls[0][0];
-    expect(request.must).toEqual({ industries: ['fintech'] });
+    expect(request.must).toEqual({ growth_stages: ['early growth'] });
     expect(request.sort).toBe('-total_funding');
     expect(request.limit).toBe(5);
     expect(request.offset).toBe(0);
     expect(request.fields).toContain('hq_locations');
+  });
+
+  // Dealroom matches an industry with its children: `fintech` also finds the
+  // `payments` companies. By name, the first two it answers are not fintech.
+  const byIndustry = () => [
+    company({ id: 1, name: 'Aardvark Pay', industries: [{ id: 2, name: 'payments' }] }),
+    company({ id: 2, name: 'Abacus Pay', industries: [{ id: 2, name: 'payments' }] }),
+    company({ id: 3, name: 'Acme', industries: [{ id: 1, name: 'fintech' }] }),
+    company({ id: 4, name: 'Apex', industries: [{ id: 1, name: 'fintech' }] }),
+  ];
+  const paging = (rows: DealroomCompany[]) =>
+    jest.fn(async (request: DealroomSearchRequest) => {
+      const offset = request.offset ?? 0;
+      return { total: rows.length, items: rows.slice(offset, offset + (request.limit ?? 100)) };
+    });
+
+  it('reads past the LIMIT on an industry, which Dealroom matches with its children, so the exact two can be cut', async () => {
+    const searchCompanies = paging(byIndustry());
+    const related = await adapterWith(fakeClient({ searchCompanies })).getRelated({
+      position: meta,
+      fieldId: 'Companies',
+      direction: 'outgoing',
+      where: cmp(prop('Industries'), 'contains', value('fintech')),
+      orderBy: { fieldId: 'Name', direction: 'asc' },
+      limit: 2,
+    });
+    expect(searchCompanies.mock.calls[0][0].limit).toBe(100);
+    expect(related.map((r) => positionRecordId(r.position))).toEqual(expect.arrayContaining(['3', '4']));
+  });
+
+  it('reads past the LIMIT under a NOT, which the search does not send', async () => {
+    const searchCompanies = paging(byIndustry());
+    await adapterWith(fakeClient({ searchCompanies })).getRelated({
+      position: meta,
+      fieldId: 'Companies',
+      direction: 'outgoing',
+      where: { type: 'not', expression: cmp(prop('Growth Stage'), 'eq', value('seed')) } as Expression,
+      orderBy: { fieldId: 'Name', direction: 'asc' },
+      limit: 2,
+    });
+    expect(searchCompanies.mock.calls[0][0].limit).toBe(100);
+  });
+
+  it('stops at the LIMIT on Growth Stage IN, which Dealroom applies exactly', async () => {
+    const searchCompanies = paging(byIndustry());
+    const related = await adapterWith(fakeClient({ searchCompanies })).getRelated({
+      position: meta,
+      fieldId: 'Companies',
+      direction: 'outgoing',
+      where: cmp(prop('Growth Stage'), 'in', { type: 'list', elements: [value('seed'), value('early growth')] } as Expression),
+      orderBy: { fieldId: 'Name', direction: 'asc' },
+      limit: 2,
+    });
+    expect(searchCompanies).toHaveBeenCalledTimes(1);
+    expect(searchCompanies.mock.calls[0][0]).toMatchObject({ limit: 2, must: { growth_stages: ['seed', 'early growth'] } });
+    expect(related).toHaveLength(2);
   });
 
   it('drops the limit when the ORDER BY could not travel — the engine sorts and slices', async () => {
@@ -824,7 +880,7 @@ describe('DealroomAdapter.getRelated — root collections', () => {
     const adapter = adapterWith(fakeClient({ searchCompanies }));
     await expect(
       adapter.getRelated({ position: meta, fieldId: 'Companies', direction: 'outgoing' }),
-    ).rejects.toThrow(/10000 results/);
+    ).rejects.toThrow(/10000 results.*for Growth Stage, == or IN/);
   });
 });
 

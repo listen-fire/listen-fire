@@ -369,8 +369,10 @@ export class DealroomOffsetCapError extends Error {
   constructor(readonly path: string) {
     super(
       `Dealroom paging past ${DEALROOM_MAX_OFFSET} results on ${path}, which the API refuses. ` +
-        `Narrow the WHERE (a Created At or Last Updated bound, an industry or a location) ` +
-        `or put a LIMIT on the walk.`,
+        `A walk reads every matching row when it has no LIMIT, or when its WHERE has a test Dealroom does not apply exactly, ` +
+        `such as a NOT, an OR or a fuzzy match. ` +
+        `Write the WHERE in a form Dealroom applies (for Growth Stage, == or IN) so the walk stops at its LIMIT, ` +
+        `or narrow it with a Created At or Last Updated bound, an industry or a location.`,
     );
     this.name = 'DealroomOffsetCapError';
   }

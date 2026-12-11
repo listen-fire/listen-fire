@@ -440,3 +440,123 @@ export function orderIsPushable(
 ): boolean {
   return orderBy === undefined || sortFromOrderBy(typeId, orderBy) !== undefined;
 }
+
+// ── What the search applies exactly ─────────────────────────────────────────
+
+/** What a sub-resource fetch (a company's rounds, an investor's
+ *  co-investors) is asked as: it sends no WHERE, so it applies only an absent
+ *  one. A team fetch applies its three role flags. */
+export const SUB_RESOURCE = 'sub-resource';
+export const TEAM_SUB_RESOURCE = 'team sub-resource';
+
+/** The fields whose test a search answers exactly, per entity, by both names,
+ *  each with the filter key it lands in. A key named twice is not exact: the
+ *  terms of two tests are joined by OR over there, and a flag or a bound sent
+ *  twice keeps only the last. */
+const EXACT_TERMS: Record<string, Record<string, string>> = {
+  [DEALROOM_COMPANY_TYPE_ID]: { growth_stage: 'growth_stages', 'Growth Stage': 'growth_stages', company_status: 'company_status', 'Company Status': 'company_status' },
+  [DEALROOM_INVESTOR_TYPE_ID]: { investor_type: 'investor_type', 'Investor Type': 'investor_type' },
+  [DEALROOM_PERSON_TYPE_ID]: { gender: 'gender', Gender: 'gender' },
+  [DEALROOM_FUNDING_ROUND_TYPE_ID]: { round: 'rounds', Round: 'rounds' },
+};
+
+const EXACT_FLAGS: Record<string, Record<string, string>> = {
+  [DEALROOM_PERSON_TYPE_ID]: {
+    is_strong_founder: 'is_strong_founder', 'Is Strong Founder': 'is_strong_founder',
+    is_super_founder: 'is_super_founder', 'Is Super Founder': 'is_super_founder',
+    is_promising_founder: 'is_promising_founder', 'Is Promising Founder': 'is_promising_founder',
+  },
+  [DEALROOM_FUNDING_ROUND_TYPE_ID]: { is_verified: 'is_verified', 'Is Verified': 'is_verified' },
+  [TEAM_SUB_RESOURCE]: {
+    is_founder: 'is_founder', 'Is Founder': 'is_founder',
+    is_executive: 'is_executive', 'Is Executive': 'is_executive',
+    is_partner: 'is_partner', 'Is Partner': 'is_partner',
+  },
+};
+
+/** Whole years, whose bounds Dealroom takes inclusive: `>=`, `<=` and `==`. */
+const EXACT_YEARS: Record<string, Record<string, { min: string; max: string }>> = {
+  [DEALROOM_COMPANY_TYPE_ID]: {
+    launch_year: { min: 'launch_year_min', max: 'launch_year_max' },
+    'Launch Year': { min: 'launch_year_min', max: 'launch_year_max' },
+  },
+};
+
+/** A round's company terms: a walk stamps what it asked on what it found, so
+ *  the engine's test agrees with Dealroom's by construction. */
+const STAMPED_TERMS: Record<string, readonly string[]> = {
+  [DEALROOM_FUNDING_ROUND_TYPE_ID]: [
+    DEALROOM_COMPANY_INDUSTRIES_FIELD_ID, DEALROOM_COMPANY_INDUSTRIES_FIELD,
+    DEALROOM_COMPANY_LOCATIONS_FIELD_ID, DEALROOM_COMPANY_LOCATIONS_FIELD,
+  ],
+};
+
+/**
+ * Whether the search answers exactly the records the engine's own test of
+ * this WHERE keeps, so a LIMIT can stop it at n. Exact: `==` and `IN` on the
+ * enumerated stages, statuses, types, genders and rounds; `==` on a flag;
+ * `>=`, `<=` and `==` on a launch year; and a round's stamped company terms.
+ * Not exact: `contains` on a list (Dealroom matches an industry's children
+ * too), a name or website keyword (one keyword per search, matched by
+ * Dealroom's own rules), money (Dealroom's currency, not the record's), dates
+ * (whole seconds, or months for a round), locations (a city and a country
+ * share one list), a strict bound, and anything under a NOT or an OR it does
+ * not read.
+ */
+export function appliesWhereExactly(typeId: string, where: Expression | undefined): boolean {
+  if (where === undefined) return true;
+  const keys = new Set<string>();
+  const taken = (key: string): boolean => {
+    if (keys.has(key)) return false;
+    keys.add(key);
+    return true;
+  };
+  return andedLeaves(where)?.every((leaf) => {
+    const read = conjunctsOf(leaf);
+    return read.length === 1 && isExactConjunct(typeId, read[0]!, taken);
+  }) ?? false;
+}
+
+/** The operands an AND tree joins, or undefined for a NOT or anything that is
+ *  neither a comparison nor an OR. */
+function andedLeaves(where: Expression): Expression[] | undefined {
+  if (where.type === 'compare' || (where.type === 'logical' && where.op === 'or')) return [where];
+  if (where.type !== 'logical') return undefined;
+  const leaves: Expression[] = [];
+  for (const operand of where.operands) {
+    const inner = andedLeaves(operand);
+    if (inner === undefined) return undefined;
+    leaves.push(...inner);
+  }
+  return leaves;
+}
+
+function isExactConjunct(typeId: string, conjunct: Conjunct, taken: (key: string) => boolean): boolean {
+  const terms = EXACT_TERMS[typeId]?.[conjunct.field];
+  const flag = EXACT_FLAGS[typeId]?.[conjunct.field];
+  const year = EXACT_YEARS[typeId]?.[conjunct.field];
+  const stamped = STAMPED_TERMS[typeId]?.includes(conjunct.field) ?? false;
+  const { op } = conjunct;
+  switch (op) {
+    case 'eq':
+      if (terms !== undefined) return typeof scalarOf(conjunct.value) === 'string' && taken(terms);
+      if (flag !== undefined) return typeof scalarOf(conjunct.value) === 'boolean' && taken(flag);
+      if (year !== undefined) return Number.isInteger(scalarOf(conjunct.value)) && taken(year.min) && taken(year.max);
+      return false;
+    case 'in':
+      return terms !== undefined && conjunct.value.type === 'list' && (stringsOf(conjunct.value)?.length ?? 0) > 0 && taken(terms);
+    case 'contains':
+      return stamped && (stringsOf(conjunct.value)?.length ?? 0) > 0;
+    case 'gte':
+      return year !== undefined && Number.isInteger(scalarOf(conjunct.value)) && taken(year.min);
+    case 'lte':
+      return year !== undefined && Number.isInteger(scalarOf(conjunct.value)) && taken(year.max);
+    case 'gt':
+    case 'lt':
+      return false;
+    default: {
+      const unhandled: never = op;
+      return unhandled;
+    }
+  }
+}
