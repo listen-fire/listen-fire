@@ -127,6 +127,13 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("[[1, null], [2]]", "number[]", true),
     ("[[1, null], [2]]", "text", true),
     ("[1, \"a\"]", "json", false),
+    // A list whose every member is absent fits any list whose members may be.
+    ("[null]", "(number | null)[]", false),
+    ("[null, null]", "(number | null)[]", false),
+    ("[null]", "NL", false),
+    ("[null]", "Score[]", false),
+    ("[]", "(number | null)[]", false),
+    ("[null]", "number[]", true),
     // The same, through an alias: a name and its type written in place
     // never differ.
     ("[1, null, 3]", "Ns", true),

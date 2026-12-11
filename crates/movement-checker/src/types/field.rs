@@ -1806,7 +1806,8 @@ pub fn closure_not_data_message(where_: &str) -> String {
 /// `fieldAssignable`: TypeScript's `source extends target`, absence aside,
 /// but for `null`, which fits only a type that may be absent.
 pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
-    if matches!(source, Ty::Absent) && may_be_absent(target) {
+    // `[null]`'s member is `null | null` (`maybe_absent`), which is `null`.
+    if matches!(strip_absent(source), Ty::Absent) && may_be_absent(target) {
         return true;
     }
     let source = strip_absent(source);
@@ -1815,10 +1816,9 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if matches!(source, Ty::Never) || field_type_equals(source, target) {
         return true;
     }
-    // A list whose members are never absent fits one whose members may be:
-    // TypeScript's `number[]` into `(number | null)[]`.
+    // A list fits one whose members may be absent where its members fit
+    // them: TypeScript's `number[]` and `null[]` into `(number | null)[]`.
     if let (Ty::List { of, .. }, Ty::List { of: target_of, .. }) = (source, target)
-        && !may_be_absent(of)
         && may_be_absent(target_of)
     {
         return field_assignable(of, target_of);
