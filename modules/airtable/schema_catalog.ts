@@ -12,7 +12,7 @@ import type {
   SchemaReferenceDescriptor,
   SchemaTypeDescriptor,
 } from '@listen-fire/engine/public/catalog';
-import type { AirtableAPIClient } from './api_client';
+import { UNKNOWN_OPTION_KIND, type AirtableAPIClient } from './api_client';
 
 import {
   BASE_META_TYPE,
@@ -860,7 +860,7 @@ export async function describeBase(input: {
 }
 
 export const UNKNOWN_OPTION_REFUSAL = {
-  kind: 'UnknownOption',
+  kind: UNKNOWN_OPTION_KIND,
   description: 'The select field has no such option.',
   fields: { Field: { kind: 'string' }, Option: { kind: 'string' } },
 } as const;

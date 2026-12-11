@@ -58,15 +58,25 @@ class UnknownSelectOptionAnswer extends WriteNotAppliedError {
   }
 }
 
+/** The kind of the refusal a write with an unknown select option is turned into; the type declares it (`schema_catalog.ts`). */
+export const UNKNOWN_OPTION_KIND = 'UnknownOption';
+
+const errorAnswerParser = z.object({ error: z.object({ type: z.unknown().optional(), message: z.unknown().optional() }).optional() });
+
 function unknownSelectOptionMessage(body: string): string | undefined {
+  let answered: unknown;
   try {
-    const { error } = JSON.parse(body) as { error?: { type?: unknown; message?: unknown } };
-    if (error?.type !== UNKNOWN_SELECT_OPTION) return undefined;
-    return typeof error.message === 'string' ? error.message : '';
+    answered = JSON.parse(body);
   } catch {
     return undefined;
   }
+  const parsed = errorAnswerParser.safeParse(answered);
+  if (!parsed.success || parsed.data.error?.type !== UNKNOWN_SELECT_OPTION) return undefined;
+  const { message } = parsed.data.error;
+  return typeof message === 'string' ? message : '';
 }
+
+const selectOptionsParser = z.object({ choices: z.array(z.object({ name: z.unknown().optional() })) });
 
 /** The first select field of `fields` whose written value is none of the
  *  field's choices, and that value: worked out from the table's schema, never
@@ -75,9 +85,9 @@ function unknownSelectOption(table: { fields: readonly { id: string; name: strin
   for (const [key, value] of Object.entries(fields)) {
     const meta = table.fields.find((f) => f.id === key || f.name === key);
     if (meta?.type !== 'singleSelect' && meta?.type !== 'multipleSelects') continue;
-    const choices = (meta.options as { choices?: { name?: unknown }[] } | undefined)?.choices;
-    if (!Array.isArray(choices)) continue;
-    const names = new Set(choices.map((c) => c.name));
+    const options = selectOptionsParser.safeParse(meta.options);
+    if (!options.success) continue;
+    const names = new Set(options.data.choices.map((c) => c.name));
     const written = Array.isArray(value) ? value : [value];
     const option = written.find((w): w is string => typeof w === 'string' && !names.has(w));
     if (option !== undefined) return { Field: meta.name, Option: option };
@@ -501,7 +511,7 @@ class AirtableAPIClient {
       const table = (await this.listTables({ baseId: write.baseId }).catch(() => [])).find((t) => t.id === write.tableId);
       const found = table === undefined ? undefined : unknownSelectOption(table, write.fields);
       if (found === undefined) throw e;
-      throw new WriteRefusedError({ kind: 'UnknownOption', message: e.airtableMessage || e.message, fields: found }, { cause: e, status: e.status });
+      throw new WriteRefusedError({ kind: UNKNOWN_OPTION_KIND, message: e.airtableMessage || e.message, fields: found }, { cause: e, status: e.status });
     }
   }
 
