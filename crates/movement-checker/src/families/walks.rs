@@ -2254,6 +2254,14 @@ impl crate::checker::Checker<'_> {
         Some(OneOf { members, may_be_empty })
     }
 
+    /// Whether one of several records conforms to the declared node
+    /// `declaration`, as a union's variant is asked; `None` where nothing
+    /// could compare.
+    fn member_conforms(&self, member: &Position, declaration: crate::scope::SymbolId) -> Option<bool> {
+        let Position::Position(record) = member else { return None };
+        self.conforms_to_declared_node(&record.instance, &record.position, declaration)
+    }
+
     /// Re-declares `name` (resolved from `scope`) into `into` as `position`,
     /// its value's record with it.
     fn declare_one_of(&mut self, name: &str, scope: ScopeId, into: ScopeId, position: Position) {
@@ -2306,6 +2314,18 @@ impl crate::checker::Checker<'_> {
             }
             // A structural test: the arm keeps every member that conforms
             // (or that nothing could compare).
+            if let Some(into) = narrow_into
+                && let Some(one_of) = self.one_of(subject, scope)
+            {
+                let conforming: Vec<&Position> = one_of.members.iter().filter(|member| self.member_conforms(member, graph_id) != Some(false)).collect();
+                if conforming.len() != one_of.members.len()
+                    && let Some(joined) = crate::types::unions::join_positions(&conforming)
+                {
+                    let position = if one_of.may_be_empty { Position::MaybeEmpty(Box::new(joined.position)) } else { joined.position };
+                    self.declare_one_of(subject, scope, into, position);
+                }
+                return;
+            }
             if let Some(into) = narrow_into
                 && let Some(union) = self.union_of(subject, scope)
             {
@@ -2425,6 +2445,37 @@ impl crate::checker::Checker<'_> {
         false
     }
 
+    /// What `name.field == "text"` (`equal`) or `!=` makes of `name` where it
+    /// holds, declared into `into` as a true `is` declares: one of several
+    /// records, or a union's record, keeps the members whose field admits it
+    /// (`admitting`), as TypeScript narrows a discriminated union by
+    /// `x.kind === "a"`. Nothing narrows where the field does not tell the
+    /// members apart, or where no member is left (a text no member holds
+    /// is refused where it is written, MOV_ENUM_UNKNOWN_VALUE).
+    pub fn narrow_by_choice(&mut self, name: &str, field: &str, text: &str, equal: bool, into: ScopeId) {
+        use crate::types::pinned_member::admitting;
+        use crate::types::position::lookup_property_type;
+        if let Some(one_of) = self.one_of(name, into) {
+            let typed = one_of.members.iter().map(|member| (member, lookup_property_type(Some(member), field)));
+            let Some(kept) = admitting(typed, text, equal) else { return };
+            if kept.is_empty() || kept.len() == one_of.members.len() {
+                return;
+            }
+            if let Some(joined) = crate::types::unions::join_positions(&kept) {
+                let position = if one_of.may_be_empty { Position::MaybeEmpty(Box::new(joined.position)) } else { joined.position };
+                self.declare_one_of(name, into, into, position);
+            }
+            return;
+        }
+        let Some(union) = self.union_of(name, into) else { return };
+        let typed = union.variants.iter().map(|variant| (variant.clone(), lookup_property_type(Some(&Position::record(union.instance.clone(), variant.clone())), field)));
+        let Some(kept) = admitting(typed, text, equal) else { return };
+        if kept.is_empty() || kept.len() == union.variants.len() {
+            return;
+        }
+        self.declare_narrowed(name, into, into, Some(residual_union(&union, &kept)));
+    }
+
     /// What `subject` may be, described, where none of it can be a record of
     /// `position` in `instance`: one of several records none of which is
     /// one (or narrows one), or a union none of whose variants is.
@@ -2469,9 +2520,26 @@ impl crate::checker::Checker<'_> {
             }
             return;
         }
-        let Some(union) = self.union_of(subject, scope) else { return };
         let Resolution::Found(graph) = self.scopes.resolve(scope, &type_.graph) else { return };
-        if self.scopes.symbol(graph).kind == crate::scope::SymbolKind::Shape {
+        let is_shape = self.scopes.symbol(graph).kind == crate::scope::SymbolKind::Shape;
+        if is_shape
+            && type_.position.is_none()
+            && type_.hops_raw.is_none()
+            && let Some(one_of) = self.one_of(subject, scope)
+        {
+            // Only a member proved to conform is ruled out by the failure.
+            let eliminated = ruled_out.entry(subject.to_string()).or_default();
+            for member in &one_of.members {
+                let Position::Position(record) = member else { continue };
+                let test = one_of_test(&record.instance, &record.position);
+                if self.member_conforms(member, graph) == Some(true) && !eliminated.contains(&test) {
+                    eliminated.push(test);
+                }
+            }
+            return;
+        }
+        let Some(union) = self.union_of(subject, scope) else { return };
+        if is_shape {
             if type_.position.is_some() || type_.hops_raw.is_some() {
                 return;
             }

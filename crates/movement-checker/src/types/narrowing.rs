@@ -20,13 +20,21 @@ pub enum PresenceProof {
     NonBlank { root: String, property: Option<String> },
     /// `l[1]` is present: the entry, never the name it is read off.
     Entry { root: String, index: StaticValue },
+    /// `root.field` is the written text (`equal`), or is other than it: a
+    /// value that is one of several records keeps the members that admit it
+    /// (`pinned_member::admitting`).
+    Choice { root: String, field: String, text: String, equal: bool },
 }
 
 impl PresenceProof {
     /// The name the proof is about; for an entry, the name it is read off.
     pub fn root(&self) -> &str {
         match self {
-            PresenceProof::Field { root, .. } | PresenceProof::Binding { root } | PresenceProof::NonBlank { root, .. } | PresenceProof::Entry { root, .. } => root,
+            PresenceProof::Field { root, .. }
+            | PresenceProof::Binding { root }
+            | PresenceProof::NonBlank { root, .. }
+            | PresenceProof::Entry { root, .. }
+            | PresenceProof::Choice { root, .. } => root,
         }
     }
 
@@ -37,6 +45,7 @@ impl PresenceProof {
             PresenceProof::Field { path, .. } => PresenceProof::Field { root, path: path.clone() },
             PresenceProof::Binding { .. } | PresenceProof::Entry { .. } => PresenceProof::Binding { root },
             PresenceProof::NonBlank { property, .. } => PresenceProof::NonBlank { root, property: property.clone() },
+            PresenceProof::Choice { field, text, equal, .. } => PresenceProof::Choice { root, field: field.clone(), text: text.clone(), equal: *equal },
         }
     }
 }
@@ -150,6 +159,21 @@ fn presence_subject(expr: &Expression) -> Option<PresenceProof> {
         other => bare_name(other),
     };
     name.map(|root| PresenceProof::Binding { root: root.to_string() })
+}
+
+/// `r.field == "text"` (`equal`) or `!=`, either way round: what the
+/// comparison says of the field's value, when it holds.
+fn choice_proof(op: FilterOperator, left: &Expression, right: &Expression, equal: bool) -> Option<PresenceProof> {
+    let equal = match op {
+        FilterOperator::Eq => equal,
+        FilterOperator::Neq => !equal,
+        _ => return None,
+    };
+    [(left, right), (right, left)].into_iter().find_map(|(read, other)| {
+        let Expression::Static { value: StaticValue::String(text) } = other else { return None };
+        let (root, field) = direct_field_read(read)?;
+        Some(PresenceProof::Choice { root, field, text: text.clone(), equal })
+    })
 }
 
 /// `existsSubject`: `EXISTS(x)` on a bare name.
@@ -270,6 +294,7 @@ pub fn presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expression) -
                     _ => {}
                 }
             }
+            proofs.extend(choice_proof(*op, left, right, true));
             proofs
         }
     }
@@ -286,6 +311,7 @@ pub fn negative_presence_proofs(expr: &Expression, type_of: &mut dyn FnMut(&Expr
                 Some((subject, Blank::Blank)) => non_blank_proof(subject),
                 _ => Vec::new(),
             };
+            proofs.extend(choice_proof(*op, left, right, false));
             if *op != FilterOperator::Eq {
                 return proofs;
             }

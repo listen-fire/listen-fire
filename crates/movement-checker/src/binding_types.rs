@@ -106,6 +106,12 @@ impl Checker<'_> {
             if matches!(proof, PresenceProof::Entry { .. }) {
                 continue;
             }
+            // Read off the name as `into` holds it, so it narrows what the
+            // proofs before it narrowed.
+            if let PresenceProof::Choice { root, field, text, equal } = proof {
+                self.narrow_by_choice(root, field, text, *equal, into);
+                continue;
+            }
             let Resolution::Found(id) = self.scopes.resolve(scope, proof.root()) else { continue };
             let symbol = self.scopes.symbol(id).clone();
             let mut narrowed = symbol.clone();
@@ -151,7 +157,7 @@ impl Checker<'_> {
                         narrowed.types.pos = Some(position);
                     }
                 }
-                PresenceProof::Entry { .. } => continue,
+                PresenceProof::Entry { .. } | PresenceProof::Choice { .. } => continue,
             }
             let narrowed = self.scopes.add_symbol(narrowed);
             self.scopes.declare(into, narrowed);

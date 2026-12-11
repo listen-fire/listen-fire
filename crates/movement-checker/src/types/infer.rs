@@ -791,7 +791,7 @@ impl<'a> Typing<'a> {
                         self.narrowed_roots.insert(root.clone(), present);
                     }
                 }
-                PresenceProof::NonBlank { .. } | PresenceProof::Entry { .. } => {}
+                PresenceProof::NonBlank { .. } | PresenceProof::Entry { .. } | PresenceProof::Choice { .. } => {}
             }
         }
         let answer = body(self, narrowed_position.as_ref());

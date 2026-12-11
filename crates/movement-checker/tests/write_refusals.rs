@@ -93,6 +93,15 @@ fn a_field_only_some_kinds_declare_is_refused_until_the_kind_is_known() {
     }
 }
 
+/// Comparing `Kind` with a kind narrows `why` to that kind, as it narrows
+/// any value that is one of several records (tests/narrow_by_field.rs).
+#[test]
+fn inside_the_test_of_a_kind_its_own_fields_read_as_declared() {
+    clean(
+        "  write deal { Stage: \"Closed\" } else (why) {\n    if (why.Kind == \"LegalHold\") {\n      write crm-[:Notes]-> { Text: why.Rule }\n      holds: <text[]> = why.Holds\n      due: <date> = why.Until\n    } else {\n      fail(\"deal not closed: ${why.Message}, from ${why.From}\")\n    }\n  }",
+    );
+}
+
 /// One declared kind: `why` is that one record.
 #[test]
 fn with_one_declared_kind_why_is_that_record() {
