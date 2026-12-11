@@ -404,7 +404,9 @@ impl Checker<'_> {
         let Some(target) = declared.pos.as_deref() else { return };
         let Some(source) = shape.plane.pos.as_deref() else {
             if let Some(field) = &shape.plane.field {
-                self.report(codes::RETURN_TYPE, format!("{expected}, a record, but this returns {}", spell_type(field)), span);
+                let empty = matches!(strip_absent(field), Ty::Record(Some(p)) if matches!(**p, Position::MaybeEmpty(_)));
+                let misfit = if is_maybe_absent(Some(field)) || empty { "this may be absent".to_string() } else { format!("this returns {}", spell_type(field)) };
+                self.report(codes::RETURN_TYPE, format!("{expected}, a record, but {misfit}"), span);
             }
             return;
         };

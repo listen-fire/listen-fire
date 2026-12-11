@@ -158,3 +158,14 @@ fn a_borrowed_type_names_the_record() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].1.contains("names the record"), "{found:#?}");
 }
+
+/// A `return` of a record that may be absent, under a declared record, says
+/// so as a typed variable does, and `<json>` still takes a written `null`.
+#[test]
+fn a_returned_record_that_may_be_absent_says_so() {
+    let found = found(&format!("function g({PARAMS}): <c-[:Companies]->> {{\n  o = only(c-[:Companies]->)\n  return o ?? co\n}}\n"));
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].1.contains("a record, but this may be absent"), "{found:#?}");
+    assert_eq!(returned("json", "null"), CLEAN);
+    assert_eq!(codes("  j: <json> = null"), CLEAN);
+}

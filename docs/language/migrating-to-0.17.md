@@ -340,6 +340,7 @@ A choice is written inline, or held by a name whose type says so. The checker do
   f({ stage: "Seed" })   # f(r: <{ stage: Stage }>)
   ```
 - One fit holds in all four places: a value fits an option when every value it can hold is among the choices, in any order. An option with fewer choices fits; one with a choice the type lacks is refused, naming the choice (`MOV_ENUM_UNKNOWN_VALUE`).
+- A written `null` no longer fits a declared type that cannot be absent, in a typed variable (`s: <Stage> = null`, `MOV_BINDING_TYPE`), an argument to a typed parameter (`f(null)` where the parameter is `<number>`, `MOV_CALL_ARG_TYPE`) and a `return` under a declared return type (`MOV_RETURN_TYPE`). A value that may be absent was already refused there; `<json>` still takes `null`. Leave the variable untyped, or do not pass `null`.
 - Plain text given a typed parameter or returned under a declared option or date type, written or the answer of a call, is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
 - A written text in a write's date field stays clean. A typed variable, an argument or a `return` under `<date>` takes no written text, as in 0.16: write `Date.parse("2026-01-01") ?? …`, or pass a date.
 - A written number fits only where its text is a choice (`Rating: 3` where the choices are "1", "2", "3"); one that is no choice is named as a written text is.
