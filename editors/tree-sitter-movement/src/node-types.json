@@ -1,5 +1,10 @@
 [
   {
+    "type": "adapter_name",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "arguments",
     "named": true,
     "fields": {},
@@ -52,6 +57,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -89,6 +98,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -181,6 +194,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -221,6 +238,10 @@
             "named": true
           },
           {
+            "type": "traversal_block",
+            "named": true
+          },
+          {
             "type": "type_marker",
             "named": true
           },
@@ -234,6 +255,16 @@
           },
           {
             "type": "write_expression",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_marker",
             "named": true
           }
         ]
@@ -293,6 +324,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -330,6 +365,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -404,6 +443,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -441,6 +484,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -514,6 +561,10 @@
             "named": false
           },
           {
+            "type": "??",
+            "named": false
+          },
+          {
             "type": "AND",
             "named": false
           },
@@ -531,6 +582,10 @@
           },
           {
             "type": "OR",
+            "named": false
+          },
+          {
+            "type": "WITHIN",
             "named": false
           },
           {
@@ -588,6 +643,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -625,6 +684,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -668,6 +731,10 @@
           "named": true
         },
         {
+          "type": "fire_statement",
+          "named": true
+        },
+        {
           "type": "function_declaration",
           "named": true
         },
@@ -693,10 +760,6 @@
         },
         {
           "type": "return_statement",
-          "named": true
-        },
-        {
-          "type": "traversal_block",
           "named": true
         },
         {
@@ -774,6 +837,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -811,6 +878,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -890,6 +961,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -927,6 +1002,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -1022,6 +1101,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -1059,6 +1142,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -1128,6 +1215,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -1165,6 +1256,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -1234,6 +1329,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -1274,6 +1373,10 @@
             "named": true
           },
           {
+            "type": "traversal_block",
+            "named": true
+          },
+          {
             "type": "type_marker",
             "named": true
           },
@@ -1301,6 +1404,10 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "adapter_name",
+            "named": true
+          },
           {
             "type": "identifier",
             "named": true
@@ -1390,6 +1497,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -1427,6 +1538,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -1474,6 +1589,20 @@
       "channel": {
         "multiple": false,
         "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "quoted_identifier",
+            "named": true
+          }
+        ]
+      },
+      "field": {
+        "multiple": false,
+        "required": false,
         "types": [
           {
             "type": "identifier",
@@ -1550,6 +1679,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -1590,6 +1723,10 @@
           "named": true
         },
         {
+          "type": "traversal_block",
+          "named": true
+        },
+        {
           "type": "type_marker",
           "named": true
         },
@@ -1606,6 +1743,36 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "fire_statement",
+    "named": true,
+    "fields": {
+      "arguments": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "arguments",
+            "named": true
+          }
+        ]
+      },
+      "function": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "quoted_identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1672,6 +1839,49 @@
         },
         {
           "type": "type_marker",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "grouped_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "edge_type",
+          "named": true
+        },
+        {
+          "type": "function_type",
+          "named": true
+        },
+        {
+          "type": "grouped_type",
+          "named": true
+        },
+        {
+          "type": "null",
+          "named": true
+        },
+        {
+          "type": "string",
+          "named": true
+        },
+        {
+          "type": "type_marker",
+          "named": true
+        },
+        {
+          "type": "type_name",
+          "named": true
+        },
+        {
+          "type": "union_type",
           "named": true
         }
       ]
@@ -1765,6 +1975,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -1802,6 +2016,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -1901,6 +2119,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -1938,6 +2160,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -2022,6 +2248,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -2059,6 +2289,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -2202,6 +2436,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -2239,6 +2477,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -2308,6 +2550,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -2345,6 +2591,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -2420,6 +2670,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -2457,6 +2711,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -2531,6 +2789,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -2568,6 +2830,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -2642,6 +2908,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -2682,6 +2952,10 @@
           "named": true
         },
         {
+          "type": "traversal_block",
+          "named": true
+        },
+        {
           "type": "type_marker",
           "named": true
         },
@@ -2714,9 +2988,19 @@
           }
         ]
       },
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
       "channel": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "identifier",
@@ -2758,6 +3042,156 @@
         "types": [
           {
             "type": "string",
+            "named": true
+          }
+        ]
+      },
+      "landing": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "type_marker",
+            "named": true
+          }
+        ]
+      },
+      "path": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "walk_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "match_expression",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "record",
+            "named": true
+          }
+        ]
+      },
+      "target": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "await_expression",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "boolean",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "closure",
+            "named": true
+          },
+          {
+            "type": "conditional_expression",
+            "named": true
+          },
+          {
+            "type": "connect_expression",
+            "named": true
+          },
+          {
+            "type": "duration",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "list",
+            "named": true
+          },
+          {
+            "type": "match_expression",
+            "named": true
+          },
+          {
+            "type": "member_expression",
+            "named": true
+          },
+          {
+            "type": "node_literal",
+            "named": true
+          },
+          {
+            "type": "null",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "quoted_identifier",
+            "named": true
+          },
+          {
+            "type": "record",
+            "named": true
+          },
+          {
+            "type": "special",
+            "named": true
+          },
+          {
+            "type": "spread",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
+            "named": true
+          },
+          {
+            "type": "type_marker",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
+            "named": true
+          },
+          {
+            "type": "walk_expression",
+            "named": true
+          },
+          {
+            "type": "write_expression",
             "named": true
           }
         ]
@@ -2817,6 +3251,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -2854,6 +3292,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -3047,21 +3489,60 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        }
+      ]
     }
   },
   {
     "type": "node_literal",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "record",
-          "named": true
-        }
-      ]
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "node_body",
+            "named": true
+          },
+          {
+            "type": "record",
+            "named": true
+          }
+        ]
+      },
+      "description": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "quoted_identifier",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -3167,6 +3648,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -3204,6 +3689,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -3254,6 +3743,10 @@
       "types": [
         {
           "type": "record_field",
+          "named": true
+        },
+        {
+          "type": "spread",
           "named": true
         },
         {
@@ -3326,6 +3819,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -3363,6 +3860,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -3448,6 +3949,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -3485,6 +3990,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -3528,6 +4037,10 @@
           "named": true
         },
         {
+          "type": "fire_statement",
+          "named": true
+        },
+        {
           "type": "function_declaration",
           "named": true
         },
@@ -3553,10 +4066,6 @@
         },
         {
           "type": "return_statement",
-          "named": true
-        },
-        {
-          "type": "traversal_block",
           "named": true
         },
         {
@@ -3619,6 +4128,10 @@
           "named": true
         },
         {
+          "type": "match_expression",
+          "named": true
+        },
+        {
           "type": "member_expression",
           "named": true
         },
@@ -3656,6 +4169,10 @@
         },
         {
           "type": "string",
+          "named": true
+        },
+        {
+          "type": "traversal_block",
           "named": true
         },
         {
@@ -3763,6 +4280,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -3800,6 +4321,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -3866,6 +4391,10 @@
         },
         {
           "type": "function_type",
+          "named": true
+        },
+        {
+          "type": "grouped_type",
           "named": true
         },
         {
@@ -3963,6 +4492,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -4000,6 +4533,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -4050,6 +4587,10 @@
         },
         {
           "type": "function_type",
+          "named": true
+        },
+        {
+          "type": "grouped_type",
           "named": true
         },
         {
@@ -4143,6 +4684,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -4180,6 +4725,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -4222,6 +4771,26 @@
         "types": [
           {
             "type": "record",
+            "named": true
+          }
+        ]
+      },
+      "handler": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "refusal": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
             "named": true
           }
         ]
@@ -4275,6 +4844,10 @@
             "named": true
           },
           {
+            "type": "match_expression",
+            "named": true
+          },
+          {
             "type": "member_expression",
             "named": true
           },
@@ -4312,6 +4885,10 @@
           },
           {
             "type": "string",
+            "named": true
+          },
+          {
+            "type": "traversal_block",
             "named": true
           },
           {
@@ -4443,6 +5020,14 @@
     "named": false
   },
   {
+    "type": "?.",
+    "named": false
+  },
+  {
+    "type": "??",
+    "named": false
+  },
+  {
     "type": "AND",
     "named": false
   },
@@ -4504,6 +5089,10 @@
   },
   {
     "type": "WHERE",
+    "named": false
+  },
+  {
+    "type": "WITHIN",
     "named": false
   },
   {
@@ -4608,7 +5197,15 @@
     "named": false
   },
   {
+    "type": "match",
+    "named": false
+  },
+  {
     "type": "movement",
+    "named": false
+  },
+  {
+    "type": "new",
     "named": false
   },
   {
