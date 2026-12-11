@@ -8,21 +8,17 @@
 use movement_parser::ast::{CallArg, ExprSlot, Program, Span};
 use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::lowering::expression::{Expression, StaticValue};
-use movement_parser::surface::phrase::spell_word;
 
 use crate::checker::Checker;
 use crate::codes;
 use crate::families::calls::CallReading;
+use crate::families::fit::Handing;
 use crate::families::plugin_calls::PluginArgTypes;
-use crate::meta::did_you_mean;
 use crate::scope::{Resolution, ScopeId, SymbolId};
 use crate::slots::is_bare_ident;
 use crate::types::scope_env::SymbolTypes;
-use crate::types::field::{
-    HeldWalk, Ty, absence_misfit, value_of_record, brand_required_message, lacks_a_brand, unvouched_for_a_brand, spell_type, field_assignable, handle_within, holds_records, is_maybe_absent, mixes_record_with_value, spell_held_steps, strip_absent,
-    values_beside_record,
-};
-use crate::types::position::{ClosureParam, Position, ReturnShape, describe_position, positions_match, system_difference};
+use crate::types::field::{Ty, strip_absent};
+use crate::types::position::{ClosureParam, Position, ReturnShape, describe_position, positions_match};
 
 /// `ArgFit`: whose argument this is, the parameter it binds, and its place.
 pub struct ArgFit<'a> {
@@ -98,6 +94,22 @@ pub struct Shortfall {
     pub whose: &'static str,
 }
 
+/// The argument as the one fit names it (`fit_record_value`).
+fn taker(fit: &ArgFit) -> crate::families::plain_text::Taker {
+    crate::families::plain_text::Taker {
+        takes: format!("{} expects", callee_words(fit)),
+        after: describe_arg_place(fit),
+        written: None,
+        place: crate::families::plain_text::Place::Argument,
+        remedy: crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref())),
+    }
+}
+
+/// How a message names the argument: what an op hands, where it hands it.
+fn argument_words(fit: &ArgFit) -> String {
+    fit.caller.as_ref().map_or_else(|| "this argument".to_string(), |caller| caller.argument.clone())
+}
+
 /// `describeArgPlace`: a positional argument is named for the author.
 pub(crate) fn describe_arg_place(fit: &ArgFit) -> String {
     if !fit.positional {
@@ -109,20 +121,18 @@ pub(crate) fn describe_arg_place(fit: &ArgFit) -> String {
     }
 }
 
-/// `ArgValueOptions`: where a value argument is written, whether it is a
-/// fresh record literal, and its parse (a string literal is its own type).
+/// Where a value argument is written, what it may hold where its type
+/// cannot say, and the argument as written with the scope it is written in.
 #[derive(Clone, Copy)]
 struct ValueArg<'a> {
     span: Span,
-    literal: bool,
-    parsed: Option<&'a Expression>,
-    /// The argument as written, and the scope it is written in.
+    may_hold: Option<&'a Ty>,
     slot: Option<(&'a ExprSlot, ScopeId)>,
 }
 
 impl ValueArg<'_> {
     fn at(span: Span) -> Self {
-        ValueArg { span, literal: false, parsed: None, slot: None }
+        ValueArg { span, may_hold: None, slot: None }
     }
 }
 
@@ -144,17 +154,6 @@ pub(crate) fn string_literal_of(expr: Option<&Expression>) -> Option<&str> {
         Some(Expression::Static { value: StaticValue::String(text) }) => Some(text),
         _ => None,
     }
-}
-
-/// `isRecordLiteralSlot`.
-fn is_record_literal_slot(slot: &ExprSlot) -> bool {
-    slot.raw.trim().starts_with('{')
-}
-
-/// `listArgumentRewrite`.
-fn list_argument_rewrite(slot: &ExprSlot) -> String {
-    let raw = slot.raw.trim();
-    if raw.contains("->") { format!("[...{raw}]") } else { format!("[{raw}]") }
 }
 
 /// `planeOfReturn` for a call's value: a name bound to it is on the plane
@@ -329,11 +328,9 @@ impl Checker<'_> {
                         return handed;
                     }
                     let held = crate::binding_types::held_record_of(value.plane.pos.as_deref(), value.plane.field.as_ref());
-                    self.refuse_value_for_position(fit, if held.is_none() { value.plane.field.as_ref() } else { None }, call.span);
-                    if held.is_none() {
-                        self.refuse_maybe_record_for_position(fit, &[value.may_hold.as_ref(), value.plane.field.as_ref()], call.span, &format!("{}(…)", call.callee));
+                    if let Some(param) = fit.pos_type() {
+                        self.fit_record_value((held.as_ref(), value.plane.field.as_ref(), value.may_hold.as_ref()), param, &taker(fit), (&format!("{}(…)", call.callee), call.span));
                     }
-                    self.check_call_arg_fit(fit, held.as_ref(), fit.pos_type(), call.span);
                     self.check_arg_fields_in_hand(fit, held.as_ref(), call.span);
                     handed
                 }
@@ -371,21 +368,16 @@ impl Checker<'_> {
             return handed;
         }
         if let Some(param) = fit.field_type() {
-            if arg_type.is_none() {
-                self.refuse_maybe_record_for_value(fit, param, typed.ty.as_ref(), typed.may_hold.as_ref(), expr.span, expr.raw.trim());
-            }
             let value = arg_type.clone().map(record_of).or(typed.ty);
-            let options = ValueArg { span: expr.span, literal: is_record_literal_slot(expr), parsed: typed.expr.as_ref(), slot: Some((expr, scope)) };
+            let options = ValueArg { span: expr.span, may_hold: typed.may_hold.as_ref().filter(|_| arg_type.is_none()), slot: Some((expr, scope)) };
             self.check_value_arg_fit(fit, param, value.as_ref(), options);
             return handed;
         }
         // The record handed over, held in a name or written inline: one reading.
         let held = crate::binding_types::held_record_of(arg_type.as_ref(), typed.ty.as_ref());
-        self.refuse_value_for_position(fit, if held.is_none() { typed.ty.as_ref() } else { None }, expr.span);
-        if held.is_none() {
-            self.refuse_maybe_record_for_position(fit, &[typed.may_hold.as_ref(), typed.ty.as_ref()], expr.span, expr.raw.trim());
+        if let Some(param) = fit.pos_type() {
+            self.fit_record_value((held.as_ref(), typed.ty.as_ref(), typed.may_hold.as_ref()), param, &taker(fit), (expr.raw.trim(), expr.span));
         }
-        self.check_call_arg_fit(fit, held.as_ref(), fit.pos_type(), expr.span);
         let arg = arg_type.or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
         self.check_arg_fields_in_hand(fit, arg.as_ref(), expr.span);
         handed
@@ -472,97 +464,16 @@ impl Checker<'_> {
         crate::binding_types::symbol_position(&self.scopes.symbol(id).types)
     }
 
-    /// `refuseValueForPosition`: a value handed to a parameter that takes a record.
-    fn refuse_value_for_position(&mut self, fit: &ArgFit, value: Option<&Ty>, span: Span) {
-        let (Some(position), Some(value)) = (fit.pos_type(), value) else { return };
-        if holds_records(Some(value)) {
-            return;
-        }
-        if matches!(value, Ty::Absent) {
-            if let Some(absence) = absence_misfit(value, &value_of_record(position)) {
-                let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
-                let said = absence.said("this argument", &remedy);
-                self.report(codes::CALL_ARG_TYPE, format!("{} expects {}{}, but {said}", callee_words(fit), describe_position(position), describe_arg_place(fit)), span);
-            }
-            return;
-        }
-        self.report(
-            codes::CALL_ARG_TYPE,
-            format!(
-                "'{}' expects {}{}, but this argument is {} — a record parameter takes a record (a bound record, a node, or a write); declare the parameter as a value type ('<text>', '<{{ … }}>') to pass a value",
-                fit.callee,
-                describe_position(position),
-                describe_arg_place(fit),
-                spell_type(value)
-            ),
-            span,
-        );
-    }
-
-    /// `refuseMaybeRecordForPosition`: a value that may be a record and may
-    /// be something else is no record.
-    fn refuse_maybe_record_for_position(&mut self, fit: &ArgFit, types: &[Option<&Ty>], span: Span, written: &str) {
-        let Some(position) = fit.pos_type() else { return };
-        let Some(mixed) = types.iter().copied().find(|t| mixes_record_with_value(*t)).flatten() else { return };
-        let mut others: Vec<String> = Vec::new();
-        for member in values_beside_record(Some(mixed)) {
-            let described = spell_type(&member);
-            if !others.contains(&described) {
-                others.push(described);
-            }
-        }
-        self.report(
-            codes::CALL_ARG_MAYBE_RECORD,
-            format!(
-                "'{}' expects {}{}, but '{written}' may be {} — a record or {}, and such a union is no record, as in TypeScript. Narrow it to the record with {} before passing it, handle the case where it is not one, or fill the other arm with a record so the argument is always one",
-                fit.callee,
-                describe_position(position),
-                describe_arg_place(fit),
-                spell_type(mixed),
-                others.join(" or "),
-                spell_word("IS")
-            ),
-            span,
-        );
-    }
-
-    /// `refuseMaybeRecordForValue`: a value that may be a record (or a file)
-    /// and may be something else, handed to a value parameter that takes
-    /// neither. Its type cannot say so (no union mixes a record with a value);
-    /// what it may hold does. Refused.
-    pub(crate) fn refuse_maybe_record_for_value(&mut self, fit: &ArgFit, param: &Ty, value: Option<&Ty>, may_hold: Option<&Ty>, span: Span, written: &str) {
-        if may_hold.is_none() {
-            return;
-        }
-        let walk = HeldWalk::taken_by(Some(param));
-        let Some(hidden) = handle_within(may_hold, &walk) else { return };
-        // The value's own type shows the record: the fit check says it.
-        if handle_within(value, &walk).is_some() {
-            return;
-        }
-        let steps = spell_held_steps(&hidden.steps);
-        let file = matches!(hidden.handle, Ty::File);
-        let held = spell_type(&hidden.handle);
-        let where_ = if steps.is_empty() { format!("may be {held}") } else { format!("may hold {held} at '{steps}'") };
-        let repair = if file {
-            "Pass its text ('READ(f)')".to_string()
-        } else {
-            format!("Narrow it to the record with {} and pass a field off it ('r.`Name`')", spell_word("IS"))
-        };
-        let argument = fit.caller.as_ref().map_or_else(|| format!("'{written}'"), |caller| caller.argument.clone());
-        let param_words = spell_type(param);
-        let message = format!(
-            "{} expects {param_words}{}, but {argument} {where_} — {}, not a value, and such a union is no {param_words}, as in TypeScript. {repair}, or fill every arm with a value",
-            callee_words(fit),
-            describe_arg_place(fit),
-            if file { "a file" } else { "a record" }
-        );
-        self.report(codes::CALL_ARG_MAYBE_RECORD, message, span);
+    /// What a value an op hands its function may hold, against the
+    /// function's value parameter, where nothing else of it is judged.
+    pub(crate) fn refuse_maybe_record_for_value(&mut self, fit: &ArgFit, param: &Ty, value: Option<&Ty>, may_hold: Option<&Ty>, span: Span) {
+        let handing = Handing { value: value.cloned(), may_hold, written: None, this: argument_words(fit), span };
+        self.fit_may_hold(&handing, param, &taker(fit));
     }
 
     /// `checkValueArgFit` for a value no author wrote (a member an op hands its function).
-    pub(crate) fn check_value_arg_fit_at(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, span: Span) {
-        self.check_value_arg_fit(fit, param_ty, arg_ty, ValueArg::at(span));
+    pub(crate) fn check_value_arg_fit_at(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, may_hold: Option<&Ty>, span: Span) {
+        self.check_value_arg_fit(fit, param_ty, arg_ty, ValueArg { span, may_hold, slot: None });
     }
 
     /// `checkCallArgFit` for a record no author wrote.
@@ -572,133 +483,8 @@ impl Checker<'_> {
 
     /// `checkValueArgFit`: a value argument against a value parameter.
     fn check_value_arg_fit(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, options: ValueArg) {
-        let span = options.span;
-        let expected = format!("{} expects {}{}", callee_words(fit), spell_type(param_ty), describe_arg_place(fit));
-        let argument = fit.caller.as_ref().map_or("this argument", |caller| caller.argument.as_str());
-        let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
-        let taker = crate::families::plain_text::Taker {
-            takes: format!("{} expects", callee_words(fit)),
-            after: describe_arg_place(fit),
-            written: None,
-            place: crate::families::plain_text::Place::Argument,
-            remedy: remedy.clone(),
-        };
-        let typed = match self.meet_declared(crate::families::plain_text::Meeting { written: options.slot, found: arg_ty, span }, param_ty, &taker) {
-            Some(crate::families::plain_text::Met::Typed { refused, typed }) => {
-                refused.into_iter().for_each(|refused| self.push(refused));
-                Some(typed)
-            }
-            Some(met) => {
-                if let crate::families::plain_text::Met::Refused(refused) = met {
-                    self.push(refused);
-                }
-                return;
-            }
-            None => None,
-        };
-        let arg_ty = typed.as_ref().or(arg_ty);
-        if unvouched_for_a_brand(arg_ty, param_ty) {
-            self.report(codes::BRAND_REQUIRED, brand_required_message(&expected, argument, arg_ty), span);
-            return;
-        }
-        let Some(arg_ty) = arg_ty else { return };
-        if let Some(literal) = string_literal_of(options.parsed)
-            && self.report_enum_literal(literal, strip_absent(param_ty), span)
-        {
-            return;
-        }
-        if let Some(absence) = absence_misfit(arg_ty, param_ty) {
-            self.report(codes::CALL_ARG_TYPE, format!("{expected}, but {}", absence.said(argument, &remedy)), span);
-            return;
-        }
-        let param = strip_absent(param_ty);
-        let arg = strip_absent(arg_ty);
-        if let Ty::Dict { shape: Some(keys), .. } = param {
-            self.check_record_arg_fit(&expected, keys, arg, options);
-            return;
-        }
-        if field_assignable(arg_ty, param_ty) {
-            return;
-        }
-        if lacks_a_brand(arg, param) {
-            self.report(codes::BRAND_REQUIRED, brand_required_message(&expected, argument, Some(arg)), span);
-            return;
-        }
-        let as_list = match (options.slot, param) {
-            (Some((slot, _)), Ty::List { of, .. }) if field_assignable(arg, of) => Some((slot.span, list_argument_rewrite(slot))),
-            _ => None,
-        };
-        let said = format!("{expected}, but {argument} is {}", spell_type(arg));
-        if let Some(refused) = options.slot.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, (param_ty, &|ty| field_assignable(ty, param)), (codes::CALL_ARG_TYPE, &said))) {
-            self.push(refused);
-            return;
-        }
-        let message = match &as_list {
-            Some((_, text)) => format!("{expected}, but {argument} is {} — pass it as a list: '{text}'", spell_type(arg)),
-            None => format!("{expected}, but {argument} is {}", spell_type(arg)),
-        };
-        let mut diagnostic = crate::diagnostic::Diagnostic::error(codes::CALL_ARG_TYPE, message, span);
-        if let Some((at, text)) = as_list {
-            diagnostic.fix = Some(serde_json::json!({ "edits": [{ "span": at, "text": text }] }));
-        }
-        self.push(diagnostic);
-    }
-
-    /// `checkRecordArgFit`: a value against a record parameter's declared keys.
-    fn check_record_arg_fit(&mut self, expected: &str, keys: &movement_parser::catalog::types::JsMap<Option<Ty>>, arg: &Ty, options: ValueArg) {
-        let span = options.span;
-        let Ty::Dict { shape: supplied, .. } = arg else {
-            self.report(codes::CALL_ARG_TYPE, format!("{expected}, but this argument is {}", spell_type(arg)), span);
-            return;
-        };
-        let required: Vec<&String> = keys.0.iter().filter(|(_, t)| t.as_ref().is_some_and(|t| !is_maybe_absent(Some(t)))).map(|(k, _)| k).collect();
-        let quoted = |names: &[&String]| names.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
-        let Some(supplied) = supplied else {
-            if !required.is_empty() {
-                self.report(
-                    codes::CALL_ARG_TYPE,
-                    format!("{expected}, but this argument is {}, whose keys are data — nothing says it has {}", spell_type(arg), quoted(&required)),
-                    span,
-                );
-            }
-            return;
-        };
-        let missing: Vec<&String> = required.iter().copied().filter(|k| !supplied.0.contains_key(k.as_str())).collect();
-        if !missing.is_empty() {
-            let which = if missing.len() == 1 { "the key" } else { "the keys" };
-            self.report(codes::CALL_ARG_TYPE, format!("{expected}, but this argument is missing {which} {}", quoted(&missing)), span);
-        }
-        if options.literal {
-            let excess: Vec<&String> = supplied.0.keys().filter(|k| !keys.0.contains_key(k.as_str())).collect();
-            if let Some(first) = excess.first() {
-                let which = if excess.len() == 1 { "key" } else { "keys" };
-                let known: Vec<&String> = keys.0.keys().collect();
-                self.report(codes::CALL_ARG_TYPE, format!("{expected}, which has no {which} {}{}", quoted(&excess), did_you_mean(first, &known)), span);
-            }
-        }
-        // A written member met its declared type where the value did (`meet_declared`).
-        for (key, key_ty) in &keys.0 {
-            let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
-            if absence_misfit(given, key_ty).is_some() {
-                self.report(codes::CALL_ARG_TYPE, format!("{expected}, and its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)), span);
-                continue;
-            }
-            if lacks_a_brand(given, key_ty) || unvouched_for_a_brand(Some(given), key_ty) {
-                self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected}, and its key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
-                continue;
-            }
-            if !crate::types::field::field_assignable(given, key_ty) {
-                self.report(
-                    codes::CALL_ARG_TYPE,
-                    format!(
-                        "{expected}, and its key '{key}' takes {}, but the value given for it is {}",
-                        spell_type(strip_absent(key_ty)),
-                        spell_type(strip_absent(given))
-                    ),
-                    span,
-                );
-            }
-        }
+        let handing = Handing { value: arg_ty.cloned(), may_hold: options.may_hold, written: options.slot, this: argument_words(fit), span: options.span };
+        self.fit_value(handing, param_ty, &taker(fit));
     }
 
     /// `reportEnumLiteral`: a string literal against a closed option set.
@@ -718,21 +504,7 @@ impl Checker<'_> {
     /// `checkCallArgFit`: the argument's record against the parameter's position.
     fn check_call_arg_fit(&mut self, fit: &ArgFit, arg: Option<&Position>, param: Option<&Position>, span: Span) {
         let (Some(arg), Some(param)) = (arg, param) else { return };
-        let place = describe_arg_place(fit);
-        let Some(Err(misfit)) = record_arg_fit(arg, param) else { return };
-        match misfit {
-            RecordMisfit::Shape(misfit) => self.report(codes::NODE_ARG_SHAPE, format!("'{}' expects {}{place}, and {misfit}", fit.callee, describe_position(param)), span),
-            RecordMisfit::Declared { node, misfit } => self.report(codes::CALL_ARG_TYPE, format!("'{}' expects a <{node}> record{place}, and {misfit}", fit.callee), span),
-            RecordMisfit::Position if crate::types::position::absent_only_misfit(arg, param) => {
-                let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
-                self.report(codes::CALL_ARG_TYPE, format!("'{}' expects {}{place}, but this argument may be absent — {remedy}", fit.callee, describe_position(param)), span);
-            }
-            RecordMisfit::Position => self.report(
-                codes::CALL_ARG_TYPE,
-                format!("'{}' expects {}{place}, but this argument is {}{}", fit.callee, describe_position(param), describe_position(arg), system_difference(arg, param)),
-                span,
-            ),
-        }
+        self.fit_record_value((Some(arg), None, None), param, &taker(fit), ("", span));
     }
 }
 

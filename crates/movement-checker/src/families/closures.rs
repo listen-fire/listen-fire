@@ -894,12 +894,11 @@ impl Checker<'_> {
             };
             let record = crate::types::field::record_in(ty).flatten();
             if let Some(param_ty) = &param.plane.field {
-                if record.is_none() {
-                    self.refuse_maybe_record_for_value(&fit, param_ty, ty, may_hold, span, "");
-                }
-                // A parameter that took the member's own type fits it.
+                // A parameter that took the member's own type fits it, but for what it may hold.
                 if *written {
-                    self.check_value_arg_fit_at(&fit, param_ty, ty, span);
+                    self.check_value_arg_fit_at(&fit, param_ty, ty, may_hold.filter(|_| record.is_none()), span);
+                } else if record.is_none() {
+                    self.refuse_maybe_record_for_value(&fit, param_ty, ty, may_hold, span);
                 }
                 continue;
             }

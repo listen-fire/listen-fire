@@ -644,16 +644,6 @@ pub fn positions_match(arg: &Position, param: &Position) -> Option<bool> {
     }
 }
 
-/// A record that may be absent (`only(xs)`) where `param` asks for one that
-/// cannot be, though it is of the type asked for: the absence is the misfit.
-pub fn absent_only_misfit(arg: &Position, param: &Position) -> bool {
-    match (arg, param) {
-        (Position::MaybeEmpty(_), Position::MaybeEmpty(_)) => false,
-        (Position::MaybeEmpty(of), _) => positions_match(of, param) != Some(false),
-        _ => false,
-    }
-}
-
 /// `sameStartingPoint`: each position fits the other.
 pub fn same_starting_point(a: &Position, b: &Position) -> bool {
     if std::ptr::eq(a, b) {

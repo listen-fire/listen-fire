@@ -1,17 +1,16 @@
 //! A variable's declared type (0.17), `s: <Thesis> = …`, written as a
 //! parameter's is, or a field's type borrowed by path: TypeScript's
-//! `const s: Thesis = …`. The value is held to the type by the fit an
-//! argument meets for a typed parameter (MOV_BINDING_TYPE), and the name has
-//! the declared type, not the value's.
+//! `const s: Thesis = …`. The value is held to the type by the one fit a
+//! return and an argument meet too (`families::fit`, MOV_BINDING_TYPE), and
+//! the name has the declared type, not the value's.
 
 use movement_parser::ast::{AssignStatement, ParamTypeRef, RValue};
 
 use crate::checker::Checker;
-use crate::codes;
-use crate::families::plain_text::{Meeting, Met, Place, Taker};
+use crate::families::fit::Handing;
+use crate::families::plain_text::{Place, Taker};
 use crate::scope::ScopeId;
-use crate::types::field::{Ty, absence_misfit, brand_required_message, field_assignable, lacks_a_brand, spell_type, strip_absent, unvouched_for_a_brand, value_of_record};
-use crate::types::position::{describe_position, positions_match};
+use crate::types::field::value_of_record;
 use crate::types::scope_env::SymbolTypes;
 
 impl Checker<'_> {
@@ -30,75 +29,27 @@ impl Checker<'_> {
             }
         }
         let declared = self.plane_type_of(written, scope);
-        let remedy = crate::binding_types::absence_remedy(Some(written));
-        let name = &assign.name;
-        let expected = format!("'{name}' is declared");
-        let span = match &assign.value {
-            RValue::Expr { expr } => expr.span,
-            _ => assign.span,
+        let taker = Taker {
+            takes: format!("'{}' is declared", assign.name),
+            after: String::new(),
+            written: Some(crate::families::listens::spell_param_type(written)),
+            place: Place::Variable,
+            remedy: crate::binding_types::absence_remedy(Some(written)),
         };
+        let (written, span) = match &assign.value {
+            RValue::Expr { expr } => (Some((expr, scope)), expr.span),
+            _ => (None, assign.span),
+        };
+        let may_hold = bound.and_then(|b| b.may_hold.as_ref());
         if let Some(target) = &declared.field {
-            let got = bound.and_then(|b| b.field.clone().or_else(|| b.pos.clone().map(|p| Ty::record(Some(p)))));
-            let taker = Taker { takes: expected.clone(), after: String::new(), written: Some(crate::families::listens::spell_param_type(written)), place: Place::Variable, remedy: remedy.clone() };
-            let written = match &assign.value {
-                RValue::Expr { expr } => Some((expr, scope)),
-                _ => None,
-            };
-            let got = match self.meet_declared(Meeting { written, found: got.as_ref(), span }, target, &taker) {
-                Some(Met::Typed { refused, typed }) => {
-                    refused.into_iter().for_each(|refused| self.push(refused));
-                    Some(typed)
-                }
-                Some(met) => {
-                    if let Met::Refused(refused) = met {
-                        self.push(refused);
-                    }
-                    return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
-                }
-                None => got,
-            };
-            if unvouched_for_a_brand(got.as_ref(), target) {
-                self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", got.as_ref()), span);
-            } else if let Some(got) = got {
-                let misfit = if let Some(absence) = absence_misfit(&got, target) {
-                    Some(absence.said("this", &remedy))
-                } else {
-                    match strip_absent(target) {
-                        Ty::Dict { shape: Some(keys), .. } => crate::families::returns::record_return_misfit(keys, strip_absent(&got)),
-                        _ if field_assignable(&got, target) => None,
-                        _ if lacks_a_brand(&got, target) => {
-                            self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", Some(&got)), span);
-                            None
-                        }
-                        _ => Some(format!("this is {}", spell_type(strip_absent(&got)))),
-                    }
-                };
-                if let Some(misfit) = misfit {
-                    self.report(codes::BINDING_TYPE, format!("{expected} {}, but {misfit}", spell_type(target)), span);
-                }
-            }
+            let value = bound.and_then(|b| b.field.clone().or_else(|| b.pos.as_ref().map(value_of_record)));
+            self.fit_value(Handing { value, may_hold, written, this: taker.this().to_string(), span }, target, &taker);
             return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
         }
         let target = declared.pos.as_deref()?;
-        match bound.and_then(|b| crate::binding_types::held_record_of(b.pos.as_ref(), b.field.as_ref())) {
-            Some(source) if crate::types::position::absent_only_misfit(&source, target) => {
-                self.report(codes::BINDING_TYPE, format!("{expected} {}, but this may be absent — {remedy}", describe_position(target)), span);
-            }
-            Some(source) if positions_match(&source, target) == Some(false) => {
-                self.report(codes::BINDING_TYPE, format!("{expected} {}, but this is {}", describe_position(target), describe_position(&source)), span);
-            }
-            Some(_) => {}
-            None => {
-                if let Some(field) = bound.and_then(|b| b.field.as_ref()) {
-                    let misfit = match absence_misfit(field, &value_of_record(target)) {
-                        Some(absence) => absence.said("this", &remedy),
-                        None if matches!(field, Ty::Absent) => return Some(SymbolTypes { pos: Some(target.clone()), ..Default::default() }),
-                        None => format!("this is {}", spell_type(field)),
-                    };
-                    self.report(codes::BINDING_TYPE, format!("{expected} {}, a record, but {misfit}", describe_position(target)), span);
-                }
-            }
-        }
+        let held = bound.and_then(|b| crate::binding_types::held_record_of(b.pos.as_ref(), b.field.as_ref()));
+        let raw = written.map_or("", |(slot, _)| slot.raw.trim());
+        self.fit_record_value((held.as_ref(), bound.and_then(|b| b.field.as_ref()), may_hold), target, &taker, (raw, span));
         Some(SymbolTypes { pos: Some(target.clone()), ..Default::default() })
     }
 }

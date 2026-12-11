@@ -124,9 +124,10 @@ fn comparison_with_plain_text_checks() {
 
 #[test]
 fn a_program_cannot_make_a_branded_value() {
-    // No return type launders plain text into a brand.
+    // No return type launders plain text into a brand: refused as a typed
+    // variable and an argument refuse it (0.17, one fit).
     let found = errors_of("function f(s: <text>): <text & Brand<\"claim:email/address\">> {\n  return s\n}\n");
-    assert_eq!(codes(&found), ["MOV_RETURN_TYPE"], "{found:#?}");
+    assert_eq!(codes(&found), ["MOV_BRAND_REQUIRED"], "{found:#?}");
 }
 
 #[test]

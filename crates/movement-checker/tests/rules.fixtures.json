@@ -1548,7 +1548,7 @@
    "snapshot": "cands",
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\ncrm = connect attio using crm_cred\nfunction made() {\n  o = write crm-[:companies]-> { name: \"Acme Inc.\" }\n  return o\n}\nfunction label() {\n  return \"x\"\n}\nfunction pair(a: <number>, b: <number>) {\n  return a\n}\nfunction mk(c: <boolean>): <() => <text>> {\n  if (c) {\n    return made\n  }\n    return label\n}\nfunction m() {\n  g = mk(true)\n  x = g()\n  write crm-[:notes]-> { title: x }\n}",
    "expected": [
-    "MOV_RETURN_TYPE 16:5-16:16 'mk' declares it returns <() => <text>>, but this returns () => <company>"
+    "MOV_RETURN_TYPE 16:5-16:16 'mk' declares it returns <() => <text>>, but this value is () => <company>"
    ]
   },
   {

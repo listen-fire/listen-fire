@@ -13,12 +13,9 @@ use movement_parser::ast::{ClosureExpression, ParamTypeRef, RValue, ReturnStatem
 use crate::checker::Checker;
 use crate::codes;
 use crate::scope::{Resolution, ScopeId};
-use crate::types::field::{
-    Ty, absence_misfit, may_be_absent, value_of_record, spell_type, field_assignable, field_type_equals, handle_within, held_record, is_maybe_absent, maybe_absent, shows_more_handles,
-    spell_held_steps, strip_absent, unvouched_for_a_brand, brand_required_message, HeldWalk,
-};
+use crate::types::field::{Ty, field_type_equals, held_record, is_maybe_absent, may_be_absent, maybe_absent, shows_more_handles};
 use crate::types::unions::joined_arms;
-use crate::types::position::{PlaneType, Position, ReturnShape, describe_position, positions_match};
+use crate::types::position::{PlaneType, Position, ReturnShape};
 
 /// One `return`: where it is, and what it hands back.
 pub struct Returned {
@@ -328,138 +325,24 @@ impl Checker<'_> {
             remedy: crate::binding_types::absence_remedy(Some(written)),
         };
         for returned in returns {
-            self.check_return_fit((&expected, &taker), &declared, returned);
+            self.check_return_fit(&taker, &declared, returned);
         }
     }
 
     /// `checkReturnFit`: one `return` against a declared return type.
-    fn check_return_fit(&mut self, (expected, taker): (&str, &crate::families::plain_text::Taker), declared: &PlaneType, returned: &Returned) {
+    fn check_return_fit(&mut self, taker: &crate::families::plain_text::Taker, declared: &PlaneType, returned: &Returned) {
         let span = returned.span;
         let shape = &returned.shape;
         if let Some(target) = &declared.field {
-            // A record or file a return MAY hand back is one the declared
-            // type has to take.
-            let hidden = shape.may_hold.as_ref().and_then(|held| handle_within(Some(held), &HeldWalk::taken_by(Some(target))));
-            if let Some(hidden) = hidden {
-                let steps = spell_held_steps(&hidden.steps);
-                let file = hidden.is_file();
-                let where_ = if steps.is_empty() {
-                    format!("may be {}", spell_type(&hidden.handle))
-                } else {
-                    format!("may hold {} at '{steps}'", spell_type(&hidden.handle))
-                };
-                let repair = if file { "return its text in its place ('READ(f)')" } else { "return a field off it ('r.`Name`')" };
-                self.report(
-                    codes::RETURN_TYPE,
-                    format!(
-                        "{expected}, but this {where_} — {}, not a value. A call is typed by what it declares, so {repair}",
-                        if file { "a file" } else { "a record" }
-                    ),
-                    span,
-                );
-                return;
-            }
-            let got = shape.plane.field.clone().or_else(|| shape.plane.pos.as_deref().map(record_of));
-            let value = crate::families::plain_text::Meeting { written: returned.written.as_ref().map(|slot| (slot, returned.scope)), found: got.as_ref(), span };
-            let got = match self.meet_declared(value, target, taker) {
-                Some(crate::families::plain_text::Met::Typed { refused, typed }) => {
-                    refused.into_iter().for_each(|refused| self.push(refused));
-                    Some(typed)
-                }
-                Some(met) => {
-                    if let crate::families::plain_text::Met::Refused(refused) = met {
-                        self.push(refused);
-                    }
-                    return;
-                }
-                None => got,
-            };
-            if unvouched_for_a_brand(got.as_ref(), target) {
-                self.report(codes::BRAND_REQUIRED, brand_required_message(expected, "this return", got.as_ref()), span);
-                return;
-            }
-            let Some(got) = got else { return };
-            if let Some(absence) = absence_misfit(&got, target) {
-                self.report(codes::RETURN_TYPE, format!("{expected}, but {}", absence.said("this value", &taker.remedy)), span);
-                return;
-            }
-            let source = strip_absent(&got);
-            let misfit = match strip_absent(target) {
-                Ty::Dict { shape: Some(keys), .. } => record_return_misfit(keys, source),
-                _ if field_assignable(&got, target) => None,
-                _ => Some(format!("this returns {}", spell_type(source))),
-            };
-            if let Some(misfit) = misfit {
-                self.report(codes::RETURN_TYPE, format!("{expected}, but {misfit}"), span);
-            }
+            let value = shape.plane.field.clone().or_else(|| shape.plane.pos.as_deref().map(crate::types::field::value_of_record));
+            let written = returned.written.as_ref().map(|slot| (slot, returned.scope));
+            let handing = crate::families::fit::Handing { value, may_hold: shape.may_hold.as_ref(), written, this: taker.this().to_string(), span };
+            self.fit_value(handing, target, taker);
             return;
         }
         let Some(target) = declared.pos.as_deref() else { return };
         let held = crate::binding_types::held_record_of(shape.plane.pos.as_deref(), shape.plane.field.as_ref());
-        let Some(source) = held.as_ref() else {
-            if let Some(field) = &shape.plane.field {
-                let misfit = match absence_misfit(field, &value_of_record(target)) {
-                    Some(absence) => absence.said("this", &taker.remedy),
-                    None if matches!(field, Ty::Absent) => return,
-                    None => format!("this returns {}", spell_type(field)),
-                };
-                self.report(codes::RETURN_TYPE, format!("{expected}, a record, but {misfit}"), span);
-            }
-            return;
-        };
-        // A returned value is handed to the caller exactly as an argument is
-        // handed to a parameter: the same structural judgements.
-        let declared_node = match target {
-            Position::Position(p) if p.instance.declared.is_some() => Some(p),
-            _ => None,
-        };
-        let structural = match (source, declared_node) {
-            (Position::Local(_), _) => crate::families::nodes::structural_misfit(source, target),
-            (_, Some(param)) => crate::families::nodes::declared_param_misfit(source, param),
-            _ => None,
-        };
-        if let Some(structural) = structural {
-            self.report(codes::RETURN_TYPE, format!("{expected}, and {structural}"), span);
-        } else if !matches!(source, Position::Local(_)) && declared_node.is_none() && crate::types::position::absent_only_misfit(source, target) {
-            self.report(codes::RETURN_TYPE, format!("{expected}, but this value may be absent — {}", taker.remedy), span);
-        } else if !matches!(source, Position::Local(_)) && declared_node.is_none() && positions_match(source, target) == Some(false) {
-            self.report(codes::RETURN_TYPE, format!("{expected}, but this returns {}", describe_position(source)), span);
-        }
+        let raw = returned.written.as_ref().map_or("", |slot| slot.raw.trim());
+        self.fit_record_value((held.as_ref(), shape.plane.field.as_ref(), shape.may_hold.as_ref()), target, taker, (raw, span));
     }
-}
-
-/// `recordReturnMisfit`: why a returned value does not fit a declared
-/// record type — every required key present, each one assignable.
-pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap<Option<Ty>>, source: &Ty) -> Option<String> {
-    let Ty::Dict { shape: supplied, .. } = source else {
-        return Some(format!("this returns {}", spell_type(source)));
-    };
-    let required: Vec<&String> = keys.iter().filter(|(_, ty)| ty.as_ref().is_some_and(|t| !is_maybe_absent(Some(t)))).map(|(key, _)| key).collect();
-    let Some(supplied) = supplied else {
-        if required.is_empty() {
-            return None;
-        }
-        let listed = required.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
-        return Some(format!("this returns {}, whose keys are data — nothing says it has {listed}", spell_type(source)));
-    };
-    let missing: Vec<&&String> = required.iter().filter(|key| !supplied.contains_key(key.as_str())).collect();
-    if !missing.is_empty() {
-        let which = if missing.len() == 1 { "the key" } else { "the keys" };
-        let listed = missing.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
-        return Some(format!("this is missing {which} {listed}"));
-    }
-    for (key, key_type) in keys.iter() {
-        let (Some(key_type), Some(Some(given))) = (key_type, supplied.get(key.as_str())) else { continue };
-        if absence_misfit(given, key_type).is_some() {
-            return Some(format!("its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)));
-        }
-        if !crate::types::field::field_assignable(given, key_type) {
-            return Some(format!(
-                "its key '{key}' takes {}, but the value given for it is {}",
-                spell_type(strip_absent(key_type)),
-                spell_type(strip_absent(given))
-            ));
-        }
-    }
-    None
 }
