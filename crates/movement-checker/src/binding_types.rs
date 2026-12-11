@@ -6,6 +6,7 @@
 //! Typing here reports nothing: a family that judges an expression runs
 //! its own `Typing` where the TypeScript reports, and surfaces what it says.
 
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use movement_parser::ast::{ClosureExpression, ConstructionCall, ExprSlot, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
@@ -405,6 +406,30 @@ impl Checker<'_> {
         self.set_types(scope, name, SymbolTypes { field: Some(field), ..SymbolTypes::default() });
     }
 
+    /// `type Score = <number | null>`: each alias, typed where it is used.
+    /// One that names itself, directly or through others, has no type: each
+    /// such, with the aliases it passes through back to itself.
+    pub fn type_aliases<'d>(&mut self, aliases: &[&'d movement_parser::ast::TypeDeclaration], scope: ScopeId) -> Vec<(&'d movement_parser::ast::TypeDeclaration, Vec<String>)> {
+        let declared: HashSet<&str> = aliases.iter().map(|alias| alias.name.as_str()).collect();
+        let named: HashMap<&str, Vec<String>> = aliases
+            .iter()
+            .map(|alias| {
+                let mut names = Vec::new();
+                alias.type_.iter().for_each(|written| names_in_type(written, &mut names));
+                names.retain(|name| declared.contains(name.as_str()));
+                (alias.name.as_str(), names)
+            })
+            .collect();
+        let cycles: Vec<_> = aliases.iter().filter_map(|alias| Some((*alias, alias_cycle(&alias.name, &named)?))).collect();
+        // An alias in a cycle names nothing, so one that names it ends there.
+        for alias in aliases.iter().filter(|alias| !cycles.iter().any(|(cyclic, _)| cyclic.name == alias.name)) {
+            if let (Some(written), Some(id)) = (&alias.type_, self.scopes.scope(scope).symbols.get(&alias.name).copied()) {
+                self.aliases.insert(id, (written.clone(), scope));
+            }
+        }
+        cycles
+    }
+
     /// A parameter: the plane its declared type puts it on.
     pub fn type_param(&mut self, body: ScopeId, name: &str, type_: &ParamTypeRef, declared_in: ScopeId, of: &ParamOf) {
         let plane = self.parameter_plane(of, name, self.plane_type_of(type_, declared_in));
@@ -452,8 +477,8 @@ impl Checker<'_> {
                     if let Some(scalar) = Ty::from_scalar_name(&reference.graph) {
                         return PlaneType { field: Some(scalar), pos: None };
                     }
-                    if let Some(declared) = self.declared_type_in(&reference.graph, scope) {
-                        return PlaneType { field: Some(declared), pos: None };
+                    if let Some(declared) = self.declared_plane_in(&reference.graph, scope) {
+                        return declared;
                     }
                 }
                 PlaneType { pos: self.position_from_type_ref(reference, scope).map(Box::new), field: None }
@@ -470,12 +495,19 @@ impl Checker<'_> {
         }
     }
 
-    /// `declaredTypeIn`: a `type` declaration's option set.
+    /// `declaredTypeIn`: the value type a `type` declaration names.
     pub fn declared_type_in(&self, name: &str, scope: ScopeId) -> Option<Ty> {
+        self.declared_plane_in(name, scope)?.field
+    }
+
+    /// The type a `type` declaration names, on either plane: an alias may
+    /// name a record.
+    fn declared_plane_in(&self, name: &str, scope: ScopeId) -> Option<PlaneType> {
         match self.scopes.resolve(scope, name) {
-            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Type => {
-                self.scopes.symbol(id).types.field.clone().filter(|t| matches!(t, Ty::Enum { .. }))
-            }
+            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Type => match self.aliases.get(&id) {
+                Some((written, declared_in)) => Some(self.plane_type_of(written, *declared_in)),
+                None => Some(PlaneType { field: self.scopes.symbol(id).types.field.clone(), pos: None }),
+            },
             _ => None,
         }
     }
@@ -675,4 +707,41 @@ pub(crate) fn key_absence_remedy(key: &str) -> String {
 /// extraction field's annotation is written to be read: graph, root, field.
 pub(crate) fn borrowed_spelling(reference: &movement_parser::ast::TypeRef) -> Option<String> {
     Some(format!("{}.{}.{}", reference.graph, reference.position.as_deref()?, reference.field.as_deref()?))
+}
+
+/// The names a written type reads, an alias's among them.
+fn names_in_type(written: &ParamTypeRef, names: &mut Vec<String>) {
+    match written {
+        ParamTypeRef::Name(reference) if reference.hops_raw.is_none() && reference.field.is_none() => names.push(reference.graph.clone()),
+        ParamTypeRef::Name(_) | ParamTypeRef::Union(_) => {}
+        ParamTypeRef::Value(value) => names_in_value(value, names),
+    }
+}
+
+fn names_in_value(value: &ValueType, names: &mut Vec<String>) {
+    match value {
+        ValueType::Name { name, .. } => names.push(name.clone()),
+        ValueType::List { of, .. } | ValueType::Nullable { of, .. } | ValueType::Branded { of, .. } => names_in_value(of, names),
+        ValueType::Record { keys, .. } => keys.iter().for_each(|key| names_in_value(&key.type_, names)),
+        ValueType::Closure { params, returns, .. } => {
+            params.iter().filter_map(|param| param.type_.as_ref()).for_each(|type_| names_in_type(type_, names));
+            names_in_type(returns, names);
+        }
+    }
+}
+
+/// The aliases `name` passes through back to itself (`A`, `B`, `A`), when it does.
+fn alias_cycle(name: &str, named: &HashMap<&str, Vec<String>>) -> Option<Vec<String>> {
+    fn walk(at: &str, to: &str, path: &mut Vec<String>, seen: &mut HashSet<String>, named: &HashMap<&str, Vec<String>>) -> bool {
+        for next in named.get(at).into_iter().flatten() {
+            path.push(next.clone());
+            if next == to || (seen.insert(next.clone()) && walk(next, to, path, seen, named)) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    let mut path = vec![name.to_string()];
+    walk(name, name, &mut path, &mut HashSet::new(), named).then_some(path)
 }

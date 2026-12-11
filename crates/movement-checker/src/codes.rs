@@ -172,6 +172,8 @@ pub const WRITE_POSITION_UNIQUE: &str = "MOV_WRITE_POSITION_UNIQUE";
 pub const WRITE_BIND_RETIRED: &str = "MOV_WRITE_BIND_RETIRED";
 pub const UNKNOWN_POSITION: &str = "MOV_UNKNOWN_POSITION";
 pub const UNKNOWN_TYPE_NAME: &str = "MOV_UNKNOWN_TYPE_NAME";
+/// `type A = <B[]>` and `type B = <A>`: an alias that names itself.
+pub const TYPE_ALIAS_CYCLE: &str = "MOV_TYPE_ALIAS_CYCLE";
 pub const BORROW_MALFORMED: &str = "MOV_BORROW_MALFORMED";
 pub const BORROW_UNKNOWN_GRAPH: &str = "MOV_BORROW_UNKNOWN_GRAPH";
 pub const BORROW_UNKNOWN_ROOT: &str = "MOV_BORROW_UNKNOWN_ROOT";

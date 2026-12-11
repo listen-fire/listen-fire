@@ -173,7 +173,8 @@ pub fn declared_types_in(program: &Value) -> Result<IndexMap<String, SchemaField
     let statements = program.get("statements").and_then(Value::as_array).ok_or("a program has `statements`")?;
     let mut declared = IndexMap::new();
     for statement in statements {
-        if statement.get("kind").and_then(Value::as_str) != Some("type") {
+        // An alias of another type (`"type"` set) is no closed set of texts.
+        if statement.get("kind").and_then(Value::as_str) != Some("type") || statement.get("type").is_some() {
             continue;
         }
         let name = statement.get("name").and_then(Value::as_str).ok_or("a type declaration has a `name`")?;

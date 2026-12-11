@@ -334,6 +334,9 @@ impl<'p> DeclaringFile<'p> {
     /// system may stand for it.
     fn wanted_name(&self, written: &str, checked: Option<&Position>) -> Wanted {
         let name = written.trim().trim_matches('`');
+        if let Some(aliased) = self.scope.alias(name) {
+            return self.wanted(aliased, checked);
+        }
         match name {
             "file" => Wanted::File,
             "text" | "date" | "datetime" | "number" | "boolean" | "json" => Wanted::Value(ValueKind::of(name, &HashMap::new())),
@@ -805,6 +808,20 @@ mod tests {
         assert_eq!(fits(&declared, "Decide", &[record("crm", "team", "Company")]), Ok(()));
         let message = misfit(fits(&declared, "Decide", &[record("crm", "team", "Deal")]));
         assert_eq!(message, "Decide's parameter `c` takes a Company record of `crm`, and a Deal record arrived");
+    }
+
+    /// `<(number | null)[]>`: a list whose members may be absent takes a
+    /// `null` member, written in place or through an alias; `<number[]>`
+    /// does not, as the checker refuses it (0.17.1).
+    #[test]
+    fn a_list_whose_members_may_be_absent_takes_a_null_member() {
+        let list = || value(Js::array(vec![Js::Number(1.0), Js::Null, Js::Number(3.0)]));
+        let source = "type Score = <number | null>\ntype NL = <Score[]>\nfunction Sum(a: <(number | null)[]>, b: <NL>, c: <(Score)[]>) {\n}\nfunction Strict(a: <number[]>) {\n}\n";
+        assert_eq!(fits(source, "Sum", &[list(), list(), list()]), Ok(()));
+        let message = misfit(fits(source, "Strict", &[list()]));
+        assert_eq!(message, "Strict's parameter `a`, item 1, takes a number, and no value arrived");
+        let wrong = value(Js::array(vec![Js::str("x")]));
+        assert!(fits(source, "Sum", &[wrong, list(), list()]).is_err());
     }
 
     #[test]

@@ -70,7 +70,7 @@ impl Scope {
                 Statement::Shape(shape) => {
                     scope.shapes.insert(shape.name.clone(), shape.clone());
                 }
-                Statement::Type(declaration) => {
+                Statement::Type(declaration) if declaration.type_.is_none() => {
                     scope.enums.insert(declaration.name.clone(), declaration.options.clone());
                 }
                 Statement::Import(import) => {

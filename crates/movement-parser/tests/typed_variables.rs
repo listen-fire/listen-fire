@@ -71,10 +71,11 @@ fn a_typed_variable_named_with_a_statement_word_is_refused_for_its_name() {
     assert_eq!(refused("link: <text> = \"x\""), refused("link = \"x\""));
 }
 
-/// `| null` after a union of records on a variable's type is refused naming
-/// the form that works (one record type) and the fallback.
+/// `| null` after a union of records on a variable's type: the value is
+/// one of the records, or absent (0.17.1).
 #[test]
-fn a_union_of_records_that_may_be_absent_is_refused_naming_the_remedies() {
-    let message = refused("s: <crm-[:A]-> | crm-[:B]-> | null> = x");
-    assert!(message.contains("<crm-[:A]-> | null>") && message.contains("??"), "{message}");
+fn a_union_of_records_may_be_absent() {
+    let program = movement_parser::stmt::parse_program("s: <crm-[:A]-> | crm-[:B]-> | null> = x", false).expect("parses");
+    let tree = serde_json::to_value(&program.statements).unwrap();
+    assert_eq!(tree[0]["type"]["nullable"], serde_json::json!(true), "{tree}");
 }

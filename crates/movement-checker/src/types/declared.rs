@@ -305,8 +305,17 @@ pub fn text_repair(have: &Ty, want: &Ty) -> String {
 
 /// A `type` declaration's option set as a schema spells it.
 pub fn schema_type_of(ty: &Ty) -> Option<SchemaFieldType> {
-    match ty {
-        Ty::Enum { options, .. } => Some(FieldType::Composite(Composite::Enum { options: options.clone(), open: None })),
-        _ => None,
-    }
+    let primitive = match ty {
+        Ty::Enum { options, .. } => return Some(FieldType::Composite(Composite::Enum { options: options.clone(), open: None })),
+        Ty::MaybeAbsent(of) => return schema_type_of(of).map(schema_maybe_absent),
+        Ty::Text => "text",
+        Ty::Number => "number",
+        Ty::Boolean => "boolean",
+        Ty::Date => "date",
+        Ty::Datetime => "datetime",
+        Ty::File => "file",
+        Ty::Json => "json",
+        _ => return None,
+    };
+    movement_parser::catalog::helpers::parse_field_type_name(Some(primitive))
 }

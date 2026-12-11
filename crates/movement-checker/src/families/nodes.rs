@@ -396,6 +396,12 @@ impl Checker<'_> {
             if let Some(declared) = self.declared_schema_type_in(written, scope) {
                 return Ok(Some(declared));
             }
+            if matches!(self.scopes.resolve(scope, written), crate::scope::Resolution::Found(id) if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Type) {
+                return Err(TypeNameRefusal::Report(
+                    codes::UNKNOWN_TYPE_NAME,
+                    format!("'{written}' names a type a field cannot have here — a field's type is a primitive ({}), a set of text choices, or a field's type by path, each may be '| null'", PRIMITIVE_TYPE_NAMES.join(", ")),
+                ));
+            }
             let names = self.type_names_in_scope(scope);
             return Err(TypeNameRefusal::Report(
                 codes::UNKNOWN_TYPE_NAME,

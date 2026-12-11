@@ -1,0 +1,59 @@
+//! `type` names any declared type (0.17.1): TypeScript's alias. The written
+//! text choices keep their shape (`options`); any other type is held as a
+//! typed variable's is (`type`).
+
+use serde_json::{Value, json};
+
+fn declared(source: &str) -> Value {
+    let program = movement_parser::stmt::parse_program(source, false).unwrap_or_else(|e| panic!("{source}: {}", e.message));
+    serde_json::to_value(&program.statements[0]).unwrap()
+}
+
+fn refused(source: &str) -> String {
+    match movement_parser::stmt::parse_program(source, false) {
+        Ok(_) => panic!("{source} parsed"),
+        Err(refusal) => refusal.message,
+    }
+}
+
+#[test]
+fn text_choices_keep_their_shape() {
+    let thesis = declared("type Thesis = <\"Seed\" | \"Series A\">\n");
+    assert_eq!(thesis["options"], json!(["Seed", "Series A"]));
+    assert!(thesis.get("type").is_none(), "{thesis}");
+}
+
+#[test]
+fn an_alias_names_any_declared_type() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("<number>", "/graph", "number"),
+        ("<number | null>", "/nullable", "true"),
+        ("<number[]>", "/kind", "list"),
+        ("<(number | null)[]>", "/of/kind", "nullable"),
+        ("<{ a: number, b?: text }>", "/kind", "record"),
+        ("<{ a: number } | null>", "/kind", "nullable"),
+        ("<crm-[:Companies]->>", "/hopsRaw", "-[:Companies]->"),
+        ("<crm-[:Companies]-> | null>", "/nullable", "true"),
+        ("<crm-[:Company]->.Stage>", "/field", "Stage"),
+        ("<crm-[:Memo]-> | crm-[:Remark]->>", "/kind", "union"),
+        ("<crm-[:Memo]-> | crm-[:Remark]-> | null>", "/nullable", "true"),
+        ("<Score>", "/graph", "Score"),
+        ("<Score[]>", "/of/name", "Score"),
+        ("<text & Brand<\"email\">>", "/kind", "branded"),
+    ];
+    for (written, at, expected) in cases {
+        let alias = declared(&format!("type T = {written}\n"));
+        assert_eq!(alias["options"], json!([]), "{written}: {alias}");
+        let found = &alias["type"].pointer(at).unwrap_or_else(|| panic!("{written}: no {at} in {alias}"));
+        let found = found.as_str().map_or_else(|| found.to_string(), str::to_string);
+        assert_eq!(found, *expected, "{written}: {alias}");
+    }
+}
+
+#[test]
+fn an_alias_takes_what_a_typed_variable_refuses() {
+    assert!(refused("type T = <number[] | null>\n").contains("A list is never absent"));
+    assert!(refused("type T = <number | null | null>\n").contains("one '| null'"));
+    assert!(refused("type T = number\n").contains("angle brackets"));
+    assert!(refused("type T = <\"A\" | 1>\n").contains("written as text"));
+}

@@ -10,7 +10,7 @@ use movement_parser::catalog::types::CatalogSnapshot;
 /// `Company`: a name and a `Stage`; `Person`: a name.
 const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]}},"edges":{}},"Person":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"},"People":{"target":"Person"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
 
-const HEAD: &str = "import { crm } from adapters\nc = connect crm\ntype S = <\"Seed\" | \"Series A\">\nnode Deal {\n  Name: <text>\n}\nfunction h(flag: <boolean>, co: <c-[:Companies]->>) {\n  return flag ? co : \"x\"\n}\n";
+const HEAD: &str = "import { crm } from adapters\nc = connect crm\ntype S = <\"Seed\" | \"Series A\">\ntype S2 = <S>\ntype Score = <number | null>\ntype NL = <(number | null)[]>\ntype Ns = <number[]>\ntype Co = <c-[:Companies]->>\ntype Either = <c-[:Companies]-> | c-[:People]-> | null>\ntype St = <{ stage: S } | null>\nnode Deal {\n  Name: <text>\n}\nfunction h(flag: <boolean>, co: <c-[:Companies]->>) {\n  return flag ? co : \"x\"\n}\n";
 
 const PARAMS: &str = "flag: <boolean>, co: <c-[:Companies]->>, t: <text>, o: <S | null>";
 
@@ -116,6 +116,31 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("filter(ln, (e) => e != null)", "number[]", false),
     ("[\"a\", null]", "number[]", true),
     ("[\"a\", null]", "(number | null)[]", true),
+    // The same, through an alias: a name and its type written in place
+    // never differ.
+    ("[1, null, 3]", "Ns", true),
+    ("ln", "Ns", true),
+    ("map(ll, (e) => e > 1 ? e : null)", "Ns", true),
+    ("[1, null, 3]", "NL", false),
+    ("ln", "NL", false),
+    ("map(ll, (e) => e > 1 ? e : null)", "NL", false),
+    ("[1, null, 3]", "Score[]", false),
+    ("ll", "NL", false),
+    ("ll", "Ns", false),
+    ("null", "Score", false),
+    ("null", "Score | null", false),
+    ("3", "Score", false),
+    ("t", "Score", true),
+    ("co", "Co", false),
+    ("m", "Co", true),
+    ("m", "Co | null", false),
+    ("null", "Either", false),
+    ("co", "Either", false),
+    ("null", "St", false),
+    ("{ stage: t }", "St", true),
+    ("\"Seed\"", "S2", false),
+    ("\"Bogus\"", "S2", true),
+    ("o", "S2 | null", false),
     // An option.
     ("\"Seed\"", "S", false),
     ("\"Bogus\"", "S", true),

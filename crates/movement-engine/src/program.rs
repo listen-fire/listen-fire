@@ -304,7 +304,8 @@ fn file_declarations(
             ast::Statement::Shape(shape) => {
                 own.insert(shape.name.clone(), DeclaredShape { declaration: shape.clone(), file: file.clone() });
             }
-            ast::Statement::Type(declared) => {
+            // An alias of another type is no closed set of texts.
+            ast::Statement::Type(declared) if declared.type_.is_none() => {
                 declarations.types.insert(declared.name.clone(), declared.options.clone());
             }
             _ => {}

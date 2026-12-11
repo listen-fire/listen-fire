@@ -905,7 +905,12 @@ pub struct ShapeNode {
 #[serde(tag = "kind", rename = "type")]
 pub struct TypeDeclaration {
     pub name: String,
+    /// `type Thesis = <"A" | "B">`: the written text choices. Empty where
+    /// the declaration names any other type, held in `type_`.
     pub options: Vec<String>,
+    /// `type Score = <number | null>`: a name for any declared type.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_: Option<ParamTypeRef>,
     pub span: Span,
 }
 

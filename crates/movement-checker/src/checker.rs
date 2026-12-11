@@ -73,6 +73,10 @@ pub struct Checker<'c> {
     /// symbol: a movement's body, or a closure bound to a name.
     pub function_returns: std::collections::HashMap<crate::scope::SymbolId, bool>,
     /// Each function's record parameters' need cells (`FieldsNeed`).
+    /// `type Score = <number | null>`: what each alias names and the scope
+    /// it is read in, typed where it is used (an alias may name a record of
+    /// a connection bound after it).
+    pub aliases: std::collections::HashMap<crate::scope::SymbolId, (ParamTypeRef, ScopeId)>,
     pub param_needs: std::cell::RefCell<std::collections::HashMap<crate::binding_types::NeedOwner, std::collections::HashMap<String, crate::types::position::NeedRef>>>,
     /// Functions declared with a name, typed as the closures they are when
     /// read as values.
@@ -299,6 +303,7 @@ impl<'c> Checker<'c> {
             file_value: None,
             function_returns: Default::default(),
             function_values: Default::default(),
+            aliases: Default::default(),
             param_needs: Default::default(),
             selves: Default::default(),
             effects: Default::default(),
@@ -397,14 +402,26 @@ impl<'c> Checker<'c> {
 
     /// `hoistDeclarations`: types first, then movements and node declarations.
     fn hoist_declarations(&mut self, statements: &[Statement], scope: ScopeId) {
+        let mut aliases = Vec::new();
         for statement in statements {
             if let Statement::Type(declaration) = statement {
                 let symbol = Symbol::new(&declaration.name, SymbolKind::Type, declaration.span);
                 if let Some(existing) = self.declare_authored(scope, symbol, declaration.span) {
                     self.report_duplicate_declaration(&declaration.name, existing, declaration.span);
                 }
-                self.type_declared(scope, &declaration.name, &declaration.options);
+                match &declaration.type_ {
+                    Some(_) => aliases.push(declaration),
+                    None => self.type_declared(scope, &declaration.name, &declaration.options),
+                }
             }
+        }
+        for (alias, path) in self.type_aliases(&aliases, scope) {
+            let message = format!(
+                "The type '{}' names itself ({}) — an alias names a type that comes, in the end, to one written out, such as <number | null>",
+                alias.name,
+                path.join(" → ")
+            );
+            self.report(crate::codes::TYPE_ALIAS_CYCLE, message, alias.span);
         }
         for statement in statements {
             let (name, kind, span) = match statement {

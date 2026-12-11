@@ -138,12 +138,6 @@ pub const AWAIT_ARRIVALS_WORD: &str = "new";
 
 const UNTIL_CADENCE_IS_A_SETTING: &str = "'until' takes its cadence as a setting: `await until(<condition>, { every: 5m })`. There is no second positional argument — a value to wait FOR is an equality in the condition itself (`await until(a.state == \"done\", { every: 5m })`).";
 
-fn type_values_are_text(name: &str) -> String {
-    format!(
-        "'{name}' is a refinement of text, so each of its values is written as text: `type {name} = <\"A\" | \"B\">`. To type a field as a number or a date, annotate it with that type directly (`<number>`, `<date>`)."
-    )
-}
-
 /// Spec examples elide statement bodies with a bare ellipsis; accepted as a no-op.
 const ELISION: u16 = 0x2026;
 
@@ -4064,21 +4058,31 @@ impl Parser {
         declares
     }
 
-    /// `type Thesis = <"A" | "B">`.
+    /// `type Thesis = <"A" | "B">`, `type Score = <number | null>`: a name
+    /// for a declared type, written as a typed variable's is.
     fn parse_type_declaration(&mut self) -> SResult<TypeDeclaration> {
         let start = self.pos;
         self.pos += "type".len();
         self.skip_inline_ws();
         let name = self.read_name("a name after 'type'")?;
         self.skip_inline_ws();
-        self.expect("=", &format!("after the declared type '{name}' (`type {name} = <\"A\" | \"B\">`)"))?;
+        self.expect("=", &format!("after the declared type '{name}' (`type {name} = <number | null>`)"))?;
         self.skip_inline_ws();
-        self.expect("<", &format!("to open '{name}'s values (`<\"A\" | \"B\">`)"))?;
+        if !self.is('<') {
+            return self.fail(format!("Expected the type '{name}' names, in angle brackets (`type {name} = <number | null>`), found {}", self.describe_here()));
+        }
+        let opens_text = trim_start(self.src.slice(self.pos + 1, self.src.len())).first() == Some(&unit('"'));
+        if !opens_text {
+            let type_ = self.read_declared_type(&name, &format!("for the type '{name}' (e.g. <number | null>)"))?;
+            self.expect_statement_end()?;
+            return Ok(TypeDeclaration { name, options: Vec::new(), type_: Some(type_), span: self.span_from(start) });
+        }
+        self.pos += 1;
         let mut options = Vec::new();
         loop {
             self.skip_all_ws();
             if !self.is('"') {
-                return self.fail(type_values_are_text(&name));
+                return self.fail(format!("Each of '{name}'s choices is written as text: `type {name} = <\"A\" | \"B\">`"));
             }
             options.push(self.read_quoted_string(&format!("as a value of '{name}'"))?.0);
             self.skip_all_ws();
@@ -4088,7 +4092,7 @@ impl Parser {
         }
         self.expect(">", &format!("to close '{name}'s values"))?;
         self.expect_statement_end()?;
-        Ok(TypeDeclaration { name, options, span: self.span_from(start) })
+        Ok(TypeDeclaration { name, options, type_: None, span: self.span_from(start) })
     }
 
     /// One node of a declaration tree: its fields, then its nested children.
@@ -4296,13 +4300,20 @@ impl Parser {
             self.pos = save;
             return Ok(None);
         }
-        let type_ = if self.at_borrowed_field_type() {
+        let type_ = self.read_declared_type(name, &format!("for the variable '{name}' (e.g. <text>, or a field's type by path, <crm-[:Company]->.Stage>)"))?;
+        self.skip_inline_ws();
+        Ok(Some(type_))
+    }
+
+    /// A typed variable's or a `type`'s written type, the opening `<` next:
+    /// a parameter's, or a field's type borrowed by path.
+    fn read_declared_type(&mut self, name: &str, context: &str) -> SResult<ParamTypeRef> {
+        Ok(if self.at_borrowed_field_type() {
             let start = self.pos;
             self.pos += 1;
             self.skip_inline_ws();
             let graph = self.read_name("a type name inside '<…>'")?;
-            let context = format!("for the variable '{name}'");
-            let (edge, field) = self.read_borrowed_field_tail(&graph, &context)?;
+            let (edge, field) = self.read_borrowed_field_tail(&graph, context)?;
             self.skip_inline_ws();
             let nullable = self.read_null_suffix(&format!("{graph}-[:{edge}]->.{field}"), true)?;
             self.expect(">", &format!("to close the type '<{graph}-[:{edge}]->.{field}'"))?;
@@ -4316,10 +4327,8 @@ impl Parser {
                 span: self.span_from(start),
             })
         } else {
-            self.read_param_type(name, Some(&format!("for the variable '{name}' (e.g. <text>, or a field's type by path, <crm-[:Company]->.Stage>)")))?
-        };
-        self.skip_inline_ws();
-        Ok(Some(type_))
+            self.read_param_type(name, Some(context))?
+        })
     }
 
     /// At `<root-[:Edge]->.field>`: a type borrowed from a field, which a

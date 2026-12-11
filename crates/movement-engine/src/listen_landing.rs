@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use movement_parser::ast::{ImportSource, Program, ShapeDeclaration, ShapeNode, Statement};
+use movement_parser::ast::{ImportSource, ParamTypeRef, Program, ShapeDeclaration, ShapeNode, Statement};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -143,20 +143,23 @@ impl PayloadNode {
 pub struct FileScope<'a> {
     shapes: HashMap<String, &'a ShapeDeclaration>,
     enums: HashMap<String, Vec<String>>,
+    /// `type Score = <number | null>`: what each alias names.
+    aliases: HashMap<String, &'a ParamTypeRef>,
     imports: HashMap<String, (String, String)>,
 }
 
 impl<'a> FileScope<'a> {
     pub fn of(program: &'a Program) -> FileScope<'a> {
-        let mut scope = FileScope { shapes: HashMap::new(), enums: HashMap::new(), imports: HashMap::new() };
+        let mut scope = FileScope { shapes: HashMap::new(), enums: HashMap::new(), aliases: HashMap::new(), imports: HashMap::new() };
         for statement in &program.statements {
             match statement {
                 Statement::Shape(shape) => {
                     scope.shapes.insert(shape.name.clone(), shape);
                 }
-                Statement::Type(declaration) => {
-                    scope.enums.insert(declaration.name.clone(), declaration.options.clone());
-                }
+                Statement::Type(declaration) => match &declaration.type_ {
+                    Some(aliased) => _ = scope.aliases.insert(declaration.name.clone(), aliased),
+                    None => _ = scope.enums.insert(declaration.name.clone(), declaration.options.clone()),
+                },
                 Statement::Import(import) => {
                     if let ImportSource::File { path } = &import.source {
                         for name in &import.names {
@@ -179,6 +182,11 @@ impl<'a> FileScope<'a> {
     /// declares it by.
     pub(crate) fn imported(&self, name: &str) -> Option<(&str, &str)> {
         self.imports.get(name).map(|(path, original)| (path.as_str(), original.as_str()))
+    }
+
+    /// The type the alias `name` the file declares names.
+    pub(crate) fn alias(&self, name: &str) -> Option<&'a ParamTypeRef> {
+        self.aliases.get(name).copied()
     }
 
     /// The options of the `type` `name` the file declares.
