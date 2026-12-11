@@ -1,7 +1,6 @@
 //! The list every refusal of a word as a name ends with ("Words that can't
 //! be names: …") is true: each word it lists is refused as a parameter's
-//! name, and `run`, which a manual listen's function takes its invocation
-//! by, is not listed and is accepted.
+//! name, and `run`, which starts no statement, is not listed and is accepted.
 
 use movement_checker::{CheckOptions, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;

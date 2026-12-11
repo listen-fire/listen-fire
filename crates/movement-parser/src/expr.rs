@@ -1726,8 +1726,8 @@ mod tests {
         assert_eq!(t["hops"][0]["arrow"], "-");
     }
 
-    /// A hop's alias is a name: none starts a statement, `run` excepted (a
-    /// manual listen's binder). The word stays a hop's edge, and a field.
+    /// A hop's alias is a name: none starts a statement (`run` starts none,
+    /// so it is no exception). The word stays a hop's edge, and a field.
     #[test]
     fn a_hop_s_alias_is_never_a_statement_word() {
         for (text, pos) in [("c-[fire:People]->", 3), ("c-[p:A]->-[ `edge` :B]->", 12), ("count(c-[write:A WHERE write.x == 1]->)", 9)] {
