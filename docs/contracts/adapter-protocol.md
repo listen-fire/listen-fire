@@ -1972,16 +1972,18 @@ A module built with the module kit may be compiled to a WebAssembly component an
 - Listen-Fire stops asking for pages once a walk has the records its `limit`
   asks for. It does so only when all of these hold:
   - you serve the walk page by page;
-  - the `limit` is a whole number, zero or more;
+  - the `limit` is a number, zero or more;
   - the edge declares no count (`holds`);
-  - the walk has no `orderBy`, or its `orderBy` is the edge's declared
-    `naturalOrder`, the same field and the same direction, on a field
-    declared a `number` that every record has.
+  - the walk has no `orderBy`, or its `orderBy` is a plain field of the
+    records walked to, and the edge's declared `naturalOrder`, the same
+    field and the same direction, on a field declared a `number` that every
+    record has; the edge must be described and lead to one type of record.
 
   Where the edge declares a `naturalOrder`, your pages must come in that
   order, whether or not you were sent the `limit`. Where it declares none,
   Listen-Fire keeps the order you page in. A date is not read as an instant
-  when it is sorted, so a walk ordered by a date is always read to the end.
+  when it is sorted, so a walk with an `orderBy` on a date is always read to
+  the end.
   A page Listen-Fire no longer asks for is a page that cannot fail the run.
 - Returning the same cursor you were given fails the walk (it would never
   end), and so does a walk past 10,000 pages.
