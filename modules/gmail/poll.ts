@@ -35,7 +35,7 @@ import {
 } from './api_client';
 import { LabelNames, isSystemLabel } from './label_names';
 import { decodeGmailMessage, type GmailMessageRecord } from './mime';
-import { combineGmailQueries, gmailAddressTerm } from './filter';
+import { combineGmailQueries } from './filter';
 import { labelingLandingFields, messageLandingFields } from './schema';
 import {
   GMAIL_LABELINGS_COLLECTION,
@@ -147,10 +147,6 @@ function listenedEdge(edge: string): ListenedEdge {
 interface Watch {
   edge: ListenedEdge;
   query?: string;
-  /** The search the listen's address tests also reach Gmail as. Narrows what a
-   *  poll fetches; never stamped on an arrival as its `Query`, which stays the
-   *  search the author wrote. The tests themselves are still judged in `rest`. */
-  addressSearch?: string;
   labels?: string[];
   /** A message's ORs of `Labels CONTAINS` (`containsAny`): one of each held. */
   anyLabels?: string[][];
@@ -183,14 +179,10 @@ export function watchOf(edge: string, filter: unknown): Watch {
     }
   }
   const query = combineGmailQueries(...queries);
-  const addressSearch = combineGmailQueries(
-    ...(listened === GMAIL_MESSAGES_COLLECTION ? rest.map(gmailAddressTerm) : []),
-  );
   const named = listened === GMAIL_MESSAGES_COLLECTION ? labels : labelling;
   return {
     edge: listened,
     ...(query !== undefined ? { query } : {}),
-    ...(addressSearch !== undefined ? { addressSearch } : {}),
     ...(named !== undefined && named.length > 0 ? { labels: [...new Set(named)] } : {}),
     ...(anyLabels.length > 0 ? { anyLabels } : {}),
     rest,
@@ -256,12 +248,6 @@ function holdsAll(fields: Record<string, unknown>, rest: readonly TakenCompariso
   return rest.every((comparison) => holds(fields[comparison.field], comparison));
 }
 
-/** What a poll asks Gmail's search for: the author's `Query` and the address
- *  tests, together. */
-function searchedBy(watch: Watch): string | undefined {
-  return combineGmailQueries(watch.query, watch.addressSearch);
-}
-
 /** One mailbox's poll, over the client its host's credential reaches it with. */
 export class GmailPollSource {
   constructor(private readonly client: GmailClientSource) {}
@@ -288,7 +274,7 @@ export class GmailPollSource {
     }
 
     const messages = watch.edge === GMAIL_MESSAGES_COLLECTION;
-    const { refs, labelled, historyId } = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: searchedBy(watch), now });
+    const { refs, labelled, historyId } = await this.changes({ client, historyId: mark.historyId, lastSeenAt: mark.lastSeenAt, plan, messages, query: watch.query, now });
 
     let arrivals: Arrival[];
     let pending: GmailPendingArrival[] = [];
@@ -298,7 +284,7 @@ export class GmailPollSource {
       const fresh = new Set(refs.map((ref) => ref.id));
       const carried = (mark.pending ?? []).filter((entry) => !fresh.has(entry.id));
       const candidates = [...refs, ...carried.map((entry) => ({ id: entry.id }))];
-      const { fetched, unadmitted } = await this.fetchMessages({ client, refs: candidates, plan, query: searchedBy(watch) });
+      const { fetched, unadmitted } = await this.fetchMessages({ client, refs: candidates, plan, query: watch.query });
       const firstSeen = new Map(carried.map((entry) => [entry.id, entry.firstSeenAt]));
       for (const id of unadmitted) {
         const firstSeenAt = firstSeen.get(id) ?? new Date(now).toISOString();
@@ -387,7 +373,7 @@ export class GmailPollSource {
     }
     if (additions.length === 0) return [];
     const plan: WatchPlan = { reads: [], counts: () => true, labelTerms: [], includeSpamTrash: true };
-    const allowed = await this.narrow({ client: input.client, refs: additions.map(({ change }) => change), plan, query: searchedBy(watch) });
+    const allowed = await this.narrow({ client: input.client, refs: additions.map(({ change }) => change), plan, query: watch.query });
     const fetched = new Map<string, GmailMessageRecord | null>();
     const arrivals: Arrival[] = [];
     for (const addition of additions) {
