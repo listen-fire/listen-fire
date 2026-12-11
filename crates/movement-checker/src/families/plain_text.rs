@@ -108,10 +108,11 @@ struct Written<'a> {
     at: Span,
 }
 
-/// The name a member's value is, where it is one (`{ stage: t }`).
+/// The name a member's value is, where it is one (`{ stage: t }`), and not
+/// one a call was hoisted to, which no message spells.
 fn name_of(e: &Expression) -> &str {
     match e {
-        Expression::Property { property_type_id, field_only: false } => property_type_id,
+        Expression::Property { property_type_id, field_only: false } if !crate::families::calls::is_nested_call_name(property_type_id) => property_type_id,
         _ => "",
     }
 }
@@ -147,7 +148,9 @@ impl crate::checker::Checker<'_> {
     /// own code.
     pub(crate) fn meet_declared(&self, value: Meeting<'_>, target: &Ty, taker: &Taker) -> Option<Met> {
         let Meeting { written, found, span } = value;
-        let written = written.map(|(slot, scope)| Written { e: crate::slots::expression_of_slot(slot).ok(), raw: slot.raw.trim(), scope, at: slot.span });
+        // Read with each call it runs as the name it was hoisted to, which holds what the call answers.
+        let parsed = |slot: &ExprSlot, scope| crate::slots::expression_of_slot(&self.nested_call_rewrite(slot, scope).map_or_else(|| slot.clone(), |(_, hoisted)| hoisted)).ok();
+        let written = written.map(|(slot, scope)| Written { e: parsed(slot, scope), raw: slot.raw.trim(), scope, at: slot.span });
         self.meet_written(written.as_ref(), found, target, taker, span)
     }
 

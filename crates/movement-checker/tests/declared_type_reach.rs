@@ -169,3 +169,65 @@ fn a_returned_record_that_may_be_absent_says_so() {
     assert_eq!(returned("json", "null"), CLEAN);
     assert_eq!(codes("  j: <json> = null"), CLEAN);
 }
+
+/// Round 3: functions whose answers are plain text, an option with a choice
+/// `S` lacks, a number, and a record with an option of fewer choices.
+const CALLS: &str = "type W = <\"Seed\" | \"Exit\">\ntype One = <\"Seed\">\nfunction pickT(t: <text>): <text> {\n  return t\n}\nfunction pickW(t: <text>): <W> {\n  return \"Exit\"\n}\nfunction frn(r: <{ n: number }>) {\n  return 1\n}\n";
+
+fn with_calls(lines: &str) -> Vec<(String, String)> {
+    found(&format!("{CALLS}function m({PARAMS}, p: <{{ k: One }}>) {{\n{lines}\n}}\n"))
+}
+
+fn returned_with_calls(declared: &str, value: &str) -> Vec<(String, String)> {
+    found(&format!("{CALLS}function g({PARAMS}): <{declared}> {{\n  return {value}\n}}\n"))
+}
+
+fn codes_of(found: &[(String, String)]) -> Vec<&str> {
+    found.iter().map(|(code, _)| code.as_str()).collect()
+}
+
+/// Item 1, round 3: a member that is a call is judged by what the call
+/// answers, in every place, as the same call is outside a record.
+#[test]
+fn a_call_in_a_member_is_judged_by_its_answer() {
+    for (place, found) in [
+        ("outside, variable", with_calls("  s: <S> = pickT(t)")),
+        ("variable", with_calls("  r: <{ stage: S }> = { stage: pickT(t) }")),
+        ("argument", with_calls("  fr({ stage: pickT(t) })")),
+        ("return", returned_with_calls("{ stage: S }", "{ stage: pickT(t) }")),
+    ] {
+        assert_eq!(codes_of(&found), ["MOV_ENUM_PLAIN_TEXT"], "{place}: {found:#?}");
+    }
+    for (place, found) in [
+        ("outside, variable", with_calls("  s: <S> = pickW(t)")),
+        ("variable", with_calls("  r: <{ stage: S }> = { stage: pickW(t) }")),
+        ("argument", with_calls("  fr({ stage: pickW(t) })")),
+        ("return", returned_with_calls("{ stage: S }", "{ stage: pickW(t) }")),
+    ] {
+        assert_eq!(codes_of(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{place}: {found:#?}");
+        assert!(found[0].1.contains("\"Exit\""), "{place}: {found:#?}");
+        assert!(!found[0].1.contains("(` =="), "no hoisted name is spelled: {found:#?}");
+    }
+}
+
+/// Item 1, round 3: a name holding plain text in a member is plain text; a
+/// member read off a record whose option has fewer choices fits.
+#[test]
+fn a_name_or_a_read_in_a_member_is_judged_by_its_type() {
+    assert_eq!(codes_of(&with_calls("  n = Text.concat(t, \"\")\n  r: <{ stage: S }> = { stage: n }")), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes_of(&with_calls("  n = Text.concat(t, \"\")\n  fr({ stage: n })")), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes_of(&with_calls("  r: <{ stage: S }> = { stage: p.k }")), CLEAN);
+    assert_eq!(codes_of(&with_calls("  fr({ stage: p.k })")), CLEAN);
+    assert_eq!(codes_of(&returned_with_calls("{ stage: S }", "{ stage: co.Stage }")), CLEAN);
+}
+
+/// Item 1, round 3: a member of the wrong plain type is refused under the
+/// place's code, written or the answer of a call.
+#[test]
+fn a_member_of_the_wrong_plain_type_is_refused() {
+    assert_eq!(codes_of(&with_calls("  frn({ n: t })")), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(codes_of(&with_calls("  frn({ n: \"x\" })")), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(codes_of(&with_calls("  frn({ n: pickT(t) })")), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(codes_of(&with_calls("  r: <{ n: number }> = { n: pickT(t) }")), ["MOV_BINDING_TYPE"]);
+    assert_eq!(codes_of(&returned_with_calls("{ n: number }", "{ n: pickT(t) }")), ["MOV_RETURN_TYPE"]);
+}
