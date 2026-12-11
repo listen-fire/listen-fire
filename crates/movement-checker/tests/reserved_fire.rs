@@ -1,10 +1,10 @@
 //! `fire` is reserved from 0.17 (plans/0.17-2026-11-24/DECISIONS.md, "`fire`
 //! becomes a reserved word"): no name a program introduces is called `fire`,
-//! nor by another word that starts a statement (`run` excepted but as a
-//! binding: it is the name a manual listen's function takes its invocation
-//! by). Each refusal says to
-//! rename by hand and carries no fix. The word stays legal wherever it is no
-//! name: a field, a key, a named argument, an edge, a string, a statement.
+//! nor by another word that starts a statement. `run` starts none: it is
+//! the name a manual listen's function takes its invocation by. Each refusal
+//! says to rename by hand and carries no fix. The word stays legal wherever
+//! it is no name: a field, a key, a named argument, an edge, a string, a
+//! statement.
 //!
 //! Two places refuse, between them every name: the expression grammar, where
 //! every hop's alias is read (movement_parser::expr), and the checker's
@@ -124,18 +124,24 @@ fn no_form_introduces_a_name_that_starts_a_statement() {
     }
 }
 
-/// `run` is the name a manual listen's function takes its invocation by,
-/// so a parameter or an alias may be called `run`. (`run = …` is refused by
-/// the statement parser, as it was before `fire` was reserved.)
+/// `run` starts no statement, so it is a name like any other: the name a
+/// manual listen's function takes its invocation by.
 #[test]
-fn a_parameter_or_an_alias_called_run_is_accepted() {
-    for source in [
-        "function go(run: <text>) {\n  return run\n}",
-        "function go(t: <text>) {\n  f = (run: <text>) => run\n  return f(t)\n}",
-        "function go(t: <text>) {\n  return count(crm-[run:People WHERE run.Email == t]->)\n}",
-    ] {
-        assert_eq!(errors(&check(source)), Vec::<String>::new(), "{source}");
+fn every_form_reads_clean_with_a_name_called_run() {
+    for (form, source) in FORMS {
+        assert_eq!(errors(&check(&source.replace('@', "run"))), Vec::<String>::new(), "{form}");
     }
+    assert_eq!(errors(&check("function go() {\n  run = 5\n  return run + 1\n}")), Vec::<String>::new());
+}
+
+/// A line that begins with `run` is refused as any line that begins with a
+/// name and is no statement is.
+#[test]
+fn a_line_that_begins_with_run_is_an_unknown_statement() {
+    let as_run = errors(&check("function go() {\n  run Foo\n}"));
+    let as_name = errors(&check("function go() {\n  add Foo\n}"));
+    assert_eq!(as_run.len(), 1, "{as_run:?}");
+    assert_eq!(as_run, as_name.iter().map(|e| e.replace("add", "run")).collect::<Vec<_>>());
 }
 
 /// The word is legal wherever it is no name, beside a real `fire` statement

@@ -49,9 +49,9 @@ const NODE_ENTRY_EFFECTS: [&str; 10] =
 /// (`match`, `node` and `type` begin one only when what follows fits, so
 /// `match = …` still binds; `race`, `all` and `fail` bind here too, and the
 /// checker refuses them as core words.)
-const STATEMENT_KEYWORDS: [&str; 21] = [
-    "import", "export", "shape", "movement", "function", "listen", "fire", "run", "write", "link", "edge", "unlink", "delete", "refresh",
-    "await", "if", "ERROR", "extract", "callback", "else", "return",
+const STATEMENT_KEYWORDS: [&str; 20] = [
+    "import", "export", "shape", "movement", "function", "listen", "fire", "write", "link", "edge", "unlink", "delete", "refresh", "await",
+    "if", "ERROR", "extract", "callback", "else", "return",
 ];
 
 /// Every word a binding cannot take, in one list: the words that start a
@@ -62,14 +62,10 @@ pub fn words_no_name_takes() -> String {
     // A statement word the language now spells otherwise (`ERROR`, now
     // `fail`) is listed by its current spelling, as every message names it.
     let current = |w: &&&str| crate::surface::table::by_canonical(w).is_none_or(|s| s.current == **w);
-    // `run` is a parameter's name and an alias, and refused only as a
-    // binding (`statement_word_refusal`).
-    let named = |w: &&&str| **w != "run";
     let expression_words: Vec<String> = crate::surface::table::expression_words().collect();
     let mut words: Vec<&str> = STATEMENT_KEYWORDS
         .iter()
         .filter(current)
-        .filter(named)
         .chain(CORE_WORDS)
         .chain(NAMESPACES)
         .copied()
@@ -104,11 +100,7 @@ fn reserved_as_name(word: &str) -> String {
 /// parameter, a function or anything else a program names; `None` for any
 /// other name.
 pub fn statement_word_refusal(name: &str) -> Option<String> {
-    // `run` begins no statement (one written so is refused, pointing at the
-    // listens that run a function), and it is the name a manual listen's
-    // function takes its invocation by: `run: <manual-[:Invocations]->>`,
-    // as `listen-fire init` writes it.
-    if !STATEMENT_KEYWORDS.contains(&name) || name == "run" {
+    if !STATEMENT_KEYWORDS.contains(&name) {
         return None;
     }
     Some(if name == "fire" { not_a_name(name, "starts a new run") } else { reserved_as_name(name) })
@@ -1184,12 +1176,6 @@ impl Parser {
             }
             "movement" | "function" => return Ok(Statement::Movement(self.parse_movement(&word)?)),
             "listen" => return Ok(Statement::Listen(self.parse_listen()?)),
-            "run" => {
-                return self.fail_at(
-                    "'run' is not a statement — movements are invoked only by listeners. For on-demand runs listen to the manual unit: `listen to manual-[:Invocations]-> fire <movement>` (\"Run now\" is an arrival on it); for schedules, `listen to cron-[t:Ticks WHERE t.Schedule == \"0 9 * * 1\"]-> fire <movement>`",
-                    start,
-                );
-            }
             "write" => {
                 self.pos += word.len();
                 let write = self.parse_write_expression(start)?;
@@ -5313,6 +5299,7 @@ mod tests {
         assert_eq!(statement_word_refusal("fired"), None);
         assert_eq!(statement_word_refusal("match"), None);
         assert_eq!(statement_word_refusal("run"), None);
+        assert!(!words_no_name_takes().contains(", run,"), "{}", words_no_name_takes());
     }
 
     #[test]

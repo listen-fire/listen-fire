@@ -39,7 +39,7 @@ To upgrade, check the program under 0.17 and change each line the errors name. `
 
 ## 2. `fire` and the other statement words are reserved
 
-In 0.16 `fire` was a name like any other, and a parameter, function or alias could be called by a word that starts a statement. In 0.17 `fire` starts a new run (`fire Name(arguments)`), and no binding, parameter, alias, import or function is called by `fire` or by any other word that starts a statement: `listen`, `write`, `link`, `unlink`, `delete`, `refresh`, `await`, `extract`, `callback`, `if`, `else`, `return`, `import`, `export`, `shape`, `movement`, `function`, `edge`. (`run` stays allowed: a manual listen's function takes its invocation by it.)
+In 0.16 `fire` was a name like any other, and a parameter, function or alias could be called by a word that starts a statement. In 0.17 `fire` starts a new run (`fire Name(arguments)`), and no binding, parameter, alias, import or function is called by `fire` or by any other word that starts a statement: `listen`, `write`, `link`, `unlink`, `delete`, `refresh`, `await`, `extract`, `callback`, `if`, `else`, `return`, `import`, `export`, `shape`, `movement`, `function`, `edge`. `run` starts no statement and is a name like any other (a manual listen's function takes its invocation by it): `run = 5` binds.
 
 | 0.16 | 0.17 |
 |---|---|
