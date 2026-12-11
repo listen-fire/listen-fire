@@ -631,24 +631,40 @@ export function instanceSchemaFromDescriptors(input: {
         continue;
       }
       const fieldName = field.displayName;
-      if (properties[fieldName] !== undefined || writeOnlyProperties.includes(fieldName)) {
-        // Two of the source's fields present under one display name (an Attio
-        // object whose own title attribute is called "Name", plus a custom
-        // "Name"). The name still resolves — to the FIRST, deterministically —
-        // so this must not blank the schema or open the position. It is
-        // recorded so the CHECKER can warn at the point of use, which is the
-        // only place the author can act on it. Silently keeping the first was
-        // the bug: a field you cannot see is a field that does not exist.
+      const description = describedBy(field);
+      // Two of the source's fields present under one display name (an Attio
+      // object whose own title attribute is called "Name", plus a custom
+      // "Name"). Reads resolve to the FIRST and a write to the LAST, as the
+      // engine finds the field it writes, so this must not blank the schema
+      // or open the position. It is recorded so the CHECKER can warn at the
+      // point of use, which is the only place the author can act on it.
+      // Silently keeping the first was the bug: a field you cannot see is a
+      // field that does not exist.
+      const repeated = properties[fieldName] !== undefined || writeOnlyProperties.includes(fieldName);
+      // The engine's required check fails a write where ANY field of the name
+      // is required and missing, though it takes type, functions and docs
+      // from the last.
+      let wasRequired = false;
+      if (repeated) {
         if (!ambiguousProperties.includes(fieldName)) ambiguousProperties.push(fieldName);
         notes.push(
-          `${input.adapterType}: '${name}' has more than one field named '${fieldName}' — reads resolve to the first`,
+          `${input.adapterType}: '${name}' has more than one field named '${fieldName}' — reads resolve to the first, writes to the last`,
         );
-        continue;
+        delete writableFields[fieldName];
+        wasRequired = requiredFields.includes(fieldName);
+        for (let i = requiredFields.length - 1; i >= 0; i--) {
+          if (requiredFields[i] === fieldName) requiredFields.splice(i, 1);
+        }
+        delete fieldDocs[fieldName];
+        delete fieldFunctions[fieldName];
+      } else if (description !== undefined) {
+        positionFieldDocs[fieldName] = description;
       }
-      const description = describedBy(field);
-      if (description !== undefined) positionFieldDocs[fieldName] = description;
-      if (field.pinned === true) pinnedProperties.push(fieldName);
-      if (field.readable === false) {
+      if (field.pinned === true && !repeated) pinnedProperties.push(fieldName);
+      if (repeated) {
+        // A read resolves to the first field of the name: this one only
+        // takes over the write, below.
+      } else if (field.readable === false) {
         // A WRITE-ONLY field (WhatsApp's send-side `File`): it stays on the
         // write shape below, but is DELIBERATELY absent from the readable
         // properties — this is intent, not under-description, so it must
@@ -669,13 +685,18 @@ export function instanceSchemaFromDescriptors(input: {
         // field); a write gives the field a value.
         writableFields[fieldName] = type !== undefined && typeof type === 'object' && type.kind === 'maybeAbsent' ? type.of : type;
         writeFieldNameById.set(field.fieldId, fieldName);
-        if (field.required === true) requiredFields.push(fieldName);
+        if (field.required === true || wasRequired) requiredFields.push(fieldName);
         // Authoring guidance rides along — value conventions and live
         // workspace facts (e.g. Slack's actual channel names) that an
         // author can't know from the type alone.
         if (description !== undefined) fieldDocs[fieldName] = description;
         const offered = (field.functions ?? []).map((fn) => fn.name);
         if (offered.length > 0) fieldFunctions[fieldName] = offered;
+      } else if (wasRequired) {
+        // A later field of the name that cannot be written does not lift the
+        // requirement an earlier one made: the engine counts each field of
+        // the name on its own.
+        requiredFields.push(fieldName);
       }
     }
 
