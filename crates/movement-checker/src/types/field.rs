@@ -522,7 +522,7 @@ pub fn unvouched_for_a_brand(source: Option<&Ty>, target: &Ty) -> bool {
 /// (`given` is None when its type is unknown).
 pub fn brand_required_message(expected: &str, argument: &str, given: Option<&Ty>) -> String {
     format!(
-        "{expected}, but {argument} is {} — only a value read from a module's field or a plugin's answer carries a brand, and any operation on it (a function, an operator, a conditional) drops the brand. Pass the value as it was read",
+        "{expected}, but {argument} is {} — only a value read from a module's field or a plugin's answer carries a brand, and any operation on it (a function, an operator, a conditional) drops the brand. Use the value as it was read",
         given.map_or_else(|| "of unknown type".to_string(), |given| spell_type(strip_absent(given)))
     )
 }

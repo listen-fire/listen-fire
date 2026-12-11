@@ -304,7 +304,7 @@ fn refuse_maybe_record_for_builtin(typing: &mut Typing, builtin: &Builtin, param
         if file {
             "Pass its text ('READ(f)')".to_string()
         } else {
-            format!("Narrow it to the record with {} and pass a field off it ('r.`Name`')", movement_parser::surface::phrase::spell_word("IS"))
+            narrow_to_record_remedy()
         }
     );
     typing.report(codes::CALL_ARG_MAYBE_RECORD, message);
@@ -645,6 +645,12 @@ fn head_hops_extent(head: &movement_parser::ast::PathHead, probe_len: usize, at:
 /// `spanOfExtent`.
 pub fn span_of_extent(slot: &ExprSlot, at: At) -> Span {
     Span { start: span_within(slot, Some(at.start)).start, end: span_within(slot, Some(at.end)).start }
+}
+
+/// The remedy for a value that may be a record where a value is taken: it
+/// fits wherever it is used, so it says "use", not "pass".
+pub(crate) fn narrow_to_record_remedy() -> String {
+    format!("Narrow it to the record with {} and use a field off it ('r.`Name`')", movement_parser::surface::phrase::spell_word("IS"))
 }
 
 /// `isNestedCallName`: whether `name` is one a nested call was bound to.

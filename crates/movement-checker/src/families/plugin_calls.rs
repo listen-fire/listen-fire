@@ -70,10 +70,12 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, callee: &str, 
         }
         let Some(value) = value else { continue };
         if crate::types::field::absence_misfit(value, &declared).is_some() {
-            typing.report(
-                codes::ABSENT_REQUIRED,
-                format!("{expected}, and this may be missing — nothing is asked about a missing value. Test it first: `x != null AND {callee}(x)`"),
-            );
+            let said = if matches!(value, Ty::Absent) {
+                format!("{expected}, and this is null — '{callee}' needs a value here, and nothing is asked about a missing one")
+            } else {
+                format!("{expected}, and this may be missing — nothing is asked about a missing value. Test it first: `x != null AND {callee}(x)`")
+            };
+            typing.report(codes::ABSENT_REQUIRED, said);
             continue;
         }
         if !field_assignable(value, &declared) {

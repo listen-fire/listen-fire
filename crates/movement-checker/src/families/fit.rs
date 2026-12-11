@@ -95,8 +95,8 @@ impl Checker<'_> {
         let mixed = [may_hold, value].into_iter().find(|t| mixes_record_with_value(*t)).flatten();
         let Some(value) = mixed.or(value) else { return };
         // A list of records handed to an argument that takes one record is
-        // let through, as before 0.17 (the brief of the one fit, finding 7):
-        // the owner rules on it.
+        // let through, as it was before 0.17: whether it should be refused is
+        // not decided.
         if holds_records(Some(value)) && taker.place == Place::Argument && mixed.is_none() {
             return;
         }
@@ -235,7 +235,7 @@ impl Checker<'_> {
         let file = matches!(hidden.handle, Ty::File);
         let held = spell_type(&hidden.handle);
         let where_ = if steps.is_empty() { format!("may be {held}") } else { format!("may hold {held} at '{steps}'") };
-        let repair = if file { "Pass its text ('READ(f)')".to_string() } else { format!("Narrow it to the record with {} and pass a field off it ('r.`Name`')", spell_word("IS")) };
+        let repair = if file { "Pass its text ('READ(f)')".to_string() } else { crate::families::calls::narrow_to_record_remedy() };
         let wanted = spell_type(target);
         let message = format!(
             "{}, but {} {where_} — {}, not a value, and such a union is no {wanted}, as in TypeScript. {repair}, or fill every arm with a value",

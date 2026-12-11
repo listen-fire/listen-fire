@@ -203,3 +203,14 @@ fn a_branded_enum_fits_its_enum_and_plain_text_but_plain_text_does_not_fit_it() 
     let found = check("    r = t.planOf(m.Name)");
     assert_eq!(codes(&found), ["MOV_BRAND_REQUIRED"], "{found:#?}");
 }
+
+/// A written `null` handed to a function that takes a value is told to give
+/// it one; "test it first" is not something an author can do to a literal.
+#[test]
+fn a_written_null_handed_to_a_plugin_is_told_the_function_needs_a_value() {
+    let found = errors_of("function go() {\n  n = null\n  a = await c-[m:Messages WHERE t.isMember(null)]->\n  b = await c-[m:Messages WHERE t.isMember(n)]->\n}\n");
+    assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED", "MOV_ABSENT_REQUIRED"], "{found:?}");
+    for d in &found {
+        assert!(d.message.contains("needs a value here") && !d.message.contains("Test it first"), "{}", d.message);
+    }
+}

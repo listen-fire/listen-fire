@@ -83,9 +83,9 @@ fn a_value_always_absent_tested_against_null_is_said_to_be_null() {
         let found = codes_of(&source);
         let constant: Vec<&String> = found.iter().filter(|(c, _)| c == "MOV_PRESENCE_TEST_CONSTANT").map(|(_, m)| m).collect();
         assert_eq!(constant.len(), 2, "{source}\n{found:?}");
-        // A call is named by the name it is hoisted to (a gap of its own).
-        let label = if label == "nothing()" { constant[0].split('\'').nth(1).unwrap().to_string() } else { label.to_string() };
+        let label = label.to_string();
         assert!(constant[0].starts_with(&format!("'{label}' is always null here, so '{label} == null' is always true")), "{found:?}");
-        assert!(constant[1].contains("is always null here, so '") && constant[1].contains(" != null' is always false"), "{found:?}");
+        assert!(constant[1].contains(&format!("'{label}' is always null here, so '{label} != null' is always false")), "{found:?}");
+        assert!(found.iter().all(|(_, m)| !m.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))), "a private use character in {found:?}");
     }
 }

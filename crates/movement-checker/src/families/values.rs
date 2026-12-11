@@ -891,11 +891,21 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
         if refuse_text_presence_test(typing, subject, if eq { PresenceAsk::Absent } else { PresenceAsk::Present }) {
             continue;
         }
+        // A call hoisted out of the slot is named by the text it was written
+        // as, or "this value" where the slot holds none.
+        let hoisted = bare_name(subject).filter(|name| is_nested_call_name(name));
         let Some(label) = subject_label(subject) else { continue };
-        let test = format!("'{label} {} null'", if eq { "==" } else { "!=" });
+        let op = if eq { "==" } else { "!=" };
+        let (named, test) = match hoisted {
+            None => (format!("'{label}'"), format!("'{label} {op} null'")),
+            Some(name) => match typing.hoisted.get(name) {
+                Some(written) => (format!("'{written}'"), format!("'{written} {op} null'")),
+                None => ("this value".to_string(), "comparing it with null".to_string()),
+            },
+        };
         if matches!(subject_ty, Some(Ty::Absent)) {
             let always = if eq { "always true" } else { "always false" };
-            typing.report_with(codes::PRESENCE_TEST_CONSTANT, format!("'{label}' is always null here, so {test} is {always} — nothing on this path gives it a value."), Severity::Info);
+            typing.report_with(codes::PRESENCE_TEST_CONSTANT, format!("{named} is always null here, so {test} is {always} — nothing on this path gives it a value."), Severity::Info);
             continue;
         }
         let absent = match subject_ty {
@@ -906,7 +916,7 @@ fn check_null_comparison(typing: &mut Typing, op: FilterOperator, left: &Express
             continue;
         }
         let always = if eq { "always false" } else { "always true" };
-        typing.report_with(codes::PRESENCE_TEST_CONSTANT, format!("'{label}' always has a value here, so {test} is {always} — nothing on this path can make it absent."), Severity::Info);
+        typing.report_with(codes::PRESENCE_TEST_CONSTANT, format!("{named} always has a value here, so {test} is {always} — nothing on this path can make it absent."), Severity::Info);
     }
 }
 
