@@ -12,9 +12,11 @@ failed=0
 count=0
 while IFS= read -r file; do
   count=$((count + 1))
-  # tree-sitter exits non-zero on a bad parse; the tree is what is judged.
-  tree="$(tree-sitter parse -p "$here" "$file" 2>/dev/null || true)"
-  if grep -qE 'ERROR|MISSING' <<<"$tree"; then
+  # tree-sitter exits non-zero on a bad parse; the tree is what is judged. It
+  # finds the grammar from the working directory, so a tool failure (no tree at
+  # all) is a failure here too, never a silent pass.
+  tree="$(cd "$here" && tree-sitter parse "$file" 2>/dev/null || true)"
+  if [[ "$tree" != "(source_file"* ]] || grep -qE 'ERROR|MISSING' <<<"$tree"; then
     echo "does not parse cleanly: $file"
     failed=1
   fi

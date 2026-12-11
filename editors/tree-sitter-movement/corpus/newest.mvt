@@ -1,0 +1,47 @@
+# The constructs added most recently, so the grammar is held to them. check.sh
+# parses this file. Each form is one the real parser accepts (the listens, the
+# types, `fire` and `??` also check clean); it is not a runnable project.
+
+type Level = <"Hot" | "Warm">
+type Maybe = <number | null>
+type Gaps = <(number | null)[]>
+
+function fired(t: <cron-[:Ticks]->>, label: <text | null>): <text | null> {
+  xs: <Gaps> = [1, null, 3]
+  ys: <Maybe[]> = [1, 2]
+  s: <Level> = t.Schedule == "x" ? "Hot" : "Warm"
+  w: <crm-[:Companies]-> | null> = null
+  b: <crm-[:Companies]->.Stage | null> = null
+  shown = label ?? "none"
+  chained = label ?? t.Schedule ?? "none"
+  grouped = (label ?? "a") == "a" && true
+  return shown
+}
+
+function mine(t: <cron-[:Ticks]->>) {
+  fire fired(t, "x")
+}
+
+function tagged() {
+  return crm-[d:Deals WHERE List.includes(d.Tags, "x")]->
+}
+
+listen to cron-[t:Ticks WHERE t.Schedule == "30 8 * * *"]-> fire mine
+listen as "typed" to hooks-[:Requests]-><Payment> fire settled
+listen to cron-[t:Ticks WHERE t.Schedule == "30 9 * * *"]-> fire Inline {
+  fire mine(t)
+}
+listen to hooks-[:Requests]-><Payment> fire Typed {
+  s: <text> = "a"
+}
+
+function refuse(deal: <text>) {
+  write deal { Stage: "Won" } else (why) { fail(why.Message) }
+  d = write deal { Stage: "Won" } else (why) { fail(why.Message) }
+  write deal { Stage: "Won" }
+  else (why) {
+    fail(why.Message)
+  }
+  g(write deal { Stage: "Won" } else (why) { fail(why.Message) })
+  write deal { Stage: "Won" }
+}
