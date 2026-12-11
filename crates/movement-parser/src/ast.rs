@@ -938,6 +938,8 @@ pub enum ValueType {
     Branded { of: Box<ValueType>, brands: Vec<String>, span: Span },
     /// `{ a: number } | null`, `(number | null)[]`: `of`, or absent.
     Nullable { of: Box<ValueType>, span: Span },
+    /// `"Seed" | "Series A"`: one of the written text choices.
+    Choices { options: Vec<String>, span: Span },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

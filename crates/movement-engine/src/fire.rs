@@ -322,6 +322,7 @@ impl<'p> DeclaringFile<'p> {
             // A brand narrows the type for the checker; the value is its base's.
             ValueType::Branded { of, .. } => self.wanted_value(of),
             ValueType::Nullable { of, .. } => Wanted::OrAbsent(Box::new(self.wanted_value(of))),
+            ValueType::Choices { options, .. } => Wanted::Value(ValueKind::OneOf(options.clone())),
         }
     }
 

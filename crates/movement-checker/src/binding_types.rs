@@ -542,6 +542,7 @@ impl Checker<'_> {
             ValueType::Name { name, .. } => Ty::from_scalar_name(name).or_else(|| self.declared_type_in(name, scope)),
             ValueType::List { of, .. } => self.value_member_type(of, scope).map(Ty::list),
             ValueType::Nullable { of, .. } => self.value_member_type(of, scope).map(maybe_absent),
+            ValueType::Choices { options, .. } => Some(Ty::Enum { options: options.clone(), open: None }),
             ValueType::Branded { of, brands, .. } => self.value_member_type(of, scope).map(|of| crate::types::field::branded(of, brands.iter().cloned())),
             ValueType::Record { keys, .. } => {
                 let mut shape = Vec::new();
@@ -721,6 +722,7 @@ fn names_in_type(written: &ParamTypeRef, names: &mut Vec<String>) {
 fn names_in_value(value: &ValueType, names: &mut Vec<String>) {
     match value {
         ValueType::Name { name, .. } => names.push(name.clone()),
+        ValueType::Choices { .. } => {}
         ValueType::List { of, .. } | ValueType::Nullable { of, .. } | ValueType::Branded { of, .. } => names_in_value(of, names),
         ValueType::Record { keys, .. } => keys.iter().for_each(|key| names_in_value(&key.type_, names)),
         ValueType::Closure { params, returns, .. } => {

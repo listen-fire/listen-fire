@@ -57,3 +57,21 @@ fn an_alias_takes_what_a_typed_variable_refuses() {
     assert!(refused("type T = number\n").contains("angle brackets"));
     assert!(refused("type T = <\"A\" | 1>\n").contains("written as text"));
 }
+
+/// `<"Seed" | "Series A">` written in place, as a `type` names it: on a
+/// parameter, a return and a typed variable, with `| null`, and in a list
+/// through a grouping.
+#[test]
+fn text_choices_are_written_in_place() {
+    let program = movement_parser::stmt::parse_program("function f(s: <\"Seed\" | \"Series A\">, m: <\"A\" | null>, xs: <(\"A\" | \"B\")[]>): <\"Seed\" | null> {\n  t: <\"Seed\" | \"Series A\"> = s\n  return null\n}\ntype M = <\"A\" | \"B\" | null>\n", false).unwrap_or_else(|e| panic!("{}", e.message));
+    let tree = serde_json::to_value(&program.statements).unwrap();
+    let f = &tree[0];
+    assert_eq!(f["params"][0]["type"], json!({ "kind": "choices", "options": ["Seed", "Series A"], "span": f["params"][0]["type"]["span"] }), "{f}");
+    assert_eq!((f["params"][1]["type"]["kind"].as_str(), f["params"][1]["type"]["of"]["kind"].as_str()), (Some("nullable"), Some("choices")), "{f}");
+    assert_eq!(f["params"][2]["type"]["of"]["options"], json!(["A", "B"]), "{f}");
+    assert_eq!(f["returnType"]["of"]["options"], json!(["Seed"]), "{f}");
+    assert_eq!(f["body"][0]["type"]["options"], json!(["Seed", "Series A"]), "{f}");
+    assert_eq!((tree[1]["options"].clone(), tree[1]["type"]["kind"].clone()), (json!([]), json!("nullable")), "{tree}");
+    assert!(refused("function f(s: <\"A\" | \"B\"[]>) {\n}\n").contains("with a grouping"));
+    assert!(refused("function f(s: <\"A\" | number>) {\n}\n").contains("written as text"));
+}

@@ -14,8 +14,8 @@
 //!
 //! - `| null` or `|` over a list (`text[] | null`), or `|` under one: the
 //!   grammar's own forms put together, as TypeScript writes them.
-//! - An enum: `"a" | "b"`, as a program declares a closed set of texts
-//!   (`type T = <"a" | "b">`), each value as the parser's string literal reads
+//! - An enum: `"a" | "b"`, as a program writes a closed set of texts
+//!   (`x: <"a" | "b">`), each value as the parser's string literal reads
 //!   it. `…` comes last when other values are legal too, and `…+3` counts the
 //!   options cut; neither is a program's. In a list it takes parentheses, as
 //!   any union does: `("a" | "b")[]`.

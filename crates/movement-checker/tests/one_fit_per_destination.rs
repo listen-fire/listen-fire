@@ -141,6 +141,13 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("\"Seed\"", "S2", false),
     ("\"Bogus\"", "S2", true),
     ("o", "S2 | null", false),
+    // An option written in place: the same as its alias.
+    ("\"Seed\"", "\"Seed\" | \"Series A\"", false),
+    ("\"Bogus\"", "\"Seed\" | \"Series A\"", true),
+    ("t", "\"Seed\" | \"Series A\"", true),
+    ("o", "\"Seed\" | \"Series A\"", true),
+    ("o", "\"Seed\" | \"Series A\" | null", false),
+    ("[\"Seed\"]", "(\"Seed\" | \"Series A\")[]", false),
     // An option.
     ("\"Seed\"", "S", false),
     ("\"Bogus\"", "S", true),

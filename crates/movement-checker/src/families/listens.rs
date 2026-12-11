@@ -513,10 +513,11 @@ pub fn spell_value_type(type_: &ValueType) -> String {
         ValueType::Name { name, .. } => name.clone(),
         ValueType::List { of, .. } => match of.as_ref() {
             ValueType::Closure { .. } => format!("<{}>[]", spell_value_type(of)),
-            ValueType::Nullable { .. } => format!("({})[]", spell_value_type(of)),
+            ValueType::Nullable { .. } | ValueType::Choices { .. } => format!("({})[]", spell_value_type(of)),
             _ => format!("{}[]", spell_value_type(of)),
         },
         ValueType::Nullable { of, .. } => format!("{} | null", spell_value_type(of)),
+        ValueType::Choices { options, .. } => options.iter().map(|option| format!("{option:?}")).collect::<Vec<_>>().join(" | "),
         ValueType::Branded { of, brands, .. } => {
             movement_parser::catalog::written_type::WrittenType::branded(movement_parser::catalog::written_type::WrittenType::Words(spell_value_type(of)), brands.iter().cloned()).spell()
         }

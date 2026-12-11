@@ -4071,28 +4071,13 @@ impl Parser {
         if !self.is('<') {
             return self.fail(format!("Expected the type '{name}' names, in angle brackets (`type {name} = <number | null>`), found {}", self.describe_here()));
         }
-        let opens_text = trim_start(self.src.slice(self.pos + 1, self.src.len())).first() == Some(&unit('"'));
-        if !opens_text {
-            let type_ = self.read_declared_type(&name, &format!("for the type '{name}' (e.g. <number | null>)"))?;
-            self.expect_statement_end()?;
-            return Ok(TypeDeclaration { name, options: Vec::new(), type_: Some(type_), span: self.span_from(start) });
-        }
-        self.pos += 1;
-        let mut options = Vec::new();
-        loop {
-            self.skip_all_ws();
-            if !self.is('"') {
-                return self.fail(format!("Each of '{name}'s choices is written as text: `type {name} = <\"A\" | \"B\">`"));
-            }
-            options.push(self.read_quoted_string(&format!("as a value of '{name}'"))?.0);
-            self.skip_all_ws();
-            if !self.try_consume("|") {
-                break;
-            }
-        }
-        self.expect(">", &format!("to close '{name}'s values"))?;
+        let type_ = self.read_declared_type(&name, &format!("for the type '{name}' (e.g. <number | null>)"))?;
         self.expect_statement_end()?;
-        Ok(TypeDeclaration { name, options, type_: None, span: self.span_from(start) })
+        // The written text choices keep the shape they have always had.
+        Ok(match type_ {
+            ParamTypeRef::Value(ValueType::Choices { options, .. }) => TypeDeclaration { name, options, type_: None, span: self.span_from(start) },
+            type_ => TypeDeclaration { name, options: Vec::new(), type_: Some(type_), span: self.span_from(start) },
+        })
     }
 
     /// One node of a declaration tree: its fields, then its nested children.
@@ -4376,7 +4361,7 @@ impl Parser {
         }
         self.pos += 1;
         self.skip_inline_ws();
-        if !self.is('{') && !self.is('(') {
+        if !self.is('{') && !self.is('(') && !self.is('"') {
             let Some((_, end)) = scan_name(self.src.units(), self.pos) else {
                 self.pos = start;
                 return Ok(None);
@@ -4405,6 +4390,7 @@ impl Parser {
             ValueType::Closure { params, returns, .. } => ValueType::Closure { params, returns, span },
             ValueType::Branded { of, brands, .. } => ValueType::Branded { of, brands, span },
             ValueType::Nullable { of, .. } => ValueType::Nullable { of, span },
+            ValueType::Choices { options, .. } => ValueType::Choices { options, span },
         }))
     }
 
@@ -4527,6 +4513,8 @@ impl Parser {
             self.read_closure_type(param_name)?
         } else if self.is('(') {
             self.read_value_type_group(param_name)?
+        } else if self.is('"') {
+            return self.read_value_type_choices();
         } else if self.is('<') {
             return self.fail(format!(
                 "Inside a type's angle brackets the members are bare type names — write '{param_name}: <{{ key: text }}>', not '<{{ key: <text> }}>'"
@@ -4564,6 +4552,34 @@ impl Parser {
         self.skip_all_ws();
         self.expect(")", "to close the grouping (e.g. '<(number | null)[]>')")?;
         Ok(member)
+    }
+
+    /// `"Seed" | "Series A"` — one of the written text choices. A list of
+    /// them is written with a grouping, `("Seed" | "Series A")[]`.
+    fn read_value_type_choices(&mut self) -> SResult<ValueType> {
+        let start = self.pos;
+        let mut options = Vec::new();
+        loop {
+            options.push(self.read_quoted_string("as a text choice (e.g. <\"Seed\" | \"Series A\">)")?.0);
+            let end = self.pos;
+            self.skip_all_ws();
+            if !self.try_consume("|") {
+                self.pos = end;
+                break;
+            }
+            self.skip_all_ws();
+            if self.at_word("null") {
+                self.pos = end;
+                break;
+            }
+            if !self.is('"') {
+                return self.fail("Each of a set's choices is written as text: <\"Seed\" | \"Series A\">");
+            }
+        }
+        if self.is('[') {
+            return self.fail("A list of text choices is written with a grouping: <(\"Seed\" | \"Series A\")[]>");
+        }
+        Ok(ValueType::Choices { options, span: self.span_from(start) })
     }
 
     /// At `&` (and not `&&`) — a brand on the member before it?
@@ -5206,6 +5222,7 @@ fn written_member(value: &ValueType) -> String {
         ValueType::Nullable { of, .. } => format!("{} | null", written_member(of)),
         ValueType::Branded { of, .. } => format!("{} & Brand<…>", written_member(of)),
         ValueType::Record { .. } => "{ … }".to_string(),
+        ValueType::Choices { options, .. } => options.iter().map(|option| format!("{option:?}")).collect::<Vec<_>>().join(" | "),
         ValueType::Closure { .. } => "a closure".to_string(),
     }
 }
