@@ -564,8 +564,6 @@ impl Run<'_> {
         self.ordered_bindings(kept, step, scope, span).await
     }
 
-    /// `readLandings`: the records themselves (a value landing as its
-    /// value), or each one's field, as a list.
     /// `read_landings` over a walk that holds one record or none: the
     /// record, or its field, or absent where it reached none. At most one is
     /// reached: the record before a write is one, and each hop after it held
@@ -587,6 +585,8 @@ impl Run<'_> {
         Ok(read_on(self.landing_field(&one, field, name).await?, &members))
     }
 
+    /// `readLandings`: the records themselves (a value landing as its
+    /// value), or each one's field, as a list.
     async fn read_landings(&self, expr: &Expression, landed: Vec<Binding>, name: &str, what: &str) -> Result<Evaluated, Failure> {
         let (_, terminal) = parts(expr);
         let Some((field, members)) = read_terminal(terminal) else {
