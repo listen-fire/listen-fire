@@ -298,7 +298,15 @@ module.exports = grammar({
       ),
 
     write_expression: ($) =>
-      prec.right(PREC.prefix, seq('write', field('target', $._expression), field('body', $.record))),
+      prec.right(
+        PREC.prefix,
+        seq(
+          'write',
+          field('target', $._expression),
+          field('body', $.record),
+          optional(seq('else', '(', field('refusal', $.identifier), ')', field('handler', $.block))),
+        ),
+      ),
 
     connect_expression: ($) =>
       prec.right(

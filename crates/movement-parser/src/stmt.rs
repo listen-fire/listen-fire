@@ -1848,14 +1848,45 @@ impl Parser {
         let target = self.parse_write_target(Finder::Write)?;
         let bind = self.try_parse_bind_clause()?;
         let (unique_by, fields, spreads) = self.parse_write_body(Finder::Write)?;
+        let refused = self.try_parse_refusal_handler()?;
         Ok(WriteExpression {
             target,
             unique_by,
             fields,
             spreads: (!spreads.is_empty()).then_some(spreads),
             bind,
+            refused,
             span: self.span_from(start),
         })
+    }
+
+    /// `else (why) { … }` after a write's closing brace. A bare `else` was
+    /// never valid there, so no program that parses today reads differently.
+    fn try_parse_refusal_handler(&mut self) -> SResult<Option<RefusalHandler>> {
+        let save = self.pos;
+        self.skip_all_ws();
+        if !self.at_word("else") {
+            self.pos = save;
+            return Ok(None);
+        }
+        let start = self.pos;
+        self.pos += "else".len();
+        self.skip_inline_ws();
+        if !self.is('(') {
+            return self.fail("Expected '(' and a name after a write's 'else' — 'else (why) { … }' names the refusal it handles");
+        }
+        self.pos += 1;
+        self.skip_inline_ws();
+        let name_start = self.pos;
+        let Some((name, name_end)) = scan_name(self.src.units(), name_start) else {
+            return self.fail("Expected a name for the refusal in 'else (why) { … }'");
+        };
+        self.pos = name_end;
+        let name_span = self.span_from(name_start);
+        self.skip_inline_ws();
+        self.expect(")", "to close the refusal's name")?;
+        let body = self.parse_block_body("the refusal handler")?;
+        Ok(Some(RefusalHandler { name, name_span, body, span: self.span_from(start) }))
     }
 
     /// `match <path> { unique by (…) … }` — after the keyword.
@@ -5670,6 +5701,49 @@ mod tests {
         assert!(write.get("spreads").is_none() && write.get("bind").is_none());
         assert!(write["target"].get("explicitType").is_none());
         assert!(write["fields"][0].get("semantics").is_none());
+    }
+
+    #[test]
+    fn a_write_statement_takes_a_refusal_handler() {
+        let ast = program("movement f(deal: <text>) { write deal { Stage: \"Won\" } else (why) { fail(why.Message) } }");
+        let write = &ast["statements"][0]["body"][0]["write"];
+        assert_eq!(write["refused"]["name"], "why");
+        assert_eq!(write["refused"]["body"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_bound_write_takes_a_refusal_handler() {
+        let ast = program("movement f(deal: <text>) {\n  d = write deal { Stage: \"Won\" } else (why) { fail(why.Message) }\n}");
+        let write = &ast["statements"][0]["body"][0]["value"]["write"];
+        assert_eq!(write["refused"]["name"], "why", "{ast}");
+        assert_eq!(write["refused"]["nameSpan"]["start"]["col"].as_u64().is_some(), true);
+    }
+
+    #[test]
+    fn a_write_argument_takes_a_refusal_handler() {
+        let ast = program("movement f(deal: <text>) { g(write deal { Stage: \"Won\" } else (why) { fail(why.Message) }) }\nmovement g(d: <text>) { }");
+        assert_eq!(ast["statements"][0]["body"][0]["args"][0]["write"]["refused"]["name"], "why", "{ast}");
+    }
+
+    #[test]
+    fn a_write_without_the_clause_serialises_as_before() {
+        let ast = program("movement f(deal: <text>) { write deal { Stage: \"Won\" } }");
+        assert!(ast["statements"][0]["body"][0]["write"].get("refused").is_none());
+    }
+
+    #[test]
+    fn else_after_a_write_needs_a_name() {
+        let e = error("movement f(deal: <text>) { write deal { Stage: \"Won\" } else { } }");
+        assert!(e["message"].as_str().unwrap().contains("Expected '(' and a name"), "{e}");
+    }
+
+    #[test]
+    fn an_if_after_a_write_still_parses_as_its_own_statement() {
+        let ast = program("movement f(deal: <text>, x: <boolean>) {\n  write deal { Stage: \"Won\" }\n  if (x) { } else { }\n}");
+        let body = ast["statements"][0]["body"].as_array().unwrap();
+        assert_eq!(body.len(), 2);
+        assert!(body[0]["write"].get("refused").is_none());
+        assert_eq!(body[1]["kind"], "if");
     }
 
     #[test]

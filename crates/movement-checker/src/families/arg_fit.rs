@@ -204,6 +204,7 @@ impl Checker<'_> {
         match arg {
             CallArg::Expr { expr, name } => self.check_expr_arg(fit, name.as_deref(), expr, scope),
             CallArg::Write { write, .. } => {
+                self.refuse_refusal_clause(write);
                 let handed = Handed::record(self.check_write(write, scope, true));
                 self.fit_handed(fit, &handed, None, ("", write.span))
             }

@@ -392,6 +392,17 @@ export interface WriteExpression {
    *
    */
   bind?: BindClause;
+  /** `else (why) { … }` after the body: what runs when the system refused the
+   *  write. Absent on a write with no clause. */
+  refused?: RefusalHandler;
+  span: Span;
+}
+
+/** `else (why) { … }` — `name` binds the refusal inside `body`. */
+export interface RefusalHandler {
+  name: string;
+  nameSpan: Span;
+  body: Statement[];
   span: Span;
 }
 

@@ -308,6 +308,18 @@ pub struct WriteExpression {
     pub spreads: Option<Vec<WriteSpread>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bind: Option<BindClause>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<RefusalHandler>,
+    pub span: Span,
+}
+
+/// `else (why) { … }` after a write: what runs when the system refused it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusalHandler {
+    pub name: String,
+    pub name_span: Span,
+    pub body: Vec<Statement>,
     pub span: Span,
 }
 

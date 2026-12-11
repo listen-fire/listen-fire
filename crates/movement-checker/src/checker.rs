@@ -356,6 +356,14 @@ impl<'c> Checker<'c> {
         }
     }
 
+    /// A write's `else (why) { … }` parses; the checker reads it from the
+    /// next release step on, and refuses it by name until then.
+    pub(crate) fn refuse_refusal_clause(&mut self, write: &WriteExpression) {
+        if let Some(refused) = &write.refused {
+            self.report(crate::codes::V5_NOT_YET, "handling a refused write is not available yet", refused.span);
+        }
+    }
+
     pub fn report(&mut self, code: &str, message: impl Into<String>, span: Span) {
         self.push(Diagnostic::error(code, message, span));
     }
@@ -549,6 +557,7 @@ impl<'c> Checker<'c> {
             Statement::Movement(movement) => self.check_movement(movement, scope),
             Statement::Listen(listen) => self.check_listen(listen, scope),
             Statement::Write(write) => {
+                self.refuse_refusal_clause(&write.write);
                 self.check_write(&write.write, scope, false);
             }
             Statement::Match(statement) => {
@@ -684,6 +693,7 @@ impl<'c> Checker<'c> {
                 return self.check_call_rvalue(call, scope, span);
             }
             RValue::Write { write } => {
+                self.refuse_refusal_clause(write);
                 let handle = self.check_write(write, scope, name.is_some());
                 if name.is_some() && !matches!(write.target, WriteTarget::Position { .. }) {
                     self.note_written_entry(write.span, handle.as_ref());
