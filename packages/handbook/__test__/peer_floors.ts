@@ -211,6 +211,21 @@ function stripBrands(catalog: CatalogSnapshot): void {
   }
 }
 
+/** Everything 0.17 added to a catalog snapshot, taken away: an edge's `holds`
+ *  and the `fieldFunctions` a writable type lists. An older reader refuses a
+ *  snapshot carrying either. */
+function strip017(node: unknown): void {
+  if (Array.isArray(node)) return node.forEach(strip017);
+  if (node === null || typeof node !== 'object') return;
+  if ('fieldFunctions' in node) delete (node as { fieldFunctions?: unknown }).fieldFunctions;
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'edges' && value !== null && typeof value === 'object') {
+      for (const edge of Object.values(value)) if (edge !== null && typeof edge === 'object') delete (edge as { holds?: unknown }).holds;
+    }
+    strip017(value);
+  }
+}
+
 /** The catalog as the older checker could have been given it: no member the
  *  release did not define. */
 function catalogFor(version: Triple, catalog: CatalogSnapshot): CatalogSnapshot {
@@ -219,6 +234,7 @@ function catalogFor(version: Triple, catalog: CatalogSnapshot): CatalogSnapshot 
   const stripped: CatalogSnapshot = structuredClone(catalog);
   // A field's brand and a plugin's `pure` came with 0.16; an older reader refuses a snapshot carrying them.
   if (compareVersions(version, [0, 16, 0]) < 0) stripBrands(stripped);
+  if (compareVersions(version, [0, 17, 0]) < 0) strip017(stripped);
   if (compareVersions(version, [0, 13, 1]) >= 0) return stripped;
   for (const adapter of Object.values(stripped.adapters)) {
     delete adapter.package;
