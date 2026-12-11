@@ -411,8 +411,9 @@ export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, messageOf(err), false);
   const write = writeErrorUnder(err);
   if (write !== undefined) {
-    const answer = errorEnvelope(write.code, messageOf(err), false);
-    if (write.refusal !== undefined && !answer.ok) answer.error.refusal = write.refusal;
+    // A refusal carries the module's own sentence, even when a wrapper's message is the outer one.
+    const answer = errorEnvelope(write.code, write.refusal === undefined ? messageOf(err) : write.refusal.message, false);
+    if (write.refusal !== undefined && !answer.ok) answer.error.refusal = { kind: write.refusal.kind, fields: write.refusal.fields };
     return answer;
   }
   return errorEnvelope('adapter_error', messageOf(err), true);
@@ -427,11 +428,11 @@ function messageOf(err: unknown): string {
 /** The first write error on `err` or its `cause` chain (as deep as
  *  `networkErrorCode` looks), so a module that wraps the helper's error in its
  *  own keeps the distinction. */
-function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: { kind: string; fields: Record<string, unknown> } } | undefined {
+function writeErrorUnder(err: unknown): { code: typeof WRITE_NOT_APPLIED_CODE | typeof WRITE_MAY_HAVE_APPLIED_CODE; refusal?: { kind: string; message: string; fields: Record<string, unknown> } } | undefined {
   for (let e: unknown = err, depth = 0; typeof e === 'object' && e !== null && depth < 4; e = Reflect.get(e, 'cause'), depth++) {
     if (isError(e, { kind: WriteRefusedError, name: 'WriteRefusedError' })) {
       const refusal = refusalOf(Reflect.get(e, 'refusal'));
-      if (refusal !== undefined) return { code: WRITE_NOT_APPLIED_CODE, refusal: { kind: refusal.kind, fields: refusal.fields ?? {} } };
+      if (refusal !== undefined) return { code: WRITE_NOT_APPLIED_CODE, refusal: { kind: refusal.kind, message: messageOf(e), fields: refusal.fields ?? {} } };
     }
     if (isError(e, { kind: WriteNotAppliedError, name: 'WriteNotAppliedError' })) return { code: WRITE_NOT_APPLIED_CODE };
     if (isError(e, { kind: WriteMayHaveAppliedError, name: 'WriteMayHaveAppliedError' })) return { code: WRITE_MAY_HAVE_APPLIED_CODE };

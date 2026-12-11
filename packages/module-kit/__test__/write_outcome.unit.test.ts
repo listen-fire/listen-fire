@@ -117,11 +117,11 @@ test('a refused write answers write_not_applied with the kind and the fields', (
   });
 });
 
-test('a refusal two causes deep is still answered as a refusal', () => {
+test('a refusal two causes deep is answered with its own message, not the wrapper\'s', () => {
   const wrapped = new Error('outer', { cause: new Error('middle', { cause: new WriteRefusedError({ kind: 'LegalHold', message: 'held' }) }) });
   expect(errorAnswer('updateRecord', wrapped)).toEqual({
     ok: false,
-    error: { code: 'write_not_applied', message: 'outer', retryable: false, refusal: { kind: 'LegalHold', fields: {} } },
+    error: { code: 'write_not_applied', message: 'held', retryable: false, refusal: { kind: 'LegalHold', fields: {} } },
   });
 });
 
