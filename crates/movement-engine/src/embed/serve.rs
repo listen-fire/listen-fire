@@ -80,7 +80,14 @@ impl Session {
             Err(error) => {
                 // Numbered as a host failure is, so a run it ends names it.
                 self.failures.push(HostFailure { message: error.message.clone(), name: Some(error.kind.clone()) });
-                json!({ "error": { "kind": error.kind, "message": error.message, "ref": self.failures.len() - 1 } })
+                let mut out = json!({ "error": { "kind": error.kind, "message": error.message, "ref": self.failures.len() - 1 } });
+                if let Some(refusal) = error.refusal {
+                    out["error"]["detail"] = json!({
+                        "code": "write_not_applied",
+                        "refusal": { "kind": refusal.kind, "message": refusal.message, "fields": refusal.fields },
+                    });
+                }
+                out
             }
         };
         if !reply.cost.is_empty() {
@@ -431,5 +438,34 @@ fn push_cost(out: &mut Vec<(String, Data)>, cost: &[Cost]) {
     if !cost.is_empty() {
         let lines = cost.iter().map(|c| Data::map([("source", Data::text(c.source.clone())), ("microdollars", Data::Number(c.microdollars))])).collect();
         out.push(("cost".into(), Data::List(lines)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_reply_reaches_the_engine_as_a_refusal() {
+        let mut session = Session::new(String::new());
+        let fields = json!({ "caseId": "C-7" }).as_object().cloned().unwrap();
+        let envelope = session.adapter_envelope(AdapterReply::refused(WriteRefusal { kind: "LegalHold".into(), message: "Held for case C-7".into(), fields }));
+        assert_eq!(
+            envelope,
+            json!({ "error": {
+                "kind": "adapter_error",
+                "message": "write_not_applied (LegalHold) — Held for case C-7",
+                "detail": { "code": "write_not_applied", "refusal": { "kind": "LegalHold", "message": "Held for case C-7", "fields": { "caseId": "C-7" } } },
+                "ref": 0,
+            } })
+        );
+        assert_eq!(session.failures[0].message, "write_not_applied (LegalHold) — Held for case C-7");
+    }
+
+    #[test]
+    fn an_error_reply_without_a_refusal_answers_as_today() {
+        let mut session = Session::new(String::new());
+        let envelope = session.adapter_envelope(AdapterReply::error("not_found", "no such record"));
+        assert_eq!(envelope, json!({ "error": { "kind": "not_found", "message": "no such record", "ref": 0 } }));
     }
 }

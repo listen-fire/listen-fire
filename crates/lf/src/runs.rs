@@ -34,7 +34,7 @@ use crate::run_host::{
     settle_if_cancel_requested, with_run_lease, work_failed,
 };
 use crate::secrets::{Secrets, credential_for, imported_credentials, missing_credentials};
-use crate::segment::{Ended, Entry, FireAnswer, FireRefused, FireRequest, FireRuns, Ran, RunFailure, SegmentHost, SegmentHostParts, SegmentInput, WriteOutcome, commit, run_segment};
+use crate::segment::{Ended, Entry, FireAnswer, FireRefused, FireRequest, FireRuns, Ran, RunFailure, SegmentHost, SegmentHostParts, SegmentInput, WriteOutcome, WriteRefused, commit, run_segment};
 use crate::movements_slot::{Change, ChangeKind, Listed, MovementsStore, Watched, movement_file, ordered};
 use crate::sources::{MOVEMENT_EXTENSION, MovementFile, Parsed, scan_movements};
 use crate::backend::{RunHostStore, StoreSpec, open_store};
@@ -703,6 +703,9 @@ pub struct RunOutcome {
     /// Whether the write a failed run failed on was applied, as its module
     /// said (`writeFailed`).
     pub write_failed: Option<WriteOutcome>,
+    /// The refusal that write was met with, when its module sent one and
+    /// nothing handled it (`writeRefused`).
+    pub write_refused: Option<WriteRefused>,
     /// What the movement returned, as the run's history keeps it
     /// (crate::returned), once the run has completed.
     pub returned: Option<Js>,
@@ -759,6 +762,7 @@ fn failed_outcome(before: Option<&str>, committed: &[Js], failure: &RunFailure) 
     }
     outcome.insert("error".into(), Js::str(&failure.message));
     keep_write_failed(&mut outcome, failure.write);
+    keep_write_refused(&mut outcome, failure.refused.as_ref());
     Js::Obj(outcome)
 }
 
@@ -771,6 +775,18 @@ fn keep_write_failed(outcome: &mut Obj, write: Option<WriteOutcome>) {
         }
         None => {
             outcome.shift_remove("writeFailed");
+        }
+    }
+}
+
+/// The same for the refusal the failed write was met with.
+fn keep_write_refused(outcome: &mut Obj, refused: Option<&WriteRefused>) {
+    match refused {
+        Some(refused) => {
+            outcome.insert("writeRefused".into(), refused.js());
+        }
+        None => {
+            outcome.shift_remove("writeRefused");
         }
     }
 }
@@ -1761,7 +1777,7 @@ impl Session {
     /// `mark_failed` need know of it. A run already settled stays, as
     /// `mark_failed` leaves it.
     fn fail_keeping_writes(&self, run_id: &str, failure: &RunFailure, committed: &[Js]) -> Result<(), String> {
-        if (!committed.is_empty() || failure.write.is_some())
+        if (!committed.is_empty() || failure.write.is_some() || failure.refused.is_some())
             && let Some(row) = self.store.run(run_id).map_err(|e| e.to_string())?
             && (row.status == "running" || row.status == "parked")
         {
@@ -1965,6 +1981,7 @@ impl Session {
             trace_entries,
             error: None,
             write_failed: None,
+            write_refused: None,
             returned: None,
             fired_by: row.fired_by.clone(),
         };
@@ -1982,6 +1999,7 @@ impl Session {
                 let error = row.outcome.as_deref().and_then(|o| Js::parse(o.as_bytes()).ok()).and_then(|o| o.get("error").and_then(Js::as_str).map(str::to_string));
                 outcome.error = Some(self.with_add_hints(error.unwrap_or_else(|| "failed".into())));
                 outcome.write_failed = write_failed_of(row.outcome.as_deref());
+                outcome.write_refused = row.outcome.as_deref().and_then(|o| Js::parse(o.as_bytes()).ok()).and_then(|o| WriteRefused::of_outcome(&o));
             }
             "parked" | "running" => {
                 if let Some(wake_at) = next_timer_wake(&*self.store, run_id)? {

@@ -223,11 +223,13 @@ pub enum Ended {
 pub struct RunFailure {
     pub message: String,
     pub write: Option<WriteOutcome>,
+    /// The refusal the failing write was met with, when its module sent one.
+    pub refused: Option<WriteRefused>,
 }
 
 impl From<String> for RunFailure {
     fn from(message: String) -> RunFailure {
-        RunFailure { message, write: None }
+        RunFailure { message, write: None, refused: None }
     }
 }
 
@@ -267,6 +269,26 @@ impl WriteOutcome {
     }
 }
 
+/// The refusal a module met a write with, as a failed run reports it
+/// (`writeRefused`): the kind it named, and the record type written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteRefused {
+    pub kind: String,
+    pub record_type: String,
+}
+
+impl WriteRefused {
+    pub fn js(&self) -> Js {
+        Js::Obj(obj! { "kind" => Js::str(&self.kind), "recordType" => Js::str(&self.record_type) })
+    }
+
+    /// `writeRefused` as a settled outcome keeps it.
+    pub fn of_outcome(outcome: &Js) -> Option<WriteRefused> {
+        let refused = outcome.get("writeRefused")?;
+        Some(WriteRefused { kind: refused.get("kind")?.as_str()?.to_string(), record_type: refused.get("recordType")?.as_str()?.to_string() })
+    }
+}
+
 /// A host call that failed: what the engine is answered with, and what the
 /// run fails with if the engine fails it.
 struct HostFailure {
@@ -275,6 +297,7 @@ struct HostFailure {
     lease_lost: bool,
     /// A failed write's outcome, as its module said it.
     write: Option<WriteOutcome>,
+    refused: Option<WriteRefused>,
 }
 
 /// A fault in this host itself: the run fails, the engine is never answered.
@@ -1024,7 +1047,7 @@ fn failure_of(host: &SegmentHost<'_>, error: &Json) -> Ended {
         let errors = host.host_errors.borrow();
         return match reference.as_u64().and_then(|r| errors.get(r as usize)) {
             Some(failure) if failure.lease_lost => Ended::LeaseLost,
-            Some(failure) => Ended::Failed(RunFailure { message: failure.message.clone(), write: failure.write }),
+            Some(failure) => Ended::Failed(RunFailure { message: failure.message.clone(), write: failure.write, refused: failure.refused.clone() }),
             None => Ended::Failed(format!("the Rust engine failed with a host error this host never answered ({reference})").into()),
         };
     }
@@ -1142,12 +1165,12 @@ fn wait_key(args: &Json) -> Result<Option<&str>, Fault> {
 }
 
 fn failure(message: impl Into<String>) -> HostFailure {
-    HostFailure { message: message.into(), name: None, lease_lost: false, write: None }
+    HostFailure { message: message.into(), name: None, lease_lost: false, write: None, refused: None }
 }
 
 fn store_failure(error: StoreError) -> HostFailure {
     let lease_lost = matches!(error, StoreError::LeaseLost { .. });
-    HostFailure { name: lease_lost.then(|| "RunLeaseLost".to_string()), message: error.to_string(), lease_lost, write: None }
+    HostFailure { name: lease_lost.then(|| "RunLeaseLost".to_string()), message: error.to_string(), lease_lost, write: None, refused: None }
 }
 
 fn rules_failure(message: String) -> HostFailure {
@@ -1172,7 +1195,7 @@ async fn serve(host: &SegmentHost<'_>, request: &Json) -> Result<Json, Fault> {
         Ok(None) => json!({}),
         Err(failure) => {
             let mut errors = host.host_errors.borrow_mut();
-            errors.push(HostFailure { message: failure.message.clone(), name: failure.name.clone(), lease_lost: failure.lease_lost, write: failure.write });
+            errors.push(HostFailure { message: failure.message.clone(), name: failure.name.clone(), lease_lost: failure.lease_lost, write: failure.write, refused: failure.refused.clone() });
             let mut error = serde_json::Map::new();
             error.insert("message".into(), json!(failure.message));
             if let Some(name) = failure.name {
@@ -1662,7 +1685,11 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
             let message = failed.message().to_string();
             let mut errors = host.host_errors.borrow_mut();
             let write = WriteOutcome::of(&method, failed.code());
-            errors.push(HostFailure { message, name: failed.name().map(str::to_string), lease_lost: false, write });
+            let refused = match (write, failed.refusal_kind(), call_args.get("recordType").and_then(Hv::as_str)) {
+                (Some(WriteOutcome::NotApplied), Some(kind), Some(record_type)) => Some(WriteRefused { kind: kind.to_string(), record_type: record_type.to_string() }),
+                _ => None,
+            };
+            errors.push(HostFailure { message, name: failed.name().map(str::to_string), lease_lost: false, write, refused });
             let mut error = match failed.answer() {
                 Js::Obj(map) => map,
                 _ => Obj::new(),

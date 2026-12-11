@@ -146,7 +146,7 @@ async fn within<T>(limit: Duration, future: impl std::future::Future<Output = T>
 
 fn fault_of(error: RpcError) -> ManifestFault {
     match error {
-        RpcError::Protocol { code, message, method: _ } => ManifestFault::ModuleSaid(shown(&format!("{code}: {message}"))),
+        RpcError::Protocol { code, message, method: _, refusal: _ } => ManifestFault::ModuleSaid(shown(&format!("{code}: {message}"))),
         RpcError::Shape(text) => ManifestFault::ModuleSaid(shown(&text)),
         RpcError::Unreachable(_) | RpcError::Transport { .. } => ManifestFault::Ours(escaped(&error.message())),
     }
@@ -775,7 +775,7 @@ mod tests {
 
     #[test]
     fn what_a_module_says_in_its_error_is_escaped_and_cut() {
-        let said = |message: &str| fault_of(RpcError::Protocol { code: "BOOM".into(), message: message.into(), method: "manifest".into() });
+        let said = |message: &str| fault_of(RpcError::Protocol { code: "BOOM".into(), message: message.into(), method: "manifest".into(), refusal: None });
         let ManifestFault::ModuleSaid(escaped_text) = said("\u{1b}[31mred") else { panic!("not the module's words") };
         assert!(!escaped_text.contains('\u{1b}'), "{escaped_text:?}");
         assert!(escaped_text.contains("BOOM") && escaped_text.contains("red"), "{escaped_text:?}");

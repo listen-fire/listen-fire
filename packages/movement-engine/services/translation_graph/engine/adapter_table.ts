@@ -248,7 +248,7 @@ export function adapterErrorOf(error: unknown): AdapterCallError {
   const detail = errorDetail(error);
   return {
     kind: 'adapter_error',
-    message: error.message,
+    message: detail?.refusal !== undefined && Reflect.get(error, 'error') === undefined ? `${detail.code ?? 'write_not_applied'} (${detail.refusal.kind}) — ${error.message}` : error.message,
     ...(error.name !== 'Error' ? { name: error.name } : {}),
     ...(detail !== undefined ? { detail } : {}),
   };
@@ -256,12 +256,31 @@ export function adapterErrorOf(error: unknown): AdapterCallError {
 
 function errorDetail(error: Error): HostErrorDetail | undefined {
   const status = numberField(error, 'status') ?? numberField(error, 'statusCode') ?? responseStatus(error);
-  const code: unknown = Reflect.get(error, 'code');
+  // A remote module's failure holds its answer's error as `error`; an
+  // in-process one carries `code` and `refusal` itself.
+  const answered: unknown = Reflect.get(error, 'error');
+  const source: object = typeof answered === 'object' && answered !== null ? answered : error;
+  const code: unknown = Reflect.get(source, 'code');
+  const refusal = refusalOf({ refusal: Reflect.get(source, 'refusal'), message: Reflect.get(source, 'message') });
   const detail: HostErrorDetail = {
     ...(status !== undefined ? { status } : {}),
     ...(typeof code === 'string' ? { code } : {}),
+    ...(refusal !== undefined ? { refusal } : {}),
   };
   return Object.keys(detail).length > 0 ? detail : undefined;
+}
+
+/** A module's refusal as the engine's error detail carries it: the kind and
+ *  fields as sent, with the module's own sentence. Judged by no one here: a
+ *  value that names no text kind is none. */
+function refusalOf(input: { refusal: unknown; message: unknown }): HostErrorDetail['refusal'] {
+  const { refusal, message } = input;
+  if (typeof refusal !== 'object' || refusal === null || typeof message !== 'string') return undefined;
+  const kind: unknown = Reflect.get(refusal, 'kind');
+  if (typeof kind !== 'string') return undefined;
+  const fields: unknown = Reflect.get(refusal, 'fields');
+  const asSent = typeof fields === 'object' && fields !== null && !Array.isArray(fields) ? { fields: Object.fromEntries(Object.entries(fields)) } : {};
+  return { kind, message, ...asSent };
 }
 
 function numberField(value: object, field: string): number | undefined {

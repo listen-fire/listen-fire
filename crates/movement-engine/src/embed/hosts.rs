@@ -391,6 +391,19 @@ pub struct AdapterCall {
 pub struct AdapterError {
     pub kind: String,
     pub message: String,
+    /// The refusal a module met a write with, passed on whole: the engine,
+    /// not the host, judges its kind.
+    pub refusal: Option<WriteRefusal>,
+}
+
+/// A write a system refused for a reason a program may handle: the `kind` its
+/// module declared on the record type, the module's own sentence, and the
+/// fields the module sent with it, as sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteRefusal {
+    pub kind: String,
+    pub message: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -408,7 +421,13 @@ impl AdapterReply {
         AdapterReply { outcome: Ok(None), cost: Vec::new() }
     }
     pub fn error(kind: impl Into<String>, message: impl Into<String>) -> AdapterReply {
-        AdapterReply { outcome: Err(AdapterError { kind: kind.into(), message: message.into() }), cost: Vec::new() }
+        AdapterReply { outcome: Err(AdapterError { kind: kind.into(), message: message.into(), refusal: None }), cost: Vec::new() }
+    }
+    /// The system refused a write with a kind the record type declares
+    /// (`write_not_applied`: nothing changed there).
+    pub fn refused(refusal: WriteRefusal) -> AdapterReply {
+        let message = format!("write_not_applied ({}) — {}", refusal.kind, refusal.message);
+        AdapterReply { outcome: Err(AdapterError { kind: "adapter_error".into(), message, refusal: Some(refusal) }), cost: Vec::new() }
     }
 }
 

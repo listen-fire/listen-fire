@@ -194,7 +194,9 @@ pub enum RpcError {
     /// `RemoteTransportError`: a non-2xx answer.
     Transport { status: u16, method: String },
     /// `RemoteProtocolError`: the server's `{ ok: false, error }`.
-    Protocol { code: String, message: String, method: String },
+    /// `refusal` is the error's `refusal` member as the module sent it, passed
+    /// on whole: the engine, not the host, judges it.
+    Protocol { code: String, message: String, method: String, refusal: Option<Js> },
     /// `RemoteResponseShapeError`: an answer that is not the protocol's.
     Shape(String),
 }
@@ -204,7 +206,10 @@ impl RpcError {
         match self {
             RpcError::Unreachable(message) | RpcError::Shape(message) => message.clone(),
             RpcError::Transport { status, method } => format!("Remote adapter transport error (HTTP {status}) for method \"{method}\""),
-            RpcError::Protocol { code, message, method } => format!("Remote adapter error for method \"{method}\": {code} — {message}"),
+            RpcError::Protocol { code, message, method, refusal } => match refusal.as_ref().and_then(|r| r.get("kind")).and_then(Js::as_str) {
+                Some(kind) => format!("Remote adapter error for method \"{method}\": {code} ({kind}) — {message}"),
+                None => format!("Remote adapter error for method \"{method}\": {code} — {message}"),
+            },
         }
     }
 
@@ -394,7 +399,8 @@ fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js,
             let field = |k: &str| error.and_then(|e| e.get(k)).and_then(Js::as_str);
             match (field("code"), field("message")) {
                 (Some(code), Some(message)) => {
-                    Err(RpcError::Protocol { code: code.to_string(), message: message.to_string(), method: call.method.to_string() })
+                    let refusal = error.and_then(|e| e.get(module_wire::envelope::REFUSAL_MEMBER)).cloned();
+                    Err(RpcError::Protocol { code: code.to_string(), message: message.to_string(), method: call.method.to_string(), refusal })
                 }
                 _ => Err(RpcError::Shape(shape_error(call.method, call.base_url, &envelope, "error: expected { code, message }"))),
             }
@@ -578,9 +584,43 @@ mod tests {
         assert_eq!(rows, ours);
     }
 
+    fn answered(body: &str) -> Result<Js, RpcError> {
+        let call = Call {
+            base_url: "http://m",
+            bearer: None,
+            team_id: "t",
+            method: "updateRecord",
+            cache_scope_id: "c",
+            params: serde_json::Value::Null,
+            auth: None,
+            kit_label: None,
+        };
+        read_answer(&call, body.as_bytes(), &mut Beside::default())
+    }
+
+    #[test]
+    fn a_refusal_on_the_wire_is_kept_whole_on_the_error() {
+        let error = answered(r#"{"ok":false,"error":{"code":"write_not_applied","message":"Held for case C-7","retryable":false,"refusal":{"kind":"LegalHold","fields":{"caseId":"C-7"}}}}"#).unwrap_err();
+        let RpcError::Protocol { refusal: Some(refusal), .. } = &error else { panic!("a protocol error with its refusal, got {error:?}") };
+        assert_eq!(refusal.to_json(), r#"{"kind":"LegalHold","fields":{"caseId":"C-7"}}"#);
+    }
+
+    #[test]
+    fn an_unhandled_refusal_names_its_kind_in_the_message() {
+        let error = answered(r#"{"ok":false,"error":{"code":"write_not_applied","message":"Held for case C-7","retryable":false,"refusal":{"kind":"LegalHold","fields":{}}}}"#).unwrap_err();
+        assert_eq!(error.message(), "Remote adapter error for method \"updateRecord\": write_not_applied (LegalHold) — Held for case C-7");
+    }
+
+    #[test]
+    fn a_failure_without_a_refusal_reads_as_today() {
+        let error = answered(r#"{"ok":false,"error":{"code":"write_not_applied","message":"Slow down","retryable":false}}"#).unwrap_err();
+        assert_eq!(error.message(), "Remote adapter error for method \"updateRecord\": write_not_applied — Slow down");
+        assert!(matches!(error, RpcError::Protocol { refusal: None, .. }));
+    }
+
     #[test]
     fn each_failure_carries_the_typescript_errors_words() {
-        let protocol = RpcError::Protocol { code: "internal".into(), message: "boom".into(), method: "describe".into() };
+        let protocol = RpcError::Protocol { code: "internal".into(), message: "boom".into(), method: "describe".into(), refusal: None };
         assert_eq!(protocol.message(), "Remote adapter error for method \"describe\": internal — boom");
         assert_eq!(protocol.name(), "RemoteProtocolError");
         let transport = RpcError::Transport { status: 502, method: "getRelated".into() };

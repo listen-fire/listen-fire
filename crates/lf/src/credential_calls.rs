@@ -74,13 +74,13 @@ impl From<SendError> for String {
 impl From<SendError> for CallFailure {
     fn from(error: SendError) -> CallFailure {
         match error {
-            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None, code: None },
+            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None, code: None, refusal: None },
             // Refused as it stood and not refreshed: the module said the vendor
             // refused the credential, so the call was refused, not applied.
             SendError::Secret(error @ SecretError::RefusedUnrefreshed { .. }) => {
-                CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: Some(CREDENTIAL_REFUSED_CODE.to_string()) }
+                CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: Some(CREDENTIAL_REFUSED_CODE.to_string()), refusal: None }
             }
-            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: None },
+            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: None, refusal: None },
             SendError::Rpc(error) => error.into(),
         }
     }
@@ -112,8 +112,8 @@ pub async fn send(
     // the way down from a segment, and a debug build's test thread overflowed.
     Box::pin(sent_as(target, credentials, credential, signer, sending)).await.map_err(|error| match (error, name) {
         // The module names its vendor, not the connection: a run's error must say which credential to fix.
-        (SendError::Rpc(RpcError::Protocol { code, message, method }), Some(name)) if code == "unauthorized" || code == CREDENTIAL_REFUSED_CODE => {
-            SendError::Rpc(RpcError::Protocol { code, message: format!("credential \"{name}\" was refused — module \"{module}\" says: {message}"), method })
+        (SendError::Rpc(RpcError::Protocol { code, message, method, refusal }), Some(name)) if code == "unauthorized" || code == CREDENTIAL_REFUSED_CODE => {
+            SendError::Rpc(RpcError::Protocol { code, message: format!("credential \"{name}\" was refused — module \"{module}\" says: {message}"), method, refusal })
         }
         (error, _) => error,
     })
@@ -462,7 +462,7 @@ mod tests {
         let name = refused.name().to_string();
         assert_eq!(
             CallFailure::from(SendError::Secret(refused)),
-            CallFailure::Adapter { message, name: Some(name.clone()), status: None, code: Some("credential_refused".to_string()) }
+            CallFailure::Adapter { message, name: Some(name.clone()), status: None, code: Some("credential_refused".to_string()), refusal: None }
         );
         assert_eq!(name, "SecretRefreshFailed");
         let failed = SecretError::RefreshFailed { reference: "acme".into(), detail: "no refresh token".into() };

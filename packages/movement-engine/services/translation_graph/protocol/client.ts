@@ -84,12 +84,18 @@ export class RemoteTransportError extends Error {
   }
 }
 
+/** The kind of a refusal an error answer carried, when it names one. */
+function refusalKindOf(refusal: unknown): string | undefined {
+  const kind: unknown = typeof refusal === 'object' && refusal !== null ? Reflect.get(refusal, 'kind') : undefined;
+  return typeof kind === 'string' ? kind : undefined;
+}
+
 export class RemoteProtocolError extends Error {
   constructor(
     readonly error: RpcErrorShape,
     readonly method: string,
   ) {
-    super(`Remote adapter error for method "${method}": ${error.code} — ${error.message}`);
+    super(`Remote adapter error for method "${method}": ${error.code}${refusalKindOf(error.refusal) === undefined ? '' : ` (${refusalKindOf(error.refusal)})`} — ${error.message}`);
     this.name = 'RemoteProtocolError';
   }
 }

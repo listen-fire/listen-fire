@@ -74,10 +74,13 @@ export interface HostCallError {
 }
 
 /** A failure's particulars that a caller may branch on or report: the HTTP
- *  status the remote answered, and its error code. */
+ *  status the remote answered, its error code, and, when a module refused a
+ *  write with a kind, that refusal as the module sent it. */
 export interface HostErrorDetail {
   status?: number;
   code?: string;
+  /** The module's own sentence is `message`: the host's `message` wraps it. */
+  refusal?: { kind: string; message: string; fields?: Record<string, unknown> };
 }
 
 /** Why an adapter call did not answer. An adapter call is not priced (it

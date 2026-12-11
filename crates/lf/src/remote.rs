@@ -114,13 +114,14 @@ pub enum CallFailure {
     Ceiling(String),
     /// What the adapter (or the call to it) failed with: its message, its
     /// own name, the HTTP status it carries, and the module's error code
-    /// (which says whether a failed write was applied).
-    Adapter { message: String, name: Option<String>, status: Option<u16>, code: Option<String> },
+    /// (which says whether a failed write was applied), and the `refusal` it
+    /// sent as the engine's error detail carries it (`refusal_detail`).
+    Adapter { message: String, name: Option<String>, status: Option<u16>, code: Option<String>, refusal: Option<Js> },
 }
 
 impl CallFailure {
     fn adapter(message: impl Into<String>) -> CallFailure {
-        CallFailure::Adapter { message: message.into(), name: None, status: None, code: None }
+        CallFailure::Adapter { message: message.into(), name: None, status: None, code: None, refusal: None }
     }
 
     pub fn message(&self) -> &str {
@@ -137,6 +138,14 @@ impl CallFailure {
         }
     }
 
+    /// The kind of the refusal the module sent with its failure, if it did.
+    pub fn refusal_kind(&self) -> Option<&str> {
+        match self {
+            CallFailure::Ceiling(_) => None,
+            CallFailure::Adapter { refusal, .. } => refusal.as_ref()?.get("kind")?.as_str(),
+        }
+    }
+
     /// The error the TypeScript engine raises for it is named so.
     pub fn name(&self) -> Option<&str> {
         match self {
@@ -149,13 +158,23 @@ impl CallFailure {
     pub fn answer(&self) -> Js {
         match self {
             CallFailure::Ceiling(message) => Js::Obj(obj! { "kind" => Js::str("call_ceiling"), "message" => Js::str(message) }),
-            CallFailure::Adapter { message, name, status, .. } => {
+            CallFailure::Adapter { message, name, status, code, refusal } => {
                 let mut out = obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message) };
                 if let Some(name) = name {
                     out.insert("name".into(), Js::str(name));
                 }
+                let mut detail = Obj::new();
                 if let Some(status) = status {
-                    out.insert("detail".into(), Js::Obj(obj! { "status" => Js::Num((*status).into()) }));
+                    detail.insert("status".into(), Js::Num((*status).into()));
+                }
+                if let Some(code) = code {
+                    detail.insert("code".into(), Js::str(code));
+                }
+                if let Some(refusal) = refusal {
+                    detail.insert("refusal".into(), refusal.clone());
+                }
+                if !detail.is_empty() {
+                    out.insert("detail".into(), Js::Obj(detail));
                 }
                 Js::Obj(out)
             }
@@ -165,12 +184,24 @@ impl CallFailure {
 
 impl From<RpcError> for CallFailure {
     fn from(error: RpcError) -> CallFailure {
-        let code = match &error {
-            RpcError::Protocol { code, .. } => Some(code.clone()),
-            RpcError::Unreachable(_) | RpcError::Transport { .. } | RpcError::Shape(_) => None,
+        let (code, refusal) = match &error {
+            RpcError::Protocol { code, message, refusal, .. } => (Some(code.clone()), refusal.as_ref().and_then(|r| refusal_detail(r, message))),
+            RpcError::Unreachable(_) | RpcError::Transport { .. } | RpcError::Shape(_) => (None, None),
         };
-        CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status(), code }
+        CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status(), code, refusal }
     }
+}
+
+/// The module's refusal as the engine's error detail carries it: its kind, the
+/// module's own sentence (the host's message wraps it in its own), and its
+/// fields as sent. A refusal without a text kind is none.
+fn refusal_detail(refusal: &Js, module_message: &str) -> Option<Js> {
+    let kind = refusal.get("kind").and_then(Js::as_str)?;
+    let mut out = obj! { "kind" => Js::str(kind), "message" => Js::str(module_message) };
+    if let Some(fields @ Js::Obj(_)) = refusal.get("fields") {
+        out.insert("fields".into(), fields.clone());
+    }
+    Some(Js::Obj(out))
 }
 
 /// One instance a segment resolved.
@@ -391,7 +422,7 @@ impl<'s> SegmentAdapters<'s> {
         let signer = signer_of(ext.credentials, &running.external.manifest.name, credential);
         let raw = send(&target, ext.credentials, credential, signer, sending).await?;
         wire_results::check(method, &running.external.manifest.name, &raw)
-            .map_err(|message| CallFailure::Adapter { message, name: Some("RemoteResponseShapeError".into()), status: None, code: None })
+            .map_err(|message| CallFailure::Adapter { message, name: Some("RemoteResponseShapeError".into()), status: None, code: None, refusal: None })
     }
 
     fn count(&self) -> Result<(), CallFailure> {
@@ -536,6 +567,7 @@ impl<'s> SegmentAdapters<'s> {
                 name: Some("RemoteDescribeFailed".into()),
                 status: None,
                 code: None,
+                refusal: None,
             }
         })?;
         // The first field the catalog names so decides, as `find` does.
@@ -949,6 +981,46 @@ mod tests {
             failed.answer().to_json(),
             r#"{"kind":"adapter_error","message":"Remote adapter transport error (HTTP 502) for method \"describe\"","name":"RemoteTransportError","detail":{"status":502}}"#
         );
+    }
+
+    fn protocol_failure(refusal: Option<&str>) -> CallFailure {
+        RpcError::Protocol {
+            code: "write_not_applied".into(),
+            message: "Held for case C-7".into(),
+            method: "updateRecord".into(),
+            refusal: refusal.map(|r| Js::parse(r.as_bytes()).unwrap()),
+        }
+        .into()
+    }
+
+    #[test]
+    fn a_refusal_on_the_wire_reaches_the_engine_detail() {
+        let failed = protocol_failure(Some(r#"{"kind":"LegalHold","fields":{"caseId":"C-7"}}"#));
+        assert_eq!(
+            failed.answer().to_json(),
+            r#"{"kind":"adapter_error","message":"Remote adapter error for method \"updateRecord\": write_not_applied (LegalHold) — Held for case C-7","name":"RemoteProtocolError","detail":{"code":"write_not_applied","refusal":{"kind":"LegalHold","message":"Held for case C-7","fields":{"caseId":"C-7"}}}}"#
+        );
+        assert_eq!(failed.refusal_kind(), Some("LegalHold"));
+    }
+
+    #[test]
+    fn a_failure_without_a_refusal_answers_as_today() {
+        // Today the detail held only the status; the module's code now rides beside it, and nothing else is added.
+        let failed = protocol_failure(None);
+        assert_eq!(
+            failed.answer().to_json(),
+            r#"{"kind":"adapter_error","message":"Remote adapter error for method \"updateRecord\": write_not_applied — Held for case C-7","name":"RemoteProtocolError","detail":{"code":"write_not_applied"}}"#
+        );
+        assert_eq!(failed.refusal_kind(), None);
+        let transport: CallFailure = RpcError::Transport { status: 502, method: "describe".into() }.into();
+        assert!(transport.answer().get("detail").and_then(|d| d.get("refusal")).is_none());
+    }
+
+    #[test]
+    fn a_refusal_without_a_text_kind_is_none() {
+        let failed = protocol_failure(Some(r#"{"kind":7}"#));
+        assert_eq!(failed.refusal_kind(), None);
+        assert!(failed.answer().get("detail").and_then(|d| d.get("refusal")).is_none());
     }
 
     #[test]

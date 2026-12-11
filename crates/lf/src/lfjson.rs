@@ -124,7 +124,7 @@ pub fn missing_doc(missing: &[MissingCredential]) -> Js {
 // ── run, resume, call, cancel ───────────────────────────────────────────────
 
 pub fn outcome(o: &RunOutcome) -> Js {
-    Js::Obj(obj! {
+    let mut shown = obj! {
         "runId" => Js::str(&o.run_id),
         "file" => Js::str(&o.file),
         "movement" => Js::str(&o.movement),
@@ -137,7 +137,12 @@ pub fn outcome(o: &RunOutcome) -> Js {
         "error" => opt(o.error.as_deref()),
         "writeFailed" => opt(o.write_failed.map(WriteOutcome::json_name)),
         "returned" => o.returned.clone().unwrap_or(Js::Null),
-    })
+    };
+    // Present only for a run that failed on a refusal nothing handled, so no other run's JSON changes.
+    if let Some(refused) = &o.write_refused {
+        shown.insert("writeRefused".into(), refused.js());
+    }
+    Js::Obj(shown)
 }
 
 fn ok_of(outcomes: &[RunOutcome]) -> bool {
@@ -246,7 +251,7 @@ fn attempts(run: &RunRow) -> Js {
     let shown = |attempt: &Js| {
         let outcome = attempt.get("outcome").cloned().unwrap_or(Js::Null);
         let field = |key: &str| outcome.get(key).cloned().unwrap_or(Js::Null);
-        Js::Obj(obj! {
+        let mut shown = obj! {
             "attempt" => attempt.get("attempt").cloned().unwrap_or(Js::Null),
             "status" => attempt.get("status").cloned().unwrap_or(Js::Null),
             "startedAt" => attempt.get("startedAt").cloned().unwrap_or(Js::Null),
@@ -255,7 +260,11 @@ fn attempts(run: &RunRow) -> Js {
             "writeRecords" => field("writeRecords"),
             "error" => field("error"),
             "writeFailed" => field("writeFailed"),
-        })
+        };
+        if let Some(refused) = outcome.get("writeRefused") {
+            shown.insert("writeRefused".into(), refused.clone());
+        }
+        Js::Obj(shown)
     };
     let latest = crate::store::kept_attempt(run);
     Js::Arr(run.attempts.iter().chain(std::iter::once(&latest)).map(shown).collect())
@@ -355,6 +364,9 @@ pub fn run_show_doc(store: &dyn RunHostStore, run_id: &str) -> Result<Js, String
     shown.insert("writeRecords".into(), outcome.get("writeRecords").cloned().unwrap_or(Js::Null));
     shown.insert("error".into(), outcome.get("error").cloned().unwrap_or(Js::Null));
     shown.insert("writeFailed".into(), outcome.get("writeFailed").cloned().unwrap_or(Js::Null));
+    if let Some(refused) = outcome.get("writeRefused") {
+        shown.insert("writeRefused".into(), refused.clone());
+    }
     shown.insert("returned".into(), outcome.get("returned").cloned().unwrap_or(Js::Null));
     shown.insert("outcome".into(), outcome);
     shown.insert("costMicrodollars".into(), serde_json::Number::from_f64(store.run_spent(run_id).map_err(io)?).map_or(Js::Null, Js::Num));

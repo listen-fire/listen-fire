@@ -75,7 +75,12 @@ interface HostCallError {
 }
 interface HostErrorDetail {
   status?: number;          // the HTTP status the remote answered
-  code?: string;            // the remote's error code
+  code?: string;            // the module's error code (`write_not_applied`)
+  refusal?: {               // present when the module refused a write with a kind (adapter protocol, `write_not_applied`)
+    kind: string;           // the module's kind, passed on as sent
+    message: string;        // the module's own sentence, not the host's wrapped one
+    fields?: Record<string, unknown>;  // as the module sent them
+  };
 }
 
 // A file, as a descriptor: never the bytes
@@ -870,6 +875,7 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 
 ## Changes
 
+- **Version 3, still: a refusal on an adapter failure.** `HostErrorDetail` gains an optional `refusal` beside `code`. A host copies what the module sent and judges nothing; absent, the failure reads as before. The host's own `message` names the kind after the code (`write_not_applied (LegalHold) — <module sentence>`).
 - **Within version 3, the optional `runs` family (`fire`).** Additive: an optional family, so the version stays. A host without it fails a run that reaches a `fire`, naming the family. Its request carries `imported`, so a host can hold an imported function to its file's exports and leave a library's own neighbour reachable.
 
 - **Version 3, unchanged:** `trace.append` carries a recording option's places, addresses and kinds when the run's input asks for them (`RunInput.recording`, [run-trace.md](run-trace.md)); with none, its entries and requests are today's.
