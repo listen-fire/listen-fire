@@ -25,7 +25,7 @@ evertrace-[s:Signals WHERE s.Score >= 8 AND s.\`Discovered At\` >= since]->
 
 There is no default time window: an unbounded walk covers the whole corpus, so give the WHERE a \`Discovered At\` lower bound and a \`Score\` floor.
 
-Evertrace takes part of the WHERE itself and the rest is applied to what comes back, so the result is the same either way — only the amount fetched changes. What reaches Evertrace: \`Name\` (a partial match), \`Score\` (a floor), \`Country\`, \`City\`, \`Region\`, \`Gender\`, \`Age\`, \`Tags\`, and \`Source\`. \`Discovered At\` narrows what comes back. \`Age\` is a bucket over there — "Below 25", "25 to 29", through "Above 49". \`Tags\` carries two vocabularies: what the person is ("YC Alumni", "Big Tech experience", "Banking experience") and which event raised the signal ("New Company", "Stealth Position", "Left Position", "New Patent", "New Grant", "New Paper"). A WHERE naming values from one of them reaches Evertrace; one mixing both is applied to what comes back.
+Evertrace takes part of the WHERE itself and the rest is applied to what comes back, so the result is the same either way — only the amount fetched changes. A \`LIMIT\` stops the fetch early only when the WHERE is a \`Score\` lower bound (\`s.Score >= 7\`) or a \`Saved Search ==\` on its own. Evertrace answers any other test more loosely than the WHERE keeps, so the walk reads every page Evertrace answers and the engine keeps the first ones that pass. What reaches Evertrace: \`Name\` (a partial match), \`Score\` (a floor), \`Country\`, \`City\`, \`Region\`, \`Gender\`, \`Age\`, \`Tags\`, and \`Source\`. \`Discovered At\` narrows what comes back. \`Age\` is a bucket over there — "Below 25", "25 to 29", through "Above 49". \`Tags\` carries two vocabularies: what the person is ("YC Alumni", "Big Tech experience", "Banking experience") and which event raised the signal ("New Company", "Stealth Position", "Left Position", "New Patent", "New Grant", "New Paper"). A WHERE naming values from one of them reaches Evertrace; one mixing both is applied to what comes back.
 
 Below a signal, \`Experiences\` and \`Educations\` are the rows of the person's profile, each resolving one hop further to the \`Company\` or \`School\` Evertrace matched it to, when it matched one.
 
@@ -64,7 +64,7 @@ list-[e:Entries WHERE e.\`Added At\` >= since ORDER BY e.\`Added At\` DESC LIMIT
 }
 \`\`\`
 
-\`Added At\` is when the signal went onto the list, and it is the one thing Evertrace sorts entries by. Every other \`WHERE\` and \`ORDER BY\` runs over the list's entries once they arrive — the list is what bounds them, so a \`filter\` that calls \`ai\` over them is allowed here. A signal's \`List Entries\` reads the same memberships from the other end, and takes the same bracket.
+\`Added At\` is when the signal went onto the list, and it is the one thing Evertrace sorts entries by. Every \`WHERE\` and every other \`ORDER BY\` runs over the list's entries once they arrive, so the walk above reads the whole list and the engine keeps the newest five added since \`since\`. A signal's \`List Entries\` reads the same memberships from the other end, and takes the same bracket.
 
 Entries come back oldest first, so \`first\`, \`List.last\` and a bare \`LIMIT\` read them with no \`ORDER BY\`:
 

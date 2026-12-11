@@ -47,7 +47,7 @@ import {
   type EvertraceSignal,
 } from './api_client';
 import { EVERTRACE_MANIFEST } from './manifest';
-import { lookupSearchTerm, savedSearchOf, signalFilterFromWhere } from './filter';
+import { appliesWhereExactly, lookupSearchTerm, savedSearchOf, signalFilterFromWhere } from './filter';
 import { savedSearchFilter } from './saved_search';
 import {
   EVERTRACE_ROOT,
@@ -297,8 +297,8 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
           direction === 'desc' ? b.createdAt - a.createdAt : a.createdAt - b.createdAt,
         );
         // An ORDER BY on anything but `Added At` is the engine's to run, and the
-        // LIMIT goes with it (see `limitWithoutOrder`).
-        const cap = pushableEntryOrder(input.orderBy) ? input.limit : undefined;
+        // LIMIT goes with it, as it does under any WHERE (see `limitTaken`).
+        const cap = limitTaken(input, { inOrder: pushableEntryOrder(input.orderBy), exact: 'nothing' });
         return bounded(ordered, cap).map((entry) => listEntryPosition(entry));
       }
       case EVERTRACE_EXPERIENCE_COMPANY_EDGE: {
@@ -317,7 +317,7 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
         // full fetch — and takes the LIMIT with it.
         const signals = await pageThrough(
           (page, limit) => client.listSearchSignals(searchId, { page, limit }),
-          limitWithoutOrder(input),
+          limitTaken(input, { inOrder: input.orderBy === undefined, exact: 'nothing' }),
         );
         return signals.map((signal) => signalPosition(signal));
       }
@@ -338,9 +338,9 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
               sortBy: 'entry_created_at',
               sortOrder,
             }),
-          // The LIMIT rides along only when the sort above IS the hop's order;
-          // an ORDER BY on some other field leaves both to the engine.
-          pushableEntryOrder(input.orderBy) ? input.limit : undefined,
+          // The LIMIT rides along only when the sort above IS the hop's order
+          // and no WHERE is left for the engine to apply first.
+          limitTaken(input, { inOrder: pushableEntryOrder(input.orderBy), exact: 'nothing' }),
         );
         return entries.map((entry) => listEntryPosition(entry));
       }
@@ -368,11 +368,11 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
    *  and leaves the rest of the WHERE to the engine, so results are exact
    *  regardless of how much was pushed. None of these endpoints sorts, so an
    *  ORDER BY on a root collection means the engine orders — and the hop's
-   *  LIMIT stays with it (`limitWithoutOrder`). */
+   *  LIMIT stays with it (`limitTaken`). */
   private async rootCollection(input: GetRelatedInput): Promise<RelatedResult[]> {
     const client = await this.client();
     const where: Expression | undefined = input.where;
-    const cap = limitWithoutOrder(input);
+    const inOrder = input.orderBy === undefined;
 
     switch (input.fieldId) {
       case EVERTRACE_SIGNALS_COLLECTION: {
@@ -384,7 +384,7 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
         const filter = search === undefined ? own : { ...own, ...(await savedSearchFilter(client, search)).filter };
         const signals = await pageThrough(
           (page, limit) => client.listSignals({ filter, page, limit }),
-          cap,
+          limitTaken(input, { inOrder, exact: 'signal filter' }),
         );
         return signals.map((signal) => signalPosition(signal, search === undefined ? {} : { [EVERTRACE_SAVED_SEARCH_FIELD_ID]: search }));
       }
@@ -392,18 +392,18 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
         // `GET /searches` is unpaged — the whole set comes back and the hop's
         // LIMIT slices it here.
         const searches = await client.listSearches();
-        return bounded(searches, cap).map((search) => searchPosition(search));
+        return bounded(searches, limitTaken(input, { inOrder, exact: 'nothing' })).map((search) => searchPosition(search));
       }
       case EVERTRACE_LISTS_COLLECTION: {
         const lists = await client.listLists();
-        return bounded(lists, cap).map((list) => listPosition(list));
+        return bounded(lists, limitTaken(input, { inOrder, exact: 'nothing' })).map((list) => listPosition(list));
       }
       case EVERTRACE_COMPANIES_COLLECTION: {
         const search = lookupSearchTerm(where);
         const companies = await pageThrough(
           (page, limit) =>
             client.listCompanies({ page, limit, ...(search !== undefined ? { search } : {}) }),
-          cap,
+          limitTaken(input, { inOrder, exact: 'nothing' }),
         );
         return companies.map((company) => companyPosition(company));
       }
@@ -412,7 +412,7 @@ export class EvertraceAdapter extends BaseAdapter implements Adapter {
         const schools = await pageThrough(
           (page, limit) =>
             client.listEducations({ page, limit, ...(search !== undefined ? { search } : {}) }),
-          cap,
+          limitTaken(input, { inOrder, exact: 'nothing' }),
         );
         return schools.map((school) => schoolPosition(school));
       }
@@ -626,13 +626,16 @@ function entrySortOrder(orderBy: GetRelatedInput['orderBy']): 'asc' | 'desc' {
 
 /**
  * The LIMIT this fetch may take, per the contract on `GetRelatedInput.limit`:
- * a limit only travels alongside the sort it came with. A fetch that cannot
- * push the hop's ORDER BY returns the whole matching set and lets the engine
- * sort and slice it — n arbitrary rows sorted afterwards would answer a
- * different question.
+ * a limit only travels alongside the sort it came with, and only when the
+ * fetch applied the whole WHERE exactly. Otherwise the fetch returns the whole
+ * matching set and lets the engine filter, sort and slice it: n rows of a
+ * looser or unsorted set answer a different question.
  */
-function limitWithoutOrder(input: GetRelatedInput): number | undefined {
-  return input.orderBy === undefined ? input.limit : undefined;
+function limitTaken(
+  input: GetRelatedInput,
+  fetch: { inOrder: boolean; exact: 'signal filter' | 'nothing' },
+): number | undefined {
+  return fetch.inOrder && appliesWhereExactly(input.where, fetch.exact) ? input.limit : undefined;
 }
 
 // ── Paging ──────────────────────────────────────────────────────────────────

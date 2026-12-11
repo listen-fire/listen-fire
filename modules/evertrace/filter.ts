@@ -260,3 +260,78 @@ export function lookupSearchTerm(where: Expression | undefined): string | undefi
   }
   return undefined;
 }
+
+/**
+ * Whether a fetch answers exactly the records the engine's own test of this
+ * WHERE keeps, so a LIMIT can stop the fetch at n. A fetch that applies
+ * `nothing` exactly answers only an absent WHERE (a company or school search
+ * by `Name` is a partial match). The signal filter applies two tests
+ * exactly: a `Score` lower bound inside 1–10 (Evertrace's floor over its
+ * integer scale), and a `Saved Search ==` on its own (the walk stamps the
+ * search on what it finds; beside another test the search's filter replaces
+ * that test's). `Name` is a case-insensitive partial match, `Score ==` a
+ * floor, `Discovered At` bounds are whole days, `created_after` does not say
+ * whether it is strict, and the list fields and tags join two tests of one
+ * field with OR, so none of those is exact; an OR, a NOT or a computed
+ * value is not applied at all.
+ */
+export function appliesWhereExactly(where: Expression | undefined, exact: 'signal filter' | 'nothing'): boolean {
+  if (where === undefined) return true;
+  if (exact === 'nothing') return false;
+  const tests = andedTests(where);
+  if (tests === undefined) return false;
+  if (tests.some(isSavedSearchTest)) return tests.length === 1 && isSavedSearchTest(tests[0]!);
+  return tests.every(isExactScoreBound);
+}
+
+type Compare = Extract<Expression, { type: 'compare' }>;
+
+/** The comparisons an AND tree joins, or undefined when anything else is in it. */
+function andedTests(where: Expression): Compare[] | undefined {
+  if (where.type === 'compare') return [where];
+  if (where.type !== 'logical' || where.op !== 'and') return undefined;
+  const tests: Compare[] = [];
+  for (const operand of where.operands) {
+    const inner = andedTests(operand);
+    if (inner === undefined) return undefined;
+    tests.push(...inner);
+  }
+  return tests;
+}
+
+function isSavedSearchTest(test: Compare): boolean {
+  const field = propertyName(test.left);
+  return test.op === 'eq' && (field === EVERTRACE_SAVED_SEARCH_FIELD || field === EVERTRACE_SAVED_SEARCH_FIELD_ID) && typeof scalarOf(test.right) === 'string';
+}
+
+/** `Score >= n` or `Score > n` (either way round) whose floor lies inside 1–10,
+ *  where the floor sent is the bound itself. */
+function isExactScoreBound(test: Compare): boolean {
+  const { op } = test;
+  switch (op) {
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      const onLeft = propertyName(test.left);
+      const field = onLeft ?? propertyName(test.right);
+      const value = scalarOf(onLeft !== undefined ? test.right : test.left);
+      const lower = onLeft !== undefined ? op === 'gt' || op === 'gte' : op === 'lt' || op === 'lte';
+      const strict = op === 'gt' || op === 'lt';
+      if (field === undefined || !SCORE_NAMES.has(field) || !lower || typeof value !== 'number' || !Number.isFinite(value)) return false;
+      const floor = strict ? Math.floor(value) + 1 : Math.ceil(value);
+      return floor >= 1 && floor <= 10;
+    }
+    case 'eq':
+    case 'neq':
+    case 'contains':
+    case 'in':
+    case 'exists':
+    case 'within':
+      return false;
+    default: {
+      const unhandled: never = op;
+      return unhandled;
+    }
+  }
+}

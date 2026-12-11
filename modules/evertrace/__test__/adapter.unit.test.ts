@@ -1216,11 +1216,83 @@ describe('the Signals hop reaches Evertrace with the pushed filter', () => {
       ),
       limit: 5,
     });
+    // A whole day reaches Evertrace for `Discovered At`, looser than the
+    // engine's test, so the LIMIT stays with the engine and a full page is asked for.
     expect(listSignals).toHaveBeenCalledWith({
       filter: { score: '9', time_range: ['2026-08-01'] },
       page: 1,
-      limit: 5,
+      limit: 100,
     });
+  });
+
+  // Evertrace's `fullname` is a partial match: the newest two "Ada" signals are
+  // "Ada Lovelace" and "Adam Smith", and the two named exactly "Ada Byron" come after.
+  const byName = () => [
+    signal({ id: 'p1', firstName: 'Ada', lastName: 'Lovelace' }),
+    signal({ id: 'p2', firstName: 'Adam', lastName: 'Smith' }),
+    signal({ id: 'p3', firstName: 'Ada', lastName: 'Byron' }),
+    signal({ id: 'p4', firstName: 'Ada', lastName: 'Byron' }),
+  ];
+  const recordIds = (related: { position: { identity: { kind: string; recordId?: string } } }[]) =>
+    related.map((r) => r.position.identity.recordId);
+  const paging = (rows: EvertraceSignal[]) =>
+    jest.fn(async (input: { page?: number; limit?: number }) => {
+      const size = input.limit ?? 100;
+      const start = ((input.page ?? 1) - 1) * size;
+      return { data: rows.slice(start, start + size), meta: { page: input.page ?? 1, limit: size } };
+    });
+
+  it('reads past the LIMIT on a Name test, which Evertrace matches in part, so the exact two can be cut', async () => {
+    const listSignals = paging(byName());
+    const adapter = adapterWith(fakeClient({ listSignals }));
+    const related = await adapter.getRelated({
+      position: makeMetaPosition('evertrace'),
+      fieldId: 'Signals',
+      direction: 'outgoing',
+      where: compare('eq', property('Name'), value('Ada Byron')),
+      limit: 2,
+    });
+    expect(listSignals.mock.calls[0]?.[0]).toMatchObject({ limit: 100 });
+    expect(recordIds(related)).toEqual(expect.arrayContaining(['p3', 'p4']));
+  });
+
+  it('reads past the LIMIT on Score ==, which Evertrace reads as a floor', async () => {
+    const listSignals = paging([signal({ id: 'hi', score: 9 }), signal({ id: 'eight', score: 8 })]);
+    const related = await adapterWith(fakeClient({ listSignals })).getRelated({
+      position: makeMetaPosition('evertrace'),
+      fieldId: 'Signals',
+      direction: 'outgoing',
+      where: compare('eq', property('Score'), value(8)),
+      limit: 1,
+    });
+    expect(recordIds(related)).toContain('eight');
+  });
+
+  it('stops at the LIMIT on a Score lower bound, which Evertrace applies exactly', async () => {
+    const listSignals = paging(byName());
+    const related = await adapterWith(fakeClient({ listSignals })).getRelated({
+      position: makeMetaPosition('evertrace'),
+      fieldId: 'Signals',
+      direction: 'outgoing',
+      where: compare('gte', property('Score'), value(7)),
+      limit: 2,
+    });
+    expect(listSignals).toHaveBeenCalledTimes(1);
+    expect(listSignals.mock.calls[0]?.[0]).toMatchObject({ filter: { score: '7' }, limit: 2 });
+    expect(related).toHaveLength(2);
+  });
+
+  it('reads past the LIMIT on a list’s entries under a WHERE, which the entries fetch does not send', async () => {
+    const listListEntries = jest.fn(async (_listId: string, _options: { limit?: number; sortOrder?: string }) => ({ data: [listEntry({ id: 'e1' }), listEntry({ id: 'e2' })], meta: { page: 1, limit: 100 } }));
+    await adapterWith(fakeClient({ listListEntries })).getRelated({
+      position: at('List', 'lst-1', list()),
+      fieldId: 'Entries',
+      direction: 'outgoing',
+      where: compare('gte', property('Added At'), value('2026-08-01T00:00:00.000Z')),
+      orderBy: { fieldId: 'Added At', direction: 'desc' },
+      limit: 1,
+    });
+    expect(listListEntries.mock.calls[0]?.[1]).toMatchObject({ limit: 100, sortOrder: 'desc' });
   });
 
   it('sends a company Name filter as the lookup’s search term', async () => {
