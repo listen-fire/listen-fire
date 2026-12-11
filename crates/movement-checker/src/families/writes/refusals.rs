@@ -70,7 +70,7 @@ impl Checker<'_> {
     /// accepted with it) and `why` reads as a name already refused.
     fn refusal_record(&mut self, landed: &WriteLanded, target: &WriteTarget, handler: &RefusalHandler) -> Option<Ty> {
         if landed.into_run_graph {
-            self.report(codes::WRITE_REFUSAL_UNDECLARED, "a write into a graph this run built is never refused", handler.span);
+            self.report(codes::WRITE_REFUSAL_UNDECLARED, "a graph this run built declares no refusal, so this handler can never run; remove `else (why) { … }`", handler.span);
             return None;
         }
         let handle = landed.handle.as_ref()?;

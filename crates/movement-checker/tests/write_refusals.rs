@@ -121,7 +121,7 @@ fn a_handler_on_a_type_without_refusals_is_refused() {
 fn a_handler_on_a_write_into_the_runs_own_graph_is_refused() {
     let program = |write: &str| format!("node Pick {{\n  name: <text>\n}}\nfunction f() {{\n  g = node {{ picks: <Pick> order by arrival }}\n  {write}\n}}\n");
     let found = errors_in(&program("write g-[:picks]-> { name: \"Acme\" } else (why) { fail(why.Message) }"));
-    assert_eq!(said(&found), [("MOV_WRITE_REFUSAL_UNDECLARED", "a write into a graph this run built is never refused")], "{found:#?}");
+    assert_eq!(said(&found), [("MOV_WRITE_REFUSAL_UNDECLARED", "a graph this run built declares no refusal, so this handler can never run; remove `else (why) { … }`")], "{found:#?}");
     let found = errors_in(&program("write g-[:picks]-> { name: \"Acme\" }"));
     assert!(found.is_empty(), "{found:#?}");
 }
