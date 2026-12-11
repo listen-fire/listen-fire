@@ -92,6 +92,9 @@ struct World {
     lair: Vec<String>,
     /// Titles whose creation the world refuses.
     refused: Vec<String>,
+    /// Titles whose creation the world refuses as `LegalHold`, a kind a
+    /// note declares in `handler_resume`'s catalog.
+    held: Vec<String>,
     /// The notes with a comment on them, by id.
     commented: Vec<String>,
 }
@@ -199,6 +202,10 @@ impl Adapters for World {
                 let fields = call.args.get("fields").cloned().unwrap_or(Data::Null);
                 if fields.get("Title").and_then(Data::as_text).is_some_and(|title| self.refused.iter().any(|refused| refused == title)) {
                     return ready(Ok(AdapterReply::error("adapter_error", "the world refuses this note")));
+                }
+                if fields.get("Title").and_then(Data::as_text).is_some_and(|title| self.held.iter().any(|held| held == title)) {
+                    let fields = serde_json::Map::from_iter([("Rule".to_string(), json!("R-12"))]);
+                    return ready(Ok(AdapterReply::refused(WriteRefusal { kind: "LegalHold".into(), message: "Held for case C-7".into(), fields })));
                 }
                 let id = format!("{}-{}", record_type.to_lowercase(), self.calls.len());
                 if record_type == "Note" {
@@ -4174,5 +4181,154 @@ fn a_built_graph_judges_a_field_typed_by_an_alias_as_its_type_in_place() {
         let (place, alias) = (wrote_or_failed(&in_place, &body), wrote_or_failed(&aliased, &body));
         assert_eq!(alias, place, "{what}");
         assert_eq!(place.is_err(), what == "a wrong kind", "{what}: {place:?}");
+    }
+}
+
+// ── a run paused inside a write's refusal handler (0.17.1) ──
+
+/// A refusal handler is its write's one branch, `b0`: a run that parks in
+/// it resumes there, the refused write behind it, never sent again.
+mod handler_resume {
+    use super::*;
+
+    /// The world's catalog, a note declaring the refusal `LegalHold { Rule }`.
+    fn catalog() -> String {
+        let at = r#""supportsInPlaceUpdate": true,"#;
+        assert!(CATALOG.contains(at));
+        CATALOG.replacen(at, &format!(r#"{at} "refusals": {{ "Note": [{{ "kind": "LegalHold", "fields": {{ "Rule": "text" }} }}] }},"#), 1)
+    }
+
+    fn input(source: &str) -> RunInput {
+        super::input(source).catalog(Catalog::from_json(&catalog()).unwrap())
+    }
+
+    fn clean(source: &str) {
+        let problems: Vec<Problem> = check(source, &Catalog::from_json(&catalog()).unwrap(), LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+        assert_eq!(problems, vec![], "{source}");
+    }
+
+    /// The module calls that name the note `title`, of any method.
+    fn naming(world: &World, title: &str) -> usize {
+        world.calls.iter().filter(|(_, args)| format!("{args:?}").contains(&format!("{title:?}"))).count()
+    }
+
+    /// The `createRecord` calls that make the note `title`.
+    fn creates(world: &World, title: &str) -> usize {
+        world.calls.iter().filter(|(method, args)| method == "createRecord" && args.get("fields").and_then(|f| f.get("Title")).and_then(Data::as_text) == Some(title)).count()
+    }
+
+    /// The run of `source`, the world refusing a note titled "held", parked
+    /// on its one timer.
+    fn parked(source: &str) -> (TimerPark, World, Parks) {
+        clean(source);
+        let (mut world, mut parks) = (World { held: vec!["held".into()], ..World::default() }, Parks::default());
+        let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(source))).unwrap();
+        assert!(matches!(parked, Outcome::Parked(_)), "{parked:?}");
+        assert_eq!(parks.timers.len(), 1, "{:?}", parks.timers.iter().map(|t| &t.address).collect::<Vec<_>>());
+        let timer = parks.timers.pop().unwrap();
+        (timer, world, parks)
+    }
+
+    /// `timer` woken, the run going on against the same world.
+    fn woken(source: &str, timer: &TimerPark, world: &mut World, parks: &mut Parks) -> Outcome {
+        block_on(resume(&mut Hosts::new().adapters(world).store(parks), &input(source), &timer.state, Wake::Timer)).unwrap()
+    }
+
+    /// The handler holds a closure written in it and `why` across the park.
+    const HANDLED: &str = "  write game-[:notes]-> { Title: \"held\" } else (why) {\n    tag = (s: <text>) => { return \"${s}!\" }\n    await sleep(1h)\n    write game-[:notes]-> { Title: tag(why.Kind) }\n  }\n  write game-[:notes]-> { Title: \"after\" }\n";
+
+    #[test]
+    fn a_run_paused_in_a_handler_resumes_there_and_does_not_resend() {
+        let source = movement("", HANDLED);
+        let (timer, mut world, mut parks) = parked(&source);
+        assert_eq!(timer.address, "s0.b0.s1");
+        assert_eq!(creates(&world, "held"), 1);
+        let before = world.calls.len();
+        let state = plain(&timer.state);
+        assert_eq!(declared(&state, "why"), json!({ "at": [4, 49], "type": { "field": { "kind": "dict", "of": "json", "shape": { "Kind": { "kind": "enum", "options": ["LegalHold"] }, "Message": "text", "Rule": "text" } } } }), "{state}");
+        every_name_is_declared_as_the_checker_lists(&state, &source, &catalog());
+
+        let done = woken(&source, &timer, &mut world, &mut parks);
+        assert!(matches!(done, Outcome::Finished(_)), "{done:?}");
+        let resumed = World { calls: world.calls[before..].to_vec(), ..World::default() };
+        assert_eq!(naming(&resumed, "held"), 0, "no call for the refused write after the resume: {:?}", resumed.calls);
+        assert_eq!(creates(&world, "held"), 1, "the refused write was sent once");
+        assert_eq!(titles(&world), vec!["LegalHold!", "after"], "why.Kind and the closure survive the park; the run goes on after the write");
+    }
+
+    /// The members a saved state holds: a park in a handler adds none to a
+    /// park in an `if` arm.
+    #[test]
+    fn a_park_in_a_handler_saves_what_a_park_in_an_if_arm_saves() {
+        let keys = |state: &Json| -> Vec<String> { state.as_object().unwrap().keys().cloned().collect() };
+        let handled = plain(&parked(&movement("", HANDLED)).0.state);
+        let arm = movement("", "  if (monster.Name == \"Dragon\") {\n    tag = (s: <text>) => { return \"${s}!\" }\n    await sleep(1h)\n    write game-[:notes]-> { Title: tag(\"x\") }\n  }\n");
+        clean(&arm);
+        let (mut world, mut parks) = (World::default(), Parks::default());
+        assert!(matches!(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&arm))).unwrap(), Outcome::Parked(_)));
+        let in_arm = plain(&parks.timers.pop().unwrap().state);
+        assert_eq!(keys(&handled), keys(&in_arm));
+        assert_eq!(handled["version"], json!(4));
+    }
+
+    #[test]
+    fn a_bound_write_resumed_in_a_handler_that_finishes_is_absent() {
+        let body = "  n = write game-[:notes]-> { Title: \"held\" } else (why) {\n    await sleep(1h)\n  }\n  write game-[:notes]-> { Title: n?.Title ?? \"absent\" }\n";
+        let source = movement("", body);
+        let (timer, mut world, mut parks) = parked(&source);
+        assert_eq!(timer.address, "s0.b0.s0");
+        let done = woken(&source, &timer, &mut world, &mut parks);
+        assert!(matches!(done, Outcome::Finished(_)), "{done:?}");
+        assert_eq!(titles(&world), vec!["absent"]);
+        assert_eq!(creates(&world, "held"), 1);
+    }
+
+    /// One member of three refused, its handler parking: the others are not
+    /// run again, and the op finishes when the member does.
+    #[test]
+    fn a_handler_inside_map_resumes_in_its_member() {
+        let body = "  map([\"a\", \"held\", \"c\"], (t) => {\n    write game-[:notes]-> { Title: t } else (why) {\n      await sleep(1h)\n      write game-[:notes]-> { Title: \"${t} ${why.Kind}\" }\n    }\n  })\n  write game-[:notes]-> { Title: \"after\" }\n";
+        let source = movement("", body);
+        let (timer, mut world, mut parks) = parked(&source);
+        assert_eq!(timer.address, "s0.c0.i1.s0.b0.s0");
+        assert_eq!(titles(&world), vec!["a"], "members run one at a time: the third waits for the second");
+        let done = woken(&source, &timer, &mut world, &mut parks);
+        assert!(matches!(done, Outcome::Finished(_)), "{done:?}");
+        assert_eq!(titles(&world), vec!["a", "held LegalHold", "c", "after"]);
+        assert_eq!((creates(&world, "a"), creates(&world, "held"), creates(&world, "c")), (1, 1, 1), "no member's write sent twice");
+    }
+
+    #[test]
+    fn a_handler_that_pauses_twice_resumes_twice() {
+        let body = "  write game-[:notes]-> { Title: \"held\" } else (why) {\n    k = why.Rule\n    await sleep(1h)\n    write game-[:notes]-> { Title: \"first ${k}\" }\n    await sleep(1h)\n    write game-[:notes]-> { Title: \"second ${why.Kind}\" }\n  }\n  write game-[:notes]-> { Title: \"after\" }\n";
+        let source = movement("", body);
+        let (first, mut world, mut parks) = parked(&source);
+        assert_eq!(first.address, "s0.b0.s1");
+        let again = woken(&source, &first, &mut world, &mut parks);
+        assert!(matches!(again, Outcome::Parked(_)), "{again:?}");
+        let second = parks.timers.pop().unwrap();
+        assert_eq!(second.address, "s0.b0.s3");
+        let done = woken(&source, &second, &mut world, &mut parks);
+        assert!(matches!(done, Outcome::Finished(_)), "{done:?}");
+        assert_eq!(titles(&world), vec!["first R-12", "second LegalHold", "after"]);
+        assert_eq!(creates(&world, "held"), 1);
+    }
+
+    /// The text the run is read against no longer handles the refusal: no
+    /// code is known to be behind the run, and the resume refuses the
+    /// address rather than run the write again.
+    #[test]
+    fn a_run_parked_in_a_handler_whose_text_lost_the_handler_does_not_resume_there() {
+        let source = movement("", HANDLED);
+        let (timer, mut world, mut parks) = parked(&source);
+        let parsed = |source: &str| crate::program::parse(source).unwrap().program;
+        let still = |source: &str| crate::still_runs::still_runs(&parsed(source), &Default::default(), &crate::still_runs::Parked { function: Some("m"), state: &timer.state.0 });
+        assert!(!still(&source).past.is_empty(), "the handler's first statement is behind the run");
+        let lost = movement("", "  write game-[:notes]-> { Title: \"held\" }\n  write game-[:notes]-> { Title: \"after\" }\n");
+        assert_eq!(still(&lost).past, vec![], "nothing is known to be behind the run");
+        let before = world.calls.len();
+        let refused = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &super::input(&lost), &timer.state, Wake::Timer)).unwrap();
+        assert!(matches!(refused, Outcome::Failed(_)), "{refused:?}");
+        assert_eq!(world.calls.len(), before, "nothing was sent: {:?}", &world.calls[before..]);
     }
 }

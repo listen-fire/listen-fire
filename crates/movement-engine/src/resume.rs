@@ -30,7 +30,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use movement_parser::ast::{CallStatement, CombinatorArms, CombinatorExpression, CombinatorKind, MovementDeclaration, RValue, Statement, TraversalBlock};
+use movement_parser::ast::{CallStatement, CombinatorArms, CombinatorExpression, CombinatorKind, MovementDeclaration, RValue, RefusalHandler, Statement, TraversalBlock};
 use movement_parser::catalog::types::CatalogSnapshot;
 
 use crate::bindings::{Binding, Closure, Declared, Edge, Handle, InstanceBinding, Landed, Node, Scope};
@@ -455,7 +455,14 @@ impl Run<'_> {
             };
             return Ok((Rc::new(body), stmt_address.branch(index), body_path));
         }
-        Err(runtime(format!("resume: address descends 'branch' into a '{}' statement (parked '{parked}')", statement_kind(container))))
+        // A write's handler is its one branch; the write itself never runs
+        // again: the refusal it met is behind the run.
+        if index == 0
+            && let Some((handler, body_path)) = refusal_handler_of(container, container_path)
+        {
+            return Ok((Rc::new(handler.body.clone()), stmt_address.branch(0), body_path));
+        }
+        Err(runtime(format!("resume: address descends 'branch' {index} into a '{}' statement (parked '{parked}')", statement_kind(container))))
     }
 
     /// The collection op a member frame names, in its statement: written
@@ -636,7 +643,17 @@ impl Run<'_> {
             }
             return self.continue_after(parent).await.map(Completion::Done);
         }
-        // An `if` arm: block-scoped, transparent to `return`.
+        // A bound write whose handler ran to its end binds its name absent,
+        // as a run that never parked binds it (`assign`); then its statement
+        // is done.
+        if let (Flow::FellThrough, Some(name)) = (&flow, bound_write_name(container)) {
+            Run::bind_refused(name, &parent.scope);
+            if let Statement::Assign(assign) = container.as_ref() {
+                self.assigned(assign, &parent.scope);
+            }
+        }
+        // An `if` arm, or a write's handler: block-scoped, transparent to
+        // `return`.
         if let Flow::Returned = flow {
             let value = child.resolve_own(RETURN_SLOT).unwrap_or_else(null_slot);
             parent.scope.declare(RETURN_SLOT, value);
@@ -1539,6 +1556,28 @@ pub(crate) fn combinator_of(statement: &Statement, path: &str) -> Option<(Combin
     }
 }
 
+/// The refusal handler of a write the statement is (`write … else (why) { … }`)
+/// or binds (`d = write …`, `return write …`), with its body's AST path: the
+/// write's one branch, `b0`.
+pub(crate) fn refusal_handler_of<'a>(statement: &'a Statement, path: &str) -> Option<(&'a RefusalHandler, String)> {
+    let (write, write_path) = match statement {
+        Statement::Write(statement) => (&statement.write, format!("{path}/write")),
+        Statement::Assign(movement_parser::ast::AssignStatement { value: RValue::Write { write }, .. })
+        | Statement::Return(movement_parser::ast::ReturnStatement { value: RValue::Write { write }, .. }) => (write, format!("{path}/value/write")),
+        _ => return None,
+    };
+    write.refused.as_ref().map(|handler| (handler, format!("{write_path}/refused/body")))
+}
+
+/// The name a bound write binds: its own, or a `return`'s slot.
+fn bound_write_name(statement: &Statement) -> Option<&str> {
+    match statement {
+        Statement::Assign(assign) if matches!(assign.value, RValue::Write { .. }) => Some(&assign.name),
+        Statement::Return(ret) if matches!(ret.value, RValue::Write { .. }) => Some(RETURN_SLOT),
+        _ => None,
+    }
+}
+
 /// `fanOutBlockOf`: the traversal block a fan-out statement runs, with its
 /// AST path.
 fn fan_out_block_of<'a>(statement: &'a Statement, path: &str) -> Option<(&'a TraversalBlock, String)> {
@@ -1590,6 +1629,7 @@ fn step_name(kind: char) -> &'static str {
 fn statement_kind(statement: &Statement) -> &'static str {
     match statement {
         Statement::Import(_) => "import",
+        Statement::Assign(assign) if matches!(assign.value, RValue::Write { .. }) => "write",
         Statement::Assign(_) => "assign",
         Statement::Shape(_) => "shape",
         Statement::Type(_) => "type",

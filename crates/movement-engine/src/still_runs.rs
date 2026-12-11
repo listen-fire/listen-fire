@@ -4,7 +4,7 @@
 //!
 //! The run's position is walked from the outermost body inward, a level per
 //! body. A level is entered once while every step down to it is a plain
-//! statement, an `if` arm or a call: the statements before the one the run is
+//! statement, an `if` arm, a write's refusal handler or a call: the statements before the one the run is
 //! in have run and will not run again, unless something that can still run
 //! re-enters the code they are in. So are an `if`'s conditions and the arms
 //! it did not take, where the run is in one of its arms: the `if` ran once
@@ -271,6 +271,15 @@ fn descend<'p>(text: &Text<'p>, entry: Function, state: &Js) -> Option<Position<
                 _ if crate::resume::combinator_of(statement, "").is_some() => {
                     levels.push(level(None));
                     break;
+                }
+                // A write's refusal handler, its one branch: entered once,
+                // as an `if` arm is. Any other branch of a write is none.
+                _ if child == 0
+                    && let Some((handler, path)) = crate::resume::refusal_handler_of(statement, &format!("{body}/{index}")) =>
+                {
+                    levels.push(level(None));
+                    (statements, body) = (handler.body.as_slice(), path);
+                    step += 2;
                 }
                 _ => return None,
             },
@@ -997,6 +1006,26 @@ mod tests {
         let still = written(&source, state).still_runs();
         assert_eq!(still.past, vec![]);
         assert!(still.names.contains("helper") && still.names.contains("b"), "{:?}", still.names);
+    }
+
+    /// `m` writes `msg` and handles a refusal: a first statement in the
+    /// handler (line 5), then the one the run parks in.
+    const HANDLER: &str = "function m(msg: <inbox-[:message]->>) {\n  a = 1\n  write msg { subject: \"x\" } else (why) {\n    k = why.Kind\n    await sleep(1h)\n  }\n  b = 2\n}\n";
+
+    #[test]
+    fn a_wait_inside_a_refusal_handler_makes_the_handlers_earlier_statements_past() {
+        let state = json!({ "version": 4, "address": "s1.b0.s1", "bindingName": null, "scopeChain": [] });
+        let still = written(&program(HANDLER), state).still_runs();
+        assert_eq!(still.past, vec![root(4, 3), root(6, 5)]);
+        assert!(still.names.contains("b"), "{:?}", still.names);
+    }
+
+    #[test]
+    fn a_write_has_no_branch_but_its_handler() {
+        for (source, address) in [(program(HANDLER), "s1.b1.s0"), (program(&HANDLER.replace(" else (why) {\n    k = why.Kind\n    await sleep(1h)\n  }", "")), "s1.b0.s1")] {
+            let state = json!({ "version": 4, "address": address, "bindingName": null, "scopeChain": [] });
+            assert_eq!(written(&source, state).still_runs().past, vec![], "{address}: {source}");
+        }
     }
 
     #[test]

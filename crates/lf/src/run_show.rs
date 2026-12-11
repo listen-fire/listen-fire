@@ -375,7 +375,12 @@ fn trace_line(entry: &Js, cut: &mut bool) -> String {
             None => format!("return from {}", get("callee")),
         },
         "write" => {
-            let mut line = format!("write {}", get("outcome"));
+            // A refusal the program handled is a failed write that says so,
+            // by the kind its module gave (docs/contracts/run-trace.md).
+            let mut line = match member("refused") {
+                Some(kind) => format!("write refused ({})", plain(kind)),
+                None => format!("write {}", get("outcome")),
+            };
             // The graph the run built that it went into: its binding, then
             // each edge walked (`bag/entries`).
             if let Some(into) = member("into") {
@@ -576,6 +581,36 @@ mod tests {
             "  main:10  write not_landed into h",
             "  main:11  block map: 48 landings (20 recorded)",
             "  values left out of 2 steps (the run's value budget was spent)",
+        ]
+        .join("\n");
+        assert!(shown.contains(&expected), "{shown}");
+    }
+
+    /// A handled refusal is traced under every recording option: with none it
+    /// has no place, so its line leads with no file; at `values` it carries
+    /// the module's error, after a colon. A refusal no handler took is a
+    /// failed write, as before.
+    #[test]
+    fn runs_show_prints_a_handled_refusal() {
+        let trace = Js::parse(
+            r#"[{"kind":"write","outcome":"failed","refused":"LegalHold"},
+             {"kind":"recording","traceVersion":2,"level":"values","files":[{"file":"sha256:aa","path":null}]},
+             {"kind":"write","outcome":"failed","refused":"LegalHold","error":{"value":"Remote adapter error for method \"updateRecord\": write_not_applied (LegalHold) — Held for case C-7"},"address":"s0","place":{"file":"sha256:aa","line":6,"col":3}},
+             {"kind":"write","outcome":"failed","error":{"value":"Remote adapter error for method \"updateRecord\": write_not_applied (LegalHold) — Held for case C-7"},"address":"s1","place":{"file":"sha256:aa","line":9,"col":3}}]"#.as_bytes(),
+        )
+        .unwrap();
+        let mut run = run();
+        if let Js::Obj(fields) = &mut run {
+            fields.insert("file".into(), Js::str("main"));
+            fields.insert("trace".into(), trace);
+        }
+        let shown = text(&run, &typed());
+        let expected = [
+            "trace (4):",
+            "  write refused (LegalHold)",
+            "  recording: values",
+            "  main:6  write refused (LegalHold): \"Remote adapter error for method \\\"updateRecord\\\": write_not_applied (LegalHold) — Held for case C-7\"",
+            "  main:9  write failed: \"Remote adapter error for method \\\"updateRecord\\\": write_not_applied (LegalHold) — Held for case C-7\"",
         ]
         .join("\n");
         assert!(shown.contains(&expected), "{shown}");

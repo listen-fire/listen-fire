@@ -105,6 +105,7 @@ Beside the state, a host records why a leaf waits. The core owns three reasons: 
 
 ## Changes
 
+- **Version 4, unchanged (0.17.1):** a `b0` step may enter a write's refusal handler (`write d { … } else (why) { … }`, bound or not), as a `b` step enters an `if` arm: `s0.b0.s1` is the handler's second statement, and `why` is an ordinary binding of the handler's scope. A resume there never sends the write again. No member is added; no earlier engine wrote a `b` step into a write, so no saved state changes meaning.
 - **Version 4, unchanged:** `declared` on a held name's descriptor and `heldTypes` on the state, so a resume can check the run by the types its values had when it parked. Optional: a state without them is checked as before, and a name rebuilt from it carries none, so the next park writes no `heldTypes`.
 - **Version 4, unchanged:** `recordedValueBytes`, the bytes of recorded step values the run had spent ([run-trace.md](run-trace.md)), so a resumed segment's value budget is the run's. Optional: a state without it spent none.
 - **Version 4 (0.14, `lazy` retired).** `lazy` is retired for a closure, and the engine no longer keeps a walk to run at each read: a version 4 state holds no `lazyWalk` descriptor and no node edge of kind `deferred`. A version 3 reader would read version 4 exactly; the version moved because a version 3 state may hold a kept walk, which a 0.14 engine cannot run. It reads a version 3 state as version 4 when it holds none, and refuses one holding a kept walk by name, before anything is rehydrated.

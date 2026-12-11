@@ -1711,8 +1711,7 @@ impl Run<'_> {
                 if let Flow::Returned = self.assign(&assign.name, &assign.value, scope, at, path).await? {
                     return Ok(Flow::Returned);
                 }
-                scope.mark_declared(&assign.name, Declared::at(scope.written_in(), assign.span.start));
-                self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: recorder.admitted(scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound))) });
+                self.assigned(assign, scope);
                 if let Some(bound) = entry.as_ref().and(scope.resolve(&assign.name)) {
                     self.enter(entry, &[bound]).await?;
                 }
@@ -1835,6 +1834,18 @@ impl Run<'_> {
         }
     }
 
+    /// An assignment's name, once bound: declared at its place, and traced.
+    pub(crate) fn assigned(&self, assign: &ast::AssignStatement, scope: &Rc<Scope>) {
+        scope.mark_declared(&assign.name, Declared::at(scope.written_in(), assign.span.start));
+        self.record_with(|recorder| TraceEntry::Assign { name: assign.name.clone(), value: recorder.admitted(scope.resolve(&assign.name).and_then(|bound| recorder.value(&bound))) });
+    }
+
+    /// A bound write whose refusal handler finished: its name holds absent,
+    /// no trail, as a `match` that found nothing.
+    pub(crate) fn bind_refused(name: &str, scope: &Scope) {
+        scope.declare(name, Binding::Value(ValueBinding { value: Js::Null, trail: None, many: false }));
+    }
+
     /// `declareAssign`: `name = <right-hand side>`, `return` binding into
     /// the slot the grammar cannot spell. `path` is the statement's.
     /// `Returned` only where a write's refusal handler returned.
@@ -1857,7 +1868,7 @@ impl Run<'_> {
                         if let Flow::Returned = self.refusal_handler(handler, &refusal, scope, at, &format!("{write_path}/refused/body")).await? {
                             return Ok(Flow::Returned);
                         }
-                        scope.declare(name, Binding::Value(ValueBinding { value: Js::Null, trail: None, many: false }));
+                        Run::bind_refused(name, scope);
                     }
                 }
             }

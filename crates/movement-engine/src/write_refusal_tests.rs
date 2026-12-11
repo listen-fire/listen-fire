@@ -372,7 +372,6 @@ fn a_handled_refusal_s_entry_is_exactly_this() {
     let entry = |recording| run(body, recording, first_update(legal_hold)).write_entries().into_iter().next().cloned().expect("a write entry");
     assert_eq!(entry(None), json!({ "kind": "write", "outcome": "failed", "refused": "LegalHold" }));
     let mut values = entry(Some("values"));
-    println!("{values}");
     assert!(values["place"]["file"].as_str().is_some_and(|file| file.starts_with("sha256:")), "{values}");
     values["place"]["file"] = json!("sha256:…");
     assert_eq!(

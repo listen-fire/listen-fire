@@ -182,6 +182,7 @@ impl Walk {
             (&"target", rest) => self.target(&write.target, rest),
             (&"uniqueBy", rest) => self.unique_by(&write.unique_by, rest),
             (&"fields", rest) => self.fields(&write.fields, rest),
+            (&"refused", rest) => self.statements(&write.refused.as_ref()?.body, rest.strip_prefix(&["body"])?),
             _ => None,
         }
     }
