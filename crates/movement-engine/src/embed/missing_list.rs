@@ -23,11 +23,13 @@ fn catalog() -> Catalog {
                 "Mark": { "properties": { "Items": tags, "Inner": { "kind": "record", "position": { "kind": "position", "position": "Depth" } } }, "edges": {} },
                 "Depth": { "properties": { "Marks": tags }, "edges": {} },
                 "Owner": { "properties": { "Name": "text" }, "edges": { "Pick": { "target": "Book", "holds": "one" } } },
-                "Note": { "properties": { "Data": { "kind": "maybeAbsent", "of": "json" } }, "edges": {} }
+                "Note": { "properties": { "Data": { "kind": "maybeAbsent", "of": "json" } }, "edges": {} },
+                "Case": { "properties": { "Extra": { "kind": "record", "position": { "kind": "position", "position": "Mark" } } }, "edges": {} }
             },
             "collections": {
                 "Book": { "target": "Book", "readable": false, "listenable": true, "delivery": "connection" },
                 "Owner": { "target": "Owner", "readable": false, "listenable": true, "delivery": "connection" },
+                "Case": { "target": "Case", "readable": false, "listenable": true, "delivery": "connection" },
                 "Books": { "target": "Book" },
                 "Notes": { "target": "Note" }
             },
@@ -514,4 +516,44 @@ fn a_walk_back_to_a_record_whose_arrival_could_not_read_a_field_reads_it_afresh(
     let body = "  y = x-[:Again]->\n  write store-[:Books]-> { Title: \"T\", Tags: [...y.Tags, \"n\"] }\n";
     let tags = |written: Vec<(String, Json)>| written.into_iter().map(|(_, fields)| fields["Tags"].clone()).collect::<Vec<_>>();
     assert_eq!(arrived(body, book_arrival(Cell::Missing, true, &["Tags"])).map(tags), Ok(vec![json!(["n"])]));
+}
+
+/// A delivery, judged and then run, as a host takes it: the listen's judge
+/// decides whether the arrival fires, and the run it fires reads the same
+/// arrival. A list left out of a record the arrival holds (`x.Extra.Items`)
+/// is the empty list to both: the judge fires on `count(…) == 0`, and the
+/// run counts none. A list the module answered is judged and read as it is.
+#[test]
+fn a_delivery_with_a_list_left_out_of_a_held_record_fires_and_runs_on_the_empty_list() {
+    let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Case]->>) {\n  write store-[:Notes]-> { Data: count(x.Extra.Items) }\n}\nlisten to store-[x:Case WHERE count(x.Extra.Items) == 0]-> fire m\n";
+    let found = listens(source, &catalog(), LANGUAGE_VERSION).unwrap();
+    assert_eq!(found.len(), 1, "{:?}", check(source, &catalog(), LANGUAGE_VERSION));
+    let delivered = |extra: Data| -> (ListenVerdict, Option<Json>) {
+        let fields = Data::map([("Extra", extra)]);
+        let planned = PlanArrival {
+            edge: "Case".into(),
+            key: None,
+            landing: ArrivedRecord { record_type: Some("Case".into()), fields: Data::to_json(&fields), unknown: Vec::new() },
+            parents: Vec::new(),
+            taken_applied: false,
+            scoped: false,
+        };
+        let none = PluginAnswers::default();
+        let verdict = found[0].judge(&planned, Judging { now_ms: 0.0, answers: &none });
+        if verdict != ListenVerdict::Fires {
+            return (verdict, None);
+        }
+        let arrival = Arrival::new("shelf", "Case", Landing::new("Case", fields).id("c1"));
+        let input = RunInput::new(source, arrival, "2026-12-10T12:00:00.000Z").function("m").catalog(catalog());
+        let mut shelf = Shelf { stamp: None, read_record: None, cell: Cell::Missing, calls: Vec::new() };
+        let outcome = block_on(run(&mut Hosts::new().adapters(&mut shelf), &input)).unwrap();
+        assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        let written = shelf.calls.iter().find(|(method, _)| method == "createRecord").map(|(_, args)| args.get("fields").map_or(Json::Null, Data::to_json));
+        (verdict, written)
+    };
+    let inner = || ("Inner", Data::map(Vec::<(&str, Data)>::new()));
+    assert_eq!(delivered(Data::map([inner()])), (ListenVerdict::Fires, Some(json!({ "Data": 0.0 }))));
+    assert_eq!(delivered(Data::map([("Items", Data::Null), inner()])), (ListenVerdict::Fires, Some(json!({ "Data": 0.0 }))));
+    let (verdict, written) = delivered(Data::map([("Items", Data::List(vec![Data::text("i")])), inner()]));
+    assert_eq!((matches!(verdict, ListenVerdict::Skips { .. }), written), (true, None));
 }
