@@ -5509,7 +5509,7 @@ mod tests {
 
     #[test]
     fn a_statement_keyword_bound_as_a_name_is_reserved() {
-        let words = "ai, all, and, await, Boolean, callback, coalesce, contains, count, Currency, Date, DateTime, delete, Dict, edge, else, end, exists, export, extract, extractOne, fail, false, File, filter, fire, first, function, if, import, in, Json, link, List, listen, map, members, movement, not, null, Number, only, or, race, reduce, refresh, return, run, shape, sleep, sort, Text, then, true, unlink, until, Url, write";
+        let words = "ai, all, and, await, Boolean, callback, coalesce, contains, count, Currency, Date, DateTime, delete, Dict, edge, else, end, exists, export, extract, extractOne, fail, false, File, filter, fire, first, function, if, import, in, Json, link, List, listen, map, members, movement, not, null, Number, only, or, race, reduce, refresh, return, shape, sleep, sort, Text, then, true, unlink, until, Url, write";
         assert_eq!(
             error("function m() {\n  link = 1\n}\n"),
             json!({ "message": format!("'link' starts a statement, so it can't be a name: call the value something else, such as `theLink`, here and where it is read. Words that can't be names: {words}"), "loc": { "line": 2, "col": 3 } })

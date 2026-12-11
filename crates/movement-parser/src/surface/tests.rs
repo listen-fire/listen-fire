@@ -258,7 +258,6 @@ fn namespaces() {
         ("Text.slug(t)", "TEXT.SLUG(t)"),
         ("Text.pairs(r)", "TEXT.PAIRS(r)"),
         ("Json.stringify(v)", "TEXT.SERIALISE(v, \"JSON\")"),
-        ("Text.includes(x, \"pdf\")", "x CONTAINS \"pdf\""),
         ("Number.abs(n)", "ABS(n)"),
         ("Number.round(n)", "ROUND(n)"),
         ("Number.floor(n)", "FLOOR(n)"),
@@ -290,7 +289,6 @@ fn namespaces() {
         ("List.compact(a, b)", "MULTI(a, b)"),
         ("List.groupBy(xs, (x) => x.k)", "GROUPBY(xs, (x) => x.k)"),
         ("List.keyBy(xs, (x) => x.k)", "KEYBY(xs, (x) => x.k)"),
-        ("List.includes(xs, v)", "v IN xs"),
         ("List.distinct(xs)", "LIST.DISTINCT(xs)"),
         ("Dict.keys(d)", "DICT.KEYS(d)"),
         ("Dict.values(d)", "DICT.VALUES(d)"),
@@ -312,6 +310,15 @@ fn namespaces() {
             assert_eq!(found.len(), 1, "{written}: {found:?}");
             assert!(found[0].edits.is_none() && found[0].message.starts_with(&format!("the retired spelling `{}`", written.split('(').next().unwrap())), "{written}: {found:?}");
         }
+    }
+    // A retired membership test reads into the tree its call does; whether
+    // the side that holds is text or a list decides the call, which only the
+    // checker can tell, so the parser fixes neither.
+    for (call, retired) in [("Text.includes(x, \"pdf\")", "x CONTAINS \"pdf\""), ("List.includes(xs, v)", "v IN xs")] {
+        assert_eq!(lowered(call), lowered(retired), "{call} vs {retired}");
+        let found = findings(retired);
+        assert_eq!(found.len(), 1, "{retired}: {found:?}");
+        assert!(found[0].edits.is_none() && !found[0].safe, "{retired}: {found:?}");
     }
     // A text key stays an index: `d.k` is a field read, which on a record
     // answers where `AT(d, "k")` refused. A non-primary object is grouped,
@@ -635,5 +642,5 @@ fn membership_inside_walk_brackets_is_the_call() {
     }
     // Outside walk brackets the two retirements read as one family.
     assert_eq!(findings("x CONTAINS \"pdf\"")[0].message, "the retired spelling `CONTAINS` is written `Text.includes(t, v)` for text and `List.includes(xs, v)` for a list");
-    assert_eq!(findings("v IN xs")[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` outside walk brackets");
+    assert_eq!(findings("v IN xs")[0].message, "the retired spelling `IN` is written `List.includes(xs, v)` for a list and `Text.includes(t, v)` for text");
 }
