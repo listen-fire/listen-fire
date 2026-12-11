@@ -122,3 +122,56 @@ test('an unknown choice inside a multiple select write, or in a parameter type W
     await fake.stop();
   }
 });
+
+// A value computed at run time reaches Airtable unchecked (the checker holds only
+// a literal to the base's choices): Airtable refuses the choice it has not got,
+// the module declares that refusal, and the program handles it. Here a lead's
+// `Phase` offers the choices a company's `Stage` has, so the line checks clean;
+// a choice added to `Phase` since (Airtable's `typecast`, seeded below) is the
+// value the base then refuses.
+test('an unknown select option is refused as UnknownOption and handled', async () => {
+  const { dir, fake } = await connected();
+  try {
+    const post = (path: string, body: unknown) => fetch(`${fake.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const phase = { id: 'fldPhase', name: 'Phase', type: 'singleSelect', options: { choices: [{ id: 'selOpen', name: 'Open' }, { id: 'selWon', name: 'Won' }] } };
+    const made = await post('/airtable/control/create-table', { baseId: 'appTEST001', table: { id: 'tblLEADS', name: 'Leads', primaryFieldId: 'fldLead', fields: [{ id: 'fldLead', name: 'Lead', type: 'singleLineText' }, phase] } });
+    assert.equal(made.status, 200);
+    assert.equal((await post('/airtable/v0/appTEST001/tblLEADS', { fields: { Lead: 'Zed', Phase: 'Lost' }, typecast: true })).status, 200);
+
+    writeFileSync(
+      join(dir, 'movements/tag.mvt'),
+      `${HEAD}
+function tag(run: <manual-[:Invocations]->>) {
+  crm-[lead:Leads]-> {
+    write crm-[:Companies]-> {
+      Name: "Acme"
+      Stage: lead.Phase ?? "Open"
+    } else (why) {
+      write crm-[:Companies]-> {
+        Name: "Refused"
+        Notes: "\${why.Field}: \${why.Option}"
+      }
+    }
+  }
+}
+
+listen to manual-[:Invocations]-> fire tag
+`,
+    );
+    const checked = lfSync(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    const ran = lfSync(dir, 'run', 'tag', '--json');
+    assert.equal(ran.code, 0, ran.out);
+    const stored = JSON.stringify(await fake.json('/airtable/v0/appTEST001/tblCOMPANIES'));
+    assert.match(stored, /Refused/);
+    assert.match(stored, /Stage: Lost/);
+    assert.doesNotMatch(stored, /Acme/, 'the refused write left no row');
+    const runId = /"runId":\s*"([^"]+)"/.exec(ran.out)?.[1];
+    assert.ok(runId, ran.out);
+    const shown = lfSync(dir, 'runs', 'show', runId);
+    assert.match(shown.out, /write refused \(UnknownOption\)/);
+  } finally {
+    await fake.stop();
+  }
+});

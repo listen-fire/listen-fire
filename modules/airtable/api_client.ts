@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CredentialRefusedError } from '@listen-fire/module-kit/adapter_protocol';
 import { RetriesExhaustedError, isPolicyRefusal, isRead, retryingFetch, type RetryFetchOptions } from '@listen-fire/module-kit/retry_fetch';
-import { WriteMayHaveAppliedError, WriteNotAppliedError } from '@listen-fire/module-kit/write_outcome';
+import { WriteMayHaveAppliedError, WriteNotAppliedError, WriteRefusedError } from '@listen-fire/module-kit/write_outcome';
 
 import { logger } from '@listen-fire/engine/public/log';
 import { Queue } from '@listen-fire/engine/public/queue';
@@ -41,6 +41,48 @@ export class AirtableRequestError extends Error {
     super(message);
     this.name = 'AirtableRequestError';
   }
+}
+
+/** Airtable's refusal of a select value that is none of the field's choices
+ *  (`typecast` is not set, so it will not make one). Only the client's record
+ *  writes know which table it was for, so they turn it into a refusal. */
+const UNKNOWN_SELECT_OPTION = 'INVALID_MULTIPLE_CHOICE_OPTIONS';
+
+class UnknownSelectOptionAnswer extends WriteNotAppliedError {
+  constructor(
+    message: string,
+    readonly airtableMessage: string,
+    options: { status: number },
+  ) {
+    super(message, options);
+  }
+}
+
+function unknownSelectOptionMessage(body: string): string | undefined {
+  try {
+    const { error } = JSON.parse(body) as { error?: { type?: unknown; message?: unknown } };
+    if (error?.type !== UNKNOWN_SELECT_OPTION) return undefined;
+    return typeof error.message === 'string' ? error.message : '';
+  } catch {
+    return undefined;
+  }
+}
+
+/** The first select field of `fields` whose written value is none of the
+ *  field's choices, and that value: worked out from the table's schema, never
+ *  from the words of Airtable's message. */
+function unknownSelectOption(table: { fields: readonly { id: string; name: string; type?: string; options?: unknown }[] }, fields: Record<string, unknown>): { Field: string; Option: string } | undefined {
+  for (const [key, value] of Object.entries(fields)) {
+    const meta = table.fields.find((f) => f.id === key || f.name === key);
+    if (meta?.type !== 'singleSelect' && meta?.type !== 'multipleSelects') continue;
+    const choices = (meta.options as { choices?: { name?: unknown }[] } | undefined)?.choices;
+    if (!Array.isArray(choices)) continue;
+    const names = new Set(choices.map((c) => c.name));
+    const written = Array.isArray(value) ? value : [value];
+    const option = written.find((w): w is string => typeof w === 'string' && !names.has(w));
+    if (option !== undefined) return { Field: meta.name, Option: option };
+  }
+  return undefined;
 }
 
 async function bodyText(response: Response): Promise<string> {
@@ -376,10 +418,15 @@ class AirtableAPIClient {
       }
       if (response.status >= 400) {
         logger.info({ status: response.status, refreshedAt: this.refreshedAt });
-        const message = `Airtable answered HTTP ${response.status} (${response.statusText}) to ${method} ${url.pathname}: ${await bodyText(response)}`;
+        const answered = await response.text().catch(() => '');
+        const message = `Airtable answered HTTP ${response.status} (${response.statusText}) to ${method} ${url.pathname}: ${answered.slice(0, 300)}`;
         if (!write) throw new AirtableRequestError(response.status, message);
         // Airtable checks a write whole before it changes anything, so a refusal (4xx) applied none of it; the
         // retry helper has already stopped any transient answer, which leaves only a status that does not say.
+        if (response.status === 422) {
+          const airtableMessage = unknownSelectOptionMessage(answered);
+          if (airtableMessage !== undefined) throw new UnknownSelectOptionAnswer(`${message}; the write was not applied`, airtableMessage, { status: response.status });
+        }
         if (response.status < 500) throw new WriteNotAppliedError(`${message}; the write was not applied`, { status: response.status });
         throw new WriteMayHaveAppliedError(`${message}; the write may have been applied`, { status: response.status });
       }
@@ -433,12 +480,29 @@ class AirtableAPIClient {
     tableId: string;
     fields: Record<string, unknown>;
   }) {
-    return this.fetch({
-      route: `/v0/${baseId}/${tableId}`,
-      method: 'POST',
-      body: { fields },
-      responseValidator: recordResponseParser,
-    });
+    return this.refusingUnknownOption({ baseId, tableId, fields }, () =>
+      this.fetch({
+        route: `/v0/${baseId}/${tableId}`,
+        method: 'POST',
+        body: { fields },
+        responseValidator: recordResponseParser,
+      }),
+    );
+  }
+
+  /** Turns Airtable's refusal of an unknown select option into a refusal a
+   *  program may handle, when the table's schema says which field and option
+   *  it was; otherwise the write stays a plain write that was not applied. */
+  private async refusingUnknownOption<T>(write: { baseId: string; tableId: string; fields: Record<string, unknown> }, send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (e) {
+      if (!(e instanceof UnknownSelectOptionAnswer)) throw e;
+      const table = (await this.listTables({ baseId: write.baseId }).catch(() => [])).find((t) => t.id === write.tableId);
+      const found = table === undefined ? undefined : unknownSelectOption(table, write.fields);
+      if (found === undefined) throw e;
+      throw new WriteRefusedError({ kind: 'UnknownOption', message: e.airtableMessage || e.message, fields: found }, { cause: e, status: e.status });
+    }
   }
 
   async updateRecord({
@@ -452,12 +516,14 @@ class AirtableAPIClient {
     recordId: string;
     fields: Record<string, unknown>;
   }) {
-    return this.fetch({
-      route: `/v0/${baseId}/${tableId}/${recordId}`,
-      method: 'PATCH',
-      body: { fields },
-      responseValidator: recordResponseParser,
-    });
+    return this.refusingUnknownOption({ baseId, tableId, fields }, () =>
+      this.fetch({
+        route: `/v0/${baseId}/${tableId}/${recordId}`,
+        method: 'PATCH',
+        body: { fields },
+        responseValidator: recordResponseParser,
+      }),
+    );
   }
 
   async getRecord({

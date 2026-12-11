@@ -458,8 +458,27 @@ export function airtableRoutes(store: EntityStore): Router {
     return Object.fromEntries(Object.entries(cells).map(([key, value]) => [nameById.get(key) ?? key, value]));
   };
 
+  // Airtable refuses a select value that is none of the field's choices
+  // unless `typecast` is set (then it makes the choice): a 422, applying none
+  // of the write.
+  const unknownChoice = (baseId: string, tableId: string, body: { fields?: Record<string, unknown>; typecast?: unknown }): string | undefined => {
+    if (body.typecast === true) return undefined;
+    const table = store.get(SVC, `table:${baseId}`, tableId)?.data as { fields?: { id: string; name: string; type?: string; options?: { choices?: { name: string }[] } }[] } | undefined;
+    for (const [key, value] of Object.entries(body.fields ?? {})) {
+      const field = table?.fields?.find((f) => f.id === key || f.name === key);
+      if ((field?.type !== 'singleSelect' && field?.type !== 'multipleSelects') || field.options?.choices === undefined) continue;
+      const names = new Set(field.options.choices.map((c) => c.name));
+      const missing = (Array.isArray(value) ? value : [value]).find((v) => typeof v === 'string' && !names.has(v));
+      if (missing !== undefined) return missing as string;
+    }
+    return undefined;
+  };
+  const refuseUnknownChoice = (choice: string) => ({ error: { type: 'INVALID_MULTIPLE_CHOICE_OPTIONS', message: `Insufficient permissions to create new select option ""${choice}""` } });
+
   // Create record
   r.post('/v0/:baseId/:tableId', (req, res) => {
+    const unknown = unknownChoice(req.params.baseId, req.params.tableId, req.body ?? {});
+    if (unknown !== undefined) return res.status(422).json(refuseUnknownChoice(unknown));
     const id = `rec${store.nextId(SVC, `record:${req.params.baseId}:${req.params.tableId}`)}`;
     store.create(
       SVC,
@@ -480,6 +499,8 @@ export function airtableRoutes(store: EntityStore): Router {
     const record = store.get(SVC, key, req.params.recordId);
     if (!record) return res.status(404).json({ error: 'Not found' });
     const { baseId, tableId } = req.params;
+    const unknown = unknownChoice(baseId, tableId, req.body ?? {});
+    if (unknown !== undefined) return res.status(422).json(refuseUnknownChoice(unknown));
     const fields = { ...byFieldName(baseId, tableId, record.data.fields as Record<string, unknown>), ...byFieldName(baseId, tableId, req.body.fields || {}) };
     store.update(SVC, key, req.params.recordId, { ...record.data, fields });
     res.json({ id: req.params.recordId, fields });

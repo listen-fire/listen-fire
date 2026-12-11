@@ -103,3 +103,24 @@ test('a record search by formula answers the records it holds for: fields by nam
     await close();
   }
 });
+
+test('a select value that is no choice is refused 422 on create and update, unless typecast is set', async () => {
+  const { baseUrl, close } = await bootApp((store) => {
+    store.create('airtable', 'base', { id: 'appS', name: 'Sales' }, 'appS');
+    store.create('airtable', 'table:appS', { id: 'tblD', name: 'Deals', primaryFieldId: 'fldName', fields: [{ id: 'fldName', name: 'Name', type: 'singleLineText' }, { id: 'fldStage', name: 'Stage', type: 'singleSelect', options: { choices: [{ id: 'selOpen', name: 'Open' }] } }, { id: 'fldTags', name: 'Tags', type: 'multipleSelects', options: { choices: [{ id: 'selHot', name: 'Hot' }] } }] }, 'tblD');
+  });
+  const patch = (url: string, body: unknown) => fetch(url, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const refused = await post(`${baseUrl}/v0/appS/tblD`, { fields: { Name: 'Acme', Stage: 'Lost' } });
+    assert.equal(refused.status, 422);
+    assert.deepEqual(await refused.json(), { error: { type: 'INVALID_MULTIPLE_CHOICE_OPTIONS', message: 'Insufficient permissions to create new select option ""Lost""' } });
+    assert.equal(((await (await fetch(`${baseUrl}/v0/appS/tblD`)).json()) as { records: unknown[] }).records.length, 0, 'a refused create leaves no row');
+
+    const open = (await (await post(`${baseUrl}/v0/appS/tblD`, { fields: { fldName: 'Acme', fldStage: 'Open' } })).json()) as { id: string };
+    assert.equal((await patch(`${baseUrl}/v0/appS/tblD/${open.id}`, { fields: { fldTags: ['Hot', 'Cold'] } })).status, 422, 'a multiple select, by field id');
+    assert.equal((await patch(`${baseUrl}/v0/appS/tblD/${open.id}`, { fields: { Stage: 'Lost' } })).status, 422, 'an update, by name');
+    assert.equal((await patch(`${baseUrl}/v0/appS/tblD/${open.id}`, { fields: { Stage: 'Lost' }, typecast: true })).status, 200, 'typecast makes the choice');
+  } finally {
+    await close();
+  }
+});

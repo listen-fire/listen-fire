@@ -859,6 +859,12 @@ export async function describeBase(input: {
   };
 }
 
+export const UNKNOWN_OPTION_REFUSAL = {
+  kind: 'UnknownOption',
+  description: 'The select field has no such option.',
+  fields: { Field: { kind: 'string' }, Option: { kind: 'string' } },
+} as const;
+
 /** A TABLE's node: its fields, and an edge per link field. Both `describe` (by
  *  name) and the walk (by path) land here, so the two can never state
  *  different facts about the same table. */
@@ -905,6 +911,10 @@ async function tableDescriptor(input: {
     references,
     // A table's rows are removed by `deleteRecord`.
     deletable: true,
+    // A select value computed at run time may be none of the field's choices
+    // (the checker only holds a literal to them); Airtable refuses it unless
+    // `typecast` is set.
+    refusals: [UNKNOWN_OPTION_REFUSAL],
     // P2: native uniqueness is never invented for Airtable — identity is
     // the TG layer's concern via author-defined constraints.
     uniquenessConstraints: undefined,
