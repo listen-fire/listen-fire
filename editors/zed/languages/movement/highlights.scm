@@ -22,6 +22,7 @@
 
 (function_declaration name: (_) @function)
 (listen_declaration function: (_) @function)
+(fire_statement function: (_) @function)
 (listen_declaration channel: (_) @variable.special)
 (node_declaration name: (_) @type)
 (node_declaration base: (_) @type)
@@ -29,9 +30,15 @@
 (node_field name: (_) @property)
 (type_declaration name: (_) @type)
 (parameter name: (_) @variable.parameter)
+; `s: <Thesis> = …` declares a variable the way a parameter does; its type is
+; coloured with the other types, below.
+(assignment left: (_) @variable.parameter type: (type_marker))
+; The name a refused write hands its refusal: `else (why) { … }`.
+(write_expression refusal: (identifier) @variable.parameter)
 (import_specifier alias: (_) @variable.special)
 (import_source) @keyword
 (connect_expression adapter: (_) @variable.special)
+(adapter_name) @variable.special
 (connect_expression credential: (_) @variable.special)
 
 ; ── expressions ──
@@ -57,6 +64,7 @@
 ((type_name (identifier) @type.builtin)
   (#any-of? @type.builtin "text" "number" "boolean" "date" "datetime" "duration" "file" "json" "any" "list" "url" "email"))
 (edge_type channel: (_) @variable.special)
+(edge_type field: (_) @property)
 
 ; ── keywords and operators ──
 
@@ -66,16 +74,16 @@
   "function" "movement"
   "listen" "to" "fire"
   "if" "else" "return"
-  "write" "connect" "using" "await"
+  "write" "connect" "using" "await" "match" "new"
   "link" "unlink" "delete"
   "unique" "by" "order"
   "WHERE" "ORDER" "BY" "ASC" "DESC" "LIMIT" "FUZZY"
-  "AND" "OR" "NOT" "CONTAINS" "IN" "IS"
+  "AND" "OR" "NOT" "CONTAINS" "IN" "IS" "WITHIN"
 ] @keyword
 
 [
   "=" "==" "!=" "<=" ">=" "+" "-" "*" "/" "%"
-  "&&" "||" "!" "?" "=>" "..."
+  "&&" "||" "??" "?." "!" "?" "=>" "..."
 ] @operator
 
 (binary_expression operator: ["<" ">"] @operator)
