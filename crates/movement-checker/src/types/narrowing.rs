@@ -167,7 +167,7 @@ fn choice_proof(op: FilterOperator, left: &Expression, right: &Expression, equal
     let equal = match op {
         FilterOperator::Eq => equal,
         FilterOperator::Neq => !equal,
-        _ => return None,
+        FilterOperator::Contains | FilterOperator::Gt | FilterOperator::Gte | FilterOperator::Lt | FilterOperator::Lte | FilterOperator::Exists | FilterOperator::In | FilterOperator::Within => return None,
     };
     [(left, right), (right, left)].into_iter().find_map(|(read, other)| {
         let Expression::Static { value: StaticValue::String(text) } = other else { return None };

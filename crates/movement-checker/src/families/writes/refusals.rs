@@ -19,7 +19,7 @@ use movement_parser::catalog::types::{Composite, FieldType, JsMap, RefusalSchema
 use crate::checker::Checker;
 use crate::codes;
 use crate::scope::{ScopeId, Symbol, SymbolKind};
-use crate::types::declared::{declared_root_position, record_instance};
+use crate::types::declared::record_instance;
 use crate::types::position::{InstanceRef, Position, display_name_of};
 use crate::types::scope_env::SymbolTypes;
 
@@ -119,7 +119,7 @@ impl Checker<'_> {
     fn why_position(&mut self, kinds: &[RefusalSchema], handler: &RefusalHandler) -> Option<Position> {
         let members: Vec<Position> = kinds
             .iter()
-            .filter_map(|kind| {
+            .map(|kind| {
                 let properties: JsMap<SchemaFieldType> = [
                     ("Kind".to_string(), FieldType::Composite(Composite::Enum { options: vec![kind.kind.clone()], open: None })),
                     ("Message".to_string(), FieldType::Scalar(Scalar::Text)),
@@ -129,7 +129,8 @@ impl Checker<'_> {
                 .collect();
                 let symbol = self.scopes.add_symbol(Symbol::new(kind.kind.clone(), SymbolKind::Shape, handler.name_span));
                 self.nodes.build(symbol);
-                declared_root_position(&record_instance(&kind.kind, properties, symbol))
+                // The record type's one position, keyed by the kind, is its root.
+                Position::record(record_instance(&kind.kind, properties, symbol), kind.kind.clone())
             })
             .collect();
         crate::types::unions::join_positions(&members.iter().collect::<Vec<_>>()).map(|joined| joined.position)
