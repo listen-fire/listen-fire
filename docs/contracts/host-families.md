@@ -876,7 +876,10 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
 ## Changes
 
 - **Version 3, still: a refusal on an adapter failure.** `HostErrorDetail` gains an optional `code` and `refusal`; absent, the failure reads as before. Every host does the same three things, and the host never decides whether a refusal reaches a handler (the engine does):
-  - **It copies** the module's `code`, and from a refusal its `kind`, the module's own sentence (`message`) and its `fields`.
+  - **It copies** the module's `code`, and from a refusal its `kind`, the module's own sentence (`message`) and its `fields`. Which hosts copy the `code` of which failure:
+    - the `lf` host and the TypeScript host over the wire copy it from every failed module answer;
+    - the TypeScript host in process copies it from a write error (the kit's classes, or a subclass of them), and keeps the `code` member of any other error as it did;
+    - the embedding entry copies it only for a refusal (`AdapterReply::refused`); a plain `AdapterReply::error` has no `code`.
   - **It hands on one shape**: `{ "kind": "LegalHold", "message": "Held for case C-7", "fields": { "caseId": "C-7" } }`, with `fields` always an object (`{}` when the module sent none).
   - **It drops** a refusal that is not an object or whose `kind` is not non empty text, so the failure is a plain write not applied; and `fields` that is not an object becomes `{}`.
 
