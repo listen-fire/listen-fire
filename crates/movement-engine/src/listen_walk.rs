@@ -93,7 +93,7 @@ impl Run<'_> {
             let mut distinct = BTreeSet::new();
             let mut next = Vec::new();
             'paths: for (scope, cursor) in &paths {
-                let room = stop_at.map(|n| StopAt { more: n - distinct.len(), seen: &distinct, hop });
+                let room = stop_at.map(|n| StopAt { more: n - distinct.len(), seen: &distinct, hop: Some(hop) });
                 let fetched = self.walk_until(cursor, &step, scope, &span, room).await.map_err(Stop::Thrown)?;
                 for landed in fetched.into_iter().filter(|landed| of_member(hop, &landed.position())) {
                     // Counted by the record it is: two paths may land on one.
@@ -139,20 +139,29 @@ impl Run<'_> {
 /// does not hold, each counted once. A record an earlier path landed on
 /// takes no room, so converging paths never stop a fetch short; nor does one
 /// of another member of a union than `hop` watches, which the walk drops.
+/// A run's own walk stops where its LIMIT is met (`StopAt::kept`): no hop of
+/// a plan, nothing seen before.
 #[derive(Clone, Copy)]
 pub(crate) struct StopAt<'a> {
     pub more: usize,
     pub seen: &'a BTreeSet<String>,
-    pub hop: &'a PlanHop,
+    pub hop: Option<&'a PlanHop>,
 }
 
 impl StopAt<'_> {
-    /// Whether `kept` holds the records it waits for.
+    /// Once a fetch has kept `n` records.
+    pub(crate) fn kept(n: usize) -> StopAt<'static> {
+        static NONE_SEEN: BTreeSet<String> = BTreeSet::new();
+        StopAt { more: n, seen: &NONE_SEEN, hop: None }
+    }
+
+    /// Whether `kept` holds the records it waits for. Counting a record
+    /// once, it never stops before `kept` holds `more` rows.
     pub(crate) fn reached(&self, kept: &[Rc<Landed>]) -> bool {
         let fresh: BTreeSet<String> = kept
             .iter()
             .map(|landed| landed.position())
-            .filter(|position| of_member(self.hop, position))
+            .filter(|position| self.hop.is_none_or(|hop| of_member(hop, position)))
             .map(|position| record_of(&position))
             .filter(|record| !self.seen.contains(record))
             .collect();

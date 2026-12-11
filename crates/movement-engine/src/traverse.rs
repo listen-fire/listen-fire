@@ -43,8 +43,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use movement_parser::ast::{PathHead, PathRoot, TraversalBlock};
-use movement_parser::catalog::types::{FieldType, InstanceSchema, JsMap};
-use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, FilterOperator, TraversalStep};
+use movement_parser::catalog::types::{Direction, EdgeCapability, FieldType, InstanceSchema, JsMap, Scalar};
+use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, FilterOperator, OrderDirection, TraversalStep};
 use serde_json::Value as Json;
 
 use crate::address::Address;
@@ -544,12 +544,7 @@ impl MemberGate {
 /// `source_applies_where`): an edge the catalog does not describe declares
 /// nothing it filters by, so the engine filters, and limits.
 fn source_applies_where(from: &Landed, step: &EdgeStep, where_: &Expression, substitutions: &[Substitution<'_>]) -> bool {
-    let Some(schema) = from.read.graph.schema.as_ref() else { return false };
-    let declared = match record_type(&from.position()) {
-        Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), &c.target)),
-        _ => from.read_as().and_then(|type_| schema.positions.get(&type_)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), &e.target))),
-    };
-    let Some((capability, target)) = declared else { return false };
+    let Some((schema, capability, target)) = declared_edge(from, step) else { return false };
     let held = |leaf: &Expression| {
         substitutions.iter().find(|s| std::ptr::eq(s.leaf, leaf)).map(|s| match s.value {
             Js::Array(_) => Sent::List,
@@ -557,6 +552,51 @@ fn source_applies_where(from: &Landed, step: &EdgeStep, where_: &Expression, sub
         })
     };
     movement_checker::families::walks::source_applies_where(capability, where_, schema.positions.get(target), &held)
+}
+
+/// What the catalog declares of the edge a hop crosses off `from`: the
+/// collection off a system's root, else the edge on the type `from` is read
+/// as. Its schema, its capability and the type it lands on.
+fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceSchema, Option<&'s EdgeCapability>, &'s str)> {
+    let schema = from.read.graph.schema.as_ref()?;
+    let (capability, target) = match record_type(&from.position()) {
+        Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), c.target.as_str()))?,
+        _ => from.read_as().and_then(|type_| schema.positions.get(&type_)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), e.target.as_str())))?,
+    };
+    Some((schema, capability, target))
+}
+
+/// How many records a fetch the engine limits may keep before it pages no
+/// further, the walk's answer unchanged (its LIMIT, a stop point of N), or
+/// None where it reads every page. All of these must hold:
+///
+/// - the module pages (`paged`), so the engine sees each page;
+/// - the LIMIT was withheld from the module (`sent` holds none), so the
+///   engine is the one cutting;
+/// - the first N records the WHERE keeps, in the order the module pages
+///   them, are the N the engine would answer after reading everything. With
+///   no ORDER BY the engine keeps the module's order. With one, it must name
+///   the edge's declared natural order, field and direction (the checker's
+///   `gate_order` reads the same declaration), over a field the module and
+///   the engine order alike: a number, a date or a date and time, never
+///   absent (the engine puts an empty key last whatever the direction).
+///   Never text: a vendor may sort text by rules the engine does not share.
+fn early_stop(from: &Landed, step: &EdgeStep, paged: bool, sent: &[(String, Js)]) -> Option<usize> {
+    let cardinality = step.cardinality.as_ref()?;
+    let limit = cardinality.limit?.0;
+    if !paged || sent.iter().any(|(member, _)| member == "limit") || !(limit.is_finite() && limit >= 0.0) {
+        return None;
+    }
+    let Some(key) = cardinality.order_by.as_deref() else { return Some(limit as usize) };
+    let field = order_limit::order_key_property(Some(key))?;
+    let (schema, capability, target) = declared_edge(from, step)?;
+    let natural = capability?.natural_order.as_ref()?;
+    let direction = match cardinality.order_direction {
+        Some(OrderDirection::Desc) => Direction::Desc,
+        Some(OrderDirection::Asc) | None => Direction::Asc,
+    };
+    let ordered_alike = matches!(schema.positions.get(target)?.properties.get(field)?, FieldType::Scalar(Scalar::Number | Scalar::Date | Scalar::Datetime));
+    (natural.field == field && natural.direction == direction && ordered_alike).then_some(limit as usize)
 }
 
 /// The read wrapper's `landedSurfaceType`: what a hop off a typed position
@@ -865,7 +905,8 @@ impl Run<'_> {
                 shared = Some(pushdown.clone());
                 pushdown
             };
-            let kept = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at: None }, &at, span).await?;
+            let stop_at = early_stop(cursor, step, paged, &pushdown).map(StopAt::kept);
+            let kept = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at }, &at, span).await?;
             for landed in self.ordered(kept, step, &at, span).await? {
                 let mut aliases = aliases.clone();
                 if let Some(alias) = &step.alias {
@@ -1078,6 +1119,7 @@ impl Run<'_> {
             ));
         }
         let pushdown = self.pushdown_args(start, step, &read, scope, span).await?;
+        let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams, &pushdown).map(StopAt::kept));
         let kept = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
     }
@@ -1791,4 +1833,186 @@ mod tests {
 pub(crate) struct ScopedRead {
     pub edge: bool,
     pub field_only: bool,
+}
+
+/// A walk the engine limits over a module that pages stops early only where
+/// its answer is the one reading everything gives (`early_stop`): each row
+/// is run against a module that pages and against the same records answered
+/// in one call, and the pages it asked are counted.
+#[cfg(test)]
+mod paging_parity {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    use serde_json::{Value as Json, json};
+
+    use crate::env;
+    use crate::executor::{PendingRequest, Step};
+    use crate::js::Js;
+    use crate::unique::get;
+
+    /// Every collection lands on 1,000 items paged 100 at a time in the
+    /// order of `N` (ascending, as each declares), every tenth one kept by
+    /// `Keep`. `Named` declares its order on the text `Name`, which the
+    /// module pages in with case ignored; `Exact`'s
+    /// landing declares `Keep ==`, so a LIMIT with that WHERE is sent;
+    /// `Tied` holds 200 items to each `N`.
+    const CATALOG: &str = r#"{"adapters":{"crm":{"constructionArgs":[],"schemas":{"":{
+        "positions":{
+            "Item":{"properties":{"Id":"text","N":"number","Name":"text","Other":"number","Keep":"boolean"},"edges":{}},
+            "ExactItem":{"properties":{"Id":"text","N":"number","Name":"text","Other":"number","Keep":"boolean"},"edges":{},"propertyCapabilities":{"Keep":{"filterOperators":["eq"]}}},
+            "Group":{"properties":{"Id":"text"},"edges":{"Members":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}}}}
+        },
+        "collections":{
+            "Items":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "Named":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"Name","direction":"asc"}}},
+            "Tied":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "Exact":{"target":"ExactItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "Groups":{"target":"Group"}
+        },
+        "writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
+
+    const PAGE: usize = 100;
+
+    fn record(record_type: &str, id: &str, fields: Vec<(&str, Js)>) -> Js {
+        let identity = env::object_of(vec![("kind", Js::str("stable")), ("recordId", Js::str(id)), ("data", env::object_of(fields))]);
+        env::object_of(vec![("adapterType", Js::str("crm")), ("recordType", Js::str(record_type)), ("identity", identity)])
+    }
+
+    /// What `field` holds off the record `from` (its id; none at the root).
+    fn edge(field: &str, from: &str) -> Vec<Js> {
+        if field == "Groups" {
+            return ["g1", "g2"].iter().map(|id| record("Group", id, vec![("Id", Js::str(*id))])).collect();
+        }
+        let prefix = if field == "Members" { format!("{from}-") } else { String::new() };
+        let target = if field == "Exact" { "ExactItem" } else { "Item" };
+        (0..1000)
+            .map(|i| {
+                let n = if field == "Tied" { (i / 200) as f64 } else { i as f64 };
+                let id = format!("{prefix}i{i}");
+                record(target, &id, vec![
+                    ("Id", Js::str(id.clone())),
+                    ("N", Js::Number(n)),
+                    // A vendor's text order (case ignored) that is not the
+                    // engine's: past 500 the name is capitalised.
+                    ("Name", Js::str(format!("{} {i:04}", if i < 500 { "item" } else { "Item" }))),
+                    ("Other", Js::Number((999 - i) as f64)),
+                    ("Keep", Js::Bool(i % 10 == 0)),
+                ])
+            })
+            .collect()
+    }
+
+    /// `walk` as a block's head, run, against a module that pages or one
+    /// that answers in one call: the ids it returned, the pages asked of
+    /// each edge, and the trace's `block` entries.
+    fn run(walk: &str, paged: bool) -> (Vec<String>, BTreeMap<String, usize>, Vec<Json>) {
+        let source = format!("import {{ crm }} from adapters\nsrc = crm()\nfunction Go() {{\n  ids = {walk} {{\n    return c.Id\n  }}\n  return ids\n}}");
+        let input = json!({
+            "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
+            "now": "2026-12-11T12:00:00.000Z", "event": null, "movementName": "Go", "recordsReturned": true, "args": [],
+            "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(),
+        });
+        let methods = if paged { json!(["getRelated", "getFieldValue", "iterateRelated", "iterateRelatedPage"]) } else { json!(["getRelated", "getFieldValue"]) };
+        let positions: RefCell<BTreeMap<u64, Js>> = RefCell::default();
+        let pages: RefCell<BTreeMap<String, usize>> = RefCell::default();
+        let blocks = RefCell::new(Vec::new());
+        let serve = |request: &PendingRequest| match (request.family, request.method.as_str()) {
+            ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+            ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "crm", "methods": methods } }),
+            ("control.cancel", _) => json!({ "value": false }),
+            ("trace", "append") => {
+                let entries = request.args["entries"].as_array().cloned().unwrap_or_default();
+                blocks.borrow_mut().extend(entries.into_iter().filter(|e| e["kind"] == json!("block")));
+                json!({})
+            }
+            ("adapters", "call") => {
+                let handle = request.args["positionRef"].as_u64().unwrap();
+                if let Some(position) = request.args.get("position") {
+                    positions.borrow_mut().insert(handle, env::decode(position).unwrap());
+                }
+                let position = positions.borrow()[&handle].clone();
+                let args = env::decode(&request.args["args"]).unwrap();
+                let field = get(&args, "fieldId").to_js_string();
+                let from = crate::traverse::record_id(&position).to_js_string();
+                let result = match request.args["method"].as_str().unwrap() {
+                    "getRelated" => Js::array(edge(&field, &from).into_iter().map(|p| env::object_of(vec![("position", p)])).collect()),
+                    "iterateRelatedPage" => {
+                        let related = edge(&field, &from);
+                        let at = match get(&args, "cursor") {
+                            Js::Undefined => 0,
+                            cursor => cursor.to_js_string().parse::<usize>().unwrap(),
+                        };
+                        *pages.borrow_mut().entry(field.clone()).or_default() += 1;
+                        let next = if at + PAGE < related.len() { Js::str((at + PAGE).to_string()) } else { Js::Null };
+                        let items = related.into_iter().skip(at).take(PAGE).map(|p| env::object_of(vec![("position", p)])).collect();
+                        env::object_of(vec![("items", Js::array(items)), ("nextCursor", next)])
+                    }
+                    "getFieldValue" => get(&crate::traverse::position_data(&position), &field),
+                    other => panic!("unexpected {other}"),
+                };
+                json!({ "value": { "result": env::encode_plain(&result) } })
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        let mut segment = crate::begin(&input.to_string()).unwrap();
+        let mut step = segment.start().unwrap();
+        let mut outstanding = std::collections::VecDeque::new();
+        let done = loop {
+            match step {
+                Step::Done(done) => break done,
+                Step::Pending(pending) => {
+                    outstanding.extend(pending);
+                    let request = outstanding.pop_front().expect("a request to answer");
+                    let answer = crate::read_answer(&serve(&request).to_string()).unwrap();
+                    step = segment.answer(request.id, answer).unwrap();
+                }
+            }
+        };
+        let Ok(Js::Array(returned)) = env::decode(&done["result"]["returned"]) else { panic!("a list returned: {done}") };
+        let ids = returned.items().iter().map(Js::to_js_string).collect();
+        (ids, pages.into_inner(), blocks.into_inner())
+    }
+
+    fn ids(of: &[usize]) -> Vec<String> {
+        of.iter().map(|i| format!("i{i}")).collect()
+    }
+
+    #[test]
+    fn a_limited_walk_answers_what_reading_everything_answers_and_stops_only_where_that_is_sure() {
+        let all = 1000 / PAGE;
+        let rows: [(&str, &str, usize, &str); 10] = [
+            ("src-[c:Items WHERE c.Keep == true LIMIT 5]->", "Items", 1, "no ORDER BY: the module's order is kept"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Items", 1, "the natural order, a number, its direction"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N DESC LIMIT 5]->", "Items", all, "the natural order's field, the other direction"),
+            ("src-[c:Named WHERE c.Keep == true ORDER BY c.Name LIMIT 5]->", "Named", all, "the natural order is text"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.Other LIMIT 5]->", "Items", all, "another field"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N]->", "Items", all, "no LIMIT"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 500]->", "Items", all, "a LIMIT past the matches"),
+            ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Exact", all, "the LIMIT is sent: the module's to apply, unchanged"),
+            ("src-[c:Tied WHERE c.Keep == true ORDER BY c.N LIMIT 10]->", "Tied", 1, "ties straddle the cut and the next page"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 15]->", "Items", 2, "the LIMIT met on the second page"),
+        ];
+        for (walk, edge, asked, why) in rows {
+            let (paged, pages, _) = run(walk, true);
+            let (whole, _, _) = run(walk, false);
+            assert_eq!(paged, whole, "{why}: {walk}");
+            assert_eq!(pages.get(edge).copied().unwrap_or(0), asked, "{why}: {walk}");
+        }
+        assert_eq!(run(rows[0].0, true).0, ids(&[0, 10, 20, 30, 40]));
+        assert_eq!(run(rows[2].0, true).0, ids(&[990, 980, 970, 960, 950]));
+        assert_eq!(run(rows[4].0, true).0, ids(&[990, 980, 970, 960, 950]), "Other runs against N");
+        assert_eq!(run(rows[3].0, true).0, ids(&[500, 510, 520, 530, 540]), "the engine's text order puts the capitals first");
+    }
+
+    /// Two paths through a first hop: each path's fetch has its own count.
+    #[test]
+    fn each_path_through_a_first_hop_stops_at_its_own_limit() {
+        let walk = "src-[g:Groups]->-[c:Members WHERE c.Keep == true ORDER BY c.N LIMIT 5]->";
+        let (paged, pages, _) = run(walk, true);
+        let (whole, _, _) = run(walk, false);
+        assert_eq!(paged, whole);
+        assert_eq!(paged.len(), 10, "five off each group: {paged:?}");
+        assert_eq!(pages.get("Members"), Some(&2), "one page off each group");
+    }
 }
