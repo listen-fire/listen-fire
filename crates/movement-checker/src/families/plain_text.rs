@@ -13,7 +13,7 @@ use movement_parser::lowering::expression::{Expression, ListElement, ObjectMembe
 use crate::codes;
 use crate::diagnostic::Diagnostic;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
-use crate::types::field::{OptionMisfit, PlainTextMisfit, Ty, absence_misfit, coalesce_type, may_be_list, option_misfit, plain_text_misfit, spell_type, strip_absent, unbranded, union_members, unwrap_list, value_union};
+use crate::types::field::{OptionMisfit, PlainTextMisfit, Ty, absence_misfit, absent_member_misfit, coalesce_type, may_be_list, option_misfit, plain_text_misfit, spell_type, strip_absent, unbranded, union_members, unwrap_list, value_union};
 
 /// The type of a written text where `target` is taken: the option it is one
 /// of, a date where `dates` (a write's date field takes a written date), or
@@ -170,6 +170,8 @@ impl crate::checker::Checker<'_> {
             // Only text is refused here: any other value meets the place's own fit.
             PlainTextMisfit::Date => Some(Met::Refused(refusal(plain_text_misfit(&typed, target)?))),
             PlainTextMisfit::Option => match option_misfit(&typed, target) {
+                // A list of choices with an absent member is no `<Stage[]>`, as it is no `<text[]>`: the place's own fit says so.
+                None if absent_member_misfit(&typed, target).is_some() => Some(Met::Typed { refused: Vec::new(), typed }),
                 None => Some(Met::Fits),
                 Some(OptionMisfit::PlainText) => Some(Met::Refused(refusal(PlainTextMisfit::Option))),
                 Some(OptionMisfit::Choices(lacked)) => Some(Met::Refused(lacked_choices_refusal(&format!("{} {}{}", taker.takes, spell_type(target), taker.after), &lacked, target, (raw, span)))),

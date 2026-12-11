@@ -166,6 +166,15 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("o", "\"Seed\" | \"Series A\"", true),
     ("o", "\"Seed\" | \"Series A\" | null", false),
     ("[\"Seed\"]", "(\"Seed\" | \"Series A\")[]", false),
+    // A list of text choices holding `null` is refused as a list of text is.
+    ("[\"a\", null]", "text[]", true),
+    ("[\"Seed\", null]", "S[]", true),
+    ("[\"Seed\", null]", "S2[]", true),
+    ("[\"Seed\", null]", "(\"Seed\" | \"Series A\")[]", true),
+    ("[\"Seed\", null]", "(S | null)[]", false),
+    ("[\"Seed\", null]", "(S2 | null)[]", false),
+    ("[\"Seed\", null]", "(\"Seed\" | \"Series A\" | null)[]", false),
+    ("[\"Seed\", \"Series A\"]", "S[]", false),
     // An option.
     ("\"Seed\"", "S", false),
     ("\"Bogus\"", "S", true),
