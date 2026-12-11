@@ -1198,7 +1198,7 @@ impl Run<'_> {
                         "type the parameter by records of the one connection the listen is on",
                     )));
                 }
-                one_of = ast::TypeRef { graph: graph.clone(), position: None, hops_raw: Some(String::new()), field: None, span: union.span };
+                one_of = ast::TypeRef { graph: graph.clone(), position: None, hops_raw: Some(String::new()), field: None, nullable: None, span: union.span };
                 &one_of
             }
             // The host named a callee as the entry: no check can see which

@@ -73,6 +73,11 @@ export interface TypeRef {
    * Only a variable's type is written so.
    */
   field?: string;
+  /**
+   * `<number | null>`: the value may be absent. Set only on a parameter, a
+   * return and a typed variable.
+   */
+  nullable?: true;
   span: Span;
 }
 
@@ -1431,7 +1436,7 @@ export function typeNameOf(type: ParamTypeRef | undefined): TypeRef | undefined 
 
 /** A parameter's written type in its surface spelling, without the brackets. */
 export function spellParamType(type: ParamTypeRef): string {
-  if (!('kind' in type)) return `${type.graph}${type.hopsRaw ?? ''}${type.field !== undefined ? `.${type.field}` : ''}`;
+  if (!('kind' in type)) return `${type.graph}${type.hopsRaw ?? ''}${type.field !== undefined ? `.${type.field}` : ''}${type.nullable ? ' | null' : ''}`;
   if (type.kind === 'union') return type.members.map((member) => `${member.graph}${member.hopsRaw ?? ''}`).join(' | ');
   return spellValueType(type);
 }

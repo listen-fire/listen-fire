@@ -500,7 +500,8 @@ pub fn spell_param_type(type_: &ParamTypeRef) -> String {
 /// A named type as written, without the brackets.
 fn spell_type_ref(reference: &movement_parser::ast::TypeRef) -> String {
     let field = reference.field.as_ref().map_or_else(String::new, |field| format!(".{field}"));
-    format!("{}{}{field}", reference.graph, reference.hops_raw.as_deref().unwrap_or(""))
+    let absent = if reference.nullable == Some(true) { " | null" } else { "" };
+    format!("{}{}{field}{absent}", reference.graph, reference.hops_raw.as_deref().unwrap_or(""))
 }
 
 /// `spellValueType`.

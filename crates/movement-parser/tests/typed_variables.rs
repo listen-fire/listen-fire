@@ -72,9 +72,9 @@ fn a_typed_variable_named_with_a_statement_word_is_refused_for_its_name() {
 }
 
 /// `| null` after a union of records on a variable's type is refused naming
-/// the variable as well as the parameter, and the fallback.
+/// the form that works (one record type) and the fallback.
 #[test]
-fn a_variable_s_type_that_may_be_absent_is_refused_naming_the_fallback() {
+fn a_union_of_records_that_may_be_absent_is_refused_naming_the_remedies() {
     let message = refused("s: <crm-[:A]-> | crm-[:B]-> | null> = x");
-    assert!(message.contains("typed variable") && message.contains("??"), "{message}");
+    assert!(message.contains("<crm-[:A]-> | null>") && message.contains("??"), "{message}");
 }

@@ -59,6 +59,10 @@ pub struct TypeRef {
     /// type is written so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
+    /// `<number | null>`: the value may be absent. Set only on a parameter,
+    /// a return and a typed variable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nullable: Option<bool>,
     pub span: Span,
 }
 

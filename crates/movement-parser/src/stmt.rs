@@ -289,7 +289,9 @@ struct MarkerOptions {
 }
 
 const HOPS: MarkerOptions = MarkerOptions { allow_hops: true, allow_field_tail: false, allow_null: false, allow_union: false };
-const PARAM: MarkerOptions = MarkerOptions { allow_union: true, ..HOPS };
+/// A parameter, a return or a typed variable: `<number | null>` says the
+/// value may be absent, as TypeScript's `x: number | null`.
+const PARAM: MarkerOptions = MarkerOptions { allow_union: true, allow_null: true, ..HOPS };
 const FIELD_TAIL: MarkerOptions = MarkerOptions { allow_hops: false, allow_field_tail: true, allow_null: false, allow_union: false };
 const FIELD_TAIL_NULL: MarkerOptions = MarkerOptions { allow_hops: false, allow_field_tail: true, allow_null: true, allow_union: false };
 const PLAIN: MarkerOptions = MarkerOptions { allow_hops: false, allow_field_tail: false, allow_null: false, allow_union: false };
@@ -741,13 +743,13 @@ impl Parser {
                 let first = Marker { text: root, hops_raw: Some(hops_raw), position, nullable: false, span: self.span_from(root_start), union_rest: Vec::new() };
                 return self.read_union_rest(first, context);
             }
-            self.read_null_suffix(&format!("{root}{hops_raw}"), false)?;
+            let nullable = self.read_null_suffix(&format!("{root}{hops_raw}"), options.allow_null)?;
             self.expect(">", &format!("to close the type '<{root}'"))?;
             return Ok(Marker {
                 text: root,
                 hops_raw: Some(hops_raw),
                 position,
-                nullable: false,
+                nullable,
                 span: self.span_from(start),
                 union_rest: Vec::new(),
             });
@@ -794,8 +796,11 @@ impl Parser {
             self.skip_inline_ws();
             let member_start = self.pos;
             if self.at_word("null") {
+                let first_type = format!("{}{}", first.text, first.hops_raw.as_deref().unwrap_or(""));
                 return self.fail_at(
-                    "A union type's members are records, and a parameter or a typed variable is never missing (fill a value first: 'x ?? …'): '| null' is written only on an extraction field's annotation or a declared node's field",
+                    format!(
+                        "A union of records cannot say it may be absent — not in this release. '| null' follows one record type (<{first_type} | null>) or a named type (<Thesis | null>); or fill a value first: 'x ?? …'"
+                    ),
                     member_start,
                 );
             }
@@ -847,7 +852,7 @@ impl Parser {
         if !allow_null {
             return self.fail_at(
                 format!(
-                    "'<{type_text} | null>' is written only on an extraction field's annotation (`name: <text | null> \"…\"`) or a declared node's field (`name: <text | null>`) — nowhere else does a type take '| null'"
+                    "'<{type_text} | null>' is written only on a parameter, a return or a typed variable (`x: <number | null>`), an extraction field's annotation (`name: <text | null> \"…\"`) or a declared node's field (`name: <text | null>`) — not here"
                 ),
                 bar_start,
             );
@@ -4298,9 +4303,17 @@ impl Parser {
             let context = format!("for the variable '{name}'");
             let (edge, field) = self.read_borrowed_field_tail(&graph, &context)?;
             self.skip_inline_ws();
+            let nullable = self.read_null_suffix(&format!("{graph}-[:{edge}]->.{field}"), true)?;
             self.expect(">", &format!("to close the type '<{graph}-[:{edge}]->.{field}'"))?;
             let hops_raw = format!("-[:{edge}]->");
-            ParamTypeRef::Name(TypeRef { graph, position: Some(edge), hops_raw: Some(hops_raw), field: Some(field), span: self.span_from(start) })
+            ParamTypeRef::Name(TypeRef {
+                graph,
+                position: Some(edge),
+                hops_raw: Some(hops_raw),
+                field: Some(field),
+                nullable: nullable.then_some(true),
+                span: self.span_from(start),
+            })
         } else {
             self.read_param_type(name, Some(&format!("for the variable '{name}' (e.g. <text>, or a field's type by path, <crm-[:Company]->.Stage>)")))?
         };
@@ -4371,6 +4384,9 @@ impl Parser {
         }
         let member = self.read_value_type_member(param_name)?;
         self.skip_inline_ws();
+        if self.is('|') {
+            return self.fail(value_type_never_null(&member));
+        }
         self.expect(">", &format!("to close the type of the parameter '{param_name}'"))?;
         let span = self.span_from(start);
         match member {
@@ -4431,6 +4447,11 @@ impl Parser {
         if self.is('[') {
             return self.fail(
                 "A closure type's return is written in its own angle brackets, so '[]' here is ambiguous — a closure that returns a list is '<() => <text[]>>'",
+            );
+        }
+        if self.is('|') {
+            return self.fail(
+                "A closure type cannot say it may be absent — not in this release. A closure that may answer an absent value says so in its return: '<() => <text | null>>'",
             );
         }
         self.expect(">", &format!("to close the closure type of '{param_name}'"))?;
@@ -4732,7 +4753,14 @@ impl Parser {
         };
         let type_ = match landing {
             Some(stated) => stated.clone(),
-            None => TypeRef { graph: instance.to_string(), position: None, hops_raw: Some(path.hops_raw.clone()), field: None, span: path.span },
+            None => TypeRef {
+                graph: instance.to_string(),
+                position: None,
+                hops_raw: Some(path.hops_raw.clone()),
+                field: None,
+                nullable: None,
+                span: path.span,
+            },
         };
         MovementParam { name, type_: Some(ParamTypeRef::Name(type_)), span }
     }
@@ -5087,8 +5115,28 @@ impl Parser {
 }
 
 /// A `<…>` type marker → `TypeRef`.
+/// Why `| null` cannot follow a type written out in full, and what to write.
+fn value_type_never_null(member: &ValueType) -> String {
+    match member {
+        ValueType::List { .. } => {
+            "A list is never absent: an empty list is the absent list (MOV_LIST_NEVER_ABSENT) — drop '| null' and write the list type alone, '<text[]>'".to_string()
+        }
+        ValueType::Record { .. } => "A record type written out in full cannot say it may be absent — not in this release. '| null' follows a named type or a record by path (<crm-[:Companies]-> | null>); a key that may be missing is written 'key?: text'".to_string(),
+        ValueType::Branded { .. } => "A branded type cannot say it may be absent — not in this release. '| null' follows a named type or a record by path (<crm-[:Companies]-> | null>)".to_string(),
+        ValueType::Closure { .. } => "A closure type cannot say it may be absent — not in this release. A closure that may answer an absent value says so in its return: '<() => <text | null>>'".to_string(),
+        ValueType::Name { name, .. } => format!("Only '| null' may follow a type in angle brackets: <{name} | null>"),
+    }
+}
+
 fn type_ref_from_marker(marker: Marker) -> TypeRef {
-    TypeRef { graph: marker.text, position: marker.position, hops_raw: marker.hops_raw, field: None, span: marker.span }
+    TypeRef {
+        graph: marker.text,
+        position: marker.position,
+        hops_raw: marker.hops_raw,
+        field: None,
+        nullable: marker.nullable.then_some(true),
+        span: marker.span,
+    }
 }
 
 /// The whole-file entry: a program, or the one error that stopped the parse.
@@ -5419,10 +5467,9 @@ mod tests {
     }
 
     #[test]
-    fn a_union_type_never_takes_null_and_closes_once() {
+    fn a_union_of_records_never_takes_null_and_closes_once() {
         let message = |source: &str| error(source)["message"].as_str().unwrap().to_string();
-        assert!(message("function f(n: <crm-[:Memo]-> | null>) {\n}\n").contains("'<crm-[:Memo]-> | null>' is written only on an extraction field"));
-        assert!(message("function f(n: <crm-[:Memo]-> | crm-[:Remark]-> | null>) {\n}\n").contains("A union type's members are records"));
+        assert!(message("function f(n: <crm-[:Memo]-> | crm-[:Remark]-> | null>) {\n}\n").contains("A union of records cannot say it may be absent"));
         assert!(message("function f(n: <crm-[:Memo]-> | >) {\n}\n").contains("Expected a type after '|'"));
         assert!(message("function f(n: <crm-[:Memo]-> | crm.Remark>) {\n}\n").contains("Write '<crm-[:Remark]->>'"));
         // Elsewhere a type is still one type.
