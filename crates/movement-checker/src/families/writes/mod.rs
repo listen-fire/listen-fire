@@ -1334,7 +1334,7 @@ impl Checker<'_> {
             return;
         }
         if fit.declared && !matches!(value, Ty::Absent) && !is_record {
-            if field_assignable(value, target) {
+            if crate::types::field::field_assignable_parked(value, target) {
                 return;
             }
             let said = format!("'{field_name}' on {subject} is {}, and this is {}", spell_type(target), spell_type(value));

@@ -15,7 +15,7 @@ const HEAD: &str = "import { crm } from adapters\nc = connect crm\ntype S = <\"S
 const PARAMS: &str = "flag: <boolean>, co: <c-[:Companies]->>, t: <text>, o: <S | null>";
 
 /// Names a row's value may be held in, bound before it is handed over.
-const SETUP: &str = "  n = null\n  x = h(flag, co)\n  ok = node { Name: t }\n  bad = node { Other: t }\n  m = only(c-[:Companies]->)\n  cs = c-[:Companies]->\n";
+const SETUP: &str = "  n = null\n  x = h(flag, co)\n  ok = node { Name: t }\n  bad = node { Other: t }\n  m = only(c-[:Companies]->)\n  cs = c-[:Companies]->\n  ln = [1, null, 3]\n  ll = [1, 2]\n";
 
 /// The errors a program draws, by code.
 fn errors(body: &str) -> Vec<String> {
@@ -97,6 +97,25 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("null", "number | null", false),
     ("flag ? 1 : null", "number", true),
     ("flag ? 1 : null", "number | null", false),
+    // A list whose members may be absent fits a list that says so, and
+    // `json`; a list whose members never are fits both lists.
+    ("[1, null, 3]", "number[]", true),
+    ("ln", "number[]", true),
+    ("map(ll, (e) => e > 1 ? e : null)", "number[]", true),
+    ("[1, null, 3]", "(number | null)[]", false),
+    ("ln", "(number | null)[]", false),
+    ("map(ll, (e) => e > 1 ? e : null)", "(number | null)[]", false),
+    ("[1, null, 3]", "json", false),
+    ("ln", "json", false),
+    ("map(ll, (e) => e > 1 ? e : null)", "json", false),
+    ("[1, 2]", "number[]", false),
+    ("ll", "number[]", false),
+    ("[1, 2]", "(number | null)[]", false),
+    ("ll", "(number | null)[]", false),
+    ("map(ll, (e) => e ?? 0)", "number[]", false),
+    ("filter(ln, (e) => e != null)", "number[]", false),
+    ("[\"a\", null]", "number[]", true),
+    ("[\"a\", null]", "(number | null)[]", true),
     // An option.
     ("\"Seed\"", "S", false),
     ("\"Bogus\"", "S", true),
@@ -122,6 +141,17 @@ fn a_value_gets_one_verdict_wherever_it_lands() {
         }
     }
     assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+}
+
+/// A list whose members may be absent, refused where its members may not
+/// be, names both remedies: the declared type with the author's member,
+/// and the members kept present.
+#[test]
+fn a_list_whose_members_may_be_absent_names_both_remedies() {
+    for said in verdicts("ln", "number[]").iter().flatten() {
+        assert!(said.contains("a member of") && said.contains("may be absent") && said.contains("declare <(number | null)[]>") && said.contains("filter(xs, (x) => x != null)"), "{said}");
+    }
+    assert!(verdicts("filter(ln, (e) => e != null)", "number[]").iter().all(Vec::is_empty));
 }
 
 /// The one row where the places differ, kept as before 0.17 until the owner

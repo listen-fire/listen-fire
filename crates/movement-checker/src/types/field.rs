@@ -646,9 +646,11 @@ fn widen_tuple_in(
     }
     // What the members share comes first, so a tuple that widened before
     // still widens to exactly that.
-    if let Some(shared) = unify_value_types_under(&members, joins) {
-        // What the members share is compared without absence: a member that
-        // may be absent makes the shared member one that may be.
+    // What the members share is compared without absence: a `null` member
+    // shares nothing, and a member that may be absent makes the shared
+    // member one that may be.
+    let present: Vec<Option<Ty>> = members.iter().filter(|m| !matches!(m, Some(Ty::Absent))).cloned().collect();
+    if let Some(shared) = unify_value_types_under(if present.is_empty() { &members } else { &present }, joins) {
         let absent = members.iter().flatten().any(|m| matches!(m, Ty::MaybeAbsent(_) | Ty::Absent));
         return Some(Ty::list(if absent { maybe_absent(shared) } else { shared }));
     }
@@ -1524,7 +1526,8 @@ fn slots_agree(left: &[Option<&Ty>], right: &[Option<&Ty>], known: &mut HashMap<
         })
 }
 
-/// `fieldTypeEquals`: absence aside at the top, structurally.
+/// `fieldTypeEquals`: absence aside at the top, structurally. A list's
+/// members are compared with their absence.
 pub fn field_type_equals(a: &Ty, b: &Ty) -> bool {
     equals_in(a, b, &mut HashMap::new())
 }
@@ -1561,7 +1564,9 @@ fn equals_node(left: &Ty, right: &Ty, known: &mut HashMap<(NodeKey, NodeKey), bo
         | (Ty::Absent, Ty::Absent) => true,
         (Ty::Owned(l), Ty::Owned(r)) => l == r,
         (Ty::Branded { of: l, brands: lb }, Ty::Branded { of: r, brands: rb }) => lb == rb && equals_in(l, r, known),
-        (Ty::List { of: l, .. }, Ty::List { of: r, .. }) => equals_in(l, r, known),
+        // Absence is set aside at the top only: `(number | null)[]` is not
+        // `number[]`, as in TypeScript.
+        (Ty::List { of: l, .. }, Ty::List { of: r, .. }) => may_be_absent(l) == may_be_absent(r) && equals_in(l, r, known),
         (Ty::Tuple { of: l, rest: lr }, Ty::Tuple { of: r, rest: rr }) => {
             fn slots(of: &[Option<Ty>]) -> Vec<Option<&Ty>> {
                 of.iter().map(Option::as_ref).collect()
@@ -1810,6 +1815,14 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if matches!(source, Ty::Never) || field_type_equals(source, target) {
         return true;
     }
+    // A list whose members are never absent fits one whose members may be:
+    // TypeScript's `number[]` into `(number | null)[]`.
+    if let (Ty::List { of, .. }, Ty::List { of: target_of, .. }) = (source, target)
+        && !may_be_absent(of)
+        && may_be_absent(target_of)
+    {
+        return field_assignable(of, target_of);
+    }
     // `[]` is a list of nothing (TypeScript's `never[]`): any list takes it.
     if matches!(source, Ty::List { of, .. } if matches!(strip_absent(of), Ty::Never)) && matches!(target, Ty::List { .. }) {
         return true;
@@ -1874,6 +1887,33 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     }
     let category = comparison_category(source);
     category.meets(comparison_category(target)) && category != ComparisonCategory::Structural
+}
+
+/// `fieldAssignable` as it was before 0.17.1 began telling a list whose
+/// members may be absent from one whose members never are: a write's field
+/// and a module function's argument keep it, parked by the owner until he
+/// rules on those two destinations.
+pub fn field_assignable_parked(source: &Ty, target: &Ty) -> bool {
+    fn members_present(ty: &Ty) -> Ty {
+        match strip_absent(ty) {
+            Ty::Tuple { of, rest } => widen_tuple(of, rest.as_ref(), Widening::Shared).map_or_else(|| ty.clone(), |list| members_present(&list)),
+            Ty::List { of, unordered } if !matches!(**of, Ty::Absent) => Ty::List { of: Rc::new(members_present(strip_absent(of))), unordered: *unordered },
+            _ => ty.clone(),
+        }
+    }
+    field_assignable(source, target) || field_assignable(&members_present(source), target)
+}
+
+/// The member `target`'s list asks for, where `source` is a list that fits it
+/// but for members that may be absent: `[1, null]` for `<number[]>`.
+pub fn absent_member_misfit<'a>(source: &Ty, target: &'a Ty) -> Option<&'a Ty> {
+    let Ty::List { of: wanted, .. } = strip_absent(target) else { return None };
+    let source = match strip_absent(source) {
+        Ty::Tuple { of, rest } => widen_tuple(of, rest.as_ref(), Widening::Shared)?,
+        other => other.clone(),
+    };
+    let Ty::List { of, .. } = &source else { return None };
+    (may_be_absent(of) && !may_be_absent(wanted) && field_assignable(strip_absent(of), wanted)).then_some(&**wanted)
 }
 
 /// `planeFits`: a value on either plane against what a slot accepts.

@@ -78,7 +78,7 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, callee: &str, 
             typing.report(codes::ABSENT_REQUIRED, said);
             continue;
         }
-        if !field_assignable(value, &declared) {
+        if !crate::types::field::field_assignable_parked(value, &declared) {
             let mut warning = crate::diagnostic::Diagnostic::error(codes::CALL_ARG_TYPE, format!("{expected}, and this is {}", spell_type(strip_absent(value))), typing.span);
             warning.severity = Some(crate::diagnostic::Severity::Warning);
             typing.diagnostics.push(warning);
@@ -348,7 +348,7 @@ impl Checker<'_> {
         // runs as written. Refusing it is a tightened rule, for a release of
         // the next compatibility key.
         if let Some(value) = value
-            && !field_assignable(value, &declared_ty)
+            && !crate::types::field::field_assignable_parked(value, &declared_ty)
         {
             let message = format!("{expected}, and this is {}", spell_type(strip_absent(value)));
             let mut warning = crate::diagnostic::Diagnostic::error(codes::CALL_ARG_TYPE, message, span);

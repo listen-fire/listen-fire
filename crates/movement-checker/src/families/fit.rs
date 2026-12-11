@@ -14,7 +14,7 @@ use crate::diagnostic::Diagnostic;
 use crate::families::plain_text::{Meeting, Met, Place, Taker};
 use crate::scope::ScopeId;
 use crate::types::field::{
-    Absence, HeldWalk, Ty, absence_misfit, brand_required_message, field_assignable, handle_within, lacks_a_brand, may_be_absent, spell_held_steps, strip_absent, unvouched_for_a_brand, holds_records, mixes_record_with_value, spell_type, value_of_record, values_beside_record,
+    Absence, HeldWalk, Ty, absence_misfit, absent_member_misfit, brand_required_message, field_assignable, handle_within, lacks_a_brand, may_be_absent, spell_held_steps, strip_absent, unvouched_for_a_brand, holds_records, mixes_record_with_value, spell_type, value_of_record, values_beside_record,
 };
 use crate::types::position::{Position, describe_position, system_difference};
 
@@ -204,6 +204,12 @@ impl Checker<'_> {
         let (source, wanted) = (strip_absent(&got), strip_absent(target));
         if lacks_a_brand(source, wanted) {
             self.report(codes::BRAND_REQUIRED, brand_required_message(&opening, this, Some(source)), span);
+            return;
+        }
+        if let Some(member) = absent_member_misfit(source, wanted) {
+            let member = spell_type(member);
+            let message = format!("{opening}, but a member of {this} may be absent — declare <({member} | null)[]>, or keep the members that are present: 'filter(xs, (x) => x != null)'");
+            self.report(taker.code(), message, span);
             return;
         }
         let said = format!("{opening}, but {this} is {}", spell_type(source));
