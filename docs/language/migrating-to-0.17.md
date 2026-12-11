@@ -25,8 +25,9 @@ Three ideas run through the release:
 - [13. For module authors](#13-for-module-authors)
 - [14. For hosts](#14-for-hosts)
 - [15. Plain text where an option or a date is taken](#15-plain-text-where-an-option-or-a-date-is-taken)
-- [16. A whole program](#16-a-whole-program)
-- [17. Diagnostic code index](#17-diagnostic-code-index)
+- [16. A field read off a date, a file or a list of them](#16-a-field-read-off-a-date-a-file-or-a-list-of-them)
+- [17. A whole program](#17-a-whole-program)
+- [18. Diagnostic code index](#18-diagnostic-code-index)
 
 ## 1. How the pin moves
 
@@ -330,7 +331,27 @@ In 0.16 `Stage: t`, with `t` any text, checked clean where `Stage` is an option 
 - A function's argument, a `fire`'s argument and a returned value were already held to an option or a date by the type the function declares.
 - `upgrade` rewrites nothing. Write the choices out, or read the text as a date, by hand. The refusal holds the pin.
 
-## 16. A whole program
+## 16. A field read off a date, a file or a list of them
+
+In 0.16 `d.Year`, with `d` a date, checked clean and the checker did not know what it was. A date has no fields, so the run read nothing there. The same held for a date and time, a file, a list of any of these, and a list of lists. In 0.17 each is refused, as TypeScript refuses `d.foo` where `d` is a `Date`, and as a field read off text or a number already was.
+
+| 0.16 | 0.17 |
+|---|---|
+| `d.Year` with `d: <date>` | refused (`MOV_VALUE_HAS_NO_FIELDS`): "'d' is a date, and a date has no fields". Use the date itself, or a date function: `Date.format(d, "YYYY")` |
+| `born = monster.Born` then `born.Year`, or `monster.Born.Year` | refused the same way |
+| `ds.Year` with `ds` a list of dates (`monster.Dates`, `map(xs, (x) => x.Born)`) | refused the same way: "'ds' is a list of dates" |
+| `d?.Year`, `d.Year == null` | refused the same way: `?.` reads past an absent value, not past one with no fields |
+| `tags.x` with `tags = monster-[:Lair]->.Tags`, a list field read over many: a list of lists of text | refused (`MOV_TEXT_HAS_NO_FIELDS`) |
+| `p.a.x` with `p: <{ a: text }>`, and `by.key?.x` with `by` a map of text | refused (`MOV_TEXT_HAS_NO_FIELDS`): a member's value is read as a name's is |
+| `monster-[:Lair]->.Title`, `posts.Title` with `posts` a list of records | clean: a field read across records |
+| `j.x` with `j` a JSON value, or a value the checker cannot type | clean, as before |
+
+- A text, a number or a true/false value keeps its code, `MOV_TEXT_HAS_NO_FIELDS`. A date, a date and time and a file have the new code, `MOV_VALUE_HAS_NO_FIELDS`.
+- A list has the fields its members have. A list of records reads each record's field, and a list of values has none.
+- `monster.Born.Year` was refused before as a read through a field (`MOV_READ_THROUGH_FIELD`), whose message said to name the field first. It is now refused for what the field holds, and the message says to use the value itself.
+- `upgrade` rewrites nothing. The read never gave a value, so write what the program means by hand. The refusal holds the pin.
+
+## 17. A whole program
 
 A morning digest of GitHub notifications, written for 0.17. The pull request and the issue each may be missing, so each is read with `?.`, and the list of lines is joined, never written into text on its own:
 
@@ -352,7 +373,7 @@ function triage(t: <cron-[:Ticks]->>) {
 listen to cron-[t:Ticks WHERE t.Schedule == "30 8 * * 1-5"]-> fire triage
 ```
 
-## 17. Diagnostic code index
+## 18. Diagnostic code index
 
 Codes keep their names across releases; only their texts change.
 
@@ -372,7 +393,8 @@ Codes keep their names across releases; only their texts change.
 | `MOV_WRITE_FIELD_TYPE` | a list written into a field that holds one value |
 | `MOV_COMPARE_TYPE_MISMATCH` | a list compared with one value |
 | `MOV_LIST_NEVER_ABSENT` | a fallback, a null test (`exists(xs)` included) or a condition on a list |
-| `MOV_TEXT_HAS_NO_FIELDS` | a field read off a list of texts or numbers (`xs.Title`, `xs.Title == null`), as off one text |
+| `MOV_TEXT_HAS_NO_FIELDS` | a field read off a list of texts or numbers (`xs.Title`, `xs.Title == null`), as off one text, a list of lists of them, and a member of a record or a map that holds one |
+| `MOV_VALUE_HAS_NO_FIELDS` | a field read off a date, a date and time or a file, or off a list of them |
 | `MOV_ABSENT_REQUIRED` | a read through a record or an edge that may be absent (`x?.F` included, where a value is needed), or `null` into a required field |
 | `MOV_FUNCTION_UNKNOWN` | a method call, or a field's function used outside its field (a closure's body in that field's value included) |
 | `MOV_EXPR_PARSE` | `?.` two fields deep |

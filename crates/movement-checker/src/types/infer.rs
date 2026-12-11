@@ -1089,15 +1089,14 @@ impl<'a> Typing<'a> {
             Expression::Traverse { alias_root: Some(next), .. } if past_steps.is_empty() => Some(next.as_str()),
             _ => None,
         };
-        let scalar = field.as_ref().map(unbranded).and_then(|ty| match strip_absent(&ty) {
-            Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => Some(FieldlessScalar::Text),
-            Ty::Number => Some(FieldlessScalar::Number),
-            Ty::Boolean => Some(FieldlessScalar::Boolean),
-            _ => None,
-        });
-        match (scalar, next) {
-            (Some(scalar), Some(next)) => {
-                self.report_scalar_field_read(&ScalarFieldRead { root: read.label(), field: next.to_string(), scalar, in_list: false });
+        // In a hop's WHERE the name read on is spelled as a bare name.
+        let read_on = match past {
+            Expression::EdgeProperty { property_type_id, .. } if past_steps.is_empty() => Some(property_type_id.as_str()),
+            _ => next,
+        };
+        match (field.as_ref().and_then(fieldless), read_on) {
+            (Some((scalar, lists)), Some(next)) => {
+                self.report_scalar_field_read(&ScalarFieldRead { root: read.label(), field: next.to_string(), scalar, lists });
             }
             _ => crate::families::walks::report_read_through_field(self, &read, field.as_ref(), next),
         }
@@ -1182,39 +1181,31 @@ impl<'a> Typing<'a> {
         }
     }
 
-    /// `scalarFieldRead`: `t.Name` (and `t.Name.x`) where `t` holds text, a
-    /// number or a true/false value — the field read off a value that has
-    /// none.
+    /// `scalarFieldRead`: `t.Name` (and `t.Name.x`) where `t` holds a value
+    /// with no fields, or a list of them — the field read off a value that
+    /// has none.
     fn scalar_field_read(&self, alias_root: Option<&str>, steps: &[TraversalStep], member: &Expression) -> Option<ScalarFieldRead> {
         let root = alias_root?;
         if !steps.is_empty() || self.root_type(root).is_some() {
             return None;
         }
-        let held = unbranded(&self.scalar_type(root)?);
-        let fieldless = |ty: &Ty| match strip_absent(&unbranded(ty)) {
-            Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => Some(FieldlessScalar::Text),
-            Ty::Number => Some(FieldlessScalar::Number),
-            Ty::Boolean => Some(FieldlessScalar::Boolean),
-            _ => None,
-        };
-        // A list of such values is read as its members are: each has no field.
-        let in_list = matches!(strip_absent(&held), Ty::List { .. } | Ty::Tuple { .. });
-        let scalar = if in_list { fieldless(&collection_element_of(&held)?)? } else { fieldless(&held)? };
+        let (scalar, lists) = fieldless(&self.scalar_type(root)?)?;
         let field = match member {
             Expression::Property { property_type_id, .. } => property_type_id.clone(),
             Expression::Traverse { alias_root: Some(key), .. } => key.clone(),
             _ => return None,
         };
-        Some(ScalarFieldRead { root: root.to_string(), field, scalar, in_list })
+        Some(ScalarFieldRead { root: root.to_string(), field, scalar, lists })
     }
 
     /// `reportScalarFieldRead`: refused.
     fn report_scalar_field_read(&mut self, read: &ScalarFieldRead) {
-        let ScalarFieldRead { root, field, scalar, in_list } = read;
+        let ScalarFieldRead { root, field, scalar, lists } = read;
         let (is, subject, bare) = scalar.nouns();
-        if *in_list {
-            let message = format!("'{root}' is a list of {bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from");
-            self.report(codes::TEXT_HAS_NO_FIELDS, message);
+        if *lists > 0 {
+            let of = "lists of ".repeat(lists - 1);
+            let message = format!("'{root}' is a list of {of}{bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from");
+            self.report(scalar.code(), message);
             return;
         }
         // A nested call's staged value (`Text.upper(t).x`) has no name to show.
@@ -1223,7 +1214,7 @@ impl<'a> Typing<'a> {
         } else {
             format!("'{root}' is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself ('{root}'), or read '{field}' off the record the {bare} came from")
         };
-        self.report(codes::TEXT_HAS_NO_FIELDS, message);
+        self.report(scalar.code(), message);
     }
 
     /// `subject` is the read's text up to the member (`d`, `d.a`).
@@ -1260,6 +1251,16 @@ impl<'a> Typing<'a> {
             },
         };
         let (Some(steps), Some(expression)) = (member_steps, member_expression) else { return Some(ty) };
+        // Refused for what the member is, before whether it is there: `?.`
+        // would not make the read one.
+        if steps.is_empty()
+            && let Some(next) = field_read_name(expression)
+            && let Some((scalar, lists)) = ty.as_ref().and_then(fieldless)
+        {
+            let root = format!("{subject}.{}", crate::families::values::quote_name(&key));
+            self.report_scalar_field_read(&ScalarFieldRead { root, field: next.to_string(), scalar, lists });
+            return Some(None);
+        }
         if nested && let Some(inner_ty) = &ty {
             let read = DictRead { within: true, optional: member_optional };
             if let Some(inner) = self.read_dict_member(inner_ty, expression, &format!("{subject}.{}", crate::families::values::quote_name(&key)), read) {
@@ -2180,12 +2181,15 @@ pub fn holds_fields_in_hand(position: &Position) -> bool {
 }
 
 /// A value with no fields to read: text (an enum's value is text), a number,
-/// or a true/false value (`FieldlessScalar`).
+/// a true/false value, a date, a date and time, or a file (`FieldlessScalar`).
 #[derive(Clone, Copy)]
 enum FieldlessScalar {
     Text,
     Number,
     Boolean,
+    Date,
+    Datetime,
+    File,
 }
 
 impl FieldlessScalar {
@@ -2195,16 +2199,48 @@ impl FieldlessScalar {
             FieldlessScalar::Text => ("text", "a text", "text"),
             FieldlessScalar::Number => ("a number", "a number", "number"),
             FieldlessScalar::Boolean => ("a true/false value", "a true/false value", "value"),
+            FieldlessScalar::Date => ("a date", "a date", "date"),
+            FieldlessScalar::Datetime => ("a date and time", "a date and time", "date and time"),
+            FieldlessScalar::File => ("a file", "a file", "file"),
         }
     }
+
+    /// Text, numbers and true/false values keep the code they had before
+    /// 0.17; the others were read untyped, so their refusal is new.
+    fn code(self) -> &'static str {
+        match self {
+            FieldlessScalar::Text | FieldlessScalar::Number | FieldlessScalar::Boolean => codes::TEXT_HAS_NO_FIELDS,
+            FieldlessScalar::Date | FieldlessScalar::Datetime | FieldlessScalar::File => codes::VALUE_HAS_NO_FIELDS,
+        }
+    }
+}
+
+/// The value `ty` describes, when no field can be read off it, and how many
+/// lists deep it sits: a list reads a field off each member, so a list has
+/// the fields its members have, and none where they have none.
+fn fieldless(ty: &Ty) -> Option<(FieldlessScalar, usize)> {
+    let scalar = match strip_absent(&unbranded(ty)) {
+        Ty::Text | Ty::Owned(_) | Ty::Enum { .. } => FieldlessScalar::Text,
+        Ty::Number => FieldlessScalar::Number,
+        Ty::Boolean => FieldlessScalar::Boolean,
+        Ty::Date => FieldlessScalar::Date,
+        Ty::Datetime => FieldlessScalar::Datetime,
+        Ty::File => FieldlessScalar::File,
+        list @ (Ty::List { .. } | Ty::Tuple { .. }) => {
+            let (scalar, lists) = fieldless(&collection_element_of(list)?)?;
+            return Some((scalar, lists + 1));
+        }
+        _ => return None,
+    };
+    Some((scalar, 0))
 }
 
 struct ScalarFieldRead {
     root: String,
     field: String,
     scalar: FieldlessScalar,
-    /// The name holds a list of such values, not one.
-    in_list: bool,
+    /// How many lists deep the value sits: 0 for one value.
+    lists: usize,
 }
 
 /// What a name holding a held record (`r = c.Previous`) holds once `path`
