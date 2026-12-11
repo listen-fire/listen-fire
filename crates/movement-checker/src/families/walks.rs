@@ -1376,12 +1376,12 @@ pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<F
 /// source apply all of it", so a WHERE the gate lets pass quietly may still
 /// be one the source applies only part of.
 ///
-/// - An edge that declares no capability: nothing is said of it (the gate
-///   is silent), so it is taken on trust.
+/// - An edge that declares no capability: no. Nothing is said of what it
+///   filters by (the gate is silent), so the engine filters, and limits.
 /// - A source that runs the WHERE in the app (`bounded`, the gate's
 ///   `MOV_HOP_FILTER_ENGINE` off a system's root), or takes no WHERE: no.
 /// - A source that filters (`native`) over a landing that declares no
-///   capabilities, or is unknown: taken on trust.
+///   capabilities, or is unknown: no, for the same reason.
 /// - Otherwise only a top level conjunction (one test, or tests joined by
 ///   `AND`) each of whose conjuncts is a comparison of a field of the record
 ///   with a written value, the operator one the field declares in
@@ -1394,12 +1394,12 @@ pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<F
 ///   of several values is `IN`, sent as one `in`), a `NOT`, and a conjunct
 ///   of any other shape are the engine's to apply, as modules ignore them.
 pub fn source_applies_where(capability: Option<&EdgeCapability>, filter: &Expression, target: Option<&PositionSchema>, held: &dyn Fn(&Expression) -> Option<Sent>) -> bool {
-    let Some(capability) = capability else { return true };
+    let Some(capability) = capability else { return false };
     match capability.filter {
         None | Some(PushMode::Bounded) => false,
         Some(PushMode::Native) => match target {
             Some(target) if target.property_capabilities.is_some() => applies_conjuncts(filter, target, held),
-            _ => true,
+            _ => false,
         },
     }
 }

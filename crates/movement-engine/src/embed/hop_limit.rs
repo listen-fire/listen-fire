@@ -13,7 +13,8 @@ use super::test_time::block_on;
 use super::*;
 
 /// `CAPABILITY` and `ITEM_CAPABILITIES` are spliced in (`catalog`); with
-/// both empty the source declares nothing and is taken on trust.
+/// both empty the source declares nothing, so it is sent no LIMIT with a
+/// WHERE.
 const CATALOG: &str = r#"{
   "adapters": { "store": { "constructionArgs": [], "canFire": true, "schemas": { "": {
     "positions": {
@@ -206,10 +207,12 @@ fn a_withheld_where_keeps_the_limit_from_the_module() {
     assert_eq!(store.logs, vec!["r6", "r7", "r8"]);
 }
 
-/// The WHERE sent whole: the module filters, sorts and limits.
+/// The WHERE sent whole to a source that declares it: the module filters,
+/// sorts and limits.
 #[test]
 fn a_where_sent_whole_sends_the_limit_with_it() {
-    let store = ran("WHERE x.A >= 6 ORDER BY x.A LIMIT 3");
+    let (catalog, store) = declaring("native", false);
+    let store = ran_over("s", "WHERE x.A >= 6 ORDER BY x.A LIMIT 3", catalog, store);
     let where_ = &store.sent[0]["where"];
     assert_eq!((&where_["op"], &where_["right"]["value"]), (&json!("gte"), &json!(6.0)), "{where_}");
     assert_eq!((&store.sent[0]["orderBy"], &store.sent[0]["limit"]), (&order_a(), &json!(3.0)));
@@ -226,12 +229,12 @@ fn no_where_sends_the_limit() {
 
 /// No ORDER BY (an edge that comes back in sequence), the WHERE withheld:
 /// nothing is sent but the edge, and the engine keeps the first three
-/// matches in the order the module answered. With the WHERE sent whole,
-/// the limit goes with it.
+/// matches in the order the module answered. With the WHERE sent to a
+/// source that declares nothing it filters by, the limit stays too.
 #[test]
 fn a_withheld_where_with_no_order_sends_neither() {
     let sent = ran_from("p", "WHERE x.A >= 6 LIMIT 3");
-    assert_eq!((&sent.sent[0]["orderBy"], &sent.sent[0]["limit"]), (&Json::Null, &json!(3.0)));
+    assert_eq!((&sent.sent[0]["orderBy"], &sent.sent[0]["limit"]), (&Json::Null, &Json::Null));
     assert_eq!(sent.logs, vec!["r10", "r9", "r8"]);
     let store = ran_from("p", "WHERE Number.round(x.A) >= 6 LIMIT 3");
     assert_eq!(store.sent, vec![json!({ "where": null, "orderBy": null, "limit": null })]);
@@ -293,6 +296,24 @@ fn a_source_that_runs_the_where_in_the_app_is_sent_no_limit() {
     assert_eq!(store.logs, vec!["r6", "r7", "r8"]);
 }
 
+/// A source that declares nothing of what it filters by (no capability on
+/// the edge), or filters natively over a landing that declares no field it
+/// filters by, is not known to apply the whole WHERE: the module here
+/// applies only `A >= 2` and honours the limit, so a limit sent with the
+/// WHERE would answer records 2 to 4 and the engine's `B == "y"` none of
+/// them. The engine keeps the limit and cuts after its own test.
+#[test]
+fn a_source_that_declares_no_filter_ability_is_sent_no_limit_with_a_where() {
+    let native = r#", "capability": { "filter": "native", "order": "native", "supportsLimit": true }"#;
+    for edge in ["", native] {
+        let store = ran_over("s", DECLARED_AND_NOT, catalog(edge, ""), Store { applies: Some(&[("A", "gte")]), ..Store::default() });
+        let sent = &store.sent[0];
+        assert_eq!(sent["where"]["type"], "logical", "{edge}: {sent}");
+        assert_eq!((&sent["orderBy"], &sent["limit"]), (&order_a(), &Json::Null), "{edge}");
+        assert_eq!(store.logs, vec!["r6", "r7", "r8"], "{edge}");
+    }
+}
+
 /// The gate's reading and the engine's, side by side over one table: the
 /// LIMIT goes to the module exactly where the checker says the source
 /// applies the whole WHERE (no `MOV_HOP_FILTER_RESIDUAL`, no
@@ -308,8 +329,8 @@ fn the_limit_goes_where_the_gate_finds_the_whole_where_applied() {
     let none: &'static [(&str, &str)] = &[];
     // (what the edge declares, what its landing declares, what the module applies, the gate's finding, the limit sent)
     let table: [(&str, &str, Option<&'static [(&str, &str)]>, Option<&str>, Json); 5] = [
-        ("", "", None, None, json!(3.0)),
-        (native, "", None, None, json!(3.0)),
+        ("", "", None, None, Json::Null),
+        (native, "", None, None, Json::Null),
         (native, a_and_b, None, None, json!(3.0)),
         (native, a_only, Some(a), Some("MOV_HOP_FILTER_RESIDUAL"), Json::Null),
         (bounded, a_and_b, Some(none), Some("MOV_HOP_FILTER_ENGINE"), Json::Null),

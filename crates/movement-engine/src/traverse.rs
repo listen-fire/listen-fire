@@ -541,15 +541,15 @@ impl MemberGate {
 /// sends it, the scope's values put in (`substitutions`), by what the
 /// catalog declares of the edge on the type the walk reads `from` as and of
 /// its landing, as the checker's gate reads it (movement-checker walks.rs
-/// `source_applies_where`): an edge the catalog does not describe is taken
-/// on trust, as the gate says nothing of it.
+/// `source_applies_where`): an edge the catalog does not describe declares
+/// nothing it filters by, so the engine filters, and limits.
 fn source_applies_where(from: &Landed, step: &EdgeStep, where_: &Expression, substitutions: &[Substitution<'_>]) -> bool {
-    let Some(schema) = from.read.graph.schema.as_ref() else { return true };
+    let Some(schema) = from.read.graph.schema.as_ref() else { return false };
     let declared = match record_type(&from.position()) {
         Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), &c.target)),
         _ => from.read_as().and_then(|type_| schema.positions.get(&type_)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), &e.target))),
     };
-    let Some((capability, target)) = declared else { return true };
+    let Some((capability, target)) = declared else { return false };
     let held = |leaf: &Expression| {
         substitutions.iter().find(|s| std::ptr::eq(s.leaf, leaf)).map(|s| match s.value {
             Js::Array(_) => Sent::List,

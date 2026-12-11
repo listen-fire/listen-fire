@@ -86,3 +86,23 @@ fn the_limit_waits_for_a_where_the_source_applies_whole_and_the_gate_is_unchange
         assert_eq!((gate(filter), applied_whole(filter)), (drawn, whole), "{filter}");
     }
 }
+
+/// An edge that declares no capability, or filters natively over a landing
+/// that declares no field it filters by, is not known to apply the whole
+/// WHERE: the engine applies it, and the limit with it.
+#[test]
+fn a_source_that_declares_no_filter_ability_applies_no_where_whole() {
+    let walk = movement_checker::slots::expression_of_text("store-[x:Items WHERE x.A == 1 LIMIT 5]->").unwrap();
+    let Expression::Traverse { steps, .. } = walk else { panic!("a walk") };
+    let TraversalStep::Edge(step) = &steps[0] else { panic!("an edge step") };
+    let filter = step.expression_filter.as_deref().unwrap();
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let schema = &catalog.adapters["store"].schemas[""];
+    let native = schema.collections["Items"].capability.as_ref();
+    let mut undeclared = schema.positions["Item"].clone();
+    undeclared.property_capabilities = None;
+    let held = |_: &Expression| None;
+    assert!(!source_applies_where(None, filter, Some(&schema.positions["Item"]), &held), "no capability");
+    assert!(!source_applies_where(native, filter, Some(&undeclared), &held), "native over a landing that declares nothing");
+    assert!(!source_applies_where(native, filter, None, &held), "native over an unknown landing");
+}

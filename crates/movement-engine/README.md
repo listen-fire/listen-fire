@@ -592,8 +592,8 @@ through the graph it was landed in):
    its LIMIT) from the module; its ORDER BY when the key is a bare
    field; its LIMIT when the sort is pushed with it and the WHERE is
    absent or sent whole (never with a WHERE the engine keeps: a module's
-   first N would miss the matches past them), and, where the catalog
-   describes the edge on the type the walk reads its origin as, the source
+   first N would miss the matches past them), and the catalog describes
+   the edge on the type the walk reads its origin as and says the source
    applies the whole WHERE: no OR, each test one its field declares, each
    compared value a written value or a list of them once the scope's are
    put in (movement-checker walks.rs `source_applies_where`). `getRelated`'s argument
