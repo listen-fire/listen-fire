@@ -522,8 +522,12 @@ impl<'c> Checker<'c> {
                     self.report_file_value_kind(&assign.name, &assign.value, assign.span, scope);
                 }
                 let outer = std::mem::replace(&mut self.file_value, at_file.then(|| assign.name.clone()));
+                let reported_before = self.diagnostics.len();
                 let bound = self.check_rvalue(&assign.value, scope, Some(&assign.name), assign.span);
                 self.file_value = outer;
+                // Whatever kind of value it is, a name whose value drew an error
+                // is marked, so what is done with the name says nothing more.
+                let value_refused = self.diagnostics[reported_before..].iter().any(|d| d.severity.is_none());
                 self.declare_binding(&assign.name, assign.span, &bound, scope);
                 if bound.is_closure
                     && let Some(id) = self.scopes.scope(scope).symbols.get(&assign.name).copied()
@@ -536,6 +540,9 @@ impl<'c> Checker<'c> {
                 let mut types = self.bound_types(Some(&assign.name), &assign.value, &bound, scope);
                 if let Some(written) = &assign.type_ {
                     types = self.check_typed_variable(assign, written, types.as_ref(), scope).or(types);
+                }
+                if value_refused {
+                    types.get_or_insert_with(crate::types::scope_env::SymbolTypes::default).refused = true;
                 }
                 if let Some(mut types) = types {
                     self.within_type_limit(&assign.name, &mut types.field, &mut types.may_hold, Some(assign.span));

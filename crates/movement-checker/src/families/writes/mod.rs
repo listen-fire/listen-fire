@@ -1605,6 +1605,7 @@ fn is_untyped_binding(types: &SymbolTypes, kind: SymbolKind) -> bool {
         && !types.is_record
         && types.plural.is_none()
         && types.may_hold.is_none()
+        && !types.refused
 }
 
 pub fn record_of(types: &SymbolTypes, kind: SymbolKind) -> RecordOf {

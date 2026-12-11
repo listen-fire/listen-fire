@@ -352,11 +352,11 @@ fn a_value_with_no_type_for_another_reason_is_refused_once() {
     }
     assert_eq!(wrong, Vec::<String>::new());
     // A plugin that declares no answer is refused where it is called; what it
-    // hands on is untyped, and the remedy for it is true.
+    // hands on is untyped, and the fault is said there once, not again where the value is used.
     let catalog = CATALOG.replace(r#""plugins":{}"#, r#""plugins":{"enrich":{"args":["text"],"priced":false,"requiredArgs":["text"],"argTypes":{"text":"text"},"effects":{}}}"#);
     let source = format!("import {{ enrich }} from plugins\n{PRELUDE}function go(t: <text>) {{\n  w = enrich(t)\n  s = Number.toText(w)\n  return 1\n}}\n");
     let found = check_source(&source, &CatalogSnapshot::load(&catalog).unwrap(), options()).unwrap();
-    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_PLUGIN_OUTPUT_UNDECLARED", "MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_PLUGIN_OUTPUT_UNDECLARED"]);
 }
 
 /// The text remedy writes `"${…}"` around a name or a field read, and prints
