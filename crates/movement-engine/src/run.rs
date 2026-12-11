@@ -1985,9 +1985,16 @@ impl Run<'_> {
     /// record it picks (`selectedPositionBinding`); anything else, the value
     /// it evaluates to.
     pub(crate) async fn bind_slot_binding(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<Binding, Stop> {
+        // The pages a walk here reads belong to no block.
+        self.bind_slot_binding_counting(slot, scope, &std::cell::Cell::new(0)).await
+    }
+
+    /// `bind_slot_binding`, adding to `pages` each page a `FIRST`/`LAST`/`ONLY`
+    /// walk in it reads: a block's head counts those of its root expression.
+    pub(crate) async fn bind_slot_binding_counting(&self, slot: &ExprSlot, scope: &Rc<Scope>, pages: &std::cell::Cell<usize>) -> Result<Binding, Stop> {
         // Staged first, as `bindSlotValue` stages before `evaluateSlot`.
         if let Some((staged, scratch)) = self.staged(slot, scope).await? {
-            return Box::pin(self.bind_slot_binding(&staged, &scratch)).await;
+            return Box::pin(self.bind_slot_binding_counting(&staged, &scratch, pages)).await;
         }
         let expr = lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression")
             .map_err(Stop::Thrown)?;
@@ -1997,7 +2004,7 @@ impl Run<'_> {
         {
             return Ok(binding);
         }
-        if let Some(selected) = self.selected_record(&expr, slot, scope).await.map_err(Stop::Thrown)? {
+        if let Some(selected) = self.selected_record(&expr, slot, scope, pages).await.map_err(Stop::Thrown)? {
             return Ok(selected);
         }
         let bound = self.bind_evaluated(&expr, slot, scope).await?;
@@ -2047,7 +2054,7 @@ impl Run<'_> {
     /// `selectedPositionBinding`: `FIRST`/`LAST`/`ONLY` of a bare walk of one
     /// hop, walked as a block head walks it; the record picked, or a null
     /// value when there is none.
-    async fn selected_record(&self, expr: &Expression, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<Option<Binding>, Failure> {
+    async fn selected_record(&self, expr: &Expression, slot: &ExprSlot, scope: &Rc<Scope>, pages: &std::cell::Cell<usize>) -> Result<Option<Binding>, Failure> {
         let Expression::Aggregate { fn_: pick @ (AggregationFunction::First | AggregationFunction::Last | AggregationFunction::Only), expression, .. } = expr else {
             return Ok(None);
         };
@@ -2071,7 +2078,7 @@ impl Run<'_> {
         if !graph {
             return Ok(None);
         }
-        let landings = self.selection_landings(root, steps, scope, slot).await?;
+        let landings = self.selection_landings(root, steps, scope, slot, pages).await?;
         if *pick == AggregationFunction::Only && landings.len() > 1 {
             return Err(Failure::engine(
                 "MOVENG_RUNTIME",

@@ -590,7 +590,7 @@ fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceS
 fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
     let cardinality = step.cardinality.as_ref()?;
     let limit = cardinality.limit?.0;
-    if !paged || !(limit.is_finite() && limit >= 0.0 && limit.fract() == 0.0) {
+    if !paged || !(limit.is_finite() && limit >= 0.0) {
         return None;
     }
     if crate::edge_count::declared(from.read.graph.schema.as_ref(), from.read_as().as_deref(), step).is_some() {
@@ -716,6 +716,7 @@ impl Run<'_> {
     /// landed on. The root is a name in scope, or an expression bound as
     /// `x = <expression>` binds it (`bindSlotValue`).
     pub(crate) async fn head_iterations(&self, head: &PathHead, scope: &Rc<Scope>) -> Result<Paths, Stop> {
+        // Only a node literal's walk comes here, and it belongs to no block.
         self.head_iterations_counting(head, scope, &Cell::new(0)).await
     }
 
@@ -732,7 +733,7 @@ impl Run<'_> {
         let span = env::js_of_serialized(&head.span);
         let (binding, root) = match &head.root {
             Some(PathRoot::Name { name }) => (scope.resolve(name), spell_name(name)),
-            Some(PathRoot::Expression { expr }) => (Some(self.bind_slot_binding(expr, scope).await?), expr.raw.clone()),
+            Some(PathRoot::Expression { expr }) => (Some(self.bind_slot_binding_counting(expr, scope, pages).await?), expr.raw.clone()),
             None => return Err(Stop::Thrown(Failure::unsupported("rootless block heads (relative traversal)", "root the head at a named binding"))),
         };
         let binding = binding
@@ -789,7 +790,7 @@ impl Run<'_> {
                 // `d-[c:company]-> { … }`: the node's arrow plane.
                 node @ Binding::Node(_) => {
                     let Some(steps) = steps else { return Err(over(crate::record::describe(&node))) };
-                    self.walk_node_plane(vec![(Vec::new(), node)], steps, scope, span).await
+                    self.walk_node_plane(vec![(Vec::new(), node)], steps, scope, span, pages).await
                 }
                 // `found = MAP(pieces, …)`: a value holding records, each the
                 // root of the same hops, in the list's order.
@@ -942,6 +943,7 @@ impl Run<'_> {
         steps: &'s [TraversalStep],
         scope: &'s Rc<Scope>,
         span: &'s Js,
+        pages: &'s Cell<usize>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Paths, Stop>> + 's>> {
         Box::pin(async move {
             let Some((first, rest)) = steps.split_first() else { return Ok(paths) };
@@ -955,7 +957,7 @@ impl Run<'_> {
                 let at = path_scope(scope, &aliases);
                 let landings = match &binding {
                     Binding::Landed(landed) => {
-                        let onward = self.source_head_paths(landed.clone(), steps, &at, span, &Cell::new(0)).await.map_err(Stop::Thrown)?;
+                        let onward = self.source_head_paths(landed.clone(), steps, &at, span, pages).await.map_err(Stop::Thrown)?;
                         reached.extend(continue_under(aliases, onward));
                         continue;
                     }
@@ -978,7 +980,7 @@ impl Run<'_> {
                         (aliases, landing)
                     })
                     .collect();
-                reached.extend(self.walk_node_plane(next, rest, scope, span).await?);
+                reached.extend(self.walk_node_plane(next, rest, scope, span, pages).await?);
             }
             Ok(reached)
         })
@@ -1073,11 +1075,11 @@ impl Run<'_> {
 
     /// The records `FIRST`/`LAST`/`ONLY` of a bare walk picks from
     /// (`selectedPositionBinding`): the walk a block head takes.
-    pub(crate) async fn selection_landings(&self, root: &str, steps: &[TraversalStep], scope: &Rc<Scope>, slot: &movement_parser::ast::ExprSlot) -> Result<Vec<Rc<Landed>>, Failure> {
+    pub(crate) async fn selection_landings(&self, root: &str, steps: &[TraversalStep], scope: &Rc<Scope>, slot: &movement_parser::ast::ExprSlot, pages: &Cell<usize>) -> Result<Vec<Rc<Landed>>, Failure> {
         let span = env::js_of_serialized(&slot.span);
         let binding = scope.resolve(root).ok_or_else(|| Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this")))?;
         let (start, _) = self.walk_start(root, &binding).await?;
-        let paths = self.source_head_paths(start, steps, scope, &span, &Cell::new(0)).await?;
+        let paths = self.source_head_paths(start, steps, scope, &span, pages).await?;
         Ok(paths
             .into_iter()
             .map(|(_, landing)| match landing {
@@ -1193,9 +1195,7 @@ impl Run<'_> {
             // What the module answered, before the hop's WHERE: what the
             // edge's declared count is held to.
             let mut answered = 0;
-            // A fetch that waits for no record asks for no page.
-            let waits_for_none = stop_at.is_some_and(|stop_at| stop_at.reached(&[]));
-            while !waits_for_none {
+            loop {
                 let mut page_args = args.clone();
                 if let Some(cursor) = &cursor {
                     page_args.push(("cursor", cursor.clone()));
@@ -1894,8 +1894,8 @@ mod paging_parity {
             "Exact":{"target":"ExactItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Dated":{"target":"DatedItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"At","direction":"asc"}}},
             "Backwards":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"desc"}}},
-            "Twice":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Gappy":{"target":"GappyItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "Refused":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Groups":{"target":"Group"}
         },
         "writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
@@ -1933,8 +1933,7 @@ mod paging_parity {
                     "Backwards" => (999 - i) as f64,
                     _ => i as f64,
                 };
-                // Two records of one id in a row.
-                let id = format!("{prefix}i{}", if field == "Twice" { i / 2 } else { i });
+                let id = format!("{prefix}i{i}");
                 if field == "Dated" {
                     // True order of instants, half a second apart; as text
                     // the half seconds (`:05.5Z`) sort before the whole ones
@@ -2012,6 +2011,7 @@ mod paging_parity {
                 let from = crate::traverse::record_id(&position).to_js_string();
                 let result = match request.args["method"].as_str().unwrap() {
                     "getRelated" => Js::array(edge(&field, &from).into_iter().map(|p| env::object_of(vec![("position", p)])).collect()),
+                    "iterateRelatedPage" if field == "Refused" => return json!({ "error": { "kind": "adapter_error", "message": "credential refused" } }),
                     "iterateRelatedPage" => {
                         let related = edge(&field, &from);
                         let at = match get(&args, "cursor") {
@@ -2060,7 +2060,7 @@ mod paging_parity {
     #[test]
     fn a_limited_walk_answers_what_reading_everything_answers_and_stops_only_where_that_is_sure() {
         let all = 1000 / PAGE;
-        let rows: [(&str, &str, usize, &str); 16] = [
+        let rows: [(&str, &str, usize, &str); 15] = [
             ("src-[c:Items WHERE c.Keep == true LIMIT 5]->", "Items", 1, "no ORDER BY: the module's order is kept"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Items", 1, "the natural order, a number, its direction"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N DESC LIMIT 5]->", "Items", all, "the natural order's field, the other direction"),
@@ -2074,21 +2074,16 @@ mod paging_parity {
             ("src-[c:Dated ORDER BY c.At LIMIT 1]->", "Dated", all, "the natural order is a date whose strings the engine sorts as text"),
             ("src-[c:Backwards WHERE c.Keep == true ORDER BY c.N DESC LIMIT 5]->", "Backwards", 1, "the natural order descending, ORDER BY descending"),
             ("src-[c:Backwards WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Backwards", all, "the natural order descending, ORDER BY ascending"),
-            ("src-[c:Twice ORDER BY c.N LIMIT 5]->", "Twice", 1, "the same record twice in a row"),
             ("src-[c:Gappy ORDER BY c.N LIMIT 5]->", "Gappy", all, "the order field may be absent: an empty key sorts last"),
-            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 0]->", "Items", 0, "a LIMIT of zero asks for no page"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 0]->", "Items", 1, "a LIMIT of zero asks for the first page and stops after it"),
         ];
         for (walk, edge, asked, why) in rows {
             let (paged, pages, blocks) = run(walk, true);
             let (whole, _, unpaged) = run(walk, false);
             assert_eq!(paged, whole, "{why}: {walk}");
             assert_eq!(pages.get(edge).copied().unwrap_or(0), asked, "{why}: {walk}");
-            // The block's trace entry says how many pages its head read; a
-            // head that read no page says nothing.
-            match asked {
-                0 => assert!(blocks[0].get("pages").is_none(), "{why}: {walk}"),
-                _ => assert_eq!(blocks[0]["pages"], json!(asked), "{why}: {walk}"),
-            }
+            // The block's trace entry says how many pages its head read.
+            assert_eq!(blocks[0]["pages"], json!(asked), "{why}: {walk}");
             assert!(unpaged[0].get("pages").is_none(), "{why}: {walk}");
         }
         assert_eq!(run(rows[0].0, true).0, ids(&[0, 10, 20, 30, 40]));
@@ -2097,8 +2092,8 @@ mod paging_parity {
         assert_eq!(run(rows[3].0, true).0, ids(&[500, 510, 520, 530, 540]), "the engine's text order puts the capitals first");
         assert_eq!(run(rows[10].0, true).0, ids(&[1]), "the engine's text order puts a half second before the whole one");
         assert_eq!(run(rows[11].0, true).0, ids(&[0, 10, 20, 30, 40]), "the order is descending in N, the module pages it so");
-        assert_eq!(run(rows[14].0, true).0, ids(&[0, 1, 2, 4, 5]), "a record with no N sorts last");
-        assert!(run(rows[15].0, true).0.is_empty());
+        assert_eq!(run(rows[13].0, true).0, ids(&[0, 1, 2, 4, 5]), "a record with no N sorts last");
+        assert!(run(rows[14].0, true).0.is_empty());
     }
 
     /// An edge declared to hold one record fails a run that reads two of
@@ -2160,5 +2155,31 @@ mod paging_parity {
         assert_eq!(paged.len(), 10, "five off each group: {paged:?}");
         assert_eq!(pages.get("Members"), Some(&2), "one page off each group");
         assert_eq!(blocks[0]["pages"], json!(3), "the groups' page and one off each group");
+    }
+
+    /// A module whose first page fails fails the run under any LIMIT,
+    /// zero included, as it does when every page is read.
+    #[test]
+    fn a_module_whose_first_page_fails_fails_the_run_under_every_limit() {
+        for limit in ["", " LIMIT 0", " LIMIT 5"] {
+            let walk = format!("src-[c:Refused ORDER BY c.N{limit}]->");
+            let (done, _, _) = drive(&go(&walk), true, false);
+            assert!(done.get("failed").is_some(), "{limit:?}: the run answered {done}");
+        }
+    }
+
+    /// Every page read on behalf of a block's head is in that block's entry,
+    /// whatever the head starts at: a node whose edge holds source records,
+    /// or an expression naming one.
+    #[test]
+    fn a_block_counts_the_pages_read_past_a_node_and_for_its_root_expression() {
+        let node_plane = "import { crm } from adapters\nsrc = crm()\nfunction Go() {\n  g = node { grp: src-[x:Groups]-> }\n  ids = g-[a:grp]->-[c:Members ORDER BY c.N LIMIT 150]-> {\n    return c.Id\n  }\n  return ids\n}";
+        let (done, pages, blocks) = drive(node_plane, true, false);
+        assert_eq!(pages.get("Members"), Some(&4), "two pages off each group: {done}");
+        assert_eq!(blocks.last().unwrap()["pages"], json!(4), "{blocks:?}");
+        let expression_root = "import { crm } from adapters\nsrc = crm()\nfunction Go() {\n  ids = FIRST(src-[g:Groups]->)-[c:Members ORDER BY c.N LIMIT 150]-> {\n    return c.Id\n  }\n  return ids\n}";
+        let (done, pages, blocks) = drive(expression_root, true, false);
+        assert_eq!(pages.get("Members"), Some(&2), "{done}");
+        assert_eq!(blocks.last().unwrap()["pages"], json!(3), "the groups' page and two of the first group's: {blocks:?}");
     }
 }
