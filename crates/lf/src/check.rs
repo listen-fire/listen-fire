@@ -513,7 +513,6 @@ fn is_type_descriptor(descriptor: &Js) -> bool {
         && all_have_field_id("fields")
         && all_have_field_id("references")
         && descriptor.get("deletable").is_none_or(|d| matches!(d, Js::Bool(_)))
-        && descriptor.get("refusals").is_none_or(|r| r.as_array().is_some_and(|items| items.iter().all(|i| string(i.get("kind")))))
 }
 
 /// A diagnostic of the file at `path`, as `check` prints it.

@@ -871,38 +871,106 @@ fn spell_refusal_field_type(type_: &FieldType) -> String {
     }
 }
 
-/// What a type's refusals may not be, one text for each fault (engine-contracts
-/// `refusalFaults` says the same in the same words): a kind that is empty or
-/// declared twice, a field named `Kind` or `Message` (every refusal already
-/// carries both), two kinds that give one field name two types (a handler that
-/// names both reads the field as one type).
-pub fn refusal_faults(type_id: &str, refusals: &[RefusalSchema]) -> Vec<String> {
+/// What a value is, in a fault's words: what was written, never a name for
+/// its absence (engine-contracts `writtenAs` says the same).
+fn written_as(value: Option<&Js>) -> String {
+    match value {
+        None => "nothing".into(),
+        Some(Js::Null) => "null".into(),
+        Some(Js::Bool(b)) => b.to_string(),
+        Some(Js::Num(_)) => "a number".into(),
+        Some(Js::Str(s)) => format!("'{s}'"),
+        Some(Js::Arr(_)) => "a list".into(),
+        Some(Js::Obj(_)) => "an object".into(),
+    }
+}
+
+/// What a descriptor's `refusals` may not be, one text for each fault, every
+/// fault reported (engine-contracts `refusalFaults` judges the same value in
+/// the same words, held equal by refusal_descriptor.cases.json): anything but a
+/// list of objects, a kind that is not text or is empty or declared twice, a
+/// description or `fields` that is not what it should be, a field named `Kind`
+/// or `Message` (every refusal already carries both), a field that is not
+/// `{ kind, cardinality? }` of a kind and a cardinality a refusal can carry,
+/// two kinds that give one field name two types (a handler that names both
+/// reads the field as one type). An empty list declares nothing.
+pub fn refusal_faults(type_id: &str, descriptor: &Js) -> Vec<String> {
     let mut faults = Vec::new();
+    let refusals = match descriptor.get("refusals") {
+        None => return faults,
+        Some(Js::Arr(refusals)) => refusals,
+        other => {
+            faults.push(format!("'{type_id}' refusals is {}: declare a list of refusals, each {{ kind, fields }}", written_as(other)));
+            return faults;
+        }
+    };
     let mut kinds: HashSet<&str> = HashSet::new();
     let mut type_of_field: HashMap<&str, (&str, String)> = HashMap::new();
     for refusal in refusals {
-        let at = format!("'{type_id}' refusal '{}'", refusal.kind);
-        if refusal.kind.is_empty() {
-            faults.push(format!("'{type_id}' declares a refusal with no kind: name each refusal by the kind a program handles it as"));
+        if !matches!(refusal, Js::Obj(_)) {
+            faults.push(format!("'{type_id}' declares a refusal that is {}: write each refusal as {{ kind, fields }}", written_as(Some(refusal))));
             continue;
         }
-        if !kinds.insert(&refusal.kind) {
+        let kind = match refusal.get("kind") {
+            Some(Js::Str(kind)) if !kind.is_empty() => kind.as_str(),
+            Some(Js::Str(_)) => {
+                faults.push(format!("'{type_id}' declares a refusal with no kind: name each refusal by the kind a program handles it as"));
+                continue;
+            }
+            other => {
+                faults.push(format!("'{type_id}' declares a refusal whose kind is {}: name each refusal by the kind a program handles it as", written_as(other)));
+                continue;
+            }
+        };
+        let at = format!("'{type_id}' refusal '{kind}'");
+        if !kinds.insert(kind) {
             faults.push(format!("{at} is declared twice: one kind, one meaning"));
             continue;
         }
-        for (name, type_) in refusal.fields.iter() {
+        match refusal.get("description") {
+            None | Some(Js::Str(_)) => {}
+            other => faults.push(format!("{at} has a description that is {}: a description is text", written_as(other))),
+        }
+        let fields = match refusal.get("fields") {
+            None => continue,
+            Some(Js::Obj(fields)) => fields,
+            other => {
+                faults.push(format!("{at} has fields that are {}: name each field as {{ name: {{ kind }} }}", written_as(other)));
+                continue;
+            }
+        };
+        for (name, field) in fields {
             if name == "Kind" || name == "Message" {
                 faults.push(format!("{at} has a field named '{name}': every refusal already carries a Kind and a Message, so name the field otherwise"));
                 continue;
             }
-            let spelled = spell_refusal_field_type(type_);
+            if !matches!(field, Js::Obj(_)) {
+                faults.push(format!("{at} field '{name}' is {}: a refusal field is {{ kind, cardinality? }}", written_as(Some(field))));
+                continue;
+            }
+            let type_ = refusal_field_type(field);
+            if type_.is_none() {
+                faults.push(format!(
+                    "{at} field '{name}' is of kind {}: a refusal field is text (string), number, boolean, date or datetime, or a list of one of them",
+                    written_as(field.get("kind"))
+                ));
+            }
+            let cardinality_fault = match field.get("cardinality") {
+                None => false,
+                Some(Js::Str(c)) => c != "one" && c != "many",
+                Some(_) => true,
+            };
+            if cardinality_fault {
+                faults.push(format!("{at} field '{name}' has cardinality {}: a refusal field is 'one' or 'many'", written_as(field.get("cardinality"))));
+            }
+            let Some(type_) = type_.filter(|_| !cardinality_fault) else { continue };
+            let spelled = spell_refusal_field_type(&type_);
             match type_of_field.get(name.as_str()) {
                 None => {
-                    type_of_field.insert(name, (&refusal.kind, spelled));
+                    type_of_field.insert(name, (kind, spelled));
                 }
                 Some((earlier, earlier_type)) if *earlier_type != spelled => faults.push(format!(
-                    "'{type_id}' refusals '{earlier}' and '{}' both have a field '{name}', of {earlier_type} and of {spelled}: give the field one type, or name them apart",
-                    refusal.kind
+                    "'{type_id}' refusals '{earlier}' and '{kind}' both have a field '{name}', of {earlier_type} and of {spelled}: give the field one type, or name them apart"
                 )),
                 Some(_) => {}
             }
@@ -911,20 +979,9 @@ pub fn refusal_faults(type_id: &str, refusals: &[RefusalSchema]) -> Vec<String> 
     faults
 }
 
-/// The refusal of a descriptor whose refusals may not be: a field of a kind a
-/// refusal cannot carry, then what `refusal_faults` finds.
+/// The refusal of a descriptor whose refusals may not be: `refusal_faults`, in one text.
 pub fn refusal_refused(type_id: &str, descriptor: &Js) -> Option<String> {
-    for refusal in items(descriptor.get("refusals")) {
-        let Some(Js::Obj(fields)) = refusal.get("fields") else { continue };
-        if let Some((name, field)) = fields.iter().find(|(_, field)| refusal_field_type(field).is_none()) {
-            return Some(format!(
-                "'{type_id}' refusal '{}' field '{name}' is of kind '{}': a refusal field is text (string), number, boolean, date or datetime, or a list of one of them",
-                key(refusal.get("kind")),
-                key(field.get("kind"))
-            ));
-        }
-    }
-    Some(refusal_faults(type_id, &refusals_of(descriptor))).filter(|faults| !faults.is_empty()).map(|faults| faults.join("; "))
+    Some(refusal_faults(type_id, descriptor)).filter(|faults| !faults.is_empty()).map(|faults| faults.join("; "))
 }
 
 /// The keys 0.13 retired from an entry point (`fires`, `firesOn`) and from a
@@ -1625,6 +1682,21 @@ mod tests {
         let descriptors: IndexMap<String, Js> = [("co".to_string(), described_with("[]"))].into_iter().collect();
         let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
         assert!(schema.get("refusals").is_none());
+    }
+
+    /// The cases engine-contracts' `refusalFaults` and its descriptor schema read too.
+    #[test]
+    fn a_descriptor_s_refusals_are_refused_in_the_words_engine_contracts_uses() {
+        for case in js(include_str!("../../../packages/engine-contracts/__test__/refusal_descriptor.cases.json")).as_array().unwrap() {
+            let mut descriptor = Obj::new();
+            for (name, value) in [("typeId", case.get("typeId").cloned()), ("displayName", Some(Js::str("Company"))), ("fields", Some(Js::Arr(vec![]))), ("references", Some(Js::Arr(vec![]))), ("refusals", case.get("refusals").cloned())] {
+                if let Some(value) = value {
+                    descriptor.insert(name.into(), value);
+                }
+            }
+            let faults: Vec<String> = case.get("faults").and_then(Js::as_array).unwrap().iter().map(|f| f.as_str().unwrap().to_string()).collect();
+            assert_eq!(refusal_faults("co", &Js::Obj(descriptor)), faults, "{:?}", case.get("case"));
+        }
     }
 
     #[test]

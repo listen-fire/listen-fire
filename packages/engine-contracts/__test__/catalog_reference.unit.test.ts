@@ -3,6 +3,7 @@
 import {
   RETIRED_ENTRY_KEYS,
   RETIRED_MANIFEST_KEYS,
+  refusalFaults,
   retiredEntryKey,
   ambiguousArrivals,
   parseWritePath,
@@ -25,6 +26,7 @@ import cases from './write_paths.cases.json';
 import settingsBecome from './settings_become.cases.json';
 import scopedBy from './scoped_by.cases.json';
 import retiredEntryKeys from './retired_entry_key.cases.json';
+import refusalDescriptors from './refusal_descriptor.cases.json';
 
 const reference = { fieldId: 'r', name: 'Replies', targetTypeId: 'm', cardinality: 'many', direction: 'outgoing' } as const;
 
@@ -530,4 +532,18 @@ describe('a reference that says it is never empty', () => {
   it('reads as before when it is not said', () => {
     expect(schemaReferenceDescriptorSchema.safeParse({ ...reference, cardinality: 'one' }).success).toBe(true);
   });
+});
+
+// A descriptor's refusals, refused in listen-fire's words (crates/lf schema.rs
+// `a_descriptor_s_refusals_are_refused_in_the_words_engine_contracts_uses`
+// reads the same cases): every fault, in order, naming what was written.
+describe('a descriptor that declares refusals', () => {
+  for (const c of refusalDescriptors) {
+    it(`${c.case} is ${c.faults.length === 0 ? 'read' : 'refused in the shared words'}`, () => {
+      expect(refusalFaults(c.typeId, 'refusals' in c ? c.refusals : undefined)).toEqual(c.faults);
+      const read = schemaTypeDescriptorSchema.safeParse({ typeId: c.typeId, displayName: 'Company', fields: [], references: [], ...('refusals' in c ? { refusals: c.refusals } : {}) });
+      expect(read.success).toBe(c.faults.length === 0);
+      expect(read.error?.issues.map((issue) => issue.message) ?? []).toEqual(c.faults);
+    });
+  }
 });

@@ -1393,43 +1393,89 @@ function spellRefusalFieldType(type: SchemaFieldType): string {
   return typeof type === 'string' ? type : type.kind === 'list' ? `a list of ${spellRefusalFieldType(type.of)}` : type.kind;
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** What a value is, in a fault's words: what was written, never a name for
+ *  its absence (listen-fire's `written_as` says the same). */
+function writtenAs(value: unknown): string {
+  if (value === undefined) return 'nothing';
+  if (value === null) return 'null';
+  if (typeof value === 'number') return 'a number';
+  if (typeof value === 'string') return `'${value}'`;
+  if (typeof value === 'boolean') return String(value);
+  return Array.isArray(value) ? 'a list' : 'an object';
+}
+
 /**
- * What a type's refusals may not be, one text for each fault (listen-fire's
- * describe says the same in the same words): a kind that is empty or declared
- * twice, a field named `Kind` or `Message` (every refusal already carries
- * both), two kinds that give one field name two types (a handler that names
- * both reads the field as one type), a field of a type a refusal cannot carry.
+ * What a descriptor's `refusals` may not be, one text for each fault, every
+ * fault reported (listen-fire's describe judges the same value in the same
+ * words, held equal by refusal_descriptor.cases.json): anything but a list of
+ * objects, a kind that is not text or is empty or declared twice, a
+ * description or `fields` that is not what it should be, a field named `Kind`
+ * or `Message` (every refusal already carries both), a field that is not
+ * `{ kind, cardinality? }` of a kind and a cardinality a refusal can carry, two
+ * kinds that give one field name two types (a handler that names both reads
+ * the field as one type). An empty list declares nothing.
  */
-export function refusalFaults(typeName: string, refusals: readonly DescribedRefusal[]): string[] {
+export function refusalFaults(typeName: string, refusals: unknown): string[] {
   const faults: string[] = [];
+  if (refusals === undefined) return faults;
+  if (!Array.isArray(refusals)) {
+    faults.push(`'${typeName}' refusals is ${writtenAs(refusals)}: declare a list of refusals, each { kind, fields }`);
+    return faults;
+  }
   const kinds = new Set<string>();
   const typeOfField = new Map<string, { kind: string; type: string }>();
   for (const refusal of refusals) {
-    const at = `'${typeName}' refusal '${refusal.kind}'`;
-    if (refusal.kind === '') {
+    if (!isRecord(refusal)) {
+      faults.push(`'${typeName}' declares a refusal that is ${writtenAs(refusal)}: write each refusal as { kind, fields }`);
+      continue;
+    }
+    const { kind, description, fields } = refusal;
+    if (typeof kind !== 'string') {
+      faults.push(`'${typeName}' declares a refusal whose kind is ${writtenAs(kind)}: name each refusal by the kind a program handles it as`);
+      continue;
+    }
+    if (kind === '') {
       faults.push(`'${typeName}' declares a refusal with no kind: name each refusal by the kind a program handles it as`);
       continue;
     }
-    if (kinds.has(refusal.kind)) {
+    const at = `'${typeName}' refusal '${kind}'`;
+    if (kinds.has(kind)) {
       faults.push(`${at} is declared twice: one kind, one meaning`);
       continue;
     }
-    kinds.add(refusal.kind);
-    for (const [name, field] of Object.entries(refusal.fields ?? {})) {
+    kinds.add(kind);
+    if (description !== undefined && typeof description !== 'string') {
+      faults.push(`${at} has a description that is ${writtenAs(description)}: a description is text`);
+    }
+    if (fields === undefined) continue;
+    if (!isRecord(fields)) {
+      faults.push(`${at} has fields that are ${writtenAs(fields)}: name each field as { name: { kind } }`);
+      continue;
+    }
+    for (const [name, field] of Object.entries(fields)) {
       if (name === 'Kind' || name === 'Message') {
         faults.push(`${at} has a field named '${name}': every refusal already carries a Kind and a Message, so name the field otherwise`);
         continue;
       }
-      const type = refusalFieldType(field);
-      if (type === undefined) {
-        faults.push(`${at} field '${name}' is of kind '${field.kind}': a refusal field is text (string), number, boolean, date or datetime, or a list of one of them`);
+      if (!isRecord(field)) {
+        faults.push(`${at} field '${name}' is ${writtenAs(field)}: a refusal field is { kind, cardinality? }`);
         continue;
       }
+      const { cardinality } = field;
+      const cardinalityFault = cardinality !== undefined && cardinality !== 'one' && cardinality !== 'many';
+      const type = typeof field.kind === 'string' ? refusalFieldType({ kind: field.kind, cardinality: cardinality === 'many' ? 'many' : 'one' }) : undefined;
+      if (type === undefined) {
+        faults.push(`${at} field '${name}' is of kind ${writtenAs(field.kind)}: a refusal field is text (string), number, boolean, date or datetime, or a list of one of them`);
+      }
+      if (cardinalityFault) faults.push(`${at} field '${name}' has cardinality ${writtenAs(cardinality)}: a refusal field is 'one' or 'many'`);
+      if (type === undefined || cardinalityFault) continue;
       const spelled = spellRefusalFieldType(type);
       const earlier = typeOfField.get(name);
-      if (earlier === undefined) typeOfField.set(name, { kind: refusal.kind, type: spelled });
+      if (earlier === undefined) typeOfField.set(name, { kind, type: spelled });
       else if (earlier.type !== spelled) {
-        faults.push(`'${typeName}' refusals '${earlier.kind}' and '${refusal.kind}' both have a field '${name}', of ${earlier.type} and of ${spelled}: give the field one type, or name them apart`);
+        faults.push(`'${typeName}' refusals '${earlier.kind}' and '${kind}' both have a field '${name}', of ${earlier.type} and of ${spelled}: give the field one type, or name them apart`);
       }
     }
   }
@@ -1538,19 +1584,10 @@ export const schemaTypeDescriptorSchema = z.object({
    * refusal. A field's `kind` is text (`string`), `number`, `boolean`, `date`
    * or `datetime`; `cardinality: 'many'` makes it a list of one. Absent ⇒ the
    * type declares none, and a refused write fails the run as it always did.
-   * What a descriptor may say is held by `refusalFaults`.
+   * Read whole, so a fault comes in `refusalFaults`' words, the same as
+   * listen-fire's: a descriptor that fails it never leaves the parse.
    */
-  refusals: z
-    .array(
-      z.object({
-        kind: z.string(),
-        description: z.string().optional(),
-        fields: z
-          .record(z.string(), z.object({ kind: z.string(), cardinality: z.enum(['one', 'many']).optional() }))
-          .optional(),
-      }),
-    )
-    .optional(),
+  refusals: z.custom<readonly DescribedRefusal[]>(() => true).optional(),
   /**
    * This type's write body is a DISCRIMINATED UNION: the LITERAL value of one
    * required field (`discriminant`) selects which variant of the write shape
@@ -1623,7 +1660,7 @@ export const schemaTypeDescriptorSchema = z.object({
     })
     .optional(),
 }).superRefine((type, ctx) => {
-  for (const message of refusalFaults(type.typeId, type.refusals ?? [])) {
+  for (const message of refusalFaults(type.typeId, type.refusals)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refusals'], message });
   }
   const union = type.writeUnion;
