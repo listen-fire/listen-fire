@@ -87,18 +87,17 @@ impl Checker<'_> {
             self.report(codes::BINDING_TYPE, format!("{expected} {}, but null is absent, and this type may not be — {remedy}", describe_position(target)), span);
             return Some(SymbolTypes { pos: Some(target.clone()), ..Default::default() });
         }
-        match bound.and_then(|b| b.pos.as_ref().or_else(|| crate::families::returns::joined_record(b.field.as_ref(), target))) {
-            Some(source) if crate::types::position::absent_only_misfit(source, target) => {
+        match bound.and_then(|b| crate::binding_types::held_record_of(b.pos.as_ref(), b.field.as_ref())) {
+            Some(source) if crate::types::position::absent_only_misfit(&source, target) => {
                 self.report(codes::BINDING_TYPE, format!("{expected} {}, but this may be absent — {remedy}", describe_position(target)), span);
             }
-            Some(source) if positions_match(source, target) == Some(false) => {
-                self.report(codes::BINDING_TYPE, format!("{expected} {}, but this is {}", describe_position(target), describe_position(source)), span);
+            Some(source) if positions_match(&source, target) == Some(false) => {
+                self.report(codes::BINDING_TYPE, format!("{expected} {}, but this is {}", describe_position(target), describe_position(&source)), span);
             }
             Some(_) => {}
             None => {
                 if let Some(field) = bound.and_then(|b| b.field.as_ref()) {
-                    let empty = matches!(strip_absent(field), Ty::Record(Some(p)) if matches!(**p, crate::types::position::Position::MaybeEmpty(_)));
-                    let misfit = if is_maybe_absent(Some(field)) || empty { format!("this may be absent — {remedy}") } else { format!("this is {}", spell_type(field)) };
+                    let misfit = if is_maybe_absent(Some(field)) { format!("this may be absent — {remedy}") } else { format!("this is {}", spell_type(field)) };
                     self.report(codes::BINDING_TYPE, format!("{expected} {}, a record, but {misfit}", describe_position(target)), span);
                 }
             }

@@ -407,10 +407,10 @@ impl Checker<'_> {
             self.report(codes::RETURN_TYPE, format!("{expected}, but null is absent, and this type may not be — {}", taker.remedy), span);
             return;
         }
-        let Some(source) = shape.plane.pos.as_deref().or_else(|| joined_record(shape.plane.field.as_ref(), target)) else {
+        let held = crate::binding_types::held_record_of(shape.plane.pos.as_deref(), shape.plane.field.as_ref());
+        let Some(source) = held.as_ref() else {
             if let Some(field) = &shape.plane.field {
-                let empty = matches!(strip_absent(field), Ty::Record(Some(p)) if matches!(**p, Position::MaybeEmpty(_)));
-                let misfit = if is_maybe_absent(Some(field)) || empty { format!("this may be absent — {}", taker.remedy) } else { format!("this returns {}", spell_type(field)) };
+                let misfit = if is_maybe_absent(Some(field)) { format!("this may be absent — {}", taker.remedy) } else { format!("this returns {}", spell_type(field)) };
                 self.report(codes::RETURN_TYPE, format!("{expected}, a record, but {misfit}"), span);
             }
             return;
@@ -470,20 +470,4 @@ pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap
         }
     }
     None
-}
-
-/// The record a join of records (`a ?? b`, `flag ? a : b`) is held as: a
-/// record value, where a name holds the record itself. None where it may be
-/// absent and `target` (`<crm-[:Companies]-> | null>` may) cannot, which its
-/// refusal says.
-pub(crate) fn joined_record<'a>(field: Option<&'a Ty>, target: &Position) -> Option<&'a Position> {
-    let target_may_be_absent = matches!(target, Position::MaybeEmpty(_));
-    match field? {
-        Ty::Record(Some(p)) => match &**p {
-            Position::MaybeEmpty(_) if !target_may_be_absent => None,
-            _ => Some(p),
-        },
-        Ty::MaybeAbsent(of) if target_may_be_absent => joined_record(Some(of), target),
-        _ => None,
-    }
 }

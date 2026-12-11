@@ -571,10 +571,16 @@ pub(crate) fn symbol_walk_position(types: &SymbolTypes) -> Option<Position> {
 }
 
 pub(crate) fn symbol_position(types: &SymbolTypes) -> Option<Position> {
-    types.pos.clone().or_else(|| match &types.field {
-        Some(Ty::Record(Some(position))) => Some((**position).clone()),
-        _ => None,
-    })
+    held_record_of(types.pos.as_ref(), types.field.as_ref())
+}
+
+/// The record a value holds, and whether it may be absent: its record plane
+/// position where it has one, else the record its type holds
+/// (`held_record`). The one reading a typed variable, a return and an
+/// argument hold a value to, so a name and the same expression written
+/// inline meet a destination alike.
+pub(crate) fn held_record_of(pos: Option<&Position>, field: Option<&Ty>) -> Option<Position> {
+    pos.cloned().or_else(|| field.and_then(crate::types::field::held_record))
 }
 
 /// `planeOfReturn` for a traversal-headed block: what each walk of the body
