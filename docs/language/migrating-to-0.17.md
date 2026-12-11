@@ -331,8 +331,14 @@ A choice is written inline, or held by a name whose type says so. The checker do
 | `Founded: t` into a date field | refused (`MOV_DATE_PLAIN_TEXT`): `Founded: Date.parse(t) ?? @current_date`, or `Founded ?: Date.parse(t)`; a date and time is `DateTime.toDate(a)` |
 | `Stage: "Seed"`, `Stage: other.Stage`, `Stage: flag ? "Seed" : "Series A"`, `Founded: "2026-01-01"` | clean |
 
-- A variable declares its type as a parameter does, or borrows a field's by path, naming the record as an extraction field does: `s: <Thesis> = …` (with `type Thesis = <"Hot" | "Warm">`), `stage: <crm-[:Company]->.Stage> = …`. The value must fit the type (`MOV_BINDING_TYPE` otherwise), and the name has the type. A variable's type cannot say the value may be absent: fill it first (`x ?? …`).
+- A variable declares its type as a parameter does, or borrows a field's by path, naming the record as an extraction field does. The record is named as the catalog lists it, not the edge: `Company` in this guide's examples, `Companies` in Attio's catalog. For example: `s: <Thesis> = …` (with `type Thesis = <"Hot" | "Warm">`), `stage: <crm-[:Company]->.Stage> = …`. The value must fit the type (`MOV_BINDING_TYPE` otherwise), and the name has the type. A variable's type cannot say the value may be absent: fill it first (`x ?? …`).
 - Written choices fit wherever a type is declared: a write's field, a typed variable, a typed parameter's argument (`f(flag ? "Seed" : "Series A")`) and a `return` under a declared return type, of a function or a closure (`function pick(flag: <boolean>): <Stage> { return flag ? "Seed" : "Series A" }`, with `type Stage = <"Seed" | "Series A">`). They fit through `? :`, `??`, parentheses and list literals, nested ones included.
+- A written choice inside a record literal fits the member's declared type, in the same four places:
+
+  ```
+  r: <{ stage: Stage }> = { stage: flag ? "Seed" : "Series A" }
+  f({ stage: "Seed" })   # f(r: <{ stage: Stage }>)
+  ```
 - One fit holds in all four places: a value fits an option when every value it can hold is among the choices, in any order. An option with fewer choices fits; one with a choice the type lacks is refused, naming the choice (`MOV_ENUM_UNKNOWN_VALUE`).
 - Plain text given a typed parameter or returned under a declared option or date type, written or the answer of a call, is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
 - A written text in a write's date field stays clean. A typed variable, an argument or a `return` under `<date>` takes no written text, as in 0.16: write `Date.parse("2026-01-01") ?? …`, or pass a date.
@@ -414,7 +420,7 @@ Codes keep their names across releases; only their texts change.
 | `MOV_HOP_FILTER_UNSUPPORTED` | a membership test over an unbounded source, on a list field whose module declares no `contains`, or on a list that is no field of the record |
 | `MOV_HOP_FILTER_RESIDUAL` | the same test, as a warning, where another test narrows the walk |
 | `MOV_ENUM_UNKNOWN_VALUE` | a written text or number that is no choice of the option it is written into, given to or returned as, in a conditional, a fallback or a list as alone; an option holding a choice the declared type lacks; a list compared with a text that is no option of its field |
-| `MOV_ENUM_PLAIN_TEXT` | plain text written where an option with fixed choices is taken |
+| `MOV_ENUM_PLAIN_TEXT` | plain text, or an option that may hold more choices than it lists, written where an option with fixed choices is taken |
 | `MOV_BINDING_TYPE` | a value that does not fit its variable's declared type (`s: <T> = …`) |
 | `MOV_DATE_PLAIN_TEXT` | plain text written where a date is taken |
 | `MOV_EXTRACT_TYPE_CONFLICT` | an extracted field annotated `<text>` and written where an option with fixed choices is taken |
