@@ -1197,8 +1197,7 @@
 {"at":{"character":4,"line":8},"definition":null,"hover":null},
 {"at":{"character":21,"line":8},"codeActions":[],"complete":{"items":7,"word":{"end":{"character":21,"line":8},"start":{"character":21,"line":8}}}},
 {"at":{"character":4,"line":9},"definition":null,"hover":null},
-{"at":{"character":4,"line":10},"definition":null,"hover":null},
-{"at":{"character":22,"line":10},"codeActions":[],"complete":{"items":7,"word":{"end":{"character":22,"line":10},"start":{"character":22,"line":10}}}}
+{"at":{"character":4,"line":10},"definition":null,"hover":null}
 ]},
 {"construct": "in-place update of a traversed record (`write <alias> { … }`)",
 "probes": [

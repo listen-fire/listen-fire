@@ -61,7 +61,10 @@ fn fit() {
     assert!(field_assignable(&tuple(vec![Ty::Text, Ty::Number]), &Ty::list(Ty::Text)), "a tuple that widens to nothing is not refused");
     assert!(!field_assignable(&Ty::Union(Rc::new(vec![Ty::Number, Ty::Text])), &Ty::Text));
     assert!(field_type_compatible(&Ty::Number, &Ty::Text));
-    assert!(field_type_compatible(&Ty::Text, &Ty::Date));
+    assert!(!field_type_compatible(&Ty::Text, &Ty::Date), "from 0.17 text is no date");
+    assert!(!field_type_compatible(&Ty::Text, &en(&["a", "b"])), "from 0.17 text is no option");
+    assert!(field_type_compatible(&en(&["a"]), &en(&["a", "b"])));
+    assert!(field_type_compatible(&Ty::Text, &Ty::Enum { options: vec!["a".to_string()], open: Some(Default::default()) }), "an option the module may add to takes text");
     assert!(!field_type_compatible(&Ty::Date, &Ty::Number));
     assert_eq!(comparison_category(&Ty::Union(Rc::new(vec![Ty::Date, Ty::Datetime]))), ComparisonCategory::Temporal);
 }

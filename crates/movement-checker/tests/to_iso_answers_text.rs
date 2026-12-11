@@ -56,8 +56,8 @@ fn a_to_iso_answer_where_a_date_and_time_is_wanted_is_the_value_itself() {
 }
 
 /// Task 6.5's question: a date and time field is refused, and the message
-/// names the value as the fix; a date field takes the text, as it takes any
-/// text, and is left as it is.
+/// names the value as the fix. From 0.17 a date field takes no computed text
+/// either (MOV_DATE_PLAIN_TEXT), and its message reads the text as a date.
 #[test]
 fn a_to_iso_answer_written_to_a_date_and_time_field() {
     let source = program("  write co-[:Orders]-> { At: DateTime.toIso(a) }");
@@ -69,7 +69,9 @@ fn a_to_iso_answer_written_to_a_date_and_time_field() {
     let fixed = applied(&source, &found[0]);
     assert_eq!(fixed, program("  write co-[:Orders]-> { At: a }"));
     assert_eq!(told(&fixed), vec![]);
-    assert_eq!(told(&program("  write co-[:Orders]-> { Close: DateTime.toIso(a) }")), vec![]);
+    let into_date = told(&program("  write co-[:Orders]-> { Close: DateTime.toIso(a) }"));
+    assert_eq!(into_date.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_DATE_PLAIN_TEXT"]);
+    assert!(into_date[0].message.contains("`Date.parse(DateTime.toIso(a))`"), "{}", into_date[0].message);
     // A date and time into a date field is refused, as before 0.17.
     assert_eq!(told(&program("  write co-[:Orders]-> { Close: a }")).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_WRITE_FIELD_TYPE"]);
 }

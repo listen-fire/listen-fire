@@ -91,9 +91,14 @@ function main(e: <reg-[:entities]->>) {
         .map(|d| (d.code, d.message))
         .collect();
     let codes: Vec<&str> = said.iter().map(|(code, _)| code.as_str()).collect();
-    assert_eq!(codes, ["MOV_EXTRACT_ANNOTATE", "MOV_EXTRACT_NEEDS_ANNOTATION", "MOV_EXTRACT_NEEDS_ANNOTATION"]);
-    assert!(said[0].1.contains("flows into a \"Seed\" | \"Growth\" field (reg-[:entity]->.Stage) — annotate it as such (`stage: <reg-[:entity]->.Stage> \"…\"`)"), "{}", said[0].1);
-    for (_, message) in &said[1..] {
+    // From 0.17 text is no option, so the stage is refused as the date is.
+    assert_eq!(codes, ["MOV_EXTRACT_NEEDS_ANNOTATION", "MOV_EXTRACT_NEEDS_ANNOTATION", "MOV_EXTRACT_NEEDS_ANNOTATION", "MOV_EXTRACT_NEEDS_ANNOTATION"]);
+    let stages: Vec<&String> = said.iter().map(|(_, message)| message).filter(|message| message.contains("'stage'")).collect();
+    assert_eq!(stages.len(), 2, "{said:#?}");
+    for message in stages {
+        assert!(message.contains("written into a \"Seed\" | \"Growth\" field (reg-[:entity]->.Stage). Annotate it so the model answers one of its options: `stage: <reg-[:entity]->.Stage> \"…\"`, borrowing the field's own type"), "{message}");
+    }
+    for (_, message) in said.iter().filter(|(_, message)| message.contains("'founded'")) {
         assert!(message.contains("written into a date field (reg-[:entity]->.Founded)") && message.contains("`founded: <reg-[:entity]->.Founded> \"…\"`"), "{message}");
     }
 }
@@ -104,7 +109,7 @@ fn extracted(annotation: &str, field: &str) -> Vec<(String, String)> {
     let source = format!("import {{ registry }} from adapters\nreg = connect registry\nfunction main(e: <reg-[:entities]->>) {{\n  found = extract from [e.`Name`] {{\n    got: {annotation} \"the value\"\n  }}\n  write e {{ {field} ?: found.got }}\n}}\n");
     let catalog = CatalogSnapshot::load(WRITABLE_LISTS).unwrap();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.code.starts_with("MOV_EXTRACT_") && d.code != "MOV_EXTRACT_KEYWORD_RETIRED" || d.code == "MOV_WRITE_FIELD_TYPE").map(|d| (d.code, d.message)).collect()
+    check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.code.starts_with("MOV_EXTRACT_") && d.code != "MOV_EXTRACT_KEYWORD_RETIRED" || d.code == "MOV_WRITE_FIELD_TYPE" || d.code == "MOV_ENUM_PLAIN_TEXT").map(|d| (d.code, d.message)).collect()
 }
 
 /// An extracted field annotated as a list, written into a field that holds
@@ -113,8 +118,9 @@ fn extracted(annotation: &str, field: &str) -> Vec<(String, String)> {
 /// was before the list rule (the gate that lets it speak,
 /// `field_type_compatible`, is false for a list into one value): both were
 /// about the same value, and the conflict's remedy (borrow the target's
-/// options) was no remedy for a list. One value annotated as text into an
-/// option set, and a list into a list field, are as they were.
+/// options) was no remedy for a list. A list into a list field is as it
+/// was. From 0.17 one value annotated as text into an option set is refused
+/// by the write the same way, once: text is no option (MOV_ENUM_PLAIN_TEXT).
 #[test]
 fn an_extracted_list_written_into_one_value_is_refused_once_by_the_write() {
     let codes = |annotation, field| extracted(annotation, field).into_iter().map(|(code, _)| code).collect::<Vec<_>>();
@@ -124,7 +130,7 @@ fn an_extracted_list_written_into_one_value_is_refused_once_by_the_write() {
     assert_eq!(codes("<reg-[:entity]->.Tags>", "Tags"), Vec::<String>::new());
     assert_eq!(codes("<reg-[:entity]->.Stages>", "Stages"), Vec::<String>::new());
     assert_eq!(codes("<reg-[:entity]->.Stages>", "Tags"), Vec::<String>::new());
-    assert_eq!(codes("<text>", "Stage"), ["MOV_EXTRACT_TYPE_CONFLICT"]);
-    assert_eq!(codes("<text>", "Stages"), ["MOV_EXTRACT_TYPE_CONFLICT"]);
+    assert_eq!(codes("<text>", "Stage"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("<text>", "Stages"), ["MOV_ENUM_PLAIN_TEXT"]);
     assert_eq!(codes("<reg-[:entity]->.Stage>", "Stages"), Vec::<String>::new());
 }

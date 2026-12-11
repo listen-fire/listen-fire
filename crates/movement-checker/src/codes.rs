@@ -307,6 +307,10 @@ pub const MAP_KEY_OVERWRITTEN: &str = "MOV_MAP_KEY_OVERWRITTEN";
 pub const ARITH_NON_NUMERIC: &str = "MOV_ARITH_NON_NUMERIC";
 pub const ENUM_UNKNOWN_VALUE: &str = "MOV_ENUM_UNKNOWN_VALUE";
 pub const ENUM_EMPTY_DOMAIN: &str = "MOV_ENUM_EMPTY_DOMAIN";
+/// From 0.17: plain text written where an option with fixed choices is taken.
+pub const ENUM_PLAIN_TEXT: &str = "MOV_ENUM_PLAIN_TEXT";
+/// From 0.17: plain text written where a date is taken.
+pub const DATE_PLAIN_TEXT: &str = "MOV_DATE_PLAIN_TEXT";
 pub const VALUE_UNLISTED: &str = "MOV_VALUE_UNLISTED";
 pub const META_UNKNOWN_KEY: &str = "MOV_META_UNKNOWN_KEY";
 pub const HOP_FILTER_UNSUPPORTED: &str = "MOV_HOP_FILTER_UNSUPPORTED";

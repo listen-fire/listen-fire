@@ -35,7 +35,7 @@ use crate::families::names::spell_name;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::slots::{expression_of_slot, is_bare_ident};
 use crate::types::field::{
-    HeldHandle, HeldWalk, Ty, closure_not_data_message, spell_type, field_assignable, field_kinds_compatible, field_type_compatible, handle_within,
+    HeldHandle, HeldWalk, Ty, closure_not_data_message, spell_type, field_assignable, field_kinds_compatible, field_type_compatible, handle_within, plain_text_misfit,
     holds_records, is_list, is_maybe_absent, may_be_closure, may_be_list, spell_held_steps, strip_absent, takes_a_list, unbranded,
 };
 use crate::types::position::{HandlePosition, InstanceRef, Position, describe_position, display_name_of, position_schema_of_ref};
@@ -1345,6 +1345,10 @@ impl Checker<'_> {
         if compatible(value) {
             return;
         }
+        let against = self.written_against(written.0, written.1, target);
+        if against.as_ref().is_some_and(compatible) {
+            return;
+        }
         if is_record {
             let held = HeldHandle { steps: Vec::new(), handle: value.clone(), may: false };
             self.report(codes::WRITE_FIELD_TYPE, record_in_field_message(field_name, subject, target, Some(value), &held), span);
@@ -1359,6 +1363,10 @@ impl Checker<'_> {
         }
         if let Some(refused) = self.value_itself_refusal(written.0, written.1, (target, &compatible), (codes::WRITE_FIELD_TYPE, &said)) {
             self.push(refused);
+            return;
+        }
+        if let Some(misfit) = plain_text_misfit(against.as_ref().unwrap_or(value), target) {
+            self.push(crate::families::plain_text::plain_text_refusal(misfit, (field_name, subject), target, written.0));
             return;
         }
         self.report(

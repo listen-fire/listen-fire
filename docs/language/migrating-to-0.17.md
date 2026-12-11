@@ -24,8 +24,9 @@ Three ideas run through the release:
 - [12. Smaller changes](#12-smaller-changes)
 - [13. For module authors](#13-for-module-authors)
 - [14. For hosts](#14-for-hosts)
-- [15. A whole program](#15-a-whole-program)
-- [16. Diagnostic code index](#16-diagnostic-code-index)
+- [15. Plain text where an option or a date is taken](#15-plain-text-where-an-option-or-a-date-is-taken)
+- [16. A whole program](#16-a-whole-program)
+- [17. Diagnostic code index](#17-diagnostic-code-index)
 
 ## 1. How the pin moves
 
@@ -308,7 +309,27 @@ A module declares, for each edge in its schema:
 - The program tree that crosses to a host carries `"spelled":"call"` on a membership written as a call (`List.includes(xs, v)`), and nothing on the retired operator, so a host tells the two apart by it.
 - A host that judges a listen's filter itself must fill a declared list field that an arrival leaves out as `[]`, at every depth and by the type the catalog gives the record, as the engine's judge does. A field named in the arrival's `unknown` is left unfilled, and a filter that reads it is undecided.
 
-## 15. A whole program
+## 15. Plain text where an option or a date is taken
+
+In 0.16 `Stage: t`, with `t` any text, checked clean where `Stage` is an option with fixed choices ("Seed", "Series A"), and so did any text written into a date field. The module refused the value at run time, or stored text that was no choice and no date. In 0.17 each is refused, as TypeScript refuses a `string` where `"Seed" | "Series A"` is asked for.
+
+| 0.16 | 0.17 |
+|---|---|
+| `Stage: t` | refused (`MOV_ENUM_PLAIN_TEXT`): `Stage: t == "Seed" ? "Seed" : "Series A"` |
+| `Stage: "${t}"`, `Stage: other.Name` | refused the same way |
+| `Stage: flag ? "Seed" : "Bogus"` | refused the same way: `"Bogus"` is no choice |
+| `Tags: ["Hot", t]` into a list of options | refused the same way, for `t` |
+| `Founded: t` into a date field | refused (`MOV_DATE_PLAIN_TEXT`): `Founded: Date.parse(t) ?? @current_date`, or `Founded ?: Date.parse(t)` |
+| `Stage: "Seed"`, `Stage: other.Stage`, `Stage: flag ? "Seed" : "Series A"`, `Founded: "2026-01-01"` | clean |
+
+- A written choice, a conditional or fallback whose values are written choices, and a value read from an option whose choices are all among the field's stay clean. So does a written text in a date field.
+- Text extracted by a model is refused the same way. Declare the field's type on the node, borrowed from the field (`stage: <crm-[:Companies]->.Stage> "its stage"`) or declared (`type Choice = <"Seed" | "Series A">`, then `stage: <Choice> "its stage"`). A node field with no annotation written into an option is refused at the node (`MOV_EXTRACT_NEEDS_ANNOTATION`), as one written into a date already was.
+- A comparison is no assignment: `c.Stage == t` and `List.includes([t], c.Stage)` stay clean.
+- An option the module says may hold more choices than it lists takes text, as before. So does a value the checker cannot type, a field read off a JSON value, as it does in a number or a text field.
+- A function's argument, a `fire`'s argument and a returned value were already held to an option or a date by the type the function declares.
+- `upgrade` rewrites nothing. Write the choices out, or read the text as a date, by hand. The refusal holds the pin.
+
+## 16. A whole program
 
 A morning digest of GitHub notifications, written for 0.17. The pull request and the issue each may be missing, so each is read with `?.`, and the list of lines is joined, never written into text on its own:
 
@@ -330,7 +351,7 @@ function triage(t: <cron-[:Ticks]->>) {
 listen to cron-[t:Ticks WHERE t.Schedule == "30 8 * * 1-5"]-> fire triage
 ```
 
-## 16. Diagnostic code index
+## 17. Diagnostic code index
 
 Codes keep their names across releases; only their texts change.
 
@@ -341,6 +362,8 @@ Codes keep their names across releases; only their texts change.
 | `MOV_HOP_FILTER_UNSUPPORTED` | a membership test over an unbounded source, on a list field whose module declares no `contains`, or on a list that is no field of the record |
 | `MOV_HOP_FILTER_RESIDUAL` | the same test, as a warning, where another test narrows the walk |
 | `MOV_ENUM_UNKNOWN_VALUE` | a list compared with a text that is no option of its field |
+| `MOV_ENUM_PLAIN_TEXT` | plain text written where an option with fixed choices is taken |
+| `MOV_DATE_PLAIN_TEXT` | plain text written where a date is taken |
 | `MOV_BUILTIN_ARG_TYPE` | a function handed the wrong type, or a value the checker cannot type |
 | `MOV_TEXT_PART_LIST` | a list written into text |
 | `MOV_FOLD_NEEDS_ORDER` | a join, `first`, `List.last`, `xs[0]` or `reduce` over a walk read in no particular order |

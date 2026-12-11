@@ -68,7 +68,7 @@ A plain \`:\` on a multi-valued field **replaces** the whole list. To add to it:
 
 \`\`\`
 Categories  +: ["inbound"]
-Categories +?: [lead.category]
+Categories +?: ["Lead"]
 \`\`\`
 
 \`+:\` appends, duplicates and all; \`+?:\` appends only what's missing, so re-running never piles up duplicates. Both need a list — on a single-valued field they're flagged at save. Pair them with \`unique by\`, or the repeats land on different records with nothing to accumulate into.
@@ -364,7 +364,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
     Name:          m.Subject
     Domains:       m.From
     Categories  +: ["inbound"]
-    Categories +?: [m.Subject]
+    Categories +?: ["Lead"]
   }
 }
 `,

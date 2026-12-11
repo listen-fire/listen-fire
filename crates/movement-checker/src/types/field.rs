@@ -1605,7 +1605,35 @@ pub fn field_kinds_compatible(value: &Ty, target: &Ty) -> bool {
     }
     let Some(written) = widen_tuples_by(Some(value.clone()), Widening::Shared) else { return true };
     let targets = base_kinds(target);
-    base_kinds(&written).iter().all(|v| targets.iter().any(|t| base_kind_writable(*v, *t)))
+    base_kinds(&written).iter().all(|v| targets.iter().any(|t| base_kind_writable(*v, *t))) && plain_text_misfit(&written, target).is_none()
+}
+
+/// What plain text is not, where a field takes only that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlainTextMisfit {
+    /// An option with fixed choices: `"Seed" | "Series A"` takes no `text`,
+    /// as TypeScript's union of literals takes no `string`.
+    Option,
+    Date,
+}
+
+/// Where a member of `value` is plain text and no member of `target` takes
+/// plain text: what the target is instead. An option the module may hold more
+/// choices for (`open`) takes text, and so does one with no choices, whose
+/// every write is refused for its empty domain (MOV_ENUM_EMPTY_DOMAIN).
+pub fn plain_text_misfit(value: &Ty, target: &Ty) -> Option<PlainTextMisfit> {
+    if !union_members(&unwrap_list(value)).iter().any(|member| matches!(unbranded(member), Ty::Text)) {
+        return None;
+    }
+    let mut misfit = None;
+    for taker in union_members(&unbranded(&unwrap_list(target))).iter().filter(|t| base_kind_writable(BaseKind::Text, member_base_kind(t))) {
+        misfit = Some(match taker {
+            Ty::Enum { open: None, options } if !options.is_empty() => PlainTextMisfit::Option,
+            Ty::Date => misfit.unwrap_or(PlainTextMisfit::Date),
+            _ => return None,
+        });
+    }
+    misfit
 }
 
 fn base_kind_writable(v: BaseKind, t: BaseKind) -> bool {

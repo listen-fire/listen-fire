@@ -1,0 +1,149 @@
+//! Plain text is no option and no date (0.17). A value of plain text written
+//! where an option with fixed choices is taken, or where a date is taken, is
+//! refused, as TypeScript refuses a `string` where `"Seed" | "Series A"` is
+//! asked for. A written text that is one of the choices, an option whose
+//! choices are all among the field's, and a written date stay accepted. A
+//! comparison is no assignment, and stays accepted.
+
+use movement_checker::{CheckOptions, check_source};
+use movement_parser::catalog::types::CatalogSnapshot;
+
+/// A system `crm`: `Company` records with a single choice (`Stage`), a
+/// multiple choice (`Tags`), a choice whose list may be incomplete (`Source`),
+/// a date (`Founded`) and plain text and number fields, all writable. `Deal`
+/// has a `Stage` with fewer choices, and one with a choice `Company` lacks.
+const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Founded":"date","Size":"number","Meta":"json"},"edges":{}},"Deal":{"properties":{"Stage":{"kind":"enum","options":["Seed"]},"Phase":{"kind":"enum","options":["Seed","Exit"]}},"edges":{}}},"collections":{"Companies":{"target":"Company"},"Deals":{"target":"Deal"}},"writableRoots":{"Company":{"fields":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Founded":"date","Size":"number","Note":"text"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{}}"#;
+
+const HEAD: &str = "import { crm } from adapters\nc = connect crm\n";
+
+fn found(body: &str) -> Vec<(String, String)> {
+    let source = format!("{HEAD}{body}");
+    let catalog = CatalogSnapshot::load(CRM).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog, options).unwrap().into_iter().filter(|d| d.code != "MOV_LISTEN_MISSING").map(|d| (d.code, d.message)).collect()
+}
+
+fn write(params: &str, fields: &str) -> Vec<(String, String)> {
+    found(&format!("function m(co: <c-[:Companies]->>, d: <c-[:Deals]->>, t: <text>, n: <number>, j: <json>{params}) {{\n  write c-[:Companies]-> {{ {fields} }}\n}}\n"))
+}
+
+fn codes(fields: &str) -> Vec<String> {
+    write("", fields).into_iter().map(|(code, _)| code).collect()
+}
+
+const CLEAN: [&str; 0] = [];
+
+#[test]
+fn plain_text_into_an_option_is_refused() {
+    let found = write("", "Stage: t");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "MOV_ENUM_PLAIN_TEXT");
+    assert_eq!(
+        found[0].1,
+        "'Stage' on Company is \"Seed\" | \"Series A\", and this is text, which may be any text. Write the choices out, as `t == \"Seed\" ? \"Seed\" : \"Series A\"`, or extract the value into the option type: declare `type Choice = <\"Seed\" | \"Series A\">` and annotate a node's field `<Choice>`"
+    );
+}
+
+#[test]
+fn computed_text_into_an_option_is_refused() {
+    assert_eq!(codes("Stage: \"${t}\""), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("Stage: co.Name"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert!(write("", "Stage: co.Name")[0].1.contains("as `co.Name == \"Seed\" ? \"Seed\" : \"Series A\"`"));
+}
+
+#[test]
+fn a_written_choice_is_accepted() {
+    assert_eq!(codes("Stage: \"Seed\""), CLEAN);
+    assert_eq!(codes("Stage: t == \"Seed\" ? \"Seed\" : \"Series A\""), CLEAN);
+}
+
+#[test]
+fn an_option_whose_choices_are_among_the_field_s_is_accepted() {
+    assert_eq!(codes("Stage: co.Stage"), CLEAN);
+    assert_eq!(codes("Stage: d.Stage"), CLEAN);
+    assert_eq!(codes("Stage: d.Stage ?? \"Seed\""), CLEAN);
+    assert_eq!(codes("Stage: t == \"Seed\" ? co.Stage : \"Seed\""), CLEAN);
+}
+
+/// Not plain text, so as before: an option with a choice the field lacks, and
+/// a number (both read by the field's kind).
+#[test]
+fn what_is_not_plain_text_is_as_before() {
+    assert_eq!(codes("Stage: d.Phase"), CLEAN);
+    assert_eq!(codes("Stage: n"), CLEAN);
+}
+
+#[test]
+fn a_written_text_that_is_no_choice_is_said_once() {
+    assert_eq!(codes("Stage: \"Bogus\""), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("Stage: t == \"Seed\" ? \"Seed\" : \"Bogus\""), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("Tags: [\"Hot\", \"Cold\"]"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+}
+
+#[test]
+fn plain_text_into_a_list_of_options_is_refused_by_its_members() {
+    assert_eq!(codes("Tags: [\"Hot\", \"Warm\"]"), CLEAN);
+    assert_eq!(codes("Tags: [\"Hot\", t]"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("Tags +: [t]"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("Tags: co.Tags"), CLEAN);
+}
+
+/// An option the module may hold more choices for takes text.
+#[test]
+fn plain_text_into_an_open_option_is_accepted() {
+    assert_eq!(codes("Source: t"), CLEAN);
+}
+
+/// As the same value is into a number or a text field: the checker cannot
+/// type it, and says nothing.
+#[test]
+fn a_value_of_unknown_type_is_as_into_a_number_or_a_text() {
+    for field in ["Stage", "Founded", "Size", "Name"] {
+        assert_eq!(codes(&format!("{field}: j.x")), CLEAN, "{field}");
+    }
+}
+
+#[test]
+fn plain_text_into_a_date_is_refused_with_the_conversion() {
+    let found = write("", "Founded: t");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "MOV_DATE_PLAIN_TEXT");
+    assert_eq!(
+        found[0].1,
+        "'Founded' on Company is a date, and this is text. Read the text as a date with `Date.parse(t)`, which answers absent where the text holds no date: fill it (`Date.parse(t) ?? …`) or write the field with '?:'"
+    );
+    assert_eq!(codes("Founded: \"${t}\""), ["MOV_DATE_PLAIN_TEXT"]);
+}
+
+#[test]
+fn a_written_date_and_the_conversion_are_accepted() {
+    assert_eq!(codes("Founded: \"2026-01-01\""), CLEAN);
+    assert_eq!(codes("Founded: Date.parse(t) ?? @current_date"), CLEAN);
+    assert_eq!(codes("Name: \"A\", Founded ?: Date.parse(t)"), CLEAN);
+}
+
+/// The remedy each message names checks clean.
+#[test]
+fn the_remedies_check_clean() {
+    let extracted = found("type Choice = <\"Seed\" | \"Series A\">\nnode Staged: \"a company's stage\" {\n  stage: <Choice> \"its stage\"\n}\nfunction m(t: <text>) {\n  s = extractOne([t], Staged)?.stage\n  write c-[:Companies]-> { Name: t, Stage ?: s }\n}\n");
+    assert!(extracted.is_empty(), "{extracted:#?}");
+}
+
+/// A comparison is no assignment: text is compared with an option as before.
+#[test]
+fn a_comparison_with_text_is_accepted() {
+    let found = found("function m(co: <c-[:Companies]->>, t: <text>) {\n  if (co.Stage == t) { return 1 }\n  if (List.includes([t], co.Stage)) { return 2 }\n  return 3\n}\n");
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// A function's argument, a `fire`'s argument and a returned value were held
+/// to an option or a date by the type the function declares before 0.17.
+#[test]
+fn arguments_and_returns_were_already_refused() {
+    let declared = "type S = <\"Seed\" | \"Series A\">\nfunction f(s: <S>, d: <date>) {\n  return 1\n}\n";
+    let call = found(&format!("{declared}function m(t: <text>) {{\n  f(t, @current_date)\n  f(\"Seed\", t)\n  fire f(t, @current_date)\n}}\n"));
+    let codes: Vec<&str> = call.iter().map(|(code, _)| code.as_str()).collect();
+    assert_eq!(codes, ["MOV_BRAND_REQUIRED", "MOV_CALL_ARG_TYPE", "MOV_BRAND_REQUIRED"], "{call:#?}");
+    let returned = found("type S = <\"Seed\" | \"Series A\">\nfunction f(t: <text>): <S> {\n  return t\n}\n");
+    assert_eq!(returned.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_RETURN_TYPE"]);
+}

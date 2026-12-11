@@ -182,7 +182,7 @@
   {
     "chapter": "writes",
     "construct": "the '+:' / '+?:' append field markers (multi-value merge)",
-    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  write crm-[:Companies]-> {\n    unique by (Domains)\n    Name:          m.Subject\n    Domains:       m.From\n    Categories  +: [\"inbound\"]\n    Categories +?: [m.Subject]\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/email`\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  write crm-[:Companies]-> {\n    unique by (Domains)\n    Name:          m.Subject\n    Domains:       m.From\n    Categories  +: [\"inbound\"]\n    Categories +?: [\"Lead\"]\n  }\n}\n"
   },
   {
     "chapter": "writes",

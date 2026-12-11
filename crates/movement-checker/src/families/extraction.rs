@@ -43,7 +43,7 @@ use crate::meta::did_you_mean;
 use crate::slots::{expression_of_slot, is_bare_ident, is_literal_word};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::types::Typing;
-use crate::types::field::{BaseKind, Ty, base_kind, spell_type, field_assignable, field_type_compatible, maybe_absent, strip_absent, unwrap_list};
+use crate::types::field::{BaseKind, Ty, base_kind, spell_type, field_assignable, field_type_compatible, maybe_absent, plain_text_misfit, strip_absent, unwrap_list};
 use crate::types::position::EXTRACT_ROOT_NAME;
 use movement_parser::ast::ExprSlot;
 use movement_parser::ast::{PathHead, PathRoot};
@@ -681,8 +681,9 @@ fn extract_content_item_problem(ty: &Ty, which: &str) -> Option<String> {
 /// not have been found, so it reads `T | absent`; text is handed over as `""`
 /// when not found, so it is present. An annotation the write target
 /// contradicts is refused at the annotation; an unannotated field written
-/// into a target that needs something text cannot be is refused, and one
-/// written into an option set earns the nudge to annotate it.
+/// into a target that needs something text cannot be (an option with fixed
+/// choices among them, from 0.17) is refused, and one written into an option
+/// set the module may add to earns the nudge to annotate it.
 pub fn read_extract_field(typing: &mut Typing, node: &ExtractNodeType, property: &str) -> Option<Ty> {
     if node.declared {
         return None;
@@ -740,7 +741,7 @@ pub fn read_extract_field(typing: &mut Typing, node: &ExtractNodeType, property:
     }
     let Some((target, path)) = write_target else { return Some(Ty::Text) };
     match base_kind(&target) {
-        Some(BaseKind::Text | BaseKind::Json | BaseKind::Absent) => {
+        Some(BaseKind::Text | BaseKind::Json | BaseKind::Absent) if plain_text_misfit(&Ty::Text, &target).is_none() => {
             if matches!(unwrap_list(&target), Ty::Enum { .. }) {
                 suggest_annotation(typing, field, property, &node_label, &target, path.as_deref());
             }
@@ -750,11 +751,19 @@ pub fn read_extract_field(typing: &mut Typing, node: &ExtractNodeType, property:
         _ => {}
     }
     let primitive = spell_type(&unwrap_list(&target));
-    let borrow = path.as_deref().map(|p| format!(" (or borrow the field's own type: `{property}: <{p}> \"…\"`)")).unwrap_or_default();
+    // Options have no annotation of their own: they are borrowed, or named.
+    let (answers, annotate) = match (unwrap_list(&target), path.as_deref()) {
+        (Ty::Enum { .. }, Some(p)) => ("one of its options".to_string(), format!("`{property}: <{p}> \"…\"`, borrowing the field's own type")),
+        (Ty::Enum { .. }, None) => ("one of its options".to_string(), format!("declare `type Choice = <{primitive}>` and write `{property}: <Choice> \"…\"`")),
+        _ => (
+            format!("a {primitive}"),
+            format!("`{property}: <{primitive}> \"…\"`{}", path.as_deref().map(|p| format!(" (or borrow the field's own type: `{property}: <{p}> \"…\"`)")).unwrap_or_default()),
+        ),
+    };
     typing.report(
         codes::EXTRACT_NEEDS_ANNOTATION,
         format!(
-            "'{property}' on {node_label} is text — a field with no annotation asks the model for words — and it is written into a {} field{}. Annotate it so the model answers a {primitive}: `{property}: <{primitive}> \"…\"`{borrow}. An annotated {primitive} may not be found, so write it with '?:' (set-if-empty), or fall back with COALESCE.",
+            "'{property}' on {node_label} is text — a field with no annotation asks the model for words — and it is written into a {} field{}. Annotate it so the model answers {answers}: {annotate}. An annotated {primitive} may not be found, so write it with '?:' (set-if-empty), or fall back with COALESCE.",
             spell_type(&target),
             path.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(),
         ),

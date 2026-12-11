@@ -20,6 +20,7 @@ pub mod listens;
 pub mod members;
 pub mod names;
 pub mod nodes;
+pub mod plain_text;
 pub mod plugin_calls;
 pub mod records;
 pub mod returns;
