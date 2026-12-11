@@ -185,3 +185,46 @@ fn returns_of_two_types_answer_what_the_conditional_answers() {
 }
 
 
+
+/// A walk's block that ends without returning, beside a path that returns,
+/// adds nothing for that landing: the block's value, and so the function's
+/// answer, is not absent.
+#[test]
+fn a_walk_block_ending_without_returning_does_not_make_the_answer_absent() {
+    let plane = &PLANES[1];
+    let body = "  ys = c-[co:Companies]-> {\n    if (flag) { return d }\n  }\n  return ys";
+    let found = called(plane, body, "  w: <number[]> = {}");
+    assert!(found.is_empty(), "{found:#?}");
+    // The function's own end, reached beside a return, still answers absent.
+    let falls_off = called(plane, "  ys = c-[co:Companies]-> {\n    if (flag) { return d }\n  }\n  if (flag) { return ys }", "  w: <number[]> = {}");
+    assert_eq!(falls_off.len(), 1, "{falls_off:#?}");
+    assert!(falls_off[0].1.contains("absent"), "{falls_off:#?}");
+}
+
+/// A return the checker cannot type (a field read off a `<json>` value)
+/// leaves the function's answer untyped whatever the order of the returns,
+/// as `flag ? d : j.x` is.
+#[test]
+fn a_return_that_cannot_be_typed_leaves_the_answer_untyped_whatever_the_order() {
+    let plane = &PLANES[1];
+    let answer = |body: &str| {
+        let params = "flag: <boolean>, d: <number>, j: <json>";
+        found(plane, &format!("function f({params}) {{\n{body}\n}}\nfunction g({params}) {{\n  w: <boolean> = f(flag, d, j)\n  return 1\n}}\n"))
+    };
+    let conditional = answer("  return flag ? d : j.x");
+    assert!(conditional.is_empty(), "{conditional:#?}");
+    assert_eq!(answer("  if (flag) { return d }\n  return j.x"), conditional);
+    assert_eq!(answer("  if (flag) { return j.x }\n  return d"), conditional);
+}
+
+/// Returns that are each a closure merge as closures: the answer is called,
+/// and its call answers what both closures answer.
+#[test]
+fn returns_that_are_each_a_closure_merge_as_closures() {
+    let plane = &PLANES[1];
+    let body = "  if (flag) { return (x: <number>) => x + 1 }\n  return (x: <number>) => x * 2";
+    assert!(called(plane, body, "  h = {}\n  w: <number> = h(1)").is_empty());
+    let refused = called(plane, body, "  h = {}\n  w: <text> = h(1)");
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].1.contains("number"), "{refused:#?}");
+}
