@@ -1349,7 +1349,8 @@ pub struct FieldTest {
 /// structure (`collect_filter_predicates`); a name the landing does not
 /// declare is no field of it and is not listed. `None` when the landing
 /// declares no capabilities at all: nothing is said of what its source
-/// applies, and what it is sent is taken on trust.
+/// applies, so nothing is refused, and the engine applies the WHERE and the
+/// LIMIT after it (`source_applies_where`).
 pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<FieldTest>> {
     let caps = target.property_capabilities.as_ref()?;
     Some(
