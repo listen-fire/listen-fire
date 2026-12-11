@@ -239,6 +239,8 @@ pub struct FileDeclarations {
     pub shapes: BTreeMap<String, DeclaredShape>,
     /// `type <Name> = <"a" | "b">`: its options, in order.
     pub types: BTreeMap<String, Vec<String>>,
+    /// `type Co = <c-[:Companies]->>`: what each other alias names.
+    pub aliases: BTreeMap<String, ast::ParamTypeRef>,
 }
 
 /// The declarations a program's constructs read: a graph's or an
@@ -305,9 +307,10 @@ fn file_declarations(
                 own.insert(shape.name.clone(), DeclaredShape { declaration: shape.clone(), file: file.clone() });
             }
             // An alias of another type is no closed set of texts.
-            ast::Statement::Type(declared) if declared.type_.is_none() => {
-                declarations.types.insert(declared.name.clone(), declared.options.clone());
-            }
+            ast::Statement::Type(declared) => match &declared.type_ {
+                Some(aliased) => _ = declarations.aliases.insert(declared.name.clone(), aliased.clone()),
+                None => _ = declarations.types.insert(declared.name.clone(), declared.options.clone()),
+            },
             _ => {}
         }
     }

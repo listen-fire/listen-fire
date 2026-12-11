@@ -32,3 +32,31 @@ fn a_node_s_field_takes_an_alias_where_it_takes_the_type_in_place() {
     let found = errors("type Scores = <number[]>\nnode Deal {\n  s: <Scores>\n}\n");
     assert!(found.len() == 1 && found[0].contains("'Scores' names a type a field cannot have here"), "{found:?}");
 }
+
+/// `Company`: a name and a stage; `Person`: a name.
+const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"Company":{"properties":{"Name":"text","Stage":"text"},"edges":{}},"Person":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"},"People":{"target":"Person"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
+
+fn crm_errors(body: &str) -> Vec<String> {
+    let source = format!("import {{ crm }} from adapters\nc = connect crm\ntype Co = <c-[:Company]->>\ntype Co2 = <Co>\ntype Dl = <Deal>\nnode Deal {{\n  Name: <text>\n}}\n{body}");
+    let catalog = CatalogSnapshot::load(CRM).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none() && d.code != "MOV_LISTEN_MISSING").map(|d| format!("{} {}", d.code, d.message)).collect()
+}
+
+/// An `is` test reads an alias as its type written in place: an alias of a
+/// record type narrows as that type does, and an alias of a type IS takes
+/// no such of in place is refused once, by what it names.
+#[test]
+fn an_is_test_reads_an_alias_as_its_type_written_in_place() {
+    let narrows = |tested: &str| crm_errors(&format!("function f(x: <c-[:Companies]-> | c-[:People]->>) {{\n  if (x is <{tested}>) {{\n    return x.Stage\n  }}\n  return \"none\"\n}}\n"));
+    assert_eq!(narrows("c-[:Company]->"), Vec::<String>::new());
+    for alias in ["Co", "Co2"] {
+        assert_eq!(narrows(alias), narrows("c-[:Company]->"), "{alias}");
+    }
+    let node = |tested: &str| crm_errors(&format!("function f(x: <Deal>) {{\n  if (x is <{tested}>) {{\n    return 1\n  }}\n  return 2\n}}\n"));
+    assert_eq!(node("Dl"), node("Deal"));
+    for (alias, named) in [("<number[]>", "number[]"), ("<number | null>", "number | null"), ("<\"A\" | \"B\">", "\"A\" | \"B\""), ("<number>", "number"), ("<c-[:Companies]-> | null>", "")] {
+        let found = crm_errors(&format!("type T = {alias}\nfunction f(x: <json>) {{\n  if (x is <T>) {{\n    return 1\n  }}\n  return 2\n}}\n"));
+        assert!(found.len() == 1 && found[0].starts_with(&format!("MOV_UNKNOWN_TYPE_NAME 'T' names {named}")) && found[0].contains("IS tests what record a value is"), "{alias}: {found:?}");
+    }
+}

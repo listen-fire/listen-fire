@@ -26,6 +26,7 @@ use crate::run::{EventAddress, Failure, Run, event_address_key};
 
 impl Run<'_> {
     pub(crate) async fn is_test(&self, subject_raw: &str, type_: &IsType, scope: &Scope) -> Result<bool, Failure> {
+        let type_ = &self.is_type_in_place(type_, scope);
         let name = crate::js::trim(subject_raw);
         if !bare_ident(name) {
             return Ok(false);
@@ -295,6 +296,23 @@ const UNSTAMPED_LANDING: &str = "the connected system returned it without a reco
 fn unpinned_axis(axes: &[&str]) -> String {
     let named: Vec<String> = axes.iter().map(|a| format!("'{a}'")).collect();
     format!("the event carries no {}, and this test asks about {}", named.join(" or "), if axes.len() == 1 { "it" } else { "them" })
+}
+
+impl Run<'_> {
+    /// `x IS <Co>`: an alias tested as its type written in place there, as
+    /// the checker reads it (`is_type_in_place`), which refuses any other.
+    fn is_type_in_place(&self, type_: &IsType, scope: &Scope) -> IsType {
+        let aliases = self.checked.declarations.of_file(&scope.file_env()).map(|declared| &declared.aliases);
+        let mut tested = type_.clone();
+        for _ in 0..16 {
+            let named = aliases.and_then(|aliases| aliases.get(&tested.graph)).filter(|_| tested.position.is_none() && tested.hops_raw.is_none());
+            match named.and_then(IsType::of_alias) {
+                Some(next) => tested = next,
+                None => break,
+            }
+        }
+        tested
+    }
 }
 
 /// `undiscriminatedIsTest`.

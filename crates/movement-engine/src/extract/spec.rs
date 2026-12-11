@@ -222,7 +222,7 @@ impl<'a, F: Firing> Builder<'a, F> {
                                 name: field.name.clone(),
                                 type_: self.field_type(Some(&field.type_), &reading),
                                 description: self.describe_optional(field.description.as_ref(), &reading).await?,
-                                nullable: field.nullable == Some(true),
+                                nullable: field.nullable == Some(true) || crate::listen_landing::through_aliases(&field.type_, |name| reading.types.aliases.get(name)).1,
                             })
                         }
                     })
@@ -273,9 +273,11 @@ impl<'a, F: Firing> Builder<'a, F> {
     fn field_type(&self, written: Option<&str>, reading: &Reading<'_>) -> Option<FieldType> {
         let written = written?;
         if !written.contains('.') {
-            return primitive(written).or_else(|| {
-                reading.types.types.get(written).map(|options| FieldType::Composite(Composite::Enum { options: options.clone(), open: None }))
-            });
+            let options = |options: Vec<String>| FieldType::Composite(Composite::Enum { options, open: None });
+            return match crate::listen_landing::through_aliases(written, |name| reading.types.aliases.get(name)).0 {
+                Ok(named) => primitive(&named).or_else(|| reading.types.types.get(&named).cloned().map(options)),
+                Err(written) => Some(options(written)),
+            };
         }
         let segments: Vec<&str> = written.split('.').collect();
         let [instance, root, field] = segments.as_slice() else { return None };

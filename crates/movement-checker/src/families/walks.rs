@@ -2453,6 +2453,7 @@ impl crate::checker::Checker<'_> {
     /// `collectIsElimination`: a bare `IS` that failed rules its variant out.
     pub fn collect_is_elimination(&self, condition: &movement_parser::lowering::condition::MovementCondition, scope: ScopeId, ruled_out: &mut RuledOut) {
         let movement_parser::lowering::condition::MovementCondition::IsTest { subject_raw, type_ } = condition else { return };
+        let Ok(type_) = &self.is_type_in_place(type_, scope) else { return };
         let subject = subject_raw.trim();
         if !crate::slots::is_bare_ident(subject) {
             return;

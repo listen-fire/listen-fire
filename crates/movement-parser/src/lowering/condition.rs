@@ -38,6 +38,23 @@ pub struct IsType {
 
 const IS_EXPECTS: &str = "IS expects a position type in angle brackets like <graph> or <graph-[:position]->>";
 
+impl IsType {
+    /// The test `type Co = <c-[:Companies]->>` stands for in `x IS <Co>`:
+    /// its type read as if written after IS in place. None where IS takes no
+    /// such type written in place (a value type, a union, `| null`).
+    pub fn of_alias(written: &crate::ast::ParamTypeRef) -> Option<IsType> {
+        let crate::ast::ParamTypeRef::Name(reference) = written else { return None };
+        if reference.field.is_some() || reference.nullable == Some(true) {
+            return None;
+        }
+        let text = format!("x IS <{}{}>", reference.graph, reference.hops_raw.as_deref().unwrap_or(""));
+        match super::lower_condition(&crate::expr::parse_expression(&text).ok()?, &text).ok()? {
+            MovementCondition::IsTest { type_, .. } => Some(type_),
+            _ => None,
+        }
+    }
+}
+
 impl Lowering {
     pub(super) fn condition(&self, expr: &MExpr) -> Lowered<MovementCondition> {
         let mut conjuncts: Vec<&MExpr> = Vec::new();

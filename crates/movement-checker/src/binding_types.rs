@@ -11,13 +11,14 @@ use std::rc::Rc;
 
 use movement_parser::ast::{ClosureExpression, ConstructionCall, ExprSlot, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
 use movement_parser::catalog::snapshot::Args;
+use movement_parser::lowering::condition::IsType;
 use movement_parser::lowering::expression::{Expression, StaticValue, TraversalStep};
 
 use crate::checker::Checker;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::slots::expression_of_slot;
-use crate::types::field::{Ty, maybe_absent, strip_absent, unify_value_types};
-use crate::types::position::{ClosureParam, ClosureType, Instance, PlaneType, Position, ReturnShape, SystemAddress, position_ref_in};
+use crate::types::field::{Ty, maybe_absent, spell_type, strip_absent, unify_value_types};
+use crate::types::position::{ClosureParam, ClosureType, Instance, PlaneType, Position, ReturnShape, SystemAddress, describe_position, position_ref_in};
 use crate::types::scope_env::{ScopeEnv, SymbolTypes};
 use crate::types::field::is_maybe_absent;
 use crate::types::narrowing::PresenceProof;
@@ -510,6 +511,32 @@ impl Checker<'_> {
             },
             _ => None,
         }
+    }
+
+    /// What `x IS <T>` tests: an alias read as its type written in place
+    /// there (`IsType::of_alias`). Err with the refusal where IS takes no
+    /// such type in place: a value type, a union, `| null`.
+    pub(crate) fn is_type_in_place(&self, type_: &IsType, scope: ScopeId) -> Result<IsType, String> {
+        let mut tested = type_.clone();
+        // An alias in a cycle names nothing (`type_aliases`), so this ends; the bound is a guard.
+        for _ in 0..16 {
+            let Resolution::Found(id) = self.scopes.resolve(scope, &tested.graph) else { return Ok(tested) };
+            if tested.position.is_some() || tested.hops_raw.is_some() || self.scopes.symbol(id).kind != SymbolKind::Type {
+                return Ok(tested);
+            }
+            match self.aliases.get(&id).and_then(|(written, _)| IsType::of_alias(written)).filter(|next| Ty::from_scalar_name(&next.graph).is_none()) {
+                Some(next) => tested = next,
+                None => {
+                    let plane = self.declared_plane_in(&tested.graph, scope).unwrap_or_default();
+                    let named = plane.field.as_ref().map(spell_type).or_else(|| plane.pos.as_deref().map(describe_position)).unwrap_or_else(|| "nothing".into());
+                    return Err(format!(
+                        "'{}' names {named}, and IS tests what record a value is: a connection's ('<crm>'), one of its record types ('<crm-[:Company]->>') or a declared node ('<Deal>') — compare a value instead ('x == \"Seed\"')",
+                        tested.graph
+                    ));
+                }
+            }
+        }
+        Ok(tested)
     }
 
     /// `positionFromTypeRef`: `<crm.Company>` is a position (or a union) of

@@ -825,6 +825,19 @@ mod tests {
         assert!(fits(source, "Sum", &[wrong, list(), list()]).is_err());
     }
 
+    /// A node's field typed by an alias is judged as the type written in
+    /// place there: `<Score>` as `<number | null>`, `<T>` as `<Stage>`.
+    #[test]
+    fn a_node_field_typed_by_an_alias_is_judged_as_its_type_in_place() {
+        let in_place = "type Stage = <\"A\" | \"B\">\nnode D {\n  s: <number | null>\n  t: <Stage>\n}\nfunction Decide(d: <D>) {\n}\n";
+        let aliased = "type Stage = <\"A\" | \"B\">\ntype Score = <number | null>\ntype T = <Stage>\nnode D {\n  s: <Score>\n  t: <T>\n}\nfunction Decide(d: <D>) {\n}\n";
+        for (arrived, fit) in [(json!([["s", 3], ["t", "A"]]), true), (json!([["t", "B"]]), true), (json!([["s", "3"], ["t", "A"]]), false), (json!([["s", 3], ["t", "Q"]]), false)] {
+            let [place, alias] = [in_place, aliased].map(|source| fits(source, "Decide", &[object(arrived.clone())]));
+            assert_eq!(place.is_ok(), fit, "{arrived}: {place:?}");
+            assert_eq!(format!("{alias:?}"), format!("{place:?}"), "{arrived}");
+        }
+    }
+
     #[test]
     fn a_record_fits_its_own_type_and_no_other() {
         let source = format!("{CHAT}crm = connect chat using team\nfunction Decide(c: <crm-[:Company]->>) {{\n}}\n");

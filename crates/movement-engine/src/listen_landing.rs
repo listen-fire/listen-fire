@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use movement_parser::ast::{ImportSource, ParamTypeRef, Program, ShapeDeclaration, ShapeNode, Statement};
+use movement_parser::ast::{ImportSource, ParamTypeRef, Program, ShapeDeclaration, ShapeNode, Statement, ValueType};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -99,15 +99,17 @@ pub(crate) fn json_kind(value: &Json) -> &'static str {
 }
 
 impl PayloadNode {
-    fn of(node: &ShapeNode, base: Option<PayloadNode>, enums: &HashMap<String, Vec<String>>) -> PayloadNode {
+    fn of(node: &ShapeNode, base: Option<PayloadNode>, owner: &FileScope<'_>) -> PayloadNode {
         let mut out = base.unwrap_or(PayloadNode { fields: Vec::new(), children: Vec::new() });
         for field in &node.fields {
             out.fields.retain(|f| f.name != field.name);
-            out.fields.push(PayloadField { name: field.name.clone(), kind: ValueKind::of(&field.type_, enums), nullable: field.nullable == Some(true) });
+            let (named, absent) = through_aliases(&field.type_, |name| owner.alias(name));
+            let kind = named.map_or_else(ValueKind::OneOf, |name| ValueKind::of(&name, &owner.enums));
+            out.fields.push(PayloadField { name: field.name.clone(), kind, nullable: absent || field.nullable == Some(true) });
         }
         for child in &node.children {
             out.children.retain(|(name, _)| *name != child.name);
-            out.children.push((child.name.clone(), PayloadNode::of(child, None, enums)));
+            out.children.push((child.name.clone(), PayloadNode::of(child, None, owner)));
         }
         out
     }
@@ -135,6 +137,31 @@ impl PayloadNode {
             }
         }
     }
+}
+
+/// What a node field's type names once its aliases are followed: a name (a
+/// primitive's or an option set's) or the options an alias writes, and
+/// whether an alias says the value may be absent (`type Score = <number | null>`).
+pub(crate) fn through_aliases<'p>(written: &str, alias: impl Fn(&str) -> Option<&'p ParamTypeRef>) -> (Result<String, Vec<String>>, bool) {
+    fn value<'p>(written: &ValueType, absent: bool, alias: &dyn Fn(&str) -> Option<&'p ParamTypeRef>, depth: usize) -> (Result<String, Vec<String>>, bool) {
+        match written {
+            ValueType::Name { name, .. } => named(name, absent, alias, depth),
+            ValueType::Nullable { of, .. } => value(of, true, alias, depth),
+            ValueType::Choices { options, .. } => (Err(options.clone()), absent),
+            // A list, a record, a closure or a brand: no field takes one (the checker refuses it).
+            ValueType::List { .. } | ValueType::Record { .. } | ValueType::Closure { .. } | ValueType::Branded { .. } => (Ok(String::new()), absent),
+        }
+    }
+    fn named<'p>(name: &str, absent: bool, alias: &dyn Fn(&str) -> Option<&'p ParamTypeRef>, depth: usize) -> (Result<String, Vec<String>>, bool) {
+        let name = name.trim().trim_matches('`');
+        match alias(name).filter(|_| depth < 16) {
+            Some(ParamTypeRef::Name(reference)) if reference.hops_raw.is_none() && reference.field.is_none() => named(&reference.graph, absent || reference.nullable == Some(true), alias, depth + 1),
+            Some(ParamTypeRef::Value(written)) => value(written, absent, alias, depth + 1),
+            Some(_) => (Ok(String::new()), absent),
+            None => (Ok(name.to_string()), absent),
+        }
+    }
+    named(written, false, &alias, 0)
 }
 
 /// What one file declares for reading a stated node: its nodes, its enums,
@@ -214,7 +241,7 @@ impl DeclaredPayload {
         fn node(name: &str, scope: &FileScope<'_>, scopes: &HashMap<String, FileScope<'_>>, depth: usize) -> Option<PayloadNode> {
             let (shape, owner) = scope.shape(name, scopes, 0)?;
             let base = shape.extends.as_ref().filter(|_| depth < 16).and_then(|b| node(&b.name, owner, scopes, depth + 1));
-            Some(PayloadNode::of(&shape.root, base, &owner.enums))
+            Some(PayloadNode::of(&shape.root, base, owner))
         }
         let name = name.trim().trim_matches('`');
         Some(DeclaredPayload { name: name.to_string(), node: node(name, scope, scopes, 0)? })

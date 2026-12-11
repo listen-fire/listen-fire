@@ -975,7 +975,9 @@ impl<'c> Checker<'c> {
             match conjunct {
                 MovementCondition::Expr { expr } => self.narrow_presence(&expr, scope, scope, slot.span),
                 MovementCondition::IsTest { subject_raw, type_ } if crate::slots::is_bare_ident(subject_raw.trim()) => {
-                    self.narrow_is_true(subject_raw.trim(), &type_, scope, scope);
+                    if let Ok(tested) = self.is_type_in_place(&type_, scope) {
+                        self.narrow_is_true(subject_raw.trim(), &tested, scope, scope);
+                    }
                 }
                 MovementCondition::IsTest { .. } | MovementCondition::And { .. } => {}
             }
@@ -1017,7 +1019,10 @@ impl<'c> Checker<'c> {
                     self.check_expr_slot(&ExprSlot::plain(subject_raw.clone(), slot.span), scope);
                 }
                 self.resolve_name(&type_.graph, slot.span, scope);
-                self.check_is_test(subject_raw, type_, slot.span, scope, narrow_into);
+                match self.is_type_in_place(type_, scope) {
+                    Ok(tested) => self.check_is_test(subject_raw, &tested, slot.span, scope, narrow_into),
+                    Err(refusal) => self.report(crate::codes::UNKNOWN_TYPE_NAME, refusal, slot.span),
+                }
             }
             MovementCondition::Expr { expr } => {
                 let names = collect_expression_names(expr);
