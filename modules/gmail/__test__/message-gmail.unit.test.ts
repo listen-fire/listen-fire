@@ -219,4 +219,16 @@ describe('the address fields', () => {
     expect(odd.fromAddress).toBeNull();
     expect(odd.toAddresses).toEqual(['z@x.com']);
   });
+
+  it.each([
+    ['a comment holding a comma, after the address', 'rita@acme.com (Acme, Inc.), y@x.com', ['rita@acme.com', 'y@x.com']],
+    ['an escaped quote in a display name', '"a \\" b" <z@x.com>, y@x.com', ['z@x.com', 'y@x.com']],
+    ['a quoted local part', '"Odd" <"odd local"@Acme.com>, y@x.com', ['"odd local"@acme.com', 'y@x.com']],
+  ])('reads the address of %s', (_, to, addresses) => {
+    const decoded = decodeGmailMessage(
+      message({ mimeType: 'text/plain', filename: '', headers: [{ name: 'To', value: to }], body: { size: 2, data: b64('hi') } }),
+    );
+    expect(decoded.toAddresses).toEqual(addresses);
+    expect(decoded.to).toHaveLength(2);
+  });
 });

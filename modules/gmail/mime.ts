@@ -83,22 +83,30 @@ function header(part: GmailPart | null | undefined, name: string): string | null
 /**
  * Split an address header into its addresses.
  *
- * Commas inside a display name are quoted (`"Doe, Jane" <jane@…>`), so the
- * split tracks quoting rather than calling `split(',')` and cutting a name in
- * half.
+ * A comma inside a quoted display name (`"Doe, Jane" <jane@…>`) or inside a
+ * comment (`rita@acme.com (Acme, Inc.)`) separates nothing, and a backslash
+ * inside either escapes the next character (`"a \" b" <z@…>`), so the split
+ * tracks all three rather than calling `split(',')`.
  */
 export function splitAddressHeader(raw: string | null): string[] {
   if (raw === null) return [];
   const addresses: string[] = [];
   let current = '';
   let quoted = false;
+  let commentDepth = 0;
+  let escaped = false;
   for (const char of raw) {
-    if (char === '"') {
+    if (escaped) {
+      escaped = false;
+    } else if (char === '\\' && (quoted || commentDepth > 0)) {
+      escaped = true;
+    } else if (char === '"' && commentDepth === 0) {
       quoted = !quoted;
-      current += char;
-      continue;
-    }
-    if (char === ',' && !quoted) {
+    } else if (!quoted && char === '(') {
+      commentDepth += 1;
+    } else if (!quoted && char === ')' && commentDepth > 0) {
+      commentDepth -= 1;
+    } else if (char === ',' && !quoted && commentDepth === 0) {
       if (current.trim() !== '') addresses.push(current.trim());
       current = '';
       continue;
@@ -111,15 +119,16 @@ export function splitAddressHeader(raw: string | null): string[] {
 
 /**
  * The address an address header entry routes on: no display name, no angle
- * brackets, no comment, no surrounding space, lower case. Null for an entry
- * with no parsable address (an empty entry, a group's name or its trailing
- * `;`), which then contributes nothing.
+ * brackets, no comment, no surrounding space, lower case. A quoted local part
+ * (`"odd local"@acme.com`) keeps its quotes. Null for an entry with no
+ * parsable address (an empty entry, a group's name or its trailing `;`), which
+ * then contributes nothing.
  */
 export function addressOfEntry(entry: string): string | null {
-  const withoutComments = entry.replace(/\([^)]*\)/g, ' ');
+  const withoutComments = entry.replace(/\((?:[^()\\]|\\.)*\)/g, ' ');
   const bracketed = /<([^<>]*)>\s*$/.exec(withoutComments)?.[1];
   const candidate = (bracketed ?? withoutComments).trim().toLowerCase();
-  return /^[^\s<>",:;()]+@[^\s<>",:;()@]+$/.test(candidate) ? candidate : null;
+  return /^(?:"(?:[^"\\]|\\.)*"|[^\s<>",:;()]+)@[^\s<>",:;()@]+$/.test(candidate) ? candidate : null;
 }
 
 /** The addresses of an address header, one per entry that has one. */

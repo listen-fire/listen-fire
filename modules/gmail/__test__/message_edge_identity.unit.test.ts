@@ -128,13 +128,17 @@ listen to mail-[m:Messages WHERE m.\`From Address\` == "rita@acme.com"]-> fire m
     expect(errors(source)).toEqual([]);
   });
 
-  it('refuses a write to a read only address field, naming the fields that can be written', () => {
+  it.each([
+    ['To Addresses', '["rita@acme.com"]'],
+    ['Cc Addresses', '["rita@acme.com"]'],
+    ['From Address', '"rita@acme.com"'],
+  ])('refuses a write to the read only %s, naming the fields that can be written', (field, value) => {
     const source = `${PRELUDE}
 function reply(m: <mail-[:Messages]->>) {
-  sent = write m-[:Replies]-> { \`To Addresses\`: ["rita@acme.com"], Body: "y" }
+  sent = write m-[:Replies]-> { \`${field}\`: ${value}, Body: "y" }
 }
 `;
     const refusal = errors(source).find((d) => d.code === 'MOV_WRITE_UNKNOWN_FIELD')?.message;
-    expect(refusal).toContain("no field 'To Addresses'");
+    expect(refusal).toContain(`no field '${field}'`);
   });
 });
