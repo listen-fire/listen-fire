@@ -29,6 +29,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Fixed
 
+- `type Dl = <Deal>`, an alias of a declared node, written inside a function was read as the node by the checker and not by the engine, so a program could check clean and then fail. The checker now refuses it (`MOV_NODE_ALIAS_NOT_AT_FILE_LEVEL`) and says to move the line to the top of the file. An alias of anything else inside a function is as it was.
 - `e: <text> = [1, null]` checked clean, though `e: <text> = [1, 2]` was refused: a `null` member hid the list's type from a typed variable. It is refused now.
 - A typed variable took a list whose members share no type, whatever it declared: `v: <number[]> = [1, "a"]` checked clean, as an argument and a `return` did not. It is refused now, as there.
 - `[null]` did not fit `<(number | null)[]>`, though `[1, null]` did. It fits now, as TypeScript's `null[]` does.

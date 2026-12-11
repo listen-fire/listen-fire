@@ -72,3 +72,32 @@ fn an_alias_of_what_is_no_node_stays_refused_at_those_places() {
         assert_eq!(aliased.len(), direct.len(), "{body}: {aliased:?} vs {direct:?}");
     }
 }
+
+/// What the checker says of `source`, as the codes and messages.
+fn errors_of(source: &str) -> Vec<String> {
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    movement_checker::check_source(source, &catalog, options)
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.severity.is_none())
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
+}
+
+/// The engine binds an alias of a node only at the top of the file, so the
+/// checker refuses one written inside a function, once, saying where it goes.
+#[test]
+fn an_alias_of_a_node_inside_a_function_is_refused_with_where_to_put_it() {
+    let source = "import { hooks as hooks_module } from adapters\nhooks = connect hooks_module\nnode Deal {\n  Name: <text>\n}\nfunction build() {\n  type Dl = <Deal>\n  return graph<Dl> { Name: \"a\" }\n}\n";
+    let found = errors_of(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("MOV_NODE_ALIAS_NOT_AT_FILE_LEVEL "), "{found:?}");
+    assert!(found[0].contains("type Dl = <Deal>") && found[0].contains("top of the file"), "{found:?}");
+}
+
+#[test]
+fn an_alias_of_anything_else_inside_a_function_is_unchanged() {
+    let source = "function total(xs: <(number | null)[]>) {\n  type Score = <number | null>\n  s: <Score> = 1\n  return s\n}\n";
+    assert_eq!(errors_of(source), Vec::<String>::new());
+}

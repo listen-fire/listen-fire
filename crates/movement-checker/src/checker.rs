@@ -455,7 +455,10 @@ impl<'c> Checker<'c> {
                 _ => {}
             }
         }
-        self.bind_node_aliases(&aliases, scope);
+        for (alias, node) in self.bind_node_aliases(&aliases, scope) {
+            let message = format!("The type '{0}' names the node '{1}', and an alias of a node is written at the top of the file: move the line `type {0} = <{1}>` to the top of the file", alias.name, node);
+            self.report(crate::codes::NODE_ALIAS_NOT_AT_FILE_LEVEL, message, alias.span);
+        }
         let mut visited = Vec::new();
         for statement in statements {
             if let Statement::Shape(shape) = statement {

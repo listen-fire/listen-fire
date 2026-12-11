@@ -434,17 +434,23 @@ impl Checker<'_> {
     /// `type Dl = <Deal>`, where `Deal` is a declared node: the alias is the
     /// node itself, so every place that takes the node's name (`graph<Dl>`,
     /// `extract(…, Dl)`, `extends Dl`, a listen's landing) takes it too.
-    pub fn bind_node_aliases(&mut self, aliases: &[&movement_parser::ast::TypeDeclaration], scope: ScopeId) {
-        let bound: Vec<_> = aliases
+    /// Only at the top of a file is that so at run time: the engine binds
+    /// nothing inside a function. One written there is bound here all the
+    /// same, so its uses add no errors of their own, and comes back for the
+    /// caller to refuse once.
+    pub fn bind_node_aliases<'d>(&mut self, aliases: &[&'d movement_parser::ast::TypeDeclaration], scope: ScopeId) -> Vec<(&'d movement_parser::ast::TypeDeclaration, String)> {
+        let at_file_level = self.scopes.scope(scope).parent.is_none();
+        let named: Vec<_> = aliases
             .iter()
             .filter_map(|alias| {
                 let mut at = self.scopes.scope(scope).symbols.get(&alias.name).copied()?;
                 // An alias in a cycle has no entry, so this ends; the bound is a guard.
                 for _ in 0..16 {
                     let (written, declared_in) = self.aliases.get(&at)?;
-                    let Resolution::Found(next) = self.scopes.resolve(*declared_in, written.plain_name()?) else { return None };
+                    let name = written.plain_name()?;
+                    let Resolution::Found(next) = self.scopes.resolve(*declared_in, name) else { return None };
                     match self.scopes.symbol(next).kind {
-                        SymbolKind::Shape => return Some((alias.name.clone(), next)),
+                        SymbolKind::Shape => return Some((*alias, name.to_string(), next)),
                         SymbolKind::Type => at = next,
                         _ => return None,
                     }
@@ -452,9 +458,14 @@ impl Checker<'_> {
                 None
             })
             .collect();
-        for (name, shape) in bound {
-            self.scopes.scope_mut(scope).symbols.insert(name, shape);
+        let mut refused = Vec::new();
+        for (alias, node, shape) in named {
+            self.scopes.scope_mut(scope).symbols.insert(alias.name.clone(), shape);
+            if !at_file_level {
+                refused.push((alias, node));
+            }
         }
+        refused
     }
 
     /// A parameter: the plane its declared type puts it on.
