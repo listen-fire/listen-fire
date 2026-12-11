@@ -363,12 +363,19 @@ impl Checker<'_> {
             }
             let got = shape.plane.field.clone().or_else(|| shape.plane.pos.as_deref().map(record_of));
             let value = crate::families::plain_text::Meeting { written: returned.written.as_ref().map(|slot| (slot, returned.scope)), found: got.as_ref(), span };
-            if let Some(met) = self.meet_declared(value, target, taker) {
-                if let crate::families::plain_text::Met::Refused(refused) = met {
-                    self.push(refused);
+            let got = match self.meet_declared(value, target, taker) {
+                Some(crate::families::plain_text::Met::Typed { refused, typed }) => {
+                    refused.into_iter().for_each(|refused| self.push(refused));
+                    Some(typed)
                 }
-                return;
-            }
+                Some(met) => {
+                    if let crate::families::plain_text::Met::Refused(refused) = met {
+                        self.push(refused);
+                    }
+                    return;
+                }
+                None => got,
+            };
             if unvouched_for_a_brand(got.as_ref(), target) {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(expected, "this return", got.as_ref()), span);
                 return;
@@ -377,7 +384,7 @@ impl Checker<'_> {
             if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
                 self.report(
                     codes::RETURN_TYPE,
-                    format!("{expected}, but this value may be absent — fill it first ('x ?? …'), or declare the return type as one that may be absent"),
+                    format!("{expected}, but this value may be absent — fill it first ('x ?? …')"),
                     span,
                 );
                 return;

@@ -1377,10 +1377,18 @@ impl Checker<'_> {
             return;
         }
         use crate::families::plain_text::{Meeting, Met, Place, Taker};
-        let taker = Taker { takes: format!("'{field_name}' on {subject} is"), after: String::new(), written: fit.path.map(str::to_string), place: Place::Field };
+        let taker = Taker { takes: format!("'{field_name}' on {subject} is"), after: String::new(), written: fit.path.map(str::to_string), place: Place::Field { fill: fit.fill } };
         match self.meet_declared(Meeting { written: Some(written), found: Some(value), span }, target, &taker) {
             Some(Met::Refused(refused)) => return self.push(refused),
             Some(Met::Fits | Met::Said) => return,
+            Some(Met::Typed { refused, typed }) => {
+                if refused.is_empty() && compatible(&typed) {
+                    return;
+                }
+                if !refused.is_empty() {
+                    return refused.into_iter().for_each(|refused| self.push(refused));
+                }
+            }
             None => {}
         }
         self.report(
