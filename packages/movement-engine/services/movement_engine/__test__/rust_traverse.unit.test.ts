@@ -127,18 +127,45 @@ const graphSchema: InstanceSchema = {
   selectedMembers: { [selectionKey(NARROWED)]: MASTER, [selectionKey(NARROWED_ALIASED, true)]: MASTER },
 };
 
-const catalog = mockCatalogSnapshot({
-  adapters: {
-    email: {
-      constructionArgs: [{ name: 'credentials', kind: 'credential', required: true }],
-      schema: emailSchema,
+const catalogOver = (graph: InstanceSchema) =>
+  mockCatalogSnapshot({
+    adapters: {
+      email: {
+        constructionArgs: [{ name: 'credentials', kind: 'credential', required: true }],
+        schema: emailSchema,
+      },
+      graph: {
+        constructionArgs: [{ name: 'credentials', kind: 'credential', required: true }],
+        schema: graph,
+      },
     },
-    graph: {
-      constructionArgs: [{ name: 'credentials', kind: 'credential', required: true }],
-      schema: graphSchema,
+    credentials: { dealflow_inbox: { adapters: ['email'] }, graph_main: { adapters: ['graph'] } },
+  });
+
+const catalog = catalogOver(graphSchema);
+
+/** A graph whose `company` edge declares what it filters by, so the module is
+ *  trusted to apply the whole WHERE and is sent the LIMIT beside it. Without a
+ *  declaration the engine keeps the LIMIT and cuts after its own filter. */
+const declaringCatalog = catalogOver({
+  ...graphSchema,
+  positions: {
+    ...graphSchema.positions,
+    company: {
+      ...graphSchema.positions.company,
+      propertyCapabilities: {
+        stage: { filterOperators: ['eq'], orderable: true },
+        revenue: { filterOperators: ['eq'], orderable: true },
+      },
     },
   },
-  credentials: { dealflow_inbox: { adapters: ['email'] }, graph_main: { adapters: ['graph'] } },
+  collections: {
+    ...graphSchema.collections,
+    company: {
+      target: 'company',
+      capability: { filter: 'native', order: 'native', supportsLimit: true },
+    },
+  },
 });
 
 /** The program as `version` spells it: one text, written in the old
@@ -147,12 +174,13 @@ const programFor = (
   version: LanguageVersion,
   body: string,
   respellings: ReadonlyArray<readonly [string, string]> = [],
+  over = catalog,
 ): string => {
   const edited = respellings.reduce((text, [from, to]) => text.replace(from, to), body);
   return spelledFor(
     version,
     `${PRELUDE}movement m(msg: <inbox-[:message]->>) {\n${edited}\n}`,
-    catalog,
+    over,
   );
 };
 
@@ -382,6 +410,8 @@ interface Case {
   body: string;
   event?: TriggerEvent;
   graph?: GraphOptions;
+  /** Run over a graph whose `company` edge declares its filter ability. */
+  declaresFilter?: true;
   costCapMicrodollars?: number;
   suspendAt?: readonly string[];
   /** A fresh hold for each run (see `holdingRead`). */
@@ -464,11 +494,11 @@ async function runOn(c: Case): Promise<Outcome> {
   });
   try {
     const run = runMovement({
-      source: programFor(LANGUAGE_VERSION, c.body, c.respellings),
+      source: programFor(LANGUAGE_VERSION, c.body, c.respellings, c.declaresFilter ? declaringCatalog : catalog),
       event: c.event ?? webhook({ subject: 'Seed', text: 'Late' }),
       teamId: TEAM_ID,
-      catalog,
-      credentialIds: credentialIdsFor(catalog, (name) => `cred-${name}`),
+      catalog: c.declaresFilter ? declaringCatalog : catalog,
+      credentialIds: credentialIdsFor(c.declaresFilter ? declaringCatalog : catalog, (name) => `cred-${name}`),
       firedAt: '2026-05-01T09:00:00.000Z',
       dryRun: true,
       ...(c.costCapMicrodollars !== undefined
@@ -543,7 +573,10 @@ const NOTE_PER_COMPANY = (bracket: string) =>
 
 describe('traversal blocks in the Rust engine', () => {
   it('pushes the WHERE, ORDER BY and LIMIT and filters, sorts and slices what comes back, as the TypeScript engine does', async () => {
-    const { rust } = await onRust({ body: NOTE_PER_COMPANY(BRACKET) });
+    const { rust } = await onRust({
+      body: NOTE_PER_COMPANY(BRACKET),
+      declaresFilter: true,
+    });
     expect(written(rust)).toEqual(['Globex', 'Umbrella']);
     const [method, fetch] = calls(rust).find(([m]) => m === 'getRelated')!;
     expect(method).toBe('getRelated');
@@ -569,8 +602,12 @@ describe('traversal blocks in the Rust engine', () => {
   });
 
   it('answers the same records in the same order whether the adapter honours the pushdown or filters nothing', async () => {
-    const local = await onRust({ body: NOTE_PER_COMPANY(BRACKET) });
-    const pushed = await onRust({ body: NOTE_PER_COMPANY(BRACKET), graph: { honours: true } });
+    const local = await onRust({ body: NOTE_PER_COMPANY(BRACKET), declaresFilter: true });
+    const pushed = await onRust({
+      body: NOTE_PER_COMPANY(BRACKET),
+      graph: { honours: true },
+      declaresFilter: true,
+    });
     expect(written(pushed.rust)).toEqual(written(local.rust));
     const fetch = (o: Outcome) => calls(o).find(([m]) => m === 'getRelated')?.[1];
     expect(fetch(pushed.rust)).toEqual(fetch(local.rust));
@@ -957,8 +994,8 @@ describe('the expression tail, on both engines', () => {
       ].join('\n');
 
     it('answers the same whether the adapter honours the pushed WHERE or not, asking it the same', async () => {
-      const local = await onRust({ body: body(PUSHED) });
-      const pushed = await onRust({ body: body(PUSHED), graph: { honours: true } });
+      const local = await onRust({ body: body(PUSHED), declaresFilter: true });
+      const pushed = await onRust({ body: body(PUSHED), graph: { honours: true }, declaresFilter: true });
       expect(written(local.rust)).toEqual(['2 Globex Globex, Umbrella']);
       expect(written(pushed.rust)).toEqual(written(local.rust));
       expect(fetches(pushed.rust)).toEqual(fetches(local.rust));

@@ -230,7 +230,7 @@ fn no_where_sends_the_limit() {
 /// No ORDER BY (an edge that comes back in sequence), the WHERE withheld:
 /// nothing is sent but the edge, and the engine keeps the first three
 /// matches in the order the module answered. With the WHERE sent to a
-/// source that declares nothing it filters by, the limit stays too.
+/// source that declares nothing it filters by, the limit is withheld too.
 #[test]
 fn a_withheld_where_with_no_order_sends_neither() {
     let sent = ran_from("p", "WHERE x.A >= 6 LIMIT 3");

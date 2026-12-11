@@ -197,7 +197,7 @@ describe("a hop's alias is the landed record's field", () => {
         fieldId: 'contacts',
         where: emailIsTheVariable,
         orderBy: { fieldId: 'score', direction: 'desc' },
-        limit: 1,
+        limit: undefined,
       },
     ]);
   });
