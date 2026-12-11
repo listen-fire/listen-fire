@@ -1233,6 +1233,21 @@ export interface InstanceSchema {
    *
    */
   genericLandings?: Record<string, string>;
+  /**
+   * What a system may answer a write of a record type with, refusing it, by
+   * type name (not by position: a type that is only ever written has none, and
+   * a create and an update alike may be refused). Absent ⇒ the type declares
+   * no refusal, and a refused write fails the run as it always did.
+   */
+  refusals?: Record<string, RefusalSchema[]>;
+}
+
+/** One way a system refuses a write of a record type, and the fields it says
+ *  of the refusal. */
+export interface RefusalSchema {
+  kind: string;
+  description?: string;
+  fields: Record<string, SchemaFieldType>;
 }
 
 

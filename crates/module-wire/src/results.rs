@@ -168,6 +168,14 @@ fn schema_type_descriptor() -> S {
         req("fields", arr(described.clone())),
         req("references", arr(described)),
         opt("deletable", S::Bool),
+        opt(
+            "refusals",
+            arr(loose(vec![
+                req("kind", S::Str),
+                opt("description", S::Str),
+                opt("fields", record(loose(vec![req("kind", S::Str), opt("cardinality", S::Enum(&["one", "many"]))]))),
+            ])),
+        ),
     ])
 }
 

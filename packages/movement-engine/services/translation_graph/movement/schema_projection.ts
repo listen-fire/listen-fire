@@ -36,6 +36,7 @@ import type {
   SchemaFieldType,
   InstanceSchema,
   PositionSchema,
+  RefusalSchema,
   WritableRootSchema,
   WriteUnionShape,
 } from 'movement-lang';
@@ -49,7 +50,7 @@ import type {
 import type { FieldCapability } from 'movement-lang/expression/types';
 import type { UniquenessConstraints } from 'engine-contracts/uniqueness';
 
-import { referenceTargetTypeIds } from 'engine-contracts/catalog';
+import { referenceTargetTypeIds, refusalFieldType } from 'engine-contracts/catalog';
 import { RESOURCES_REFERENCE_FIELD_ID } from '../adapter';
 
 /**
@@ -354,6 +355,25 @@ export function fieldTypeFromDescriptor(
   return field.mayBeAbsent === true ? { kind: 'maybeAbsent', of: type } : type;
 }
 
+/** A descriptor's refusals as the catalog holds them. A field of a kind a
+ *  refusal cannot carry is refused by the descriptor's schema before it
+ *  arrives here (`refusalFaults`). */
+function refusalsOf(descriptor: Pick<SchemaTypeDescriptor, 'refusals'>): RefusalSchema[] {
+  return (descriptor.refusals ?? []).map((refusal) => {
+    const description = describedBy(refusal);
+    return {
+      kind: refusal.kind,
+      ...(description !== undefined ? { description } : {}),
+      fields: Object.fromEntries(
+        Object.entries(refusal.fields ?? {}).flatMap(([name, field]) => {
+          const type = refusalFieldType(field);
+          return type === undefined ? [] : [[name, type] as const];
+        }),
+      ),
+    };
+  });
+}
+
 export interface AdapterSchemaProjection {
   schema: InstanceSchema;
   notes: string[];
@@ -513,6 +533,7 @@ export function instanceSchemaFromDescriptors(input: {
   // that updates in place can change (`write t { … }`); filled after
   // `createShapes`, below.
   const updateShapes: Record<string, WritableRootSchema> = {};
+  const refusals: Record<string, RefusalSchema[]> = {};
   const writableTargets = new Set<string>();
   const shapeByName: Record<string, WritableRootSchema> = {};
   /** The typeId each natural name has already been claimed by — a name is a
@@ -871,6 +892,11 @@ export function instanceSchemaFromDescriptors(input: {
         ...(Object.keys(changedFields).length > 0 ? { changedFields } : {}),
       };
     }
+    // What the system may answer a write of this type with, by the type's
+    // name: a type that is only ever written has no position, and a create and
+    // an update alike may be refused.
+    const refused = refusalsOf(descriptor);
+    if (refused.length > 0) refusals[name] = refused;
     // A purely read-only type (no writable field) needs no write shape at
     // all. A type with a writable field gets a shape here, and WHERE it is
     // filed says what a program may do with it: `entry.writable` files it as a
@@ -1102,6 +1128,7 @@ export function instanceSchemaFromDescriptors(input: {
       ...(Object.keys(updateShapes).length > 0 ? { updateShapes } : {}),
       ...(input.supportsInPlaceUpdate ? { supportsInPlaceUpdate: true } : {}),
       ...(input.edgesCarryProperties ? { edgesCarryProperties: true } : {}),
+      ...(Object.keys(refusals).length > 0 ? { refusals } : {}),
     },
     notes,
   };

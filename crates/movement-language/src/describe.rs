@@ -32,7 +32,7 @@ use std::rc::Rc;
 
 use movement_checker::address::Address;
 use movement_checker::description::{
-    DescribedEdge, DescribedField, Description, FieldList, Known, LEGEND, Mark, Showing, connection_root, describe_landing, described_record_types, landing_name,
+    DescribedEdge, DescribedField, DescribedRefusal, Description, FieldList, Known, LEGEND, Mark, Showing, connection_root, describe_landing, described_record_types, landing_name,
 };
 use movement_checker::host::ZoneLookup;
 use movement_checker::types::position::Position;
@@ -141,7 +141,7 @@ fn diagnostic_json(diagnostic: &Diagnostic) -> Value {
 fn place_json(landing: &Position, levels: Levels, deep: bool) -> Value {
     let showing = if deep { levels.place } else { levels.landings };
     let described = describe_landing(landing, showing);
-    let Description { description, known, members, fields, edges } = &described;
+    let Description { description, known, members, fields, edges, refusals } = &described;
     let mut place = json!({
         "name": landing_name(landing),
         "known": known_name(*known),
@@ -152,7 +152,18 @@ fn place_json(landing: &Position, levels: Levels, deep: bool) -> Value {
     if let Some(description) = description {
         place["description"] = json!(description);
     }
+    if !refusals.is_empty() {
+        place["refusals"] = refusals.iter().map(refusal_json).collect();
+    }
     place
+}
+
+fn refusal_json(refusal: &DescribedRefusal) -> Value {
+    let mut value = json!({ "kind": refusal.kind, "written": refusal.written(), "fields": refusal.fields.iter().map(field_json).collect::<Vec<_>>() });
+    if let Some(description) = &refusal.description {
+        value["description"] = json!(description);
+    }
+    value
 }
 
 fn known_name(known: Known) -> &'static str {

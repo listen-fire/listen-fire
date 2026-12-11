@@ -94,6 +94,7 @@ impl SchemaView {
                 out.push(format!("    edges: {}", reads.join(", ")));
             }
             out.extend(described.edges.iter().filter(|edge| edge.can.write).map(|edge| format!("    {}", edge_text(edge))));
+            refusals_of(described, "    ", out);
         }
     }
 
@@ -195,6 +196,17 @@ fn fields_of(described: &Description, indent: &str, out: &mut Vec<String>) {
     if !pinned.is_empty() {
         out.push(format!("{indent}pinned (a read's WHERE must set each with ==): {}", pinned.join(", ")));
     }
+    refusals_of(described, indent, out);
+}
+
+/// One line per refusal a write of the type may be answered with, the module's
+/// words for it after: `refuses LegalHold { Rule text, Until date }: A hold
+/// forbids the change.`
+fn refusals_of(described: &Description, indent: &str, out: &mut Vec<String>) {
+    out.extend(described.refusals.iter().map(|refusal| {
+        let words = refusal.description.as_deref().map(|d| format!(": {d}")).unwrap_or_default();
+        format!("{indent}{}{words}", refusal.written())
+    }));
 }
 
 /// The fields a read has: a field only written is said on the edge it is written along.
@@ -246,6 +258,22 @@ mod tests {
         assert!(!view(theme).read_only());
         let without_update = theme.replace(r#""supportsInPlaceUpdate":true"#, r#""supportsInPlaceUpdate":false"#);
         assert!(view(&without_update).read_only());
+    }
+
+    #[test]
+    fn a_record_type_lists_one_line_for_each_refusal_its_writes_may_answer() {
+        let out = lines_of(
+            r#"{"positions":{"Matter":{"properties":{"Name":"text"},"edges":{}}},
+              "collections":{"Matters":{"target":"Matter"}},
+              "writableRoots":{"Matter":{"fields":{"Name":"text"},"resultShape":{}}},
+              "refusals":{"Matter":[
+                {"kind":"LegalHold","description":"A hold forbids the change.","fields":{"Rule":"text","Until":"date"}},
+                {"kind":"Locked","fields":{}}]}}"#,
+        );
+        assert_eq!(
+            out[out.len() - 3..],
+            ["    fields: Name text", "    refuses LegalHold { Rule text, Until date }: A hold forbids the change.", "    refuses Locked"]
+        );
     }
 
     #[test]

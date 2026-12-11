@@ -224,6 +224,16 @@ const LISTENING_REFUSED: Array<{ name: string; change: [string, string]; refused
     change: ["adapterType: 'acme_crm',", "adapterType: 'acme_crm', resendWindowSeconds: 0,"],
     refused: /resendWindowSeconds: expected a positive whole number/,
   },
+  {
+    name: 'a refusal with a field named Message',
+    change: ["  deletable: true,\n", "  deletable: true,\n  refusals: [{ kind: 'LegalHold', fields: { Message: { kind: 'string' } } }],\n"],
+    refused: /describes 'Company': 'Company' refusal 'LegalHold' has a field named 'Message'/,
+  },
+  {
+    name: 'a refusal kind declared twice',
+    change: ["  deletable: true,\n", "  deletable: true,\n  refusals: [{ kind: 'Locked' }, { kind: 'Locked' }],\n"],
+    refused: /describes 'Company': 'Company' refusal 'Locked' is declared twice/,
+  },
 ];
 
 for (const c of LISTENING_REFUSED) {
@@ -398,6 +408,31 @@ const INTROSPECTIONS: Record<string, unknown> = {
       ['log', { typeId: 'log', displayName: 'Log', fields: [field('line', 'string', { displayName: 'Line', writable: true })], references: [] }],
     ],
   },
+  'a type that declares refusals, written only and written and read': {
+    adapterType: 'refusing',
+    supportsInPlaceUpdate: true,
+    entries: [entry('co', 'Company'), entry('hl', 'Hold', { readable: false })],
+    descriptors: [
+      [
+        'co',
+        {
+          typeId: 'co',
+          displayName: 'Company',
+          fields: [field('name', 'string', { displayName: 'Name', writable: true })],
+          references: [],
+          refusals: [
+            {
+              kind: 'LegalHold',
+              description: 'A legal hold forbids the change.',
+              fields: { 'Rule text': { kind: 'string' }, Until: { kind: 'date' }, Stamped: { kind: 'datetime' }, Ids: { kind: 'number', cardinality: 'many' }, Flagged: { kind: 'boolean' } },
+            },
+            { kind: 'Locked', description: '' },
+          ],
+        },
+      ],
+      ['hl', { typeId: 'hl', displayName: 'Hold', fields: [field('reason', 'string', { displayName: 'Reason', writable: true })], references: [], refusals: [{ kind: 'Expired', fields: { On: { kind: 'date' } } }] }],
+    ],
+  },
 };
 
 /** What each introspection must make the projection say, so a parity over
@@ -408,6 +443,7 @@ const EXERCISES: Record<string, { members: string[]; notes: number }> = {
     notes: 6,
   },
   'a walked instance: a root descriptor, reached types, a scoped describe': { members: ['capability', 'edgesCarryProperties', 'undescribed'], notes: 1 },
+  'a type that declares refusals, written only and written and read': { members: ['refusals'], notes: 0 },
   'a listening adapter: a listenable root, what edges say of their arrivals, owned scalars': {
     members: ['readable', 'listenable', 'capability', 'identity', 'cursor', 'bounded', 'boundedBy', 'delivery', 'pollEverySeconds', 'carries', 'attributes', 'addressed', 'membersChange', 'owner', 'allowPattern', 'format'],
     notes: 0,

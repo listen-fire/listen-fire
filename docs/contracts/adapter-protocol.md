@@ -515,6 +515,18 @@ reads every declaration from it, the listen declarations included.
   removes a record of this type. Absent means no. A `delete` of a type that does not say `"deletable": true`
   is refused before the automation is saved (`MOV_DELETE_NOT_DECLARED`);
   automations pinned to an earlier version are unaffected.
+- `refusals` (optional, on the type): the ways your system may refuse a write
+  of a record of this type, each a `{ kind, description?, fields? }`. A `kind`
+  is the name a program handles the refusal by (`LegalHold`). `fields` names
+  what you say of the refusal, each as `{ kind, cardinality? }`: `kind` is
+  `string`, `number`, `boolean`, `date` or `datetime`, and `cardinality:
+  "many"` makes it a list. The name of a field may not be `Kind` or `Message`,
+  which every refusal already carries. Two kinds that share a field name give
+  it one type. A kind that is empty or declared twice is refused too. A descriptor
+  that breaks one of these is refused when a project is checked, naming the
+  type and the kind. Absent means the type declares none, and a refused write
+  fails the run as before. It is learned from the description, so the minor
+  stays as it is.
 - `pinned` (optional, on a field): `true` says a read of this type must pin
   the field in its `WHERE` with `==`, because your `getRelated` takes it as
   an argument of the read rather than filtering records it could list (an

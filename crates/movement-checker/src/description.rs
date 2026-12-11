@@ -11,7 +11,7 @@
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use movement_parser::catalog::types::{EdgeHolds, EdgeSchema, InstanceSchema, PositionSchema, WritableRootSchema};
+use movement_parser::catalog::types::{EdgeHolds, EdgeSchema, InstanceSchema, PositionSchema, RefusalSchema, WritableRootSchema};
 use movement_parser::catalog::written_type::WrittenType;
 
 use crate::types::field::{Ty, written_type};
@@ -42,6 +42,31 @@ pub struct Description {
     pub members: Vec<String>,
     pub fields: FieldList,
     pub edges: Vec<DescribedEdge>,
+    /// What a write of a record type may be refused with, where its module
+    /// says so.
+    pub refusals: Vec<DescribedRefusal>,
+}
+
+/// One way a write of a record type may be refused: the kind a program
+/// handles it by, and the fields the refusal says. Written as
+/// `refuses LegalHold { Rule text, Until date }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DescribedRefusal {
+    pub kind: String,
+    pub description: Option<String>,
+    pub fields: Vec<DescribedField>,
+}
+
+impl DescribedRefusal {
+    /// `refuses LegalHold { Rule text, Until date }`; no braces where the
+    /// refusal says nothing but its kind and message.
+    pub fn written(&self) -> String {
+        let kind = WrittenType::name(&self.kind).spell();
+        if self.fields.is_empty() {
+            return format!("refuses {kind}");
+        }
+        format!("refuses {kind} {{ {} }}", self.fields.iter().map(DescribedField::written).collect::<Vec<_>>().join(", "))
+    }
 }
 
 /// Whether the fields and edges listed are all there are.
@@ -217,8 +242,32 @@ impl Asked<'_> {
                 .flat_map(|s| s.edges.iter())
                 .map(|(name, edge)| self.edge(at, name, EdgeFacts { along: along_of(edge), target: &edge.target, description: edge.description.as_deref(), instance: Some(instance) }))
                 .collect(),
+            refusals: self.refusals(&instance.schema, type_name),
             ..Description::default()
         }
+    }
+
+    fn refusals(&self, schema: &InstanceSchema, type_name: &str) -> Vec<DescribedRefusal> {
+        let declared: &[RefusalSchema] = schema.refusals.as_ref().and_then(|refusals| refusals.get(type_name)).map_or(&[], Vec::as_slice);
+        declared
+            .iter()
+            .map(|refusal| DescribedRefusal {
+                kind: refusal.kind.clone(),
+                description: refusal.description.clone(),
+                fields: refusal
+                    .fields
+                    .iter()
+                    .map(|(name, type_)| DescribedField {
+                        name: name.clone(),
+                        type_: WrittenType::from(type_).spell_showing(self.showing.enum_options),
+                        marks: Vec::new(),
+                        pinned: false,
+                        write_only: false,
+                        description: None,
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 
     /// A type known only by what is written to it: its write fields, and the
@@ -231,6 +280,7 @@ impl Asked<'_> {
             description: root_edge.and_then(|collection| collection.description.clone()),
             fields: self.list(self.written_fields(shape)),
             edges: self.handle_edges(at, handle),
+            refusals: self.refusals(&handle.instance.schema, &handle.written_type),
             ..Description::default()
         }
     }

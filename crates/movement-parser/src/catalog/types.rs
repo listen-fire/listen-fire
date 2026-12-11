@@ -752,6 +752,21 @@ pub struct InstanceSchema {
     pub unselected: Option<JsMap<Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generic_landings: Option<JsMap<String>>,
+    /// What a system may answer a write of a record type with, refusing it:
+    /// by type name, so a type that is only ever written (no position) still
+    /// carries them, and a create and an update alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusals: Option<JsMap<Vec<RefusalSchema>>>,
+}
+
+/// One way a system refuses a write of a record type, and what it says of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RefusalSchema {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub fields: JsMap<FieldType>,
 }
 
 // ── Adapters, credentials, plugins ──

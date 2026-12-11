@@ -593,3 +593,38 @@ fn a_plugin_argument_type_may_be_branded() {
     let spec: PluginSpec = read_catalog(r#"{"args":["email"],"priced":false,"argTypes":{"email":{"kind":"branded","of":"text","brands":["claim:email/address"]}}}"#).unwrap();
     assert_eq!(serde_json::to_value(&spec).unwrap()["argTypes"]["email"]["brands"], json!(["claim:email/address"]));
 }
+
+fn catalog_with_refusals(refusals: Option<Value>) -> CatalogSnapshot {
+    let mut schema = json!({ "positions": { "Row": { "properties": {}, "edges": {} } }, "collections": {}, "writableRoots": {} });
+    if let Some(refusals) = refusals {
+        schema["refusals"] = refusals;
+    }
+    sheets_result(json!({ "": schema })).unwrap()
+}
+
+#[test]
+fn an_instance_schema_with_refusals_round_trips() {
+    let refusals = json!({ "Row": [
+        { "kind": "LegalHold", "description": "A hold forbids the change.", "fields": { "Rule text": "text", "Until": "date" } },
+        { "kind": "Locked", "fields": {} },
+    ] });
+    let catalog = catalog_with_refusals(Some(refusals.clone()));
+    let schema = &catalog.adapters["a"].schemas[""];
+    let held = &schema.refusals.as_ref().unwrap()["Row"];
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0].kind, "LegalHold");
+    assert_eq!(held[0].description.as_deref(), Some("A hold forbids the change."));
+    assert_eq!(held[0].fields.keys().map(String::as_str).collect::<Vec<_>>(), ["Rule text", "Until"]);
+    assert_eq!(held[1].description, None);
+    assert_eq!(serde_json::to_value(schema).unwrap()["refusals"], refusals);
+    let reread: InstanceSchema = serde_json::from_value(serde_json::to_value(schema).unwrap()).unwrap();
+    assert_eq!(&reread, schema);
+}
+
+#[test]
+fn an_instance_schema_without_refusals_serialises_as_before() {
+    let catalog = catalog_with_refusals(None);
+    let schema = &catalog.adapters["a"].schemas[""];
+    assert!(schema.refusals.is_none());
+    assert!(serde_json::to_value(schema).unwrap().get("refusals").is_none());
+}

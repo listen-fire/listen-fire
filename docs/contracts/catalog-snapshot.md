@@ -147,6 +147,13 @@ interface InstanceSchema {
   narrowBy?: Record<string, string[]>;
   unselected?: Record<string, string[]>;
   genericLandings?: Record<string, string>;
+  refusals?: Record<string, RefusalSchema[]>;    // what a write of a record type may be refused with, by type name (a type only ever written has no position); absent means none declared
+}
+
+interface RefusalSchema {
+  kind: string;                                   // the name a program handles the refusal by; one per type
+  description?: string;
+  fields: Record<string, SchemaFieldType>;        // text, number, boolean, date or datetime, or a list of one; never `Kind` or `Message`
 }
 
 interface PositionSchema {
@@ -254,6 +261,7 @@ interface FieldCapability {
 
 ## Changes
 
+- **Still version 3, with 0.17.1:** an `InstanceSchema` gains `refusals?`, the refusals a write of each record type may be answered with, by type name (a module's type descriptor `refusals`). It is optional and additive, so the version stays 3, and a project whose modules declare no refusal writes a snapshot byte for byte as before. Both readers carry it. A Rust reader built before it (0.17.0) refuses a snapshot that carries it, as it refuses the other optional members added since.
 - **Version 3, with 0.17:** a `WritableRootSchema` gains `fieldFunctions?`, the functions each writable field offers as its value (a module's field `functions`: Slack's `SLACK_MESSAGE` on a message's text), by name. The checker accepts a plain call of such a name only inside the value written to a field that offers it, compared lower cased as the engine runs it, and refuses it elsewhere (`MOV_FUNCTION_UNKNOWN`, saying which field offers it). It is optional and additive, so the version stays 3. A catalog built without it offers no function: such a call is refused by the check, though the run would call it. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, after 0.16:** an `InstanceSchema` gains `updateShapes?`, the fields an update in place (`write t { … }`) takes on a type nothing may create, on an instance that updates in place. Membership of `writableRoots` or `createShapes` says a type may be created, so such a type had no shape anywhere, and the checker let any field, value or enum option through an update. The three registries are disjoint. It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, with 0.16:** an `AdapterSpec` gains `listensLimitedBefore?`, the release before which a host may have let only registered senders set a listen on the module off (its manifest's; Slack declares `0.16.0`). The checker reads it on an upgrade from an older key to tell each listen whose filter calls no pure function taking a claim (`MOV_LISTEN_NOW_OPEN`). It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.

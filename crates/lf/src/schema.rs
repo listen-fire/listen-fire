@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
 use movement_parser::catalog::helpers::{union_display, union_key, union_variants};
-use movement_parser::catalog::types::{KeyOp, SettingsBecome};
+use movement_parser::catalog::types::{Composite, FieldType, JsMap, KeyOp, RefusalSchema, Scalar, SettingsBecome};
 
 use crate::json::{Js, Obj};
 use crate::obj;
@@ -362,6 +362,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
     // shape objects a discriminated write later extends.
     let mut shape_by_name: IndexMap<String, Obj> = IndexMap::new();
     let mut writable_roots: Vec<String> = Vec::new();
+    let mut refusals = Obj::new();
     let mut writable_targets: IndexSet<String> = IndexSet::new();
     let mut type_id_by_name: HashMap<String, String> = HashMap::new();
 
@@ -580,6 +581,12 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             positions.insert(name.clone(), Js::from(position));
         }
 
+        // By the type's name, as a type only ever written has no position.
+        let refused = refusals_of(descriptor);
+        if !refused.is_empty() {
+            refusals.insert(name.clone(), refusals_js(&refused));
+        }
+
         if !writable_fields.is_empty() {
             let surface_field_by_internal_id: HashMap<String, String> = fields
                 .iter()
@@ -726,6 +733,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
     if input.edges_carry_properties {
         schema.insert("edgesCarryProperties".into(), Js::Bool(true));
     }
+    if !refusals.is_empty() {
+        schema.insert("refusals".into(), Js::from(refusals));
+    }
     Projection { schema: Js::from(schema), notes }
 }
 
@@ -815,6 +825,106 @@ pub fn never_empty_beside_many(reference: &Js) -> Option<String> {
     Some(format!(
         "'{name}' declares 'neverEmpty: true' beside cardinality '{cardinality}': an edge that holds many records is not never empty. Say cardinality 'one' to declare exactly one, or drop 'neverEmpty'"
     ))
+}
+
+/// A refusal field's type: text (a descriptor's `string`), number, boolean,
+/// date or datetime, or a list of one. None for any other kind.
+fn refusal_field_type(field: &Js) -> Option<FieldType> {
+    let scalar = match field.get("kind").and_then(Js::as_str)? {
+        "string" => Scalar::Text,
+        "number" => Scalar::Number,
+        "boolean" => Scalar::Boolean,
+        "date" => Scalar::Date,
+        "datetime" => Scalar::Datetime,
+        _ => return None,
+    };
+    let scalar = FieldType::Scalar(scalar);
+    Some(if field.get("cardinality").and_then(Js::as_str) == Some("many") { FieldType::Composite(Composite::List { of: Box::new(scalar), unordered: None }) } else { scalar })
+}
+
+/// A descriptor's refusals as the catalog holds them. A field of a kind a
+/// refusal cannot carry is left out here, and refused by `refusal_refused`
+/// before a projection is made of the descriptor.
+pub fn refusals_of(descriptor: &Js) -> Vec<RefusalSchema> {
+    items(descriptor.get("refusals"))
+        .iter()
+        .map(|refusal| RefusalSchema {
+            kind: key(refusal.get("kind")),
+            description: described(refusal),
+            fields: match refusal.get("fields") {
+                Some(Js::Obj(fields)) => fields.iter().filter_map(|(name, field)| Some((name.clone(), refusal_field_type(field)?))).collect(),
+                _ => JsMap::default(),
+            },
+        })
+        .collect()
+}
+
+fn refusals_js(refusals: &[RefusalSchema]) -> Js {
+    Js::parse(&serde_json::to_vec(refusals).expect("a refusal serialises")).expect("a refusal's own JSON parses")
+}
+
+fn spell_refusal_field_type(type_: &FieldType) -> String {
+    match type_ {
+        FieldType::Scalar(scalar) => scalar.name().to_string(),
+        FieldType::Composite(Composite::List { of, .. }) => format!("a list of {}", spell_refusal_field_type(of)),
+        FieldType::Composite(_) => "a type a refusal cannot carry".to_string(),
+    }
+}
+
+/// What a type's refusals may not be, one text for each fault (engine-contracts
+/// `refusalFaults` says the same in the same words): a kind that is empty or
+/// declared twice, a field named `Kind` or `Message` (every refusal already
+/// carries both), two kinds that give one field name two types (a handler that
+/// names both reads the field as one type).
+pub fn refusal_faults(type_id: &str, refusals: &[RefusalSchema]) -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut kinds: HashSet<&str> = HashSet::new();
+    let mut type_of_field: HashMap<&str, (&str, String)> = HashMap::new();
+    for refusal in refusals {
+        let at = format!("'{type_id}' refusal '{}'", refusal.kind);
+        if refusal.kind.is_empty() {
+            faults.push(format!("'{type_id}' declares a refusal with no kind: name each refusal by the kind a program handles it as"));
+            continue;
+        }
+        if !kinds.insert(&refusal.kind) {
+            faults.push(format!("{at} is declared twice: one kind, one meaning"));
+            continue;
+        }
+        for (name, type_) in refusal.fields.iter() {
+            if name == "Kind" || name == "Message" {
+                faults.push(format!("{at} has a field named '{name}': every refusal already carries a Kind and a Message, so name the field otherwise"));
+                continue;
+            }
+            let spelled = spell_refusal_field_type(type_);
+            match type_of_field.get(name.as_str()) {
+                None => {
+                    type_of_field.insert(name, (&refusal.kind, spelled));
+                }
+                Some((earlier, earlier_type)) if *earlier_type != spelled => faults.push(format!(
+                    "'{type_id}' refusals '{earlier}' and '{}' both have a field '{name}', of {earlier_type} and of {spelled}: give the field one type, or name them apart",
+                    refusal.kind
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+    faults
+}
+
+/// The refusal of a descriptor whose refusals may not be: a field of a kind a
+/// refusal cannot carry, then what `refusal_faults` finds.
+pub fn refusal_refused(type_id: &str, descriptor: &Js) -> Option<String> {
+    for refusal in items(descriptor.get("refusals")) {
+        let Some(Js::Obj(fields)) = refusal.get("fields") else { continue };
+        if let Some((name, field)) = fields.iter().find(|(_, field)| refusal_field_type(field).is_none()) {
+            return Some(format!(
+                "'{type_id}' refusal '{}' field '{name}' is of kind '{}': a refusal field is text (string), number, boolean, date or datetime, or a list of one of them",
+                key(refusal.get("kind")),
+                key(field.get("kind"))
+            ));
+        }
+    }
+    Some(refusal_faults(type_id, &refusals_of(descriptor))).filter(|faults| !faults.is_empty()).map(|faults| faults.join("; "))
 }
 
 /// The keys 0.13 retired from an entry point (`fires`, `firesOn`) and from a
@@ -1488,6 +1598,60 @@ mod tests {
         assert_eq!(docs.get("Secret").and_then(Js::as_str), Some("Read it on the Notes edge."));
         assert!(docs.get("Tag").is_none(), "an empty description says nothing");
         assert_eq!(company.get("edges").and_then(|e| e.get("Notes")).and_then(|e| e.get("description")).and_then(Js::as_str), Some("What people wrote."));
+    }
+
+    fn described_with(refusals: &str) -> Js {
+        js(&format!(r#"{{ "typeId": "co", "displayName": "Company", "fields": [], "references": [], "refusals": {refusals} }}"#))
+    }
+
+    #[test]
+    fn refusals_ride_a_type_that_is_only_written() {
+        let entries = [js(r#"{ "typeId": "co", "displayName": "Company", "writable": true, "readable": false }"#)];
+        let descriptor = described_with(
+            r#"[{ "kind": "LegalHold", "description": "A hold forbids it.", "fields": { "Rule text": { "kind": "string" }, "Until": { "kind": "date" }, "Ids": { "kind": "number", "cardinality": "many" } } }, { "kind": "Locked" }]"#,
+        );
+        let descriptors: IndexMap<String, Js> = [("co".to_string(), descriptor)].into_iter().collect();
+        let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        assert!(schema.get("positions").and_then(|p| p.get("Company")).is_none(), "a write-only type makes no position");
+        assert_eq!(
+            schema.get("refusals").unwrap().to_json(),
+            r#"{"Company":[{"kind":"LegalHold","description":"A hold forbids it.","fields":{"Rule text":"text","Until":"date","Ids":{"kind":"list","of":"number"}}},{"kind":"Locked","fields":{}}]}"#
+        );
+    }
+
+    #[test]
+    fn a_descriptor_with_no_refusals_projects_no_refusals_member() {
+        let entries = [js(r#"{ "typeId": "co", "displayName": "Company", "writable": true, "readable": true }"#)];
+        let descriptors: IndexMap<String, Js> = [("co".to_string(), described_with("[]"))].into_iter().collect();
+        let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        assert!(schema.get("refusals").is_none());
+    }
+
+    #[test]
+    fn a_refusal_field_named_kind_is_refused() {
+        let fault = refusal_refused("co", &described_with(r#"[{ "kind": "LegalHold", "fields": { "Kind": { "kind": "string" } } }]"#)).unwrap();
+        assert_eq!(fault, "'co' refusal 'LegalHold' has a field named 'Kind': every refusal already carries a Kind and a Message, so name the field otherwise");
+        assert!(refusal_refused("co", &described_with(r#"[{ "kind": "A", "fields": { "Message": { "kind": "string" } } }]"#)).unwrap().contains("'Message'"));
+    }
+
+    #[test]
+    fn two_kinds_sharing_a_field_with_different_types_are_refused() {
+        let fault = refusal_refused("co", &described_with(r#"[{ "kind": "A", "fields": { "Until": { "kind": "date" } } }, { "kind": "B", "fields": { "Until": { "kind": "string" } } }]"#)).unwrap();
+        assert_eq!(fault, "'co' refusals 'A' and 'B' both have a field 'Until', of date and of text: give the field one type, or name them apart");
+        assert_eq!(refusal_refused("co", &described_with(r#"[{ "kind": "A", "fields": { "Until": { "kind": "date" } } }, { "kind": "B", "fields": { "Until": { "kind": "date" } } }]"#)), None);
+    }
+
+    #[test]
+    fn a_repeated_kind_is_refused() {
+        let fault = refusal_refused("co", &described_with(r#"[{ "kind": "A" }, { "kind": "A" }]"#)).unwrap();
+        assert_eq!(fault, "'co' refusal 'A' is declared twice: one kind, one meaning");
+        assert!(refusal_refused("co", &described_with(r#"[{ "kind": "" }]"#)).unwrap().contains("no kind"));
+    }
+
+    #[test]
+    fn a_refusal_field_of_a_kind_a_refusal_cannot_carry_is_refused() {
+        let fault = refusal_refused("co", &described_with(r#"[{ "kind": "A", "fields": { "Blob": { "kind": "json" } } }]"#)).unwrap();
+        assert_eq!(fault, "'co' refusal 'A' field 'Blob' is of kind 'json': a refusal field is text (string), number, boolean, date or datetime, or a list of one of them");
     }
 
     #[test]

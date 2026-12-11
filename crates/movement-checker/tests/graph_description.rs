@@ -368,6 +368,26 @@ fn at_a_connections_root_are_its_edges_and_what_each_can_do() {
 }
 
 #[test]
+fn a_record_type_describes_its_refusals() {
+    let mut with_refusals = schema();
+    with_refusals["refusals"] = json!({
+        "Channel": [
+            { "kind": "LegalHold", "description": "A hold forbids the change.", "fields": { "Rule": "text", "Until": "date" } },
+            { "kind": "Locked", "fields": {} }
+        ],
+        "Notice": [{ "kind": "Muted", "fields": { "Hours": { "kind": "list", "of": "number" } } }]
+    });
+    let walks = Walks(analysis_of(CONNECTED, &catalog_of(with_refusals)));
+    let described = describe(&walks.described("c-[:Channels]->"));
+    let written: Vec<String> = described.refusals.iter().map(|r| r.written()).collect();
+    assert_eq!(written, ["refuses LegalHold { Rule text, Until date }", "refuses Locked"]);
+    assert_eq!(described.refusals[0].description.as_deref(), Some("A hold forbids the change."));
+    let notice = describe(&walks.described("c-[:notify]->"));
+    assert_eq!(notice.refusals.iter().map(|r| r.written()).collect::<Vec<_>>(), ["refuses Muted { Hours number[] }"], "a type only written has them too");
+    assert!(describe(&Walks::connected().described("c-[:Channels]->")).refusals.is_empty());
+}
+
+#[test]
 fn at_a_record_are_its_fields_with_their_marks_and_its_edges() {
     let description = describe(&Walks::connected().described("c-[:Channels]->"));
     assert_eq!(description.description.as_deref(), Some("A place people talk."));

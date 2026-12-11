@@ -543,6 +543,20 @@ export const WireSchemaTypeDescriptor = z
      *  named because it is the one promise `delete` is checked against
      *  ; it is optional, so an older server is unchanged. */
     deletable: z.boolean().optional(),
+    /** The ways the system may refuse a write of the type (absent ⇒ none);
+     *  optional, so an older server is unchanged. What a refusal may say is
+     *  held by `schemaTypeDescriptorSchema`. */
+    refusals: z
+      .array(
+        z
+          .object({
+            kind: z.string(),
+            description: z.string().optional(),
+            fields: z.record(z.string(), z.object({ kind: z.string(), cardinality: z.enum(['one', 'many']).optional() }).passthrough()).optional(),
+          })
+          .passthrough(),
+      )
+      .optional(),
   })
   .passthrough();
 export type WireSchemaTypeDescriptorShape = z.infer<typeof WireSchemaTypeDescriptor>;

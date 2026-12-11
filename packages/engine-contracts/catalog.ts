@@ -4,7 +4,7 @@
 // via read-only adapters (P12).
 
 import { z } from 'zod';
-import type { DeclaredEffectRow, KeyBecomes, LanguageVersion, SettingsBecome } from 'movement-lang';
+import type { DeclaredEffectRow, KeyBecomes, LanguageVersion, SchemaFieldType, SettingsBecome } from 'movement-lang';
 
 import type { UniquenessConstraints } from './uniqueness';
 import type { EphemeralOriginRef, Position, PositionIdentity, SourcePosition } from './position';
@@ -1366,6 +1366,76 @@ export function referenceTargetTypeIds(
     : [...new Set(reference.targetTypeIds)];
 }
 
+/** What a descriptor says of one refusal (the shape `refusals` takes). */
+export interface DescribedRefusal {
+  kind: string;
+  description?: string;
+  fields?: Record<string, { kind: string; cardinality?: 'one' | 'many' }>;
+}
+
+const REFUSAL_FIELD_KINDS: Record<string, SchemaFieldType> = {
+  string: 'text',
+  number: 'number',
+  boolean: 'boolean',
+  date: 'date',
+  datetime: 'datetime',
+};
+
+/** A refusal field as the catalog types it: text, number, boolean, date or
+ *  datetime, or a list of one; `undefined` for any other kind. */
+export function refusalFieldType(field: { kind: string; cardinality?: 'one' | 'many' }): SchemaFieldType | undefined {
+  const scalar = Object.hasOwn(REFUSAL_FIELD_KINDS, field.kind) ? REFUSAL_FIELD_KINDS[field.kind] : undefined;
+  if (scalar === undefined) return undefined;
+  return field.cardinality === 'many' ? { kind: 'list', of: scalar } : scalar;
+}
+
+function spellRefusalFieldType(type: SchemaFieldType): string {
+  return typeof type === 'string' ? type : type.kind === 'list' ? `a list of ${spellRefusalFieldType(type.of)}` : type.kind;
+}
+
+/**
+ * What a type's refusals may not be, one text for each fault (listen-fire's
+ * describe says the same in the same words): a kind that is empty or declared
+ * twice, a field named `Kind` or `Message` (every refusal already carries
+ * both), two kinds that give one field name two types (a handler that names
+ * both reads the field as one type), a field of a type a refusal cannot carry.
+ */
+export function refusalFaults(typeName: string, refusals: readonly DescribedRefusal[]): string[] {
+  const faults: string[] = [];
+  const kinds = new Set<string>();
+  const typeOfField = new Map<string, { kind: string; type: string }>();
+  for (const refusal of refusals) {
+    const at = `'${typeName}' refusal '${refusal.kind}'`;
+    if (refusal.kind === '') {
+      faults.push(`'${typeName}' declares a refusal with no kind: name each refusal by the kind a program handles it as`);
+      continue;
+    }
+    if (kinds.has(refusal.kind)) {
+      faults.push(`${at} is declared twice: one kind, one meaning`);
+      continue;
+    }
+    kinds.add(refusal.kind);
+    for (const [name, field] of Object.entries(refusal.fields ?? {})) {
+      if (name === 'Kind' || name === 'Message') {
+        faults.push(`${at} has a field named '${name}': every refusal already carries a Kind and a Message, so name the field otherwise`);
+        continue;
+      }
+      const type = refusalFieldType(field);
+      if (type === undefined) {
+        faults.push(`${at} field '${name}' is of kind '${field.kind}': a refusal field is text (string), number, boolean, date or datetime, or a list of one of them`);
+        continue;
+      }
+      const spelled = spellRefusalFieldType(type);
+      const earlier = typeOfField.get(name);
+      if (earlier === undefined) typeOfField.set(name, { kind: refusal.kind, type: spelled });
+      else if (earlier.type !== spelled) {
+        faults.push(`'${typeName}' refusals '${earlier.kind}' and '${refusal.kind}' both have a field '${name}', of ${earlier.type} and of ${spelled}: give the field one type, or name them apart`);
+      }
+    }
+  }
+  return faults;
+}
+
 export const schemaTypeDescriptorSchema = z.object({
   typeId: z.string(),
   displayName: z.string(),
@@ -1463,6 +1533,25 @@ export const schemaTypeDescriptorSchema = z.object({
    */
   deletable: z.boolean().optional(),
   /**
+   * The ways the system may refuse a write of this type, each by a `kind` a
+   * program handles it as (`LegalHold`) and the fields it says of the
+   * refusal. A field's `kind` is text (`string`), `number`, `boolean`, `date`
+   * or `datetime`; `cardinality: 'many'` makes it a list of one. Absent ⇒ the
+   * type declares none, and a refused write fails the run as it always did.
+   * What a descriptor may say is held by `refusalFaults`.
+   */
+  refusals: z
+    .array(
+      z.object({
+        kind: z.string(),
+        description: z.string().optional(),
+        fields: z
+          .record(z.string(), z.object({ kind: z.string(), cardinality: z.enum(['one', 'many']).optional() }))
+          .optional(),
+      }),
+    )
+    .optional(),
+  /**
    * This type's write body is a DISCRIMINATED UNION: the LITERAL value of one
    * required field (`discriminant`) selects which variant of the write shape
    * applies (the write-side dual of read narrowing — a create NAMES its
@@ -1534,6 +1623,9 @@ export const schemaTypeDescriptorSchema = z.object({
     })
     .optional(),
 }).superRefine((type, ctx) => {
+  for (const message of refusalFaults(type.typeId, type.refusals ?? [])) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['refusals'], message });
+  }
   const union = type.writeUnion;
   if (union === undefined) return;
   if (type.discriminatedWrite !== undefined) {
