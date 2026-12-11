@@ -66,7 +66,7 @@ test('the fixture connects, checks and runs against its fake', async () => {
 });
 
 test("the first three records the read program keeps are the first three the module gave, in its order", async () => {
-  // The kit's read program (the idiom of crates/lf/src/kit/programs.rs: `sort` with one key for all, then keep three) written by hand for the fixture's things;
+  // The kit's read program (the idiom of crates/lf/src/kit/programs.rs: `Number.sort` with one key for all, then keep three) written by hand for the fixture's things;
   // the fixture's fake lists Anvil, Bellows, Chisel, Drill, Ember, in that order.
   const fake = await startFake();
   let dir: string | undefined;
@@ -80,7 +80,7 @@ function kit_reads(run: <manual-[:Invocations]->>) {
   l1 = fx-[r2:Things]-> {
     return r2
   }
-  k3 = reduce(sort(l1, (r5) => 0), (k6, r5) => count(k6) < 3 ? [...k6, r5] : k6, [])
+  k3 = reduce(Number.sort(l1, (r5) => 0), (k6, r5) => count(k6) < 3 ? [...k6, r5] : k6, [])
   v4 = map(k3, (r7) => {
     return { Name: r7.Name }
   })
