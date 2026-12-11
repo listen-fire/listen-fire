@@ -40,7 +40,7 @@ inc = (v: <number>) => v + 1                   # an expression body; a closure b
 
 \`=\` binds a name (instance, handle, extract graph, a bound block, a call's value, a closure, a plain value). Statements run top-to-bottom; a handle must be written before it is read. A function may call itself, declaring what it returns (\`f(n: <number>): <number>\`). A listened automation takes exactly one parameter; a library automation takes any number.
 
-A variable may declare its type, written as a parameter's or borrowed from a field (\`stage: <crm-[:Company]->.Stage> = flag ? "Seed" : "Series A"\`); the value must fit it, and the name has it.
+A variable may declare its type, written as a parameter's or borrowed from a field (\`stage: <crm-[:Companies]->.Stage> = flag ? "Seed" : "Series A"\`); the value must fit it, and the name has it.
 
 \`return\` is the one way a value leaves a body — an automation's, a block's, or a closure's — and a \`return\` inside an \`if\` arm belongs to the body around it. A body with no \`return\` hands nothing back, so it runs as a statement and cannot be bound. A closure is a value but not data: keep it in a variable, hand it to \`until\`, \`race\` or \`all\`, or pass it to a parameter whose type is a closure type (\`<(c: <Company>) => <text>>\`) — never in a list, under a key or in a field.
 
@@ -48,7 +48,7 @@ A variable may declare its type, written as a parameter's or borrowed from a fie
 
 Types **always** wear angle brackets; positions, scalar values, and handles **never** do.
 
-- Brackets: automation params (\`m: <inbox-[:Emails]->>\`, \`root: <crm>\`), variable types (\`s: <Thesis> = …\`), extract field annotations (\`amount: <number>\`, borrowed \`stage: <crm-[:Request]->.Stage>\`), declared fields (\`Name: <text>\`), \`is\` tests (\`rec is <crm-[:Companies]->>\`), explicit polymorphic targets (\`match a-[:related]-><Companies> { … }\`).
+- Brackets: automation params (\`m: <inbox-[:Emails]->>\`, \`root: <crm>\`), variable types (\`s: <Thesis> = …\`), extract field annotations (\`amount: <number>\`, borrowed \`stage: <crm-[:Requests]->.Stage>\`), declared fields (\`Name: <text>\`), \`is\` tests (\`rec is <crm-[:Companies]->>\`), explicit polymorphic targets (\`match a-[:related]-><Companies> { … }\`).
 - No brackets: write targets (\`write crm-[:Companies]->\`), traversal hops and edge names, \`unique by\` components, call arguments, per-family answer types (a \`Check\` answers boolean, a \`Provide\` answers whatever its \`Answer Type\` names — no bracket-generic syntax).
 - Primitives: \`<text>\`, \`<number>\`, \`<boolean>\`, \`<date>\`, \`<datetime>\`, \`<file>\`, \`<json>\`. Borrowed path: \`<instance-[:record_type]->.field>\`, naming the record type. An extract or declared field may add \`| null\` (\`<text | null>\`): a missing one arrives null.
 - One of several record types: \`n: <crm-[:Memo]-> | crm-[:Remark]->>\` takes a Memo or a Remark. It reads, walks and writes only what every member has, and takes a value of any member, or of a union whose every member it holds. \`is\` narrows it: \`if (n is <crm-[:Memo]->>) { … n.Mood … } else { … n.Tone … }\`, and below an arm that always returns or fails, it is the rest.
