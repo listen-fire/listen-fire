@@ -655,6 +655,16 @@ function failureOf(value: unknown, hostErrors: unknown[]): unknown {
     }
     return hostErrors[ref];
   }
+  // A write refused with a kind its record type does not declare: the run's
+  // failure is the engine's, and its cause is the refused call's own error, as
+  // the Rust host reads that call to say the write was not applied.
+  if (error.refusedBy !== undefined) {
+    const ref = error.refusedBy;
+    if (typeof ref !== 'number' || ref < 0 || ref >= hostErrors.length) {
+      throw new RustShimError(`the Rust engine refused a write for a call this shim never answered (${String(ref)})`);
+    }
+    return new MovementEngineError(engineErrorCode(error.code), string(error.message, 'the Rust engine error message'), undefined, { cause: hostErrors[ref] });
+  }
   return thrownBy(error);
 }
 
@@ -758,6 +768,7 @@ function engineErrorCode(code: unknown): MovementEngineErrorCode {
     case 'MOVENG_LIMIT_TEXT_SIZE':
     case 'MOVENG_LIMIT_COLLECTION_SIZE':
     case 'MOVENG_LIMIT_RESULT_SIZE':
+    case 'MOVENG_WRITE_REFUSAL_UNDECLARED':
       return code;
     default:
       throw new RustShimError(`the Rust evaluator threw an unknown code ${String(code)}`);

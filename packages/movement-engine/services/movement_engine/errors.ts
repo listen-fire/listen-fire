@@ -38,6 +38,9 @@ export type MovementEngineErrorCode =
   | 'MOVENG_LIMIT_TEXT_SIZE'
   | 'MOVENG_LIMIT_COLLECTION_SIZE'
   | 'MOVENG_LIMIT_RESULT_SIZE'
+  // A write with an `else (why)` handler that a module refused with a kind its
+  // record type never declared (docs/contracts/host-families.md).
+  | 'MOVENG_WRITE_REFUSAL_UNDECLARED'
   // The host's own limit: the segment ran past its wall clock (rust_engine.ts).
   | 'MOVENG_LIMIT_WALL_CLOCK';
 
@@ -46,8 +49,9 @@ export class MovementEngineError extends Error {
     readonly code: MovementEngineErrorCode,
     message: string,
     readonly details?: unknown,
+    options?: { cause: unknown },
   ) {
-    super(`${code}: ${message}`);
+    super(`${code}: ${message}`, options);
     this.name = 'MovementEngineError';
   }
 }
