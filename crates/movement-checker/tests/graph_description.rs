@@ -666,4 +666,5 @@ fn an_edge_says_how_many_records_it_holds_in_words_beside_its_target() {
     assert_eq!(edge(&page, "Owner").hop(), "-[:Owner]-> Note (one or none)");
     assert_eq!(edge(&page, "Site").hop(), "-[:Site]-> Note (one) [r w]");
     assert!(LEGEND.contains("(one) holds one record, (one or none) at most one"));
+    assert!(LEGEND.ends_with("refuses K { fields } a write of the record may be refused as K"));
 }

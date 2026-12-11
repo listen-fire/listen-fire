@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { lf, project } from './example';
 import { lf as lfAsync, ok } from './interactive';
 
-const LEGEND = 'plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number';
+const LEGEND = 'plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number; refuses K { fields } a write of the record may be refused as K';
 
 function places(): string {
   const dir = project();

@@ -21,7 +21,7 @@ use crate::types::position::{
 };
 
 /// Said once, at the top of any text in this notation.
-pub const LEGEND: &str = "plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number";
+pub const LEGEND: &str = "plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number; refuses K { fields } a write of the record may be refused as K";
 
 /// How much of a landing a caller wants. The default is all of it.
 #[derive(Debug, Clone, Copy, Default)]
