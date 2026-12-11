@@ -130,16 +130,12 @@ impl Session {
                 let reply = adapters.call(AdapterCall { instance: text(args, "instance", label)?.to_string(), method: text(args, "method", label)?.to_string(), args: call_args });
                 Box::pin(async move { Ok(Reply::Adapter(reply.await?)) })
             }
-            "llm.client.call" | "llm.extractCall.call" => {
+            "llm.extractCall.call" => {
                 let models = hosts.models.as_deref_mut().ok_or_else(|| unserved_failure(label))?;
-                let prompt = if label == "llm.client.call" {
-                    Prompt::Message(text(args, "userMessage", label)?.to_string())
-                } else {
-                    Prompt::Blocks(args.get("blocks").and_then(Json::as_array).cloned().unwrap_or_default())
-                };
+                let blocks = args.get("blocks").and_then(Json::as_array).cloned().unwrap_or_default();
                 let reply = models.call(ModelCall {
                     system: text(args, "system", label)?.to_string(),
-                    prompt,
+                    blocks,
                     label: text(args, "label", label)?.to_string(),
                     model: text(args, "model", label)?.to_string(),
                     effort: args.get("effort").and_then(Json::as_str).map(str::to_string),
@@ -393,7 +389,7 @@ fn then<T: 'static>(call: HostFuture<T>, read: impl FnOnce(T) -> Served + 'stati
 }
 
 /// The calls whose answer may be a budget refusal.
-const PRICED: [&str; 5] = ["llm.client.call", "llm.extractCall.call", "llm.transforms.invoke", "llm.arbitrateEntities", "files.resolveFileText"];
+const PRICED: [&str; 4] = ["llm.extractCall.call", "llm.transforms.invoke", "llm.arbitrateEntities", "files.resolveFileText"];
 
 /// `{error: {kind: "budget", message}}`: plain JSON for the judge, on the
 /// eval wire for the rest, as their answers are read.

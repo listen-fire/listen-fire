@@ -304,7 +304,6 @@ export interface HostRuns {
 export const HOST_FAMILIES = {
   segment: { methods: ['open', 'close'] },
   adapters: { methods: ['resolve', 'call'] },
-  'llm.client': { methods: ['call'] },
   'llm.extractCall': { methods: ['call'] },
   'llm.transforms': { methods: ['invoke', 'answer'], optionalMethods: ['answer'] },
   llm: { methods: ['arbitrateEntities'] },

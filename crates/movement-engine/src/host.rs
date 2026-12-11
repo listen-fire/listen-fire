@@ -19,7 +19,6 @@ use serde_json::{Value as Json, json};
 pub enum Family {
     Adapters,
     Llm,
-    LlmClient,
     LlmExtractCall,
     LlmTransforms,
     ParkSink,
@@ -42,7 +41,6 @@ pub enum Family {
 const FAMILIES: &[Family] = &[
     Family::Adapters,
     Family::Llm,
-    Family::LlmClient,
     Family::LlmExtractCall,
     Family::LlmTransforms,
     Family::ParkSink,
@@ -67,7 +65,6 @@ impl Family {
         match self {
             Family::Adapters => "adapters",
             Family::Llm => "llm",
-            Family::LlmClient => "llm.client",
             Family::LlmExtractCall => "llm.extractCall",
             Family::LlmTransforms => "llm.transforms",
             Family::ParkSink => "park.sink",
@@ -256,24 +253,6 @@ pub mod llm {
         }
     }
 
-    /// An extraction region's model call (`llm.client.call`), a priced call:
-    /// the run's `budget` goes in; answered on the eval wire (`wire: true`:
-    /// the reply's `parsedJson` keeps the key order and the numbers the model
-    /// wrote, as `JSON.parse` made them) with `{parsedJson, rawText?,
-    /// effortSteppedDown?, continuations?, cost?}`, or a budget refusal.
-    pub fn client_call(segment: &str, call: ClientCall<'_>, budget: Json) -> Request {
-        let ClientCall { system, user_message, label, model, effort, max_tokens } = call;
-        let mut args = json!({ "system": system, "userMessage": user_message, "label": label, "model": model, "budget": budget, "wire": true });
-        // Absent where the settings name none: the client's own default.
-        if let Some(effort) = effort {
-            args["effort"] = json!(effort);
-        }
-        if let Some(max_tokens) = max_tokens {
-            args["maxTokens"] = json!(max_tokens);
-        }
-        Request { family: Family::LlmClient, method: "call".into(), args: in_segment(segment, args) }
-    }
-
     /// The extraction call's model call (`llm.extractCall.call`), a priced
     /// call: its prompt as blocks, the last the shape; answered on the eval
     /// wire with `{parsedJson, rawText?, usage?, cost?}`, or a budget
@@ -294,16 +273,6 @@ pub mod llm {
         args.insert("budget".into(), budget);
         args.insert("wire".into(), json!(true));
         Request { family: Family::LlmExtractCall, method: "call".into(), args: Json::Object(args) }
-    }
-
-    /// What one model call is asked.
-    pub struct ClientCall<'a> {
-        pub system: &'a str,
-        pub user_message: &'a str,
-        pub label: &'a str,
-        pub model: &'a str,
-        pub effort: Option<&'a str>,
-        pub max_tokens: Option<u64>,
     }
 
     /// A plugin invocation (`llm.transforms.invoke`), a priced call: the
@@ -811,7 +780,7 @@ mod tests {
 
     #[test]
     fn every_family_parses_back_from_its_name() {
-        for name in ["adapters", "llm", "llm.client", "llm.transforms", "park.sink", "park.waits", "control.cancel", "locks", "trace", "clock", "files", "ids", "runs", "check", "log", "echo"] {
+        for name in ["adapters", "llm", "llm.extractCall", "llm.transforms", "park.sink", "park.waits", "control.cancel", "locks", "trace", "clock", "files", "ids", "runs", "check", "log", "echo"] {
             assert_eq!(Family::parse(name).map(Family::as_str), Some(name));
         }
         assert_eq!(Family::parse("nope"), None);

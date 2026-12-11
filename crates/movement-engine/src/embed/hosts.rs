@@ -268,24 +268,18 @@ pub trait Store {
 
 // ── models and the judge ──
 
-/// One model call: an extraction region's (`prompt` is the user message) or
-/// the extraction call's (`blocks`, the last the shape).
+/// One model call, the extraction call's: its user turn as `blocks`, the last
+/// the shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelCall {
     pub system: String,
-    pub prompt: Prompt,
+    pub blocks: Vec<serde_json::Value>,
     pub label: String,
     pub model: String,
     pub effort: Option<String>,
     pub max_tokens: Option<u64>,
     /// The run's remaining budget, as the engine states it.
     pub budget: serde_json::Value,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Prompt {
-    Message(String),
-    Blocks(Vec<serde_json::Value>),
 }
 
 #[derive(Debug, Clone, PartialEq)]

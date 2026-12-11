@@ -2,7 +2,7 @@
 //! `call`), as extraction_call.ts runs it: a declaration's spec resolved per
 //! firing (`spec`), the reply read as zod reads it (`validate`), content files
 //! read and resources stamped (`resources`), and what the call shares with the
-//! `AI()` expression and plain plugin calls — tier settings, priced calls,
+//! plain plugin calls — tier settings, priced calls,
 //! plugin invocation (`run`). `emission` is the record an ask's correction
 //! answers (and a parked TypeScript state's extracted record, resumed).
 //!

@@ -6,28 +6,20 @@
 
 import type { Costed, EngineHost } from '../movement_engine/host';
 import type { ExtractCallLlmInput, ExtractCallLlmResult } from '../translation_graph/engine/batched_extraction/llm_call';
-import type { LlmCallInput, LlmCallResult } from '../translation_graph/engine/batched_extraction/llm_call';
 import { metered } from '../translation_graph/movement/metered';
 
 /** A model client whose answer may say what it cost, beyond what it charged
  *  to the spend meter (a fake, a provider billed by the call). */
-export interface ModelClient {
-  call(input: LlmCallInput): Promise<Costed<LlmCallResult>>;
-}
-
 export interface ExtractCallModelClient {
   call(input: ExtractCallLlmInput): Promise<Costed<ExtractCallLlmResult>>;
 }
 
 export function pricedModels(clients: {
-  /** The extraction keyword's and `AI()`'s client. */
-  client?: ModelClient;
   /** The extraction call's (`extract(content, Shape)`). */
   extractCall?: ExtractCallModelClient;
-}): Pick<Partial<EngineHost['llm']>, 'client' | 'extractCall'> {
-  const { client, extractCall } = clients;
+}): Pick<Partial<EngineHost['llm']>, 'extractCall'> {
+  const { extractCall } = clients;
   return {
-    ...(client !== undefined ? { client: { call: (request) => metered(request, (input) => client.call(input)) } } : {}),
     ...(extractCall !== undefined ? { extractCall: { call: (request) => metered(request, (input) => extractCall.call(input)) } } : {}),
   };
 }

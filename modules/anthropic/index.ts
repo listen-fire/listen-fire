@@ -2,7 +2,7 @@
 // call goes through (chat, structured output, the tool loop, web chat), the
 // chat seam a provider stands behind, Anthropic's API on a key the caller
 // holds, the price table a call is billed from, and the engine's extraction
-// and `AI()` clients built on the chat call. The engine names none of it: a
+// client built on the chat call. The engine names none of it: a
 // shell hands the engine these clients through the models slot.
 
 export {
@@ -35,4 +35,4 @@ export type { ChatCall, ChatCallFor, ChatProvider } from './chat';
 export { anthropicKeyedChatProvider, type AnthropicKey } from './keyed_provider';
 export { parseJson, parseJsonReply } from './parse_json';
 export { costMicrodollars, priceFor, type Price, type TokenCounts } from './pricing';
-export { makeAnthropicExtractCallClient, makeAnthropicLlmClient, type ModelClientOptions } from './llm_clients';
+export { makeAnthropicExtractCallClient, type ModelClientOptions } from './llm_clients';

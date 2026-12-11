@@ -567,7 +567,7 @@ fn a_line_drafted_through_a_described_field_reaches_the_model_and_is_written() {
     assert_eq!(titles(&world), vec!["Thank you, Ada."]);
     assert_eq!(model.calls.len(), 1);
     assert_eq!(model.calls[0].label, "movement_extract_call");
-    let Prompt::Blocks(blocks) = &model.calls[0].prompt else { panic!("{:?}", model.calls[0].prompt) };
+    let blocks = &model.calls[0].blocks;
     let asked = serde_json::to_string(blocks).unwrap();
     for words in ["Dragon", "Ada", "a reply to this monster's slayer", "one line that thanks the slayer by name"] {
         assert!(asked.contains(words), "{words} in {asked}");
@@ -599,7 +599,7 @@ fn an_extraction_runs_the_same_through_the_typed_and_the_json_route() {
     assert_eq!(titles(&world), vec!["Dragon", "Ada"]);
     assert_eq!(model.calls.len(), 1);
     assert_eq!(model.calls[0].label, "movement_extract_call");
-    let Prompt::Blocks(blocks) = &model.calls[0].prompt else { panic!("{:?}", model.calls[0].prompt) };
+    let blocks = &model.calls[0].blocks;
     assert_eq!(blocks.len(), 3, "two content items and the shape");
     assert_eq!(finished(Ok(typed.clone())).cost, vec![Cost { source: "model:test".into(), microdollars: 7.0 }]);
 
@@ -1762,7 +1762,7 @@ struct Slow {
 impl Models for Slow {
     fn call(&mut self, call: ModelCall) -> HostFuture<ModelReply> {
         self.started_at.push(self.time.now_ms());
-        let Prompt::Blocks(blocks) = call.prompt else { return ready(Err("blocks, not a message".into())) };
+        let blocks = call.blocks;
         // The one content item each arm hands in, answered as the line.
         let asked = serde_json::to_string(&blocks).unwrap_or_default();
         let line = ["alpha", "beta"].into_iter().find(|word| asked.contains(word)).unwrap_or("none");

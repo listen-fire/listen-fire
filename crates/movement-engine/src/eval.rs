@@ -54,7 +54,7 @@ pub enum ErrorClass {
 pub enum EvalError {
     /// What the TypeScript evaluator throws, constructed as it constructs it.
     Thrown { class: ErrorClass, message: String },
-    /// A reading that needs the run (an ambient, `AI()`, a record, a
+    /// A reading that needs the run (an ambient, a record, a
     /// resource field): the standalone evaluator hands it back, and inside a
     /// run the reader answers it, so a run only meets it as a refusal.
     Fallback(String),
@@ -187,8 +187,6 @@ pub enum Ask {
     /// A plugin called inside an expression (a pure one, in a wait's WHERE),
     /// by the name the program writes, with its arguments' values in order.
     PluginCall { written: String, args: Vec<Js> },
-    /// `AI(prompt[, tier])`: the model's answer (`evaluateAi`), or null.
-    Ai { prompt: String, tier: Option<String> },
     /// `FILE(content, type)`: the host's rendered artifact (`files.render`).
     RenderFile { content: String, kind: String },
     /// `READ(file)`: the file's text, or why there is none (`files.resolveFileText`).
@@ -219,11 +217,6 @@ pub trait Reader {
     /// An ambient's origin (`{kind: 'meta', key}`), minted as the
     /// evaluation reaches it.
     fn meta(&self, key: &str) -> u32;
-    /// An `AI()` answer's origin (`{kind: 'ai', prompt, inputs}`), the
-    /// prompt's own origins its inputs.
-    fn ai_origin(&self, _prompt: &str, _inputs: &[u32]) -> u32 {
-        0
-    }
     /// A resource field (`@resource.field`, a `_resources` WHERE's read):
     /// the current resource's, in a run; `None` where no run answers it.
     fn resource_field(&self, _field: &str) -> Option<Evaluated> {
@@ -521,31 +514,9 @@ impl<'a> Evaluator<'a> {
                 let id = reader.meta(key);
                 Ok(Evaluated { value: Js::str(value), prov: Prov::Built(Trail { origins: vec![id], direct: Some(id) }) })
             }
-            // `AI(prompt[, tier])` (`evaluateAi`): a prompt expression
-            // evaluated and made text (absent as ""), else the prompt as
-            // written; the model's answer, its origin the prompt with the
-            // trails that flowed into it.
-            Expression::Llm { prompt, prompt_expression, tier } => {
-                let Some(reader) = self.reader() else {
-                    return Err(EvalError::Fallback("AI() is the run's".into()));
-                };
-                let evaluated = match prompt_expression {
-                    Some(expression) => Some(self.eval(expression).await?),
-                    None => None,
-                };
-                let text = match &evaluated {
-                    Some(result) if result.value.is_nullish() => String::new(),
-                    Some(result) => result.value.to_js_string(),
-                    None => prompt.clone(),
-                };
-                let inputs = match &evaluated {
-                    Some(result) => self.trail_origins(&result.prov),
-                    None => Vec::new(),
-                };
-                let value = reader.ask(Ask::Ai { prompt: text.clone(), tier: tier.clone() }).await?.value;
-                let id = reader.ai_origin(&text, &inputs);
-                Ok(Evaluated { value, prov: Prov::Built(Trail { origins: vec![id], direct: Some(id) }) })
-            }
+            // Removed in 0.17: the checker refuses it, so a saved program
+            // never holds one; a run that meets one is refused, not answered.
+            Expression::Llm { .. } => Err(EvalError::Fallback("ai(…) is removed in 0.17".into())),
             Expression::Traverse { alias_root: Some(root), .. } => self.traverse_from(expr, root).await,
             Expression::Traverse { alias_root: None, .. } => {
                 Err(EvalError::unsupported("relative traversal (no alias root)", "E1 expressions read from named bindings only"))

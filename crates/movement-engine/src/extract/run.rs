@@ -1,6 +1,5 @@
-//! What the extraction call, the `AI()` expression and a plain plugin call
-//! share: each tier's model and effort (`extractionCallSettings`,
-//! `aiExpressionSettings`), a priced call answered on the eval wire and
+//! What the extraction call and a plain plugin call share: each tier's model
+//! and effort (`extractionCallSettings`), a priced call answered on the eval wire and
 //! charged, the cancel gate, a plugin's invocation (`llm.transforms.invoke`)
 //! and what it answered, the firing scope a declaration's words are read in,
 //! and the trace's reply digests and extracted entities.
@@ -95,16 +94,6 @@ pub(crate) fn extraction_call_settings_over(
     }
     let max_tokens = room_to_think(Some(&effort));
     CallSettings { tier: Some(named), model: row_model, effort: Some(effort), max_tokens }
-}
-
-/// `aiExpressionSettings`: an `AI(prompt[, tier])` call's.
-pub(crate) fn ai_expression_settings(tier: Option<&str>) -> CallSettings {
-    let tier = ai_tier(tier);
-    match tier {
-        Some("careful") => CallSettings { tier, model: "sonnet".into(), effort: None, max_tokens: None },
-        Some("thorough") => CallSettings { tier, model: "opus5".into(), effort: None, max_tokens: Some(REASONING_OUTPUT_TOKENS) },
-        _ => CallSettings { tier, model: "haiku".into(), effort: Some(EXTRACTION_EFFORT.into()), max_tokens: None },
-    }
 }
 
 pub(crate) fn thrown(failure: Failure) -> Stop {

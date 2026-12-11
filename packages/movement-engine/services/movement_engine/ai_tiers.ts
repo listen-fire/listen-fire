@@ -108,7 +108,7 @@ export interface ExtractionCallSettings {
 /**
  * The provider's own id for one of the four aliases above — the ONLY place
  * that spells out `claude-sonnet-5` and friends for a call routed through a
- * tier. `LlmClient`'s Anthropic wiring uses this; any other caller that wants
+ * tier. The Anthropic extraction client uses this; any other caller that wants
  * "whatever model a tier means today" (rather than the frozen chat/extraction
  * seam) should call it too, instead of copying the string.
  */

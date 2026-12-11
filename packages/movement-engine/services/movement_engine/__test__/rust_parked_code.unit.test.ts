@@ -168,16 +168,6 @@ async function runOn(c: Case) {
     host: makeTestHost({
       adapters: { resolve: (r) => (r.adapterType === 'attio' ? attio : email) },
       llm: {
-        client: {
-          call: async (request) => {
-            asked.push({
-              label: request.label,
-              userMessage: request.userMessage,
-              system: request.system,
-            });
-            return { parsedJson: replies.shift() ?? {} };
-          },
-        },
         extractCall: {
           call: async (request) => {
             asked.push({ label: request.label, blocks: request.blocks, system: request.system });

@@ -1,9 +1,8 @@
-// The model clients a movement run's host hands the engine: the extraction
-// keyword's and `AI()`'s (`LlmClient`) and the extraction call's
-// (`ExtractCallLlmClient`), both on the Anthropic chat wrapper the shell hands
-// in, with the output ceiling and the truncation rule they share.
+// The model client a movement run's host hands the engine: the extraction
+// call's (`ExtractCallLlmClient`), on the Anthropic chat wrapper the shell
+// hands in, with the output ceiling and the truncation rule it keeps.
 
-import type { ExtractCallLlmClient, LlmCallInput, LlmClient } from 'movement-engine/public/models';
+import type { ExtractCallLlmClient } from 'movement-engine/public/models';
 import type { CancelGate } from 'movement-engine/public/movement-engine';
 import type { AnthropicClient } from './client';
 
@@ -17,8 +16,7 @@ export interface ModelClientOptions {
   /** The chat call every model call goes through: the shell's client, bound
    *  to its provider key and billing. */
   chat: AnthropicClient['anthropicChatDetailed'];
-  /** The run's cancel gate, checked before every call: `AI()` reaches a model
-   *  without passing any other boundary inside its statement. Absent ⇒ never
+  /** The run's cancel gate, checked before every call. Absent ⇒ never
    *  cancelled. */
   cancel?: CancelGate;
   /** Whether the loop guard below is on. The host decides (the hosted shell
@@ -111,7 +109,7 @@ function countPartialEntities(parsed: unknown): number {
 
 /** Diagnostics for a truncated extraction call, logged before the run fails on
  *  it — the only record of the partial reply, since a failed call never
- *  reaches `TraceSink` (this seam sits below it; `LlmClient.call` has no trace
+ *  reaches `TraceSink` (this seam sits below it; the client has no trace
  *  to write into, unlike the schema-rejection path in `failedCall`, which logs
  *  a slice of the reply onto the run's own trace instead). */
 function logTruncatedExtraction(input: { label: string; userMessage: string }, reply: { text: string }): void {
@@ -145,62 +143,8 @@ function describeTruncation(reply: ChatReply, ceiling: number): string {
   return `the model hit the ${ceiling}-token output ceiling and was still truncated after ${spent}`;
 }
 
-/** The extraction keyword's and `AI()`'s client — the same wiring as the TG
- *  production batcher's. */
-export function makeAnthropicLlmClient(options: ModelClientOptions): LlmClient {
-  return {
-    async call(input: LlmCallInput) {
-      // The in-batch CANCEL gate (runs-and-cancel spec §cancel): both extraction
-      // and AI() funnel through here, so a user-requested cancel stops a runaway
-      // WITHIN a single statement at the next call boundary.
-      await throwIfCancelledBy(options.cancel);
-      const model = claudeModelId(input.model);
-      // The caller's own ceiling wins where it named one (the most expensive
-      // tier does). Otherwise: the guard on ⇒ one sized from what the call was
-      // asked about, capped at one continuation; guard off (the default) ⇒ the
-      // flat ceiling and the wrapper's own continuation default — trusting the
-      // model like any other caller.
-      const budgetOn = options.outputBudget === true;
-      const maxTokens = input.maxTokens ?? (budgetOn ? extractionMaxTokens(input) : EXTRACTION_MAX_TOKENS);
-      const maxContinuations = budgetOn ? EXTRACTION_MAX_CONTINUATIONS : MAX_CHAT_CONTINUATIONS;
-      const reply = await options.chat({
-        system: input.system,
-        userMessage: input.userMessage,
-        model,
-        maxTokens,
-        ...(budgetOn ? { maxContinuations } : {}),
-        // The caller's depth, verbatim — including its silence. Defaulting one
-        // here would make every call an extraction: the output ceiling is what
-        // bounds a runaway, and it applies below whatever the caller asked for.
-        ...(input.effort ? { effort: input.effort } : {}),
-        label: input.label,
-      });
-      // A truncated body still parses: `parseJsonReply` repairs and trims to the
-      // last closing bracket, and the extraction schema is all-optional, so the
-      // damage lands as silently-nulled fields instead of a failure. Fail loudly
-      // — `callWithRetry` retries once, and a failed run beats invented nulls.
-      if (reply.truncated) {
-        logTruncatedExtraction(input, reply);
-        throw new Error(
-          `Extraction '${input.label}' produced no complete answer: ${describeTruncation(reply, maxTokens)} (EXTRACTION_OUTPUT_BUDGET ${budgetOn ? 'on' : 'off'}).`,
-        );
-      }
-      return {
-        parsedJson: parseJsonReply(reply.text, { label: input.label, prompt: input.userMessage }),
-        // Kept so an anomaly can be shown as the model actually wrote it,
-        // before `parseJsonReply` repaired anything. Held in memory for the
-        // life of one call; only a misbehaving call ever persists a (capped)
-        // slice of it.
-        rawText: reply.text,
-        ...(reply.steppedDown ? { effortSteppedDown: reply.steppedDown } : {}),
-        ...(reply.continuations > 0 ? { continuations: reply.continuations } : {}),
-      };
-    },
-  };
-}
-
-/** The production client: the same Anthropic seam, budget and truncation rule
- *  as the keyword's client, with the user turn sent as blocks. The system
+/** The production client: the Anthropic seam, with the user turn sent as
+ *  blocks, under the output ceiling and truncation rule above. The system
  *  block carries the one breakpoint the seam always gives it; the content
  *  carries at most two (`ExtractCallPrefixes`), so a request never asks for
  *  more than the four the API allows. */

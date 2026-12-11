@@ -50,8 +50,6 @@ import type { TriggerEvent } from '../translation_graph/triggers/types';
 import type {
   ExtractCallLlmInput,
   ExtractCallLlmResult,
-  LlmCallInput,
-  LlmCallResult,
 } from '../translation_graph/engine/batched_extraction/llm_call';
 import type { CancelGate, FileTextResolution, MovementTraceEntry, ParkSink } from './run_types';
 
@@ -178,11 +176,6 @@ export interface HostAdapters {
   call<M extends AdapterMethod>(input: AdapterCall<M>): Promise<AdapterCallAnswer<M>>;
 }
 
-/** The extraction keyword's and `AI()`'s model call. */
-export interface HostLlmClient {
-  call(input: Priced<Scoped<LlmCallInput>>): Promise<PricedAnswer<LlmCallResult>>;
-}
-
 /** The extraction CALL's model call (`extract(content, Shape)`). */
 export interface HostExtractCallClient {
   call(input: Priced<Scoped<ExtractCallLlmInput>>): Promise<PricedAnswer<ExtractCallLlmResult>>;
@@ -262,8 +255,6 @@ export interface EngineHost {
    *  never holds a live adapter. */
   adapters: HostAdapters;
   llm: {
-    /** The extraction keyword's and `AI()`'s model client. */
-    client: HostLlmClient;
     /** The extraction CALL's client (`extract(content, Shape)`), which sends
      *  its prompt as blocks with cache breakpoints. */
     extractCall: HostExtractCallClient;

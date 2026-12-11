@@ -1,6 +1,5 @@
-//! The engine's model requests, answered: `llm.client.call` (the extraction
-//! keyword's and `AI()`'s call), `llm.extractCall.call` (the extraction
-//! call's, its prompt as blocks with cache breakpoints) and
+//! The engine's model requests, answered: `llm.extractCall.call` (the
+//! extraction call's, its prompt as blocks with cache breakpoints) and
 //! `llm.arbitrateEntities`. As @lf/anthropic's `llm_clients.ts` and
 //! movement-engine's `metered.ts` make them: each call runs under its request's
 //! budget, is priced from the shared price table and answers what it spent, and
@@ -83,7 +82,7 @@ struct Guarded<'a> {
 
 async fn serve_guarded(label: &str, args: &Json, credentials: &Credentials, guarded: Guarded<'_>) -> Result<Js, Failed> {
     match label {
-        "llm.client.call" | "llm.extractCall.call" => {
+        "llm.extractCall.call" => {
             let mut request = ModelRequest::read(label, args).map_err(Failed::Fault)?;
             request.output_budget = guarded.output_budget;
             request.run_id = guarded.run_id.map(str::to_string);
@@ -274,25 +273,19 @@ impl ModelRequest {
             Some(n) => Some(n.as_f64().ok_or_else(|| "a budget is {remainingMicrodollars: number | null}".to_string())?),
             None => return Err("a budget is {remainingMicrodollars: number | null}".into()),
         };
-        let (user, reports_usage) = if method == "llm.extractCall.call" {
-            let blocks = args.get("blocks").and_then(Json::as_array);
-            let blocks = blocks
-                .and_then(|list| {
-                    list.iter()
-                        .map(|b| Some(UserBlock { text: b.get("text")?.as_str()?.to_string(), cache_breakpoint: b.get("cacheBreakpoint") == Some(&Json::Bool(true)) }))
-                        .collect::<Option<Vec<_>>>()
-                })
-                .ok_or_else(|| format!("{method} blocks are [{{text, cacheBreakpoint?: true}}]"))?;
-            (UserMessage::Blocks(blocks), true)
-        } else {
-            let message = text("userMessage")?;
-            (UserMessage::Text(message), false)
-        };
-        Ok(ModelRequest { label: text("label")?, system: text("system")?, user, wire_model, effort, max_tokens, budget, reports_usage, output_budget: false, run_id: None })
+        let blocks = args.get("blocks").and_then(Json::as_array);
+        let blocks = blocks
+            .and_then(|list| {
+                list.iter()
+                    .map(|b| Some(UserBlock { text: b.get("text")?.as_str()?.to_string(), cache_breakpoint: b.get("cacheBreakpoint") == Some(&Json::Bool(true)) }))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| format!("{method} blocks are [{{text, cacheBreakpoint?: true}}]"))?;
+        Ok(ModelRequest { label: text("label")?, system: text("system")?, user: UserMessage::Blocks(blocks), wire_model, effort, max_tokens, budget, reports_usage: true, output_budget: false, run_id: None })
     }
 }
 
-/// The reply the engine reads: `llm_clients.ts` `makeAnthropicLlmClient`.
+/// The reply the engine reads: `llm_clients.ts` `makeAnthropicExtractCallClient`.
 async fn answer(request: &ModelRequest, credentials: &Credentials, meter: &Meter) -> Result<Obj, ChatError> {
     if let Some(module) = crate::remote_slots::models() {
         return answer_by_module(&module, request, meter).await;
@@ -618,7 +611,7 @@ mod tests {
     }
 
     fn request(budget: Json) -> Json {
-        json!({ "system": "s", "userMessage": "u", "model": "sonnet", "label": "test", "wire": true, "segmentId": "seg", "budget": budget })
+        json!({ "system": "s", "blocks": [{ "text": "u" }], "model": "sonnet", "label": "test", "wire": true, "segmentId": "seg", "budget": budget })
     }
 
     fn cost_of(answer: &Js) -> String {
@@ -628,7 +621,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_answers_the_json_and_the_cost_the_shared_table_prices_its_tokens_at() {
         let (url, _) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{\"a\":1}")], "end_turn", (1000, 500)))]).await;
-        let answer = serve("llm.client.call", &request(json!({ "remainingMicrodollars": null })), &credentials(&url), None).await.ok().unwrap();
+        let answer = serve("llm.extractCall.call", &request(json!({ "remainingMicrodollars": null })), &credentials(&url), None).await.ok().unwrap();
         assert_eq!(answer.get("parsedJson").unwrap().to_json(), r#"{"a":1}"#);
         // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
         assert_eq!(cost_of(&answer), r#"[{"source":"model:claude-sonnet-5","microdollars":7000}]"#);
@@ -638,7 +631,6 @@ mod tests {
     async fn an_extraction_call_sends_blocks_with_breakpoints_and_answers_its_usage() {
         let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{}")], "end_turn", (10, 2)))]).await;
         let mut args = request(json!({ "remainingMicrodollars": 1_000_000 }));
-        args.as_object_mut().unwrap().remove("userMessage");
         args["blocks"] = json!([{ "text": "a", "cacheBreakpoint": true }, { "text": "b" }]);
         let answer = serve("llm.extractCall.call", &args, &credentials(&url), None).await.ok().unwrap();
         assert_eq!(answer.get("usage").unwrap().get("inputTokens"), Some(&Js::Num(10.into())));
@@ -649,7 +641,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_past_its_budget_answers_the_refusal_without_calling() {
         let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{}")], "end_turn", (1, 1)))]).await;
-        let answer = serve("llm.client.call", &request(json!({ "remainingMicrodollars": 0 })), &credentials(&url), None).await.ok().unwrap();
+        let answer = serve("llm.extractCall.call", &request(json!({ "remainingMicrodollars": 0 })), &credentials(&url), None).await.ok().unwrap();
         assert_eq!(answer.get("error").unwrap().get("kind"), Some(&Js::str("budget")));
         assert_eq!(cost_of(&answer), "[]");
         assert!(seen.lock().unwrap().is_empty());
@@ -661,7 +653,7 @@ mod tests {
         let mut args = request(json!({ "remainingMicrodollars": null }));
         args["maxTokens"] = json!(50);
         // Every continuation is cut off too, so the call ends truncated.
-        let Err(Failed::Run(message)) = serve("llm.client.call", &args, &credentials(&url), None).await else { panic!("expected a run failure") };
+        let Err(Failed::Run(message)) = serve("llm.extractCall.call", &args, &credentials(&url), None).await else { panic!("expected a run failure") };
         assert_eq!(
             message,
             "Extraction 'test' produced no complete answer: the model hit the 50-token output ceiling and was still truncated after 5 continuations (EXTRACTION_OUTPUT_BUDGET off)."
@@ -671,7 +663,7 @@ mod tests {
     #[tokio::test]
     async fn with_the_output_budget_on_the_ceiling_follows_the_input_and_one_continuation_is_allowed() {
         let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{\"a\":")], "max_tokens", (1, 1)))]).await;
-        let Err(Failed::Run(message)) = serve_guarded("llm.client.call", &request(json!({ "remainingMicrodollars": null })), &credentials(&url), Guarded { output_budget: true, run_id: None }).await else {
+        let Err(Failed::Run(message)) = serve_guarded("llm.extractCall.call", &request(json!({ "remainingMicrodollars": null })), &credentials(&url), Guarded { output_budget: true, run_id: None }).await else {
             panic!("expected a run failure")
         };
         // A two-character input is under the floor.
@@ -702,7 +694,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_provider_key_fails_naming_the_secrets_entry() {
-        let Err(Failed::Run(message)) = serve("llm.client.call", &request(json!({ "remainingMicrodollars": null })), &Vec::new(), None).await else {
+        let Err(Failed::Run(message)) = serve("llm.extractCall.call", &request(json!({ "remainingMicrodollars": null })), &Vec::new(), None).await else {
             panic!("expected a run failure")
         };
         assert!(message.starts_with("a model call needs a provider key"), "{message}");
@@ -722,12 +714,12 @@ mod tests {
         let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{}")], "end_turn", (1, 1)))]).await;
         // 4,000 characters is 1,000 tokens in; claude-sonnet-5's $2 per million makes 2,000 microdollars.
         let mut args = request(json!({ "remainingMicrodollars": 1_999 }));
-        args["userMessage"] = json!("x".repeat(3_999));
-        let answer = serve("llm.client.call", &args, &credentials(&url), None).await.ok().unwrap();
+        args["blocks"] = json!([{ "text": "x".repeat(3_999) }]);
+        let answer = serve("llm.extractCall.call", &args, &credentials(&url), None).await.ok().unwrap();
         assert_eq!(answer.get("error").unwrap().get("kind"), Some(&Js::str("budget")));
         assert!(seen.lock().unwrap().is_empty());
         args["budget"] = json!({ "remainingMicrodollars": 2_000 });
-        let answer = serve("llm.client.call", &args, &credentials(&url), None).await.ok().unwrap();
+        let answer = serve("llm.extractCall.call", &args, &credentials(&url), None).await.ok().unwrap();
         assert!(answer.get("error").is_none(), "{}", answer.to_json());
     }
 

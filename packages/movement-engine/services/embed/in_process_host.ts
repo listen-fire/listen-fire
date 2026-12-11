@@ -4,7 +4,7 @@
 // them through `adapters.call` as it reaches any. Whatever the shell does not
 // supply is refused by name when a run reaches it, never answered with a
 // silent default: a movement that calls a model on a host with no models fails
-// saying `EngineHost.llm.client not provided`.
+// saying `EngineHost.llm.extractCall not provided`.
 
 import type { EngineHost, RenderFile } from '../movement_engine/host';
 import type { DryRunWriteSink } from '../translation_graph/engine/dry_run_adapter';
@@ -96,7 +96,6 @@ export function inProcessHost(options: InProcessHostOptions = {}): EngineHost {
     ids: options.ids ?? RANDOM_IDS,
     adapters: { resolve: (input) => table.resolve(input), call: (input) => table.call(input) },
     llm: {
-      client: llm.client ?? { call: refused('llm.client') },
       extractCall: llm.extractCall ?? { call: refused('llm.extractCall') },
       transforms: llm.transforms ?? { invoke: refused('llm.transforms') },
       arbitrateEntities: llm.arbitrateEntities ?? refused('llm.arbitrateEntities'),

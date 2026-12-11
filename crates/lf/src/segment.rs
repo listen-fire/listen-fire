@@ -44,7 +44,6 @@ const SERVES: &[&str] = &[
     "segment.close",
     "adapters.resolve",
     "adapters.call",
-    "llm.client.call",
     "llm.extractCall.call",
     "llm.transforms.invoke",
     "llm.transforms.answer",
@@ -1444,11 +1443,11 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
         "llm.transforms.invoke" => invoke_plugin(host, args).await?,
         "llm.transforms.answer" => kept_answer(host, args).await?,
         #[cfg(not(feature = "anthropic"))]
-        "llm.client.call" | "llm.extractCall.call" | "llm.arbitrateEntities" => {
+        "llm.extractCall.call" | "llm.arbitrateEntities" => {
             Err(failure(format!("{label}: this listen-fire was built without the `anthropic` feature, so its models slot is empty and it cannot call a model (install the full listen-fire)")))
         }
         #[cfg(feature = "anthropic")]
-        "llm.client.call" | "llm.extractCall.call" | "llm.arbitrateEntities" => {
+        "llm.extractCall.call" | "llm.arbitrateEntities" => {
             match crate::llm_calls::serve(label, args, host.adapters.externals().credentials, Some(&host.run_id)).await {
                 Ok(answer) => {
                     host.charge(answer.get("cost"));

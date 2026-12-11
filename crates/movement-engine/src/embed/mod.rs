@@ -138,7 +138,7 @@ impl<'h> Hosts<'h> {
     fn serves(&self) -> Vec<&'static str> {
         let mut serves = vec!["adapters.resolve", "adapters.call"];
         if self.models.is_some() {
-            serves.extend(["llm.client.call", "llm.extractCall.call"]);
+            serves.push("llm.extractCall.call");
         }
         if self.judge.is_some() {
             serves.push("llm.arbitrateEntities");

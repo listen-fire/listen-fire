@@ -29,38 +29,6 @@ export interface LlmCallResult {
   continuations?: number;
 }
 
-export interface LlmCallInput {
-  system: string;
-  userMessage: string;
-  label: string;
-  /** A built-in tier alias, or the logical model a deployment's tier
-   *  assignment or an author's override named. */
-  model: TierModel;
-  /**
-   * How much reasoning this call is worth. ABSENT means the model's own
-   * default — which on the adaptive-thinking models is the deepest setting —
-   * so a caller that wants a shallow, cheap answer has to say so. Both
-   * extraction and `AI()` say whatever their tier maps to, and the tier
-   * mapping is where the choice is made.
-   */
-  effort?: Effort;
-  /**
-   * Room for THIS answer, replacing the ceiling the client sizes from the
-   * input. Absent is the norm: that ceiling is the runaway guard, and this is
-   * what the most expensive tier spends instead of it.
-   */
-  maxTokens?: number;
-}
-
-/**
- * Injected LLM client. Production wires this to the existing
- * `anthropicChat` + `parseJson` pair; tests inject a deterministic
- * stub that returns canned JSON.
- */
-export interface LlmClient {
-  call(input: LlmCallInput): Promise<LlmCallResult>;
-}
-
 /** One block of the user turn. `cacheBreakpoint` ends the cacheable prefix
  *  here; a provider without explicit breakpoints keeps the order and drops
  *  the marker. */
@@ -90,8 +58,8 @@ export interface ExtractCallLlmResult extends LlmCallResult {
   usage?: ExtractCallUsage;
 }
 
-/** The extraction call's model client — the keyword's `LlmClient` takes one
- *  undivided user message, and this layout is blocks. Tests inject a stub. */
+/** The extraction call's model client: its user turn is blocks. Tests inject
+ *  a stub. */
 export interface ExtractCallLlmClient {
   call(input: ExtractCallLlmInput): Promise<ExtractCallLlmResult>;
 }

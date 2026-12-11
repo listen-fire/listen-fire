@@ -228,31 +228,6 @@ const ROUTES: Record<string, Route> = {
     const { index, ...rest } = answer;
     return { ...rest, index: typeof index === 'number' && Number.isInteger(index) ? index : null };
   },
-  /** An extraction region's model call, a priced call: the reply comes back
-   *  on the eval wire, so the engine reads `parsedJson` exactly as
-   *  `JSON.parse` left it (key order, the numbers past what JSON can write);
-   *  its cost is charged to the run's account as it passes, as the judge's. */
-  async 'llm.client.call'(request, { host, context, wire }) {
-    if (request.wire !== true) throw new RustShimError('llm.client.call takes its answer on the eval wire');
-    const effort = optionalString(request.effort, 'llm.client.call effort');
-    if (effort !== undefined && !isEffort(effort)) throw new RustShimError(`llm.client.call effort ${JSON.stringify(effort)} is not an effort`);
-    const maxTokens = request.maxTokens;
-    if (maxTokens !== undefined && (typeof maxTokens !== 'number' || !Number.isInteger(maxTokens))) {
-      throw new RustShimError('llm.client.call maxTokens is an integer');
-    }
-    const answer = await host.llm.client.call({
-      system: string(request.system, 'llm.client.call system'),
-      userMessage: string(request.userMessage, 'llm.client.call userMessage'),
-      label: string(request.label, 'llm.client.call label'),
-      model: extractionModel(request.model),
-      ...(effort !== undefined ? { effort } : {}),
-      ...(maxTokens !== undefined ? { maxTokens } : {}),
-      segmentId: segmentOf(request),
-      budget: budgetOf(request.budget),
-    });
-    context.ledger.charge(answer.cost);
-    return new Plain(wired(wire, answer, 'llm.client.call'));
-  },
   /** The extraction call's model call (`extract(content, Shape)`), a priced
    *  call: its prompt as blocks with cache breakpoints, the reply back on the
    *  eval wire as the region's is; its cost charged as it passes. */
@@ -801,7 +776,7 @@ function extractionModel(value: unknown): TierModel {
       return value;
     default:
       if (typeof value === 'string' && isModelName(value) && hasCapability(value, 'chat')) return value;
-      throw new RustShimError(`llm.client.call model ${JSON.stringify(value)} is not a model a call names`);
+      throw new RustShimError(`llm.extractCall.call model ${JSON.stringify(value)} is not a model a call names`);
   }
 }
 

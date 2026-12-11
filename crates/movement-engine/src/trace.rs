@@ -48,10 +48,6 @@ pub enum TraceEntry {
     Extraction(Members),
     /// One plugin invocation, a stage's or a plain call's.
     Plugin(Members),
-    /// One `AI()` call: its prompt (cut at 300 characters; absent where the
-    /// recording option strips it), whether the model answered, and the
-    /// tier, model and effort it was asked at.
-    Ai { prompt: Option<String>, has_value: bool, tier: Option<&'static str>, model: String, effort: Option<String> },
     /// One `READ(file)`: the file's name and type, and its text's length or
     /// why there is none.
     Read(Members),
@@ -201,19 +197,6 @@ impl TraceEntry {
                 }
                 env::object_of(members)
             }
-            TraceEntry::Ai { prompt, has_value, tier, model, effort } => {
-                let mut members = vec![kind("ai")];
-                if let Some(prompt) = prompt {
-                    members.push(("prompt", Js::str(prompt.clone())));
-                }
-                members.extend([
-                    ("hasValue", Js::Bool(*has_value)),
-                    ("tier", tier.map_or(Js::Null, Js::str)),
-                    ("model", Js::str(model.clone())),
-                    ("effort", effort.clone().map_or(Js::Null, Js::str)),
-                ]);
-                env::object_of(members)
-            }
             TraceEntry::Block { root, positions, recorded, landed } => {
                 let mut members = vec![kind("block"), ("root", Js::str(root.clone())), ("positions", Js::Number(*positions as f64))];
                 if let Some(recorded) = recorded {
@@ -329,7 +312,6 @@ impl TraceEntry {
             | TraceEntry::Block { .. }
             | TraceEntry::Extraction(_)
             | TraceEntry::Plugin(_)
-            | TraceEntry::Ai { .. }
             | TraceEntry::Read(_)
             | TraceEntry::Chunks(_) => true,
             TraceEntry::Recording { .. }
@@ -358,7 +340,6 @@ impl TraceEntry {
                 TraceEntry::Warning { code, message }
             }
             TraceEntry::FieldMiss { binding, field, .. } => TraceEntry::FieldMiss { binding, field, available: None },
-            TraceEntry::Ai { has_value, tier, model, effort, .. } => TraceEntry::Ai { prompt: None, has_value, tier, model, effort },
             TraceEntry::Extraction(members) => TraceEntry::Extraction(members.without(&["files", "reply", "retried", "entities", "coerced"])),
             TraceEntry::Read(members) => TraceEntry::Read(members.without(&["name", "contentType", "detail"])),
             TraceEntry::Plugin(members) => TraceEntry::Plugin(members.without(&["url", "fields", "outcome"])),

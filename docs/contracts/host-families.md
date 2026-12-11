@@ -255,10 +255,9 @@ A call into the engine beside the three entries, which starts no run. A run that
 |---|---|---|
 | `segment` | `open`, `close` | no |
 | `adapters` | `resolve`, `call` | no |
-| `llm.client` | `call` | no (may throw, if the embedder's programs never call a model) |
-| `llm.extractCall` | `call` | same as `llm.client` |
-| `llm.transforms` | `invoke`, `answer` | same as `llm.client`; `answer` is optional: absent, a pure plugin is invoked as any other |
-| `llm` | `arbitrateEntities` | same as `llm.client` |
+| `llm.extractCall` | `call` | no (may throw, if the embedder's programs never call a model) |
+| `llm.transforms` | `invoke`, `answer` | same as `llm.extractCall`; `answer` is optional: absent, a pure plugin is invoked as any other |
+| `llm` | `arbitrateEntities` | same as `llm.extractCall` |
 | `park.sink` | `recordJoin`, `commitTimerPark`, `commitAwaitPark`, `decrementJoin`, `persistBranchExport`, `collectBranchExports`, `cancelSubtrees`, `commitSuspension`, `commitLimitPause` | yes: absent, a run that reaches a park fails (a dry run) |
 | `park` | `wake` | no (may throw, if `park.sink` is absent: only an await park asks for a wake) |
 | `park.waits` | `mark`, `open`, `arrivals`, `note` | yes: absent, a run opens no waits, and an `await` on an adapter's edge fails as unsupported |
@@ -372,34 +371,6 @@ answer:
 - **Persist:** nothing; the host runs the call inside the segment's read memo and ceiling.
 - **Retry:** reads (`describe`, `getFieldValue`, `getRelated`, `iterateRelatedPage`, `readRecord`, `resolveEntity`, `awaitKeys`, …) are idempotent. Writes are not: a host retries a write only where the adapter protocol says the method is idempotent.
 
-### `llm.client`
-
-The extraction keyword's model call (`extract` and `extractOne` with a declared node). `ai(…)` was removed in 0.17, so no 0.17 program asks a model any other way.
-
-#### `llm.client.call`
-
-```ts
-request: Priced<{
-  segmentId: string;
-  system: string;
-  userMessage: string;
-  label: string;          // the call's purpose, for logs and billing
-  model: string;          // a tier alias or a logical model name
-  effort?: string;        // one of movement-lang's AI_EFFORTS; absent: the model's default
-  maxTokens?: number;
-}>
-answer: PricedAnswer<{
-  parsedJson: unknown;    // the JSON body the engine's prompt asked for
-  rawText?: string;       // the reply before repair; kept only on an anomaly
-  effortSteppedDown?: { from: string; to: string };
-  continuations?: number;
-}>
-```
-
-- The engine checks `control.cancel.cancelled` before each call; a cancel stops the run there.
-- **Persist:** usage rows against the run (production bills each call to the run it names).
-- **Retry:** the host's own; the engine never retries. Transient provider errors are retried inside the host.
-
 ### `llm.extractCall`
 
 The extraction call's model call (`extract(content, Shape)`), which sends its prompt as blocks with cache breakpoints.
@@ -425,7 +396,9 @@ answer: PricedAnswer<{
 }>
 ```
 
-- Same cancel, persistence and retry rules as `llm.client.call`.
+- The engine checks `control.cancel.cancelled` before each call; a cancel stops the run there.
+- **Persist:** usage rows against the run (production bills each call to the run it names).
+- **Retry:** the host's own; the engine never retries. Transient provider errors are retried inside the host.
 
 ### `llm.transforms`
 
@@ -867,13 +840,13 @@ The engine keeps the run's ledger (`movement_engine/run_context.ts`). The budget
 
 ## The Rust engine's requests
 
-The Rust engine (`crates/movement-engine`; the engine for the language of this release, by the run's pin alone) is an engine, not a host: it runs a segment the run host opened (`inRunContext` in `movement_engine/run.ts`), and its shim (`movement_engine/rust_host.ts`) forwards each request it makes to the run's `EngineHost`. Every request that names an `EngineHost` method is that method's request, in the shape above, with the segment's id; the engine's slice reaches `segment` only through the run host, and `adapters.resolve`, `adapters.call`, `llm.client.call`, `llm.extractCall.call` (an extraction call, `extract(…)`, `extractOne(…)`), `llm.transforms.invoke`, `llm.arbitrateEntities`, `files.resolveFileText`, `files.render`, `park.sink.*` (a timer, a suspension, an await's park on its wait, a limit pause, and a combinator's join: `recordJoin`, `persistBranchExport`, `decrementJoin`, `collectBranchExports`, `cancelSubtrees`), `park.wake` (an arrival that landed while an await parked), `park.waits.*` (a run's waits, opened where their records enter and read at the `await`), `park.sources.save` and `park.sources.load` (a park's library texts), `control.cancel.*`, `locks.*`, `trace.append`, `clock.now` and `ids.mint` itself. It asks `ids.mint` for an extraction's resources (once per batch, in the tree's order). A wait asks the record's adapter for its key (`awaitKeys`) through `adapters.call`, once per adapter and edge as records enter; a plain `await` on an edge that can also be listed lists it first (`getRelated`). `parallel` and `race` arms run as concurrent flows: their requests are in flight together, interleaved as the TypeScript engine's arms interleave them, and effects take the run's in-run locks in the same order.
+The Rust engine (`crates/movement-engine`; the engine for the language of this release, by the run's pin alone) is an engine, not a host: it runs a segment the run host opened (`inRunContext` in `movement_engine/run.ts`), and its shim (`movement_engine/rust_host.ts`) forwards each request it makes to the run's `EngineHost`. Every request that names an `EngineHost` method is that method's request, in the shape above, with the segment's id; the engine's slice reaches `segment` only through the run host, and `adapters.resolve`, `adapters.call`, `llm.extractCall.call` (an extraction call, `extract(…)`, `extractOne(…)`), `llm.transforms.invoke`, `llm.arbitrateEntities`, `files.resolveFileText`, `files.render`, `park.sink.*` (a timer, a suspension, an await's park on its wait, a limit pause, and a combinator's join: `recordJoin`, `persistBranchExport`, `decrementJoin`, `collectBranchExports`, `cancelSubtrees`), `park.wake` (an arrival that landed while an await parked), `park.waits.*` (a run's waits, opened where their records enter and read at the `await`), `park.sources.save` and `park.sources.load` (a park's library texts), `control.cancel.*`, `locks.*`, `trace.append`, `clock.now` and `ids.mint` itself. It asks `ids.mint` for an extraction's resources (once per batch, in the tree's order). A wait asks the record's adapter for its key (`awaitKeys`) through `adapters.call`, once per adapter and edge as records enter; a plain `await` on an edge that can also be listed lists it first (`getRelated`). `parallel` and `race` arms run as concurrent flows: their requests are in flight together, interleaved as the TypeScript engine's arms interleave them, and effects take the run's in-run locks in the same order.
 
 - **What it refuses.** A program reaches the engine only past the checker, the one gate; a program pinned to a release of another compatibility key is refused before anything is asked (`MOVENG_LANGUAGE_VERSION`, naming the pin and the remedy), and a construct the engine has not ported, or a parked state it cannot read, fails the run with `MOVENG_UNSUPPORTED` and a stable reason (`crates/movement-engine/README.md`, "Refusals"). No engine runs it instead.
-- **The values on the eval wire.** `adapters.call`'s `args` and `result`, a park's `state`, a plugin's `config` and `extractedContext`, a file's descriptor, and the answers of `llm.client.call`, `llm.transforms.invoke` and `files.resolveFileText` cross between the engine and its shim on the eval wire (`wire: true`; `crates/movement-engine/src/env.rs`) and reach the host as plain objects. The eval wire carries plain JSON: a list is `["l", items]` and an object `["o", [[key, value]…]]` in its own key order; `undefined`, `NaN`, `±Infinity` and `-0` cross as `null` and a lone surrogate as U+FFFD; nothing crosses by identity (an object reached twice is written twice, a cycle or a function is refused). A value is data or one of the engine's records, and the two never share a form: every object the host sends is data, whatever keys it carries (a `kind` naming an engine binding's included); a record whose binding object is data (the event) reaches the host as `["x", id, descriptor]`, the host hands it back as `["x", id]`, and no other record crosses. A model reply's `parsedJson` reaches the engine in `JSON.parse`'s key order. A remote host serves the JSON shapes above.
+- **The values on the eval wire.** `adapters.call`'s `args` and `result`, a park's `state`, a plugin's `config` and `extractedContext`, a file's descriptor, and the answers of `llm.extractCall.call`, `llm.transforms.invoke` and `files.resolveFileText` cross between the engine and its shim on the eval wire (`wire: true`; `crates/movement-engine/src/env.rs`) and reach the host as plain objects. The eval wire carries plain JSON: a list is `["l", items]` and an object `["o", [[key, value]…]]` in its own key order; `undefined`, `NaN`, `±Infinity` and `-0` cross as `null` and a lone surrogate as U+FFFD; nothing crosses by identity (an object reached twice is written twice, a cycle or a function is refused). A value is data or one of the engine's records, and the two never share a form: every object the host sends is data, whatever keys it carries (a `kind` naming an engine binding's included); a record whose binding object is data (the event) reaches the host as `["x", id, descriptor]`, the host hands it back as `["x", id]`, and no other record crosses. A model reply's `parsedJson` reaches the engine in `JSON.parse`'s key order. A remote host serves the JSON shapes above.
 - **Positions by handle.** Between the engine and its shim, an `adapters.call` whose argument object leads with a `position` (`getFieldValue`, `getRelated`, `iterateRelatedPage`) names it by `positionRef`, a number per position object of the segment, and carries the position itself (`position`) only the first time. The shim keeps the segment's positions and hands the host `{ position, ...args }`, the very object it registered, so the host sees the method's request in the shape above. A remote host of the Rust engine keeps the same table (`crates/movement-engine/README.md`, "Positions by handle"). The table lives exactly as long as the segment: it starts empty when the segment opens, is dropped when it closes, and is never written into a park; a resumed run's segment numbers its positions from 0 again.
 - **A traversal an expression reads.** A walk a fold, an `EXISTS` or a field read off hops makes (`COUNT(crm-[c:companies]->)`) asks one `adapters.call` `getRelated` per origin record and hop, even of an instance that streams, as the TypeScript engine's expression walk does; a pick (`x = FIRST(…)`) walks as a block head does, `iterateRelatedPage` by page for an instance that streams. An `EXISTS` asks every hop of every subject before it reads its WHERE. A walk down what an extraction yielded, and an `IS` test, ask nothing.
-- **An extraction's requests.** Per through-free region of the tree: the cancel gate, `clock.now`, `llm.client.call`, `clock.now`; a plugin of a `through` stage is one `llm.transforms.invoke` with `clock.now` either side; a source file is one `files.resolveFileText`; the resources without ids are given them in one `ids.mint` (the `from` text, source files and the bundle's files), and every record's fetched files in a second, in the tree's order. Branches the TypeScript engine runs side by side are in flight together, at most four at a time. The engine never validates a reply on the host: an unreadable one is asked again once with the issues named. A plain plugin call outside an extraction is one `llm.transforms.invoke` between two `clock.now`.
+- **An extraction's requests.** Per extraction call: `clock.now`, the cancel gate, `llm.extractCall.call` (asked again once where the reply is unreadable), `clock.now`; per through-free region of the tree: a plugin of a `through` stage is one `llm.transforms.invoke` with `clock.now` either side; a source file is one `files.resolveFileText`; the resources without ids are given them in one `ids.mint` (the `from` text, source files and the bundle's files), and every record's fetched files in a second, in the tree's order. Branches the TypeScript engine runs side by side are in flight together, at most four at a time. The engine never validates a reply on the host: an unreadable one is asked again once with the issues named. A plain plugin call outside an extraction is one `llm.transforms.invoke` between two `clock.now`.
 - **Inputs only the Rust engine takes.** The shim reads each from its own process or deployment, so the engine reads no environment:
   - `extractionFileChars`: how much of one source file's text an extraction prompt takes (extraction.ts `maxFileChars`, 50,000 when absent), the deployment's `EXTRACTION_FILE_CHARS` as written, a fraction included.
   - `maxCallDepth`: how many named calls deep one run may nest from version 3 (call_depth.ts `maxCallDepth`), the deployment's `MOVEMENT_MAX_CALL_DEPTH`.
@@ -883,7 +856,7 @@ The Rust engine (`crates/movement-engine`; the engine for the language of this r
   The engine also reads the catalog snapshot's `plugins` as the run starts, to decide what a plugin's plain call binds (its declared output under the movement's pin) without a host call.
   It holds an extraction call's written `model` to the snapshot's `models`, the list the checker held it to (catalog-snapshot.md), as the TypeScript engine does: a model outside it fails the run with `MOVENG_RUNTIME`, the list printed. The in-process shim always sends that member, filled from the deployment's reachable models where the snapshot has none; a snapshot an embedder sends without it leaves such a call unreproduced.
 - **The trace, a statement at a time.** `trace.append` carries every entry one statement traced, at any depth, in one request, and once more as the segment ends for what a park or a failure left; the run's trace is the same entries in the same order as the TypeScript engine's.
-- **The budget is the engine's.** The engine keeps the run's account for its segment, sends the budget with each priced call (the judge's, `llm.arbitrateEntities`, among them) and charges the cost each answers; the segment's charges reach the run's account as the segment ends. The engine refuses a priced plugin and a model call (`llm.client.call`, `llm.extractCall.call`, `llm.arbitrateEntities`) itself, before the host is asked, once the run's own figures meet the cap, so the cap holds on a host that ignores the budget; the host refuses past the budget too (a file's text, and a call that would overshoot mid-call): a budget refusal that takes the run's own figures to its cap suspends the run at the next refused paid call, just before its statement, as the TypeScript engine does (`commitLimitPause`, then `commitSuspension`), and a run entered with `limitPaused` or `suspendAt` suspends where the TypeScript engine would.
+- **The budget is the engine's.** The engine keeps the run's account for its segment, sends the budget with each priced call (the judge's, `llm.arbitrateEntities`, among them) and charges the cost each answers; the segment's charges reach the run's account as the segment ends. The engine refuses a priced plugin and a model call (`llm.extractCall.call`, `llm.arbitrateEntities`) itself, before the host is asked, once the run's own figures meet the cap, so the cap holds on a host that ignores the budget; the host refuses past the budget too (a file's text, and a call that would overshoot mid-call): a budget refusal that takes the run's own figures to its cap suspends the run at the next refused paid call, just before its statement, as the TypeScript engine does (`commitLimitPause`, then `commitSuspension`), and a run entered with `limitPaused` or `suspendAt` suspends where the TypeScript engine would.
 - **What the host serves.** The shim hands the engine the methods the host serves (`servedHostMethods`, the list a recording names), and the engine asks an optional `park.sink` method only of a host that serves it: a host that cannot suspend (no `commitSuspension`, where the TypeScript engine's `canSuspend` is false) or park a timer is asked nothing, so the run makes the TypeScript engine's requests and no other.
 - **The clock is the host's.** Every clock read a program makes (`DATE.TODAY`, a write's mutation context) answers from the run's pinned instant (`now` in the segment's input): `firedAt`, or, handed none, the run host's `clock.now` as the segment opened. Every other instant is a `clock.now` the engine asks where the TypeScript engine asks it: a sleep's wake (the answer plus the sleep) and the instant a `WITHIN` measures from (once per comparison in an expression, once per conjunct of a filter that reaches one, once per record of a `unique by` narrowing that reaches one). The engine reads no clock of its own.
 

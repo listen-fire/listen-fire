@@ -79,7 +79,7 @@ import { slackModule } from '@listen-fire/slack';
 
 const host = createEmbeddedHost({
   modules: [crm, { module: slackModule, package: '@lf/slack' }],
-  engine: { llm: pricedModels({ client: models }) },
+  engine: { llm: pricedModels({ extractCall: models }) },
   limits: { maxSteps: 100_000, costCapMicrodollars: 50_000 },
 });
 
@@ -328,7 +328,7 @@ A run needs four more things from its host besides your modules: AI models, a ju
 
 | what | a run uses it for | how you provide it |
 |---|---|---|
-| AI models | `extract(…)` | `llm: pricedModels({ client, extractCall })`. A client answers `{ parsedJson }`, and may say what the call cost. For Claude, use `makeAnthropicLlmClient` and `makeAnthropicExtractCallClient` over `anthropicClient`, all from `@listen-fire/anthropic`, which also holds Claude's prices. |
+| AI models | `extract(…)` | `llm: pricedModels({ extractCall })`. The client answers `{ parsedJson }`, and may say what the call cost. For Claude, use `makeAnthropicExtractCallClient` over `anthropicClient`, all from `@listen-fire/anthropic`, which also holds Claude's prices. |
 | A judge | deciding whether a record a program writes is one already there, when the rules alone can't tell | `llm.arbitrateEntities`. Without it, such a write fails and says so. |
 | Storage | runs that wait (`await`, `sleep`) | The embedded host's `store` (below). |
 | Files | reading a file's text, and making a file | `files.resolveFileText` (`@listen-fire/file-text` reads PDFs, decks and spreadsheets) and `files.render`. |
