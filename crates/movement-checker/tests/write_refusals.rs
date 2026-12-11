@@ -223,9 +223,34 @@ fn one_fault_in_the_target_is_said_once_with_or_without_a_handler() {
     let found = errors_of("  n = deal-[:Nothing]->\n  write n { Text: \"x\" } else (why) { fail(\"x\") }");
     assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), without, "{found:#?}");
     assert_eq!(without.len(), 1, "{without:?}");
-    // A value the checker cannot type is accepted by a write rule, so by its handler.
+    // A value the checker cannot type is accepted by a write rule; a handler on it is refused in its own test below.
     clean("  x = [deal]\n  write x { Stage: \"c\" }");
-    clean("  x = [deal]\n  write x { Stage: \"c\" } else (why) { fail(\"x\") }");
+}
+
+#[test]
+fn a_handler_on_a_write_the_checker_cannot_type_is_refused() {
+    let handler = " else (why) { fail(\"x\") }";
+    let found = errors_of(&format!("  x = [deal]\n  write x {{ Stage: \"c\" }}{handler}"));
+    assert_eq!(
+        said(&found),
+        [(
+            "MOV_WRITE_REFUSAL_UNDECLARED",
+            "nothing describes what this write writes, so the handler's `why` cannot be checked; write to a value whose type is known, or remove `else (why) { … }`"
+        )],
+        "{found:#?}"
+    );
+    clean("  x = [deal]\n  write x { Stage: \"c\" }");
+}
+
+#[test]
+fn a_name_whose_value_drew_an_error_carries_it_to_a_handler_whatever_kind_of_value_it_was() {
+    let handler = " else (why) { fail(\"x\") }";
+    for value in ["deal-[:Nothing]->", "nothingDeclared(deal)", "only(deal-[:Nothing]->)", "deal-[:Nothing]->.Name"] {
+        let with = errors_of(&format!("  n = {value}\n  write n {{ Stage: \"c\" }}{handler}"));
+        let without = errors_of(&format!("  n = {value}\n  write n {{ Stage: \"c\" }}"));
+        assert_eq!(with.iter().map(|d| &d.code).collect::<Vec<_>>(), without.iter().map(|d| &d.code).collect::<Vec<_>>(), "{value}\n{with:#?}");
+        assert_eq!(with.len(), 1, "{value}\n{with:#?}");
+    }
 }
 
 #[test]

@@ -13,7 +13,7 @@
 
 use std::rc::Rc;
 
-use movement_parser::ast::{RefusalHandler, WriteExpression, WriteTarget};
+use movement_parser::ast::{PathRoot, RefusalHandler, WriteExpression, WriteTarget};
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, RefusalSchema, Scalar, SchemaFieldType};
 
 use crate::checker::Checker;
@@ -48,7 +48,7 @@ impl Checker<'_> {
             return HandledWrite { answer: landed.handle.clone(), written: landed.handle };
         };
         let landed = self.check_write(write, scope, is_bound);
-        let why = self.refusal_record(&landed, &write.target, handler);
+        let why = self.refusal_record(&landed, &write.target, handler, scope);
         self.check_refusal_handler(handler, why, scope);
         let answer = match &landed.handle {
             Some(handle) if !crate::checker::terminates(&handler.body) && !matches!(handle, Position::MaybeEmpty(_)) => Some(Position::MaybeEmpty(Box::new(handle.clone()))),
@@ -69,12 +69,24 @@ impl Checker<'_> {
     /// the write has no type (a fault already said, or a value the checker
     /// cannot type: a write rule accepts that silently, so the handler is
     /// accepted with it) and `why` reads as a name already refused.
-    fn refusal_record(&mut self, landed: &WriteLanded, target: &WriteTarget, handler: &RefusalHandler) -> Option<Position> {
+    fn refusal_record(&mut self, landed: &WriteLanded, target: &WriteTarget, handler: &RefusalHandler, scope: ScopeId) -> Option<Position> {
         if landed.into_run_graph {
             self.report(codes::WRITE_REFUSAL_UNDECLARED, "a graph this run built declares no refusal, so this handler can never run; remove `else (why) { … }`", handler.span);
             return None;
         }
-        let handle = landed.handle.as_ref()?;
+        let Some(handle) = landed.handle.as_ref() else {
+            // A name whose value drew an error is said there; a path has no mark to read, so stays silent.
+            if let WriteTarget::Position { root: PathRoot::Name { name }, .. } = target
+                && !self.name_is_refused(name, scope)
+            {
+                self.report(
+                    codes::WRITE_REFUSAL_UNDECLARED,
+                    "nothing describes what this write writes, so the handler's `why` cannot be checked; write to a value whose type is known, or remove `else (why) { … }`",
+                    handler.span,
+                );
+            }
+            return None;
+        };
         let mut types = Vec::new();
         written_types(handle, &mut types);
         match types.as_slice() {
@@ -110,6 +122,14 @@ impl Checker<'_> {
                 self.report(codes::WRITE_REFUSAL_TYPE_UNKNOWN, message, handler.span);
                 None
             }
+        }
+    }
+
+    fn name_is_refused(&self, name: &str, scope: ScopeId) -> bool {
+        // A name nothing binds drew its own error where it was read.
+        match self.scopes.resolve(scope, name) {
+            crate::scope::Resolution::Found(id) => self.scopes.symbol(id).types.refused,
+            _ => true,
         }
     }
 
