@@ -1367,10 +1367,18 @@ export function referenceTargetTypeIds(
 }
 
 /** What a descriptor says of one refusal (the shape `refusals` takes). */
-export interface DescribedRefusal {
-  kind: string;
-  description?: string;
-  fields?: Record<string, { kind: string; cardinality?: 'one' | 'many' }>;
+const describedRefusalSchema = z.object({
+  kind: z.string(),
+  description: z.string().optional(),
+  fields: z.record(z.string(), z.object({ kind: z.string(), cardinality: z.enum(['one', 'many']).optional() })).optional(),
+});
+export type DescribedRefusal = z.infer<typeof describedRefusalSchema>;
+
+/** A descriptor's `refusals` as the list they are: the shape checked, where
+ *  the descriptor's schema judged them in `refusalFaults`' words. Throws on a
+ *  value the descriptor's schema had already refused. */
+export function describedRefusalsOf(refusals: unknown): readonly DescribedRefusal[] {
+  return z.array(describedRefusalSchema).optional().parse(refusals) ?? [];
 }
 
 const REFUSAL_FIELD_KINDS: Record<string, SchemaFieldType> = {
@@ -1585,9 +1593,10 @@ export const schemaTypeDescriptorSchema = z.object({
    * or `datetime`; `cardinality: 'many'` makes it a list of one. Absent ⇒ the
    * type declares none, and a refused write fails the run as it always did.
    * Read whole, so a fault comes in `refusalFaults`' words, the same as
-   * listen-fire's: a descriptor that fails it never leaves the parse.
+   * listen-fire's: a descriptor that fails it never leaves the parse. Typed
+   * by `describedRefusalsOf`, which checks the shape again.
    */
-  refusals: z.custom<readonly DescribedRefusal[]>(() => true).optional(),
+  refusals: z.unknown().optional(),
   /**
    * This type's write body is a DISCRIMINATED UNION: the LITERAL value of one
    * required field (`discriminant`) selects which variant of the write shape

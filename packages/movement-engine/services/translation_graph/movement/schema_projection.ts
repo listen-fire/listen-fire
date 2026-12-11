@@ -50,7 +50,7 @@ import type {
 import type { FieldCapability } from 'movement-lang/expression/types';
 import type { UniquenessConstraints } from 'engine-contracts/uniqueness';
 
-import { referenceTargetTypeIds, refusalFieldType } from 'engine-contracts/catalog';
+import { describedRefusalsOf, referenceTargetTypeIds, refusalFieldType } from 'engine-contracts/catalog';
 import { RESOURCES_REFERENCE_FIELD_ID } from '../adapter';
 
 /**
@@ -359,7 +359,7 @@ export function fieldTypeFromDescriptor(
  *  refusal cannot carry is refused by the descriptor's schema before it
  *  arrives here (`refusalFaults`). */
 function refusalsOf(descriptor: Pick<SchemaTypeDescriptor, 'refusals'>): RefusalSchema[] {
-  return (descriptor.refusals ?? []).map((refusal) => {
+  return describedRefusalsOf(descriptor.refusals).map((refusal) => {
     const description = describedBy(refusal);
     return {
       kind: refusal.kind,
