@@ -89,7 +89,7 @@ describe('the digest of connected systems', () => {
     const digest = renderConnectionsDigest(CATALOG);
     expect(digest).toContain('### crm — `connect #crm using workspace`');
     expect(digest).not.toContain('listen {');
-    expect(digest.split('\n')[0]).toBe('plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number');
+    expect(digest.split('\n')[0]).toBe('plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number; refuses K { fields } a write of the record may be refused as K');
     expect(digest).toContain('- -[:Company]-> Company [r w u fires]: Name! text, Stage "Lead" | "Customer"');
     expect(digest).toContain('### manual — `listen to manual-[:…]->` (in scope with no import or connect)');
     expect(digest).toContain('- -[:Invocations]-> Invocation [fires]: `Fired at` date, Text text');
@@ -168,7 +168,7 @@ describe('the digest of connected systems', () => {
     expect(digest).toContain('- -[:Pages]-> Page [r w u]: Title text → A, B, C, D, E, …+2');
     expect(digest).toContain('- -[:Messages]-> Message [r w fires]: Text text → Replies, `Seen By`');
     expect(digest.split('\n').slice(0, 2)).toEqual([
-      'plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number',
+      'plain edges read; [r w u fires] read, create, change in place, listen; ! required, * identifying, ~ read only; (one) holds one record, (one or none) at most one, no mark means any number; refuses K { fields } a write of the record may be refused as K',
       '→ the edges leaving where an edge lands: describeConnection({ system: "page", position: "-[:Pages]->" }) shows them',
     ]);
     const root = describeFromSnapshot(inPlace(), { system: 'chat' });
