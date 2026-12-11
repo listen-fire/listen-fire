@@ -272,3 +272,48 @@ fn a_conditional_and_a_logical_operand_narrow_by_a_field_as_an_if_does() {
     // The arm still reads only what it may be.
     assert_eq!(codes(&on_both(Kinds::Two, "rule = x.Kind == \"LegalHold\" ? x.From : \"\"")), [MEMBER_ONLY]);
 }
+
+/// 0.17.1 refuses a written text compared (`==`, `!=`, an ordering) with a
+/// value that is one of several closed sets of choices, none of which
+/// admits it, as one set of choices always was. Each shape it reaches:
+
+#[test]
+fn a_text_compared_with_a_field_of_one_of_several_records_no_member_holds_is_refused() {
+    for test in ["x.Kind == \"Nope\"", "x.Kind != \"Nope\"", "\"Nope\" == x.Kind", "x.Kind < \"Nope\""] {
+        let found = on_both(Kinds::Two, &format!("if ({test}) {{\n  fail(\"x\")\n}}"));
+        assert_eq!(codes(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{test}: {found:#?}");
+    }
+}
+
+#[test]
+fn a_text_compared_with_a_copy_of_that_field_is_refused() {
+    let found = on_both(Kinds::Two, "k = x.Kind\nif (k == \"Nope\") {\n  fail(\"x\")\n}");
+    assert_eq!(codes(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{found:#?}");
+}
+
+#[test]
+fn a_text_compared_with_a_conditional_over_two_choice_sets_is_refused() {
+    let found = errors("type TA = <\"A\" | \"B\">\ntype TC = <\"C\">\nfunction g(c: <boolean>, a: <TA>, b: <TC>) {\n  if ((c ? a : b) == \"Z\") {\n    fail(\"x\")\n  }\n  if ((c ? a : b) == \"C\") {\n    fail(\"x\")\n  }\n  return 1\n}\n");
+    assert_eq!(codes(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{found:#?}");
+}
+
+/// The comparison cannot be true where an earlier test narrowed the value,
+/// and the message says that test is why.
+#[test]
+fn a_text_compared_with_a_field_an_earlier_test_narrowed_is_refused_naming_the_test() {
+    let found = on_both(Kinds::Two, "if (x.Kind != \"LegalHold\") {\n  return 0\n}\nif (x.Kind == \"InvalidTransition\") {\n  return 1\n}");
+    assert_eq!(codes(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{found:#?}");
+    assert_eq!(
+        found[0].1,
+        "\"InvalidTransition\" can't be x.Kind here — an earlier test narrowed 'x' to LegalHold, whose Kind is \"LegalHold\", so this comparison is always false. Remove it, or make it before that test"
+    );
+    // Inside the arm of the test, and in a later arm, alike.
+    for body in ["if (x.Kind == \"LegalHold\") {\n  if (x.Kind == \"InvalidTransition\") {\n    return 1\n  }\n}", "if (x.Kind == \"LegalHold\") {\n  return 1\n} else if (x.Kind == \"LegalHold\") {\n  return 2\n}"] {
+        let found = on_both(Kinds::Two, body);
+        assert_eq!(codes(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{body}: {found:#?}");
+        assert!(found[0].1.contains("an earlier test narrowed 'x' to"), "{body}: {found:#?}");
+    }
+    // A text the value as declared cannot hold either is said as before.
+    let found = on_both(Kinds::Two, "if (x.Kind == \"LegalHold\") {\n  if (x.Kind == \"Nope\") {\n    return 1\n  }\n}");
+    assert!(found[0].1.starts_with("\"Nope\" isn't a value of"), "{found:#?}");
+}

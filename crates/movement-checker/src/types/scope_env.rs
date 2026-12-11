@@ -130,6 +130,20 @@ impl TypeEnv for ScopeEnv<'_> {
         self.types(name)?.may_hold.clone()
     }
 
+    /// A test narrows a name by binding it again where the narrowing holds
+    /// (an arm's scope, or the rest of the block after an arm that leaves),
+    /// and a name is never bound twice otherwise, so its first binding in
+    /// the outermost scope that binds it is the name as declared.
+    fn resolve_unnarrowed_root(&self, name: &str) -> Option<Position> {
+        let first = |scope: ScopeId| self.scopes.scope(scope).declared.iter().copied().find(|id| self.scopes.symbol(*id).name == name);
+        let id = self.scopes.chain(self.scope).filter_map(first).last()?;
+        let types = &self.scopes.symbol(id).types;
+        types.pos.clone().or_else(|| match types.field.as_ref().map(super::field::strip_absent) {
+            Some(Ty::Record(Some(position))) => Some((**position).clone()),
+            _ => None,
+        })
+    }
+
     fn name_in_scope(&self, name: &str) -> bool {
         matches!(self.scopes.resolve(self.scope, name), Resolution::Found(_))
     }

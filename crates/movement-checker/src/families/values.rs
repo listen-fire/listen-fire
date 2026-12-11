@@ -557,8 +557,8 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
             let lu = l.map(unwrap_list);
             let ru = r.map(unwrap_list);
             check_comparable(typing, lu.as_ref(), ru.as_ref(), Compared { left, right, overlap: true, ordered: false });
-            check_enum_literal_operand(typing, left, lu.as_ref(), ru.as_ref());
-            check_enum_literal_operand(typing, right, ru.as_ref(), lu.as_ref());
+            check_enum_literal_operand(typing, left, lu.as_ref(), (right, ru.as_ref()));
+            check_enum_literal_operand(typing, right, ru.as_ref(), (left, lu.as_ref()));
             check_enum_list_operand(typing, left, ru.as_ref());
             check_enum_list_operand(typing, right, lu.as_ref());
         }
@@ -573,8 +573,8 @@ fn check_compare_operands(typing: &mut Typing, op: FilterOperator, left: &Expres
                 report_absent_in_comparison(typing, r);
             }
             check_comparable(typing, l, r, Compared { left, right, overlap: false, ordered: true });
-            check_enum_literal_operand(typing, left, l, r);
-            check_enum_literal_operand(typing, right, r, l);
+            check_enum_literal_operand(typing, left, l, (right, r));
+            check_enum_literal_operand(typing, right, r, (left, l));
         }
     }
     check_owned_literal_operand(typing, left, r);
@@ -820,15 +820,35 @@ fn is_duration(s: &str) -> bool {
 
 /// `checkEnumLiteralOperand`: a text literal compared to an enum is one of
 /// its values.
-fn check_enum_literal_operand(typing: &mut Typing, operand: &Expression, operand_ty: Option<&Ty>, other: Option<&Ty>) {
+fn check_enum_literal_operand(typing: &mut Typing, operand: &Expression, operand_ty: Option<&Ty>, (other, other_ty): (&Expression, Option<&Ty>)) {
     let Expression::Static { value: StaticValue::String(literal) } = operand else { return };
     if !matches!(operand_ty, Some(Ty::Text)) {
         return;
     }
-    let Some(other) = other.and_then(choices_of) else { return };
-    if let Some(found) = check_enum_literal(literal, &other) {
-        report_enum(typing, found);
+    let Some(choices) = other_ty.and_then(choices_of) else { return };
+    let Some(found) = check_enum_literal(literal, &choices) else { return };
+    match (found.code, narrowed_away(typing, other, literal, &choices)) {
+        (codes::ENUM_UNKNOWN_VALUE, Some(said)) => typing.report(codes::ENUM_UNKNOWN_VALUE, said),
+        _ => report_enum(typing, found),
     }
+}
+
+/// The words for a text compared with a field of a name that an earlier
+/// test narrowed so that the field can no longer hold it, though the name
+/// as declared could: the comparison is always false because of that test.
+fn narrowed_away(typing: &Typing, other: &Expression, literal: &str, choices: &Ty) -> Option<String> {
+    let (root, field) = direct_field_read(other)?;
+    let declared = lookup_property_type(typing.unnarrowed_root_type(&root).as_ref(), &field)?;
+    let declared = choices_of(strip_absent(&declared))?;
+    if check_enum_literal(literal, &declared).is_some() {
+        return None;
+    }
+    let now = typing.root_type(&root)?;
+    Some(format!(
+        "\"{literal}\" can't be {root}.{field} here — an earlier test narrowed '{root}' to {}, whose {field} is {}, so this comparison is always false. Remove it, or make it before that test",
+        crate::types::position::describe_position(&now),
+        spell_type(choices)
+    ))
 }
 
 /// A set of text choices, or a union of closed ones (`"A" | "B"` read off
@@ -844,7 +864,23 @@ fn choices_of(ty: &Ty) -> Option<Ty> {
             }
             Some(Ty::Enum { options, open: None })
         }
-        _ => None,
+        Ty::Text
+        | Ty::Number
+        | Ty::Boolean
+        | Ty::Date
+        | Ty::Datetime
+        | Ty::File
+        | Ty::Json
+        | Ty::Absent
+        | Ty::Never
+        | Ty::List { .. }
+        | Ty::Tuple { .. }
+        | Ty::Dict { .. }
+        | Ty::Owned(_)
+        | Ty::MaybeAbsent(_)
+        | Ty::Branded { .. }
+        | Ty::Record(_)
+        | Ty::HeldRecord(_) => None,
     }
 }
 

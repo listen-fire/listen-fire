@@ -47,6 +47,10 @@ pub trait TypeEnv {
     fn resolve_may_hold(&self, _name: &str) -> Option<Ty> {
         None
     }
+    /// The records a name was declared as, before any test narrowed it.
+    fn resolve_unnarrowed_root(&self, _name: &str) -> Option<Position> {
+        None
+    }
     fn name_in_scope(&self, _name: &str) -> bool {
         false
     }
@@ -645,6 +649,11 @@ impl<'a> Typing<'a> {
             return local.clone();
         }
         self.env.resolve_root(name)
+    }
+
+    /// The records `name` was declared as, before any test narrowed it.
+    pub fn unnarrowed_root_type(&self, name: &str) -> Option<Position> {
+        self.env.resolve_unnarrowed_root(name)
     }
 
     /// `scalarType`: a name on the dot plane.
