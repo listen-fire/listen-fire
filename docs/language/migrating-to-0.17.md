@@ -355,6 +355,13 @@ A choice is written inline, or held by a name whose type says so. The checker do
   g(only(crm-[:Companies]->) ?? fail("no company"))   # g(c: <crm-[:Companies]->>)
   h(only(crm-[:Companies]->))                          # h(c: <crm-[:Companies]-> | null>)
   ```
+- A function or closure with no declared return answers what all its `return`s answer together, as `c ? a : b` answers its two arms. One that returns `null` on some path, or can reach its end without a `return`, answers a value that may be absent, whatever the order of its returns. 0.16 typed its call as present, or left it untyped where the `null` came first. Where a present value is taken, the answer is now refused (`MOV_BINDING_TYPE`, `MOV_CALL_ARG_TYPE`, and `MOV_ABSENT_REQUIRED` for a read without `?.`). Fill it, or declare the return `<… | null>`. With `function early(flag: <boolean>, d: <number>) { if (flag) { return null } return d }`:
+
+  ```
+  w: <number> = early(flag, d)          # refused: early may answer null
+  w: <number> = early(flag, d) ?? 0     # filled
+  w: <number | null> = early(flag, d)   # or allowed to be absent
+  ```
 - Plain text given a typed parameter or returned under a declared option or date type, written or the answer of a call, is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
 - A written text in a write's date field stays clean. A typed variable, an argument or a `return` under `<date>` takes no written text, as in 0.16: write `Date.parse("2026-01-01") ?? …`, or pass a date.
 - A written number fits only where its text is a choice (`Rating: 3` where the choices are "1", "2", "3"); one that is no choice is named as a written text is.
