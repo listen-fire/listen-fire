@@ -15,6 +15,8 @@ function fired(t: <cron-[:Ticks]->>, label: <text | null>): <text | null> {
   shown = label ?? "none"
   chained = label ?? t.Schedule ?? "none"
   grouped = (label ?? "a") == "a" && true
+  first = ({ Name: "a" } ?? { Name: "b" }).Name
+  maybe = (t ?? t)?.Schedule
   return shown
 }
 

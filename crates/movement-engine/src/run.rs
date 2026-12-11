@@ -3529,6 +3529,17 @@ mod tests {
         assert_eq!(read.entries().iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["fieldId"]);
     }
 
+    /// A field is read off a parenthesised value as off a name holding it:
+    /// `(c ? a : b).id`, and `?.` where the value may be none.
+    #[test]
+    fn a_field_is_read_off_a_parenthesised_value() {
+        let source = "node Payment {\n  id: <text>\n  amount: <number>\n}\nfunction m(e: <Payment>) {\n  fallback = { id: \"none\", amount: 0 }\n  big = (e.amount > 1000 ? e : fallback).id\n  small = (e.amount > 5000 ? e : fallback).id\n  none = (null ?? fallback)?.amount\n  return { big: big, small: small, none: none, filled: (e ?? fallback)?.id }\n}";
+        let mut input = segment_input(source, json!(["o", [["id", "pay_1"], ["amount", 1200.0]]]), &[]);
+        input["recordsReturned"] = json!(true);
+        let (done, _) = drive_input(input, plain_host(json!({})));
+        assert_eq!(done["result"]["returned"], json!(["o", [["big", "pay_1"], ["small", "none"], ["none", 0.0], ["filled", "pay_1"]]]), "{done}");
+    }
+
     /// A streamed landing is not restamped as it lands; the stamp a field
     /// read gives it is made once, so the record crosses once however many of
     /// its fields are read.

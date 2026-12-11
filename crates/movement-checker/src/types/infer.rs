@@ -1171,21 +1171,37 @@ impl<'a> Typing<'a> {
         }
     }
 
-    /// `team.userFor(e)?.Level`: a field of the record a call answers, as
-    /// TypeScript reads `f(x)?.level`. Where the answer may be none, `.`
-    /// is refused and `?.` reads it, absent then: a call's answer is never
-    /// narrowed, each call answering anew.
+    /// `team.userFor(e)?.Level`, `(a ?? b).Name`: a field of the value an
+    /// expression answers, typed as a name holding that value would type it.
+    /// Where the answer may be none, `.` is refused and `?.` reads it, absent
+    /// then: a call's answer is never narrowed, each call answering anew.
     fn read_answer_field(&mut self, answer: &Expression, ty: Option<&Ty>, field: &str, optional: bool) -> Option<Ty> {
         let ty = ty?;
         let spelled = match answer {
-            Expression::Function { fn_, .. } => format!("{fn_}(…)"),
+            Expression::Function { fn_, .. } if fn_ != "coalesce" => format!("{fn_}(…)"),
             _ => "this value".to_string(),
         };
         let quoted = crate::families::values::quote_name(field);
         let fields = match strip_absent(ty) {
             Ty::Record(Some(record)) => (**record).clone(),
             Ty::HeldRecord(held) => held.position.clone(),
+            Ty::Dict { .. } => {
+                let member = Expression::Property { property_type_id: field.to_string(), field_only: false };
+                // A value no name or call stands for has no subject to show.
+                let subject = if spelled == "this value" { "" } else { spelled.as_str() };
+                let read = self.read_dict_member(ty, &member, subject, DictRead { within: false, optional })?;
+                return if optional && is_maybe_absent(Some(ty)) { maybe_absent_opt(read) } else { read };
+            }
+            // Nothing says what json holds: a read off it is typed by nothing, as off a name.
+            Ty::Json => return None,
             other => {
+                // A call's answer keeps its own words; a value no call stands for is a value like a name's.
+                if spelled == "this value"
+                    && let Some((scalar, lists)) = fieldless(other)
+                {
+                    self.report_scalar_field_read(&ScalarFieldRead { root: String::new(), field: field.to_string(), scalar, lists });
+                    return None;
+                }
                 let message = format!("'{spelled}' answers {}, which has no field '{field}'", crate::types::field::spell_type(other));
                 self.report(codes::UNKNOWN_PROPERTY, message);
                 return None;
@@ -1237,12 +1253,13 @@ impl<'a> Typing<'a> {
         let (is, subject, bare) = scalar.nouns();
         if *lists > 0 {
             let of = "lists of ".repeat(lists - 1);
+            let root = if root.is_empty() { "this value" } else { root };
             let message = format!("'{root}' is a list of {of}{bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from");
             self.report(codes::TEXT_HAS_NO_FIELDS, message);
             return;
         }
         // A nested call's staged value (`Text.upper(t).x`) has no name to show.
-        let message = if root.starts_with('#') || crate::families::calls::is_nested_call_name(root) {
+        let message = if root.is_empty() || root.starts_with('#') || crate::families::calls::is_nested_call_name(root) {
             format!("this is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself, or read '{field}' off the record the {bare} came from")
         } else {
             format!("'{root}' is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself ('{root}'), or read '{field}' off the record the {bare} came from")

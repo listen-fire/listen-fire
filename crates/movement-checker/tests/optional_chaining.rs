@@ -272,3 +272,34 @@ fn a_refused_read_is_never_called_an_always_present_test() {
         assert_eq!(every_code(body), Vec::<String>::new(), "{body}");
     }
 }
+
+/// A parenthesised value is a value like any other: `.Name` and `?.Name` read
+/// off it, typed as reading off a name that holds it would be.
+#[test]
+fn a_field_is_read_off_a_parenthesised_value() {
+    let read = |body: &str| -> Vec<String> {
+        let source = format!("function go(a: <{{ Name: text }} | null>, b: <{{ Name: text }}>, c: <{{ Name: text }} | null>, j: <json>, t: <text>) {{\n{body}\n}}\n");
+        let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+        let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+        let found = movement_checker::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        found.into_iter().map(|d| format!("{} {}", d.code, d.message)).collect()
+    };
+    // The type of the read: the key's, and absent through `?.` of a value that may be.
+    assert_eq!(read("  n: <text> = (a ?? b).Name"), Vec::<String>::new());
+    assert_eq!(read("  n: <text> = (b).Name"), Vec::<String>::new());
+    assert_eq!(read("  n: <text | null> = (a)?.Name"), Vec::<String>::new());
+    assert_eq!(read("  n: <text | null> = (a ?? c)?.Name"), Vec::<String>::new());
+    assert_eq!(read("  n: <text> = (a)?.Name"), ["MOV_BINDING_TYPE 'n' is declared text, but this may be absent — fill it first ('x ?? …') or declare the type as one that may be absent: <text | null>"]);
+    assert_eq!(read("  n: <number> = (b).Name"), ["MOV_BINDING_TYPE 'n' is declared number, but this is text"]);
+    // A value that may be absent is read through with `?.`, as a name is.
+    let through = read("  n = (a ?? c).Name");
+    assert_eq!(through.len(), 1, "{through:?}");
+    assert!(through[0].starts_with("MOV_ABSENT_REQUIRED this value may be absent, and '.Name' reads through it. Read it with `?.Name`"), "{through:?}");
+    // A field the value lacks is refused with the code a name's read has.
+    assert_eq!(read("  n = (b).Missing"), [r#"MOV_DICT_UNKNOWN_KEY this dict has no key "Missing" — it was written with: "Name"."#]);
+    // A value with no fields has none to read, and json holds whatever it holds.
+    assert_eq!(read("  n = (t).Name"), ["MOV_TEXT_HAS_NO_FIELDS this is text, and a text has no fields — 'Name' is not something it holds. Use the text itself, or read 'Name' off the record the text came from"]);
+    assert_eq!(read("  n = (j).Name"), Vec::<String>::new());
+    // Fields read one after another.
+    assert_eq!(read("  n: <text> = ({ Name: { First: \"a\" } }).Name.First"), Vec::<String>::new());
+}

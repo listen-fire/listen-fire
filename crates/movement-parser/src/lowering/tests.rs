@@ -212,11 +212,27 @@ fn edge_dot_reads_one_property_of_the_walked_edge() {
 }
 
 #[test]
-fn only_a_name_heads_a_chain() {
-    assert_eq!(refused("(a).b"), "'.', a call or a hop can only follow a name — not a paren");
+fn only_a_name_or_a_parenthesised_value_heads_a_chain() {
+    assert_eq!(refused("(a).b(x)"), "'.', a call or a hop can only follow a name — not a paren; a parenthesised value's fields are read with '.' or '?.'");
     assert_eq!(refused("f(x).y"), "Unexpected '.' after the call f(…)");
     assert_eq!(refused("Number.toText(x).y"), "Unexpected '.' after the call Number.toText(…)");
     assert_eq!(refused("DATETIME.AT(x).y"), "Unexpected '.' after the call DateTime.at(…)");
+}
+
+#[test]
+fn a_field_is_read_off_a_parenthesised_value() {
+    let field = |inner: serde_json::Value, name: &str, optional: bool| {
+        let mut read = json!({ "type": "field", "expression": inner, "field": name });
+        if optional {
+            read["optional"] = json!(true);
+        }
+        read
+    };
+    let name = prop;
+    assert_eq!(value("(a).b"), field(name("a"), "b", false));
+    assert_eq!(value("(a)?.b"), field(name("a"), "b", true));
+    assert_eq!(value("(a).b?.c"), field(field(name("a"), "b", false), "c", true));
+    assert_eq!(value("(a ?? b).Name"), field(value("a ?? b"), "Name", false));
 }
 
 #[test]

@@ -305,6 +305,14 @@ fn answer_fields(call: Expression, after: &[Segment], member: &str) -> Lowered<E
     })
 }
 
+/// `(a ?? b).Name`: the fields read off a parenthesised value, one after another.
+fn fields_of(value: Expression, segments: &[Segment]) -> Lowered<Expression> {
+    segments.iter().try_fold(value, |read, segment| match segment {
+        Segment::Member(field, optional) => Ok(Expression::Field { expression: Box::new(read), field: field.text.clone(), optional: *optional }),
+        Segment::Call(_) | Segment::Hops(_) => refuse("'.', a call or a hop can only follow a name — not a paren; a parenthesised value's fields are read with '.' or '?.'"),
+    })
+}
+
 /// `/^[A-Za-z_][A-Za-z0-9_]*$/`.
 fn plain_identifier(text: &str) -> bool {
     let b = text.as_bytes();
@@ -739,6 +747,10 @@ impl Lowering {
                 _ => refuse("a walk starts at a name or at a hop"),
             };
         };
+        // A parenthesised value is a value like any other: its fields are read off it.
+        if let MExpr::Paren { expr: inner, .. } = head {
+            return fields_of(self.lower(inner, ctx)?, &segments);
+        }
         let MExpr::Name { name, .. } = head else {
             return refuse(format!("'.', a call or a hop can only follow a name — not a {}", kind_of(head)));
         };

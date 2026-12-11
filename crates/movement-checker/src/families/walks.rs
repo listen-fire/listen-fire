@@ -385,7 +385,7 @@ pub fn report_read_through_absent(typing: &mut Typing, subject: &str, field: &st
     let optional = format!("{subject}?.{}", quote_name(field));
     // A nested call's or an index's staged value (`only(…)`, `r[0]`) has no
     // name to show.
-    let staged = subject.chars().any(|c| crate::families::calls::is_nested_call_name(&c.to_string()));
+    let staged = subject.is_empty() || subject.chars().any(|c| crate::families::calls::is_nested_call_name(&c.to_string()));
     let and = if typing.hop_where.is_some() { "AND" } else { "&&" };
     // An index read is tested as written (`exists` takes only a name or a
     // field read); a call's result is never narrowed, each call answering anew.
