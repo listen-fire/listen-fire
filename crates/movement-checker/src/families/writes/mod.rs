@@ -1276,16 +1276,19 @@ impl Checker<'_> {
                 self.report(codes::OWNED_VALUE_INVALID, message, value.span);
                 return;
             }
-            Some(target @ Ty::Enum { .. }) => crate::families::values::check_enum_domain(target, subject)
-                .or_else(|| static_literal_text_of(value).and_then(|literal| crate::families::values::check_enum_literal(&literal, target)))
-                .into_iter()
-                .collect(),
+            Some(target @ Ty::Enum { .. }) => match crate::families::values::check_enum_domain(target, subject) {
+                Some(empty) => vec![empty],
+                None => {
+                    let literals = match static_literal_text_of(value) {
+                        Some(literal) => vec![literal],
+                        None => written_literals(value, false),
+                    };
+                    literals.iter().filter_map(|literal| crate::families::values::check_enum_literal(literal, target)).collect()
+                }
+            },
             Some(Ty::List { of, .. }) if matches!(strip_absent(of), Ty::Enum { .. }) => {
                 let element = strip_absent(of);
-                let Ok(expression) = expression_of_slot(value) else { return };
-                let mut literals = Vec::new();
-                list_element_literals(&expression, &mut literals);
-                literals.iter().filter_map(|literal| crate::families::values::check_enum_literal(literal, element)).collect()
+                written_literals(value, true).iter().filter_map(|literal| crate::families::values::check_enum_literal(literal, element)).collect()
             }
             _ => return,
         };
@@ -1878,28 +1881,15 @@ fn static_literal_text_of(slot: &movement_parser::ast::ExprSlot) -> Option<Strin
     }
 }
 
-/// The text literals a list value statically holds: a list literal's literal
-/// elements, those of a list literal spread into it, and those of either
-/// branch of a conditional. An element that is not a literal is unknown at
-/// author time and adds nothing.
-fn list_element_literals(expression: &Expression, into: &mut Vec<String>) {
-    use movement_parser::lowering::expression::ListElement;
-    match expression {
-        Expression::List { elements } => {
-            for element in elements {
-                match element {
-                    ListElement::Expression(Expression::Static { value: StaticValue::String(value) }) => into.push(value.clone()),
-                    ListElement::Expression(_) => {}
-                    ListElement::Spread(spread) => list_element_literals(&spread.expression, into),
-                }
-            }
-        }
-        Expression::Conditional { then, else_, .. } => {
-            list_element_literals(then, into);
-            list_element_literals(else_, into);
-        }
-        _ => {}
+/// The texts written in a value that the check of written options judges
+/// (`plain_text::written_texts`). Any other value is unknown at author time
+/// and adds nothing.
+fn written_literals(slot: &movement_parser::ast::ExprSlot, into_list: bool) -> Vec<String> {
+    let mut literals = Vec::new();
+    if let Ok(expression) = expression_of_slot(slot) {
+        crate::families::plain_text::written_texts(&expression, into_list, &mut literals);
     }
+    literals
 }
 
 /// `literalStringValuesOf` (generics.ts): a string literal or a list of them.

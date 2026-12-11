@@ -120,7 +120,8 @@ fn extracted(annotation: &str, field: &str) -> Vec<(String, String)> {
 /// about the same value, and the conflict's remedy (borrow the target's
 /// options) was no remedy for a list. A list into a list field is as it
 /// was. From 0.17 one value annotated as text into an option set is refused
-/// by the write the same way, once: text is no option (MOV_ENUM_PLAIN_TEXT).
+/// at the annotation, once, with the field's own type to borrow
+/// (MOV_EXTRACT_TYPE_CONFLICT); the write says nothing more of it.
 #[test]
 fn an_extracted_list_written_into_one_value_is_refused_once_by_the_write() {
     let codes = |annotation, field| extracted(annotation, field).into_iter().map(|(code, _)| code).collect::<Vec<_>>();
@@ -130,7 +131,9 @@ fn an_extracted_list_written_into_one_value_is_refused_once_by_the_write() {
     assert_eq!(codes("<reg-[:entity]->.Tags>", "Tags"), Vec::<String>::new());
     assert_eq!(codes("<reg-[:entity]->.Stages>", "Stages"), Vec::<String>::new());
     assert_eq!(codes("<reg-[:entity]->.Stages>", "Tags"), Vec::<String>::new());
-    assert_eq!(codes("<text>", "Stage"), ["MOV_ENUM_PLAIN_TEXT"]);
-    assert_eq!(codes("<text>", "Stages"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("<text>", "Stage"), ["MOV_EXTRACT_TYPE_CONFLICT"]);
+    assert_eq!(codes("<text>", "Stages"), ["MOV_EXTRACT_TYPE_CONFLICT"]);
+    let conflict = extracted("<text>", "Stage");
+    assert!(conflict[0].1.contains("borrow the target's options (`got: <reg-[:entity]->.Stage> \"…\"`)"), "{conflict:#?}");
     assert_eq!(codes("<reg-[:entity]->.Stage>", "Stages"), Vec::<String>::new());
 }

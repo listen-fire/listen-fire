@@ -19,8 +19,8 @@ use crate::types::field::{PlainTextMisfit, Ty, field_assignable, is_maybe_absent
 /// The type of a written text where `target` is taken: the option it is one
 /// of, a date where a date is taken, or else text. Where `checked_as_written`,
 /// a text that is no choice is left to the check of written options
-/// (MOV_ENUM_UNKNOWN_VALUE, which reads a value that is one literal or a list
-/// literal's members), and typed as the option so the fault is said once.
+/// (MOV_ENUM_UNKNOWN_VALUE, which reads every text `written_texts` reaches),
+/// and typed as the option so the fault is said once.
 fn written_text_type(text: &str, target: &Ty, checked_as_written: bool) -> Ty {
     let takers = union_members(&unbranded(&unwrap_list(target)));
     for taker in &takers {
@@ -55,10 +55,10 @@ fn contextual_type(e: &Expression, target: &Ty, checked_as_written: bool, infer:
             })
         }
         Expression::Conditional { then, else_, .. } => {
-            value_union(&[contextual_type(then, target, false, infer)?, contextual_type(else_, target, false, infer)?])
+            value_union(&[contextual_type(then, target, checked_as_written, infer)?, contextual_type(else_, target, checked_as_written, infer)?])
         }
         Expression::Function { fn_, args } if fn_ == "coalesce" => {
-            let typed: Option<Vec<Ty>> = args.iter().map(|arg| contextual_type(arg, target, false, infer)).collect();
+            let typed: Option<Vec<Ty>> = args.iter().map(|arg| contextual_type(arg, target, checked_as_written, infer)).collect();
             value_union(&typed?)
         }
         Expression::List { elements } if matches!(strip_absent(target), Ty::List { .. }) => {
@@ -99,19 +99,10 @@ impl crate::checker::Checker<'_> {
     pub(crate) fn meet_declared(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty, taker: &Taker) -> Option<Met> {
         plain_text_misfit(&Ty::Text, target)?;
         let e = crate::slots::expression_of_slot(slot).ok()?;
-        if let Expression::Static { value: StaticValue::String(text) } = &e
-            && let option @ Ty::Enum { .. } = strip_absent(target)
-        {
-            return Some(match crate::families::values::check_enum_literal(text, option) {
-                Some(refused) => {
-                    let mut diagnostic = Diagnostic::error(refused.code, refused.message, slot.span);
-                    diagnostic.severity = refused.severity;
-                    Met::Refused(diagnostic)
-                }
-                None => Met::Fits,
-            });
+        if let Some(refused) = unchosen_written_text(&e, target, slot) {
+            return Some(Met::Refused(refused));
         }
-        let typed = self.typed_against(slot, scope, target, false)?;
+        let typed = self.typed_against(slot, scope, target, true)?;
         if is_maybe_absent(Some(&typed)) && !is_maybe_absent(Some(target)) {
             return None;
         }
@@ -121,6 +112,43 @@ impl crate::checker::Checker<'_> {
         let misfit = plain_text_misfit(&typed, target)?;
         Some(Met::Refused(plain_text_refusal(misfit, taker, target, slot)))
     }
+}
+
+/// The texts written in `e` that `contextual_type` reaches (through `? :`,
+/// `??` and, where `into_list`, a list literal's members and spreads): those
+/// the check of written options judges.
+pub(crate) fn written_texts(e: &Expression, into_list: bool, into: &mut Vec<String>) {
+    match e {
+        Expression::Static { value: StaticValue::String(text) } => into.push(text.clone()),
+        Expression::Conditional { then, else_, .. } => {
+            written_texts(then, into_list, into);
+            written_texts(else_, into_list, into);
+        }
+        Expression::Function { fn_, args } if fn_ == "coalesce" => args.iter().for_each(|arg| written_texts(arg, into_list, into)),
+        Expression::List { elements } if into_list => {
+            for element in elements {
+                match element {
+                    ListElement::Expression(member) => written_texts(member, false, into),
+                    ListElement::Spread(spread) => written_texts(&spread.expression, true, into),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The first text written in `e` that is no choice of the option `target`
+/// takes, refused as the check of written options refuses it.
+fn unchosen_written_text(e: &Expression, target: &Ty, slot: &ExprSlot) -> Option<Diagnostic> {
+    let into_list = matches!(strip_absent(target), Ty::List { .. });
+    let option = union_members(&unbranded(&unwrap_list(target))).into_iter().find(|t| matches!(t, Ty::Enum { .. }))?;
+    let mut texts = Vec::new();
+    written_texts(e, into_list, &mut texts);
+    texts.iter().find_map(|text| crate::families::values::check_enum_literal(text, &option)).map(|refused| {
+        let mut diagnostic = Diagnostic::error(refused.code, refused.message, slot.span);
+        diagnostic.severity = refused.severity;
+        diagnostic
+    })
 }
 
 /// What `meet_declared` found.
@@ -188,7 +216,7 @@ pub(crate) fn plain_text_refusal(misfit: PlainTextMisfit, taker: &Taker, target:
             Diagnostic::error(
                 codes::DATE_PLAIN_TEXT,
                 format!(
-                    "{takes} {place}{after}, and this is text. Read the text as a date with `Date.parse({read})`, which answers absent where the text holds no date: fill it (`Date.parse({read}) ?? …`) or write the field with '?:'"
+                    "{takes} {place}{after}, and this is text. Read text that holds a date with `Date.parse({read})`, which answers absent where it holds none: fill it (`Date.parse({read}) ?? …`) or write the field with '?:'. A date and time becomes a date with `DateTime.toDate(…)`"
                 ),
                 slot.span,
             )

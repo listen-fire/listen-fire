@@ -12,7 +12,7 @@ use movement_parser::catalog::types::CatalogSnapshot;
 /// multiple choice (`Tags`), a choice whose list may be incomplete (`Source`),
 /// a date (`Founded`) and plain text and number fields, all writable. `Deal`
 /// has a `Stage` with fewer choices, and one with a choice `Company` lacks.
-const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Founded":"date","Size":"number","Meta":"json"},"edges":{}},"Deal":{"properties":{"Stage":{"kind":"enum","options":["Seed"]},"Phase":{"kind":"enum","options":["Seed","Exit"]}},"edges":{}}},"collections":{"Companies":{"target":"Company"},"Deals":{"target":"Deal"}},"writableRoots":{"Company":{"fields":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Founded":"date","Size":"number","Note":"text"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{}}"#;
+const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{"Company":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Founded":"date","Size":"number","Meta":"json","Round":{"kind":"enum","options":["Pre","Seed","A","B","C","D","E"]}},"edges":{}},"Deal":{"properties":{"Stage":{"kind":"enum","options":["Seed"]},"Phase":{"kind":"enum","options":["Seed","Exit"]}},"edges":{}}},"collections":{"Companies":{"target":"Company"},"Deals":{"target":"Deal"}},"writableRoots":{"Company":{"fields":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Series A"]},"Tags":{"kind":"list","of":{"kind":"enum","options":["Hot","Warm"]}},"Source":{"kind":"enum","options":["Web"],"open":{}},"Founded":"date","Size":"number","Note":"text","Round":{"kind":"enum","options":["Pre","Seed","A","B","C","D","E"]}},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{}}"#;
 
 const HEAD: &str = "import { crm } from adapters\nc = connect crm\n";
 
@@ -98,7 +98,7 @@ fn a_number_into_an_option_is_refused() {
 #[test]
 fn a_written_text_that_is_no_choice_is_said_once() {
     assert_eq!(codes("Stage: \"Bogus\""), ["MOV_ENUM_UNKNOWN_VALUE"]);
-    assert_eq!(codes("Stage: t == \"Seed\" ? \"Seed\" : \"Bogus\""), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("Stage: t == \"Seed\" ? \"Seed\" : \"Bogus\""), ["MOV_ENUM_UNKNOWN_VALUE"]);
     assert_eq!(codes("Tags: [\"Hot\", \"Cold\"]"), ["MOV_ENUM_UNKNOWN_VALUE"]);
 }
 
@@ -132,7 +132,7 @@ fn plain_text_into_a_date_is_refused_with_the_conversion() {
     assert_eq!(found[0].0, "MOV_DATE_PLAIN_TEXT");
     assert_eq!(
         found[0].1,
-        "'Founded' on Company is a date, and this is text. Read the text as a date with `Date.parse(t)`, which answers absent where the text holds no date: fill it (`Date.parse(t) ?? …`) or write the field with '?:'"
+        "'Founded' on Company is a date, and this is text. Read text that holds a date with `Date.parse(t)`, which answers absent where it holds none: fill it (`Date.parse(t) ?? …`) or write the field with '?:'. A date and time becomes a date with `DateTime.toDate(…)`"
     );
     assert_eq!(codes("Founded: \"${t}\""), ["MOV_DATE_PLAIN_TEXT"]);
 }
@@ -169,4 +169,46 @@ fn arguments_and_returns_are_refused_under_their_own_codes() {
     assert_eq!(codes, ["MOV_ENUM_PLAIN_TEXT", "MOV_DATE_PLAIN_TEXT", "MOV_ENUM_PLAIN_TEXT"], "{call:#?}");
     let returned = found("type S = <\"Seed\" | \"Series A\">\nfunction f(t: <text>): <S> {\n  return t\n}\n");
     assert_eq!(returned.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_PLAIN_TEXT"]);
+}
+
+/// A conditional, a fallback or a list holding a written text that is no
+/// choice is refused naming the text, as the text alone is, once.
+#[test]
+fn a_written_text_that_is_no_choice_is_named_wherever_it_is_written() {
+    let found = write("", "Stage: t == \"Seed\" ? \"Seed\" : \"Bogus\"");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "MOV_ENUM_UNKNOWN_VALUE");
+    assert!(found[0].1.contains("\"Bogus\""), "{found:#?}");
+    assert_eq!(codes("Stage: co.Stage ?? \"Bogus\""), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("Tags: [t == \"Hot\" ? \"Hot\" : \"Cold\"]"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("Tags +?: [\"Cold\"]"), ["MOV_ENUM_UNKNOWN_VALUE"]);
+    assert_eq!(codes("Tags +?: [t]"), ["MOV_ENUM_PLAIN_TEXT"]);
+}
+
+/// The same where a declared type takes it: a typed variable, an argument
+/// and a declared return.
+#[test]
+fn a_written_text_that_is_no_choice_is_named_where_a_type_is_declared() {
+    let declared = "type S = <\"Seed\" | \"Series A\">\nfunction f(s: <S>) {\n  return 1\n}\n";
+    let found = found(&format!("{declared}function m(flag: <boolean>) {{\n  s: <S> = flag ? \"Seed\" : \"Bogus\"\n  f(flag ? \"Seed\" : \"Bogus\")\n}}\nfunction g(flag: <boolean>): <S> {{\n  return flag ? \"Bogus\" : \"Seed\"\n}}\n"));
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_UNKNOWN_VALUE"; 3], "{found:#?}");
+    assert!(found.iter().all(|(_, message)| message.contains("\"Bogus\"")), "{found:#?}");
+}
+
+/// The match half of a write holds its fields to the same rule.
+#[test]
+fn the_match_half_refuses_plain_text_into_an_option() {
+    let found = found("function m(t: <text>) {\n  co = match c-[:Companies]-> { unique by (Name), Name: t, Stage: t }\n}\n");
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_ENUM_PLAIN_TEXT"], "{found:#?}");
+}
+
+/// Every choice is listed, up to five, where the option has more than two.
+#[test]
+fn the_message_lists_the_choices() {
+    let found = write("", "Round: t");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].1.contains("Write the choice inline (one of \"Pre\", \"Seed\", \"A\", \"B\", \"C\", …, or a conditional between them), or type 't' where it is set: `t: <c-[:Company]->.Round> = …`"),
+        "{found:#?}"
+    );
 }

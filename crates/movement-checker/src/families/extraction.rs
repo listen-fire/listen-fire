@@ -698,8 +698,11 @@ pub fn read_extract_field(typing: &mut Typing, node: &ExtractNodeType, property:
     let write_target = typing.write_target.clone();
     if let Some(explicit) = &field.explicit {
         let annotated = unwrap_list(explicit);
+        // Text annotated where only choices or dates are taken is said here,
+        // with the field's own type to borrow, and not again by the write.
+        let plain_text = !matches!(strip_absent(explicit), Ty::List { .. }) && write_target.as_ref().is_some_and(|(target, _)| plain_text_misfit(explicit, target).is_some());
         if let Some((target, path)) = &write_target
-            && field_type_compatible(explicit, target)
+            && (field_type_compatible(explicit, target) || plain_text)
             && target_constrains_extraction(target)
             && !field_assignable(&annotated, &unwrap_list(target))
         {
@@ -732,6 +735,9 @@ pub fn read_extract_field(typing: &mut Typing, node: &ExtractNodeType, property:
                 format!("'{property}' on {node_label} is annotated as {}, but it is written into{into} {mismatch}{borrow}", spell_type(explicit)),
                 field.span,
             ));
+            if plain_text {
+                return None;
+            }
         }
         return Some(if field.reads_as_present_text { Ty::Text } else { maybe_absent(explicit.clone()) });
     }

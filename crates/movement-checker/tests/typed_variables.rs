@@ -69,7 +69,7 @@ fn a_function_declaring_an_option_returns_written_choices() {
 fn a_closure_declaring_an_option_maps_into_a_list_of_options() {
     assert_eq!(codes("  write c-[:Companies]-> { Tags: map(xs, (x): <Thesis> => x > 1 ? \"Hot\" : \"Warm\") }"), CLEAN);
     assert_eq!(codes("  tags = map(xs, (x): <Thesis> => x > 1 ? \"Hot\" : \"Warm\")\n  write c-[:Companies]-> { Tags: tags }"), CLEAN);
-    assert_eq!(codes("  write c-[:Companies]-> { Tags: map(xs, (x): <Thesis> => x > 1 ? \"Hot\" : \"Cold\") }"), ["MOV_ENUM_PLAIN_TEXT"]);
+    assert_eq!(codes("  write c-[:Companies]-> { Tags: map(xs, (x): <Thesis> => x > 1 ? \"Hot\" : \"Cold\") }"), ["MOV_ENUM_UNKNOWN_VALUE"]);
     assert_eq!(codes("  write c-[:Companies]-> { Stage: map(xs, (x): <Thesis> => \"Hot\") }"), ["MOV_WRITE_FIELD_TYPE"]);
     let undeclared = codes("  write c-[:Companies]-> { Tags: map(xs, (x) => x > 1 ? \"Hot\" : \"Warm\") }");
     assert_eq!(undeclared, ["MOV_ENUM_PLAIN_TEXT"]);
