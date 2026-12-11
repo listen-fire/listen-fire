@@ -55,9 +55,11 @@ fromRita = gmail-[m:Messages WHERE m.\`From Address\` == "rita@acme.com"]->
 toRita = gmail-[m:Messages WHERE List.includes(m.\`To Addresses\`, "rita@acme.com")]->
 \`\`\`
 
-\`From Address\`, \`To Addresses\` and \`Cc Addresses\` hold the address alone, in lower case, so write the address in lower case.
+\`From Address\`, \`To Addresses\` and \`Cc Addresses\` hold the address alone, in lower case, so compare them with a lower case address: \`\`m.\`From Address\` == "Rita@Acme.com"\`\` finds nothing.
 
-\`Subject\`, \`From\`, \`To\`, \`Cc\`, \`From Address\`, \`To Addresses\`, \`Cc Addresses\`, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search; everything else is applied after the fetch, so the result is the same either way and only the amount fetched changes. A walk stops at ${GMAIL_SEARCH_CEILING} messages, because every message costs its own request — narrow it or give it a \`LIMIT\` rather than expecting the whole mailbox. Gmail answers newest first, so \`ORDER BY Date DESC LIMIT n\` costs n requests; any other \`ORDER BY\` fetches up to ${GMAIL_SEARCH_CEILING} and sorts them here.
+\`Text.includes\` on \`Subject\`, \`From\` and \`Body\` matches whole words, as Gmail's own search does: \`Text.includes(m.Subject, "inv")\` does not find "Invoice 12", and \`Text.includes(m.Subject, "invoice")\` does.
+
+\`Subject\`, \`From\`, \`To\`, \`Cc\`, the three address fields, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search, and the engine checks every message that comes back against the whole WHERE. A walk stops at ${GMAIL_SEARCH_CEILING} messages, because every message costs its own request, so narrow it or give it a \`LIMIT\`. Gmail answers newest first. \`ORDER BY Date DESC LIMIT n\` costs n requests when the WHERE tests only \`Query ==\` and \`List.includes(m.Labels, …)\`, which Gmail answers exactly. With any other test, Gmail's search finds more than the WHERE keeps, so the walk reads up to ${GMAIL_SEARCH_CEILING} messages and the engine keeps the first n that pass. Any other \`ORDER BY\` also reads up to ${GMAIL_SEARCH_CEILING} and sorts them here.
 
 ### attachments
 

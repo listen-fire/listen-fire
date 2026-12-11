@@ -44,7 +44,7 @@ import { moduleFileRef } from 'module-kit/files';
 import { GmailApiError, type GmailApiClient } from './api_client';
 import { LabelNames } from './label_names';
 import { decodeGmailMessage, type GmailMessageRecord } from './mime';
-import { gmailQueryFromWhere, gmailQueryOfWhere } from './filter';
+import { appliesWhereExactly, gmailQueryFromWhere, gmailQueryOfWhere } from './filter';
 import { GMAIL_MANIFEST } from './manifest';
 import {
   GMAIL_MAILBOX_DESCRIPTOR,
@@ -184,6 +184,9 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
     // A LIMIT rides along only when the order it came with is the one Gmail
     // answers in (or none was asked for): a limit taken without the sort it
     // came with answers a different question — the newest n, not the oldest.
+    // And only when the search matched the WHERE exactly: the first n of a
+    // looser search can hold fewer than n of the records the engine keeps.
+    const limit = appliesWhereExactly(input.where) ? input.limit : undefined;
     const inSourceOrder =
       input.orderBy === undefined ||
       isNaturalOrder(GMAIL_MAILBOX_SEARCH, {
@@ -191,7 +194,7 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
         direction: input.orderBy.direction,
       });
     const cap = Math.min(
-      inSourceOrder ? (input.limit ?? GMAIL_SEARCH_CEILING) : GMAIL_SEARCH_CEILING,
+      inSourceOrder ? (limit ?? GMAIL_SEARCH_CEILING) : GMAIL_SEARCH_CEILING,
       GMAIL_SEARCH_CEILING,
     );
 

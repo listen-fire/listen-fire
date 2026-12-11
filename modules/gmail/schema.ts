@@ -83,8 +83,10 @@ const MESSAGES_DESCRIPTION =
   `fetch. A walk stops at ${GMAIL_SEARCH_CEILING} messages — narrow it or give ` +
   'it a LIMIT rather than expecting the whole mailbox. Every message is its own ' +
   'request, so `ORDER BY Date DESC LIMIT n` — the order Gmail already answers ' +
-  `in — costs n requests; any other ORDER BY fetches up to ${GMAIL_SEARCH_CEILING} ` +
-  'and sorts them here. A listen on `Messages` is told about each message ' +
+  'in — costs n requests when the WHERE tests only `Query ==` and ' +
+  '`List.includes(m.Labels, …)`, which Gmail answers exactly; with any other test ' +
+  `it fetches up to ${GMAIL_SEARCH_CEILING}, and so does any other ORDER BY, ` +
+  'and the engine filters and sorts them. A listen on `Messages` is told about each message ' +
   'added to the mailbox from go-live on (sent mail and drafts too: narrow it by ' +
   '`List.includes(m.Labels, "INBOX")` for mail that arrived).';
 

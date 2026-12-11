@@ -139,3 +139,111 @@ describe('a walk of Messages by address', () => {
     expect(await adapter.getFieldValue({ position: found[0]!.position, fieldId: 'From' })).toBe('"Rita Okoye" <Rita@Acme.com>');
   });
 });
+
+// A LIMIT stops the search only when Gmail's search answers exactly what the
+// engine's test keeps. `subject:Invoice` also finds "Invoice 12" and
+// "RE: invoice", so the first n Gmail answers can hold fewer than n exact
+// matches: the walk reads to its ceiling and the engine cuts.
+describe('a walk of Messages with a LIMIT', () => {
+  const subjected = (id: string, subject: string, labelIds: string[] = ['INBOX']): GmailMessage => {
+    const base = wire(id, labelIds);
+    return { ...base, payload: { ...base.payload!, headers: [{ name: 'Subject', value: subject }] } };
+  };
+  // Newest first, as Gmail answers: the two newest word matches are not exact.
+  const messages = [
+    subjected('n1', 'Invoice 12'),
+    subjected('n2', 'RE: invoice', ['INBOX', 'Label_deals']),
+    subjected('n3', 'Invoice', ['INBOX', 'Label_deals']),
+    subjected('n4', 'Invoice 13'),
+    subjected('n5', 'Invoice', ['INBOX', 'Label_deals']),
+    subjected('n6', 'Invoice'),
+  ];
+
+  /** A mailbox whose search matches subject WORDS, ignoring case, reads a
+   *  label by name, and stops at `maxResults`, as Gmail does. */
+  function searching() {
+    const asked: { query?: string; maxResults?: number }[] = [];
+    let fetched = 0;
+    const client = {
+      credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
+      async listLabels() {
+        return LABELS;
+      },
+      async listMessages(input: { query?: string; maxResults?: number }) {
+        asked.push(input);
+        const word = /^subject:(\S+)$/.exec(input.query ?? '')?.[1]?.toLowerCase();
+        const labelName = /^label:(\S+)$/.exec(input.query ?? '')?.[1];
+        const labelId = LABELS.find((label) => label.name === labelName)?.id;
+        const hit = (m: GmailMessage): boolean => {
+          if (word !== undefined) {
+            const subject = m.payload?.headers?.find((h) => h.name === 'Subject')?.value ?? '';
+            return subject.toLowerCase().split(/\W+/).includes(word);
+          }
+          return labelId === undefined || (m.labelIds ?? []).includes(labelId);
+        };
+        return { messages: messages.filter(hit).slice(0, input.maxResults).map((m) => ({ id: m.id })) };
+      },
+      async getMessage(id: string) {
+        fetched += 1;
+        return messages.find((m) => m.id === id)!;
+      },
+    } as unknown as GmailApiClient;
+    return { client, asked, fetched: () => fetched };
+  }
+
+  const newestFirst = { fieldId: 'Date', direction: 'desc' as const };
+  const subjectIs = (value: string): Expression =>
+    ({ type: 'compare', op: 'eq', left: { type: 'edge_property', propertyTypeId: 'Subject' }, right: { type: 'static', value } }) as Expression;
+
+  it('reads past the LIMIT when the search is a word search, so the exact newest two can be cut', async () => {
+    const { client, asked } = searching();
+    const adapter = adapterOver(client);
+    const found = await adapter.getRelated({
+      position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing',
+      where: subjectIs('Invoice'), orderBy: newestFirst, limit: 2,
+    });
+    const subjects = await Promise.all(found.map((r) => adapter.getFieldValue({ position: r.position, fieldId: 'Subject' })));
+    const ids = await Promise.all(found.map((r) => adapter.getFieldValue({ position: r.position, fieldId: 'Message Id' })));
+
+    expect(asked).toEqual([{ query: 'subject:Invoice', maxResults: 100 }]);
+    expect(ids.filter((_, i) => subjects[i] === 'Invoice').slice(0, 2)).toEqual(['n3', 'n5']);
+  });
+
+  it('reads past the LIMIT when an exact test sits beside a loose one', async () => {
+    const { client, asked } = searching();
+    const where = { type: 'logical', op: 'and', operands: [labelsContain('Deals'), subjectIs('Invoice')] } as Expression;
+    await adapterOver(client).getRelated({
+      position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing', where, orderBy: newestFirst, limit: 1,
+    });
+    expect(asked[0]?.maxResults).toBe(100);
+  });
+
+  it('reads past the LIMIT under an OR, which the search does not send', async () => {
+    const { client, asked } = searching();
+    const where = { type: 'logical', op: 'or', operands: [labelsContain('Deals'), labelsContain('Other')] } as Expression;
+    await adapterOver(client).getRelated({
+      position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing', where, orderBy: newestFirst, limit: 1,
+    });
+    expect(asked[0]?.maxResults).toBe(100);
+  });
+
+  it('stops at the LIMIT when the WHERE names only a label, which Gmail answers exactly', async () => {
+    const { client, asked, fetched } = searching();
+    const found = await adapterOver(client).getRelated({
+      position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing',
+      where: labelsContain('Deals'), orderBy: newestFirst, limit: 2,
+    });
+    expect(asked).toEqual([{ query: 'label:Deals', maxResults: 2 }]);
+    expect(found).toHaveLength(2);
+    expect(fetched()).toBe(2);
+  });
+
+  it('stops at the LIMIT with no WHERE', async () => {
+    const { client, asked, fetched } = searching();
+    await adapterOver(client).getRelated({
+      position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing', orderBy: newestFirst, limit: 3,
+    });
+    expect(asked).toEqual([{ maxResults: 3 }]);
+    expect(fetched()).toBe(3);
+  });
+});

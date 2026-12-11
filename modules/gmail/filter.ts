@@ -150,14 +150,6 @@ function addressFieldOf(field: string): { operator: 'from' | 'to' | 'cc'; op: 'e
   return undefined;
 }
 
-/** The search an address field's test reaches Gmail as, for a listen's taken
- *  comparison (a field by display name, a literal): the same term a walk
- *  sends. Undefined for any other field or op. */
-export function gmailAddressTerm(comparison: { field: string; op: string; value: unknown }): string | undefined {
-  const address = addressFieldOf(comparison.field);
-  return address !== undefined && comparison.op === address.op ? addressTerm(address.operator, comparison.value) : undefined;
-}
-
 /** Gmail's `after:` / `before:` take whole epoch SECONDS. Both are inclusive
  *  over there and the engine narrows a strict bound over what comes back. */
 function epochSeconds(value: string | number | boolean | null | undefined): string | undefined {
@@ -253,6 +245,63 @@ export function combineGmailQueries(
  */
 export function anyGmailLabel(labels: readonly string[]): string | undefined {
   return anyOf('label', [...labels]);
+}
+
+/**
+ * Whether the search answers exactly the records the engine's own test of
+ * this WHERE keeps, so a LIMIT can stop the search at n. Gmail matches words
+ * and addresses loosely, so only two tests qualify: `Query ==` (the walk
+ * stamps the search on what it finds, so the engine's test agrees by
+ * construction) and a label named in `List.includes(m.Labels, …)`. An OR, a
+ * NOT, a computed value or any other field is not applied exactly, and the
+ * walk then reads to its ceiling for the engine to filter and cut.
+ */
+export function appliesWhereExactly(where: Expression | undefined): boolean {
+  if (where === undefined) return true;
+  if (where.type === 'logical') return where.op === 'and' && where.operands.every(appliesWhereExactly);
+  if (where.type !== 'compare') return false;
+  const { op } = where;
+  switch (op) {
+    case 'eq': {
+      const [field, value] = fieldAndValue(where.left, where.right);
+      const query = value === undefined ? undefined : scalarOf(value);
+      return field !== undefined && isOneOf(field, 'query', 'Query') && typeof query === 'string' && query.trim() !== '';
+    }
+    case 'contains':
+      return labelNamed(propertyName(where.left), where.right);
+    case 'in':
+      // `"Deals" IN m.Labels`, an older core's spelling of the same membership.
+      return where.left.type === 'static' && labelNamed(propertyName(where.right), where.left);
+    case 'neq':
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte':
+    case 'exists':
+    case 'within':
+      return false;
+    default: {
+      const unhandled: never = op;
+      return unhandled;
+    }
+  }
+}
+
+function isOneOf(field: string, ...names: string[]): boolean {
+  return names.includes(field);
+}
+
+/** A compare's field and the other operand, whichever side the field is on. */
+function fieldAndValue(left: Expression, right: Expression): [string | undefined, Expression | undefined] {
+  const onLeft = propertyName(left);
+  if (onLeft !== undefined) return [onLeft, right];
+  const onRight = propertyName(right);
+  return onRight !== undefined ? [onRight, left] : [undefined, undefined];
+}
+
+function labelNamed(field: string | undefined, value: Expression): boolean {
+  const label = scalarOf(value);
+  return field !== undefined && isOneOf(field, 'labels', 'Labels') && typeof label === 'string' && label !== '';
 }
 
 /** The search a WHERE pins `Query` to with `==`: a walk stamps it on what
