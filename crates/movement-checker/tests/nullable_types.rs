@@ -328,3 +328,18 @@ fn a_borrowed_field_type_that_may_be_absent_takes_null_a_choice_and_refuses_plai
     let text = one(&inside("  s: <c-[:Company]->.Stage | null> = t"), "MOV_ENUM_PLAIN_TEXT");
     assert!(text.contains("'t' is text"), "{text}");
 }
+
+/// `| null` ends an inline record type and a union of declared nodes, in
+/// place and through a `type` alias: the value may be absent, so a read
+/// without a null test is refused and a read after one is typed.
+#[test]
+fn null_follows_an_inline_record_type_and_a_union_of_records() {
+    let nodes = "node Hold {\n  A: <text>\n  C: <text>\n}\nnode Trans {\n  B: <text>\n  C: <text>\n}\ntype Inline = <{ A: text } | null>\ntype Either = <Hold | Trans | null>\n";
+    for (declared, field) in [("{ A: text } | null", "A"), ("Inline", "A"), ("Hold | Trans | null", "C"), ("Either", "C")] {
+        let untested = found(&format!("{nodes}function readsIt(held: <{declared}>) {{\n  got = held.{field}\n  return got\n}}\n"));
+        let untested: Vec<&str> = untested.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(untested, ["MOV_ABSENT_REQUIRED"], "{declared}");
+        let tested = found(&format!("{nodes}function readsIt(held: <{declared}>) {{\n  if (held != null) {{\n    got: <text> = held.{field}\n    return got\n  }}\n  return \"none\"\n}}\n"));
+        assert_eq!(tested, Vec::<(String, String)>::new(), "{declared}");
+    }
+}
