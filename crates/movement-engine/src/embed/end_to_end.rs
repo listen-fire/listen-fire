@@ -3596,13 +3596,6 @@ mod relaxed {
         assert_eq!(titles(&world), vec!["a"]);
     }
 
-    /// `f` calls itself before its wait, so a park inside the inner call holds
-    /// `v` in two frames, from one declaration. A real park saves both with
-    /// one type (both read `v` under one catalog), so the state is edited to
-    /// give one frame another type, the outer in one run and the inner in the
-    /// next. `pick` takes exactly the stages the catalog has, so a frame whose
-    /// `v` was saved as something else refuses the call: the checker has read
-    /// the type of each frame, not one of them.
     /// A typed variable is set, held across a park and written into an
     /// option field after the resume: the declared type, not plain text, is
     /// what the resume's check reads for it, and the run writes the choice.
@@ -3618,6 +3611,13 @@ mod relaxed {
         assert_eq!(titles(&world), vec!["typed", "borrowed"]);
     }
 
+    /// `f` calls itself before its wait, so a park inside the inner call holds
+    /// `v` in two frames, from one declaration. A real park saves both with
+    /// one type (both read `v` under one catalog), so the state is edited to
+    /// give one frame another type, the outer in one run and the inner in the
+    /// next. `pick` takes exactly the stages the catalog has, so a frame whose
+    /// `v` was saved as something else refuses the call: the checker has read
+    /// the type of each frame, not one of them.
     #[test]
     fn a_declaration_held_twice_with_different_types_is_checked_against_both() {
         let functions = "type S = <\"b\" | \"c\">\nfunction pick(x: <S>) {\n  return x\n}\nfunction f(mo: <game-[:Monster]->>, n: <number>): <text> {\n  v = mo.Stage\n  if (n > 0) {\n    r = f(mo, n - 1)\n  }\n  await sleep(1h)\n  return pick(v)\n}\n";

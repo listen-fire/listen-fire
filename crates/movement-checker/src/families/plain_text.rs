@@ -8,7 +8,7 @@
 //! no declared type is text: nothing is inferred through it.
 
 use movement_parser::ast::{ExprSlot, Span};
-use movement_parser::lowering::expression::{Expression, ListElement, StaticValue};
+use movement_parser::lowering::expression::{Expression, ListElement, ObjectMember, StaticValue};
 
 use crate::codes;
 use crate::diagnostic::Diagnostic;
@@ -37,6 +37,15 @@ fn written_text_type(text: &str, target: &Ty, dates: bool) -> Ty {
 
 fn takes_an_option(target: &Ty) -> bool {
     union_members(&unbranded(&unwrap_list(target))).iter().any(|t| matches!(t, Ty::Enum { .. }))
+}
+
+/// A record type with declared members, or a list of them, however deep.
+fn takes_a_record(target: &Ty) -> bool {
+    match unbranded(strip_absent(target)) {
+        Ty::Dict { shape: Some(_), .. } => true,
+        Ty::List { of, .. } => takes_a_record(&of),
+        _ => false,
+    }
 }
 
 fn takes_a_number(target: &Ty) -> bool {
@@ -90,36 +99,85 @@ pub(crate) struct Meeting<'a> {
     pub span: Span,
 }
 
+/// A value as written: its expression (none where it did not parse), its
+/// text, the scope it is written in, and where it is typed.
+struct Written<'a> {
+    e: Option<Expression>,
+    raw: &'a str,
+    scope: ScopeId,
+    at: Span,
+}
+
+/// The name a member's value is, where it is one (`{ stage: t }`).
+fn name_of(e: &Expression) -> &str {
+    match e {
+        Expression::Property { property_type_id, field_only: false } => property_type_id,
+        _ => "",
+    }
+}
+
+/// The code a place refuses a value under, where no family's own does.
+fn misfit_code(place: Place) -> &'static str {
+    match place {
+        Place::Field { .. } => codes::WRITE_FIELD_TYPE,
+        Place::Variable => codes::BINDING_TYPE,
+        Place::Argument => codes::CALL_ARG_TYPE,
+        Place::Return => codes::RETURN_TYPE,
+    }
+}
+
 impl crate::checker::Checker<'_> {
     /// The value written in `slot` typed where a write's field takes `target`.
     pub(crate) fn written_against(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty) -> Option<Ty> {
-        self.typed_against(slot, scope, target, true)
-    }
-
-    fn typed_against(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty, dates: bool) -> Option<Ty> {
         let e = crate::slots::expression_of_slot(slot).ok()?;
-        let env = self.typing_env(scope);
-        contextual_type(&e, target, dates, &mut |part| crate::types::Typing::new(&env, slot.span).infer(part))
+        self.typed_in(&e, (scope, slot.span), target, true)
     }
 
-    /// Where a type that takes only choices or dates (a write's field, a
-    /// typed variable, a typed parameter, a declared return) meets a value:
-    /// whether it fits, typed against it, or its refusal. `None` where the
-    /// type takes text, or the value is of another kind or may be absent:
-    /// the place's own fit says so under its own code.
+    fn typed_in(&self, e: &Expression, (scope, at): (ScopeId, Span), target: &Ty, dates: bool) -> Option<Ty> {
+        let env = self.typing_env(scope);
+        contextual_type(e, target, dates, &mut |part| crate::types::Typing::new(&env, at).infer(part))
+    }
+
+    /// Where a declared type (a write's field, a typed variable, a typed
+    /// parameter, a declared return) meets a value: whether it fits, typed
+    /// against it, or its refusal. A type that takes only choices or dates
+    /// judges the value here; a record type, a record literal's members
+    /// (`Met::Typed`). `None` where the type takes text, or the value is of
+    /// another kind or may be absent: the place's own fit says so under its
+    /// own code.
     pub(crate) fn meet_declared(&self, value: Meeting<'_>, target: &Ty, taker: &Taker) -> Option<Met> {
-        let takes = plain_text_misfit(&Ty::Text, target)?;
-        let field = taker.place == Place::Field;
         let Meeting { written, found, span } = value;
-        if let Some(e) = written.and_then(|(slot, _)| crate::slots::expression_of_slot(slot).ok())
-            && let Some(refused) = unchosen_written_text(&e, target, span)
+        let written = written.map(|(slot, scope)| Written { e: crate::slots::expression_of_slot(slot).ok(), raw: slot.raw.trim(), scope, at: slot.span });
+        self.meet_written(written.as_ref(), found, target, taker, span)
+    }
+
+    fn meet_written(&self, written: Option<&Written<'_>>, found: Option<&Ty>, target: &Ty, taker: &Taker, span: Span) -> Option<Met> {
+        let field = matches!(taker.place, Place::Field { .. });
+        let e = written.and_then(|w| w.e.as_ref());
+        // A written `null` is an absent value. A write's field says so itself.
+        if !field && matches!(e, Some(Expression::Static { value: StaticValue::Null })) && !matches!(unbranded(target), Ty::MaybeAbsent(_) | Ty::Json) {
+            return Some(Met::Refused(Diagnostic::error(
+                misfit_code(taker.place),
+                format!("{} {}{}, but null is absent, and this type may not be", taker.takes, spell_type(target), taker.after),
+                span,
+            )));
+        }
+        let Some(takes) = plain_text_misfit(&Ty::Text, target) else {
+            let (e, written) = (e?, written?);
+            let (refused, typed) = self.meet_members(e, target, taker, (written.scope, written.at), span)?;
+            return Some(Met::Typed { refused, typed });
+        };
+        if let Some(e) = e
+            && let Some(refused) = unchosen_written_text(e, target, span)
         {
             // A write's field names its written literals itself.
             return Some(if field { Met::Said } else { Met::Refused(refused) });
         }
-        let typed = written.and_then(|(slot, scope)| self.typed_against(slot, scope, target, field)).or_else(|| found.cloned())?;
-        let (raw, scope) = written.map_or(("", None), |(slot, scope)| (slot.raw.trim(), Some(scope)));
-        if is_maybe_absent(Some(&typed)) && !is_maybe_absent(Some(target)) || may_be_list(&typed) != may_be_list(target) {
+        let typed = written.and_then(|w| self.typed_in(w.e.as_ref()?, (w.scope, w.at), target, field)).or_else(|| found.cloned())?;
+        let (raw, scope) = written.map_or(("", None), |w| (w.raw, Some(w.scope)));
+        // A field written set-if-empty (`?:`) takes a value that may be absent.
+        let absent_taken = is_maybe_absent(Some(target)) || taker.place == (Place::Field { fill: true });
+        if is_maybe_absent(Some(&typed)) && !absent_taken || may_be_list(&typed) != may_be_list(target) {
             return None;
         }
         let refusal = |misfit| self.plain_text_refusal(misfit, taker, target, (raw, span, scope));
@@ -132,6 +190,64 @@ impl crate::checker::Checker<'_> {
                 Some(OptionMisfit::Choices(lacked)) => Some(Met::Refused(lacked_choices_refusal(&format!("{} {}{}", taker.takes, spell_type(target), taker.after), &lacked, target, (raw, span)))),
                 Some(OptionMisfit::Kind) => None,
             },
+        }
+    }
+
+    /// A record literal under a declared record type, or a list literal of
+    /// them: each member the type declares meets the member's type, as a
+    /// value meets a declared type anywhere.
+    fn meet_members(&self, e: &Expression, target: &Ty, taker: &Taker, at: (ScopeId, Span), span: Span) -> Option<(Vec<Diagnostic>, Ty)> {
+        let infer = |part: &Expression| {
+            let env = self.typing_env(at.0);
+            crate::types::Typing::new(&env, at.1).infer(part)
+        };
+        match (e, unbranded(strip_absent(target))) {
+            (Expression::Object { entries }, Ty::Dict { shape: Some(keys), .. }) => {
+                let Ty::Dict { of, shape: Some(shape) } = infer(e)? else { return None };
+                let mut shape = (*shape).clone();
+                let mut refused = Vec::new();
+                // A member of a write's record is no field of its own: nothing names its literals but this.
+                let place = if matches!(taker.place, Place::Field { .. }) { Place::Variable } else { taker.place };
+                for entry in entries {
+                    let ObjectMember::Entry { key, value } = entry else { continue };
+                    let Some(Some(declared)) = keys.get(key) else { continue };
+                    let member = Taker { takes: format!("{} {}{}, and its key '{key}' takes", taker.takes, spell_type(target), taker.after), after: String::new(), written: None, place };
+                    let written = Written { e: Some(value.clone()), raw: name_of(value), scope: at.0, at: at.1 };
+                    let typed = match self.meet_written(Some(&written), None, declared, &member, span) {
+                        Some(Met::Refused(diagnostic)) => {
+                            refused.push(diagnostic);
+                            declared.clone()
+                        }
+                        Some(Met::Typed { refused: inner, typed }) => {
+                            refused.extend(inner);
+                            typed
+                        }
+                        Some(Met::Fits | Met::Said) => declared.clone(),
+                        None => continue,
+                    };
+                    shape.0.insert(key.clone(), Some(typed));
+                }
+                let of = value_union(&shape.0.values().flatten().cloned().collect::<Vec<_>>()).map_or(of, std::rc::Rc::new);
+                Some((refused, Ty::Dict { of, shape: Some(std::rc::Rc::new(shape)) }))
+            }
+            (Expression::List { elements }, Ty::List { of, .. }) if takes_a_record(&of) => {
+                let mut refused = Vec::new();
+                let members: Option<Vec<Ty>> = elements
+                    .iter()
+                    .map(|element| match element {
+                        ListElement::Expression(member) => match self.meet_members(member, &of, taker, at, span) {
+                            Some((inner, typed)) => {
+                                refused.extend(inner);
+                                Some(typed)
+                            }
+                            None => infer(member),
+                        },
+                        ListElement::Spread(spread) => infer(&spread.expression).map(|list| unwrap_list(&list)),
+                    })
+                    .collect();
+                Some((refused, Ty::list(value_union(&members?)?)))
+            }
+            _ => None,
         }
     }
 
@@ -205,7 +321,7 @@ impl crate::checker::Checker<'_> {
                 let read = if !raw.is_empty() && !raw.contains('\n') && raw.chars().count() <= 60 { raw } else { "t" };
                 let place_ = if matches!(strip_absent(target), Ty::List { .. }) { "a list of dates" } else { "a date" };
                 // Only a write's field may be left unset.
-                let unset = if *place == Place::Field { " or write the field with '?:'" } else { "" };
+                let unset = if matches!(place, Place::Field { .. }) { " or write the field with '?:'" } else { "" };
                 Diagnostic::error(
                     codes::DATE_PLAIN_TEXT,
                     format!(
@@ -262,12 +378,18 @@ pub(crate) enum Met {
     Refused(Diagnostic),
     /// Refused by the write's own check of written options.
     Said,
+    /// A record literal whose members met their declared types: their
+    /// refusals, and the literal typed with each member so met as declared,
+    /// for the place's own fit to judge the rest (a key missing, or one the
+    /// type lacks).
+    Typed { refused: Vec<Diagnostic>, typed: Ty },
 }
 
 /// Which place takes the value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Place {
-    Field,
+    /// `fill`: written set-if-empty (`?:`), so a value that may be absent fits.
+    Field { fill: bool },
     Variable,
     Argument,
     Return,
@@ -297,14 +419,17 @@ pub(crate) fn lacked_choices_refusal(said: &str, lacked: &[String], target: &Ty,
         Ty::Enum { options, .. } => options.into_iter().next(),
         _ => None,
     });
+    // A fallback, a conditional or a list is no one value to compare.
+    let composite = match crate::slots::expression_of_text(raw) {
+        Ok(Expression::Conditional { .. } | Expression::List { .. }) => true,
+        Ok(Expression::Function { fn_, .. }) => fn_ == "coalesce",
+        _ => false,
+    };
     let compared = match first {
-        Some(first) if !raw.is_empty() && !raw.contains('\n') && raw.chars().count() <= 60 => format!(" (`{raw} == \"{first}\" ? \"{first}\" : …`)"),
-        _ => String::new(),
+        _ if composite => String::new(),
+        Some(first) if !raw.is_empty() && !raw.contains('\n') && raw.chars().count() <= 60 => format!(", or compare the value and write a choice (`{raw} == \"{first}\" ? \"{first}\" : …`)"),
+        _ => ", or compare the value and write a choice".to_string(),
     };
     let which = if lacked.len() == 1 { "which is no choice of it" } else { "which are no choices of it" };
-    Diagnostic::error(
-        codes::ENUM_UNKNOWN_VALUE,
-        format!("{said}, and this may be {}, {which}. Write the choice inline, or compare the value and write a choice{compared}", lacked.join(" or ")),
-        span,
-    )
+    Diagnostic::error(codes::ENUM_UNKNOWN_VALUE, format!("{said}, and this may be {}, {which}. Write the choice inline{compared}", lacked.join(" or ")), span)
 }

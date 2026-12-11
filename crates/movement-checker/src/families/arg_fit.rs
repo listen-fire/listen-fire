@@ -7,7 +7,7 @@
 
 use movement_parser::ast::{CallArg, ExprSlot, Program, Span};
 use movement_parser::catalog::types::CatalogSnapshot;
-use movement_parser::lowering::expression::{Expression, ObjectMember, StaticValue};
+use movement_parser::lowering::expression::{Expression, StaticValue};
 use movement_parser::surface::phrase::spell_word;
 
 use crate::checker::Checker;
@@ -565,12 +565,20 @@ impl Checker<'_> {
         let expected = format!("{} expects {}{}", callee_words(fit), spell_type(param_ty), describe_arg_place(fit));
         let argument = fit.caller.as_ref().map_or("this argument", |caller| caller.argument.as_str());
         let taker = crate::families::plain_text::Taker { takes: format!("{} expects", callee_words(fit)), after: describe_arg_place(fit), written: None, place: crate::families::plain_text::Place::Argument };
-        if let Some(met) = self.meet_declared(crate::families::plain_text::Meeting { written: options.slot, found: arg_ty, span }, param_ty, &taker) {
-            if let crate::families::plain_text::Met::Refused(refused) = met {
-                self.push(refused);
+        let typed = match self.meet_declared(crate::families::plain_text::Meeting { written: options.slot, found: arg_ty, span }, param_ty, &taker) {
+            Some(crate::families::plain_text::Met::Typed { refused, typed }) => {
+                refused.into_iter().for_each(|refused| self.push(refused));
+                Some(typed)
             }
-            return;
-        }
+            Some(met) => {
+                if let crate::families::plain_text::Met::Refused(refused) = met {
+                    self.push(refused);
+                }
+                return;
+            }
+            None => None,
+        };
+        let arg_ty = typed.as_ref().or(arg_ty);
         if unvouched_for_a_brand(arg_ty, param_ty) {
             self.report(codes::BRAND_REQUIRED, brand_required_message(&expected, argument, arg_ty), span);
             return;
@@ -654,21 +662,9 @@ impl Checker<'_> {
                 self.report(codes::CALL_ARG_TYPE, format!("{expected}, which has no {which} {}{}", quoted(&excess), did_you_mean(first, &known)), span);
             }
         }
-        let written: &[ObjectMember] = match options.parsed {
-            Some(Expression::Object { entries }) => entries,
-            _ => &[],
-        };
+        // A written member met its declared type where the value did (`meet_declared`).
         for (key, key_ty) in &keys.0 {
             let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
-            let literal = written.iter().find_map(|entry| match entry {
-                ObjectMember::Entry { key: k, value } if k == key => string_literal_of(Some(value)),
-                _ => None,
-            });
-            if let Some(literal) = literal
-                && self.report_enum_literal(literal, strip_absent(key_ty), span)
-            {
-                continue;
-            }
             if is_maybe_absent(Some(given)) && !is_maybe_absent(Some(key_ty)) {
                 self.report(codes::CALL_ARG_TYPE, format!("{expected}, and its key '{key}' is required, but the value given for it may be absent"), span);
                 continue;

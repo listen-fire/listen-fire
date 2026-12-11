@@ -52,7 +52,7 @@ fn a_field_s_type_is_borrowed_by_path() {
     assert_eq!(codes("  s: <c-[:Company]->.Stage> = flag ? \"Seed\" : \"Series A\"\n  write c-[:Companies]-> { Stage: s }"), CLEAN);
     // One spelling: the record's name, as an extraction field borrows it.
     let collection = inside("  s: <c-[:Companies]->.Stage> = \"Seed\"");
-    assert_eq!(collection, [("MOV_BORROW_UNKNOWN_ROOT".to_string(), "'c' has no 'Companies' to borrow from — it has: Company".to_string())]);
+    assert_eq!(collection, [("MOV_BORROW_UNKNOWN_ROOT".to_string(), "'c' has no 'Companies' to borrow from (a borrowed type names the record) — it has: Company".to_string())]);
     assert_eq!(codes("  s: <c-[:Company]->.Nope> = \"Seed\""), ["MOV_BORROW_UNKNOWN_FIELD"]);
 }
 

@@ -443,7 +443,7 @@ impl Checker<'_> {
                 }
             }
             let listed = if available.is_empty() { String::new() } else { format!(" — it has: {}", available.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) };
-            return Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_ROOT, format!("'{graph}' has no '{root}' to borrow from{listed}")));
+            return Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_ROOT, format!("'{graph}' has no '{root}' to borrow from (a borrowed type names the record){listed}")));
         }
         let mut fields: Vec<(&String, &SchemaFieldType)> = readable.into_iter().flat_map(|p| p.iter()).collect();
         for (name, ty) in writable.into_iter().flat_map(|w| w.iter()) {

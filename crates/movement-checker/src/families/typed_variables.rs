@@ -43,12 +43,19 @@ impl Checker<'_> {
                 RValue::Expr { expr } => Some((expr, scope)),
                 _ => None,
             };
-            if let Some(met) = self.meet_declared(Meeting { written, found: got.as_ref(), span }, target, &taker) {
-                if let Met::Refused(refused) = met {
-                    self.push(refused);
+            let got = match self.meet_declared(Meeting { written, found: got.as_ref(), span }, target, &taker) {
+                Some(Met::Typed { refused, typed }) => {
+                    refused.into_iter().for_each(|refused| self.push(refused));
+                    Some(typed)
                 }
-                return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
-            }
+                Some(met) => {
+                    if let Met::Refused(refused) = met {
+                        self.push(refused);
+                    }
+                    return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
+                }
+                None => got,
+            };
             if unvouched_for_a_brand(got.as_ref(), target) {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", got.as_ref()), span);
             } else if let Some(got) = got {
@@ -79,7 +86,9 @@ impl Checker<'_> {
             Some(_) => {}
             None => {
                 if let Some(field) = bound.and_then(|b| b.field.as_ref()) {
-                    self.report(codes::BINDING_TYPE, format!("{expected} {}, a record, but this is {}", describe_position(target), spell_type(field)), span);
+                    let empty = matches!(strip_absent(field), Ty::Record(Some(p)) if matches!(**p, crate::types::position::Position::MaybeEmpty(_)));
+                    let misfit = if is_maybe_absent(Some(field)) || empty { "this may be absent".to_string() } else { format!("this is {}", spell_type(field)) };
+                    self.report(codes::BINDING_TYPE, format!("{expected} {}, a record, but {misfit}", describe_position(target)), span);
                 }
             }
         }
