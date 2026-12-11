@@ -608,7 +608,7 @@ impl Run<'_> {
                 for (aliases, cursor) in &cursors {
                     let at = path_scope(scope, aliases);
                     let gate = match cursor {
-                        Binding::Landed(landed) => crate::traverse::member_gate(step, &landed.position(), &landed.read).map(|g| (g, landed.read.clone())),
+                        Binding::Landed(landed) => crate::traverse::member_gate(step, landed).map(|g| (g, landed.read.clone())),
                         _ => None,
                     };
                     let mut kept = Vec::new();

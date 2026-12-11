@@ -1384,41 +1384,48 @@ pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<F
 ///   capabilities, or is unknown: taken on trust.
 /// - Otherwise only a top level conjunction (one test, or tests joined by
 ///   `AND`) each of whose conjuncts is a comparison of a field of the record
-///   with a value that reads nothing off the record, the operator one the
-///   field declares in `filterOperators`; or an `OR` of such comparisons of
-///   one field by `==` or `CONTAINS` (the shape a module takes as one
-///   `in` or `containsAny`). A `NOT`, any other `OR`, a `?:`, and a conjunct
+///   with a written value, the operator one the field declares in
+///   `filterOperators`. A written value is what reaches the module as
+///   values once the engine has put in what the hop's scope holds (`held`):
+///   a text, number, boolean or date written in the program or held by a
+///   name, or a list of them; never null. A template, a `?:`, arithmetic, a
+///   read off the record and an ambient reach it as expressions, which a
+///   module that applies only the tests it can read ignores. Any `OR` (one
+///   of several values is `IN`, sent as one `in`), a `NOT`, and a conjunct
 ///   of any other shape are the engine's to apply, as modules ignore them.
-pub fn source_applies_where(capability: Option<&EdgeCapability>, filter: &Expression, target: Option<&PositionSchema>) -> bool {
+pub fn source_applies_where(capability: Option<&EdgeCapability>, filter: &Expression, target: Option<&PositionSchema>, held: &dyn Fn(&Expression) -> Option<Sent>) -> bool {
     let Some(capability) = capability else { return true };
     match capability.filter {
         None | Some(PushMode::Bounded) => false,
         Some(PushMode::Native) => match target {
-            Some(target) if target.property_capabilities.is_some() => applies_conjuncts(filter, target),
+            Some(target) if target.property_capabilities.is_some() => applies_conjuncts(filter, target, held),
             _ => true,
         },
     }
 }
 
-fn applies_conjuncts(filter: &Expression, target: &PositionSchema) -> bool {
+/// What the engine sends in place of a leaf of a hop's WHERE that names a
+/// value the hop's scope holds (movement-engine traverse.rs `closed_over`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sent {
+    /// A text, number or boolean.
+    Value,
+    /// A list of them.
+    List,
+}
+
+fn applies_conjuncts(filter: &Expression, target: &PositionSchema, held: &dyn Fn(&Expression) -> Option<Sent>) -> bool {
     match filter {
-        Expression::Logical { op: LogicalOp::And, operands } => operands.iter().all(|o| applies_conjuncts(o, target)),
-        Expression::Logical { op: LogicalOp::Or, operands } => {
-            let each: Option<Vec<(&str, FilterOperator)>> = operands.iter().map(|o| declared_comparison(o, target)).collect();
-            each.is_some_and(|each| {
-                let one_field = each.iter().all(|(field, _)| *field == each[0].0);
-                one_field && each.iter().all(|(_, op)| matches!(op, FilterOperator::Eq | FilterOperator::Contains))
-            })
-        }
-        other => declared_comparison(other, target).is_some(),
+        Expression::Logical { op: LogicalOp::And, operands } => operands.iter().all(|o| applies_conjuncts(o, target, held)),
+        other => declared_comparison(other, target, held),
     }
 }
 
-/// `field <op> value` of the landing's field with the operator it declares,
-/// the value reading nothing off the record: the field and the operator.
-fn declared_comparison<'e>(expr: &'e Expression, target: &PositionSchema) -> Option<(&'e str, FilterOperator)> {
-    let Expression::Compare { op, left, right } = expr else { return None };
-    let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = &**left else { return None };
+/// `field <op> value`: the landing's field with an operator it declares, and
+/// a written value.
+fn declared_comparison(expr: &Expression, target: &PositionSchema, held: &dyn Fn(&Expression) -> Option<Sent>) -> bool {
+    let Expression::Compare { op, left, right } = expr else { return false };
+    let (Expression::Property { property_type_id: field, .. } | Expression::EdgeProperty { property_type_id: field, .. }) = &**left else { return false };
     let declared = target.properties.contains_key(field)
         && target
             .property_capabilities
@@ -1426,7 +1433,21 @@ fn declared_comparison<'e>(expr: &'e Expression, target: &PositionSchema) -> Opt
             .and_then(|caps| caps.get(field))
             .and_then(|c| c.filter_operators.as_ref())
             .is_some_and(|ops| ops.iter().any(|o| filter_op_name(o) == filter_op(*op).0));
-    (declared && crate::families::filter_split::reads_fields(right, target).is_empty()).then_some((field.as_str(), *op))
+    declared && held(left).is_none() && written(right, held, true)
+}
+
+/// Whether `value` reaches the module as a written value (`declared_comparison`),
+/// or, `listed`, as a list of them.
+fn written(value: &Expression, held: &dyn Fn(&Expression) -> Option<Sent>, listed: bool) -> bool {
+    match (held(value), value) {
+        (Some(Sent::Value), _) => true,
+        (Some(Sent::List), _) => listed,
+        (None, Expression::Static { value }) => !matches!(value, movement_parser::lowering::expression::StaticValue::Null),
+        (None, Expression::List { elements }) if listed => {
+            elements.iter().all(|e| matches!(e, movement_parser::lowering::expression::ListElement::Expression(e) if written(e, held, false)))
+        }
+        (None, _) => false,
+    }
 }
 
 fn gate_order(

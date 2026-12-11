@@ -59,15 +59,19 @@ fn item(n: u32) -> Data {
 #[derive(Default)]
 struct Store {
     applies: Option<&'static [(&'static str, &'static str)]>,
+    /// The type the module stamps on the `Boxes` it answers (`Box` unless
+    /// set).
+    box_stamp: Option<&'static str>,
     sent: Vec<Json>,
     logs: Vec<String>,
 }
 
 /// Whether record `n` passes the tests of `where_` this module applies, as
 /// a module does: the top level `AND` conjuncts that compare `A` with a
-/// number or `B` with a text by an operator it applies, and an `OR` of `==`
-/// tests of one field. It ignores any other shape (a `NOT`, an `OR` across
-/// fields, arithmetic): those let every record through.
+/// number (or a list of them, by `in`) or `B` with a text by an operator it
+/// applies, and an `OR` of `==` tests of one field. It ignores any other
+/// shape (a `NOT`, an `OR` across fields, arithmetic, a value it is sent as
+/// an expression): those let every record through.
 fn holds(where_: &Json, n: u32, applies: Option<&[(&str, &str)]>) -> bool {
     let tests = |field: &str, op: &str| match applies {
         Some(tests) => tests.contains(&(field, op)),
@@ -78,7 +82,15 @@ fn holds(where_: &Json, n: u32, applies: Option<&[(&str, &str)]>) -> bool {
         if compare["type"] != "compare" || !tests(field, op) {
             return None;
         }
-        let value = &compare["right"]["value"];
+        let right = &compare["right"];
+        if op == "in" {
+            let values: Option<Vec<f64>> = right["elements"].as_array()?.iter().map(|e| (e["type"] == "static").then(|| e["value"].as_f64()).flatten()).collect();
+            return Some(values?.contains(&f64::from(n)));
+        }
+        if right["type"] != "static" || right["value"].is_null() {
+            return None;
+        }
+        let value = &right["value"];
         Some(match (field, op) {
             ("A", "gte") => f64::from(n) >= value.as_f64().unwrap(),
             ("A", "eq") => f64::from(n) == value.as_f64().unwrap(),
@@ -109,6 +121,11 @@ impl Adapters for Store {
 
     fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
         ready(Ok(match call.method.as_str() {
+            "getRelated" if call.args.get("fieldId").and_then(Data::as_text) == Some("Boxes") => {
+                let stamp = self.box_stamp.unwrap_or("Box");
+                let position = Data::map([("recordType", Data::text(stamp)), ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text("b1"))]))]);
+                AdapterReply::ok(Data::List(vec![Data::map([("position", position)])]))
+            }
             "getRelated" => {
                 let member = |key: &str| call.args.get(key).map(|w| w.to_json()).unwrap_or(Json::Null);
                 let (where_, order_by, limit) = (member("where"), member("orderBy"), member("limit"));
@@ -155,9 +172,14 @@ fn ran_from(root: &str, brackets: &str) -> Store {
     ran_over(root, brackets, catalog("", ""), Store::default())
 }
 
-fn ran_over(root: &str, brackets: &str, catalog: Catalog, mut store: Store) -> Store {
+fn ran_over(root: &str, brackets: &str, catalog: Catalog, store: Store) -> Store {
+    ran_after("", root, brackets, catalog, store)
+}
+
+/// `ran_over`, the function's body opening with `prelude`.
+fn ran_after(prelude: &str, root: &str, brackets: &str, catalog: Catalog, mut store: Store) -> Store {
     let source = format!(
-        "import {{ store }} from adapters\ns = connect store\nfunction m(p: <s-[:Ping]->>) {{\n  {root}-[x:Items {brackets}]-> {{\n    write s-[:Logs]-> {{ Text: x.Id }}\n  }}\n}}\nlisten to s-[:Ping]-> fire m\n"
+        "import {{ store }} from adapters\ns = connect store\nfunction m(p: <s-[:Ping]->>) {{\n{prelude}  {root}-[x:Items {brackets}]-> {{\n    write s-[:Logs]-> {{ Text: x.Id }}\n  }}\n}}\nlisten to s-[:Ping]-> fire m\n"
     );
     let problems: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
     assert_eq!(problems, vec![], "{source}");
@@ -304,13 +326,13 @@ fn the_limit_goes_where_the_gate_finds_the_whole_where_applied() {
     }
 }
 
-/// A native source that applies `A` by `==` and `>=`, and `B` by `==`.
+/// A native source that applies `A` by `==`, `>=` and `IN`, and `B` by `==`.
 fn declaring_a_and_b() -> (Catalog, Store) {
     let catalog = catalog(
         r#", "capability": { "filter": "native", "order": "native", "supportsLimit": true }"#,
-        r#", "propertyCapabilities": { "A": { "filterOperators": ["eq", "gte"], "orderable": true }, "B": { "filterOperators": ["eq"] } }"#,
+        r#", "propertyCapabilities": { "A": { "filterOperators": ["eq", "gte", "in"], "orderable": true }, "B": { "filterOperators": ["eq"] } }"#,
     );
-    (catalog, Store { applies: Some(&[("A", "eq"), ("A", "gte"), ("B", "eq")]), ..Store::default() })
+    (catalog, Store { applies: Some(&[("A", "eq"), ("A", "gte"), ("A", "in"), ("B", "eq")]), ..Store::default() })
 }
 
 /// What a module is sent for `where_` over ten records ordered by `A`, with
@@ -318,8 +340,13 @@ fn declaring_a_and_b() -> (Catalog, Store) {
 /// the source applies the whole WHERE. Returns the limit sent and the
 /// records the walk answered.
 fn limited(where_: &str) -> (Json, Vec<String>, Json) {
+    limited_after("", where_)
+}
+
+/// `limited`, the function's body opening with `prelude`.
+fn limited_after(prelude: &str, where_: &str) -> (Json, Vec<String>, Json) {
     let (catalog, store) = declaring_a_and_b();
-    let store = ran_over("s", &format!("WHERE {where_} ORDER BY x.A LIMIT 3"), catalog, store);
+    let store = ran_after(prelude, "s", &format!("WHERE {where_} ORDER BY x.A LIMIT 3"), catalog, store);
     assert_eq!(store.sent.len(), 1);
     (store.sent[0]["limit"].clone(), store.logs, store.sent[0]["where"].clone())
 }
@@ -341,10 +368,65 @@ fn a_where_a_module_ignores_is_sent_without_the_limit() {
     }
 }
 
-/// An `OR` of `==` on one field the source applies: the limit goes with it.
+/// Any `OR`, even of `==` on one field the source applies, is sent without
+/// the limit: a module may drop an OR it does not read. One of several
+/// values is `IN`, which goes with the limit where the field declares `in`.
 #[test]
-fn an_or_of_equalities_on_one_field_sends_the_limit() {
+fn an_or_is_sent_without_the_limit_and_in_with_it() {
     let (limit, logs, sent) = limited("x.A == 1 OR x.A == 2");
-    assert_eq!((limit, logs), (json!(3.0), vec!["r1".to_string(), "r2".to_string()]));
+    assert_eq!((limit, logs), (Json::Null, vec!["r1".to_string(), "r2".to_string()]));
     assert_eq!(sent["type"], "logical");
+    let (limit, logs, _) = limited("x.A IN [1, 2]");
+    assert_eq!((limit, logs), (json!(3.0), vec!["r1".to_string(), "r2".to_string()]));
+}
+
+/// The limit goes only where every value the WHERE compares with reaches the
+/// module written out, once the engine has put in what the scope holds: a
+/// name holding a text or a list of numbers is; a template, a `?:` and
+/// arithmetic reach the module as expressions it ignores, and a null is a
+/// presence question. Each answers the first three of records 6 to 10.
+#[test]
+fn the_limit_goes_only_with_values_the_module_is_sent_written_out() {
+    let prelude = "  v = \"y\"\n  flag = true\n  k = 5\n  vs = [6, 7, 8, 9]\n";
+    let first_three: Vec<String> = ["r6", "r7", "r8"].map(String::from).to_vec();
+    for (where_, limit) in [
+        ("x.B == v", json!(3.0)),
+        ("x.A IN vs", json!(3.0)),
+        ("x.A IN [6, 7, 8, 9]", json!(3.0)),
+        (r#"x.B == "${v}""#, Json::Null),
+        (r#"x.B == (flag ? v : "none")"#, Json::Null),
+        (r#"x.A >= 2 AND x.B == "${v}""#, Json::Null),
+        ("x.A >= k + 1", Json::Null),
+    ] {
+        let (sent_limit, logs, sent) = limited_after(prelude, where_);
+        assert_eq!((sent_limit, logs), (limit, first_three.clone()), "{where_}");
+        assert!(!sent.is_null(), "{where_}");
+    }
+    let (limit, logs, sent) = limited_after(prelude, "x.B == NULL");
+    assert_eq!((limit, logs), (Json::Null, Vec::<String>::new()));
+    assert!(!sent.is_null());
+}
+
+/// A walk reads a record as the type its edge lands on, whatever the module
+/// stamps on it: the capability of the next hop's edge is the one that type
+/// declares. A `Box` (its `Items` filtered natively, `A` by `>=` only) that
+/// the module stamps `Other` (no `Items` edge at all) is still a `Box`, so a
+/// WHERE that also tests `B` keeps the limit from the module.
+#[test]
+fn the_capability_is_the_one_on_the_type_the_walk_reads_the_record_as() {
+    let catalog = Catalog::from_json(&CATALOG.replace("ITEM_CAPABILITIES", r#", "propertyCapabilities": { "A": { "filterOperators": ["gte"], "orderable": true } }"#).replace("CAPABILITY", "").replace(
+        r#""Log": { "properties": { "Text": "text" }, "edges": {} }"#,
+        r#""Log": { "properties": { "Text": "text" }, "edges": {} },
+      "Box": { "properties": {}, "edges": { "Items": { "target": "Item", "capability": { "filter": "native", "order": "native", "supportsLimit": true } } } },
+      "Other": { "properties": {}, "edges": {} }"#,
+    ).replace(r#""Logs": { "target": "Log" },"#, r#""Logs": { "target": "Log" }, "Boxes": { "target": "Box" },"#))
+    .unwrap();
+    for stamp in ["Box", "Other"] {
+        let store = Store { applies: Some(&[("A", "gte")]), box_stamp: Some(stamp), ..Store::default() };
+        let store = ran_over("s-[b:Boxes]->", DECLARED_AND_NOT, catalog.clone(), store);
+        let sent = &store.sent[0];
+        assert_eq!(sent["where"]["type"], "logical", "{stamp}: {sent}");
+        assert_eq!((&sent["orderBy"], &sent["limit"]), (&order_a(), &Json::Null), "{stamp}");
+        assert_eq!(store.logs, vec!["r6", "r7", "r8"], "{stamp}");
+    }
 }

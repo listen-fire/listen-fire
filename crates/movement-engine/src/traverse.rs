@@ -54,6 +54,7 @@ use crate::executor::join_all;
 use crate::host::{self, Instance, ResolveAdapter, Role};
 use crate::js::{self, Js};
 use crate::order_limit::{self, Substitution};
+use movement_checker::families::walks::Sent;
 use crate::extract::emission::Emission;
 use crate::listen_walk::StopAt;
 use crate::run::{Failure, Flow, Run, Scoped, Stop};
@@ -501,16 +502,18 @@ pub(crate) struct MemberGate {
 
 /// `hopMemberGate`: a record of another member than the one a WHERE
 /// narrowed the hop to is not a match.
-pub(crate) fn member_gate(step: &EdgeStep, origin: &Js, read: &Read) -> Option<MemberGate> {
-    selection(step.expression_filter.as_deref()?, step, origin, read)
+pub(crate) fn member_gate(step: &EdgeStep, origin: &Landed) -> Option<MemberGate> {
+    selection(step.expression_filter.as_deref()?, step, origin)
 }
 
 /// The host's narrowing of the hop when it registered one (`selectedMembers`,
 /// beside the `refinements` the checker typed it by), else the member its
 /// WHERE pins by a literal — the member the checker typed it by either way.
-fn selection(filter: &Expression, step: &EdgeStep, origin: &Js, read: &Read) -> Option<MemberGate> {
-    let schema = read.graph.schema.as_ref()?;
-    let declared = record_type(origin)
+/// The edge is the one declared on the type the walk reads `origin` as.
+fn selection(filter: &Expression, step: &EdgeStep, origin: &Landed) -> Option<MemberGate> {
+    let schema = origin.read.graph.schema.as_ref()?;
+    let declared = origin
+        .read_as()
         .and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| e.target.clone()))
         .or_else(|| schema.collections.get(&step.edge_type_id).map(|c| c.target.clone()))?;
     let key = movement_parser::catalog::helpers::refinement_key(&declared, &serde_json::to_value(filter).expect("an expression is JSON"));
@@ -533,19 +536,26 @@ impl MemberGate {
     }
 }
 
-/// Whether the source applies the whole of the WHERE a hop off `start`
-/// sends it, by what the catalog declares of the edge and its landing, as
-/// the checker's gate reads it (movement-checker walks.rs
+/// Whether the source applies the whole of the WHERE a hop off `from`
+/// sends it, the scope's values put in (`substitutions`), by what the
+/// catalog declares of the edge on the type the walk reads `from` as and of
+/// its landing, as the checker's gate reads it (movement-checker walks.rs
 /// `source_applies_where`): an edge the catalog does not describe is taken
 /// on trust, as the gate says nothing of it.
-fn source_applies_where(start: &Js, step: &EdgeStep, read: &Read, where_: &Expression) -> bool {
-    let Some(schema) = read.graph.schema.as_ref() else { return true };
-    let declared = match record_type(start) {
+fn source_applies_where(from: &Landed, step: &EdgeStep, where_: &Expression, substitutions: &[Substitution<'_>]) -> bool {
+    let Some(schema) = from.read.graph.schema.as_ref() else { return true };
+    let declared = match record_type(&from.position()) {
         Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), &c.target)),
-        _ => surface_type(start, read).and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), &e.target))),
+        _ => from.read_as().and_then(|type_| schema.positions.get(&type_)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), &e.target))),
     };
     let Some((capability, target)) = declared else { return true };
-    movement_checker::families::walks::source_applies_where(capability, where_, schema.positions.get(target))
+    let held = |leaf: &Expression| {
+        substitutions.iter().find(|s| std::ptr::eq(s.leaf, leaf)).map(|s| match s.value {
+            Js::Array(_) => Sent::List,
+            _ => Sent::Value,
+        })
+    };
+    movement_checker::families::walks::source_applies_where(capability, where_, schema.positions.get(target), &held)
 }
 
 /// The read wrapper's `landedSurfaceType`: what a hop off a typed position
@@ -846,11 +856,11 @@ impl Run<'_> {
         for (aliases, cursor) in paths {
             let at = path_scope(scope, aliases);
             let pushdown = if reads_aliases(step, aliases) {
-                self.pushdown_args(&cursor.position(), step, read, &at, span).await?
+                self.pushdown_args(cursor, step, read, &at, span).await?
             } else if let Some(pushdown) = &shared {
                 pushdown.clone()
             } else {
-                let pushdown = self.pushdown_args(&cursor.position(), step, read, &at, span).await?;
+                let pushdown = self.pushdown_args(cursor, step, read, &at, span).await?;
                 shared = Some(pushdown.clone());
                 pushdown
             };
@@ -1066,7 +1076,7 @@ impl Run<'_> {
                 &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
             ));
         }
-        let pushdown = self.pushdown_args(&start.position(), step, &read, scope, span).await?;
+        let pushdown = self.pushdown_args(start, step, &read, scope, span).await?;
         let kept = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
     }
@@ -1074,11 +1084,8 @@ impl Run<'_> {
     /// What one hop's fetch is asked beyond its edge (`hop_pushdown`):
     /// its WHERE closed over the scope, its ORDER BY and LIMIT where they go
     /// with it.
-    async fn pushdown_args(&self, start: &Js, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
+    async fn pushdown_args(&self, from: &Landed, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
         let mut pushdown = order_limit::hop_pushdown(step);
-        if pushdown.where_.is_some_and(|w| !source_applies_where(start, step, read, w)) {
-            pushdown.withhold_limit();
-        }
         // A bare name the scope binds is a variable, not the record's field:
         // a list it holds is the engine's to test (`membership_on_fields`).
         let field = |list: &Expression| match list {
@@ -1095,6 +1102,11 @@ impl Run<'_> {
             pushdown.withhold_where();
             Vec::new()
         });
+        // Decided on what the module is sent: a value the engine could not
+        // put in reaches it as an expression it may ignore.
+        if pushdown.where_.is_some_and(|w| !source_applies_where(from, step, w, &substitutions)) {
+            pushdown.withhold_limit();
+        }
         Ok(pushdown.members(&substitutions))
     }
 
@@ -1109,7 +1121,7 @@ impl Run<'_> {
         // stamps on it (`Landed::declare`), set before its WHERE reads it.
         let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
         let landing = landing.as_deref();
-        let gate = member_gate(step, start, read);
+        let gate = member_gate(step, from);
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let mut kept = Vec::new();
@@ -1218,7 +1230,7 @@ impl Run<'_> {
     pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
         let (start, read) = (&from.position(), &from.read);
         let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
-        let pushdown = self.pushdown_args(start, step, read, scope, span).await?;
+        let pushdown = self.pushdown_args(from, step, read, scope, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let related = self.related_items(start, step, read, args).await?;
