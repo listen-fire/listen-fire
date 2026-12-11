@@ -25,7 +25,7 @@ use crate::diagnostic::{Diagnostic, Severity};
 
 use super::field::*;
 use super::narrowing::{PresenceProof, exists_subject, is_position_terminal, negative_presence_proofs, presence_proofs};
-use super::unions::{join_field_types, join_positions, joined_under, one_record_of};
+use super::unions::{join_field_types, join_positions, joined_arms, joined_under, one_record_of};
 use super::pinned_member::pinned_member;
 use super::union_walk::{MemberOnly, Subject, member_only};
 use super::position::{EdgeLanding, Position, describe_position, edge_landing, edge_landing_describing, position_ref_in, refine_selected, unselected_members, instance_of_ref, lookup_property_type, narrow_present, narrow_present_node, narrow_present_path};
@@ -1532,36 +1532,7 @@ impl<'a> Typing<'a> {
                 if self.refuse_closure_operands(&[(then, then_ty.as_ref()), (else_, else_ty.as_ref())], expr, &format!("chosen by {}", spell_word("IF … THEN … ELSE … END"))) {
                     return (None, vec![condition_ty, then_ty, else_ty]);
                 }
-                let ty = match (&then_ty, &else_ty) {
-                    // An arm that never arrives leaves the other's type.
-                    (Some(Ty::Never), other) | (other, Some(Ty::Never)) => other.clone(),
-                    // `old`, the THEN arm's type where both arms are one, is
-                    // the answer kept where joining changes nothing.
-                    (Some(a), Some(b)) => {
-                        let arms = [a.clone(), b.clone()];
-                        let old = field_type_equals(a, b).then(|| a.clone());
-                        if one_record_of(&arms).is_some() {
-                            self.joined_records(&arms, old)
-                        } else if let (Ty::Absent, record) | (record, Ty::Absent) = (a, b)
-                            && is_record(Some(record))
-                        {
-                            // `c ? r : null` is the record, absent where it may be, as TypeScript's `R | null`.
-                            Some(maybe_absent(record.clone()))
-                        } else if is_record(Some(a)) || is_record(Some(b)) {
-                            // `null` beside a record stays a value that may be one (`may_hold`).
-                            old
-                        } else {
-                            // Values are what either arm may be, as TypeScript's
-                            // `c ? a : b` is `A | B`.
-                            match &old {
-                                Some(_) if is_maybe_absent(Some(a)) == is_maybe_absent(Some(b)) => old,
-                                _ => joined_under(value_union(&arms), old),
-                            }
-                        }
-                    }
-                    _ => None,
-                };
-                (ty, vec![condition_ty, then_ty, else_ty])
+                (joined_arms(then_ty.as_ref(), else_ty.as_ref()), vec![condition_ty, then_ty, else_ty])
             }
             Expression::At { expression, index } => {
                 let inner = self.infer_exact_at(expression, position).as_ref().map(unbranded);

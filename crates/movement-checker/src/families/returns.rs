@@ -14,9 +14,10 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::scope::{Resolution, ScopeId};
 use crate::types::field::{
-    Ty, spell_type, field_assignable, field_type_equals, handle_within, is_maybe_absent, shows_more_handles, spell_held_steps,
-    strip_absent, unvouched_for_a_brand, brand_required_message, HeldWalk,
+    Ty, spell_type, field_assignable, field_type_equals, handle_within, held_record, is_maybe_absent, maybe_absent, shows_more_handles,
+    spell_held_steps, strip_absent, unvouched_for_a_brand, brand_required_message, HeldWalk,
 };
+use crate::types::unions::joined_arms;
 use crate::types::position::{PlaneType, Position, ReturnShape, describe_position, positions_match};
 
 /// One `return`: where it is, and what it hands back.
@@ -74,6 +75,21 @@ fn record_of(position: &Position) -> Ty {
     Ty::record(Some(position.clone()))
 }
 
+/// What one `return` answers, as a value: a written `null` is absent, and a
+/// record that may be absent is one (`maybe_empty`'s value).
+fn answered(returned: &Returned) -> Option<Ty> {
+    if returned.written.as_ref().is_some_and(crate::binding_types::is_written_null) {
+        return Some(Ty::Absent);
+    }
+    let shape = &returned.shape;
+    shape.plane.field.clone().or_else(|| {
+        shape.plane.pos.as_deref().map(|position| match position {
+            Position::MaybeEmpty(of) => maybe_absent(record_of(of)),
+            position => record_of(position),
+        })
+    })
+}
+
 impl Checker<'_> {
     /// `checkBody`: a body's statements, collecting its `return`s.
     pub fn check_body(&mut self, statements: &[Statement], scope: ScopeId, what: String) -> Body {
@@ -95,7 +111,10 @@ impl Checker<'_> {
         self.return_stack.push(collector);
         self.check_statement_list(statements, scope);
         let collector = self.return_stack.pop().expect("the body's own collector");
-        let value = self.close_returns(&collector);
+        // A walk's block that ends without returning adds nothing for that
+        // landing, so only a function's end answers absent.
+        let falls_off = !collector.block && !crate::checker::terminates_with(statements, true);
+        let value = self.close_returns(&collector, falls_off);
         let kept = collector.keeps.map(|keeps| keeps.present).unwrap_or_default();
         Body { returns: collector.returns, value, kept_present: !kept.is_empty() && kept.iter().all(|present| *present) }
     }
@@ -197,9 +216,9 @@ impl Checker<'_> {
 
     /// `closeReturns`: a body's returns as its one value. Returns that
     /// disagree about their plane — a record against a value — are refused;
-    /// returns on one plane take the first's type, and what any of them may
-    /// hold travels with it.
-    fn close_returns(&mut self, collector: &ReturnCollector) -> ReturnShape {
+    /// returns on one plane answer their join, and what any of them may hold
+    /// travels with it.
+    fn close_returns(&mut self, collector: &ReturnCollector, falls_off: bool) -> ReturnShape {
         let Some(first) = collector.returns.first() else { return ReturnShape::default() };
         let first_plane = return_plane(&first.shape);
         for later in &collector.returns[1..] {
@@ -236,12 +255,25 @@ impl Checker<'_> {
             let merged = crate::types::position::one_of_closures(&closures);
             return ReturnShape { returns: true, plane: PlaneType { pos: Some(Box::new(Position::Closure(merged))), field: None }, may_hold: None };
         }
-        if let Some(records) = self.joined_returns(&collector.returns) {
-            return records;
-        }
-        // TypeScript's return type is the union of its returns: the type
-        // stays the first's, and the union travels as a walk input (never a
-        // type, so it is not made canonical), flattened and deduplicated.
+        // The answer is every return joined as `c ? a : b` joins its arms, in
+        // any order: a written `null` is absent, and so is the end of a body
+        // a path can reach without returning.
+        let arms = collector.returns.iter().map(|returned| answered(returned));
+        let fell_off = falls_off.then_some(Some(Ty::Absent));
+        let answer = arms.chain(fell_off).reduce(|a, b| joined_arms(a.as_ref(), b.as_ref())).flatten();
+        let first_arm = return_plane(&first.shape).and(answered(first));
+        let unchanged = |answer: &Ty| first_arm.as_ref().is_some_and(|arm| field_type_equals(arm, answer) && is_maybe_absent(Some(arm)) == is_maybe_absent(Some(answer)));
+        let on_record_plane = collector.returns.iter().any(|returned| returned.shape.plane.pos.is_some() && returned.shape.may_hold.is_none());
+        let plane = match answer {
+            None => PlaneType::default(),
+            Some(answer) if unchanged(&answer) => first.shape.plane.clone(),
+            Some(answer) => match held_record(&answer).filter(|_| on_record_plane) {
+                Some(position) => PlaneType { pos: Some(Box::new(position)), field: None },
+                None => PlaneType { pos: None, field: Some(answer) },
+            },
+        };
+        // What any return may hold travels as a walk input (never a type, so
+        // it is not made canonical), flattened and deduplicated.
         let mut arms: Vec<Ty> = Vec::new();
         fn add(arm: &Ty, arms: &mut Vec<Ty>) {
             if let Ty::Union(members) = arm {
@@ -262,41 +294,8 @@ impl Checker<'_> {
             1 => arms.pop(),
             _ => Some(Ty::Union(Rc::new(arms))),
         };
-        let revealed = may_hold.filter(|held| shows_more_handles(held, first.shape.plane.field.as_ref()));
-        ReturnShape { returns: true, plane: first.shape.plane.clone(), may_hold: revealed }
-    }
-
-    /// `joinedReturns`: returns that each hand back a record are what the
-    /// union rule makes of them, as an IF of them is — one type where they
-    /// are one, keeping what every return vouches for, and a `OneOf` where
-    /// they are not. `None` where a return is no record, or the rule says what the first
-    /// already says.
-    fn joined_returns(&self, returns: &[Returned]) -> Option<ReturnShape> {
-        let first = returns.first()?;
-        if returns.len() < 2 {
-            return None;
-        }
-        let arms: Vec<Ty> = returns
-            .iter()
-            .map(|returned| {
-                let shape = &returned.shape;
-                shape.may_hold.clone().or_else(|| shape.plane.field.clone()).or_else(|| crate::types::field::record_value_of(shape.plane.pos.as_deref()))
-            })
-            .collect::<Option<_>>()?;
-        let joined = crate::types::unions::one_record_of(&arms)?;
-        let Ty::Record(Some(position)) = crate::types::field::strip_absent(&joined) else { return None };
-        let first_arm = &arms[0];
-        let unchanged = matches!(crate::types::field::strip_absent(first_arm), Ty::Record(Some(own)) if Rc::ptr_eq(own, position));
-        let maybe = crate::types::field::is_maybe_absent(Some(&joined));
-        if unchanged && maybe == crate::types::field::is_maybe_absent(Some(first_arm)) {
-            return None;
-        }
-        if first.shape.plane.pos.is_none() || first.shape.may_hold.is_some() {
-            return Some(ReturnShape { returns: true, plane: PlaneType { pos: None, field: Some(joined) }, may_hold: None });
-        }
-        let position = (**position).clone();
-        let position = if maybe && !matches!(position, Position::MaybeEmpty(_)) { Position::MaybeEmpty(Box::new(position)) } else { position };
-        Some(ReturnShape { returns: true, plane: PlaneType { pos: Some(Box::new(position)), field: None }, may_hold: None })
+        let revealed = may_hold.filter(|held| shows_more_handles(held, plane.field.as_ref()));
+        ReturnShape { returns: true, plane, may_hold: revealed }
     }
 
     /// What a closure's call hands back: what it declares, else what its body

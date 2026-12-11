@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use super::field::{Ty, field_type_equals, is_maybe_absent, maybe_absent, strip_absent, value_union};
+use super::field::{Ty, field_type_equals, is_maybe_absent, is_record, maybe_absent, strip_absent, value_union};
 use super::position::{HandleIdentity, HandlePosition, Position, same_instance, same_starting_point};
 
 /// The TypeScript's `===` between a joined answer and a site's old one: the
@@ -35,6 +35,37 @@ pub fn joined_under(joined: Option<Ty>, old: Option<Ty>) -> Option<Ty> {
         return old;
     }
     Some(joined)
+}
+
+/// What a value that is either of two arms is: `c ? a : b`, and a body's
+/// returns. An arm that never arrives leaves the other; records join by the
+/// union rule; `null` beside a record is the record, absent where it may be
+/// (TypeScript's `R | null`); values are what either may be (`A | B`). `a`
+/// itself where joining changes nothing; `None` where an arm is unknown.
+pub fn joined_arms(a: Option<&Ty>, b: Option<&Ty>) -> Option<Ty> {
+    let (a, b) = match (a, b) {
+        (Some(Ty::Never), other) | (other, Some(Ty::Never)) => return other.cloned(),
+        (Some(a), Some(b)) => (a, b),
+        _ => return None,
+    };
+    let arms = [a.clone(), b.clone()];
+    let old = field_type_equals(a, b).then(|| a.clone());
+    if let Some(records) = one_record_of(&arms) {
+        return joined_under(Some(records), old);
+    }
+    if let (Ty::Absent, record) | (record, Ty::Absent) = (a, b)
+        && is_record(Some(record))
+    {
+        return Some(maybe_absent(record.clone()));
+    }
+    // `null` beside a record stays a value that may be one (`may_hold`).
+    if is_record(Some(a)) || is_record(Some(b)) {
+        return old;
+    }
+    match &old {
+        Some(_) if is_maybe_absent(Some(a)) == is_maybe_absent(Some(b)) => old,
+        _ => joined_under(value_union(&arms), old),
+    }
 }
 
 /// `oneRecordOf`: the records `types` may be, as one value. A record nobody
