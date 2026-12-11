@@ -1213,8 +1213,7 @@ impl<'a> Typing<'a> {
         let (is, subject, bare) = scalar.nouns();
         if *lists > 0 {
             let of = "lists of ".repeat(lists - 1);
-            let plural = if bare == "date and time" { "dates and times".to_string() } else { format!("{bare}s") };
-            let message = format!("'{root}' is a list of {of}{plural}, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {plural} came from");
+            let message = format!("'{root}' is a list of {of}{bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from");
             self.report(scalar.code(), message);
             return;
         }

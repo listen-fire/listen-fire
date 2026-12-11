@@ -168,7 +168,7 @@ function \`Process Deal\`(d: <Deal>) { … }
 \`\`\`
 
 - \`<Deal>\` types the parameter directly. A body holds typed fields and nested \`node <name> { … }\` declarations. **The nested name IS the relationship's name** — the callee walks \`d-[c:company]->\`.
-- A field's type is \`<text>\`, \`<number>\`, \`<boolean>\`, \`<date>\`, \`<datetime>\`, \`<file>\`, or \`<json>\` — or borrowed from a system's field: \`Stage: <crm-[:Companies]->.Stage>\`. A field holds its type: write \`Number.toText(n)\` or \`b ? "Yes" : "No"\` into a \`<text>\` field. Add \`| null\` for a field that may be missing; it then reads \`T | absent\` wherever the declaration is used.
+- A field's type is \`<text>\`, \`<number>\`, \`<boolean>\`, \`<date>\`, \`<datetime>\`, \`<file>\`, or \`<json>\` — or borrowed from a system's field: \`Stage: <crm-[:Company]->.Stage>\`. A field holds its type: write \`Number.toText(n)\` or \`b ? "Yes" : "No"\` into a \`<text>\` field. Add \`| null\` for a field that may be missing; it then reads \`T | absent\` wherever the declaration is used.
 - **What fits is decided by structure**, never by the name. Anything carrying \`Title\` and \`Raised\` fits \`<Deal>\`. A nested node never gates the fit, and extra entries are fine.
 - A declaration may say what it, each field and each nested node **is**, in the words an extraction is given: \`node Deal: "each deal in the message" { Title: <text> "its headline"; node company: "the company raising" { … } }\`. Words may interpolate file-scope values bound above the declaration.
 - A declaration is not a place records live: build a \`graph<Deal> { … }\`, or write into a graph's nested node (see *collect-what-you-wrote*).

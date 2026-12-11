@@ -620,7 +620,7 @@ impl ParamOf {
     }
 }
 
-/// A field's type borrowed by path (`<crm-[:Companies]->.Stage>`) as an
+/// A field's type borrowed by path (`<crm-[:Company]->.Stage>`) as an
 /// extraction field's annotation is written to be read: graph, root, field.
 pub(crate) fn borrowed_spelling(reference: &movement_parser::ast::TypeRef) -> Option<String> {
     Some(format!("{}.{}.{}", reference.graph, reference.position.as_deref()?, reference.field.as_deref()?))

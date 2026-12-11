@@ -120,7 +120,7 @@ test('a held value keeps the type it had when the run waited', () => {
   const refused = lf(before, 'resume', olderId);
   assert.equal(refused.code, 1, refused.out);
   assert.match(refused.out, /MOVENG_CHECK/);
-  assert.match(refused.out, /MOV_CALL_ARG_TYPE \(line 18\)/);
+  assert.match(refused.out, /MOV_ENUM_UNKNOWN_VALUE \(line 18\)/);
   assert.deepEqual(companies(before), ['Held'], 'the refused resume wrote nothing more');
 });
 

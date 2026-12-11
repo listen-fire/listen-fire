@@ -4277,7 +4277,7 @@ impl Parser {
     }
 
     /// `s: <Thesis> = …`: a variable's type, written as a parameter's is,
-    /// or a field's type borrowed by path (`<crm-[:Companies]->.Stage>`), as
+    /// or a field's type borrowed by path (`<crm-[:Company]->.Stage>`), as
     /// an extraction field's may be. Consumes nothing where no `: <` follows.
     fn read_variable_type(&mut self, name: &str) -> SResult<Option<ParamTypeRef>> {
         let save = self.pos;
@@ -4302,7 +4302,7 @@ impl Parser {
             let hops_raw = format!("-[:{edge}]->");
             ParamTypeRef::Name(TypeRef { graph, position: Some(edge), hops_raw: Some(hops_raw), field: Some(field), span: self.span_from(start) })
         } else {
-            self.read_param_type(name, Some(&format!("for the variable '{name}' (e.g. <text>, or a field's type by path, <crm-[:Companies]->.Stage>)")))?
+            self.read_param_type(name, Some(&format!("for the variable '{name}' (e.g. <text>, or a field's type by path, <crm-[:Company]->.Stage>)")))?
         };
         self.skip_inline_ws();
         Ok(Some(type_))

@@ -1865,7 +1865,7 @@ mod tests {
         assert!(writes_externally(&call("createRecord")));
         assert!(writes_externally(&call("ensureEventSubscription")));
         assert!(!writes_externally(&call("getFieldValue")));
-        assert!(!writes_externally(&json!({ "family": "llm", "method": "client.call", "args": { "method": "createRecord" } })));
+        assert!(!writes_externally(&json!({ "family": "llm", "method": "extractCall.call", "args": { "method": "createRecord" } })));
     }
 
     #[tokio::test(start_paused = true)]

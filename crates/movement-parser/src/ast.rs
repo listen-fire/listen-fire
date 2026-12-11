@@ -54,7 +54,7 @@ pub struct TypeRef {
     pub position: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hops_raw: Option<String>,
-    /// A field's type borrowed by path, `<crm-[:Companies]->.Stage>`: the
+    /// A field's type borrowed by path, `<crm-[:Company]->.Stage>`: the
     /// field read off the records the address lands on. Only a variable's
     /// type is written so.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -67,7 +67,7 @@ export interface TypeRef {
    */
   hopsRaw?: string;
   /**
-   * A field's type borrowed by path — `<crm-[:Companies]->.Stage>` stores
+   * A field's type borrowed by path — `<crm-[:Company]->.Stage>` stores
    * `graph: 'crm'`, `hopsRaw: '-[:Companies]->'`, `position: 'Companies'` and
    * `field: 'Stage'`: the field read off the records the address lands on.
    * Only a variable's type is written so.
