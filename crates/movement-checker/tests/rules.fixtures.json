@@ -1377,7 +1377,6 @@
     "MOV_DELETE_NOT_DECLARED 11:5-11:13 'n' is note, and its system does not declare that it can delete one — 'delete' is checked against the system's own promise ('deletable' on the type it describes). Change the record instead ('write n { … }'), or delete it in a system that can.",
     "MOV_DELETE_NOT_RECORD 14:3-14:11 'v' is text — 'delete' removes one record a system stores. Delete a record you walked to or wrote ('delete r' inside 'crm-[r:Companies]-> { … }', or 'rec = write …' then 'delete rec').",
     "MOV_DELETE_NOT_RECORD 16:3-16:16 'people' is person[], which may hold something other than one record — 'delete' removes one record a system stores. Delete a record you walked to or wrote ('delete r' inside 'crm-[r:Companies]-> { … }', or 'rec = write …' then 'delete rec').",
-    "MOV_DELETE_NOT_RECORD 18:3-18:11 'w' is a value that may hold something other than one record — 'delete' removes one record a system stores. Delete a record you walked to or wrote ('delete r' inside 'crm-[r:Companies]-> { … }', or 'rec = write …' then 'delete rec').",
     "MOV_EXTRACT_KEYWORD_RETIRED 19:7-23:4 the extraction keyword ('extract from […] { … }') is retired — an extraction is the call over a declared node shape: 'extract(content, Shape)' for each record the content holds, 'extractOne(content, Shape)' for the one it describes. The fix declares this tree as 'node DShape' and writes 'd = extractOne(content, DShape)': the one record the keyword's result was, its fields read off it and its nodes walked from it as before. Review it before applying: the record may be absent where the keyword's result never was (a field read off it then needs a fallback), an untyped field becomes <text>, and the model is asked through the call's prompt (see handbook: front#extraction)",
     "MOV_DELETE_NOT_RECORD 24:3-24:11 'd' is the extract result, an extracted node — a transient graph the extraction built, which nothing stores — 'delete' removes one record a system stores. Delete a record you walked to or wrote ('delete r' inside 'crm-[r:Companies]-> { … }', or 'rec = write …' then 'delete rec').",
     "MOV_DELETE_NOT_RECORD 26:5-26:13 'k' is the extracted node 'co', an extracted node — a transient graph the extraction built, which nothing stores — 'delete' removes one record a system stores. Delete a record you walked to or wrote ('delete r' inside 'crm-[r:Companies]-> { … }', or 'rec = write …' then 'delete rec').",
@@ -1730,7 +1729,7 @@
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\nimport { summarise, relay, tag, ocr, score } from plugins\n\ncrm = connect attio using crm_cred\nfunction m() {\n  org = write crm-[:companies]-> { name: \"Acme Inc.\" }\n  f = File.from(\"contents\", \"text\")\n  c = first(crm-[:companies]->)\n  s = summarise(c)\n}",
    "expected": [
     "MOV_FOLD_NEEDS_ORDER 9:7-9:32 first takes the first of a sequence, and 'companies' comes back in no particular order — so there is no first. If you mean the one that matched, write only(…) — it answers that one and fails the run if there turns out to be more than one. Order the hop (`-[:companies ORDER BY `…` DESC]->`), or reach for a relationship the source keeps in order.",
-    "MOV_CALL_ARG_TYPE 10:17-10:18 'summarise' takes every field of the record it is given as 'data', and this is company | null, whose fields are read from its system one at a time. Pass a dict of the fields it needs ('data: { name: r.name, … }')"
+    "MOV_CALL_ARG_TYPE 10:17-10:18 'summarise' takes every field of the record it is given as 'data', and this is company, whose fields are read from its system one at a time. Pass a dict of the fields it needs ('data: { name: r.name, … }')"
    ]
   },
   {
@@ -2231,7 +2230,7 @@
    "snapshot": "opaque",
    "source": "import { attio, sheets } from adapters\nimport { summarise, relay, shout } from plugins\nsrc = connect attio\nsink = connect sheets\n\nnode Entry {\n  name: <text>\n  tag: <text>\n}\nfunction first_company(go: <src>) {\n  return first(src-[c:companies ORDER BY c.name]->)\n}\nfunction run2(go: <src>) {\n  s = summarise(first_company(go))\n  write sink-[:rows]-> { v: s }\n}\n",
    "expected": [
-    "MOV_CALL_ARG_TYPE 14:17-14:34 'summarise' takes every field of the record it is given as 'data', and this is company | null, whose fields are read from its system one at a time. Pass a dict of the fields it needs ('data: { name: r.name, … }')",
+    "MOV_CALL_ARG_TYPE 14:17-14:34 'summarise' takes every field of the record it is given as 'data', and this is company, whose fields are read from its system one at a time. Pass a dict of the fields it needs ('data: { name: r.name, … }')",
     "MOV_LISTEN_MISSING 10:1-10:1 'first_company' has no listener, so nothing dispatches it — add a listen statement, e.g. listen to src-[:…]-> fire first_company",
     "MOV_LISTEN_MISSING 13:1-13:1 'run2' has no listener, so nothing dispatches it — add a listen statement, e.g. listen to src-[:…]-> fire run2"
    ]

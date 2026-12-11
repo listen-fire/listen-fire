@@ -92,8 +92,15 @@ impl Ty {
         Ty::List { of: Rc::new(of), unordered: false }
     }
 
+    /// A record held as a value. A value says it may be absent once, with
+    /// the outer `MaybeAbsent`: a maybe-empty position (the record plane's
+    /// spelling) becomes that wrapper here, so a name and the same
+    /// expression written inline are one type.
     pub fn record(position: Option<Position>) -> Ty {
-        Ty::Record(position.map(Rc::new))
+        match position {
+            Some(Position::MaybeEmpty(of)) => maybe_absent(Ty::record(Some(*of))),
+            position => Ty::Record(position.map(Rc::new)),
+        }
     }
 
     pub fn is_absent_literal(&self) -> bool {
@@ -1440,9 +1447,22 @@ pub fn mixes_record_with_value(ty: Option<&Ty>) -> bool {
 
 /// `recordValueOf`: a position held as a value.
 pub fn record_value_of(position: Option<&Position>) -> Option<Ty> {
-    let position = position?;
-    let record = Ty::record(Some(position.clone()));
-    Some(if matches!(position, Position::MaybeEmpty(_)) { maybe_absent(record) } else { record })
+    position.map(|position| Ty::record(Some(position.clone())))
+}
+
+/// The record a value holds, on the record plane, and whether it may be
+/// absent (a maybe-empty position): the one reading every destination that
+/// takes a record (a typed variable, a return, an argument) holds a value's
+/// type to. `None` where the value is no record anyone can name.
+pub fn held_record(ty: &Ty) -> Option<Position> {
+    match ty {
+        Ty::Record(Some(position)) => Some((**position).clone()),
+        Ty::MaybeAbsent(of) => match &**of {
+            Ty::Record(Some(position)) => Some(Position::MaybeEmpty(Box::new((**position).clone()))),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 // ── Equality and fit ──

@@ -134,12 +134,14 @@ fn a_field_written_set_if_empty_is_judged_as_a_required_one() {
     assert_eq!(codes("  o = only(c-[:Companies]->)\n  write c-[:Companies]-> { Name: \"x\", Stage ?: o?.Stage }"), CLEAN);
 }
 
-/// Item 5: a record that may be absent, declared one that cannot, says so.
+/// Item 5: a record that may be absent, declared one that cannot, says so;
+/// filled (`o ?? co`), it is the record.
 #[test]
 fn a_record_that_may_be_absent_says_so() {
-    let found = inside("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o ?? co");
+    let found = inside("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o");
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].1.contains("may be absent"), "{found:#?}");
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o ?? co"), CLEAN);
 }
 
 /// Item 6: the hint to compare is given only for a value one compares.
@@ -167,9 +169,9 @@ fn a_borrowed_type_names_the_record() {
 /// so as a typed variable does, and `<json>` still takes a written `null`.
 #[test]
 fn a_returned_record_that_may_be_absent_says_so() {
-    let found = found(&format!("function g({PARAMS}): <c-[:Companies]->> {{\n  o = only(c-[:Companies]->)\n  return o ?? co\n}}\n"));
+    let found = found(&format!("function g({PARAMS}): <c-[:Companies]->> {{\n  o = only(c-[:Companies]->)\n  return o\n}}\n"));
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert!(found[0].1.contains("a record, but this may be absent"), "{found:#?}");
+    assert!(found[0].1.contains("but this value may be absent"), "{found:#?}");
     assert_eq!(returned("json", "null"), CLEAN);
     assert_eq!(codes("  j: <json> = null"), CLEAN);
 }
@@ -256,6 +258,10 @@ fn a_join_of_records_never_absent_fits_the_record() {
         assert_eq!(codes_of(&joined(&format!("  v = {value}\n  w: <c-[:Companies]->> = v"))), CLEAN, "held by a name: {value}");
         assert_eq!(codes_of(&joined_return(value)), CLEAN, "return {value}");
     }
+    let held = "  o = only(c-[:Companies]->)\n";
+    assert_eq!(codes_of(&joined(&format!("{held}  w: <c-[:Companies]->> = o ?? a"))), CLEAN, "o ?? a");
+    assert_eq!(codes_of(&joined(&format!("{held}  v = o ?? a\n  w: <c-[:Companies]->> = v"))), CLEAN, "held by a name: o ?? a");
+    assert_eq!(codes_of(&found(&format!("function g({JOIN}): <c-[:Companies]->> {{\n{held}  return o ?? a\n}}\n"))), CLEAN, "return o ?? a");
 }
 
 /// Item 3, round 3: a join that may be absent says so; a join of another
@@ -264,11 +270,11 @@ fn a_join_of_records_never_absent_fits_the_record() {
 fn a_join_of_records_that_may_be_absent_or_differ_says_which() {
     for found in [
         joined("  w: <c-[:Companies]->> = flag ? a : only(c-[:Companies]->)"),
-        joined("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o ?? a"),
+        joined("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = flag ? a : o"),
         joined_return("flag ? a : only(c-[:Companies]->)"),
     ] {
         assert_eq!(found.len(), 1, "{found:#?}");
-        assert!(found[0].1.contains("a record, but this may be absent"), "{found:#?}");
+        assert!(found[0].1.contains("but this may be absent") || found[0].1.contains("but this value may be absent"), "{found:#?}");
     }
     for found in [joined("  w: <c-[:Companies]->> = flag ? d : d"), joined_return("flag ? d : d")] {
         assert_eq!(found.len(), 1, "{found:#?}");

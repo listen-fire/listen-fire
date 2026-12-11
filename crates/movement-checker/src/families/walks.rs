@@ -2260,11 +2260,7 @@ impl crate::checker::Checker<'_> {
         let Resolution::Found(id) = self.scopes.resolve(scope, name) else { return };
         let mut symbol = self.scopes.symbol(id).clone();
         if symbol.types.field.is_some() {
-            let record = match &position {
-                Position::MaybeEmpty(of) => crate::types::field::maybe_absent(Ty::record(Some((**of).clone()))),
-                other => Ty::record(Some(other.clone())),
-            };
-            symbol.types.field = Some(record);
+            symbol.types.field = Some(Ty::record(Some(position.clone())));
         }
         symbol.types.pos = Some(position);
         let narrowed = self.scopes.add_symbol(symbol);

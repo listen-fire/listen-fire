@@ -1542,6 +1542,11 @@ impl<'a> Typing<'a> {
                         let old = field_type_equals(a, b).then(|| a.clone());
                         if one_record_of(&arms).is_some() {
                             self.joined_records(&arms, old)
+                        } else if let (Ty::Absent, record) | (record, Ty::Absent) = (a, b)
+                            && is_record(Some(record))
+                        {
+                            // `c ? r : null` is the record, absent where it may be, as TypeScript's `R | null`.
+                            Some(maybe_absent(record.clone()))
                         } else if is_record(Some(a)) || is_record(Some(b)) {
                             // `null` beside a record stays a value that may be one (`may_hold`).
                             old

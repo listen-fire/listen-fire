@@ -98,15 +98,13 @@ fn a_fallback_behind_an_optional_read_fits_a_typed_variable() {
     assert_eq!(codes("  o = only(c-[:Companies]->)\n  s: <S> = o?.Stage ?? \"Bogus\""), ["MOV_ENUM_UNKNOWN_VALUE"]);
 }
 
-/// The second gap the merge found, pinned and left: `o ?? co`, a record
-/// that may be absent with one that never is, is typed as one that may be
-/// absent wherever it is written, a name with no declared type included
-/// (`v = o ?? co` is `Company | null`). It is how `??` types records, not
-/// how a declared type meets it; when that is fixed both lines are clean.
+/// The second gap the merge found: `o ?? co`, a record that may be absent
+/// with one that never is, is the record, never absent, held in a name or
+/// written inline (`v = o ?? co` is `Company`), as TypeScript types `??`.
 #[test]
-fn a_fallback_to_a_record_never_absent_is_typed_as_one_that_may_be() {
-    assert_eq!(codes("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o ?? co"), ["MOV_BINDING_TYPE"]);
-    assert_eq!(codes("  o = only(c-[:Companies]->)\n  v = o ?? co\n  w: <c-[:Companies]->> = v"), ["MOV_BINDING_TYPE"]);
+fn a_fallback_to_a_record_never_absent_is_the_record() {
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o ?? co"), CLEAN);
+    assert_eq!(codes("  o = only(c-[:Companies]->)\n  v = o ?? co\n  w: <c-[:Companies]->> = v"), CLEAN);
 }
 
 /// I2: a value that is a call is judged by what it answers, under the
