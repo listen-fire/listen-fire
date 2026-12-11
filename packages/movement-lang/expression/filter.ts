@@ -40,8 +40,8 @@ export interface FilterScope {
 /**
  * The Expression kinds this pure unit evaluates. Anything outside the set is
  * impure (needs the adapter, the LLM, the KG, or a traversal) and stays on the
- * engine's async evaluator. The checker (chunk 6) and adapters consult
- * `isPurePredicate` so the three never disagree about what's pushable.
+ * engine's async evaluator. The checker and hosts consult `isPurePredicate`
+ * to tell whether the engine hands a hop's WHERE to the module.
  */
 const PURE_KINDS: ReadonlySet<Expression['type']> = new Set<Expression['type']>([
   'static',

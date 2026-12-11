@@ -169,7 +169,7 @@ export interface EdgeStep {
      * The ORDER BY key: an EXPRESSION over the element the hop lands on,
      * evaluated once per element before the sort. A bare property of the
      * landed record (`ORDER BY \`Added At\``) is the degenerate case and the
-     * only one an adapter can be asked to sort by (`hopPushdown`); a short
+     * only one a module can be asked to sort by; a short
      * path through the hop's own alias (`ORDER BY e-[:Signal]->.\`Discovered
      * At\``) is ordered by the engine.
      *

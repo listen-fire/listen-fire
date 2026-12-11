@@ -1,11 +1,9 @@
-// Shared, low-dependency ORDER BY / LIMIT evaluation — the first slice of the
-// reusable filter unit (plan: 2026-06-15-adapter-capability-contract). Pure
-// sorting/slicing over a yielded set; the only impurity (reading an item's
-// order key) is INJECTED via `options.value`, so this stays free of engine, KG,
-// adapter, and AI dependencies. The engine uses it for in-engine values; local
-// adapters can import it to self-service ordering/limiting over a bounded set.
+// Shared, low-dependency ORDER BY / LIMIT evaluation. Pure sorting/slicing over
+// a yielded set; the only impurity (reading an item's order key) is INJECTED
+// via `options.value`, so this stays free of engine, KG, adapter, and AI
+// dependencies. What a walk hands to a module is decided by the Rust engine,
+// not here.
 
-import { isPurePredicate } from './filter';
 import type { EdgeCapability, EdgeStep, Expression, NaturalOrder } from './types';
 
 /** Total order for ORDER BY keys: numbers numerically, else lexicographically;
@@ -120,51 +118,4 @@ export async function applyHopOrderLimit<T>(
     result = result.slice(0, cardinality.limit);
   }
   return result;
-}
-
-/**
- * What ONE hop pushes to the adapter for its fetch — the WHERE (only when
- * pure), the ORDER BY the bracket names, and the LIMIT. Every walker builds
- * its adapter call from this, so a hop fetches the same way wherever it is
- * written: at the head of a block, inside an expression, or inside EXISTS.
- *
- * Pushing is an OPTIMISATION, never the guarantee: an adapter may honour any,
- * all or none of it, and each walker still post-filters, then sorts and slices
- * through `applyHopOrderLimit` over whatever came back. The one rule an adapter
- * must keep is the contract on `limit` (see `GetRelatedInput.limit`): a limit
- * may only be honoured alongside the sort it came with.
- */
-export function hopPushdown(step: Pick<EdgeStep, 'cardinality' | 'expressionFilter'>): {
-  where?: Expression;
-  orderBy?: { fieldId: string; direction: 'asc' | 'desc' };
-  limit?: number;
-} {
-  // An IMPURE WHERE (an `AI()`, a sub-traversal) can't cross the seam — no
-  // adapter can evaluate it — so it stays entirely with the engine's
-  // post-filter. The checker gates those to bounded edges.
-  const where =
-    step.expressionFilter !== undefined && isPurePredicate(step.expressionFilter)
-      ? step.expressionFilter
-      : undefined;
-  // A key that is not a bare property of the landed record cannot cross the
-  // seam — the adapter has no such column to sort by — so the sort stays here,
-  // and with it the LIMIT: a truncated fetch followed by an engine sort would
-  // answer the wrong records (`GetRelatedInput.limit`'s contract, D1).
-  const orderKey = hopOrderKey(step.cardinality);
-  const orderProperty = orderKeyProperty(orderKey);
-  const pushesOrder = orderKey === undefined || orderProperty !== undefined;
-  return {
-    ...(where !== undefined ? { where } : {}),
-    ...(orderProperty !== undefined
-      ? {
-          orderBy: {
-            fieldId: orderProperty,
-            direction: step.cardinality?.orderDirection ?? 'asc',
-          },
-        }
-      : {}),
-    ...(pushesOrder && step.cardinality?.limit !== undefined
-      ? { limit: step.cardinality.limit }
-      : {}),
-  };
 }
