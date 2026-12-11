@@ -45,6 +45,8 @@ Below `values`, no data from the event or a connected system is in the trace at 
 | `warning` | `message`, but for `RUN_PAUSED_COST_CAP` | `code` |
 | `gate`, `block`, `chunks` | nothing | everything |
 
+A 0.17 engine never writes an `ai` entry. The kind stays in the contract so that runs recorded by earlier releases can still be read.
+
 ## Places and addresses
 
 ```ts
