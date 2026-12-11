@@ -13,7 +13,7 @@ use movement_parser::ast::{ClosureExpression, ParamTypeRef, RValue, ReturnStatem
 use crate::checker::Checker;
 use crate::codes;
 use crate::scope::{Resolution, ScopeId};
-use crate::types::field::{Ty, field_type_equals, held_record, is_maybe_absent, may_be_absent, maybe_absent, shows_more_handles};
+use crate::types::field::{Ty, field_type_equals, held_record, is_maybe_absent, may_be_absent, shows_more_handles};
 use crate::types::unions::joined_arms;
 use crate::types::position::{PlaneType, Position, ReturnShape};
 
@@ -68,21 +68,9 @@ fn return_plane(shape: &ReturnShape) -> Option<bool> {
     shape.plane.field.as_ref().filter(|field| !matches!(field, Ty::Absent)).map(|_| false)
 }
 
-/// `recordOf`.
-fn record_of(position: &Position) -> Ty {
-    Ty::record(Some(position.clone()))
-}
-
-/// What one `return` answers, as a value: a written `null` is absent, and a
-/// record that may be absent is one (`maybe_empty`'s value).
+/// What one `return` answers, as a value.
 fn answered(returned: &Returned) -> Option<Ty> {
-    let shape = &returned.shape;
-    shape.plane.field.clone().or_else(|| {
-        shape.plane.pos.as_deref().map(|position| match position {
-            Position::MaybeEmpty(of) => maybe_absent(record_of(of)),
-            position => record_of(position),
-        })
-    })
+    crate::binding_types::value_of_plane(returned.shape.plane.pos.as_deref(), returned.shape.plane.field.as_ref())
 }
 
 impl Checker<'_> {
@@ -172,7 +160,7 @@ impl Checker<'_> {
         let types = &self.scopes.symbol(id).types;
         Some(match (&types.pos, &types.field) {
             (None, Some(field)) => !may_be_absent(field),
-            _ => crate::binding_types::symbol_position(types).is_some_and(|position| !matches!(position, Position::MaybeEmpty(_))),
+            _ => crate::binding_types::held_record_of(types.pos.as_ref(), types.field.as_ref()).is_some_and(|position| !matches!(position, Position::MaybeEmpty(_))),
         })
     }
 
@@ -334,7 +322,7 @@ impl Checker<'_> {
         let span = returned.span;
         let shape = &returned.shape;
         if let Some(target) = &declared.field {
-            let value = shape.plane.field.clone().or_else(|| shape.plane.pos.as_deref().map(crate::types::field::value_of_record));
+            let value = answered(returned);
             let written = returned.written.as_ref().map(|slot| (slot, returned.scope));
             let handing = crate::families::fit::Handing { value, may_hold: shape.may_hold.as_ref(), written, this: taker.this().to_string(), span };
             self.fit_value(handing, target, taker);

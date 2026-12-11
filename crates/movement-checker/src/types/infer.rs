@@ -1210,7 +1210,7 @@ impl<'a> Typing<'a> {
         if *lists > 0 {
             let of = "lists of ".repeat(lists - 1);
             let message = format!("'{root}' is a list of {of}{bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from");
-            self.report(scalar.code(), message);
+            self.report(codes::TEXT_HAS_NO_FIELDS, message);
             return;
         }
         // A nested call's staged value (`Text.upper(t).x`) has no name to show.
@@ -1219,7 +1219,7 @@ impl<'a> Typing<'a> {
         } else {
             format!("'{root}' is {is}, and {subject} has no fields — '{field}' is not something it holds. Use the {bare} itself ('{root}'), or read '{field}' off the record the {bare} came from")
         };
-        self.report(scalar.code(), message);
+        self.report(codes::TEXT_HAS_NO_FIELDS, message);
     }
 
     /// `subject` is the read's text up to the member (`d`, `d.a`).
@@ -2204,15 +2204,6 @@ impl FieldlessScalar {
             FieldlessScalar::Date => ("a date", "a date", "date"),
             FieldlessScalar::Datetime => ("a date and time", "a date and time", "date and time"),
             FieldlessScalar::File => ("a file", "a file", "file"),
-        }
-    }
-
-    /// Text, numbers and true/false values keep the code they had before
-    /// 0.17; the others were read untyped, so their refusal is new.
-    fn code(self) -> &'static str {
-        match self {
-            FieldlessScalar::Text | FieldlessScalar::Number | FieldlessScalar::Boolean => codes::TEXT_HAS_NO_FIELDS,
-            FieldlessScalar::Date | FieldlessScalar::Datetime | FieldlessScalar::File => codes::VALUE_HAS_NO_FIELDS,
         }
     }
 }

@@ -1,6 +1,6 @@
 //! A field read off a value that has no fields is refused, whatever holds the
-//! value: a date, a date and time or a file (`MOV_VALUE_HAS_NO_FIELDS`), as
-//! text, a number and a true/false value are (`MOV_TEXT_HAS_NO_FIELDS`), and a
+//! value: a date, a date and time or a file, as text, a number and a
+//! true/false value are, under the one code `MOV_TEXT_HAS_NO_FIELDS`, and a
 //! list whose members are such values, at any depth. Until 0.17 a date's read
 //! checked clean and was silently untyped. A field read across a list of
 //! records, and a field read off a JSON value or a value the checker cannot
@@ -62,24 +62,24 @@ fn a_field_read_off_a_date_a_date_and_time_or_a_file_is_refused() {
         // would not make the read one.
         ("", "  by = List.keyBy([@current_date], (n) => \"k\")\n  y = by.key.foo"),
     ] {
-        assert_eq!(codes(params, body), ["MOV_VALUE_HAS_NO_FIELDS"], "({params}) {body}");
+        assert_eq!(codes(params, body), ["MOV_TEXT_HAS_NO_FIELDS"], "({params}) {body}");
     }
 }
 
 #[test]
 fn a_field_read_off_a_list_whose_members_have_no_fields_is_refused() {
     for (params, body, code) in [
-        ("d: <date[]>", "  y = d.foo", "MOV_VALUE_HAS_NO_FIELDS"),
-        ("d: <datetime[]>", "  y = d.foo", "MOV_VALUE_HAS_NO_FIELDS"),
-        ("d: <file[]>", "  y = d.foo", "MOV_VALUE_HAS_NO_FIELDS"),
-        (X, "  b = x.Dates\n  y = b.foo", "MOV_VALUE_HAS_NO_FIELDS"),
-        (X, "  y = x.Dates.foo", "MOV_VALUE_HAS_NO_FIELDS"),
-        ("", "  ds = map([1], (n) => @current_date)\n  y = ds.foo", "MOV_VALUE_HAS_NO_FIELDS"),
-        ("d: <{ a: date[] }>", "  y = d.a.foo", "MOV_VALUE_HAS_NO_FIELDS"),
+        ("d: <date[]>", "  y = d.foo", "MOV_TEXT_HAS_NO_FIELDS"),
+        ("d: <datetime[]>", "  y = d.foo", "MOV_TEXT_HAS_NO_FIELDS"),
+        ("d: <file[]>", "  y = d.foo", "MOV_TEXT_HAS_NO_FIELDS"),
+        (X, "  b = x.Dates\n  y = b.foo", "MOV_TEXT_HAS_NO_FIELDS"),
+        (X, "  y = x.Dates.foo", "MOV_TEXT_HAS_NO_FIELDS"),
+        ("", "  ds = map([1], (n) => @current_date)\n  y = ds.foo", "MOV_TEXT_HAS_NO_FIELDS"),
+        ("d: <{ a: date[] }>", "  y = d.a.foo", "MOV_TEXT_HAS_NO_FIELDS"),
         // A list of lists: its members' members have no fields either.
         ("d: <number[][]>", "  y = d.foo", "MOV_TEXT_HAS_NO_FIELDS"),
         (X, "  b = co-[:Monsters]->.Tags\n  y = b.foo", "MOV_TEXT_HAS_NO_FIELDS"),
-        (X, "  b = co-[:Monsters]->.Born\n  y = b.foo", "MOV_VALUE_HAS_NO_FIELDS"),
+        (X, "  b = co-[:Monsters]->.Born\n  y = b.foo", "MOV_TEXT_HAS_NO_FIELDS"),
         // Text and numbers behind a record's member, and a list field read on.
         ("d: <{ a: text }>", "  y = d.a.foo", "MOV_TEXT_HAS_NO_FIELDS"),
         ("d: <{ a: number[] }>", "  y = d.a.foo", "MOV_TEXT_HAS_NO_FIELDS"),
@@ -95,14 +95,14 @@ fn the_refusal_says_what_the_value_is_and_where_the_field_is() {
     assert_eq!(
         told("d: <date>", "  y = d.foo"),
         [(
-            "MOV_VALUE_HAS_NO_FIELDS".to_string(),
+            "MOV_TEXT_HAS_NO_FIELDS".to_string(),
             "'d' is a date, and a date has no fields — 'foo' is not something it holds. Use the date itself ('d'), or read 'foo' off the record the date came from".to_string()
         )]
     );
     assert_eq!(
         told("d: <datetime[]>", "  y = d.foo"),
         [(
-            "MOV_VALUE_HAS_NO_FIELDS".to_string(),
+            "MOV_TEXT_HAS_NO_FIELDS".to_string(),
             "'d' is a list of date and times, and a date and time has no fields — 'foo' is not something its members hold. Use the members themselves ('d'), or read 'foo' off the records the date and times came from".to_string()
         )]
     );
@@ -116,7 +116,7 @@ fn the_refusal_says_what_the_value_is_and_where_the_field_is() {
     assert_eq!(
         told(X, "  y = x.Born.foo"),
         [(
-            "MOV_VALUE_HAS_NO_FIELDS".to_string(),
+            "MOV_TEXT_HAS_NO_FIELDS".to_string(),
             "'x.Born' is a date, and a date has no fields — 'foo' is not something it holds. Use the date itself ('x.Born'), or read 'foo' off the record the date came from".to_string()
         )]
     );

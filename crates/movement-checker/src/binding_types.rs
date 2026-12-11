@@ -145,7 +145,7 @@ impl Checker<'_> {
                         // (`x = flag ? only(walk) : null`) has no position of its own: its walk
                         // starts where the record it may hold does, absent until proved present.
                         let held = || symbol.types.may_hold.as_ref().and_then(crate::types::infer::absent_record_position);
-                        let Some(position) = symbol_position(&symbol.types).and_then(|p| narrow_present_node(&p)).or_else(|| held().filter(|_| symbol.types.pos.is_none())) else { continue };
+                        let Some(position) = held_record_of(symbol.types.pos.as_ref(), symbol.types.field.as_ref()).and_then(|p| narrow_present_node(&p)).or_else(|| held().filter(|_| symbol.types.pos.is_none())) else { continue };
                         narrowed.types.pos = Some(position);
                     }
                 }
@@ -561,11 +561,7 @@ impl Checker<'_> {
 /// what a condition or a function's answer may hold (`x = flag ? only(walk) : null`),
 /// the record it may hold, absent until proved present.
 pub(crate) fn symbol_walk_position(types: &SymbolTypes) -> Option<Position> {
-    symbol_position(types).or_else(|| types.may_hold.as_ref().and_then(crate::types::infer::absent_record_position).map(|p| Position::MaybeEmpty(Box::new(p))))
-}
-
-pub(crate) fn symbol_position(types: &SymbolTypes) -> Option<Position> {
-    held_record_of(types.pos.as_ref(), types.field.as_ref())
+    held_record_of(types.pos.as_ref(), types.field.as_ref()).or_else(|| types.may_hold.as_ref().and_then(crate::types::infer::absent_record_position).map(|p| Position::MaybeEmpty(Box::new(p))))
 }
 
 /// The record a value holds, and whether it may be absent: its record plane
@@ -575,6 +571,12 @@ pub(crate) fn symbol_position(types: &SymbolTypes) -> Option<Position> {
 /// inline meet a destination alike.
 pub(crate) fn held_record_of(pos: Option<&Position>, field: Option<&Ty>) -> Option<Position> {
     pos.cloned().or_else(|| field.and_then(crate::types::field::held_record))
+}
+
+/// The value a name or a `return` hands over, on whichever plane it is:
+/// its value type, else its record as a value (`value_of_record`).
+pub(crate) fn value_of_plane(pos: Option<&Position>, field: Option<&Ty>) -> Option<Ty> {
+    field.cloned().or_else(|| pos.map(crate::types::field::value_of_record))
 }
 
 /// `planeOfReturn` for a traversal-headed block: what each walk of the body

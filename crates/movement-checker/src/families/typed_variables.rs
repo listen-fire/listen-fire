@@ -10,7 +10,6 @@ use crate::checker::Checker;
 use crate::families::fit::Handing;
 use crate::families::plain_text::{Place, Taker};
 use crate::scope::ScopeId;
-use crate::types::field::value_of_record;
 use crate::types::scope_env::SymbolTypes;
 
 impl Checker<'_> {
@@ -42,7 +41,7 @@ impl Checker<'_> {
         };
         let may_hold = bound.and_then(|b| b.may_hold.as_ref());
         if let Some(target) = &declared.field {
-            let value = bound.and_then(|b| b.field.clone().or_else(|| b.pos.as_ref().map(value_of_record)));
+            let value = bound.and_then(|b| crate::binding_types::value_of_plane(b.pos.as_ref(), b.field.as_ref()));
             self.fit_value(Handing { value, may_hold, written, this: taker.this().to_string(), span }, target, &taker);
             return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
         }

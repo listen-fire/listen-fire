@@ -732,7 +732,7 @@ impl Checker<'_> {
         if element.is_some_and(is_plain_value) && key_reads_off_member(&op.r#fn) {
             // This says it of the key; the read's own refusal (a field off
             // text) would say it twice.
-            self.diagnostics.retain(|d| ![codes::TEXT_HAS_NO_FIELDS, codes::VALUE_HAS_NO_FIELDS].contains(&d.code.as_str()) || !within(d));
+            self.diagnostics.retain(|d| d.code != codes::TEXT_HAS_NO_FIELDS || !within(d));
             self.report(
                 codes::SORT_KEY_ON_SCALAR,
                 format!("{sort} reads this key off each member, and these members are plain values — there is nothing to read it from. Order them by themselves: `{sort}(…)` or `{sort}(…, {{ order: \"desc\" }})`."),
@@ -896,14 +896,14 @@ impl Checker<'_> {
             if let Some(param_ty) = &param.plane.field {
                 // A parameter that took the member's own type fits it, but for what it may hold.
                 if *written {
-                    self.check_value_arg_fit_at(&fit, param_ty, ty, may_hold.filter(|_| record.is_none()), span);
+                    self.check_value_arg_fit(&fit, param_ty, ty, (may_hold.filter(|_| record.is_none()), None, span));
                 } else if record.is_none() {
                     self.refuse_maybe_record_for_value(&fit, param_ty, ty, may_hold, span);
                 }
                 continue;
             }
             if let Some(param_pos) = param.plane.pos.as_deref().filter(|_| *written) {
-                self.check_call_arg_fit_at(&fit, record.as_ref(), param_pos, span);
+                self.check_call_arg_fit(&fit, record.as_ref(), param_pos, span);
             }
         }
     }

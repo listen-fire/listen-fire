@@ -32,6 +32,7 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::families::names::spell_name;
+use crate::families::systems::static_string_literal_of;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::slots::{expression_of_slot, is_bare_ident};
 use crate::types::field::{
@@ -1865,14 +1866,6 @@ fn edges_off_handle(handle: &HandlePosition) -> Option<JsMap<EdgeSchema>> {
     match &handle.edges {
         Some(edges) => Some(edges.clone()),
         None => handle.position.as_ref().and_then(|p| handle.instance.schema.positions.get(p)).map(|schema| schema.edges.clone()),
-    }
-}
-
-/// `staticStringLiteralOf`: the value of a slot that is one string literal.
-fn static_string_literal_of(slot: &movement_parser::ast::ExprSlot) -> Option<String> {
-    match expression_of_slot(slot).ok()? {
-        Expression::Static { value: StaticValue::String(value) } => Some(value),
-        _ => None,
     }
 }
 

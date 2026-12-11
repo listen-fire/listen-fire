@@ -195,3 +195,16 @@ fn a_boolean_or_a_date_is_no_choice() {
 fn a_mixed_conditional_is_said_once() {
     assert_eq!(codes("  write c-[:Companies]-> { Stage: flag ? \"Bogus\" : t }").len(), 1);
 }
+
+/// The written choice is judged after the shared meeting with a declared
+/// option because an option set a module keeps open (`Source` lists "Web"
+/// and may hold more) reaches it: the meeting lets text through to an open
+/// set, and only this check says a written choice is not among the known
+/// ones, as a warning. A typed variable borrowing the field's type is the
+/// one place it reaches: a parameter or a return cannot borrow a field's
+/// type, and a named type of choices is closed.
+#[test]
+fn a_written_choice_an_open_set_does_not_list_is_warned_of() {
+    assert_eq!(codes("  v: <c-[:Company]->.Source> = \"Zzz\""), ["MOV_VALUE_UNLISTED"]);
+    assert_eq!(codes("  v: <c-[:Company]->.Source> = \"Web\""), CLEAN);
+}

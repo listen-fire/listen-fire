@@ -121,25 +121,6 @@ pub(crate) fn describe_arg_place(fit: &ArgFit) -> String {
     }
 }
 
-/// Where a value argument is written, what it may hold where its type
-/// cannot say, and the argument as written with the scope it is written in.
-#[derive(Clone, Copy)]
-struct ValueArg<'a> {
-    span: Span,
-    may_hold: Option<&'a Ty>,
-    slot: Option<(&'a ExprSlot, ScopeId)>,
-}
-
-impl ValueArg<'_> {
-    fn at(span: Span) -> Self {
-        ValueArg { span, may_hold: None, slot: None }
-    }
-}
-
-fn record_of(position: Position) -> Ty {
-    Ty::record(Some(position))
-}
-
 /// `stringLiteralOf`.
 pub(crate) fn string_literal_of(expr: Option<&Expression>) -> Option<&str> {
     match expr {
@@ -248,9 +229,9 @@ impl Checker<'_> {
                 let body = self.check_closure_as(closure, scope, None, &label, supplied);
                 // Held to the parameter's type with what its body hands back.
                 let returns = self.closure_returns(closure, body.value, scope);
-                let value = self.closure_type(closure, scope).map(|c| record_of(Position::Closure(crate::types::position::ClosureType { returns, ..c })));
+                let value = self.closure_type(closure, scope).map(|c| Ty::record(Some(Position::Closure(crate::types::position::ClosureType { returns, ..c }))));
                 if let Some(param) = fit.field_type() {
-                    self.check_value_arg_fit(fit, param, value.as_ref(), ValueArg::at(*span));
+                    self.check_value_arg_fit(fit, param, value.as_ref(), (None, None, *span));
                 } else if let Some(param) = fit.pos_type() {
                     self.report(
                         codes::CALL_ARG_TYPE,
@@ -343,7 +324,7 @@ impl Checker<'_> {
     fn fit_handed(&mut self, fit: &ArgFit, handed: &Handed, slot: Option<(&ExprSlot, ScopeId)>, (written, span): (&str, Span)) -> Option<Handed> {
         if let Some(param) = fit.field_type() {
             let value = handed.record.as_ref().map(crate::types::field::value_of_record).or_else(|| handed.value.clone());
-            self.check_value_arg_fit(fit, param, value.as_ref(), ValueArg { span, may_hold: handed.may_hold.as_ref(), slot });
+            self.check_value_arg_fit(fit, param, value.as_ref(), (handed.may_hold.as_ref(), slot, span));
         } else if let Some(param) = fit.pos_type() {
             self.fit_record_value((handed.record.as_ref(), handed.value.as_ref(), handed.may_hold.as_ref()), param, &taker(fit), (written, span));
             let in_hand = handed.record.clone().or_else(|| crate::types::field::record_in(handed.value.as_ref()).flatten());
@@ -430,7 +411,8 @@ impl Checker<'_> {
             return None;
         }
         let Resolution::Found(id) = self.scopes.resolve(scope, trimmed) else { return None };
-        crate::binding_types::symbol_position(&self.scopes.symbol(id).types)
+        let types = &self.scopes.symbol(id).types;
+        crate::binding_types::held_record_of(types.pos.as_ref(), types.field.as_ref())
     }
 
     /// What a value an op hands its function may hold, against the
@@ -440,19 +422,11 @@ impl Checker<'_> {
         self.fit_may_hold(&handing, param, &taker(fit));
     }
 
-    /// `checkValueArgFit` for a value no author wrote (a member an op hands its function).
-    pub(crate) fn check_value_arg_fit_at(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, may_hold: Option<&Ty>, span: Span) {
-        self.check_value_arg_fit(fit, param_ty, arg_ty, ValueArg { span, may_hold, slot: None });
-    }
-
-    /// `checkCallArgFit` for a record no author wrote.
-    pub(crate) fn check_call_arg_fit_at(&mut self, fit: &ArgFit, arg: Option<&Position>, param: &Position, span: Span) {
-        self.check_call_arg_fit(fit, arg, Some(param), span);
-    }
-
-    /// `checkValueArgFit`: a value argument against a value parameter.
-    fn check_value_arg_fit(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, options: ValueArg) {
-        let handing = Handing { value: arg_ty.cloned(), may_hold: options.may_hold, written: options.slot, this: argument_words(fit), span: options.span };
+    /// `checkValueArgFit`: a value argument against a value parameter: what
+    /// it may hold where its type cannot say, and the argument as written
+    /// with the scope it is written in (`None` where no author wrote it).
+    pub(crate) fn check_value_arg_fit(&mut self, fit: &ArgFit, param_ty: &Ty, arg_ty: Option<&Ty>, (may_hold, slot, span): (Option<&Ty>, Option<(&ExprSlot, ScopeId)>, Span)) {
+        let handing = Handing { value: arg_ty.cloned(), may_hold, written: slot, this: argument_words(fit), span };
         self.fit_value(handing, param_ty, &taker(fit));
     }
 
@@ -470,9 +444,10 @@ impl Checker<'_> {
         true
     }
 
-    /// `checkCallArgFit`: the argument's record against the parameter's position.
-    fn check_call_arg_fit(&mut self, fit: &ArgFit, arg: Option<&Position>, param: Option<&Position>, span: Span) {
-        let (Some(arg), Some(param)) = (arg, param) else { return };
+    /// `checkCallArgFit`: a record no author wrote (a member an op hands its
+    /// function) against the parameter's position.
+    pub(crate) fn check_call_arg_fit(&mut self, fit: &ArgFit, arg: Option<&Position>, param: &Position, span: Span) {
+        let Some(arg) = arg else { return };
         self.fit_record_value((Some(arg), None, None), param, &taker(fit), ("", span));
     }
 }

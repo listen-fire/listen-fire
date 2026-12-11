@@ -92,7 +92,7 @@ fn the_fields_with_no_record_are_refused_where_they_were() {
         [
             ("text", "MOV_TEXT_HAS_NO_FIELDS"),
             ("a number", "MOV_TEXT_HAS_NO_FIELDS"),
-            ("a date", "MOV_VALUE_HAS_NO_FIELDS"),
+            ("a date", "MOV_TEXT_HAS_NO_FIELDS"),
             ("a boolean", "MOV_TEXT_HAS_NO_FIELDS"),
             ("a list", "MOV_TEXT_HAS_NO_FIELDS"),
             ("an option", "MOV_TEXT_HAS_NO_FIELDS"),

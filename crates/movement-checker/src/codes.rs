@@ -367,11 +367,10 @@ pub const UNREACHABLE_BRANCH: &str = "MOV_UNREACHABLE_BRANCH";
 pub const DICT_KEY_NOT_TEXT: &str = "MOV_DICT_KEY_NOT_TEXT";
 pub const DICT_KEY_MAY_BE_ABSENT: &str = "MOV_DICT_KEY_MAY_BE_ABSENT";
 pub const DICT_UNKNOWN_KEY: &str = "MOV_DICT_UNKNOWN_KEY";
+/// A field read off a value that has none (`t.foo`, `d.foo`): text, a
+/// number, a true/false value, a date, a date and time or a file, or a list
+/// of them. The name is older than the dates and files (0.17).
 pub const TEXT_HAS_NO_FIELDS: &str = "MOV_TEXT_HAS_NO_FIELDS";
-/// A field read off a date, a date and time or a file, or off a list of
-/// them (`d.foo`): `MOV_TEXT_HAS_NO_FIELDS`'s neighbour. Since 0.17; before,
-/// the read checked clean and was untyped.
-pub const VALUE_HAS_NO_FIELDS: &str = "MOV_VALUE_HAS_NO_FIELDS";
 pub const LANGUAGE_VERSION_UNSUPPORTED: &str = "MOV_LANGUAGE_VERSION_UNSUPPORTED";
 // MOV_LANGUAGE_VERSION_DEPRECATED is retired: a pin is read or refused, and a
 // deprecation is the CHANGELOG's to announce.
