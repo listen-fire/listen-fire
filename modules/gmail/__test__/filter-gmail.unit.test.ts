@@ -5,7 +5,7 @@
 
 import type { Expression } from 'engine-contracts/expression/expression';
 
-import { gmailQueryFromWhere } from '../filter';
+import { appliesWhereExactly, gmailQueryFromWhere } from '../filter';
 import { describeGmailType } from '../schema';
 import { GMAIL_MESSAGE_TYPE_ID } from '../types';
 
@@ -97,5 +97,28 @@ describe('gmailQueryFromWhere over the address fields', () => {
     }
     for (const name of ['From Address', 'To Addresses', 'Cc Addresses']) expect(by(name)?.description).toContain('lower case');
     for (const name of ['From', 'To', 'Cc']) expect(by(name)?.description).toContain(`${name} Address`);
+  });
+});
+
+// Gmail's word search answers wider than `==`, `IN` and a membership, but for
+// an order (`m.Subject > "M"`) it would answer only the messages holding the
+// word M: narrower than the engine's own test. Such a comparison is not sent,
+// and the search does not stop at a LIMIT.
+describe('gmailQueryFromWhere over an order on a text field', () => {
+  const ordered = (op: 'gt' | 'gte' | 'lt' | 'lte', name: string, value: string): Expression => ({ type: 'compare', op, left: field(name), right: text(value) });
+
+  for (const name of ['Subject', 'From', 'Labels']) {
+    for (const op of ['gt', 'gte', 'lt', 'lte'] as const) {
+      it(`leaves ${name} ${op} to the engine, and takes no LIMIT`, () => {
+        expect(gmailQueryFromWhere(ordered(op, name, 'M'))).toBeUndefined();
+        expect(appliesWhereExactly(ordered(op, name, 'M'))).toBe(false);
+      });
+    }
+  }
+
+  it('sends the rest of an AND that holds one', () => {
+    const where: Expression = { type: 'logical', op: 'and', operands: [ordered('gt', 'Subject', 'M'), compare('contains', field('Labels'), text('Deals'))] };
+    expect(gmailQueryFromWhere(where)).toBe('label:Deals');
+    expect(appliesWhereExactly(where)).toBe(false);
   });
 });

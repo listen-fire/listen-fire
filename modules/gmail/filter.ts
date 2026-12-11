@@ -96,6 +96,14 @@ function conjunctsOf(where: Expression | undefined): Conjunct[] {
 
 const has = (conjunct: Conjunct, ...names: string[]): boolean => names.includes(conjunct.field);
 
+/**
+ * Whether a word search answers at least every message the conjunct keeps:
+ * `==`, `IN` and a membership do. An order (`m.Subject > "M"`) does not — the
+ * search for the word M would miss "Zebra" — so it is the engine's alone.
+ */
+const wordSearchable = (conjunct: Conjunct): boolean =>
+  conjunct.op === 'eq' || conjunct.op === 'in' || conjunct.op === 'contains';
+
 /** A Gmail search term. A value with a space has to be quoted or Gmail reads the
  *  second word as its own term. */
 function term(operator: string, value: string): string {
@@ -180,7 +188,7 @@ export function gmailQueryFromWhere(where: Expression | undefined): string | und
       continue;
     }
     if (has(conjunct, 'subject', 'Subject')) {
-      const pushed = anyOf('subject', stringsOf(conjunct.value) ?? []);
+      const pushed = wordSearchable(conjunct) ? anyOf('subject', stringsOf(conjunct.value) ?? []) : undefined;
       if (pushed) terms.push(pushed);
       continue;
     }
@@ -191,7 +199,7 @@ export function gmailQueryFromWhere(where: Expression | undefined): string | und
       continue;
     }
     if (has(conjunct, 'from', 'From')) {
-      const pushed = anyOf('from', stringsOf(conjunct.value) ?? []);
+      const pushed = wordSearchable(conjunct) ? anyOf('from', stringsOf(conjunct.value) ?? []) : undefined;
       if (pushed) terms.push(pushed);
       continue;
     }
@@ -206,7 +214,7 @@ export function gmailQueryFromWhere(where: Expression | undefined): string | und
       continue;
     }
     if (has(conjunct, 'labels', 'Labels')) {
-      const pushed = anyOf('label', stringsOf(conjunct.value) ?? []);
+      const pushed = wordSearchable(conjunct) ? anyOf('label', stringsOf(conjunct.value) ?? []) : undefined;
       if (pushed) terms.push(pushed);
       continue;
     }
