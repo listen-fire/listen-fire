@@ -402,7 +402,7 @@ impl Checker<'_> {
             return;
         }
         let Some(target) = declared.pos.as_deref() else { return };
-        let Some(source) = shape.plane.pos.as_deref() else {
+        let Some(source) = shape.plane.pos.as_deref().or_else(|| joined_record(shape.plane.field.as_ref())) else {
             if let Some(field) = &shape.plane.field {
                 let empty = matches!(strip_absent(field), Ty::Record(Some(p)) if matches!(**p, Position::MaybeEmpty(_)));
                 let misfit = if is_maybe_absent(Some(field)) || empty { "this may be absent".to_string() } else { format!("this returns {}", spell_type(field)) };
@@ -463,4 +463,14 @@ pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap
         }
     }
     None
+}
+
+/// The record a join of records (`a ?? b`, `flag ? a : b`) is held as: a
+/// record value, where a name holds the record itself. None where it may be
+/// absent, which its refusal says.
+pub(crate) fn joined_record(field: Option<&Ty>) -> Option<&Position> {
+    match field? {
+        Ty::Record(Some(p)) if !matches!(**p, Position::MaybeEmpty(_)) => Some(p),
+        _ => None,
+    }
 }

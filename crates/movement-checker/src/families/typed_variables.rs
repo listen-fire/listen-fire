@@ -79,7 +79,7 @@ impl Checker<'_> {
             return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
         }
         let target = declared.pos.as_deref()?;
-        match bound.and_then(|b| b.pos.as_ref()) {
+        match bound.and_then(|b| b.pos.as_ref().or_else(|| crate::families::returns::joined_record(b.field.as_ref()))) {
             Some(source) if positions_match(source, target) == Some(false) => {
                 self.report(codes::BINDING_TYPE, format!("{expected} {}, but this is {}", describe_position(target), describe_position(source)), span);
             }

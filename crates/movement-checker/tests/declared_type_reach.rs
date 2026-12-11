@@ -231,3 +231,43 @@ fn a_member_of_the_wrong_plain_type_is_refused() {
     assert_eq!(codes_of(&with_calls("  r: <{ n: number }> = { n: pickT(t) }")), ["MOV_BINDING_TYPE"]);
     assert_eq!(codes_of(&returned_with_calls("{ n: number }", "{ n: pickT(t) }")), ["MOV_RETURN_TYPE"]);
 }
+
+const JOIN: &str = "flag: <boolean>, a: <c-[:Companies]->>, b: <c-[:Companies]->>, d: <c-[:Deals]->>";
+
+fn joined(lines: &str) -> Vec<(String, String)> {
+    found(&format!("function m({JOIN}) {{\n{lines}\n}}\n"))
+}
+
+fn joined_return(value: &str) -> Vec<(String, String)> {
+    found(&format!("function g({JOIN}): <c-[:Companies]->> {{\n  return {value}\n}}\n"))
+}
+
+/// Item 3, round 3: a join of two records that are never absent is held as
+/// the record it is (a record value, where a name holds the record itself),
+/// and fits the same declared record, in a typed variable and a return.
+#[test]
+fn a_join_of_records_never_absent_fits_the_record() {
+    for value in ["a ?? b", "flag ? a : b", "only(c-[:Companies]->) ?? a"] {
+        assert_eq!(codes_of(&joined(&format!("  w: <c-[:Companies]->> = {value}"))), CLEAN, "{value}");
+        assert_eq!(codes_of(&joined(&format!("  v = {value}\n  w: <c-[:Companies]->> = v"))), CLEAN, "held by a name: {value}");
+        assert_eq!(codes_of(&joined_return(value)), CLEAN, "return {value}");
+    }
+}
+
+/// Item 3, round 3: a join that may be absent says so; a join of another
+/// record names it.
+#[test]
+fn a_join_of_records_that_may_be_absent_or_differ_says_which() {
+    for found in [
+        joined("  w: <c-[:Companies]->> = flag ? a : only(c-[:Companies]->)"),
+        joined("  o = only(c-[:Companies]->)\n  w: <c-[:Companies]->> = o ?? a"),
+        joined_return("flag ? a : only(c-[:Companies]->)"),
+    ] {
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].1.contains("a record, but this may be absent"), "{found:#?}");
+    }
+    for found in [joined("  w: <c-[:Companies]->> = flag ? d : d"), joined_return("flag ? d : d")] {
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(found[0].1.contains("Deal") && !found[0].1.contains("but this is Company") && !found[0].1.contains("returns Company"), "{found:#?}");
+    }
+}
