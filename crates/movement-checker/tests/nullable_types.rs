@@ -266,3 +266,17 @@ fn a_call_s_record_that_may_be_absent_handed_straight_on_is_not_judged() {
     assert_eq!(codes("  frec(hr())"), CLEAN);
     assert_eq!(codes("  frec(only(c-[:Companies]->))"), CLEAN);
 }
+
+/// The forms the 0.17 guide and the changelog show, as written there.
+#[test]
+fn the_guide_s_examples_check_clean() {
+    let source = "import { crm as crm_module } from adapters\ncrm = connect crm_module\n\
+function findScore(name: <text>): <number | null> {\n  if (name == \"Acme\") { return 42 }\n  return null\n}\n\
+function m() {\n  score = findScore(\"Initech\") ?? 0\n  company = write crm-[:Companies]-> { Name: \"x\" }\n  was: <crm-[:Companies]-> | null> = company-[:@old]->\n}\n";
+    let catalog = CatalogSnapshot::load(CRM).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let found: Vec<(String, String)> = check_source(source, &catalog, options).unwrap().into_iter().filter(|d| d.code != "MOV_LISTEN_MISSING").map(|d| (d.code, d.message)).collect();
+    assert_eq!(found, []);
+    let refused = check_source(&source.replace("<crm-[:Companies]-> | null> = company-[:@old]->", "<crm-[:Companies]->> = null"), &catalog, options).unwrap();
+    assert_eq!(refused.iter().filter(|d| d.code != "MOV_LISTEN_MISSING").map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BINDING_TYPE"]);
+}

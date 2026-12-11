@@ -331,7 +331,7 @@ A choice is written inline, or held by a name whose type says so. The checker do
 | `Founded: t` into a date field | refused (`MOV_DATE_PLAIN_TEXT`): `Founded: Date.parse(t) ?? @current_date`, or `Founded ?: Date.parse(t)`; a date and time is `DateTime.toDate(a)` |
 | `Stage: "Seed"`, `Stage: other.Stage`, `Stage: flag ? "Seed" : "Series A"`, `Founded: "2026-01-01"` | clean |
 
-- A variable declares its type as a parameter does, or borrows a field's by path, naming the record as an extraction field does. The record is named as the catalog lists it, not the edge: `Company` in this guide's examples, `Companies` in Attio's catalog. For example: `s: <Thesis> = …` (with `type Thesis = <"Hot" | "Warm">`), `stage: <crm-[:Company]->.Stage> = …`. The value must fit the type (`MOV_BINDING_TYPE` otherwise), and the name has the type. A variable's type cannot say the value may be absent: fill it first (`x ?? …`).
+- A variable declares its type as a parameter does, or borrows a field's by path, naming the record as an extraction field does. The record is named as the catalog lists it, not the edge: `Company` in this guide's examples, `Companies` in Attio's catalog. For example: `s: <Thesis> = …` (with `type Thesis = <"Hot" | "Warm">`), `stage: <crm-[:Company]->.Stage> = …`. The value must fit the type (`MOV_BINDING_TYPE` otherwise), and the name has the type. A declared type says the value may be absent with `| null` as its last member, on a parameter, a return or a typed variable: `<number | null>`, `<Thesis | null>`, `<crm-[:Companies]-> | null>`, as TypeScript's `number | null`. Such a value is read as any value that may be absent is: `x ?? 0`, `if (x != null) { … }`, `x?.Name`. A list takes no `| null` (an empty list is the absent list, section 8), nor does a record type written out in full: its keys say `key?:`.
 - Written choices fit wherever a type is declared: a write's field, a typed variable, a typed parameter's argument (`f(flag ? "Seed" : "Series A")`) and a `return` under a declared return type, of a function or a closure (`function pick(flag: <boolean>): <Stage> { return flag ? "Seed" : "Series A" }`, with `type Stage = <"Seed" | "Series A">`). They fit through `? :`, `??`, parentheses and list literals, nested ones included.
 - A written choice inside a record literal fits the member's declared type, in the same four places:
 
@@ -340,7 +340,15 @@ A choice is written inline, or held by a name whose type says so. The checker do
   f({ stage: "Seed" })   # f(r: <{ stage: Stage }>)
   ```
 - One fit holds in all four places: a value fits an option when every value it can hold is among the choices, in any order. An option with fewer choices fits; one with a choice the type lacks is refused, naming the choice (`MOV_ENUM_UNKNOWN_VALUE`).
-- A written `null` no longer fits a declared type that cannot be absent, in a typed variable (`s: <Stage> = null`, `MOV_BINDING_TYPE`), an argument to a typed parameter (`f(null)` where the parameter is `<number>`, `MOV_CALL_ARG_TYPE`) and a `return` under a declared return type (`MOV_RETURN_TYPE`). A value that may be absent was already refused there; `<json>` still takes `null`. Leave the variable untyped, or do not pass `null`.
+- A written `null` no longer fits a declared type that cannot be absent, in a typed variable (`s: <Stage> = null`, `MOV_BINDING_TYPE`), an argument to a typed parameter (`f(null)` where the parameter is `<number>`, `MOV_CALL_ARG_TYPE`) and a `return` under a declared return type (`MOV_RETURN_TYPE`). A record type takes it no more than a value type does (`w: <crm-[:Companies]->> = null`). A value that may be absent was already refused there; `<json>` still takes `null`. Each refusal names both remedies: fill the value (`x ?? …`), or declare the type as one that may be absent:
+
+  ```
+  function findScore(name: <text>): <number | null> {
+    if (name == "Acme") { return 42 }
+    return null
+  }
+  score = findScore("Initech") ?? 0
+  ```
 - Plain text given a typed parameter or returned under a declared option or date type, written or the answer of a call, is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
 - A written text in a write's date field stays clean. A typed variable, an argument or a `return` under `<date>` takes no written text, as in 0.16: write `Date.parse("2026-01-01") ?? …`, or pass a date.
 - A written number fits only where its text is a choice (`Rating: 3` where the choices are "1", "2", "3"); one that is no choice is named as a written text is.
@@ -385,6 +393,7 @@ In 0.16 the record before a write (`company-[:@old]->`) was read as a walk over 
 
 - `upgrade` rewrites none of these, `?.` included: write the 0.17 form by hand, and the refusal holds the pin. A read off a name that holds the record (`was.Stage`) is the one exception: it gets `?.` unasked, as a read off any name that may be absent does (section 10).
 - `company-[:@old]->?.Stage` answers what `company-[:@old]->.Stage` answered in 0.16: the value, or nothing.
+- A typed variable holds the old record when its type says it may be absent: `was: <crm-[:Companies]-> | null> = company-[:@old]->`.
 - A walk off a handle whose type the catalog does not describe (a type known only by what is written to it) still holds many.
 - The record before a write crosses no wire: the engine answers it from the handle, and a parked run saves it as before.
 
