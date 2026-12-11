@@ -1477,7 +1477,7 @@ fn gate_order(
         }
         return;
     };
-    let natural = cap.natural_order.as_ref().is_some_and(|n| {
+    let natural = cap.natural_order.as_ref().is_some_and(|n| { // the engine's `early_stop` (traverse.rs) must agree with this match
         n.field == *field
             && matches!(
                 (n.direction, direction),

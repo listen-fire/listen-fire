@@ -139,7 +139,7 @@ impl Run<'_> {
 /// does not hold, each counted once. A record an earlier path landed on
 /// takes no room, so converging paths never stop a fetch short; nor does one
 /// of another member of a union than `hop` watches, which the walk drops.
-/// A run's own walk stops where its LIMIT is met (`StopAt::kept`): no hop of
+/// A run's own walk stops where its LIMIT is met (`StopAt::records`): no hop of
 /// a plan, nothing seen before.
 #[derive(Clone, Copy)]
 pub(crate) struct StopAt<'a> {
@@ -150,7 +150,7 @@ pub(crate) struct StopAt<'a> {
 
 impl StopAt<'_> {
     /// Once a fetch has kept `n` records.
-    pub(crate) fn kept(n: usize) -> StopAt<'static> {
+    pub(crate) fn records(n: usize) -> StopAt<'static> {
         static NONE_SEEN: BTreeSet<String> = BTreeSet::new();
         StopAt { more: n, seen: &NONE_SEEN, hop: None }
     }

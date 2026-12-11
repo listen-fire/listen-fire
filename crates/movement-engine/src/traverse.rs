@@ -38,7 +38,7 @@
 //! where it stands: the iterations before it keep their writes, the rest
 //! never run.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -579,14 +579,21 @@ fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceS
 ///   them, are the N the engine would answer after reading everything. With
 ///   no ORDER BY the engine keeps the module's order. With one, it must name
 ///   the edge's declared natural order, field and direction (the checker's
-///   `gate_order` reads the same declaration), over a field the module and
-///   the engine order alike: a number, a date or a date and time, never
-///   absent (the engine puts an empty key last whatever the direction).
-///   Never text: a vendor may sort text by rules the engine does not share.
+///   `gate_order` decides the same question for its gate and must agree with
+///   this), over a field the module and the engine order alike: a number
+///   that is never absent (the engine puts an empty key last whatever the
+///   direction). Never text: a vendor may sort text by rules the engine does
+///   not share. Never a date: the engine compares one as text, a module by
+///   instant, and the two disagree on `…:00.5Z` against `…:00Z`.
+/// - the edge declares no count (`holds`): the check that fails a run on a
+///   second record (`edge_count::enforce`) must see every record.
 fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
     let cardinality = step.cardinality.as_ref()?;
     let limit = cardinality.limit?.0;
-    if !paged || !(limit.is_finite() && limit >= 0.0) {
+    if !paged || !(limit.is_finite() && limit >= 0.0 && limit.fract() == 0.0) {
+        return None;
+    }
+    if crate::edge_count::declared(from.read.graph.schema.as_ref(), from.read_as().as_deref(), step).is_some() {
         return None;
     }
     let Some(key) = cardinality.order_by.as_deref() else { return Some(limit as usize) };
@@ -597,7 +604,7 @@ fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
         Some(OrderDirection::Desc) => Direction::Desc,
         Some(OrderDirection::Asc) | None => Direction::Asc,
     };
-    let ordered_alike = matches!(schema.positions.get(target)?.properties.get(field)?, FieldType::Scalar(Scalar::Number | Scalar::Date | Scalar::Datetime));
+    let ordered_alike = matches!(schema.positions.get(target)?.properties.get(field)?, FieldType::Scalar(Scalar::Number));
     (natural.field == field && natural.direction == direction && ordered_alike).then_some(limit as usize)
 }
 
@@ -637,10 +644,10 @@ impl Run<'_> {
     /// (`x = … { return … }`), the iterations' returned values are `x`.
     pub(crate) async fn block(&self, block: &TraversalBlock, binding_name: Option<&str>, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         let entry = self.entry_at(&format!("{path}/block/head")).await?;
-        let paged_before = self.pages_read.get();
-        let iterations = self.head_iterations(&block.head, scope).await?;
+        let read = Cell::new(0);
+        let iterations = self.head_iterations_counting(&block.head, scope, &read).await?;
         // Under a recording option only: without one the trace is as it was.
-        let pages = Some(self.pages_read.get() - paged_before).filter(|pages| *pages > 0 && self.recorder.level().is_some());
+        let pages = Some(read.get()).filter(|pages| *pages > 0 && self.recorder.level().is_some());
         if entry.is_some() {
             let landed: Vec<Binding> = iterations.iter().flat_map(|(aliases, landing)| aliases.iter().map(|(_, landed)| landed.clone()).chain([landing.clone()])).collect();
             self.enter(entry, &landed).await?;
@@ -709,18 +716,19 @@ impl Run<'_> {
     /// landed on. The root is a name in scope, or an expression bound as
     /// `x = <expression>` binds it (`bindSlotValue`).
     pub(crate) async fn head_iterations(&self, head: &PathHead, scope: &Rc<Scope>) -> Result<Paths, Stop> {
-        self.head_iterations_past(head, scope, &[]).await
+        self.head_iterations_counting(head, scope, &Cell::new(0)).await
     }
 
-    /// `resolveHeadIterations(head, env, extraSteps)`: the head's hops and
-    /// `extra` after them, one walk.
-    pub(crate) async fn head_iterations_past(&self, head: &PathHead, scope: &Rc<Scope>, extra: &[TraversalStep]) -> Result<Paths, Stop> {
+    /// `head_iterations`, adding to `pages` each page its fetches read. The
+    /// count belongs to the caller's one head, never to the run: walks that
+    /// run at the same time each keep their own.
+    pub(crate) async fn head_iterations_counting(&self, head: &PathHead, scope: &Rc<Scope>, pages: &Cell<usize>) -> Result<Paths, Stop> {
         let probe_root = match &head.root {
             Some(PathRoot::Name { name }) => spell_name(name),
             Some(PathRoot::Expression { .. }) => EXPRESSION_ROOT_PROBE.into(),
             None => String::new(),
         };
-        let probe = head_probe(&probe_root, &head.hops_raw, extra).map_err(Stop::Thrown)?;
+        let probe = head_probe(&probe_root, &head.hops_raw, &[]).map_err(Stop::Thrown)?;
         let span = env::js_of_serialized(&head.span);
         let (binding, root) = match &head.root {
             Some(PathRoot::Name { name }) => (scope.resolve(name), spell_name(name)),
@@ -729,7 +737,7 @@ impl Run<'_> {
         };
         let binding = binding
             .ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this"))))?;
-        self.head_iterations_from(binding, &root, &probe, scope, &span).await
+        self.head_iterations_from(binding, &root, &probe, scope, &span, pages).await
     }
 
     /// `headIterationsFrom`: the head's hops off one root — each of a
@@ -744,6 +752,7 @@ impl Run<'_> {
         probe: &'s Probe,
         scope: &'s Rc<Scope>,
         span: &'s Js,
+        pages: &'s Cell<usize>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Paths, Stop>> + 's>> {
         Box::pin(async move {
             let steps = probe.steps();
@@ -753,7 +762,7 @@ impl Run<'_> {
                 Binding::Positions(landings) => {
                     let mut iterations = Vec::new();
                     for landing in landings {
-                        iterations.extend(self.head_iterations_from(landing, root, probe, scope, span).await?);
+                        iterations.extend(self.head_iterations_from(landing, root, probe, scope, span, pages).await?);
                     }
                     Ok(iterations)
                 }
@@ -802,7 +811,7 @@ impl Run<'_> {
                                 ),
                             )));
                         };
-                        iterations.extend(self.head_iterations_from(position, root, probe, scope, span).await?);
+                        iterations.extend(self.head_iterations_from(position, root, probe, scope, span, pages).await?);
                     }
                     Ok(iterations)
                 }
@@ -822,7 +831,7 @@ impl Run<'_> {
                         return Ok(vec![(aliases, old)]);
                     }
                     let rest = Probe::Walk(rest.to_vec());
-                    let onward = self.head_iterations_from(old, root, &rest, &path_scope(scope, &aliases), span).await?;
+                    let onward = self.head_iterations_from(old, root, &rest, &path_scope(scope, &aliases), span, pages).await?;
                     Ok(onward
                         .into_iter()
                         .map(|(bindings, landing)| {
@@ -847,7 +856,7 @@ impl Run<'_> {
                 binding @ (Binding::Instance(_) | Binding::Handle(_) | Binding::Event | Binding::Landed(_)) => {
                     let Some(steps) = steps else { return Err(over(crate::record::describe(&binding))) };
                     let start = self.head_start(&binding, root).await.map_err(Stop::Thrown)?;
-                    self.source_head_paths(start, steps, scope, span).await.map_err(Stop::Thrown)
+                    self.source_head_paths(start, steps, scope, span, pages).await.map_err(Stop::Thrown)
                 }
                 other => Err(Stop::Thrown(Failure::unsupported(&format!("block heads rooted at '{root}' (a {} binding)", crate::record::kind_of(&other)), ""))),
             }
@@ -870,7 +879,7 @@ impl Run<'_> {
     /// `walkSourceHeadPaths`: each hop off every path the hop before it
     /// reached, in order (breadth first, as the TypeScript asks), each hop's
     /// alias naming its own level's record on its path.
-    pub(crate) async fn source_head_paths(&self, start: Rc<Landed>, steps: &[TraversalStep], scope: &Rc<Scope>, span: &Js) -> Result<Paths, Failure> {
+    pub(crate) async fn source_head_paths(&self, start: Rc<Landed>, steps: &[TraversalStep], scope: &Rc<Scope>, span: &Js, pages: &Cell<usize>) -> Result<Paths, Failure> {
         let read = start.read.clone();
         let mut paths: Vec<PathSoFar> = vec![(Vec::new(), start)];
         for step in steps {
@@ -883,7 +892,7 @@ impl Run<'_> {
                     &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                 ));
             }
-            paths = self.hop_paths(&paths, step, &read, read.streams, scope, span).await?;
+            paths = self.hop_paths(&paths, step, &read, read.streams, scope, span, pages).await?;
             if paths.is_empty() {
                 return Ok(Vec::new());
             }
@@ -896,7 +905,7 @@ impl Run<'_> {
     /// hop's alias naming each record it keeps. The pushdown is closed over
     /// the walk's scope once for the hop, and again for a path only where the
     /// hop reads a hop that path crossed.
-    async fn hop_paths(&self, paths: &[PathSoFar], step: &EdgeStep, read: &Rc<Read>, paged: bool, scope: &Rc<Scope>, span: &Js) -> Result<Vec<PathSoFar>, Failure> {
+    async fn hop_paths(&self, paths: &[PathSoFar], step: &EdgeStep, read: &Rc<Read>, paged: bool, scope: &Rc<Scope>, span: &Js, pages: &Cell<usize>) -> Result<Vec<PathSoFar>, Failure> {
         let mut shared: Option<Vec<(String, Js)>> = None;
         let mut next = Vec::new();
         for (aliases, cursor) in paths {
@@ -910,8 +919,9 @@ impl Run<'_> {
                 shared = Some(pushdown.clone());
                 pushdown
             };
-            let stop_at = early_stop(cursor, step, paged).map(StopAt::kept);
-            let kept = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at }, &at, span).await?;
+            let stop_at = early_stop(cursor, step, paged).map(StopAt::records);
+            let (kept, read_pages) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at }, &at, span).await?;
+            pages.set(pages.get() + read_pages);
             for landed in self.ordered(kept, step, &at, span).await? {
                 let mut aliases = aliases.clone();
                 if let Some(alias) = &step.alias {
@@ -945,7 +955,7 @@ impl Run<'_> {
                 let at = path_scope(scope, &aliases);
                 let landings = match &binding {
                     Binding::Landed(landed) => {
-                        let onward = self.source_head_paths(landed.clone(), steps, &at, span).await.map_err(Stop::Thrown)?;
+                        let onward = self.source_head_paths(landed.clone(), steps, &at, span, &Cell::new(0)).await.map_err(Stop::Thrown)?;
                         reached.extend(continue_under(aliases, onward));
                         continue;
                     }
@@ -1067,7 +1077,7 @@ impl Run<'_> {
         let span = env::js_of_serialized(&slot.span);
         let binding = scope.resolve(root).ok_or_else(|| Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this")))?;
         let (start, _) = self.walk_start(root, &binding).await?;
-        let paths = self.source_head_paths(start, steps, scope, &span).await?;
+        let paths = self.source_head_paths(start, steps, scope, &span, &Cell::new(0)).await?;
         Ok(paths
             .into_iter()
             .map(|(_, landing)| match landing {
@@ -1124,8 +1134,8 @@ impl Run<'_> {
             ));
         }
         let pushdown = self.pushdown_args(start, step, &read, scope, span).await?;
-        let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::kept));
-        let kept = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
+        let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::records));
+        let (kept, _) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
     }
 
@@ -1160,8 +1170,9 @@ impl Run<'_> {
 
     /// One hop's fetch from `start`, through the read wrapper's `getRelated`
     /// or, `paged`, the instance's stream a page at a time; each record kept
-    /// when it is a member the hop is about and its WHERE holds.
-    async fn fetch(&self, from: &Landed, step: &EdgeStep, read: &Rc<Read>, how: Fetch<'_>, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    /// when it is a member the hop is about and its WHERE holds. With the
+    /// records it kept, how many pages it asked the module for.
+    async fn fetch(&self, from: &Landed, step: &EdgeStep, read: &Rc<Read>, how: Fetch<'_>, scope: &Rc<Scope>, span: &Js) -> Result<(Vec<Rc<Landed>>, usize), Failure> {
         let Fetch { pushdown, paged, stop_at } = how;
         let start = &from.position();
         // What every record the hop reaches is read as: the type its edge
@@ -1173,22 +1184,24 @@ impl Run<'_> {
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let mut kept = Vec::new();
+        let mut asked = 0;
         if paged {
             // The instance's stream, a page at a time (host_adapter.ts
             // `iterateRelated` over `iterateRelatedPage`): through no read
             // wrapper, as its Proxy forwards the stream untouched.
             let mut cursor: Option<Js> = None;
-            let mut pages = 1;
             // What the module answered, before the hop's WHERE: what the
             // edge's declared count is held to.
             let mut answered = 0;
-            loop {
+            // A fetch that waits for no record asks for no page.
+            let waits_for_none = stop_at.is_some_and(|stop_at| stop_at.reached(&[]));
+            while !waits_for_none {
                 let mut page_args = args.clone();
                 if let Some(cursor) = &cursor {
                     page_args.push(("cursor", cursor.clone()));
                 }
                 let page = self.call_adapter_at(&read.instance, "iterateRelatedPage", start, page_args).await?;
-                self.pages_read.set(self.pages_read.get() + 1);
+                asked += 1;
                 let next = get(&page, "nextCursor");
                 if let Some(previous) = cursor.as_ref().filter(|_| !next.is_nullish())
                     && js::json_stringify(&next, 0) == js::json_stringify(previous, 0)
@@ -1208,14 +1221,13 @@ impl Run<'_> {
                 if next.is_nullish() || stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
                     break;
                 }
-                if pages >= MAX_RELATED_PAGES {
+                if asked >= MAX_RELATED_PAGES {
                     return Err(Failure::Engine {
                         class: ErrorClass::Error,
                         message: format!("paged traversal: still not exhausted after {MAX_RELATED_PAGES} pages; refusing to walk further."),
                     });
                 }
                 cursor = Some(next);
-                pages += 1;
             }
             crate::edge_count::enforce(from, step, answered)?;
         } else {
@@ -1225,7 +1237,7 @@ impl Run<'_> {
                 self.keep(&mut kept, (position, landing), &item, step, read, gate.as_ref(), scope, span).await?;
             }
         }
-        Ok(kept)
+        Ok((kept, asked))
     }
 
     /// The read wrapper's `getRelated`, each record answered restamped: a
@@ -1500,7 +1512,7 @@ impl Run<'_> {
                     &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                 ));
             }
-            paths = self.hop_paths(&paths, step, read, false, scope, span).await?;
+            paths = self.hop_paths(&paths, step, read, false, scope, span, &Cell::new(0)).await?;
             if paths.is_empty() {
                 break;
             }
@@ -1804,7 +1816,7 @@ mod tests {
             let span = Js::Undefined;
             let probe = Probe::Walk(steps.clone());
             let head = Binding::Extracted { emission: root.clone(), root: true, id: Identity::new() };
-            let paths = settled(run.head_iterations_from(head, "x", &probe, &scope, &span)).unwrap_or_else(|_| panic!("the block head's walk failed"));
+            let paths = settled(run.head_iterations_from(head, "x", &probe, &scope, &span, &std::cell::Cell::new(0))).unwrap_or_else(|_| panic!("the block head's walk failed"));
             let landed: Vec<Option<String>> = paths.iter().map(|(_, landing)| value(landing)).collect();
             assert_eq!(landed, vec![Some("B".to_string()), Some("A".to_string())]);
             let walked = settled(run.walk_extract(&root, &steps, "x", &scope, &span)).unwrap_or_else(|_| panic!("the expression's walk failed"));
@@ -1867,19 +1879,34 @@ mod paging_parity {
     const CATALOG: &str = r#"{"adapters":{"crm":{"constructionArgs":[],"schemas":{"":{
         "positions":{
             "Item":{"properties":{"Id":"text","N":"number","Name":"text","Other":"number","Keep":"boolean"},"edges":{}},
+            "DatedItem":{"properties":{"Id":"text","At":"date"},"edges":{}},
+            "GappyItem":{"properties":{"Id":"text","N":{"kind":"maybeAbsent","of":"number"}},"edges":{}},
             "ExactItem":{"properties":{"Id":"text","N":"number","Name":"text","Other":"number","Keep":"boolean"},"edges":{},"propertyCapabilities":{"Keep":{"filterOperators":["eq"]}}},
-            "Group":{"properties":{"Id":"text"},"edges":{"Members":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}}}}
+            "Group":{"properties":{"Id":"text"},"edges":{
+                "Members":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+                "Latest":{"target":"Item","holds":"one","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}}
+            }}
         },
         "collections":{
             "Items":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Named":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"Name","direction":"asc"}}},
             "Tied":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Exact":{"target":"ExactItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "Dated":{"target":"DatedItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"At","direction":"asc"}}},
+            "Backwards":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"desc"}}},
+            "Twice":{"target":"Item","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
+            "Gappy":{"target":"GappyItem","capability":{"filter":"native","order":"native","supportsLimit":true,"naturalOrder":{"field":"N","direction":"asc"}}},
             "Groups":{"target":"Group"}
         },
         "writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
 
     const PAGE: usize = 100;
+
+    /// `Latest` holds two records a page apart, so that a walk which stops
+    /// after the first page never sees the second.
+    fn page_of(field: &str) -> usize {
+        if field == "Latest" { 1 } else { PAGE }
+    }
 
     fn record(record_type: &str, id: &str, fields: Vec<(&str, Js)>) -> Js {
         let identity = env::object_of(vec![("kind", Js::str("stable")), ("recordId", Js::str(id)), ("data", env::object_of(fields))]);
@@ -1891,13 +1918,31 @@ mod paging_parity {
         if field == "Groups" {
             return ["g1", "g2"].iter().map(|id| record("Group", id, vec![("Id", Js::str(*id))])).collect();
         }
-        let prefix = if field == "Members" { format!("{from}-") } else { String::new() };
-        let target = if field == "Exact" { "ExactItem" } else { "Item" };
-        (0..1000)
+        let held = if field == "Latest" { 2 } else { 1000 };
+        let prefix = if matches!(field, "Members" | "Latest") { format!("{from}-") } else { String::new() };
+        let target = match field {
+            "Exact" => "ExactItem",
+            "Dated" => "DatedItem",
+            "Gappy" => "GappyItem",
+            _ => "Item",
+        };
+        (0..held)
             .map(|i| {
-                let n = if field == "Tied" { (i / 200) as f64 } else { i as f64 };
-                let id = format!("{prefix}i{i}");
-                record(target, &id, vec![
+                let n = match field {
+                    "Tied" => (i / 200) as f64,
+                    "Backwards" => (999 - i) as f64,
+                    _ => i as f64,
+                };
+                // Two records of one id in a row.
+                let id = format!("{prefix}i{}", if field == "Twice" { i / 2 } else { i });
+                if field == "Dated" {
+                    // True order of instants, half a second apart; as text
+                    // the half seconds (`:05.5Z`) sort before the whole ones
+                    // (`:05Z`), as a `.` sorts before a `Z`.
+                    let at = format!("2024-01-05T10:{:02}:{:02}{}Z", i / 2 / 60, i / 2 % 60, if i % 2 == 1 { ".5" } else { "" });
+                    return record(target, &id, vec![("Id", Js::str(id.clone())), ("At", Js::str(at))]);
+                }
+                let mut fields = vec![
                     ("Id", Js::str(id.clone())),
                     ("N", Js::Number(n)),
                     // A vendor's text order (case ignored) that is not the
@@ -1905,7 +1950,11 @@ mod paging_parity {
                     ("Name", Js::str(format!("{} {i:04}", if i < 500 { "item" } else { "Item" }))),
                     ("Other", Js::Number((999 - i) as f64)),
                     ("Keep", Js::Bool(i % 10 == 0)),
-                ])
+                ];
+                if field == "Gappy" && i % 7 == 3 {
+                    fields.retain(|(name, _)| *name != "N");
+                }
+                record(target, &id, fields)
             })
             .collect()
     }
@@ -1920,7 +1969,19 @@ mod paging_parity {
     /// `honours`: a module sent a `limit` keeps only the kept records of
     /// each page, at most that many, and still offers the next page.
     fn run_as(walk: &str, paged: bool, honours: bool) -> (Vec<String>, BTreeMap<String, usize>, Vec<Json>) {
-        let source = format!("import {{ crm }} from adapters\nsrc = crm()\nfunction Go() {{\n  ids = {walk} {{\n    return c.Id\n  }}\n  return ids\n}}");
+        let (done, pages, blocks) = drive(&go(walk), paged, honours);
+        let Ok(Js::Array(returned)) = env::decode(&done["result"]["returned"]) else { panic!("a list returned: {done}") };
+        (returned.items().iter().map(Js::to_js_string).collect(), pages, blocks)
+    }
+
+    /// A program whose one function returns the ids `walk` lands on.
+    fn go(walk: &str) -> String {
+        format!("import {{ crm }} from adapters\nsrc = crm()\nfunction Go() {{\n  ids = {walk} {{\n    return c.Id\n  }}\n  return ids\n}}")
+    }
+
+    /// `source` run to its end: what the segment finished with, the pages
+    /// asked of each edge, and the trace's `block` entries.
+    fn drive(source: &str, paged: bool, honours: bool) -> (Json, BTreeMap<String, usize>, Vec<Json>) {
         let input = json!({
             "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
             "now": "2026-12-11T12:00:00.000Z", "event": null, "movementName": "Go", "recordsReturned": true, "args": [],
@@ -1958,8 +2019,9 @@ mod paging_parity {
                             cursor => cursor.to_js_string().parse::<usize>().unwrap(),
                         };
                         *pages.borrow_mut().entry(field.clone()).or_default() += 1;
-                        let next = if at + PAGE < related.len() { Js::str((at + PAGE).to_string()) } else { Js::Null };
-                        let mut items: Vec<Js> = related.into_iter().skip(at).take(PAGE).collect();
+                        let size = page_of(&field);
+                        let next = if at + size < related.len() { Js::str((at + size).to_string()) } else { Js::Null };
+                        let mut items: Vec<Js> = related.into_iter().skip(at).take(size).collect();
                         if let (true, Js::Number(limit)) = (honours, get(&args, "limit")) {
                             items.retain(|p| matches!(get(&crate::traverse::position_data(p), "Keep"), Js::Bool(true)));
                             items.truncate(limit as usize);
@@ -1988,9 +2050,7 @@ mod paging_parity {
                 }
             }
         };
-        let Ok(Js::Array(returned)) = env::decode(&done["result"]["returned"]) else { panic!("a list returned: {done}") };
-        let ids = returned.items().iter().map(Js::to_js_string).collect();
-        (ids, pages.into_inner(), blocks.into_inner())
+        (done, pages.into_inner(), blocks.into_inner())
     }
 
     fn ids(of: &[usize]) -> Vec<String> {
@@ -2000,7 +2060,7 @@ mod paging_parity {
     #[test]
     fn a_limited_walk_answers_what_reading_everything_answers_and_stops_only_where_that_is_sure() {
         let all = 1000 / PAGE;
-        let rows: [(&str, &str, usize, &str); 10] = [
+        let rows: [(&str, &str, usize, &str); 16] = [
             ("src-[c:Items WHERE c.Keep == true LIMIT 5]->", "Items", 1, "no ORDER BY: the module's order is kept"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Items", 1, "the natural order, a number, its direction"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N DESC LIMIT 5]->", "Items", all, "the natural order's field, the other direction"),
@@ -2011,6 +2071,12 @@ mod paging_parity {
             ("src-[c:Exact WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Exact", 1, "the LIMIT is sent and the module ignores it: the engine's cut answers alike"),
             ("src-[c:Tied WHERE c.Keep == true ORDER BY c.N LIMIT 10]->", "Tied", 1, "ties straddle the cut and the next page"),
             ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 15]->", "Items", 2, "the LIMIT met on the second page"),
+            ("src-[c:Dated ORDER BY c.At LIMIT 1]->", "Dated", all, "the natural order is a date whose strings the engine sorts as text"),
+            ("src-[c:Backwards WHERE c.Keep == true ORDER BY c.N DESC LIMIT 5]->", "Backwards", 1, "the natural order descending, ORDER BY descending"),
+            ("src-[c:Backwards WHERE c.Keep == true ORDER BY c.N LIMIT 5]->", "Backwards", all, "the natural order descending, ORDER BY ascending"),
+            ("src-[c:Twice ORDER BY c.N LIMIT 5]->", "Twice", 1, "the same record twice in a row"),
+            ("src-[c:Gappy ORDER BY c.N LIMIT 5]->", "Gappy", all, "the order field may be absent: an empty key sorts last"),
+            ("src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 0]->", "Items", 0, "a LIMIT of zero asks for no page"),
         ];
         for (walk, edge, asked, why) in rows {
             let (paged, pages, blocks) = run(walk, true);
@@ -2019,13 +2085,48 @@ mod paging_parity {
             assert_eq!(pages.get(edge).copied().unwrap_or(0), asked, "{why}: {walk}");
             // The block's trace entry says how many pages its head read; a
             // head that read no page says nothing.
-            assert_eq!(blocks[0]["pages"], json!(asked), "{why}: {walk}");
+            match asked {
+                0 => assert!(blocks[0].get("pages").is_none(), "{why}: {walk}"),
+                _ => assert_eq!(blocks[0]["pages"], json!(asked), "{why}: {walk}"),
+            }
             assert!(unpaged[0].get("pages").is_none(), "{why}: {walk}");
         }
         assert_eq!(run(rows[0].0, true).0, ids(&[0, 10, 20, 30, 40]));
         assert_eq!(run(rows[2].0, true).0, ids(&[990, 980, 970, 960, 950]));
         assert_eq!(run(rows[4].0, true).0, ids(&[990, 980, 970, 960, 950]), "Other runs against N");
         assert_eq!(run(rows[3].0, true).0, ids(&[500, 510, 520, 530, 540]), "the engine's text order puts the capitals first");
+        assert_eq!(run(rows[10].0, true).0, ids(&[1]), "the engine's text order puts a half second before the whole one");
+        assert_eq!(run(rows[11].0, true).0, ids(&[0, 10, 20, 30, 40]), "the order is descending in N, the module pages it so");
+        assert_eq!(run(rows[14].0, true).0, ids(&[0, 1, 2, 4, 5]), "a record with no N sorts last");
+        assert!(run(rows[15].0, true).0.is_empty());
+    }
+
+    /// An edge declared to hold one record fails a run that reads two of
+    /// them; a LIMIT of one must not hide the second behind a page the
+    /// engine no longer asks for.
+    #[test]
+    fn an_edge_that_declares_a_count_is_read_whole_so_its_check_still_fails() {
+        for walk in ["src-[g:Groups]->-[c:Latest ORDER BY c.N LIMIT 1]->", "src-[g:Groups]->-[c:Latest ORDER BY c.N]->", "src-[g:Groups]->-[c:Latest LIMIT 1]->"] {
+            for paged in [true, false] {
+                let (done, pages, _) = drive(&go(walk), paged, false);
+                let said = done.to_string();
+                assert!(said.contains("the module declares the edge holds exactly one record"), "paged {paged}: {walk}: {said}");
+                if paged {
+                    assert_eq!(pages.get("Latest"), Some(&2), "both pages of the first group's edge were read: {walk}");
+                }
+            }
+        }
+    }
+
+    /// Two walks at the same time each say the pages they read themselves.
+    #[test]
+    fn walks_running_at_once_count_their_own_pages() {
+        let source = "import { crm } from adapters\nsrc = crm()\nfunction Go() {\n  r = all(\n    () => {\n      a = src-[c:Items ORDER BY c.N LIMIT 150]-> {\n        return c.Id\n      }\n      return a\n    },\n    () => {\n      b = src-[d:Items ORDER BY d.N LIMIT 50]-> {\n        return d.Id\n      }\n      return b\n    }\n  )\n  return r\n}";
+        let (done, pages, blocks) = drive(source, true, false);
+        assert_eq!(pages.get("Items"), Some(&3), "two pages and one: {done}");
+        let mut each: Vec<u64> = blocks.iter().filter_map(|block| block["pages"].as_u64()).collect();
+        each.sort();
+        assert_eq!(each, vec![1, 2], "{blocks:?}");
     }
 
     /// A module sent the `LIMIT` either ends its own pages or pages on with

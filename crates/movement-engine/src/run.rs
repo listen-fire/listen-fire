@@ -467,9 +467,6 @@ pub(crate) struct Run<'a> {
     pub(crate) extraction_sites: RefCell<Vec<(String, Js)>>,
     /// The reply digests the run's trace holds (`TraceSink`'s budget).
     pub(crate) reply_digests: std::cell::Cell<usize>,
-    /// The pages of a paged walk the run has asked for, all told: a block
-    /// says how many its head read.
-    pub(crate) pages_read: std::cell::Cell<usize>,
     /// What the run's extraction calls share (`ExtractCallRunState`).
     pub(crate) extract_calls: crate::extract::call::CallState,
     /// The files whose bytes could not be fetched, warned of once each.
@@ -639,7 +636,6 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         positions: RefCell::default(),
         extraction_sites: RefCell::default(),
         reply_digests: std::cell::Cell::new(0),
-        pages_read: std::cell::Cell::new(0),
         extract_calls: Default::default(),
         unfetched_files: RefCell::default(),
         log_lines: RefCell::new(forgiven_note(&forgiven).into_iter().collect()),
@@ -4117,7 +4113,6 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         positions: RefCell::default(),
         extraction_sites: RefCell::default(),
         reply_digests: std::cell::Cell::new(0),
-        pages_read: std::cell::Cell::new(0),
         extract_calls: Default::default(),
         unfetched_files: RefCell::default(),
         log_lines: RefCell::default(),
