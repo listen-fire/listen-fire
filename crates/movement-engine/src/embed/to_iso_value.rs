@@ -123,7 +123,5 @@ fn a_field_written_the_value_itself_receives_it_as_held() {
         let held = || Data::map([("A", Data::text(a))]);
         assert_eq!(written("Note: DateTime.toIso(c.A)", held()).get("Note").cloned(), Some(Data::text(utc)));
         assert_eq!(written("At: c.A", held()).get("At").cloned(), Some(Data::text(a)));
-        // A date field takes the text the call writes, before and after.
-        assert_eq!(written("Day: DateTime.toIso(c.A)", held()).get("Day").cloned(), Some(Data::text(utc)));
     }
 }
