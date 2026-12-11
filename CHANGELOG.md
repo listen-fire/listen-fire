@@ -20,13 +20,23 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Added
+
+- `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score>` or `<Score[]>` anywhere a type goes. It may name a list, a record written out, a record by path, a union of records, a field's type by path, or another `type`. A `type` that names itself, directly or through others, is refused (`MOV_TYPE_ALIAS_CYCLE`).
+- A grouping, `<(number | null)[]>`: a list whose members may be absent.
+- `| null` after a record type written out (`<{ a: number } | null>`) and after a union of records, on a parameter, a return and a typed variable.
+- Written choices in place: `s: <"Seed" | "Series A"> = …`, on a parameter, a return and a typed variable. `type Thesis = <"Seed" | "Series A">` means what it did.
+
 ### Fixed
+
+- `e: <text> = [1, null]` checked clean, though `e: <text> = [1, 2]` was refused: a `null` member hid the list's type from a typed variable. It is refused now.
 
 - Starting a run of a program that holds a deeply nested map, such as `{ a: { a: { a: … } } }`, took twice as long with each level (new in 0.17.0; 0.18 s at 16 levels, 3.9 s at 20, never finishing at 30), because the type saved beside each variable repeated the inner map's type twice per level. A type too large to save (past 10,000 parts, about 12 levels) is now left unsaved, and starting takes 2 ms at 16 levels. One consequence: when the run later parks, a value of such a type has no saved type, so a resume checks the whole program text afresh where code ahead names that value, and an error in an edited program that a resume would otherwise forgive in code the run has passed refuses the resume.
 
 ### Changed
 
 - A timestamp as Postgres prints it, `2026-03-12 10:00:30+01` (an offset of hours alone), was read as its date and nothing else: `DateTime.parse` answered midnight, and a sort, a total or a comparison found no instant in it. It is now read as the instant, the same as `2026-03-12T10:00:30+01:00`.
+- A break in a patch: a list whose members may be absent, such as `[1, null, 3]`, no longer fits `<number[]>` in a typed variable, an argument or a `return`. 0.17.0 took it, though the engine already refused it as a fired run's argument. Declare `<(number | null)[]>`, or keep the members that are present, `filter(xs, (x) => x != null)`. It is narrow: no program in this repository or its examples wrote one, and a write's field and a module function's argument still take it.
 
 ## [0.17.0] - 2026-12-11
 

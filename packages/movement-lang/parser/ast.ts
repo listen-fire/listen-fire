@@ -1340,8 +1340,11 @@ export interface ShapeNode {
 export interface TypeDeclaration {
   kind: 'type';
   name: string;
-  /** The values, in the order written. */
+  /** The values, in the order written. Empty where the declaration names
+   *  any other type, held in `type`. */
   options: string[];
+  /** `type Score = <number | null>`: a name for any declared type (0.17.1). */
+  type?: ParamTypeRef;
   span: Span;
 }
 
@@ -1377,6 +1380,10 @@ export type ValueTypeRef =
   /** `text & Brand<"claim:email/address">`: `of` narrowed by each brand,
    *  TypeScript's intersection. A brand is a name, compared and never parsed. */
   | { kind: 'branded'; of: ValueTypeMember; brands: string[]; span: Span }
+  /** `{ a: number } | null`, `(number | null)[]`: `of`, or absent (0.17.1). */
+  | { kind: 'nullable'; of: ValueTypeMember; span: Span }
+  /** `"Seed" | "Series A"`: one of the written text choices (0.17.1). */
+  | { kind: 'choices'; options: string[]; span: Span }
   /**
    * `<(c: <Company>) => <text>>` — a CLOSURE type,
    * TypeScript's function type: what each parameter takes and what calling it
@@ -1415,6 +1422,8 @@ export interface ValueTypeKey {
 export interface UnionTypeRef {
   kind: 'union';
   members: TypeRef[];
+  /** `<crm-[:Memo]-> | crm-[:Remark]-> | null>`: the value may be absent (0.17.1). */
+  nullable?: true;
   span: Span;
 }
 
@@ -1437,7 +1446,7 @@ export function typeNameOf(type: ParamTypeRef | undefined): TypeRef | undefined 
 /** A parameter's written type in its surface spelling, without the brackets. */
 export function spellParamType(type: ParamTypeRef): string {
   if (!('kind' in type)) return `${type.graph}${type.hopsRaw ?? ''}${type.field !== undefined ? `.${type.field}` : ''}${type.nullable ? ' | null' : ''}`;
-  if (type.kind === 'union') return type.members.map((member) => `${member.graph}${member.hopsRaw ?? ''}`).join(' | ');
+  if (type.kind === 'union') return `${type.members.map((member) => `${member.graph}${member.hopsRaw ?? ''}`).join(' | ')}${type.nullable ? ' | null' : ''}`;
   return spellValueType(type);
 }
 
@@ -1447,7 +1456,12 @@ export function spellValueType(type: ValueTypeMember): string {
     case 'name':
       return type.name;
     case 'list':
-      return type.of.kind === 'closure' ? `<${spellValueType(type.of)}>[]` : `${spellValueType(type.of)}[]`;
+      if (type.of.kind === 'closure') return `<${spellValueType(type.of)}>[]`;
+      return type.of.kind === 'nullable' || type.of.kind === 'choices' ? `(${spellValueType(type.of)})[]` : `${spellValueType(type.of)}[]`;
+    case 'nullable':
+      return `${spellValueType(type.of)} | null`;
+    case 'choices':
+      return type.options.map((option) => JSON.stringify(option)).join(' | ');
     case 'record':
       return `{ ${type.keys.map(key => `${key.name}${key.optional ? '?' : ''}: ${spellValueType(key.type)}`).join(', ')} }`;
     case 'closure':

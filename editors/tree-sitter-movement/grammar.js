@@ -354,8 +354,12 @@ module.exports = grammar({
         $.edge_type,
         $.function_type,
         $.type_marker,
+        $.grouped_type,
         seq($._type_atom, '[', ']'),
       ),
+
+    /** `<(number | null)[]>`: a grouping, told from a function type by the `=>` it lacks. */
+    grouped_type: ($) => seq('(', $._type, ')'),
 
     /** `<crm-[:Company]->>`: what arrives along an adapter's edge. */
     edge_type: ($) => seq(field('channel', $._name), $.hop),

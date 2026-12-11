@@ -25,7 +25,7 @@ export function \`Log Lead\`(l: <Lead>) { … }    # shared across files
 export node Lead { Name: <text> }              # a named structure; nest \`node <edge> { … }\` for related records
 node Lead: "each lead" { Name: <text> "their name" }   # described: \`extract(content, Lead)\` uses its fields and words
 node Contact extends Lead { Email: <text> }    # Lead's fields and nested nodes, then its own; redefining one is refused
-type Thesis = <"Consumer" | "Infra">           # a written set of values: an annotation, and an extract constraint
+type Thesis = <"Consumer" | "Infra">           # a name for a type, here a set of written values
 
 listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Intake { … }  # the one way an automation runs: declare its function here, or \`fire\` one by name
 \`Log Lead\`(graph<Lead> { Name: msg.Subject })  # call a function; arguments are positional
@@ -53,7 +53,8 @@ Types **always** wear angle brackets; positions, scalar values, and handles **ne
 - Primitives: \`<text>\`, \`<number>\`, \`<boolean>\`, \`<date>\`, \`<datetime>\`, \`<file>\`, \`<json>\`. Borrowed path: \`<instance-[:record_type]->.field>\`, naming the record type. An extract or declared field may add \`| null\` (\`<text | null>\`): a missing one arrives null. So may a parameter, a return or a typed variable (\`<number | null>\`), read as any value that may be absent.
 - One of several record types: \`n: <crm-[:Memo]-> | crm-[:Remark]->>\` takes a Memo or a Remark. It reads, walks and writes only what every member has, and takes a value of any member, or of a union whose every member it holds. \`is\` narrows it: \`if (n is <crm-[:Memo]->>) { … n.Mood … } else { … n.Tone … }\`, and below an arm that always returns or fails, it is the rest.
 - A walk off a union lands the same way: where a Person's \`Notes\` land on a Memo and a Company's on a Remark, \`crm-[:Subjects]->-[n:Notes]->\` lands a Memo or a Remark, narrowed by \`is\` as above. So is a \`? :\` or \`??\` of records of different types.
-- Declared refinement: \`type Thesis = <"Consumer" | "Infra">\` at file scope, then \`<Thesis>\` anywhere a type goes. It constrains an extraction to those values, tells the model which to pick from, and flags a literal that is not one of them; the values are ordinary text everywhere else.
+- A type's name: \`type Score = <number | null>\`, then \`<Score>\` anywhere that type goes. \`<Score[]>\` is a list whose members may be absent, \`<(number | null)[]>\` written in place; a \`<number[]>\` does not take one.
+- A set of written values, \`<"Consumer" | "Infra">\` (named \`type Thesis = …\`, or in place), constrains an extraction to those values, tells the model which to pick from, and flags a literal that is not one of them; the values are ordinary text everywhere else.
 - \`<json>\` is a **structured value** — an object or list literal written verbatim into a field that takes one (a system's own rich-message document; its chapter names the field). Opaque: pass it through, never operate on it. Keys inside an object literal are comma-separated; a write body's fields are newline-separated.
 
 ### naming-and-backticks

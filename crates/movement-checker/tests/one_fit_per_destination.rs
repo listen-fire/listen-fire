@@ -88,6 +88,10 @@ const ROWS: &[(&str, &str, bool)] = &[
     ("n", "text | null", false),
     ("flag ? null : null", "text | null", false),
     ("3", "text", true),
+    // A list is no text, a `null` member or not (a typed variable once let
+    // the one with a `null` through).
+    ("[1, 2, 3]", "text", true),
+    ("[1, null]", "text", true),
     // A number.
     ("3", "number", false),
     ("t", "number", true),

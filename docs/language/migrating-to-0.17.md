@@ -331,7 +331,7 @@ A choice is written inline, or held by a name whose type says so. The checker do
 | `Founded: t` into a date field | refused (`MOV_DATE_PLAIN_TEXT`): `Founded: Date.parse(t) ?? @current_date`, or `Founded ?: Date.parse(t)`; a date and time is `DateTime.toDate(a)` |
 | `Stage: "Seed"`, `Stage: other.Stage`, `Stage: flag ? "Seed" : "Series A"`, `Founded: "2026-01-01"` | clean |
 
-- A variable declares its type as a parameter does, or borrows a field's by path, naming the record as an extraction field does. The record is named as the catalog lists it, not the edge: `Company` in this guide's examples, `Companies` in Attio's catalog. For example: `s: <Thesis> = …` (with `type Thesis = <"Hot" | "Warm">`), `stage: <crm-[:Company]->.Stage> = …`. The value must fit the type (`MOV_BINDING_TYPE` otherwise), and the name has the type. A declared type says the value may be absent with `| null` as its last member, on a parameter, a return or a typed variable: `<number | null>`, `<Thesis | null>`, `<crm-[:Companies]-> | null>`, as TypeScript's `number | null`. Such a value is read as any value that may be absent is: `x ?? 0`, `if (x != null) { … }`, `x?.Name`. A list takes no `| null` (an empty list is the absent list, section 8), nor does a record type written out in full: its keys say `key?:`.
+- A variable declares its type as a parameter does, or borrows a field's by path, naming the record as an extraction field does. The record is named as the catalog lists it, not the edge: `Company` in this guide's examples, `Companies` in Attio's catalog. For example: `s: <Thesis> = …` (with `type Thesis = <"Hot" | "Warm">`), `stage: <crm-[:Company]->.Stage> = …`. The value must fit the type (`MOV_BINDING_TYPE` otherwise), and the name has the type. A declared type says the value may be absent with `| null` as its last member, on a parameter, a return or a typed variable: `<number | null>`, `<Thesis | null>`, `<crm-[:Companies]-> | null>`, as TypeScript's `number | null`. Such a value is read as any value that may be absent is: `x ?? 0`, `if (x != null) { … }`, `x?.Name`. A list takes no `| null` (an empty list is the absent list, section 8). From 0.17.1 a record type written out in full takes one (`<{ a: number } | null>`), and so does a union of records.
 - Written choices fit wherever a type is declared: a write's field, a typed variable, a typed parameter's argument (`f(flag ? "Seed" : "Series A")`) and a `return` under a declared return type, of a function or a closure (`function pick(flag: <boolean>): <Stage> { return flag ? "Seed" : "Series A" }`, with `type Stage = <"Seed" | "Series A">`). They fit through `? :`, `??`, parentheses and list literals, nested ones included.
 - A written choice inside a record literal fits the member's declared type, in the same four places:
 
@@ -415,6 +415,14 @@ A choice is written inline, or held by a name whose type says so. The checker do
 - A written number fits only where its text is a choice (`Rating: 3` where the choices are "1", "2", "3"); one that is no choice is named as a written text is.
 - Text extracted by a model is refused the same way. Declare the field's type on the node, borrowed from the field (`stage: <crm-[:Company]->.Stage> "its stage"`) or declared (`type Choice = <"Seed" | "Series A">`, then `stage: <Choice> "its stage"`). A node field with no annotation written into an option is refused at the node (`MOV_EXTRACT_NEEDS_ANNOTATION`), as one written into a date already was, and one annotated `<text>` is refused at its annotation (`MOV_EXTRACT_TYPE_CONFLICT`), naming the field's type to borrow.
 - A comparison is no assignment: `c.Stage == t` and `List.includes([t], c.Stage)` stay clean.
+- From 0.17.1, a list whose members may be absent no longer fits a list type whose members may not, in a typed variable, an argument and a `return` (`MOV_BINDING_TYPE`, `MOV_CALL_ARG_TYPE`, `MOV_RETURN_TYPE`). 0.17.0 took it. It fits a list type that says so, `<(number | null)[]>`, and `<json>`. Declare that type, or keep the members that are present:
+
+  ```
+  scores: <number[]> = [1, null, 3]                     # refused: a member may be absent
+  held: <(number | null)[]> = [1, null, 3]              # declared
+  present: <number[]> = filter(held, (s) => s != null)  # kept
+  ```
+- From 0.17.1, `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score[]>` is `<(number | null)[]>`. Written choices are also written in place: `s: <"Seed" | "Series A"> = …`. An alias that names itself is refused (`MOV_TYPE_ALIAS_CYCLE`).
 - An option the module says may hold more choices than it lists takes text, as before. So does a value the checker cannot type, a field read off a JSON value, as it does in a number or a text field. A value read from such an option is no choice: where fixed choices are taken it is plain text.
 - `upgrade` rewrites nothing. Write the choices out, type the variable, or read the text as a date, by hand. The refusal holds the pin.
 
@@ -493,6 +501,7 @@ Codes keep their names across releases; only their texts change.
 | `MOV_ENUM_UNKNOWN_VALUE` | a written text or number that is no choice of the option it is written into, given to or returned as, in a conditional, a fallback or a list as alone; an option holding a choice the declared type lacks; a list compared with a text that is no option of its field |
 | `MOV_ENUM_PLAIN_TEXT` | plain text, or an option that may hold more choices than it lists, written where an option with fixed choices is taken |
 | `MOV_BINDING_TYPE` | a value that does not fit its variable's declared type (`s: <T> = …`) |
+| `MOV_TYPE_ALIAS_CYCLE` | a `type` that names itself, directly or through other types (0.17.1) |
 | `MOV_DATE_PLAIN_TEXT` | plain text written where a date is taken |
 | `MOV_EXTRACT_TYPE_CONFLICT` | an extracted field annotated `<text>` and written where an option with fixed choices is taken |
 | `MOV_BUILTIN_ARG_TYPE` | a function handed the wrong type, or a value the checker cannot type |
