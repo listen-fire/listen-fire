@@ -147,11 +147,9 @@ fn a_closure_passed_to_map_answers_members_that_may_be_absent() {
     }
 }
 
-/// It answers what `flag ? null : null` answers, at every destination. That
-/// is refused into a record or a number (`w: <T> = …`), and pinned here with
-/// two known inconsistencies of the conditional itself: into `<T | null>` it
-/// is refused although `w: <T | null> = null` is clean, and into an option
-/// (`<S>`) nothing is said.
+/// It answers what `flag ? null : null` and `null` answer, at every
+/// destination: refused where the type may not be absent, and clean into
+/// `<T | null>`, on every plane.
 #[test]
 fn a_function_whose_every_return_is_null_answers_absent() {
     for plane in &PLANES {
@@ -160,7 +158,8 @@ fn a_function_whose_every_return_is_null_answers_absent() {
             for use_ in [format!("  w: <{ty}> = {{}}"), format!("  w: <{ty} | null> = {{}}"), "  r = take({})".to_string()] {
                 let function = called(plane, body, &use_);
                 assert_eq!(function, called(plane, body, &use_.replace("{}", "flag ? null : null")), "{} plane, `{use_}`", plane.name);
-                assert_eq!(function.len(), usize::from(plane.name != "option"), "{} plane, `{use_}`: {function:#?}", plane.name);
+                assert_eq!(function, called(plane, body, &use_.replace("{}", "null")), "{} plane, `{use_}`", plane.name);
+                assert_eq!(function.len(), usize::from(!use_.contains("| null")), "{} plane, `{use_}`: {function:#?}", plane.name);
             }
         }
     }

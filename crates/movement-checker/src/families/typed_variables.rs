@@ -10,7 +10,7 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::families::plain_text::{Meeting, Met, Place, Taker};
 use crate::scope::ScopeId;
-use crate::types::field::{Ty, brand_required_message, field_assignable, is_maybe_absent, lacks_a_brand, spell_type, strip_absent, unvouched_for_a_brand};
+use crate::types::field::{Ty, absence_misfit, brand_required_message, field_assignable, lacks_a_brand, spell_type, strip_absent, unvouched_for_a_brand, value_of_record};
 use crate::types::position::{describe_position, positions_match};
 use crate::types::scope_env::SymbolTypes;
 
@@ -60,8 +60,8 @@ impl Checker<'_> {
             if unvouched_for_a_brand(got.as_ref(), target) {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected} {}", spell_type(target)), "this", got.as_ref()), span);
             } else if let Some(got) = got {
-                let misfit = if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
-                    Some(format!("this may be absent — {remedy}"))
+                let misfit = if let Some(absence) = absence_misfit(&got, target) {
+                    Some(absence.said("this", &remedy))
                 } else {
                     match strip_absent(target) {
                         Ty::Dict { shape: Some(keys), .. } => crate::families::returns::record_return_misfit(keys, strip_absent(&got)),
@@ -80,13 +80,6 @@ impl Checker<'_> {
             return Some(SymbolTypes { field: Some(target.clone()), ..Default::default() });
         }
         let target = declared.pos.as_deref()?;
-        if let RValue::Expr { expr } = &assign.value
-            && crate::binding_types::is_written_null(expr)
-            && crate::binding_types::refuses_absent_record(target)
-        {
-            self.report(codes::BINDING_TYPE, format!("{expected} {}, but null is absent, and this type may not be — {remedy}", describe_position(target)), span);
-            return Some(SymbolTypes { pos: Some(target.clone()), ..Default::default() });
-        }
         match bound.and_then(|b| crate::binding_types::held_record_of(b.pos.as_ref(), b.field.as_ref())) {
             Some(source) if crate::types::position::absent_only_misfit(&source, target) => {
                 self.report(codes::BINDING_TYPE, format!("{expected} {}, but this may be absent — {remedy}", describe_position(target)), span);
@@ -97,7 +90,11 @@ impl Checker<'_> {
             Some(_) => {}
             None => {
                 if let Some(field) = bound.and_then(|b| b.field.as_ref()) {
-                    let misfit = if is_maybe_absent(Some(field)) { format!("this may be absent — {remedy}") } else { format!("this is {}", spell_type(field)) };
+                    let misfit = match absence_misfit(field, &value_of_record(target)) {
+                        Some(absence) => absence.said("this", &remedy),
+                        None if matches!(field, Ty::Absent) => return Some(SymbolTypes { pos: Some(target.clone()), ..Default::default() }),
+                        None => format!("this is {}", spell_type(field)),
+                    };
                     self.report(codes::BINDING_TYPE, format!("{expected} {}, a record, but {misfit}", describe_position(target)), span);
                 }
             }

@@ -19,7 +19,7 @@ use crate::scope::{Resolution, ScopeId, SymbolId};
 use crate::slots::is_bare_ident;
 use crate::types::scope_env::SymbolTypes;
 use crate::types::field::{
-    HeldWalk, Ty, brand_required_message, lacks_a_brand, unvouched_for_a_brand, spell_type, field_assignable, handle_within, holds_records, is_maybe_absent, mixes_record_with_value, spell_held_steps, strip_absent,
+    HeldWalk, Ty, absence_misfit, value_of_record, brand_required_message, lacks_a_brand, unvouched_for_a_brand, spell_type, field_assignable, handle_within, holds_records, is_maybe_absent, mixes_record_with_value, spell_held_steps, strip_absent,
     values_beside_record,
 };
 use crate::types::position::{ClosureParam, Position, ReturnShape, describe_position, positions_match, system_difference};
@@ -379,18 +379,6 @@ impl Checker<'_> {
             self.check_value_arg_fit(fit, param, value.as_ref(), options);
             return handed;
         }
-        if let Some(param) = fit.pos_type()
-            && crate::binding_types::is_written_null(expr)
-            && crate::binding_types::refuses_absent_record(param)
-        {
-            let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
-            self.report(
-                codes::CALL_ARG_TYPE,
-                format!("{} expects {}{}, but null is absent, and this type may not be — {remedy}", callee_words(fit), describe_position(param), describe_arg_place(fit)),
-                expr.span,
-            );
-            return handed;
-        }
         // The record handed over, held in a name or written inline: one reading.
         let held = crate::binding_types::held_record_of(arg_type.as_ref(), typed.ty.as_ref());
         self.refuse_value_for_position(fit, if held.is_none() { typed.ty.as_ref() } else { None }, expr.span);
@@ -488,6 +476,14 @@ impl Checker<'_> {
     fn refuse_value_for_position(&mut self, fit: &ArgFit, value: Option<&Ty>, span: Span) {
         let (Some(position), Some(value)) = (fit.pos_type(), value) else { return };
         if holds_records(Some(value)) {
+            return;
+        }
+        if matches!(value, Ty::Absent) {
+            if let Some(absence) = absence_misfit(value, &value_of_record(position)) {
+                let remedy = crate::binding_types::absence_remedy(fit.param.and_then(|param| param.written.as_ref()));
+                let said = absence.said("this argument", &remedy);
+                self.report(codes::CALL_ARG_TYPE, format!("{} expects {}{}, but {said}", callee_words(fit), describe_position(position), describe_arg_place(fit)), span);
+            }
             return;
         }
         self.report(
@@ -611,12 +607,8 @@ impl Checker<'_> {
         {
             return;
         }
-        if is_maybe_absent(Some(arg_ty)) && !is_maybe_absent(Some(param_ty)) {
-            self.report(
-                codes::CALL_ARG_TYPE,
-                format!("{expected}, but {argument} may be absent — {remedy}"),
-                span,
-            );
+        if let Some(absence) = absence_misfit(arg_ty, param_ty) {
+            self.report(codes::CALL_ARG_TYPE, format!("{expected}, but {}", absence.said(argument, &remedy)), span);
             return;
         }
         let param = strip_absent(param_ty);
@@ -625,7 +617,7 @@ impl Checker<'_> {
             self.check_record_arg_fit(&expected, keys, arg, options);
             return;
         }
-        if field_assignable(arg, param) {
+        if field_assignable(arg_ty, param_ty) {
             return;
         }
         if lacks_a_brand(arg, param) {
@@ -687,7 +679,7 @@ impl Checker<'_> {
         // A written member met its declared type where the value did (`meet_declared`).
         for (key, key_ty) in &keys.0 {
             let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
-            if is_maybe_absent(Some(given)) && !is_maybe_absent(Some(key_ty)) {
+            if absence_misfit(given, key_ty).is_some() {
                 self.report(codes::CALL_ARG_TYPE, format!("{expected}, and its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)), span);
                 continue;
             }
@@ -695,7 +687,7 @@ impl Checker<'_> {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{expected}, and its key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
                 continue;
             }
-            if !crate::types::field::key_assignable(given, key_ty) {
+            if !crate::types::field::field_assignable(given, key_ty) {
                 self.report(
                     codes::CALL_ARG_TYPE,
                     format!(

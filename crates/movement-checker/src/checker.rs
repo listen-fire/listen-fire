@@ -758,8 +758,8 @@ impl<'c> Checker<'c> {
         let trimmed = slot.raw.trim();
         if is_bare_ident(trimmed) {
             if is_literal_word(trimmed) {
-                let ty = matches!(trimmed.to_uppercase().as_str(), "TRUE" | "FALSE").then_some(Ty::Boolean);
-                return SlotTyped { expr: None, ty, may_hold: None, held: None };
+                let ty = if trimmed.eq_ignore_ascii_case("null") { Ty::Absent } else { Ty::Boolean };
+                return SlotTyped { expr: None, ty: Some(ty), may_hold: None, held: None };
             }
             self.resolve_name_with_fields(trimmed, slot.span, scope, fields);
             self.type_function_values([trimmed], scope);

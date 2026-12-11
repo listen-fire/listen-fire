@@ -44,10 +44,11 @@ fn which_values_the_checker_cannot_type() {
         ("an untyped value or text", "  v = j.a\n  w = n > 1 ? v : t"),
         ("a member mapped from an untyped list", "  v = j.a\n  m = map(v, (q) => q)\n  w = first(m)"),
         ("a dict's member that is untyped", "  d = { a: j.a }\n  w = d.a"),
-        ("a name bound to null", "  w = null"),
     ] {
         assert_eq!(type_of(body, "w"), None, "{what}: {body}");
     }
+    // A name bound to null is typed as `null` is: always absent (0.17).
+    assert_eq!(type_of("  w = null", "w").as_deref(), Some("null"));
     // The removed `ai(…)` has no type: it is refused by its own rule
     // (tests/ai_removed.rs).
     assert_eq!(type_of("  w = ai(\"x\")", "w"), None);

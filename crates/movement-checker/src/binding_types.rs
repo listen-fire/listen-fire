@@ -165,12 +165,6 @@ impl Checker<'_> {
         if let Some((_, hoisted)) = self.nested_call_rewrite(slot, scope) {
             return self.type_of_bound_slot(&hoisted, scope, holds_value);
         }
-        // A bare `null` short-circuits the slot's check (`EXPR_LITERALS`) and
-        // binds no type: nothing said, not "always absent". It is marked, so
-        // a function that takes a value reads the name as the literal.
-        if slot.raw.trim().eq_ignore_ascii_case("null") {
-            return Some(SymbolTypes { null_literal: true, ..SymbolTypes::default() });
-        }
         let expr = expression_of_slot(slot).ok()?;
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, slot.span);
@@ -661,17 +655,6 @@ pub(crate) fn spell_may_be_absent(written: &ParamTypeRef) -> Option<String> {
     let ParamTypeRef::Name(reference) = written else { return None };
     let present = ParamTypeRef::Name(TypeRef { nullable: None, ..reference.clone() });
     Some(format!("<{} | null>", crate::families::listens::spell_param_type(&present)))
-}
-
-/// A written `null`: an absent value, which a record type that cannot be
-/// absent does not take.
-pub(crate) fn is_written_null(slot: &ExprSlot) -> bool {
-    matches!(expression_of_slot(slot), Ok(Expression::Static { value: StaticValue::Null }))
-}
-
-/// A record type the value has to be present for: not `<… | null>`.
-pub(crate) fn refuses_absent_record(target: &Position) -> bool {
-    !matches!(target, Position::MaybeEmpty(_))
 }
 
 /// The remedies for a value that may be absent given for a record key that

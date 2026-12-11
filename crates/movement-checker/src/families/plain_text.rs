@@ -13,7 +13,7 @@ use movement_parser::lowering::expression::{Expression, ListElement, ObjectMembe
 use crate::codes;
 use crate::diagnostic::Diagnostic;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
-use crate::types::field::{OptionMisfit, PlainTextMisfit, Ty, coalesce_type, is_maybe_absent, may_be_list, option_misfit, plain_text_misfit, spell_type, strip_absent, unbranded, union_members, unwrap_list, value_union};
+use crate::types::field::{OptionMisfit, PlainTextMisfit, Ty, absence_misfit, coalesce_type, may_be_list, option_misfit, plain_text_misfit, spell_type, strip_absent, unbranded, union_members, unwrap_list, value_union};
 
 /// The type of a written text where `target` is taken: the option it is one
 /// of, a date where `dates` (a write's date field takes a written date), or
@@ -117,16 +117,6 @@ fn name_of(e: &Expression) -> &str {
     }
 }
 
-/// The code a place refuses a value under, where no family's own does.
-fn misfit_code(place: Place) -> &'static str {
-    match place {
-        Place::Field { .. } => codes::WRITE_FIELD_TYPE,
-        Place::Variable => codes::BINDING_TYPE,
-        Place::Argument => codes::CALL_ARG_TYPE,
-        Place::Return => codes::RETURN_TYPE,
-    }
-}
-
 impl crate::checker::Checker<'_> {
     /// The value written in `slot` typed where a write's field takes `target`.
     pub(crate) fn written_against(&self, slot: &ExprSlot, scope: ScopeId, target: &Ty) -> Option<Ty> {
@@ -157,14 +147,6 @@ impl crate::checker::Checker<'_> {
     fn meet_written(&self, written: Option<&Written<'_>>, found: Option<&Ty>, target: &Ty, taker: &Taker, span: Span) -> Option<Met> {
         let field = matches!(taker.place, Place::Field { .. });
         let e = written.and_then(|w| w.e.as_ref());
-        // A written `null` is an absent value. A write's field says so itself.
-        if !field && matches!(e, Some(Expression::Static { value: StaticValue::Null })) && !matches!(unbranded(target), Ty::MaybeAbsent(_) | Ty::Json) {
-            return Some(Met::Refused(Diagnostic::error(
-                misfit_code(taker.place),
-                format!("{} {}{}, but null is absent, and this type may not be — {}", taker.takes, spell_type(target), taker.after, taker.remedy),
-                span,
-            )));
-        }
         let Some(takes) = plain_text_misfit(&Ty::Text, target) else {
             let (e, written) = (e?, written?);
             let (refused, typed) = self.meet_members(e, target, taker, (written.scope, written.at), span)?;
@@ -179,8 +161,8 @@ impl crate::checker::Checker<'_> {
         let typed = written.and_then(|w| self.typed_in(w.e.as_ref()?, (w.scope, w.at), target, field)).or_else(|| found.cloned())?;
         let (raw, scope) = written.map_or(("", None), |w| (w.raw, Some(w.scope)));
         // A field written set-if-empty (`?:`) takes a value that may be absent.
-        let absent_taken = is_maybe_absent(Some(target)) || taker.place == (Place::Field { fill: true });
-        if is_maybe_absent(Some(&typed)) && !absent_taken || may_be_list(&typed) != may_be_list(target) {
+        let absent_taken = taker.place == (Place::Field { fill: true });
+        if absence_misfit(&typed, target).is_some() && !absent_taken || may_be_list(&typed) != may_be_list(target) {
             return None;
         }
         let refusal = |misfit| self.plain_text_refusal(misfit, taker, target, (raw, span, scope));

@@ -14,7 +14,7 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::scope::{Resolution, ScopeId};
 use crate::types::field::{
-    Ty, spell_type, field_assignable, field_type_equals, handle_within, held_record, is_maybe_absent, maybe_absent, shows_more_handles,
+    Ty, absence_misfit, may_be_absent, value_of_record, spell_type, field_assignable, field_type_equals, handle_within, held_record, is_maybe_absent, maybe_absent, shows_more_handles,
     spell_held_steps, strip_absent, unvouched_for_a_brand, brand_required_message, HeldWalk,
 };
 use crate::types::unions::joined_arms;
@@ -67,7 +67,8 @@ fn return_plane(shape: &ReturnShape) -> Option<bool> {
     if shape.plane.pos.is_some() {
         return Some(true);
     }
-    shape.plane.field.is_some().then_some(false)
+    // `null` is either plane's absence, so it sides with neither.
+    shape.plane.field.as_ref().filter(|field| !matches!(field, Ty::Absent)).map(|_| false)
 }
 
 /// `recordOf`.
@@ -78,9 +79,6 @@ fn record_of(position: &Position) -> Ty {
 /// What one `return` answers, as a value: a written `null` is absent, and a
 /// record that may be absent is one (`maybe_empty`'s value).
 fn answered(returned: &Returned) -> Option<Ty> {
-    if returned.written.as_ref().is_some_and(crate::binding_types::is_written_null) {
-        return Some(Ty::Absent);
-    }
     let shape = &returned.shape;
     shape.plane.field.clone().or_else(|| {
         shape.plane.pos.as_deref().map(|position| match position {
@@ -176,7 +174,7 @@ impl Checker<'_> {
         let Resolution::Found(id) = self.scopes.resolve(answered, member) else { return Some(false) };
         let types = &self.scopes.symbol(id).types;
         Some(match (&types.pos, &types.field) {
-            (None, Some(field)) => !matches!(field, Ty::Absent) && !is_maybe_absent(Some(field)),
+            (None, Some(field)) => !may_be_absent(field),
             _ => crate::binding_types::symbol_position(types).is_some_and(|position| !matches!(position, Position::MaybeEmpty(_))),
         })
     }
@@ -381,19 +379,14 @@ impl Checker<'_> {
                 return;
             }
             let Some(got) = got else { return };
-            if is_maybe_absent(Some(&got)) && !is_maybe_absent(Some(target)) {
-                self.report(
-                    codes::RETURN_TYPE,
-                    format!("{expected}, but this value may be absent — {}", taker.remedy),
-                    span,
-                );
+            if let Some(absence) = absence_misfit(&got, target) {
+                self.report(codes::RETURN_TYPE, format!("{expected}, but {}", absence.said("this value", &taker.remedy)), span);
                 return;
             }
-            let target = strip_absent(target);
             let source = strip_absent(&got);
-            let misfit = match target {
+            let misfit = match strip_absent(target) {
                 Ty::Dict { shape: Some(keys), .. } => record_return_misfit(keys, source),
-                _ if field_assignable(source, target) => None,
+                _ if field_assignable(&got, target) => None,
                 _ => Some(format!("this returns {}", spell_type(source))),
             };
             if let Some(misfit) = misfit {
@@ -402,14 +395,14 @@ impl Checker<'_> {
             return;
         }
         let Some(target) = declared.pos.as_deref() else { return };
-        if returned.written.as_ref().is_some_and(crate::binding_types::is_written_null) && crate::binding_types::refuses_absent_record(target) {
-            self.report(codes::RETURN_TYPE, format!("{expected}, but null is absent, and this type may not be — {}", taker.remedy), span);
-            return;
-        }
         let held = crate::binding_types::held_record_of(shape.plane.pos.as_deref(), shape.plane.field.as_ref());
         let Some(source) = held.as_ref() else {
             if let Some(field) = &shape.plane.field {
-                let misfit = if is_maybe_absent(Some(field)) { format!("this may be absent — {}", taker.remedy) } else { format!("this returns {}", spell_type(field)) };
+                let misfit = match absence_misfit(field, &value_of_record(target)) {
+                    Some(absence) => absence.said("this", &taker.remedy),
+                    None if matches!(field, Ty::Absent) => return,
+                    None => format!("this returns {}", spell_type(field)),
+                };
                 self.report(codes::RETURN_TYPE, format!("{expected}, a record, but {misfit}"), span);
             }
             return;
@@ -457,10 +450,10 @@ pub(crate) fn record_return_misfit(keys: &movement_parser::catalog::types::JsMap
     }
     for (key, key_type) in keys.iter() {
         let (Some(key_type), Some(Some(given))) = (key_type, supplied.get(key.as_str())) else { continue };
-        if is_maybe_absent(Some(given)) && !is_maybe_absent(Some(key_type)) {
+        if absence_misfit(given, key_type).is_some() {
             return Some(format!("its key '{key}' is required, but the value given for it may be absent — {}", crate::binding_types::key_absence_remedy(key)));
         }
-        if !crate::types::field::key_assignable(given, key_type) {
+        if !crate::types::field::field_assignable(given, key_type) {
             return Some(format!(
                 "its key '{key}' takes {}, but the value given for it is {}",
                 spell_type(strip_absent(key_type)),

@@ -416,6 +416,43 @@ pub fn is_maybe_absent(ty: Option<&Ty>) -> bool {
     matches!(ty, Some(Ty::MaybeAbsent(_)))
 }
 
+/// Always absent, or "T or absent".
+pub fn may_be_absent(ty: &Ty) -> bool {
+    matches!(ty, Ty::Absent | Ty::MaybeAbsent(_))
+}
+
+/// Why a value that may be absent does not stand where `target` asks for one
+/// present: it is always absent (`null`, and whatever is typed as it), or it
+/// is "T or absent". A record that may be absent is "T or absent" too
+/// (`value_of_record`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absence {
+    Null,
+    Maybe,
+}
+
+/// The one test of absence at a destination (a typed variable, a return, an
+/// argument, a record's key). `json` takes `null`, as a literal of its own.
+pub fn absence_misfit(value: &Ty, target: &Ty) -> Option<Absence> {
+    match value {
+        _ if may_be_absent(target) => None,
+        Ty::Absent if matches!(unbranded(target), Ty::Json) => None,
+        Ty::Absent => Some(Absence::Null),
+        Ty::MaybeAbsent(_) => Some(Absence::Maybe),
+        _ => None,
+    }
+}
+
+impl Absence {
+    /// The words after a destination's opening: `this` names the value.
+    pub fn said(self, this: &str, remedy: &str) -> String {
+        match self {
+            Absence::Null => format!("null is absent, and this type may not be — {remedy}"),
+            Absence::Maybe => format!("{this} may be absent — {remedy}"),
+        }
+    }
+}
+
 // ── Brands ──
 
 /// `of & Brand<"a"> & …`, canonical: a brand on `T | null` or on a union is
@@ -1452,6 +1489,15 @@ pub fn record_value_of(position: Option<&Position>) -> Option<Ty> {
     position.map(|position| Ty::record(Some(position.clone())))
 }
 
+/// A record as a value, and a record that may be absent as one that may:
+/// the inverse of `held_record`.
+pub fn value_of_record(position: &Position) -> Ty {
+    match position {
+        Position::MaybeEmpty(of) => maybe_absent(Ty::record(Some((**of).clone()))),
+        position => Ty::record(Some(position.clone())),
+    }
+}
+
 /// The record a value holds, on the record plane, and whether it may be
 /// absent (a maybe-empty position): the one reading every destination that
 /// takes a record (a typed variable, a return, an argument) holds a value's
@@ -1752,14 +1798,12 @@ pub fn closure_not_data_message(where_: &str) -> String {
     )
 }
 
-/// A record key's value against the key's declared type: a key that may be
-/// left out (`a?: number`) is "the type, or absent", so a written `null` fits it.
-pub fn key_assignable(given: &Ty, key_type: &Ty) -> bool {
-    matches!(strip_absent(given), Ty::Absent) && is_maybe_absent(Some(key_type)) || field_assignable(given, key_type)
-}
-
-/// `fieldAssignable`: TypeScript's `source extends target`, absence aside.
+/// `fieldAssignable`: TypeScript's `source extends target`, absence aside,
+/// but for `null`, which fits only a type that may be absent.
 pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
+    if matches!(source, Ty::Absent) && may_be_absent(target) {
+        return true;
+    }
     let source = strip_absent(source);
     let target = strip_absent(target);
     // A value that never arrives fits wherever it is written (TypeScript's `never`).

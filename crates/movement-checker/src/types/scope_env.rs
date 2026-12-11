@@ -32,10 +32,6 @@ pub struct SymbolTypes {
     /// A name bound to a `MAP` whose function hands back functions: what
     /// each of those returns (`ScopeSymbol.armsEachReturn`).
     pub arms_each_return: Option<super::position::ReturnShape>,
-    /// A name bound to the bare `null` literal. It binds no type (nothing is
-    /// said of it, so a presence test is not called constant), yet the value
-    /// is known to be never present.
-    pub null_literal: bool,
     /// A name bound to a value with no type because its own typing reported
     /// an error (the removed `ai(…)`, a key a dict lacks): that fault is
     /// said where the value is written, never again where the name is read.
@@ -136,10 +132,6 @@ impl TypeEnv for ScopeEnv<'_> {
 
     fn name_in_scope(&self, name: &str) -> bool {
         matches!(self.scopes.resolve(self.scope, name), Resolution::Found(_))
-    }
-
-    fn is_null_literal(&self, name: &str) -> bool {
-        self.types(name).is_some_and(|t| t.null_literal)
     }
 
     fn is_refused_name(&self, name: &str) -> bool {

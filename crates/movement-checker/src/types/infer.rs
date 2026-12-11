@@ -50,10 +50,6 @@ pub trait TypeEnv {
     fn name_in_scope(&self, _name: &str) -> bool {
         false
     }
-    /// A name bound to the bare `null` literal, which binds no type.
-    fn is_null_literal(&self, _name: &str) -> bool {
-        false
-    }
     /// A name bound to a value whose own typing reported an error, so it
     /// has no type (`SymbolTypes::refused`).
     fn is_refused_name(&self, _name: &str) -> bool {
@@ -702,7 +698,7 @@ impl<'a> Typing<'a> {
     /// `nameMayBeAbsent`: `None` when nothing is known of the name.
     pub fn name_may_be_absent(&self, name: &str) -> Option<bool> {
         if let Some(scalar) = self.scalar_type(name) {
-            return Some(is_maybe_absent(Some(&scalar)));
+            return Some(crate::types::field::may_be_absent(&scalar));
         }
         self.root_type(name).map(|node| matches!(node, Position::MaybeEmpty(_)))
     }
