@@ -79,9 +79,25 @@ fn a_field_read_off_a_value_with_no_record_is_not_a_name_in_scope() {
 
 #[test]
 fn the_fields_with_no_record_are_refused_where_they_were() {
-    let refused: Vec<&str> =
-        NO_RECORD.iter().filter(|(_, params, binds)| ignores_x(params, &format!("{binds}\n  y = j.x")).1.iter().any(|(code, _)| code.ends_with("_HAS_NO_FIELDS"))).map(|(kind, _, _)| *kind).collect();
-    assert_eq!(refused, ["text", "a number", "a date", "a boolean", "a list", "an option"]);
+    let refused: Vec<(&str, String)> = NO_RECORD
+        .iter()
+        .filter_map(|(kind, params, binds)| {
+            let told = ignores_x(params, &format!("{binds}\n  y = j.x")).1;
+            told.into_iter().map(|(code, _)| code).find(|code| code.ends_with("_HAS_NO_FIELDS")).map(|code| (*kind, code))
+        })
+        .collect();
+    let refused: Vec<(&str, &str)> = refused.iter().map(|(kind, code)| (*kind, code.as_str())).collect();
+    assert_eq!(
+        refused,
+        [
+            ("text", "MOV_TEXT_HAS_NO_FIELDS"),
+            ("a number", "MOV_TEXT_HAS_NO_FIELDS"),
+            ("a date", "MOV_VALUE_HAS_NO_FIELDS"),
+            ("a boolean", "MOV_TEXT_HAS_NO_FIELDS"),
+            ("a list", "MOV_TEXT_HAS_NO_FIELDS"),
+            ("an option", "MOV_TEXT_HAS_NO_FIELDS"),
+        ]
+    );
 }
 
 #[test]
@@ -191,6 +207,16 @@ fn a_read_with_a_record_to_read_from_stays_typed() {
         };
         assert_eq!((y, told), (expected, Vec::new()), "{kind}");
     }
+}
+
+/// A member of a `List.keyBy` map may be absent (no row had the key): a
+/// field read off it needs `?.`.
+#[test]
+fn a_field_read_off_a_member_of_a_keyed_map_is_refused_without_the_question_dot() {
+    let by = "  by = List.keyBy([{ n: 1 }], (r) => \"k\")\n";
+    let codes = |read: &str| checked("", &format!("{by}  y = {read}")).1.into_iter().map(|(code, _)| code).collect::<Vec<_>>();
+    assert_eq!(codes("by.key.n"), ["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("by.key?.n"), Vec::<String>::new());
 }
 
 /// A resource hop's terminal (`-[:_resources]->.content`) is a field of the

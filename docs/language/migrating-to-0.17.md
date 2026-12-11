@@ -359,7 +359,7 @@ In 0.16 `d.Year`, with `d` a date, checked clean and the checker did not know wh
 
 - A text, a number or a true/false value keeps its code, `MOV_TEXT_HAS_NO_FIELDS`. A date, a date and time and a file have the new code, `MOV_VALUE_HAS_NO_FIELDS`.
 - A list has the fields its members have. A list of records reads each record's field, and a list of values has none.
-- `monster.Born.Year` was refused before as a read through a field (`MOV_READ_THROUGH_FIELD`), whose message said to name the field first. It is now refused for what the field holds, and the message says to use the value itself.
+- Two reads changed their code. `monster.Born.Year`, read through a date field, and `x.Tags.foo`, read through a list field, drew `MOV_READ_THROUGH_FIELD`, whose message said to name the field first. The first now draws `MOV_VALUE_HAS_NO_FIELDS` and the second `MOV_TEXT_HAS_NO_FIELDS`: each is refused for what the field holds, and the message says to use the value itself.
 - `upgrade` rewrites nothing. The read never gave a value, so write what the program means by hand. The refusal holds the pin.
 
 ## 17. The record before a write holds one record or none
@@ -372,9 +372,9 @@ In 0.16 the record before a write (`company-[:@old]->`) was read as a walk over 
 | `company-[:@old]->.Stage` | refused (`MOV_ABSENT_REQUIRED`): `company-[:@old]->?.Stage`, absent where the write created the record |
 | `count(company-[:@old]->)`, `exists(company-[:@old]->)` | unchanged: 0 or 1, false or true |
 | `map(company-[:@old]->, …)` | refused (`MOV_COLLECTION_OP_NOT_A_COLLECTION`): read the record as it is, or write a block, `company-[o:@old]-> { … }`, which runs once or not at all |
-| `was[0]`, with `was = company-[:@old]->` | refused (`MOV_AT_RECORD_KEY`): write `was`. A pick by position off one record was always absent, off an edge that holds one or none too |
+| `was[0]`, with `was = company-[:@old]->` | refused (`MOV_AT_RECORD_KEY`): write `was`. A pick by position off one record has no position to pick: the record before a write holds one record or none, not a list |
 | `prev = first(org-[:@old]->)`, then `first(prev-[:@old]->)` | `org-[:@old]->-[:@old]->` |
-| `h-[:Site]->.Title` off a write's handle, where `Site` holds exactly one | the title, where it was a list of one title; over an edge that holds one or none, `h-[:Spot]->?.Title` |
+| `h-[:Site]->.Title` off a write's handle, where `Site` holds exactly one | the title, as in 0.16 where the read found one record (it gave one value for one record and a list for several); over an edge that holds one or none, `h-[:Spot]->?.Title` |
 
 - `upgrade` rewrites none of these, `?.` included: write the 0.17 form by hand, and the refusal holds the pin. A read off a name that holds the record (`was.Stage`) is the one exception: it gets `?.` unasked, as a read off any name that may be absent does (section 10).
 - `company-[:@old]->?.Stage` answers what `company-[:@old]->.Stage` answered in 0.16: the value, or nothing.

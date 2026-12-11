@@ -50,7 +50,7 @@ The shapes are TypeScript-ish. These rules apply to every one of them.
   ```
 
   A reader rebuilds the three classes above as themselves and any other as a plain error under the recorded name.
-- **Retries.** The engine never retries a host call. A host that retries does so inside the call, and only where this document says the call is idempotent.
+- **Retries.** The engine never retries a failed host call (it asks `llm.extractCall.call` once more for an extraction reply it cannot read). A host that retries does so inside the call, and only where this document says the call is idempotent.
 
 ## Shared shapes
 
@@ -398,7 +398,7 @@ answer: PricedAnswer<{
 
 - The engine checks `control.cancel.cancelled` before each call; a cancel stops the run there.
 - **Persist:** usage rows against the run (production bills each call to the run it names).
-- **Retry:** the host's own; the engine never retries. Transient provider errors are retried inside the host.
+- **Retry:** the host's own. The engine asks once more for an extraction reply it cannot read, naming the issues, and retries nothing else. Transient provider errors are retried inside the host.
 
 ### `llm.transforms`
 

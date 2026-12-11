@@ -536,7 +536,7 @@ fn old_rows() -> Vec<Row> {
         // A list's treatments refuse it as one value.
         both("  v = map(h-[:@old]->, (n) => n.Title)\n", None, refused("MOV_COLLECTION_OP_NOT_A_COLLECTION"), refused("MOV_COLLECTION_OP_NOT_A_COLLECTION")),
         both("  v = [...h-[:@old]->?.Title]\n", Some("[...?[]]"), refused("MOV_ABSENT_REQUIRED"), refused("MOV_ABSENT_REQUIRED")),
-        // A pick by position off it was always absent: refused.
+        // A pick by position off it has no position to pick: refused.
         both("  s = h-[:@old]->\n  v = s[0]\n", Some("Note | null"), refused("MOV_AT_RECORD_KEY"), refused("MOV_AT_RECORD_KEY")),
         // On past it, the walk is counted by the edges after it: `Site`
         // holds exactly one, so one or none in all; `Team` many.
@@ -1183,5 +1183,3 @@ fn a_state_parked_without_declared_type_reads_the_record_by_its_stamp() {
     assert_eq!(resumed(false), json!("A"));
     assert_eq!(resumed(true), json!(["A"]));
 }
-
-
