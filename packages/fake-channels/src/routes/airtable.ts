@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { createHmac, randomBytes } from 'crypto';
+import { z } from 'zod';
 import type { EntityStore } from '../store';
 
 const SVC = 'airtable';
@@ -461,15 +462,20 @@ export function airtableRoutes(store: EntityStore): Router {
   // Airtable refuses a select value that is none of the field's choices
   // unless `typecast` is set (then it makes the choice): a 422, applying none
   // of the write.
+  const selectFieldsParser = z.object({
+    fields: z.array(z.object({ id: z.string(), name: z.string(), type: z.string().optional(), options: z.object({ choices: z.array(z.object({ name: z.string() })).optional() }).optional() })),
+  });
   const unknownChoice = (baseId: string, tableId: string, body: { fields?: Record<string, unknown>; typecast?: unknown }): string | undefined => {
     if (body.typecast === true) return undefined;
-    const table = store.get(SVC, `table:${baseId}`, tableId)?.data as { fields?: { id: string; name: string; type?: string; options?: { choices?: { name: string }[] } }[] } | undefined;
+    const table = selectFieldsParser.safeParse(store.get(SVC, `table:${baseId}`, tableId)?.data);
+    if (!table.success) return undefined;
     for (const [key, value] of Object.entries(body.fields ?? {})) {
-      const field = table?.fields?.find((f) => f.id === key || f.name === key);
-      if ((field?.type !== 'singleSelect' && field?.type !== 'multipleSelects') || field.options?.choices === undefined) continue;
-      const names = new Set(field.options.choices.map((c) => c.name));
-      const missing = (Array.isArray(value) ? value : [value]).find((v) => typeof v === 'string' && !names.has(v));
-      if (missing !== undefined) return missing as string;
+      const field = table.data.fields.find((f) => f.id === key || f.name === key);
+      const choices = field?.options?.choices;
+      if ((field?.type !== 'singleSelect' && field?.type !== 'multipleSelects') || choices === undefined) continue;
+      const names = new Set(choices.map((c) => c.name));
+      const missing = (Array.isArray(value) ? value : [value]).find((v): v is string => typeof v === 'string' && !names.has(v));
+      if (missing !== undefined) return missing;
     }
     return undefined;
   };
