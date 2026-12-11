@@ -209,7 +209,7 @@ mod tests {
             ("NOT", "!"),
             ("TRUE", "true"),
             ("EXISTS(h-[:@old]->)", "exists(h-[:@old]->)"),
-            ("FIRST(h-[:@old]->) == h", "first(h-[:@old]->) == h"),
+            ("FIRST(xs) == h", "first(xs) == h"),
             ("crm-[c:Companies WHERE Text.includes(LOWER(c.Name), \"x\")]->", "crm-[c:Companies WHERE Text.includes(Text.lower(c.Name), \"x\")]->"),
             ("if ISNULL(x) { ERROR(\"…\") }", "if (x == null) { fail(\"…\") }"),
             ("if EXISTS(x) { … }", "if (x != null) { … }"),

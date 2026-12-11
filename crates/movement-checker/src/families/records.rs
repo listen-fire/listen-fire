@@ -32,7 +32,7 @@ pub fn report_handle_field_retired(typing: &mut Typing, property: &str) {
     typing.report(
         codes::HANDLE_FIELD_RETIRED,
         format!(
-            "'{property}' is no longer a field of a write's handle — ask the record before the write instead: `EXISTS(h-[:{OLD_EDGE}]->)` is {} when this write created the record; `FIRST(h-[:{OLD_EDGE}]->) == h` when it was only rehearsed; compare fields against `FIRST(h-[:{OLD_EDGE}]->)` for what changed",
+            "'{property}' is no longer a field of a write's handle — ask the record before the write instead: `EXISTS(h-[:{OLD_EDGE}]->)` is {} when this write created the record; `h-[:{OLD_EDGE}]-> == h` when it was only rehearsed; compare fields against `h-[:{OLD_EDGE}]->` for what changed",
             typing.code("FALSE")
         ),
     );
