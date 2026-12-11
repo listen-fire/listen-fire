@@ -62,10 +62,14 @@ pub fn words_no_name_takes() -> String {
     // A statement word the language now spells otherwise (`ERROR`, now
     // `fail`) is listed by its current spelling, as every message names it.
     let current = |w: &&&str| crate::surface::table::by_canonical(w).is_none_or(|s| s.current == **w);
+    // `run` is a parameter's name and an alias, and refused only as a
+    // binding (`statement_word_refusal`).
+    let named = |w: &&&str| **w != "run";
     let expression_words: Vec<String> = crate::surface::table::expression_words().collect();
     let mut words: Vec<&str> = STATEMENT_KEYWORDS
         .iter()
         .filter(current)
+        .filter(named)
         .chain(CORE_WORDS)
         .chain(NAMESPACES)
         .copied()

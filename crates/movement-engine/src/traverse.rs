@@ -12,7 +12,8 @@
 //! 1. the head's graph: the instance resolved as a source (once per
 //!    instance, `instanceSourceRead`) from its meta position; a handle's own
 //!    graph from its record; the event's source from the seeded position;
-//! 2. the hop's fetch (`hop_pushdown`): its pure WHERE with the leaves
+//! 2. the hop's fetch (`hop_pushdown`, closed over the scope by
+//!    `closed_over`): its pure WHERE with the leaves
 //!    the scope already holds as scalars swapped in, its ORDER BY when the
 //!    key is a bare field, its LIMIT when the sort goes with it
 //!    (crate::order_limit);
@@ -1297,7 +1298,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// `hop_pushdown`: each leaf of the pushed WHERE that names a
+    /// `closed_over`: each leaf of the pushed WHERE that names a
     /// scalar, or a list of scalars, the hop's scope already holds, with
     /// that value. What reads the hop's own record stays a reference — its
     /// alias, a bare field, a bare name on an edge that can carry inline

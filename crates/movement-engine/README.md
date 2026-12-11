@@ -580,7 +580,8 @@ through the graph it was landed in):
 
 1. the head's graph: the instance resolved as a source, once per
    instance (`instanceSourceRead`); the event's source for the event;
-2. the hop's fetch, `hop_pushdown` (crate::order_limit): its WHERE when
+2. the hop's fetch, `hop_pushdown` (crate::order_limit) closed over the
+   scope by `closed_over` (crate::traverse): its WHERE when
    pure, with every leaf the scope already holds as a string, number or
    boolean swapped for that `static`, and one it holds as a list of them for
    a written list of `static`s (a body binding by name, a field of the
@@ -591,7 +592,11 @@ through the graph it was landed in):
    its LIMIT) from the module; its ORDER BY when the key is a bare
    field; its LIMIT when the sort is pushed with it and the WHERE is
    absent or sent whole (never with a WHERE the engine keeps: a module's
-   first N would miss the matches past them). `getRelated`'s argument
+   first N would miss the matches past them), and, where the catalog
+   describes the edge on the type the walk reads its origin as, the source
+   applies the whole WHERE: no OR, each test one its field declares, each
+   compared value a written value or a list of them once the scope's are
+   put in (movement-checker walks.rs `source_applies_where`). `getRelated`'s argument
    object is `{position, fieldId, direction, where?, orderBy?, limit?}`, key
    for key the TypeScript's;
 3. `getRelated` through the read wrapper (kg.ts `surfaceReadAdapter`): off
@@ -684,7 +689,7 @@ expression.ts and run.ts run it:
 - **A walk read in an expression** (`traverseFrom` → `readAdapterTraverse`,
   `walkAdapterPositions`): hops off the event, an instance, a handle (its
   record), a hop alias or a pick, each hop's pushdown closed over the scope
-  once (`hop_pushdown`), then one `getRelated` per origin record —
+  once (`hop_pushdown`, by `closed_over`), then one `getRelated` per origin record —
   never a page stream, even for an instance that streams, as the
   TypeScript's expression walk asks — each origin's records gated, filtered,
   ordered and bounded on their own. Read for a field it is each landing's

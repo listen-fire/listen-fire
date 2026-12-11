@@ -1321,8 +1321,9 @@ enum Fold {
 
 /// `checkFoldOrder`: an order-sensitive fold over a collection whose order means nothing.
 fn check_fold_order(typing: &mut Typing, fold: Fold, argument: &Expression, position: Option<&Position>) {
+    // An index read is no call a program writes: named by its form.
     let (spelling, which) = match fold {
-        Fold::At => ("AT", "at"),
+        Fold::At => ("Reading `xs[i]`", "at"),
         Fold::Aggregate(AggregationFunction::First) => ("FIRST", "first"),
         Fold::Aggregate(AggregationFunction::Last) => ("LAST", "last"),
         Fold::Aggregate(AggregationFunction::Join) => ("JOIN", "join"),

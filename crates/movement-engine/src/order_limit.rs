@@ -3,8 +3,11 @@
 //! back (`apply_hop_order_limit`). This is the one implementation: the
 //! TypeScript this was ported from is gone.
 //!
-//! Pushing is an optimisation: the adapter may honour any of it or none,
-//! and the engine filters, sorts and slices what comes back regardless.
+//! The engine filters, sorts and slices what comes back whatever it sent,
+//! so a WHERE or an ORDER BY the adapter ignores costs only a bigger fetch.
+//! A LIMIT is not so: one honoured without the whole WHERE cannot be
+//! repaired, as the records past it never came back, so it is sent only
+//! where the source applies the whole WHERE.
 //! What the adapter is ASKED is part of the contract all the same, so its keys
 //! and their order stay as a module already receives them
 //! (tests/order_limit_pin.rs holds them to a frozen fixture).
@@ -58,7 +61,7 @@ fn direction_text(direction: Option<OrderDirection>) -> &'static str {
 /// and the WHERE is absent or sent whole (a module's first N records, the
 /// engine's WHERE then applied to those N alone, would miss every match
 /// past them); a WHERE sent whole to a source that applies only part of it
-/// keeps the LIMIT too (traverse.rs `pushdown_args`, by the catalog).
+/// withholds the LIMIT too (traverse.rs `pushdown_args`, by the catalog).
 /// Order loses no record, so it goes either way. The engine
 /// sorts and limits what it kept after its own WHERE whatever was sent
 /// (`apply_hop_order_limit`).
@@ -114,7 +117,7 @@ pub fn membership_on_fields(where_: &Expression, field: &dyn Fn(&Expression) -> 
 }
 
 /// A leaf of the pushed WHERE swapped for the scalar, or list of scalars,
-/// the hop's scope already holds (`hop_pushdown`): by node, as
+/// the hop's scope already holds (traverse.rs `closed_over`): by node, as
 /// `replacePureLeaves` keys by identity.
 pub struct Substitution<'e> {
     pub leaf: &'e Expression,

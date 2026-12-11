@@ -1,7 +1,9 @@
 //! The code points `/\p{M}/u` matches in Node 22.20.0 (Unicode 16.0), as
 //! sorted inclusive ranges: the combining marks a fold drops after NFKD
-//! (Rust's standard library has no mark predicate). Written by
-//! tests/oracle/marks.ts; do not edit by hand.
+//! (Rust's standard library has no mark predicate). A frozen table: it was
+//! written by a Node script that is gone, and nothing regenerates it, so it
+//! changes only by hand, where the Unicode version the engine folds by is
+//! meant to move.
 
 /// Whether `c` is a mark (`\p{M}`).
 pub fn is_mark(c: char) -> bool {

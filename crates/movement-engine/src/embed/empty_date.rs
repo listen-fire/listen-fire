@@ -153,3 +153,17 @@ fn an_empty_date_in_an_arrival_is_judged_as_the_empty_text() {
     let ListenVerdict::Undecided { reason } = judged(at_midnight, "") else { panic!("judged") };
     assert!(format!("{reason:?}").contains("'' is not a calendar date"), "{reason:?}");
 }
+
+/// The retired `Text.from(d)` of a date field holding empty text wrote the
+/// empty text, as held; its 0.17 spelling, `Date.format(d, "YYYY-MM-DD")`,
+/// answers absent for it. So that rewrite waits for `--all`. (The old call
+/// is evaluated as the engine evaluates any expression: the checker, which
+/// now refuses it, never sees it.)
+#[test]
+fn text_from_of_an_empty_date_is_the_empty_text_and_its_rewrite_answers_absent() {
+    use super::text_joined::evaluated;
+    assert_eq!(evaluated("Text.from(d)", json!({ "d": "" })), json!(""));
+    assert_eq!(evaluated("Date.format(d, \"YYYY-MM-DD\")", json!({ "d": "" })), Json::Null);
+    assert_eq!(evaluated("Text.from(d)", json!({ "d": "2026-03-12" })), json!("2026-03-12"));
+    assert_eq!(evaluated("Date.format(d, \"YYYY-MM-DD\")", json!({ "d": "2026-03-12" })), json!("2026-03-12"));
+}

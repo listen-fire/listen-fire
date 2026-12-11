@@ -1901,7 +1901,7 @@
    "snapshot": "maybe",
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\ncrm = connect attio using crm_cred\nfunction m() {\n  org = write crm-[:companies]-> { name: \"A\" }\n  pick = crm-[:companies]->[0]\n  write pick { name: \"p\" }\n  if (pick != null) {\n    write pick { name: \"q\" }\n  }\n  if (pick is <crm-[:company]->>) {\n    write pick { name: \"r\" }\n  }\n  return 1\n}\n",
    "expected": [
-    "MOV_FOLD_NEEDS_ORDER 6:10-6:31 AT reads a position in a sequence, and 'companies' comes back in no particular order — every index picks an arbitrary member. Order the hop (`-[:companies ORDER BY `…` DESC]->`), or reach for a relationship the source keeps in order.",
+    "MOV_FOLD_NEEDS_ORDER 6:10-6:31 Reading `xs[i]` reads a position in a sequence, and 'companies' comes back in no particular order — every index picks an arbitrary member. Order the hop (`-[:companies ORDER BY `…` DESC]->`), or reach for a relationship the source keeps in order.",
     "MOV_WRITE_POSITION_NOT_RECORD 7:9-7:13 'pick' is company | null — 'write pick { … }' updates an already-identified record in place, so it needs a record position: a traversal alias or a prior write result",
     "MOV_WRITE_POSITION_NO_UPDATE 9:11-9:15 'crm' can't update records in place — its system has no update-by-id. To change company, create a new record (a graph-root, linked, or tuple-path write) instead of 'write pick { … }'",
     "MOV_WRITE_POSITION_NOT_RECORD 12:11-12:15 'pick' is company | null — 'write pick { … }' updates an already-identified record in place, so it needs a record position: a traversal alias or a prior write result"
