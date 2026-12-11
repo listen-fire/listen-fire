@@ -140,14 +140,6 @@ fn record_of(position: Position) -> Ty {
     Ty::record(Some(position))
 }
 
-/// `valueOfReturn`.
-fn value_of_return(shape: &ReturnShape) -> Option<Ty> {
-    if let Some(field) = &shape.plane.field {
-        return Some(field.clone());
-    }
-    shape.plane.pos.as_deref().map(|p| record_of(p.clone()))
-}
-
 /// `stringLiteralOf`.
 pub(crate) fn string_literal_of(expr: Option<&Expression>) -> Option<&str> {
     match expr {
@@ -231,28 +223,12 @@ impl Checker<'_> {
         match arg {
             CallArg::Expr { expr, name } => self.check_expr_arg(fit, name.as_deref(), expr, scope),
             CallArg::Write { write, .. } => {
-                let handle = self.check_write(write, scope, true);
-                let handed = self.noting_handed(|| Handed::record(handle.clone()));
-                match fit.field_type() {
-                    Some(param) => self.check_value_arg_fit(fit, param, handle.map(record_of).as_ref(), ValueArg::at(write.span)),
-                    None => {
-                        self.check_call_arg_fit(fit, handle.as_ref(), fit.pos_type(), write.span);
-                        self.check_arg_fields_in_hand(fit, handle.as_ref(), write.span);
-                    }
-                }
-                handed
+                let handed = Handed::record(self.check_write(write, scope, true));
+                self.fit_handed(fit, &handed, None, ("", write.span))
             }
             CallArg::Node { node, .. } => {
-                let synthesised = self.check_node_literal(node, scope);
-                let handed = self.noting_handed(|| Handed::record(synthesised.clone()));
-                match fit.field_type() {
-                    Some(param) => self.check_value_arg_fit(fit, param, synthesised.map(record_of).as_ref(), ValueArg::at(node.span)),
-                    None => {
-                        self.check_call_arg_fit(fit, synthesised.as_ref(), fit.pos_type(), node.span);
-                        self.check_arg_fields_in_hand(fit, synthesised.as_ref(), node.span);
-                    }
-                }
-                handed
+                let handed = Handed::record(self.check_node_literal(node, scope));
+                self.fit_handed(fit, &handed, None, ("", node.span))
             }
             CallArg::Closure { closure, span, .. } => {
                 // A plugin's argument is never closure-typed: the mismatch is
@@ -317,22 +293,13 @@ impl Checker<'_> {
                         self.report_plugin_hands_back_nothing(&call.callee, call.span);
                         return self.noting_handed(Handed::default);
                     }
-                    let handed = self.noting_handed(|| Handed {
-                        record: value.plane.pos.as_deref().cloned(),
+                    let handed = Handed {
+                        record: crate::binding_types::held_record_of(value.plane.pos.as_deref(), value.plane.field.as_ref()),
                         value: value.plane.field.clone(),
                         may_hold: value.may_hold.clone(),
                         literal: None,
-                    });
-                    if let Some(param) = fit.field_type() {
-                        self.check_value_arg_fit(fit, param, value_of_return(&value).as_ref(), ValueArg::at(call.span));
-                        return handed;
-                    }
-                    let held = crate::binding_types::held_record_of(value.plane.pos.as_deref(), value.plane.field.as_ref());
-                    if let Some(param) = fit.pos_type() {
-                        self.fit_record_value((held.as_ref(), value.plane.field.as_ref(), value.may_hold.as_ref()), param, &taker(fit), (&format!("{}(…)", call.callee), call.span));
-                    }
-                    self.check_arg_fields_in_hand(fit, held.as_ref(), call.span);
-                    handed
+                    };
+                    self.fit_handed(fit, &handed, None, (&format!("{}(…)", call.callee), call.span))
                 }
             },
         }
@@ -344,16 +311,16 @@ impl Checker<'_> {
         let held_takes = fit.plugin.map(|_| crate::families::plugin_calls::plugin_arg_held_takes(plugin_declared));
         let typed = self.check_expr_slot_with(expr, scope, crate::checker::SlotOptions { held_takes, ..crate::checker::SlotOptions::default() });
         let arg_type = self.bare_slot_position_type(expr, scope);
-        let handed = self.noting_handed(|| Handed {
-            record: arg_type.clone(),
+        let handed = Handed {
+            record: crate::binding_types::held_record_of(arg_type.as_ref(), typed.ty.as_ref()),
             value: typed.ty.clone(),
             may_hold: typed.may_hold.clone(),
             literal: string_literal_of(typed.expr.as_ref()).map(str::to_string),
-        });
+        };
         // A plugin's named argument: a value against what the plugin takes
         // (a positional one is refused where the call is checked).
         if let (Some(_), Some(name)) = (fit.plugin, name) {
-            let record = arg_type.clone().or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
+            let record = handed.record.clone().or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
             self.check_plugin_arg_value(crate::families::plugin_calls::PluginArg {
                 callee: fit.callee,
                 declared: plugin_declared,
@@ -365,22 +332,24 @@ impl Checker<'_> {
                 literal: string_literal_of(typed.expr.as_ref()),
                 span: expr.span,
             });
-            return handed;
+            return self.noting_handed(|| handed);
         }
+        self.fit_handed(fit, &handed, Some((expr, scope)), (expr.raw.trim(), expr.span))
+    }
+
+    /// One argument's value, however it is written, against its parameter:
+    /// the one fit of its kind, and a record's fields against what the
+    /// callee's body needs of it.
+    fn fit_handed(&mut self, fit: &ArgFit, handed: &Handed, slot: Option<(&ExprSlot, ScopeId)>, (written, span): (&str, Span)) -> Option<Handed> {
         if let Some(param) = fit.field_type() {
-            let value = arg_type.clone().map(record_of).or(typed.ty);
-            let options = ValueArg { span: expr.span, may_hold: typed.may_hold.as_ref().filter(|_| arg_type.is_none()), slot: Some((expr, scope)) };
-            self.check_value_arg_fit(fit, param, value.as_ref(), options);
-            return handed;
+            let value = handed.record.as_ref().map(crate::types::field::value_of_record).or_else(|| handed.value.clone());
+            self.check_value_arg_fit(fit, param, value.as_ref(), ValueArg { span, may_hold: handed.may_hold.as_ref(), slot });
+        } else if let Some(param) = fit.pos_type() {
+            self.fit_record_value((handed.record.as_ref(), handed.value.as_ref(), handed.may_hold.as_ref()), param, &taker(fit), (written, span));
+            let in_hand = handed.record.clone().or_else(|| crate::types::field::record_in(handed.value.as_ref()).flatten());
+            self.check_arg_fields_in_hand(fit, in_hand.as_ref(), span);
         }
-        // The record handed over, held in a name or written inline: one reading.
-        let held = crate::binding_types::held_record_of(arg_type.as_ref(), typed.ty.as_ref());
-        if let Some(param) = fit.pos_type() {
-            self.fit_record_value((held.as_ref(), typed.ty.as_ref(), typed.may_hold.as_ref()), param, &taker(fit), (expr.raw.trim(), expr.span));
-        }
-        let arg = arg_type.or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
-        self.check_arg_fields_in_hand(fit, arg.as_ref(), expr.span);
-        handed
+        self.noting_handed(|| handed.clone())
     }
 
     /// `checkArgFieldsInHand`: a record argument against what the callee's

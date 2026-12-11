@@ -224,6 +224,20 @@ fn a_record_of_another_record_type_is_a_misfit() {
     assert!(said.contains("Company") && said.contains("Person") && said.contains("`p`"), "{said}");
 }
 
+/// A fired record written inline (`only(…)`) is judged as one held in a
+/// name is: the one record an argument hands over (0.17).
+#[test]
+fn a_fired_record_written_inline_is_judged() {
+    let old = "function Decide(co: <c-[:Companies]-> | null>) { }\nfunction Go() {\n  fire Decide(only(c-[:Companies]->))\n}\n";
+    let same = ask(waiting(old, vec![at(5, 3)]), Some(old), json!({}));
+    assert_eq!((findings(&same).len(), counts(&same)), (0, (1, 0)), "{same:#}");
+    let now = "function Decide(p: <c-[:People]-> | null>) { }\n";
+    let answer = ask(waiting(old, vec![at(5, 3)]), Some(now), json!({}));
+    let found = findings(&answer);
+    assert_eq!(found.len(), 1, "{answer:#}");
+    assert_eq!(&found[0]["fails"], &json!("MOVENG_FIRE_MISFIT"), "{answer:#}");
+}
+
 const LIBRARY: &str = "export function settle(d: <text>) { }\nfunction note(n: <text>) { }\nexport function intake(name: <text>) {\n  fire note(name)\n}\n";
 const IMPORTS_SETTLE: &str = "import { settle } from \"lib/decide\"\nfunction Go() {\n  fire settle(\"x\")\n}\n";
 
