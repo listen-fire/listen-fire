@@ -1412,7 +1412,7 @@ const WATCH: &str = "  c = await new n-[:Comments]->\n  write game-[:notes]-> { 
 #[test]
 fn a_function_s_parameter_opens_its_wait_marked_before_the_argument_is_read() {
     let watch = format!("function watch(n: <game-[:Note]->>) {{\n{WATCH}}}\n");
-    the_lair_note_waits_from_before_it_was_read(&movement_with(&watch, "  watch(only(monster-[:Lair]->))\n"));
+    the_lair_note_waits_from_before_it_was_read(&movement_with(&watch, "  watch(only(monster-[:Lair]->) ?? fail(\"no lair\"))\n"));
 }
 
 #[test]

@@ -528,7 +528,12 @@ fn a_held_row_is_not_the_record_a_function_asks_for() {
     };
     assert_eq!(codes(&call("c.Current")), ["MOV_CALL_ARG_TYPE"]);
     assert_eq!(codes(&call("c.Previous")), ["MOV_CALL_ARG_TYPE"]);
-    assert_eq!(call("only(c-[:Record]->)"), Vec::<(String, String)>::new());
+    // The record walked to is the record asked for: only its absence is
+    // refused, and filled it fits.
+    let walked = call("only(c-[:Record]->)");
+    assert_eq!(codes(&walked), ["MOV_CALL_ARG_TYPE"], "{walked:#?}");
+    assert!(walked[0].1.contains("may be absent"), "{walked:#?}");
+    assert_eq!(call("only(c-[:Record]->) ?? fail(\"x\")"), Vec::<(String, String)>::new());
 
     let write = |target: &str| candidates(&format!("r = {target}\n  if (r != null) {{\n    write r {{ Name: \"x\" }}\n  }}"));
     assert_eq!(codes(&write("c.Current")), ["MOV_WRITE_POSITION_NOT_RECORD"]);

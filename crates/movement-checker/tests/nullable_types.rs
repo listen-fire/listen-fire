@@ -258,13 +258,18 @@ fn a_record_that_may_be_absent_does_not_fit_a_record_type_that_cannot_be() {
     assert!(named.contains("may be absent") && named.contains("<c-[:Companies]-> | null>"), "{named}");
 }
 
-/// Unchanged by this release: a call's record that may be absent, handed
-/// straight to a record parameter, is not refused there (a held row's
-/// `only(…)` is pinned clean by `a_held_row_is_not_the_record_a_function_asks_for`).
+/// A call's record that may be absent, handed straight to a record
+/// parameter that cannot be, is refused there as it is through a name, both
+/// remedies named; filled, or into a parameter that may be absent, it fits.
 #[test]
-fn a_call_s_record_that_may_be_absent_handed_straight_on_is_not_judged() {
-    assert_eq!(codes("  frec(hr())"), CLEAN);
-    assert_eq!(codes("  frec(only(c-[:Companies]->))"), CLEAN);
+fn a_call_s_record_that_may_be_absent_handed_straight_on_is_refused() {
+    for arg in ["hr()", "only(c-[:Companies]->)"] {
+        let found = inside(&format!("  frec({arg})"));
+        let message = one(&found, "MOV_CALL_ARG_TYPE");
+        assert!(message.contains("may be absent") && message.contains("<c-[:Companies]-> | null>"), "{arg}: {message}");
+        assert_eq!(codes(&format!("  frec({arg} ?? co)")), CLEAN, "{arg} ?? co");
+        assert_eq!(codes(&format!("  fr({arg})")), CLEAN, "fr({arg})");
+    }
 }
 
 /// The forms the 0.17 guide and the changelog show, as written there.

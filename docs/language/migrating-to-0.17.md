@@ -349,6 +349,12 @@ A choice is written inline, or held by a name whose type says so. The checker do
   }
   score = findScore("Initech") ?? 0
   ```
+- A record that may be absent is refused as an argument to a record parameter that cannot be absent (`MOV_CALL_ARG_TYPE`), written inline or held in a name, as it already was in a typed variable and a `return`. 0.16 took `g(only(…))` written inline. Fill it, or declare the parameter `<… | null>`:
+
+  ```
+  g(only(crm-[:Companies]->) ?? fail("no company"))   # g(c: <crm-[:Companies]->>)
+  h(only(crm-[:Companies]->))                          # h(c: <crm-[:Companies]-> | null>)
+  ```
 - Plain text given a typed parameter or returned under a declared option or date type, written or the answer of a call, is refused under the same codes, where 0.16 said `MOV_BRAND_REQUIRED`, `MOV_CALL_ARG_TYPE` or `MOV_RETURN_TYPE`.
 - A written text in a write's date field stays clean. A typed variable, an argument or a `return` under `<date>` takes no written text, as in 0.16: write `Date.parse("2026-01-01") ?? …`, or pass a date.
 - A written number fits only where its text is a choice (`Rating: 3` where the choices are "1", "2", "3"); one that is no choice is named as a written text is.

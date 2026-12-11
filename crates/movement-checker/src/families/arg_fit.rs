@@ -328,13 +328,13 @@ impl Checker<'_> {
                         self.check_value_arg_fit(fit, param, value_of_return(&value).as_ref(), ValueArg::at(call.span));
                         return handed;
                     }
-                    let pos = value.plane.pos.as_deref();
-                    self.refuse_value_for_position(fit, if pos.is_none() { value.plane.field.as_ref() } else { None }, call.span);
-                    if pos.is_none() {
+                    let held = crate::binding_types::held_record_of(value.plane.pos.as_deref(), value.plane.field.as_ref());
+                    self.refuse_value_for_position(fit, if held.is_none() { value.plane.field.as_ref() } else { None }, call.span);
+                    if held.is_none() {
                         self.refuse_maybe_record_for_position(fit, &[value.may_hold.as_ref(), value.plane.field.as_ref()], call.span, &format!("{}(…)", call.callee));
                     }
-                    self.check_call_arg_fit(fit, pos, fit.pos_type(), call.span);
-                    self.check_arg_fields_in_hand(fit, pos, call.span);
+                    self.check_call_arg_fit(fit, held.as_ref(), fit.pos_type(), call.span);
+                    self.check_arg_fields_in_hand(fit, held.as_ref(), call.span);
                     handed
                 }
             },
@@ -391,11 +391,13 @@ impl Checker<'_> {
             );
             return handed;
         }
-        self.refuse_value_for_position(fit, if arg_type.is_none() { typed.ty.as_ref() } else { None }, expr.span);
-        if arg_type.is_none() {
+        // The record handed over, held in a name or written inline: one reading.
+        let held = crate::binding_types::held_record_of(arg_type.as_ref(), typed.ty.as_ref());
+        self.refuse_value_for_position(fit, if held.is_none() { typed.ty.as_ref() } else { None }, expr.span);
+        if held.is_none() {
             self.refuse_maybe_record_for_position(fit, &[typed.may_hold.as_ref(), typed.ty.as_ref()], expr.span, expr.raw.trim());
         }
-        self.check_call_arg_fit(fit, arg_type.as_ref(), fit.pos_type(), expr.span);
+        self.check_call_arg_fit(fit, held.as_ref(), fit.pos_type(), expr.span);
         let arg = arg_type.or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
         self.check_arg_fields_in_hand(fit, arg.as_ref(), expr.span);
         handed
