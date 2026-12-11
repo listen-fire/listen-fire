@@ -12,7 +12,7 @@
 
 use std::rc::Rc;
 
-use movement_parser::ast::{RefusalHandler, WriteExpression};
+use movement_parser::ast::{RefusalHandler, WriteExpression, WriteTarget};
 use movement_parser::catalog::types::{JsMap, RefusalSchema};
 
 use crate::checker::Checker;
@@ -42,13 +42,12 @@ pub(crate) struct HandledWrite {
 impl Checker<'_> {
     /// A write statement's, or a bound write's: the write, then its handler.
     pub(crate) fn check_handled_write(&mut self, write: &WriteExpression, scope: ScopeId, is_bound: bool) -> HandledWrite {
-        let faults_before = self.error_count();
-        let landed = self.check_write(write, scope, is_bound);
         let Some(handler) = &write.refused else {
+            let landed = self.check_write(write, scope, is_bound);
             return HandledWrite { answer: landed.handle.clone(), written: landed.handle };
         };
-        let write_faulted = self.error_count() > faults_before;
-        let why = self.refusal_record(&landed, write_faulted, handler);
+        let landed = self.check_write(write, scope, is_bound);
+        let why = self.refusal_record(&landed, &write.target, handler);
         self.check_refusal_handler(handler, why, scope);
         let answer = match &landed.handle {
             Some(handle) if !crate::checker::terminates(&handler.body) && !matches!(handle, Position::MaybeEmpty(_)) => Some(Position::MaybeEmpty(Box::new(handle.clone()))),
@@ -65,27 +64,16 @@ impl Checker<'_> {
         }
     }
 
-    fn error_count(&self) -> usize {
-        self.diagnostics.iter().filter(|d| d.severity.is_none()).count()
-    }
-
-    /// The type of `why`, or `None` where the handler is refused (or the
-    /// write's own fault is said) and `why` reads as a name already refused.
-    fn refusal_record(&mut self, landed: &WriteLanded, write_faulted: bool, handler: &RefusalHandler) -> Option<Ty> {
+    /// The type of `why`, or `None` where the handler is refused, or where
+    /// the write has no type (a fault already said, or a value the checker
+    /// cannot type: a write rule accepts that silently, so the handler is
+    /// accepted with it) and `why` reads as a name already refused.
+    fn refusal_record(&mut self, landed: &WriteLanded, target: &WriteTarget, handler: &RefusalHandler) -> Option<Ty> {
         if landed.into_run_graph {
             self.report(codes::WRITE_REFUSAL_UNDECLARED, "a write into a graph this run built is never refused", handler.span);
             return None;
         }
-        let Some(handle) = &landed.handle else {
-            if !write_faulted {
-                self.report(
-                    codes::WRITE_REFUSAL_UNDECLARED,
-                    "nothing describes what this write writes, so this handler can never run; remove `else (why) { … }`",
-                    handler.span,
-                );
-            }
-            return None;
-        };
+        let handle = landed.handle.as_ref()?;
         let mut types = Vec::new();
         written_types(handle, &mut types);
         match types.as_slice() {
@@ -109,7 +97,14 @@ impl Checker<'_> {
             several => {
                 let shown: Vec<String> = several.iter().map(|(instance, type_name)| format!("`{}`", display_name_of(instance, type_name))).collect();
                 let (last, rest) = shown.split_last().unwrap_or_else(|| unreachable!("several types"));
-                let message = format!("the record may be {} or {last}; narrow it with `is` before writing", rest.join(", "));
+                let message = match target {
+                    // A create has no record yet to narrow: its type follows from the record it is written under.
+                    WriteTarget::Linked { .. } | WriteTarget::Tuple { .. } => format!(
+                        "the record this write creates may be {} or {last}, because the record it is written under may be of several types; narrow that record with `is` before writing",
+                        rest.join(", ")
+                    ),
+                    WriteTarget::Position { .. } => format!("the record may be {} or {last}; narrow it with `is` before writing", rest.join(", ")),
+                };
                 self.report(codes::WRITE_REFUSAL_TYPE_UNKNOWN, message, handler.span);
                 None
             }

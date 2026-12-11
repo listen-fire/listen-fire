@@ -12,9 +12,10 @@ use movement_parser::catalog::types::CatalogSnapshot;
 use places::*;
 
 const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
-    "Deal":{"properties":{"Name":"text","Stage":"text"},"edges":{"Notes":{"target":"Note","writable":true}}},
-    "Lead":{"properties":{"Name":"text","Stage":"text"},"edges":{"Notes":{"target":"Note","writable":true}}},
+    "Deal":{"properties":{"Name":"text","Stage":"text"},"edges":{"Notes":{"target":"Note","writable":true},"Memo":{"target":"Note","writable":true}}},
+    "Lead":{"properties":{"Name":"text","Stage":"text"},"edges":{"Notes":{"target":"Note","writable":true},"Memo":{"target":"Remark","writable":true}}},
     "Note":{"properties":{"Text":"text"},"edges":{}},
+    "Remark":{"properties":{"Text":"text"},"edges":{}},
     "Company":{"properties":{"Name":"text"},"edges":{}}},
   "collections":{"Deals":{"target":"Deal"},"Leads":{"target":"Lead"},"Notes":{"target":"Note"},"Companies":{"target":"Company"}},
   "supportsInPlaceUpdate":true,
@@ -22,6 +23,7 @@ const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"
     "Deal":{"fields":{"Name":"text","Stage":"text"},"requiredFields":[],"resultShape":{"Name":"text"}},
     "Lead":{"fields":{"Name":"text","Stage":"text"},"requiredFields":[],"resultShape":{"Name":"text"}},
     "Note":{"fields":{"Text":"text"},"requiredFields":[],"resultShape":{"Text":"text"}},
+    "Remark":{"fields":{"Text":"text"},"requiredFields":[],"resultShape":{"Text":"text"}},
     "Company":{"fields":{"Name":"text"},"requiredFields":[],"resultShape":{"Name":"text"}}},
   "refusals":{
     "Deal":[
@@ -198,5 +200,35 @@ fn a_handler_on_an_update_in_place_and_on_a_write_with_two_parents_checks_clean(
 #[test]
 fn a_return_inside_a_handler_is_the_function_returning() {
     let found = errors_in("function f(deal: <crm-[:Deal]->>) {\n  write deal { Stage: \"Closed\" } else (why) { return why.Message }\n  return \"done\"\n}\n");
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn one_fault_in_the_target_is_said_once_with_or_without_a_handler() {
+    let found = errors_of("  n = deal-[:Nothing]->\n  write n { Text: \"x\" }");
+    let without: Vec<&str> = found.iter().map(|d| d.code.as_str()).collect();
+    let found = errors_of("  n = deal-[:Nothing]->\n  write n { Text: \"x\" } else (why) { fail(\"x\") }");
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), without, "{found:#?}");
+    assert_eq!(without.len(), 1, "{without:?}");
+    // A value the checker cannot type is accepted by a write rule, so by its handler.
+    clean("  x = [deal]\n  write x { Stage: \"c\" }");
+    clean("  x = [deal]\n  write x { Stage: \"c\" } else (why) { fail(\"x\") }");
+}
+
+#[test]
+fn a_create_whose_record_may_be_one_of_several_types_names_a_remedy_that_fits_a_create() {
+    let either = |body: &str| {
+        errors_in(&format!(
+            "function f(k: <number>) {{\n  r = k > 1 ? only(crm-[:Deals]->) : only(crm-[:Leads]->)\n  if (r == null) {{ return 0 }}\n{body}\n  return 1\n}}\n"
+        ))
+    };
+    let found = either("  write r-[:Memo]-> { Text: \"x\" } else (why) { fail(why.Message) }");
+    assert_eq!(said(&found).len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, "MOV_WRITE_REFUSAL_TYPE_UNKNOWN");
+    assert_eq!(
+        found[0].message,
+        "the record this write creates may be `Note` or `Remark`, because the record it is written under may be of several types; narrow that record with `is` before writing"
+    );
+    let found = either("  if (r is <crm-[:Deal]->>) {\n    write r-[:Memo]-> { Text: \"x\" } else (why) { fail(why.Message) }\n  }");
     assert!(found.is_empty(), "{found:#?}");
 }
