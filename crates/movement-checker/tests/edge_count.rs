@@ -25,8 +25,8 @@ const WORLD: &str = r#"{"adapters":{"world":{"canFire":true,"constructionArgs":[
     "Team":{"target":"Note"},"Owner":{"target":"Note","holds":"oneOrZero"},"Site":{"target":"Note","holds":"one"},
     "Keeper":{"target":"Monster","holds":"one"}}}},
   "unions":{"Kind":["Note","Monster"]},
-  "collections":{"notes":{"target":"Note"},"Monster":{"target":"Monster","readable":false,"listenable":true,"delivery":"connection"}},
-  "writableRoots":{"Note":{"fields":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"}},"requiredFields":["Title"],"resultShape":{"externalId":"text"}}}}}}
+  "collections":{"notes":{"target":"Note"},"loose":{"target":"Loose"},"Monster":{"target":"Monster","readable":false,"listenable":true,"delivery":"connection"}},
+  "writableRoots":{"Note":{"fields":{"Title":"text","Body":{"kind":"maybeAbsent","of":"text"}},"requiredFields":["Title"],"resultShape":{"externalId":"text"}},"Loose":{"fields":{"Title":"text"},"requiredFields":["Title"],"resultShape":{"externalId":"text"}}}}}}
 },"credentials":{},"plugins":{}}"#;
 
 fn src(body: &str) -> String {
@@ -223,9 +223,22 @@ fn the_record_before_a_write_is_typed_as_an_edge_that_holds_one_or_none() {
     }
 }
 
+/// The forms the retired `created` field's message teaches check clean: the
+/// plain read of the record before a write, tested and compared.
+#[test]
+fn the_forms_the_retired_created_message_teaches_check_clean() {
+    let written = "  h = write game-[:notes]-> { Title: \"t\" }\n";
+    let told = said(&format!("{written}  v = h.created"));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("`exists(h-[:@old]->)` is false when this write created the record; `h-[:@old]-> == h` when it was only rehearsed; compare fields against `h-[:@old]->` for what changed"), "{}", told[0]);
+    for body in ["  v = exists(h-[:@old]->)", "  v = h-[:@old]-> == h", "  v = h-[:@old]->"] {
+        assert_eq!(codes(&format!("{written}{body}")), Vec::<String>::new(), "{body}");
+    }
+}
+
 /// A pick by position (`s[0]`) off one record, or one that may be absent,
-/// is refused: a record is no list, so the pick was always absent. A list's
-/// member is still picked.
+/// is refused: the read holds one record or none, not a list, so there is no
+/// position to pick. A list's member is still picked.
 #[test]
 fn a_pick_by_position_off_one_record_is_refused() {
     let written = "  h = write game-[:notes]-> { Title: \"t\" }\n";
@@ -234,10 +247,23 @@ fn a_pick_by_position_off_one_record_is_refused() {
     }
     assert_eq!(
         said(&format!("{written}  s = h-[:@old]->\n  v = s[0]")),
-        ["MOV_AT_RECORD_KEY s[0] picks a member of a list, and this may be a record — a record is no list, so the pick is always absent. Use the record as it is (s), and read a field off it with ?. where it may be absent (s?.`Name`)"]
+        ["MOV_AT_RECORD_KEY a pick by position ([0]) takes a member of a list, and this holds one record or none — not a list, so there is no position to pick. Use the record as it is, and read a field off it with ?. where it may be absent (?.`Name`)"]
     );
+    // Off the walk as written, with no name: the message needs none.
+    assert_eq!(codes("  v = monster-[:Home]->[0]"), ["MOV_AT_RECORD_KEY"]);
+    assert_eq!(codes(&format!("{written}  v = h-[:@old]->[0]")), ["MOV_AT_RECORD_KEY"]);
+    assert_eq!(said("  v = monster-[:Den]->[0]"), ["MOV_AT_RECORD_KEY a pick by position ([0]) takes a member of a list, and this is one record — not a list, so there is no position to pick. Use the record as it is, and read a field off it with ?. where it may be absent (?.`Name`)"]);
     assert_eq!(typed("  s = monster-[n:Lair ORDER BY n.Title]->\n  v = s[0]"), (Some("Note | null".into()), vec![]));
     assert_eq!(typed("  v = Text.split(\"a,b\", \",\")[0]"), (Some("text | null".into()), vec![]));
+}
+
+/// A handle whose type the catalog does not describe (`Loose` has a
+/// collection and a writable root, but no position) has no edge to count: a
+/// walk off it still holds many, a list, as it did before.
+#[test]
+fn a_walk_off_a_handle_the_catalog_does_not_describe_holds_many() {
+    let written = "  h = write game-[:loose]-> { Title: \"t\" }\n";
+    assert_eq!(typed(&format!("{written}  v = h-[:Anything]->")), (Some("record[]".into()), vec![]));
 }
 
 /// A walk off a write's handle, or a match's, is counted by its edges, as a
@@ -781,5 +807,3 @@ fn a_refused_rootless_walk_drops_only_the_comparison_it_is_part_of() {
     // The same comparison written twice: each walk is refused, each follow-on dropped.
     assert_eq!(codes("  v = (-[:Lair]->.Title == \"a\") && (-[:Lair]->.Title == \"a\")"), ["MOV_WALK_ROOTLESS", "MOV_WALK_ROOTLESS"]);
 }
-
-
