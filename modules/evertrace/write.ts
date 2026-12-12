@@ -21,7 +21,7 @@ import {
   type EvertraceApiClient,
   type EvertraceSearchFilterRow,
 } from './api_client';
-import { writeParentLinks, containerAssociation } from 'movement-engine/public/adapter';
+import { writeParentLinks, containerAssociation } from 'engine-contracts/adapter';
 import {
   EVERTRACE_ADAPTER_TYPE,
   EVERTRACE_LIST_DISPLAY_NAME,

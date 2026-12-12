@@ -10,7 +10,7 @@
 
 import { z } from 'zod';
 
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
 
 export const EVERTRACE_DEFAULT_BASE_URL = 'https://api.evertrace.ai';
 

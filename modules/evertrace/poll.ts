@@ -13,7 +13,8 @@
 // applies their rows), `List Name` the lists read, and the rest is judged over
 // what came back.
 
-import { holds, narrowedTo, takenComparisons, type ModuleLog, type PollEdgeAnswer, type PollEdgeInput, type TakenComparison } from 'module-kit';
+import type { ModuleLog, PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
+import { holds, narrowedTo, takenComparisons, type TakenComparison } from 'module-kit/taken';
 import type {
   EvertraceApiClient,
   EvertraceList,
