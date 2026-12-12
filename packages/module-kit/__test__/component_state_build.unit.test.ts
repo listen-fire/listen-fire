@@ -13,7 +13,7 @@ jest.setTimeout(180_000);
 const run = promisify(execFile);
 
 // The build is an ES module, which jest does not load, so it runs in a child process.
-async function worldFor(capabilities: string[] | undefined): Promise<{ world: string } | { error: string }> {
+async function worldFor(capabilities: unknown): Promise<{ world: string } | { error: string }> {
   const script = `
     import { worldFor } from ${JSON.stringify(path.join(__dirname, '../component/build.mjs'))};
     try { console.log(JSON.stringify({ world: worldFor(${JSON.stringify(capabilities)}) })); }
@@ -28,6 +28,12 @@ test('the world follows the declared capabilities', async () => {
   expect(await worldFor([])).toEqual({ world: 'adapter-component' });
   expect(await worldFor(['state'])).toEqual({ world: 'adapter-component-state' });
   expect(await worldFor(['files'])).toEqual({ error: 'lf.capabilities names "files", which this module kit does not build (it builds: state)' });
+});
+
+test('a capabilities value that is not a list, or repeats a name, is refused by name', async () => {
+  expect(await worldFor('state')).toEqual({ error: 'lf.capabilities must be a list of capability names, for example ["state"]; it is "state"' });
+  expect(await worldFor({ state: true })).toEqual({ error: 'lf.capabilities must be a list of capability names, for example ["state"]; it is {"state":true}' });
+  expect(await worldFor(['state', 'state'])).toEqual({ error: 'lf.capabilities names "state" more than once' });
 });
 
 test('a component built with the state capability imports the handle and exports the scoped adapter only', async () => {

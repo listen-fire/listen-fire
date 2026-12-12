@@ -14,7 +14,7 @@ const PAGE = 2;
 function fakeHandle() {
   const store = new Map<string, string>();
   let refusal: string | undefined;
-  const state = { lastExpected: 'unset' as string | undefined };
+  let lastExpected: string | undefined;
   const guard = () => {
     if (refusal !== undefined) throw new Error(refusal);
   };
@@ -41,7 +41,7 @@ function fakeHandle() {
     },
     async compareAndSet(key, expected, value) {
       guard();
-      state.lastExpected = expected;
+      lastExpected = expected;
       if (store.get(key) !== expected) return false;
       store.set(key, value);
       return true;
@@ -51,7 +51,7 @@ function fakeHandle() {
     cx,
     raw: (key: string) => store.get(key),
     get lastExpected() {
-      return state.lastExpected;
+      return lastExpected;
     },
     refuseWith: (text: string) => {
       refusal = text;
@@ -113,4 +113,35 @@ test('a scoped component answers a call whose method reads ctx.kv from the lent 
   const component = componentScopedAdapter(definition, { log: () => undefined });
   const envelope = JSON.stringify({ protocolVersion: PROTOCOL_VERSION, cacheScopeId: 's', method: 'invokePlugin', params: { name: 'seen', config: {}, extractedContext: {} } });
   expect(JSON.parse(await component.handle(fake.cx, 'local', envelope))).toEqual({ ok: true, result: { data: { value: 'held' } } });
+});
+
+test('two calls in flight each read the handle their own call was lent', async () => {
+  const [first, second] = [fakeHandle(), fakeHandle()];
+  await kvOverHandle(first.cx).set('k', 'first');
+  await kvOverHandle(second.cx).set('k', 'second');
+  let open: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let started = 0;
+  const definition = defineModule({
+    kind: 'plugin',
+    name: '@acme/interleaving',
+    credentials: [],
+    plugins: [SEEN],
+    create: (ctx) => ({
+      async invokePlugin() {
+        started += 1;
+        await gate;
+        return { data: { value: await ctx.kv.get('k') } };
+      },
+    }),
+  });
+  const component = componentScopedAdapter(definition, { log: () => undefined });
+  const envelope = JSON.stringify({ protocolVersion: PROTOCOL_VERSION, cacheScopeId: 's', method: 'invokePlugin', params: { name: 'seen', config: {}, extractedContext: {} } });
+  const answers = [component.handle(first.cx, 'local', envelope), component.handle(second.cx, 'local', envelope)];
+  while (started < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+  open();
+  const values = (await Promise.all(answers)).map((answer) => JSON.parse(answer).result.data.value);
+  expect(values).toEqual(['first', 'second']);
 });

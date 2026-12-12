@@ -107,10 +107,13 @@ const WORLDS = { state: 'adapter-component-state' };
 /** The world a module that declares `capabilities` is built against. */
 export function worldFor(capabilities) {
   const declared = capabilities ?? [];
+  if (!Array.isArray(declared)) throw new Error(`lf.capabilities must be a list of capability names, for example ["state"]; it is ${JSON.stringify(declared)}`);
   if (declared.length === 0) return 'adapter-component';
   for (const name of declared) {
     if (!Object.hasOwn(WORLDS, name)) throw new Error(`lf.capabilities names "${name}", which this module kit does not build (it builds: ${Object.keys(WORLDS).join(', ')})`);
   }
+  const repeated = declared.find((name, at) => declared.indexOf(name) !== at);
+  if (repeated !== undefined) throw new Error(`lf.capabilities names "${repeated}" more than once`);
   // Each capability is a world of its own until two are built together.
   if (declared.length > 1) throw new Error(`lf.capabilities names ${declared.map((name) => `"${name}"`).join(' and ')}, and this module kit builds one capability at a time`);
   return WORLDS[declared[0]];
