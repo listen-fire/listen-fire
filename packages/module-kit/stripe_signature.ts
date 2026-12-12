@@ -52,6 +52,8 @@ export function verifyStripeSignature(
   request: SignedBytes,
   options: { secret: string; nowSeconds: number; toleranceSeconds?: number },
 ): SignatureVerdict {
+  // A signature made with no key is one anyone can make, so there is nothing to check it against.
+  if (options.secret.trim() === '') return REFUSED('there is no signing secret to check the signature against');
   const tolerance = options.toleranceSeconds ?? STRIPE_TOLERANCE_SECONDS;
   const header = request.header(STRIPE_SIGNATURE_HEADER);
   if (header === undefined || header.trim() === '') return REFUSED(`no ${STRIPE_SIGNATURE_HEADER} header`);

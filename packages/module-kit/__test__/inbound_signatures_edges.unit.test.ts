@@ -28,12 +28,13 @@ describe('Stripe signatures with a secret that is not plain ASCII', () => {
 });
 
 describe('Stripe signatures with an empty secret', () => {
-  // The kit's check does not refuse an empty secret itself: the modules never
-  // pass one (the stripe module treats a blank webhookSecret as absent, the
-  // webhook module refuses a credential with no secret). Pinned as it is.
-  it('accepts a signature made with the empty key, as the check always has, and refuses one made with another key', () => {
-    expect(verify('', nodeHeader('', '{"id":"x"}'), '{"id":"x"}')).toEqual({ ok: true });
-    expect(verify('', nodeHeader('whsec_x', '{"id":"x"}'), '{"id":"x"}')).toEqual(MISMATCH);
+  // The modules never pass one (the stripe module treats a blank webhookSecret as absent, the
+  // webhook module refuses a credential with no secret); the check refuses it too.
+  const NO_SECRET = { ok: false, reason: 'there is no signing secret to check the signature against' };
+  it('refuses an empty or blank secret, even for a signature made with that key', () => {
+    expect(verify('', nodeHeader('', '{"id":"x"}'), '{"id":"x"}')).toEqual(NO_SECRET);
+    expect(verify('  ', nodeHeader('  ', '{"id":"x"}'), '{"id":"x"}')).toEqual(NO_SECRET);
+    expect(verify('', nodeHeader('whsec_x', '{"id":"x"}'), '{"id":"x"}')).toEqual(NO_SECRET);
     expect(verify('whsec_x', nodeHeader('', '{"id":"x"}'), '{"id":"x"}')).toEqual(MISMATCH);
   });
 });
