@@ -7,7 +7,7 @@
 import { z } from 'zod';
 
 import type { ModuleLog } from 'module-kit/define';
-import { retryingFetch } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, retryingFetch } from 'module-kit/retry_fetch';
 
 import type { GranolaNotePayload } from './types';
 
@@ -97,6 +97,10 @@ export class GranolaClient {
   private async request<T>(path: string): Promise<T> {
     const res = await this.fetchImpl(`${this.base}${path}`, {
       headers: { Authorization: `Bearer ${this.apiKey}` },
+    }).catch((error: unknown) => {
+      // The retries are spent: say whose API gave up, as every other failure here does.
+      if (error instanceof RetriesExhaustedError) throw new Error(`Granola API ${error.status ?? 'unreachable'}: ${error.message}`, { cause: error });
+      throw error;
     });
 
     if (!res.ok) {
