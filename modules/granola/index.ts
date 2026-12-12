@@ -4,7 +4,7 @@
 // read by the next one. `ctx.config.baseUrlOverride` (the dev loop's fake)
 // wins over the credential's own base URL.
 
-import { defineModule, type CredentialFields, type ModuleContext, type PollEdgeInput } from 'module-kit';
+import { defineModule, type CredentialFields, type ModuleContext, type PollEdgeInput } from 'module-kit/define';
 
 import { GranolaClient, granolaCredsParser } from './api_client';
 import { GranolaAdapter, type GranolaClientSource } from './adapter';

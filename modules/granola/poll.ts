@@ -6,7 +6,8 @@
 // applies the taken filter itself over the note it fetched, so every arrival
 // says `takenApplied`.
 
-import { holds, takenComparisons, type PollEdgeAnswer, type PollEdgeInput } from 'module-kit';
+import type { PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
+import { holds, takenComparisons } from 'module-kit/taken';
 
 import { noteHasContent, normalizeNote, type GranolaClient } from './api_client';
 import { noteFields } from './adapter';
