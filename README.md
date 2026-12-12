@@ -88,7 +88,7 @@ To run one on your machine, install the `listen-fire` command (macOS or Linux; i
 curl -fsSL https://raw.githubusercontent.com/listen-fire/listen-fire/main/scripts/install.sh | sh
 ```
 
-The archives it installs are on the [releases page](https://github.com/listen-fire/listen-fire/releases) if you would rather unpack one yourself; `cargo install listen-fire --version 0.17.1` and, from a clone, `cargo build --release -p listen-fire` work too.
+The archives it installs are on the [releases page](https://github.com/listen-fire/listen-fire/releases) if you would rather unpack one yourself; `cargo install listen-fire --version 0.17.2` and, from a clone, `cargo build --release -p listen-fire` work too.
 
 Then:
 

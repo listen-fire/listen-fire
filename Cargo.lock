@@ -1188,7 +1188,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "listen-fire"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "base64",
  "bytes",
@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-checker"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "indexmap",
  "jiff",
@@ -1239,7 +1239,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-engine"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "icu_normalizer",
  "jiff",
@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-language"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "listen-fire-checker",
  "listen-fire-parser",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "listen-fire-parser"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "indexmap",
  "serde",

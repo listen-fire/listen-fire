@@ -1,5 +1,11 @@
 # @listen-fire/movement-lang
 
+## 0.17.2
+
+### Patch Changes
+
+- `listen-fire` stores a file a plugin module answers under a safe name on disk: `/`, `\` and control characters in its name are replaced or dropped, `.` and `..` become `file`, and a long name is cut, keeping its extension. The name the file carries is unchanged. Before this, a module could answer a file named `../../x.txt` and `listen-fire` would write it outside the file store's folder. The three packages carry no change of their own: they move with the language's one version.
+
 ## 0.17.1
 
 ### Patch Changes

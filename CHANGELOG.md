@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.17.2] - 2026-12-12
+
+A patch of the 0.17 key with one fix: `listen-fire` no longer writes a file outside its file store's folder when a module names the file with `..` or a path. **Which pins it reads:** `0.17.x`, as 0.17.1 did. It drops no pins, and no program that checked clean on 0.17.1 is refused.
+
 ### Fixed
 
 - A file a plugin module answers is stored under a safe name on disk: `/`, `\` and control characters in its name are replaced or dropped, `.` and `..` become `file`, and a name over 200 bytes is cut, keeping its extension. The name the file carries (what a write to another system receives) is unchanged. A file stored earlier under a name that had already escaped the store's folder, or under an empty name, can no longer be read back. A tenant name holding a `/` is refused on the files slot. Before this, a module could answer a file named `../../x.txt` and `listen-fire` would write it, and overwrite a file already there, outside the store's folder.
@@ -3407,7 +3411,8 @@ Releases before v0.11 are kept one file per minor line, newest first:
 - [v0.2.x](docs/changelog/v0.2.md) (v0.2.0)
 - [v0.1.x](docs/changelog/v0.1.md) (v0.1.0 to v0.1.2)
 
-[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.17.1...HEAD
+[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.17.2...HEAD
+[0.17.2]: https://github.com/listen-fire/listen-fire/compare/v0.17.1...v0.17.2
 [0.17.1]: https://github.com/listen-fire/listen-fire/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/listen-fire/listen-fire/compare/v0.16.5...v0.17.0
 [0.16.0]: https://github.com/listen-fire/listen-fire/compare/v0.15.3...v0.16.0
