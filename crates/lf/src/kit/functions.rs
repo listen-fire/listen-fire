@@ -1,0 +1,97 @@
+//! A module that offers functions (a plugin module) rather than an adapter:
+//! the kit runs the programs its author keeps in `lf.kit.calls`, holds that
+//! each function it declares was called by one of them, and runs the trouble
+//! passes only when it calls a vendor. One that calls no vendor has no fake,
+//! and its trouble passes are reported as not applicable, never as passed.
+
+use std::time::Duration;
+
+use super::compare::NoRun;
+use super::coverage::{Function, FunctionCoverage, ProgramRun};
+use super::facts::{Facts, FAKE_REQUIRED};
+use super::programs::{self, Refusals};
+use super::report::{Covered, Report, RestsOn};
+use super::tool::{self, Tool};
+use super::{catalog_json, clean_pass, modules_show, report_path, reported, trouble_passes, KitOptions, Stop, Vendor};
+use crate::json::Js;
+
+/// Whether `modules show --json` says the module offers functions.
+pub fn offers_functions(show: &Js) -> bool {
+    show.get("kind").and_then(Js::as_str) == Some("plugin")
+}
+
+pub(super) async fn tested_with_vendor(vendor: &Vendor<'_>, options: &KitOptions) -> Result<i32, Stop> {
+    let bench = vendor.bench;
+    let (facts, tool) = (bench.facts, bench.tool);
+    let programs = calls_in_place(tool, facts).await?;
+    let declared = declared_functions(tool, &facts.module).await?;
+    let mut runs = Vec::new();
+    for program in programs {
+        runs.push(bench.run(&program, None).await?);
+    }
+    let clean: Vec<&ProgramRun> = runs.iter().collect();
+    // A function's answer is no write, so there is no refusal a module could declare for it.
+    let refusals = Refusals::new();
+    let mut passes = vec![clean_pass(facts, &clean, &refusals)];
+    passes.extend(trouble_passes(bench, &clean, &refusals).await?);
+    let (rests_on, messages) = super::vouched(vendor, &clean).await;
+    let coverage = Covered::Functions(FunctionCoverage::of(&declared, &runs, &facts.calls.display().to_string()));
+    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on, coverage, messages, passes }, options)
+}
+
+/// A module with no fake: it must offer functions, and none of them may call a vendor.
+pub(super) async fn tested_without_vendor(facts: &Facts, options: &KitOptions) -> Result<i32, Stop> {
+    let tool = Tool::in_temp_project(facts)?;
+    tool::set_up_without_vendor(&tool, facts, &options.settings).await?;
+    if !offers_functions(&modules_show(&tool, &facts.module).await?) {
+        return Err(FAKE_REQUIRED.into());
+    }
+    let programs = calls_in_place(&tool, facts).await?;
+    let declared = declared_functions(&tool, &facts.module).await?;
+    let mut runs = Vec::new();
+    for program in programs {
+        let result = tool::run_program(&tool, &program).await;
+        if let Err(NoRun::Kit(why)) = result {
+            return Err(Stop::Kit(why));
+        }
+        runs.push(ProgramRun { program, result, exchanges: Vec::new() });
+    }
+    let clean: Vec<&ProgramRun> = runs.iter().collect();
+    let passes = vec![clean_pass(facts, &clean, &Refusals::new())];
+    let coverage = Covered::Functions(FunctionCoverage::of(&declared, &runs, &facts.calls.display().to_string()));
+    reported(Report { module: facts.module.clone(), written_to: report_path(facts), rests_on: RestsOn::NoVendor, coverage, messages: None, passes }, options)
+}
+
+/// The functions the module declares, as the kit's project's catalog has them: read once the programs that import the module are in place, since the catalog starts only the modules a program imports.
+async fn declared_functions(tool: &Tool, module: &str) -> Result<Vec<Function>, Stop> {
+    let (catalog, said) = catalog_json(tool).await?;
+    let Some(Js::Obj(plugins)) = catalog.get("plugins") else { return Err(format!("listen-fire catalog: {}", tool.detail(&said)).into()) };
+    let declared: Vec<Function> = plugins
+        .iter()
+        .filter(|(_, spec)| spec.get("package").and_then(Js::as_str) == Some(module))
+        .map(|(key, spec)| Function { key: key.clone(), name: spec.get("name").and_then(Js::as_str).unwrap_or(key).to_string() })
+        .collect();
+    if declared.is_empty() {
+        return Err(format!("the catalog has no function of {module}").into());
+    }
+    Ok(declared)
+}
+
+/// The author's programs from `lf.kit.calls`, in the project and checked; their names, to run.
+async fn calls_in_place(tool: &Tool, facts: &Facts) -> Result<Vec<String>, Stop> {
+    let folder = facts.calls.display().to_string();
+    let found = programs::write_programs(&facts.calls)?;
+    if found.is_empty() {
+        return Err(format!("{} offers functions, and {folder} holds no program that calls them: add one (lf.kit.calls names the folder)", facts.module).into());
+    }
+    let movements = tool.dir().join("movements");
+    for program in &found {
+        let path = movements.join(format!("{}.mvt", program.function));
+        std::fs::write(&path, &program.source).map_err(|e| Stop::Kit(format!("cannot write the program {}: {e}", program.function)))?;
+    }
+    let checked = tool.run(&["check"], &[], Duration::from_secs(120)).await?;
+    if checked.code != 0 {
+        return Err(format!("the programs from {folder} do not check:\n{}", tool.detail(&format!("{}{}", checked.out, checked.err))).into());
+    }
+    Ok(found.into_iter().map(|program| program.function).collect())
+}

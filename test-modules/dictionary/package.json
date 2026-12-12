@@ -13,7 +13,8 @@
     "reaches": ["api.dictionary.example"],
     "kit": {
       "fake": ["node", "fake.mjs"],
-      "credential": { "answers": ["test-token"] }
+      "credential": { "answers": ["test-token"] },
+      "calls": "kit-calls"
     }
   },
   "dependencies": {

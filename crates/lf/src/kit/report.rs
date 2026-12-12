@@ -3,15 +3,15 @@
 use crate::json::Js;
 use crate::obj;
 
-use super::coverage::{Count, Coverage};
-use super::passes::Pass;
+use super::coverage::{Count, Coverage, FunctionCoverage};
+use super::passes::{Pass, TROUBLE_PASSES};
 
 pub struct Report {
     pub module: String,
     /// Where `kit-report.json` is written.
     pub written_to: String,
     pub rests_on: RestsOn,
-    pub coverage: Coverage,
+    pub coverage: Covered,
     /// `None` when there was nothing to check the messages against.
     pub messages: Option<Messages>,
     pub passes: Vec<PassReport>,
@@ -24,7 +24,26 @@ pub enum RestsOn {
     /// The answers of the real system, recorded once by `--live`.
     Shapes(Recorded),
     Documentation,
+    /// A module that calls no vendor has no fake, and its trouble passes are not applicable.
+    NoVendor,
 }
+
+/// What the clean run had to touch: an adapter's collections, links and creates, or a module's functions.
+pub enum Covered {
+    Adapter(Coverage),
+    Functions(FunctionCoverage),
+}
+
+impl Covered {
+    fn failures(&self) -> &[String] {
+        match self {
+            Covered::Adapter(coverage) => &coverage.failures,
+            Covered::Functions(coverage) => &coverage.failures,
+        }
+    }
+}
+
+const NO_VENDOR: &str = "the module calls no vendor";
 
 /// The shapes `--live` recorded: their file and when.
 pub struct Recorded {
@@ -137,7 +156,7 @@ impl Report {
     pub fn failure_count(&self) -> usize {
         let messages = self.messages.as_ref().map_or(0, |m| m.failures.len() + usize::from(m.error.is_some()));
         let none_ran = self.passes.iter().filter(|p| p.none_ran()).count();
-        self.coverage.failures.len() + messages + none_ran + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
+        self.coverage.failures().len() + messages + none_ran + self.passes.iter().flat_map(|p| &p.programs).map(|p| p.failures.len()).sum::<usize>()
     }
 
     pub fn ok(&self) -> bool {
@@ -157,20 +176,25 @@ impl Report {
             }
             RestsOn::Shapes(shapes) => shapes.text(),
             RestsOn::Documentation => "documentation only: nothing a program can check, so the review must check each field against the vendor's pages".into(),
+            RestsOn::NoVendor => format!("nothing: {NO_VENDOR}, so it has no fake"),
         };
         out.push_str(&line("the fake rests on", &rests_on));
-        let c = &self.coverage;
-        out.push_str(&line("covered", &format!("{} of {} collections, {} of {} links, {} of {} creates", c.collections.done, c.collections.of, c.links.done, c.links.of, c.writes.done, c.writes.of)));
-        for failure in &c.failures {
+        let covered = match &self.coverage {
+            Covered::Adapter(c) => format!("{} of {} collections, {} of {} links, {} of {} creates", c.collections.done, c.collections.of, c.links.done, c.links.of, c.writes.done, c.writes.of),
+            Covered::Functions(c) => format!("{} of {} functions", c.functions.done, c.functions.of),
+        };
+        out.push_str(&line("covered", &covered));
+        for failure in self.coverage.failures() {
             out.push_str(&format!("  FAIL  {failure}\n"));
         }
         match &self.messages {
+            None if matches!(self.rests_on, RestsOn::NoVendor) => out.push_str(&line("messages", &format!("not checked: {NO_VENDOR}"))),
             None => out.push_str(&line("messages", "not checked: there is no description of the vendor to check them against")),
             Some(messages) => {
                 let against = match &self.rests_on {
                     RestsOn::Shapes(_) => "the shapes recorded from the real system",
                     RestsOn::Description { shapes: Some(_), .. } => "the vendor's description and the shapes recorded from the real system",
-                    RestsOn::Description { shapes: None, .. } | RestsOn::Documentation => "the vendor's description",
+                    RestsOn::Description { shapes: None, .. } | RestsOn::Documentation | RestsOn::NoVendor => "the vendor's description",
                 };
                 match &messages.error {
                     Some(error) => {
@@ -208,6 +232,11 @@ impl Report {
                 out.push_str(&format!("  {} {}\n", program.program, program.note.as_deref().unwrap_or("did not run")));
             }
         }
+        if matches!(self.rests_on, RestsOn::NoVendor) {
+            for pass in TROUBLE_PASSES {
+                out.push_str(&line(pass.label(), &format!("not applicable: {NO_VENDOR}")));
+            }
+        }
         let failures = match self.failure_count() {
             0 => "no failures".to_string(),
             1 => "1 failure".to_string(),
@@ -240,7 +269,7 @@ impl Report {
                 Js::Obj(obj! { "pass" => Js::str(pass.pass.json_name()), "programs" => Js::Arr(programs), "failures" => Js::strings(&failures) })
             })
             .collect();
-        Js::Obj(obj! {
+        let mut report = Js::Obj(obj! {
             "module" => Js::str(&self.module),
             "listenFire" => Js::str(env!("CARGO_PKG_VERSION")),
             "ok" => Js::Bool(self.ok()),
@@ -249,14 +278,18 @@ impl Report {
                 RestsOn::Description { url, sha256, shapes, .. } => Js::Obj(obj! { "source" => Js::str("description"), "url" => Js::str(url), "sha256" => Js::str(sha256), "shapes" => shapes.as_ref().map_or(Js::Null, Recorded::to_json) }),
                 RestsOn::Shapes(shapes) => Js::Obj(obj! { "source" => Js::str("shapes"), "file" => Js::str(&shapes.file), "recordedAt" => Js::str(&shapes.recorded_at) }),
                 RestsOn::Documentation => Js::Obj(obj! { "source" => Js::str("documentation") }),
+                RestsOn::NoVendor => Js::Obj(obj! { "source" => Js::str("none") }),
             },
-            "coverage" => Js::Obj(obj! {
-                "collections" => count(&c.collections),
-                "links" => count(&c.links),
-                "writes" => count(&c.writes),
-                "secondPage" => Js::Bool(c.second_page),
-                "failures" => Js::strings(&c.failures),
-            }),
+            "coverage" => match c {
+                Covered::Adapter(c) => Js::Obj(obj! {
+                    "collections" => count(&c.collections),
+                    "links" => count(&c.links),
+                    "writes" => count(&c.writes),
+                    "secondPage" => Js::Bool(c.second_page),
+                    "failures" => Js::strings(&c.failures),
+                }),
+                Covered::Functions(c) => Js::Obj(obj! { "functions" => count(&c.functions), "failures" => Js::strings(&c.failures) }),
+            },
             "messages" => self.messages.as_ref().map_or(Js::Null, |m| {
                 Js::Obj(obj! {
                     "checked" => Js::Num(m.checked.into()),
@@ -266,7 +299,12 @@ impl Report {
                 })
             }),
             "passes" => Js::Arr(passes),
-        })
+        });
+        if let (RestsOn::NoVendor, Js::Obj(report)) = (&self.rests_on, &mut report) {
+            let passes = TROUBLE_PASSES.iter().map(|pass| Js::str(pass.json_name())).collect();
+            report.insert("notApplicable".into(), Js::Obj(obj! { "passes" => Js::Arr(passes), "why" => Js::str(NO_VENDOR) }));
+        }
+        report
     }
 }
 
@@ -285,7 +323,7 @@ mod tests {
                 could_not_check: vec![Unchecked { what: "pattern".into(), at: "#/components/schemas/A".into() }, Unchecked { what: "pattern".into(), at: "#/components/schemas/B".into() }],
                 error: None,
             }),
-            coverage: Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: false, failures: coverage_failures },
+            coverage: Covered::Adapter(Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: false, failures: coverage_failures }),
             passes: vec![PassReport {
                 pass: Pass::Clean,
                 programs: vec![
@@ -466,5 +504,29 @@ mod tests {
         let text = report.to_text();
         assert!(text.contains("slow down                   pass\n  create_thing skipped: its clean run failed\n"), "{text}");
         assert!(!text.contains("programs pass"), "{text}");
+    }
+
+    #[test]
+    fn a_module_that_calls_no_vendor_says_its_trouble_passes_are_not_applicable_and_counts_its_functions() {
+        let mut report = report(vec![], vec![]);
+        report.rests_on = RestsOn::NoVendor;
+        report.messages = None;
+        report.coverage = Covered::Functions(FunctionCoverage { functions: Count { done: 1, of: 2 }, failures: vec!["nothing called the function count: add a program that calls it to kit-calls".into()] });
+        let text = report.to_text();
+        assert!(text.contains("the fake rests on           nothing: the module calls no vendor, so it has no fake\n"), "{text}");
+        assert!(text.contains("covered                     1 of 2 functions\n  FAIL  nothing called the function count: add a program that calls it to kit-calls\n"), "{text}");
+        assert!(text.contains("messages                    not checked: the module calls no vendor\n"), "{text}");
+        for pass in TROUBLE_PASSES {
+            assert!(text.contains(&format!("{:<28}not applicable: the module calls no vendor\n", pass.label())), "{text}");
+        }
+        assert_eq!(report.failure_count(), 1);
+        let json = report.to_json();
+        assert_eq!(json.get("coverage").unwrap().to_json(), r#"{"functions":{"done":1,"of":2},"failures":["nothing called the function count: add a program that calls it to kit-calls"]}"#);
+        assert_eq!(json.get("notApplicable").and_then(|n| n.get("passes")).and_then(Js::as_array).map(<[Js]>::len), Some(TROUBLE_PASSES.len()));
+    }
+
+    #[test]
+    fn an_adapter_s_json_report_has_no_word_about_passes_not_applicable() {
+        assert!(report(vec![], vec![]).to_json().get("notApplicable").is_none());
     }
 }

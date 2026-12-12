@@ -1,0 +1,8 @@
+import { `@acme/dictionary` as dictionary } from plugins
+
+function define_ember(run: <manual-[:Invocations]->>) {
+  meaning = dictionary.define("ember")
+  if (meaning != "A small piece of burning wood or coal.") { fail("define answered ${meaning}") }
+}
+
+listen to manual-[:Invocations]-> fire define_ember

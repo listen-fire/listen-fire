@@ -8,11 +8,15 @@ pub struct Facts {
     pub module: String,
     pub folder: PathBuf,
     pub reaches: Vec<String>,
-    /// A command line, run in `folder`.
-    pub fake: Vec<String>,
-    pub credential: CredentialFacts,
+    /// A command line, run in `folder`. None for a module that calls no
+    /// vendor, which only a module that offers functions may be.
+    pub fake: Option<Vec<String>>,
+    /// None only for a module with no fake.
+    pub credential: Option<CredentialFacts>,
     pub oauth: Option<OauthFacts>,
     pub writes: PathBuf,
+    /// The programs that call a module's functions.
+    pub calls: PathBuf,
     pub description: Option<DescriptionFacts>,
     pub repeat_header: Option<String>,
     pub only_reads: Vec<RequestPattern>,
@@ -76,16 +80,19 @@ impl RequestPattern {
 /// The longest wait a slow down answer may name: a run waits it out in every pass.
 const MOST_WAIT_SECONDS: f64 = 300.0;
 
-/// The kit reads the write programs from this folder and copies them into a project, so it must be the module's own.
-fn inside_the_module(folder: String) -> Result<String, String> {
+/// The kit reads programs from this folder (`lf.kit.<key>`) and copies them into a project, so it must be the module's own.
+fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     let path = std::path::Path::new(&folder);
     if path.is_absolute() || path.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::Prefix(_))) {
-        return Err(format!("lf.kit.writes is \"{folder}\"; name a folder inside the module's own, with no \"..\""));
+        return Err(format!("lf.kit.{key} is \"{folder}\"; name a folder inside the module's own, with no \"..\""));
     }
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings"];
+
+/// Why a module with no fake cannot be tested as an adapter.
+pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
 
 pub fn facts_in(module: &str, folder: &Path) -> Result<Facts, String> {
     let manifest_path = folder.join("package.json");
@@ -111,12 +118,19 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         return Err(format!("lf.kit has \"{unknown}\", which the kit does not read (it reads: {})", KIT_KEYS.join(", ")));
     }
 
-    let fake = strings(kit.get("fake"), "lf.kit.fake")?.filter(|command| !command.is_empty()).ok_or("lf.kit.fake is required: the command line that starts the module's fake vendor server")?;
-    let credential = object(kit.get("credential"), "lf.kit.credential")?.ok_or("lf.kit.credential is required: { \"answers\": [...] }")?;
-    let credential = CredentialFacts {
-        answers: strings(credential.get("answers"), "lf.kit.credential.answers")?.ok_or("lf.kit.credential.answers is required")?,
-        declared: text_of(credential.get("declared"), "lf.kit.credential.declared")?,
-    };
+    // A module with no fake calls no vendor; whether it may is known once it says what it is (crate::kit::functions).
+    let fake = strings(kit.get("fake"), "lf.kit.fake")?.filter(|command| !command.is_empty());
+    let credential = object(kit.get("credential"), "lf.kit.credential")?
+        .map(|credential| -> Result<CredentialFacts, String> {
+            Ok(CredentialFacts {
+                answers: strings(credential.get("answers"), "lf.kit.credential.answers")?.ok_or("lf.kit.credential.answers is required")?,
+                declared: text_of(credential.get("declared"), "lf.kit.credential.declared")?,
+            })
+        })
+        .transpose()?;
+    if fake.is_some() && credential.is_none() {
+        return Err("lf.kit.credential is required: { \"answers\": [...] }".into());
+    }
     let oauth = object(kit.get("oauth"), "lf.kit.oauth")?
         .map(|o| -> Result<OauthFacts, String> {
             Ok(OauthFacts {
@@ -190,7 +204,8 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         fake,
         credential,
         oauth,
-        writes: folder.join(inside_the_module(text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?),
+        writes: folder.join(inside_the_module("writes", text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?),
+        calls: folder.join(inside_the_module("calls", text_of(kit.get("calls"), "lf.kit.calls")?.unwrap_or_else(|| "kit-calls".into()))?),
         description,
         repeat_header: text_of(kit.get("repeatHeader"), "lf.kit.repeatHeader")?,
         only_reads,
@@ -262,6 +277,7 @@ mod tests {
         "credential": { "answers": ["test-token"], "declared": "oauth_name" },
         "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" },
         "writes": "kit-writes",
+        "calls": "kit-calls",
         "description": { "url": "https://example.com/openapi.yaml", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
         "repeatHeader": "Idempotency-Key",
         "onlyReads": [{ "method": "POST", "path": "/v2/objects/{object}/records/query" }],
@@ -277,10 +293,11 @@ mod tests {
         assert_eq!(facts.module, "@lf/kit-fixture");
         assert_eq!(facts.folder, *dir);
         assert_eq!(facts.reaches, vec!["api.example.com"]);
-        assert_eq!(facts.fake, vec!["node", "--require", "tsx/cjs", "__test__/serve_fake.ts"]);
-        assert_eq!(facts.credential, CredentialFacts { answers: vec!["test-token".into()], declared: Some("oauth_name".into()) });
+        assert_eq!(facts.fake, Some(vec!["node".to_string(), "--require".into(), "tsx/cjs".into(), "__test__/serve_fake.ts".into()]));
+        assert_eq!(facts.credential, Some(CredentialFacts { answers: vec!["test-token".into()], declared: Some("oauth_name".into()) }));
         assert_eq!(facts.oauth, Some(OauthFacts { authorize_path: "/oauth/authorize".into(), token_path: "/oauth/token".into(), client_id: "id".into(), client_secret: "secret".into() }));
         assert_eq!(facts.writes, dir.join("kit-writes"));
+        assert_eq!(facts.calls, dir.join("kit-calls"));
         assert_eq!(facts.description, Some(DescriptionFacts { url: "https://example.com/openapi.yaml".into(), sha256: "0".repeat(64) }));
         assert_eq!(facts.repeat_header.as_deref(), Some("Idempotency-Key"));
         assert_eq!(facts.only_reads, vec![RequestPattern { method: "POST".into(), path: "/v2/objects/{object}/records/query".into() }]);
@@ -295,6 +312,21 @@ mod tests {
         let error = facts_in("@lf/x", &dir).err().unwrap();
         assert!(error.contains("declares no test kit facts (lf.kit in"), "{error}");
         assert!(error.contains(&dir.join("package.json").display().to_string()), "{error}");
+    }
+
+    #[test]
+    fn a_module_with_no_fake_may_leave_out_its_credential_and_one_with_a_fake_may_not() {
+        let dir = folder_with(r#"{ "name": "@acme/words", "lf": { "kit": { "calls": "programs" } } }"#);
+        let facts = facts_in("@acme/words", &dir).unwrap();
+        assert_eq!((facts.fake, facts.credential, facts.calls), (None, None, dir.join("programs")));
+        let dir = folder_with(r#"{ "name": "@acme/words", "lf": { "kit": { "fake": ["node", "fake.mjs"] } } }"#);
+        assert_eq!(facts_in("@acme/words", &dir).err().unwrap(), "lf.kit.credential is required: { \"answers\": [...] }");
+    }
+
+    #[test]
+    fn a_calls_folder_outside_the_module_is_refused_by_name() {
+        let dir = folder_with(r#"{ "name": "@acme/words", "lf": { "kit": { "calls": "../elsewhere" } } }"#);
+        assert!(facts_in("@acme/words", &dir).err().unwrap().starts_with("lf.kit.calls is \"../elsewhere\""));
     }
 
     #[test]

@@ -162,7 +162,7 @@ fn refused_undeclared(observed: &Observed<'_>) -> Option<String> {
 /// A run that stopped before it started, as the judge reads it: failed with its error, having returned and written nothing.
 /// Its tries are counted from the messages the proxy saw, as for any run.
 pub fn stopped_before_start(error: &str, took: Duration) -> RunResult {
-    RunResult { run_id: String::new(), status: "failed".into(), returned: Js::Null, write_records: Vec::new(), error: Some(error.to_string()), write_failed: None, write_refused: None, took }
+    RunResult { run_id: String::new(), status: "failed".into(), returned: Js::Null, write_records: Vec::new(), error: Some(error.to_string()), write_failed: None, write_refused: None, functions_called: Vec::new(), took }
 }
 
 fn clean_pass(observed: &Observed<'_>) -> Judged {

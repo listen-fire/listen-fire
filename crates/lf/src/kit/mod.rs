@@ -6,6 +6,7 @@ pub mod coverage;
 pub mod description;
 pub mod fake;
 pub mod facts;
+pub mod functions;
 pub mod given;
 pub mod passes;
 pub mod paths;
@@ -25,7 +26,7 @@ use facts::Facts;
 use programs::{ConnectLine, ReadPlan};
 use passes::{Observed, Pass, TROUBLE_PASSES};
 use proxy::{Classify, Proxy, Trouble, Upstream};
-use report::{Messages, PassReport, ProgramReport, Recorded, Report, RestsOn};
+use report::{Covered, Messages, PassReport, ProgramReport, Recorded, Report, RestsOn};
 use shapes::Shapes;
 use tool::{LiveSetup, Setup, Tool};
 
@@ -151,19 +152,35 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
 }
 
 async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, Stop> {
-    let module = connect.module;
+    let show = modules_show(tool, connect.module).await?;
+    read_plan_of(tool, connect, &show).await
+}
+
+/// `modules show <module> --json`, read.
+async fn modules_show(tool: &Tool, module: &str) -> Result<Js, Stop> {
     let shown = tool.run(&["modules", "show", module, "--json"], &[], Duration::from_secs(120)).await?;
-    let show = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", shown.out, shown.err))))?;
+    Ok(Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire modules show {module} printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", shown.out, shown.err))))?)
+}
+
+/// The catalog the kit's project checks against, read, and everything `catalog` printed.
+async fn catalog_json(tool: &Tool) -> Result<(Js, String), Stop> {
+    let catalog = tool.run(&["catalog", "--json"], &[], Duration::from_secs(120)).await?;
+    let said = format!("{}{}", catalog.out, catalog.err);
+    let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}", tool.detail(&said)))?;
+    Ok((snapshot, said))
+}
+
+async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Result<ReadPlan, Stop> {
+    let module = connect.module;
     let from_account = show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) == Some("account");
-    let described = if from_account { None } else { Some(programs::read_plan_of_module(&show)?) };
+    let described = if from_account { None } else { Some(programs::read_plan_of_module(show)?) };
     if connect.with.is_some() {
         let stand_in = tool.dir().join("movements").join(format!("{}.mvt", programs::READ_FUNCTION));
         std::fs::write(&stand_in, programs::connection_program(connect)).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", stand_in.display())))?;
     }
     // Refusals are read from the catalog for every module, as the engine judges them against it: `modules show` lists only the types something reads.
-    let catalog = tool.run(&["catalog", "--json"], &[], Duration::from_secs(120)).await?;
-    let snapshot = Js::parse(catalog.out.trim().as_bytes()).map_err(|e| format!("listen-fire catalog printed no JSON ({e}):\n{}", tool.detail(&format!("{}{}", catalog.out, catalog.err))))?;
-    let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&format!("{}{}", catalog.out, catalog.err))).into()) };
+    let (snapshot, said) = catalog_json(tool).await?;
+    let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&said)).into()) };
     let adapter = adapters.iter().find(|(_, entry)| entry.get("package").and_then(Js::as_str) == Some(module)).map(|(name, _)| name.clone()).ok_or_else(|| format!("the catalog has no connection of {module}"))?;
     Ok(match described {
         Some(plan) => ReadPlan { refusals: programs::refusals_of_catalog(&snapshot, &adapter)?, ..plan },
@@ -276,6 +293,9 @@ async fn interrupted() {
 }
 
 async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, Stop> {
+    if facts.fake.is_none() {
+        return functions::tested_without_vendor(&facts, options).await;
+    }
     // Recorded shapes are checked whenever they exist: on top of a declared description they check that the description is itself true.
     let recorded = Shapes::read(&facts.folder)?;
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
@@ -284,7 +304,16 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true }, classify).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project(&facts)?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
-    let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
+    let show = modules_show(&tool, module).await?;
+    if functions::offers_functions(&show) {
+        let fake_path = fake.path.clone();
+        fake.stop().await;
+        proxy.take();
+        let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool };
+        let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
+        return functions::tested_with_vendor(&vendor, options).await;
+    }
+    let plan = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show).await?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
@@ -298,29 +327,59 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
     let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
-    let every_program = || std::iter::once(&clean.reads).chain(&clean.writes);
-    let mut passes = vec![PassReport { pass: Pass::Clean, programs: every_program().map(|run| program_report(&facts, Judging { pass: Pass::Clean, clean: run, run, refusals: &plan.refusals })).collect() }];
+    let every_program: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(&clean.writes).collect();
+    let mut passes = vec![clean_pass(&facts, &every_program, &plan.refusals)];
+    passes.extend(trouble_passes(&bench, &every_program, &plan.refusals).await?);
+
+    let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
+    let (rests_on, messages) = vouched(&vendor, &every_program).await;
+    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes }, options)
+}
+
+/// The clean pass: each program's clean run, judged alone.
+fn clean_pass(facts: &Facts, clean: &[&ProgramRun], refusals: &programs::Refusals) -> PassReport {
+    PassReport { pass: Pass::Clean, programs: clean.iter().map(|run| program_report(facts, Judging { pass: Pass::Clean, clean: run, run, refusals })).collect() }
+}
+
+/// Each trouble pass, each program run again with the vendor troubled and judged beside its clean run.
+async fn trouble_passes(bench: &Bench<'_>, clean: &[&ProgramRun], refusals: &programs::Refusals) -> Result<Vec<PassReport>, Stop> {
+    let facts = bench.facts;
+    let mut passes = Vec::new();
     for pass in TROUBLE_PASSES {
         let trouble = pass.trouble(facts.slow_down.as_ref());
         let mut programs = Vec::new();
-        for clean_run in every_program().filter(|run| pass.runs_read_program() || run.program != programs::READ_FUNCTION) {
+        for clean_run in clean.iter().filter(|run| pass.runs_read_program() || run.program != programs::READ_FUNCTION) {
             if !clean_run.result.as_ref().is_ok_and(|result| result.status == "completed") {
                 programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, skipped: true, failures: Vec::new(), note: Some("skipped: its clean run failed".into()) });
                 continue;
             }
             let run = bench.run(&clean_run.program, trouble.clone()).await?;
-            programs.push(program_report(&facts, Judging { pass, clean: clean_run, run: &run, refusals: &plan.refusals }));
+            programs.push(program_report(facts, Judging { pass, clean: clean_run, run: &run, refusals }));
         }
         passes.push(PassReport { pass, programs });
     }
+    Ok(passes)
+}
 
+/// A module's vendor as the kit stands in for it: the fake behind the proxy, and the shapes recorded from the real system, if any.
+struct Vendor<'a> {
+    bench: &'a Bench<'a>,
+    fake_path: &'a str,
+    /// The fake's own sign in paths, which neither its API description nor the recorded shapes cover.
+    sign_in: &'a [String],
+    recorded: Option<&'a Shapes>,
+}
+
+/// What vouches for the fake, and the messages of `runs` held against it.
+async fn vouched(vendor: &Vendor<'_>, runs: &[&ProgramRun]) -> (RestsOn, Option<Messages>) {
+    let facts = vendor.bench.facts;
+    let recorded = vendor.recorded;
     let recorded_as = |shapes: &Shapes| Recorded { file: shapes::FILE_NAME.into(), recorded_at: shapes.recorded_at.clone() };
-    // The sign in requests go to the vendor's sign in server, which neither its API description nor the recorded shapes cover.
-    let traffic = proxy::Traffic { exchanges: every_program().flat_map(|run| &run.exchanges).collect(), fake_path: &fake_path, sign_in: &exempt };
-    let shape_messages = recorded.as_ref().map(|shapes| shapes::messages_of(shapes, &traffic));
-    let (rests_on, messages) = match &facts.description {
+    let traffic = proxy::Traffic { exchanges: runs.iter().flat_map(|run| &run.exchanges).collect(), fake_path: vendor.fake_path, sign_in: vendor.sign_in };
+    let shape_messages = recorded.map(|shapes| shapes::messages_of(shapes, &traffic));
+    match &facts.description {
         Some(declared) => {
-            let shapes = recorded.as_ref().map(recorded_as);
+            let shapes = recorded.map(recorded_as);
             match description::load_description(declared).await {
                 Ok(description) => {
                     let messages = description::messages_of(&description, &traffic);
@@ -332,22 +391,21 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
                 ),
             }
         }
-        None => match &recorded {
+        None => match recorded {
             Some(shapes) => (RestsOn::Shapes(recorded_as(shapes)), shape_messages),
             None => (RestsOn::Documentation, None),
         },
-    };
+    }
+}
 
-    let written_to = facts.folder.join("kit-report.json");
-    let report = Report {
-        module: module.to_string(),
-        written_to: written_to.display().to_string(),
-        rests_on,
-        coverage: Coverage::of(&plan, &clean),
-        messages,
-        passes,
-    };
-    std::fs::write(&written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", written_to.display())))?;
+fn report_path(facts: &Facts) -> String {
+    facts.folder.join("kit-report.json").display().to_string()
+}
+
+/// `report` written beside the module and printed; 0 when nothing failed.
+fn reported(report: Report, options: &KitOptions) -> Result<i32, Stop> {
+    let written_to = &report.written_to;
+    std::fs::write(written_to, format!("{}\n", report.to_json().to_json())).map_err(|e| Stop::Kit(format!("cannot write {written_to}: {e}")))?;
     if options.json {
         println!("{}", report.to_json().to_json());
     } else {

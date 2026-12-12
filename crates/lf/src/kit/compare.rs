@@ -15,6 +15,8 @@ pub struct RunResult {
     pub write_failed: Option<String>,
     /// The kind a module refused the run's write with, and the record type written.
     pub write_refused: Option<WriteRefused>,
+    /// Each function of a module the run called, by its catalog key (`@acme/dictionary/define`), in the order its trace has them.
+    pub functions_called: Vec<String>,
     pub took: Duration,
 }
 
@@ -101,6 +103,7 @@ pub(crate) mod tests {
             error: None,
             write_failed: None,
             write_refused: None,
+            functions_called: vec![],
             took: Duration::from_millis(100),
         }
     }

@@ -100,6 +100,31 @@ impl Coverage {
     }
 }
 
+/// One function a module declares, as the catalog keys it (`@acme/dictionary/define`) and as a program spells it (`define`).
+pub struct Function {
+    pub key: String,
+    pub name: String,
+}
+
+/// Whether the clean runs of a module's own programs called each function it declares.
+pub struct FunctionCoverage {
+    pub functions: Count,
+    pub failures: Vec<String>,
+}
+
+impl FunctionCoverage {
+    /// `folder` is where the author keeps the programs, as a failure names it.
+    pub fn of(declared: &[Function], runs: &[ProgramRun], folder: &str) -> FunctionCoverage {
+        let called: BTreeSet<&str> = runs.iter().filter_map(|run| run.result.as_ref().ok()).flat_map(|result| &result.functions_called).map(String::as_str).collect();
+        let failures: Vec<String> = declared
+            .iter()
+            .filter(|function| !called.contains(function.key.as_str()))
+            .map(|function| format!("nothing called the function {}: add a program that calls it to {folder}", function.name))
+            .collect();
+        FunctionCoverage { functions: Count { done: declared.len() - failures.len(), of: declared.len() }, failures }
+    }
+}
+
 fn read_program_failed(why: &str) -> String {
     format!("the read program failed, so nothing it would have read is counted: {why}")
 }
@@ -259,5 +284,17 @@ mod tests {
         assert!(paged(&[query("0"), query("2")], &declared));
         assert!(!paged(&[query("0"), query("0")], &declared));
         assert!(!paged(&[query("0"), query("2")], &[]), "a write with two bodies is two writes, not two pages");
+    }
+
+    #[test]
+    fn each_declared_function_must_be_called_by_a_program() {
+        let declared = [Function { key: "@acme/words/define".into(), name: "define".into() }, Function { key: "@acme/words/count".into(), name: "count".into() }];
+        let calling = |functions: &[&str]| ProgramRun { program: "p".into(), result: Ok(RunResult { functions_called: functions.iter().map(|f| f.to_string()).collect(), ..run_returning("null") }), exchanges: vec![] };
+        let both = FunctionCoverage::of(&declared, &[calling(&["@acme/words/define"]), calling(&["@acme/words/count"])], "kit-calls");
+        assert_eq!((both.functions.done, both.functions.of), (2, 2));
+        assert!(both.failures.is_empty());
+        let one = FunctionCoverage::of(&declared, &[calling(&["@acme/words/define", "@acme/words/define"])], "kit-calls");
+        assert_eq!((one.functions.done, one.functions.of), (1, 2));
+        assert_eq!(one.failures, vec!["nothing called the function count: add a program that calls it to kit-calls".to_string()]);
     }
 }

@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 use super::compare::{NoRun, RunResult};
-use super::facts::Facts;
+use super::facts::{CredentialFacts, Facts};
 use super::Stop;
 use crate::http_out::{send, Outgoing};
 use crate::json::Js;
@@ -235,13 +235,8 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), Stop> {
     let facts = setup.facts;
     tool.init().await?;
 
-    let mut settings: Vec<(String, String)> = facts.settings.clone();
-    for (name, value) in setup.settings {
-        settings.retain(|(declared, _)| declared != name);
-        settings.push((name.clone(), value.clone()));
-    }
     let mut connect: Vec<String> = vec!["connect".into(), facts.module.clone(), "--yes".into(), "--base-url".into(), setup.base_url.clone()];
-    for (name, value) in &settings {
+    for (name, value) in &settings_of(facts, setup.settings) {
         connect.extend(["--setting".into(), format!("{name}={value}")]);
     }
     let proxy = origin_of(&setup.base_url)?;
@@ -263,21 +258,52 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), Stop> {
     credential_added(tool, facts, &proxy).await
 }
 
-/// The credential `kit_test`, signed in at `proxy` for a module that signs in with OAuth.
-async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
+/// The module's declared settings, each given on the command line put in place of the declared one of its name.
+fn settings_of(facts: &Facts, given: &[(String, String)]) -> Vec<(String, String)> {
+    let mut settings: Vec<(String, String)> = facts.settings.clone();
+    for (name, value) in given {
+        settings.retain(|(declared, _)| declared != name);
+        settings.push((name.clone(), value.clone()));
+    }
+    settings
+}
+
+/// A project with a module that calls no vendor connected, and the credential `kit_test` added when its facts give one.
+pub async fn set_up_without_vendor(tool: &Tool, facts: &Facts, given: &[(String, String)]) -> Result<(), Stop> {
+    tool.init().await?;
+    let mut connect: Vec<String> = vec!["connect".into(), facts.module.clone(), "--yes".into()];
+    for (name, value) in &settings_of(facts, given) {
+        connect.extend(["--setting".into(), format!("{name}={value}")]);
+    }
+    tool.must(&connect.iter().map(String::as_str).collect::<Vec<_>>(), &[]).await?;
+    let Some(credential) = &facts.credential else { return Ok(()) };
+    tool.must(&credential_add(facts, credential).iter().map(String::as_str).collect::<Vec<_>>(), &credential.answers).await.map(|_| ())
+}
+
+fn credential_add(facts: &Facts, credential: &CredentialFacts) -> Vec<String> {
     let mut add: Vec<String> = vec!["credential".into(), "add".into(), "--module".into(), facts.module.clone(), CREDENTIAL.into()];
-    if let Some(declared) = &facts.credential.declared {
+    if let Some(declared) = &credential.declared {
         add.extend(["--credential".into(), declared.clone()]);
     }
+    add
+}
+
+/// The credential `kit_test`, signed in at `proxy` for a module that signs in with OAuth.
+async fn credential_added(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
+    let credential = facts.credential.as_ref().ok_or(CREDENTIAL_REQUIRED)?;
+    let mut add = credential_add(facts, credential);
     match &facts.oauth {
-        None => tool.must(&add.iter().map(String::as_str).collect::<Vec<_>>(), &facts.credential.answers).await.map(|_| ()),
+        None => tool.must(&add.iter().map(String::as_str).collect::<Vec<_>>(), &credential.answers).await.map(|_| ()),
         Some(oauth) => {
             let port = free_port().await?;
             add.extend(["--headless".into(), "--redirect-port".into(), port.to_string()]);
-            signed_in(tool, &add, &facts.credential.answers, &joined(proxy, &oauth.authorize_path)).await
+            signed_in(tool, &add, &credential.answers, &joined(proxy, &oauth.authorize_path)).await
         }
     }
 }
+
+/// A module with a fake always has a credential (crate::kit::facts); this is for one that reached here without.
+const CREDENTIAL_REQUIRED: &str = "lf.kit.credential is required: { \"answers\": [...] }";
 
 /// A fresh fake never issued the tokens an earlier fake did, so a module that signs in with OAuth signs in again on each one; `proxy` already points at it.
 pub async fn signed_in_again(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
@@ -303,11 +329,8 @@ pub async fn set_up_live(tool: &Tool, setup: &LiveSetup<'_>) -> Result<(), Stop>
     }
     tool.attached(&connect.iter().map(String::as_str).collect::<Vec<_>>()).await?;
 
-    let mut add: Vec<String> = vec!["credential".into(), "add".into(), "--module".into(), setup.facts.module.clone(), CREDENTIAL.into()];
-    if let Some(declared) = &setup.facts.credential.declared {
-        add.extend(["--credential".into(), declared.clone()]);
-    }
-    tool.attached(&add.iter().map(String::as_str).collect::<Vec<_>>()).await
+    let credential = setup.facts.credential.as_ref().ok_or(CREDENTIAL_REQUIRED)?;
+    tool.attached(&credential_add(setup.facts, credential).iter().map(String::as_str).collect::<Vec<_>>()).await
 }
 
 /// The OAuth addresses are the proxy's, which the base URL begins with.
@@ -374,6 +397,12 @@ fn labels_calls(args: &[&str], live: bool) -> bool {
     args.first() == Some(&"run") && !live
 }
 
+/// The functions a run's trace says it called.
+fn functions_called(run: &Js) -> Vec<String> {
+    let trace = run.get("trace").and_then(Js::as_array).unwrap_or_default();
+    trace.iter().filter(|entry| entry.get("kind").and_then(Js::as_str) == Some("plugin")).filter_map(|entry| entry.get("plugin").and_then(Js::as_str).map(str::to_string)).collect()
+}
+
 /// A live run needs only the messages the proxy saw, so the real answers' values never reach the run store.
 fn run_arguments(function: &str, live: bool) -> Vec<&str> {
     if live { vec!["run", function, "--json"] } else { vec!["run", function, "--record", "values", "--json"] }
@@ -408,6 +437,7 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun
         error: text("error"),
         write_failed: text("writeFailed"),
         write_refused: WriteRefused::of_outcome(run),
+        functions_called: functions_called(run),
         took,
     })
 }

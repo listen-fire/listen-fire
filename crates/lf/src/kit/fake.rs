@@ -136,12 +136,13 @@ enum Before {
 }
 
 pub async fn start_fake(facts: &Facts, limit: Duration) -> Result<Fake, String> {
-    let (program, args) = facts.fake.split_first().ok_or("the module's fake command is empty")?;
+    let fake = facts.fake.as_deref().ok_or(super::facts::FAKE_REQUIRED)?;
+    let (program, args) = fake.split_first().ok_or("the module's fake command is empty")?;
     let mut command = Command::new(program);
     command.args(args).current_dir(&facts.folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().map_err(|e| format!("cannot start the fake ({}): {e}", facts.fake.join(" ")))?;
+    let mut child = command.spawn().map_err(|e| format!("cannot start the fake ({}): {e}", fake.join(" ")))?;
     let said = Said::default();
     let stderr = drained(child.stderr.take().ok_or("the fake has no error output to read")?, said.clone());
     let mut stdout = BufReader::new(child.stdout.take().ok_or("the fake has no output to read")?);
@@ -223,10 +224,11 @@ mod tests {
             module: "@lf/kit-fixture".into(),
             folder: std::env::temp_dir(),
             reaches: vec![],
-            fake: command.iter().map(|s| s.to_string()).collect(),
-            credential: CredentialFacts { answers: vec![], declared: None },
+            fake: Some(command.iter().map(|s| s.to_string()).collect()),
+            credential: Some(CredentialFacts { answers: vec![], declared: None }),
             oauth: None,
             writes: std::env::temp_dir().join("kit-writes"),
+            calls: std::env::temp_dir().join("kit-calls"),
             description: None,
             repeat_header: None,
             only_reads: vec![],
