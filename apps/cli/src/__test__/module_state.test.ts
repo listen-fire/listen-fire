@@ -158,6 +158,16 @@ function stateKeys(project: Project, name: string): string[] {
   return doc.entries.map((entry: unknown) => (isRecord(entry) ? String(entry.key) : ''));
 }
 
+function stateValue(project: Project, name: string, key: string): unknown {
+  const listed = inProject(project, 'modules', 'state', 'list', name, '--json');
+  assert.equal(listed.code, 0, listed.out);
+  const doc: unknown = JSON.parse(listed.out);
+  assert.ok(isRecord(doc) && Array.isArray(doc.entries), listed.out);
+  const entry = doc.entries.find((found: unknown) => isRecord(found) && found.key === key);
+  assert.ok(isRecord(entry), `no "${key}" in ${listed.out}`);
+  return entry.value;
+}
+
 /** The ids of every state the store holds, whether or not a credential reaches it. */
 function stateIds(project: Project): string[] {
   const listed = inProject(project, 'modules', 'state', 'list', '--json');
@@ -202,6 +212,7 @@ test('check reads state and cannot write it', async () => {
   assert.ok(checked.out.includes('keeper listEntryPoints read=\\"hello\\" write='), checked.out);
   assert.ok(checked.out.includes('write=module state is read only in a \\"listEntryPoints\\" call'), checked.out);
   assert.ok(!stateKeys(project, 'k1').includes('checked'));
+  assert.equal(stateValue(project, 'k1', 'seen'), 'hello');
 });
 
 test('an inbound request is lent no state', async () => {

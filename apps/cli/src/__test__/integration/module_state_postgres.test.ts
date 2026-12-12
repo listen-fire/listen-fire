@@ -1,14 +1,15 @@
 // Module state over a Postgres store: two runs through one credential read the
 // keeper fixture's counter on and the rows are the team's in lf.module_state;
-// `check` on Postgres reads state and cannot write it; and deleting a credential
-// succeeds quietly against a database that has no module state tables.
+// `check` on Postgres reads state and cannot write it; deleting a credential deletes its
+// state in the database the project names, and succeeds quietly against one that has no
+// module state tables.
 // Needs a Postgres (pg.ts) and psql.
 
 import '../no_module_process';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -134,23 +135,49 @@ test('check on Postgres reads the state and cannot write it', async () => {
   }
 });
 
-test('deleting a credential succeeds quietly against a Postgres database with no module state tables', async () => {
-  const project = await keptProject();
-  const database = `lf_no_state_${randomUUID().replaceAll('-', '')}`;
+/** A throwaway database the project names as its store in its settings; dropped afterwards. */
+async function inThrowawayDatabase(project: Kept, body: (url: URL) => void): Promise<void> {
+  const database = `lf_state_${randomUUID().replaceAll('-', '')}`;
   const url = new URL(POSTGRES_URL);
   url.pathname = `/${database}`;
   psql(`create database ${database}`);
   try {
-    // An entry the tool never migrated a schema for: the database has no `lf` schema at all.
     appendFileSync(join(project.dir, 'lf.yaml'), 'core:\n  store: "@lf/postgres-store"\n');
     appendFileSync(join(project.dir, '.lf/secrets.yaml'), `postgres_store:\n  module: "@lf/postgres-store"\n  url: ${url.href}\n`);
-    const deleted = inProject(project, ['credential', 'delete', 'k1']);
-    assert.equal(deleted.code, 0, deleted.out);
-    assert.ok(!deleted.out.includes('could not be deleted'), deleted.out);
-    const left = spawnSync('psql', [url.href, '-X', '-q', '-A', '-t', '-c', "select count(*) from pg_namespace where nspname = 'lf'"], { encoding: 'utf8' });
-    assert.equal(left.stdout.trim(), '0', 'the delete created nothing in the database');
+    body(url);
   } finally {
     psql(`drop database if exists ${database}`);
     rmSync(project.root, { recursive: true, force: true });
   }
+}
+
+function inDatabase(url: URL, query: string): string {
+  const ran = spawnSync('psql', [url.href, '-X', '-q', '-A', '-t', '-c', query], { encoding: 'utf8' });
+  assert.equal(ran.status, 0, ran.stderr);
+  return ran.stdout.trim();
+}
+
+test('deleting a credential succeeds quietly against a Postgres database with no module state tables', async () => {
+  const project = await keptProject();
+  // An entry the tool never migrated a schema for: the database has no `lf` schema at all.
+  await inThrowawayDatabase(project, (url) => {
+    const deleted = inProject(project, ['credential', 'delete', 'k1']);
+    assert.equal(deleted.code, 0, deleted.out);
+    assert.ok(!deleted.out.includes('could not be deleted'), deleted.out);
+    assert.equal(inDatabase(url, "select count(*) from pg_namespace where nspname = 'lf'"), '0', 'the delete created nothing in the database');
+  });
+});
+
+test('deleting a credential deletes its state from the Postgres database the project names, and not from the SQLite file', async () => {
+  const project = await keptProject();
+  await inThrowawayDatabase(project, (url) => {
+    const ran = inProject(project, ['run', 'note', '--json']);
+    assert.equal(ran.code, 0, ran.out);
+    assert.notEqual(inDatabase(url, 'select count(*) from lf.module_state'), '0', 'the run kept its state in the named database');
+    assert.equal(existsSync(join(project.dir, '.lf', 'state.db')), false, 'nothing was kept in a SQLite file');
+    const deleted = inProject(project, ['credential', 'delete', 'k1']);
+    assert.equal(deleted.code, 0, deleted.out);
+    assert.equal(inDatabase(url, 'select count(*) from lf.module_state'), '0');
+    assert.equal(inDatabase(url, 'select count(*) from lf.module_state_usage'), '0');
+  });
 });
