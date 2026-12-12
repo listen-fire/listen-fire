@@ -298,6 +298,44 @@ const id = crypto.randomUUID();
 - `crypto` has nothing else. `crypto.subtle` does not exist; hash with the kit's functions above.
 - Draw inside a call, never as the module loads. A module's top level runs once, when its WebAssembly file is built, so a value drawn there would be the same in every run. A draw in the top level itself is refused with an error that says so: the build stops unless your code catches that error, and a module that catches it builds with that draw refused. A draw inside a promise callback you start as the module loads does not stop the build: it runs when the first call starts, so each run draws its own value. A `setTimeout` you set as the module loads stops the build too, because a timer needs a call to run in.
 
+## Keep state
+
+A module that reads a feed from where it stopped last time, or numbers what it sends, keeps a few values between calls. `ctx.kv` is that place. `listen-fire` keeps it for you, one state for each credential, and the module never opens a database.
+
+Declare it in `package.json`, so the kit builds the module for it:
+
+```json
+{ "name": "@acme/feed", "lf": { "component": "dist/feed.wasm", "capabilities": ["state"] } }
+```
+
+Export `scopedAdapter` from `component.ts`, where a module that keeps no state exports `adapter`:
+
+```ts
+import { log } from 'lf:module/host@0.1.0';
+import { componentScopedAdapter } from '@listen-fire/module-kit/component_entry';
+
+import feed from './feed';
+
+export const scopedAdapter = componentScopedAdapter(feed, { log });
+```
+
+Then use `ctx.kv` in your functions:
+
+```ts
+const after = await ctx.kv.get('cursor');            // undefined when the key is unset
+await ctx.kv.set('cursor', { page: 3 });             // any JSON value
+await ctx.kv.delete('old');
+const seen = await ctx.kv.list('seen:');             // [{ key, value }], in the order the keys were first written
+const won = await ctx.kv.compareAndSet('lock', undefined, 'mine'); // writes only when 'lock' is still unset, and says whether it did
+```
+
+- `compareAndSet(key, expected, value)` writes only when the key holds `expected` (`undefined` means unset), compared as JSON values. Of two calls that read the same value, one wins.
+- A key is 1 to 512 bytes. A value is at most 256 KiB of JSON, nested at most 128 levels. One credential's state for your module holds 10,000 keys and 16 MiB. One call makes at most 1,000 writes. [module-state.md](contracts/module-state.md#limits) has every limit, and the refusal text each one gives.
+- State is lent while a call reads or writes records. A call that checks an inbound request, a replayed delivery, a subscription or a poll has none, and `listen-fire check` lends reading only.
+- Values are stored as you give them, not encrypted, and anyone who can read the project's database or run `listen-fire modules state list` can read them. Keep tokens in the credential, never in state.
+- The module kit's Node loader (`serve-module` and `@listen-fire/embed`) cannot run a module that keeps state yet. Test it with `listen-fire modules test`.
+- To start a test with state already in place, give `lf.kit` a `state` object: `"lf": { "kit": { "state": { "cursor": { "page": 3 } } } }`. `modules test` writes the keys, in sorted order, before the programs run.
+
 ## Publish it
 
 You publish a module to a container registry, such as GitHub's. Check first:
