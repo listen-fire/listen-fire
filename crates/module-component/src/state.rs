@@ -27,6 +27,9 @@ pub const READS_PER_CALL: u32 = 10_000;
 pub const IN_FLIGHT_PER_CALL: usize = 16;
 /// The most store calls of one handle that may wait for a turn; each holds its
 /// arguments (up to `VALUE_BYTES`), so the next is refused rather than kept.
+/// One call's waiting and running store calls hold at most (256 + 16) × (512
+/// + 2 × 262,144) bytes of arguments, about 136 MiB: a compare-and-set's key,
+/// expected value and value.
 pub const WAITING_PER_CALL: usize = 256;
 /// The most module state calls on the runtime's blocking pool at once, in the
 /// whole process: the same pool does DNS lookups and file calls, which module
