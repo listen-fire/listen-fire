@@ -447,7 +447,7 @@ async function readManifest(component: LoadedComponent): Promise<WireManifestRes
   if (!standing.ok) throw new Error(`module "${component.name}" refused: ${standing.message}`);
   const manifest = METHODS.manifest.result.safeParse(body.result);
   if (!manifest.success) throw new ModuleAnswerInvalid(component.name, 'manifest', issueOf(manifest.error));
-  if (manifest.data.plugins !== undefined) throw new Error(`module "${component.name}" is a plugin module: load it as plugins, not as an adapter`);
+  if (manifest.data.plugins !== undefined) throw new Error(`module "${component.name}" offers functions (a plugin module), and this loader loads adapters only: run it in listen-fire, which runs a plugin module's component`);
   return manifest.data;
 }
 

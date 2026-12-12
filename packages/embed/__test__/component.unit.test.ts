@@ -336,6 +336,13 @@ componentize({ witPath: ${JSON.stringify(join(fixture, 'stranger.wit'))}, world:
     await expect(loadComponent(out)).rejects.toThrow(/stranger\.wasm imports lf:stranger\/extra, which this host does not lend/);
   });
 
+  it('refuses a module that offers functions, naming where it runs', async () => {
+    const dictionary = join(REPO, 'test-modules/dictionary/dist/dictionary.wasm');
+    await expect(loadComponentModule(dictionary)).rejects.toThrow(
+      'module "dictionary" offers functions (a plugin module), and this loader loads adapters only: run it in listen-fire, which runs a plugin module\'s component',
+    );
+  });
+
   it('refuses a missing file by name', async () => {
     await expect(loadComponentModule(join(REPO, 'modules/airtable/dist/nothing.wasm'))).rejects.toThrow(/nothing\.wasm.*no such file/);
   });
