@@ -460,10 +460,14 @@ for (const store of ['plain', 'SOPS'] as const) {
     await ok(lf(dir, ['connect', 'acme_crm'], { answers: ['dev-acme-token', ''], env }));
     assert.equal(read().acme_crm?.client_id, undefined);
     await ok(lf(dir, ['credential', 'add', '--module', 'acme_crm', 'eve_acme'], { answers: ['k-1', 'west'], env }));
-    assert.deepEqual(read().eve_acme, { module: 'acme_crm', credential: 'acme_key', api_key: 'k-1', workspace: 'west' });
+    const { lf_state_id: stateId, ...added } = read().eve_acme ?? {};
+    assert.match(stateId ?? '', /^[0-9a-f-]{36}$/);
+    assert.deepEqual(added, { module: 'acme_crm', credential: 'acme_key', api_key: 'k-1', workspace: 'west' });
 
     await ok(lf(dir, ['credential', 'update', 'eve_acme'], { answers: ['k-2', ''], env }));
-    assert.deepEqual(read().eve_acme, { module: 'acme_crm', credential: 'acme_key', api_key: 'k-2', workspace: 'west' });
+    const { lf_state_id: keptId, ...updated } = read().eve_acme ?? {};
+    assert.equal(keptId, stateId, 'an update keeps the id');
+    assert.deepEqual(updated, { module: 'acme_crm', credential: 'acme_key', api_key: 'k-2', workspace: 'west' });
 
     await ok(lf(dir, ['credential', 'delete', 'eve_acme'], { env }));
     assert.equal(read().eve_acme, undefined);

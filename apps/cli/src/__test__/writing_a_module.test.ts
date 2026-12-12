@@ -84,10 +84,9 @@ test('the page shows the files it builds, and the versions the module kit asks f
   const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
   const kit = JSON.parse(readFileSync(join(WT, 'packages/module-kit/package.json'), 'utf8'));
 
-  // The page's other JSON block is the modules list entry, which has no `lf` section.
-  const manifests = blocks(page, 'json').filter((block) => 'lf' in JSON.parse(block));
-  assert.equal(manifests.length, 1);
-  assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
+  // The package file the module builds is the page's first JSON block with an `lf` section; later blocks (the state example) also carry one.
+  const manifest = blocks(page, 'json').find((block) => 'lf' in JSON.parse(block));
+  assert.deepEqual(JSON.parse(manifest ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   // The weather module reads only, so the refusal section's two fragments are not part of it: they are checked below.
   const [component, declared, thrown, functions, ...otherTs] = blocks(page, 'ts');
   assert.equal(component, readFileSync(join(WEATHER, 'component.ts'), 'utf8'));

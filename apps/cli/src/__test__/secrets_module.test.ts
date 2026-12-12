@@ -98,7 +98,9 @@ test('listen-fire connect, listen-fire credential add and listen-fire credential
     assert.equal(deleted.code, 0, deleted.out);
     const held = await vault.held();
     assert.deepEqual(held.anthropic, { external: '@lf/anthropic', binding: 'install', fields: { api_key: 'sk-test-key' } });
-    assert.deepEqual(held.ada, { external: 'acme_crm', binding: { credential: 'acme_key' }, fields: { api_key: 'ada-key' } });
+    const { lf_state_id: stateId, ...adaFields } = held.ada?.fields ?? {};
+    assert.match(String(stateId), /^[0-9a-f-]{36}$/);
+    assert.deepEqual({ ...held.ada, fields: adaFields }, { external: 'acme_crm', binding: { credential: 'acme_key' }, fields: { api_key: 'ada-key' } });
     assert.equal(held.bob, undefined);
     assert.ok(vault.calls.includes('secrets.lock anthropic') && vault.calls.includes('secrets.unlock anthropic'), vault.calls.join('\n'));
     assert.deepEqual(vault.leased(), []);

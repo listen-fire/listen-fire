@@ -35,7 +35,9 @@ test('listen-fire credential add for Attio names both credentials, and attio_tok
   const secrets: unknown = parse(readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8'));
   assert.ok(secrets !== null && typeof secrets === 'object');
   const entry = (secrets as Record<string, Record<string, unknown>>).henry_attio;
-  assert.deepEqual(entry, { module: 'attio', credential: 'attio_token', accessToken: 'attio-secret-token' });
+  const { lf_state_id: stateId, ...rest } = entry;
+  assert.match(String(stateId), /^[0-9a-f-]{36}$/);
+  assert.deepEqual(rest, { module: 'attio', credential: 'attio_token', accessToken: 'attio-secret-token' });
 });
 
 test('listen-fire connect @lf/attio for tokens asks for no OAuth app; the OAuth credential is then refused naming the remedy', async () => {
