@@ -48,6 +48,13 @@ function onSharedMemory(view: ArrayBufferView): boolean {
   return typeof SharedArrayBuffer === 'function' && view.buffer instanceof SharedArrayBuffer;
 }
 
+// A view on an ArrayBuffer made with a `maxByteLength`: Node refuses it, since
+// its bytes can change length under the fill. A runtime without resizable
+// buffers has none, so `resizable` is absent there.
+function onResizableMemory(view: ArrayBufferView): boolean {
+  return Reflect.get(view.buffer, 'resizable') === true;
+}
+
 let drawing = false;
 
 /** Lets draws through from now on: the component's first call has started, so
@@ -89,9 +96,12 @@ export class ComponentCrypto {
     if (arguments.length === 0) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present.");
     if (!ArrayBuffer.isView(array)) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1st argument is not an ArrayBufferView.");
     if (onSharedMemory(array)) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1st argument is a view on a SharedArrayBuffer, which is not allowed.");
+    if (onResizableMemory(array)) throw new TypeError("Failed to execute 'getRandomValues' on 'Crypto': 1st argument is backed by a resizable ArrayBuffer, which is not allowed.");
     const tag = typedArrayTag(array);
     if (typeof tag !== 'string' || !INTEGER_ARRAYS.has(tag)) throw new ComponentDOMException('The data argument must be an integer-type TypedArray', 'TypeMismatchError');
     if (array.byteLength > MOST_RANDOM_BYTES) throw new ComponentDOMException('The requested length exceeds 65,536 bytes', 'QuotaExceededError');
+    // A detached view has no bytes to fill, and Node answers it as it answers an empty one.
+    if (array.byteLength === 0) return array;
     fill(new Uint8Array(array.buffer, array.byteOffset, array.byteLength), this.#getRandomBytes, 'crypto.getRandomValues');
     return array;
   }

@@ -45,6 +45,14 @@ function outcome(call: () => unknown, given: unknown): unknown {
   }
 }
 
+// This project's type libraries predate resizable buffers; Node 24 has them.
+const ResizableArrayBuffer: new (length: number, options: { maxByteLength: number }) => ArrayBuffer = ArrayBuffer;
+const GrowableSharedArrayBuffer: new (length: number, options: { maxByteLength: number }) => SharedArrayBuffer = SharedArrayBuffer;
+const resizable = (): ArrayBuffer => new ResizableArrayBuffer(8, { maxByteLength: 16 });
+const growable = (): SharedArrayBuffer => new GrowableSharedArrayBuffer(8, { maxByteLength: 16 });
+const detach = (buffer: ArrayBuffer): void => void Reflect.apply(Reflect.get(buffer, 'transfer'), buffer, []);
+const fixedLength = (buffer: ArrayBuffer): ArrayBuffer => Reflect.apply(Reflect.get(buffer, 'transferToFixedLength'), buffer, []);
+
 describe('crypto.getRandomValues, as Node answers the same call', () => {
   const each: Array<[string, () => unknown]> = [
     ['Int8Array', () => new Int8Array(4)],
@@ -70,6 +78,32 @@ describe('crypto.getRandomValues, as Node answers the same call', () => {
     ['null', () => null],
     ['undefined', () => undefined],
     ['a view on shared memory', () => new Uint8Array(new SharedArrayBuffer(8))],
+    ['a view on a growable SharedArrayBuffer', () => new Uint8Array(growable())],
+    ['a view on a resizable ArrayBuffer', () => new Uint8Array(resizable())],
+    ['a view of fixed length on a resizable ArrayBuffer', () => new Uint8Array(resizable(), 0, 4)],
+    ['a Float64Array on a resizable ArrayBuffer (refused as resizable, not as a float)', () => new Float64Array(resizable())],
+    ['a DataView on a resizable ArrayBuffer', () => new DataView(resizable())],
+    ['a Float64Array on shared memory (refused as shared, not as a float)', () => new Float64Array(new SharedArrayBuffer(8))],
+    ['a view on a resizable ArrayBuffer that was detached', () => {
+      const buffer = resizable();
+      const view = new Uint8Array(buffer);
+      detach(buffer);
+      return view;
+    }],
+    ['a detached Uint8Array', () => {
+      const buffer = new ArrayBuffer(8);
+      const view = new Uint8Array(buffer);
+      detach(buffer);
+      return view;
+    }],
+    ['a detached Float64Array', () => {
+      const buffer = new ArrayBuffer(8);
+      const view = new Float64Array(buffer);
+      detach(buffer);
+      return view;
+    }],
+    ['a Uint8Array on a buffer that was resizable and is now fixed length', () => new Uint8Array(fixedLength(resizable()))],
+    ['a Uint8Array at an offset into a larger buffer', () => new Uint8Array(new ArrayBuffer(16), 4, 8)],
   ];
 
   test.each(each)('%s', (_, make) => {
