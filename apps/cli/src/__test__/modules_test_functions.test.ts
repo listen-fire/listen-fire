@@ -2,10 +2,11 @@
 // module (test-modules/dictionary), which calls a vendor, passes every pass
 // against its fake, and a pass that troubled nothing (no write was sent) says
 // so instead of passing; a module that calls no vendor has its trouble passes
-// reported as not applicable; and a function no program calls fails by name.
+// reported as not applicable; a function no program calls fails by name; and an
+// adapter with no fake is refused in the words it always was.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
@@ -113,5 +114,16 @@ test('a function no program calls fails the test, by its name', { timeout: 5 * 6
   const { code, shown } = await tested(work, dir);
   assert.match(shown, /^covered {21}1 of 2 functions\n {2}FAIL {2}nothing called the function whisper: add a program that calls it to \S+\/kit-calls\n/m);
   assert.match(shown, /\n1 failure\. Report written to /);
+  assert.equal(code, 1);
+});
+
+test('an adapter with no fake is told so at once, as before functions were testable', { timeout: 5 * 60_000 }, async () => {
+  const dir = realpathSync(mkdtempSync(join(work, 'adapter-')));
+  cpSync(join(MODULES, 'weather/dist'), join(dir, 'dist'), { recursive: true });
+  const { lf: declared, ...rest } = JSON.parse(readFileSync(join(MODULES, 'weather/package.json'), 'utf8'));
+  const { fake: _fake, ...kit } = declared.kit;
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...rest, lf: { ...declared, kit } }));
+  const { code, out } = await lf(work, ['modules', 'test', dir], { env }).done;
+  assert.equal(out, "listen-fire: lf.kit.fake is required: the command line that starts the module's fake vendor server\n");
   assert.equal(code, 1);
 });

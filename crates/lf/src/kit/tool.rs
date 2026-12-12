@@ -268,9 +268,8 @@ fn settings_of(facts: &Facts, given: &[(String, String)]) -> Vec<(String, String
     settings
 }
 
-/// A project with a module that calls no vendor connected, and the credential `kit_test` added when its facts give one.
+/// In a project already initialised, a module that calls no vendor connected, and the credential `kit_test` added when its facts give one.
 pub async fn set_up_without_vendor(tool: &Tool, facts: &Facts, given: &[(String, String)]) -> Result<(), Stop> {
-    tool.init().await?;
     let mut connect: Vec<String> = vec!["connect".into(), facts.module.clone(), "--yes".into()];
     for (name, value) in &settings_of(facts, given) {
         connect.extend(["--setting".into(), format!("{name}={value}")]);

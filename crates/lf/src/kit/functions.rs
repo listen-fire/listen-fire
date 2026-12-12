@@ -42,10 +42,13 @@ pub(super) async fn tested_with_vendor(vendor: &Vendor<'_>, options: &KitOptions
 /// A module with no fake: it must offer functions, and none of them may call a vendor.
 pub(super) async fn tested_without_vendor(facts: &Facts, options: &KitOptions) -> Result<i32, Stop> {
     let tool = Tool::in_temp_project(facts)?;
-    tool::set_up_without_vendor(&tool, facts, &options.settings).await?;
+    // Whether a module may lack a fake is known only from what it says it is, so the module is asked first, in a bare project: nothing is connected or added
+    // before an adapter without its fake is told so.
+    tool.init().await?;
     if !offers_functions(&modules_show(&tool, &facts.module).await?) {
         return Err(FAKE_REQUIRED.into());
     }
+    tool::set_up_without_vendor(&tool, facts, &options.settings).await?;
     let programs = calls_in_place(&tool, facts).await?;
     let declared = declared_functions(&tool, &facts.module).await?;
     let mut runs = Vec::new();
