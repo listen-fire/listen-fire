@@ -33,6 +33,7 @@ const signature = (body: Uint8Array | string, at = now(), secret = SECRET) =>
   `t=${at},v1=${createHmac('sha256', secret).update(`${at}.`).update(body).digest('hex')}`;
 
 interface Sent {
+  path?: string;
   method?: string;
   query?: string;
   headers?: Record<string, string>;
@@ -48,7 +49,7 @@ async function check(bytes: Uint8Array | string, sent: Sent = {}): Promise<Recor
   const params = {
     request: {
       method: sent.method ?? 'POST',
-      path: '/hooks/inbounder/acme',
+      path: sent.path ?? '/hooks/inbounder/acme',
       query: sent.query ?? '',
       headers: sent.headers ?? { 'stripe-signature': signature(buffer) },
       body: sent.body ?? buffer.toString('base64'),
@@ -109,4 +110,13 @@ test('the bytes are what arrived: a body that is not UTF-8 is signed over its by
   expect(answer).toMatchObject({ outcome: 'reply', json: { length: 7, text: Buffer.from(raw).toString('utf-8'), body: null } });
   const unpadded = Buffer.from(BODY).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
   expect(await check(BODY, { body: unpadded })).toMatchObject({ outcome: 'reply', json: { length: Buffer.byteLength(BODY), text: BODY } });
+});
+
+test('there is no Buffer in the component, and a body whose characters are above U+00FF reads as Node reads it', async () => {
+  const bodies = ['\u0141QUJ', 'QUJ\u013dQUJD', 'QU\ud800JD'];
+  for (const body of bodies) {
+    const answer = await check('', { path: '/bytes', body });
+    expect(answer).toEqual({ outcome: 'reply', status: 200, json: { buffer: 'undefined', bytes: Array.from(Buffer.from(body, 'base64')) } });
+  }
+  expect(Array.from(Buffer.from(bodies[0], 'base64'))).toEqual([1, 5, 9]);
 });
