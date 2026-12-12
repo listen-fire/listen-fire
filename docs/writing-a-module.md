@@ -265,7 +265,7 @@ A module that calls no service needs no fake and no credential: leave `fake` and
 
 ## Check a signature and hash
 
-A WebAssembly module has no `crypto`, from the web or from Node, so a signature on an inbound request is checked with the module kit's own functions. They take and answer bytes (`Uint8Array`) and are imported from `@listen-fire/module-kit/hashing`. The kit's tests run them inside a built WebAssembly module and compare the answers with Node's `crypto` for SHA-256, HMAC SHA-256 (a key and a message that are not ASCII, and 1 MB of data) and a Stripe signature (accepted, one byte off, stale, a missing header, an empty body):
+A WebAssembly module has no `crypto.subtle` and no Node `crypto`, so a signature on an inbound request is checked with the module kit's own functions. They take and answer bytes (`Uint8Array`) and are imported from `@listen-fire/module-kit/hashing`. The kit's tests run them inside a built WebAssembly module and compare the answers with Node's `crypto` for SHA-256, HMAC SHA-256 (a key and a message that are not ASCII, and 1 MB of data) and a Stripe signature (accepted, one byte off, stale, a missing header, an empty body):
 
 ```ts
 import { fromHex, hmacSha256, sameBytes, utf8 } from '@listen-fire/module-kit/hashing';
@@ -282,7 +282,21 @@ const matches = presented !== undefined && sameBytes(expected, presented);
 - `verifyStripeSignature` checks Stripe's header, and `hmacSha256Hex` with `sameText` covers a signature sent as hex text. `sameText` compares exactly: `A` and `a` are different, so lower case the sender's text first if the sender may send either case. Both are in `@listen-fire/module-kit`.
 - `inboundRequest(input)` reads the request your `checkInbound` is handed with no Node type: `bytes` is a `Uint8Array`, and `text()`, `json()` and `form()` read it. A module that checks its own inbound requests runs as a WebAssembly module, and the kit's tests run one that verifies a Stripe signature there.
 
-Inside a module, `crypto` does not exist, and `Math.random` answers the same numbers on every run, so neither can make a token, an identifier or a key. A module that needs random bytes cannot get them yet.
+## Random bytes and ids
+
+Use the web standard's calls, as you would in Node, to make a token or an id:
+
+```ts
+const token = crypto.getRandomValues(new Uint8Array(32));
+const id = crypto.randomUUID();
+```
+
+- The bytes come from the host that runs the module, through WASI's standard random interface (`wasi:random/random`). listen-fire answers from a generator that wasmtime seeds from the operating system. When the module kit loads the module in Node, Node's `crypto` answers.
+- `crypto.getRandomValues` fills an integer typed array in place and returns it. It refuses a `Float32Array`, a `DataView` or anything that is not a typed array, and more than 65,536 bytes in one call, as Node does.
+- `crypto.randomUUID` answers a version 4 id.
+- `Math.random` draws from the same bytes, so each run gets different numbers. It is not for tokens or keys: use `crypto.getRandomValues`.
+- `crypto` has nothing else. `crypto.subtle` does not exist; hash with the kit's functions above.
+- Draw inside a call, never as the module loads. A module's top level runs once, when its WebAssembly file is built, so a value drawn there would be the same in every run. The build stops with an error that says so.
 
 ## Publish it
 
