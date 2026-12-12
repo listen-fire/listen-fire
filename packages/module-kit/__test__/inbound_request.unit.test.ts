@@ -60,13 +60,51 @@ describe('inboundRequest reads the body as Node did', () => {
     expect(Array.from(bodyOf(body).bytes)).toEqual(Array.from(oldBytes(body)));
   });
 
-  it('are the same as Node reads for 20,000 random bodies, malformed ones included', () => {
-    const next = seeded(7);
-    const pool = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_=  \n\r\t!.\u00e9\u0100\u{1F525}\ud83d\ude00\0';
-    const symbols = Array.from(pool);
-    for (let n = 0; n < 20_000; n++) {
-      const length = Math.floor(next() * 24);
-      const body = Array.from({ length }, () => symbols[Math.floor(next() * symbols.length)]).join('');
+  // Node reads each UTF-16 code unit of the text by its low byte, so a
+  // character above U+00FF acts as the character its low byte is: U+0141 as
+  // `A`, U+013D as `=` (the end), U+0100 as a skipped one. Each row is a text
+  // whose reading was run on Node 24 and differs from reading whole units.
+  const lowByte = [
+    '\u0141QUJ', 'QU\u0141J', '\u2b41QUJD', 'QU\ud800JD', 'QU\ud841JD', 'QUJD\ud800QUJD', 'QUJ\u013dQUJD', '\uff41\uff42', 'Q\u0100UJD', 'QUJD\ud83dQUJD',
+    '\ud800QUJD', '\udc00QUJD', '\udc41QUJ', 'QU\udc41JD', 'QU\ud83d\ude00JD', '\ud83d\ude00QUJD', 'QUJD\ud83d\ude00', 'QUJD\ud800', 'QUJD\udc00', 'QUJD\udc41',
+    'QU\u0f2bJD', 'Q\u012bUJ', '\u0130QUJ', '\u0161QUJ', '\u012bUJD', 'QU\u012dJD', 'QU\u012fJD', 'QU\u0120JD', 'QU\u0109JD', 'QU\u0300JD',
+    'QU\u0361JD', '\u0141\u0141\u0141\u0141', '\u012b\u012b', 'QUJD\u013dQUJD', 'QUJD\u1d3dQUJD', 'a\u0100b', 'QU\u012bJD\u013d', '\u0120\u0120QUJD', 'QU\u0f20JD', 'QU\u012eJD',
+  ];
+
+  it.each(lowByte)('the bytes of %j, a character above U+00FF read by its low byte, are the same as Node reads', (body) => {
+    expect(Array.from(bodyOf(body).bytes)).toEqual(Array.from(oldBytes(body)));
+  });
+
+  it('are the same as Node reads for a character of every low byte class above U+00FF, a lone surrogate included, at the start, middle and end', () => {
+    const lowBytes = [0x41, 0x5a, 0x61, 0x7a, 0x30, 0x39, 0x2b, 0x2f, 0x2d, 0x5f, 0x3d, 0x20, 0x0a, 0x21, 0x00, 0xe9, 0xff];
+    for (const high of [0x01, 0x20, 0xd8, 0xdb, 0xdc, 0xdf, 0xff]) {
+      for (const low of lowBytes) {
+        const unit = String.fromCharCode((high << 8) | low);
+        for (const body of [`QU${unit}JD`, `${unit}QUJD`, `QUJD${unit}`, unit.repeat(4), `${unit}${unit}QU`, `QUJD${unit}QUJD`]) {
+          expect(Array.from(bodyOf(body).bytes)).toEqual(Array.from(oldBytes(body)));
+        }
+      }
+    }
+  });
+
+  // Each class draws from its own pool; the counts are what one run makes.
+  const base = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_=  \n\r\t!.\u00e9\0';
+  const wide = ['\u0100', '\u0141', '\u0161', '\u012b', '\u0130', '\u0120', '\u0f2b', '\u2b41', '\u013d', '\u1d3d', '\u012d', '\u012f', '\u0109', '\u0125', '\u0300', '\u0361', '\uff41', '\u2603', '\u{1F525}'];
+  const surrogates = ['\ud800', '\ud83d', '\ud841', '\udbff', '\udc00', '\udc41', '\ude00', '\udfff', '\ud83d\ude00', '\ud800\udc41'];
+  const classes: Array<{ name: string; count: number; pool: string[]; lengths: [number, number] }> = [
+    { name: 'ascii and Latin-1, 0 to 23 characters', count: 20_000, pool: Array.from(base), lengths: [0, 24] },
+    { name: 'characters above U+00FF, 0 to 23 characters', count: 20_000, pool: [...Array.from(base), ...wide], lengths: [0, 24] },
+    { name: 'lone and paired surrogates, 0 to 23 characters', count: 10_000, pool: [...Array.from(base), ...surrogates], lengths: [0, 24] },
+    { name: 'everything, 24 to 199 characters', count: 3_000, pool: [...Array.from(base), ...wide, ...surrogates], lengths: [24, 200] },
+    { name: 'everything, 4090 to 4109 characters', count: 300, pool: [...Array.from(base), ...wide, ...surrogates], lengths: [4090, 4110] },
+    { name: 'everything, 100000 characters', count: 5, pool: [...Array.from(base), ...wide, ...surrogates], lengths: [100_000, 100_001] },
+  ];
+
+  it.each(classes)('are the same as Node reads for $count random bodies of $name', ({ count, pool, lengths: [from, to] }) => {
+    const next = seeded(7 + from + count);
+    for (let n = 0; n < count; n++) {
+      const length = from + Math.floor(next() * (to - from));
+      const body = Array.from({ length }, () => pool[Math.floor(next() * pool.length)]).join('');
       expect(Array.from(bodyOf(body).bytes)).toEqual(Array.from(oldBytes(body)));
     }
   });

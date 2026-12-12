@@ -67,18 +67,19 @@ function sextet(code: number): number {
 }
 
 /**
- * The bytes of a body as the envelope carries it. This reads what Node's
- * `Buffer.from(text, 'base64')` read, for every text: either alphabet, padding
- * optional, any other character skipped, reading stops at the first `=` or
- * high surrogate. Both hosts send padded standard base64; this keeps the
- * reading of anything else exactly as it was, so a request's outcome does not depend on the decoder.
+ * The bytes of a body as the envelope carries it, read as Node 24's
+ * `Buffer.from(text, 'base64')` reads it: each UTF-16 code unit counts as its
+ * low byte, so a character above U+00FF (or a lone surrogate) is the
+ * character its low byte is. Of those, `=` ends the reading, either alphabet
+ * is read, padding is optional, and any other character is skipped. Both
+ * hosts send padded standard base64; the rest keeps a request's outcome from
+ * depending on the decoder. Held to Node by the tests, which run both.
  */
 function bodyBytes(text: string): Uint8Array {
   const values: number[] = [];
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    // Found by running Node's reader beside this one: it stops at a padding sign and at a high surrogate.
-    if (code === 61 || (code >= 0xd800 && code <= 0xdbff)) break;
+    const code = text.charCodeAt(i) & 0xff;
+    if (code === 61) break;
     const value = sextet(code);
     if (value >= 0) values.push(value);
   }
