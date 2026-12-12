@@ -566,15 +566,15 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
     }
     // The modules a check asks (`describe`, `listEntryPoints`) may read their state, never write it.
+    // On any failure the slot is emptied: it must not keep a store an earlier session in this process installed.
     #[cfg(feature = "wasm")]
-    if let Ok(spec) = &store {
-        match crate::module_state::ModuleStateStore::open_reading(spec) {
-            Ok(state) => crate::module_state::install(std::sync::Arc::new(state)),
-            Err(why) => {
-                crate::module_state::uninstall();
-                eprintln!("listen-fire: module state is not read: {why}");
-            }
+    match store.as_ref().map(crate::module_state::ModuleStateStore::open_reading) {
+        Ok(Ok(state)) => crate::module_state::install(std::sync::Arc::new(state)),
+        Ok(Err(why)) => {
+            crate::module_state::uninstall();
+            eprintln!("listen-fire: module state is not read: {why}");
         }
+        Err(_) => crate::module_state::uninstall(),
     }
     let checking = match open_checking(project).await? {
         Opened::MissingCredentials(missing) => {
