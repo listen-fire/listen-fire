@@ -71,7 +71,7 @@ async function project(name: string, options: { served: boolean; key: string; ad
     await ok('connect', lf(dir, ['connect', '@lf/jev', '--yes']));
     assert.match(readFileSync(join(dir, 'externals/jev/lf-external.yaml'), 'utf8'), /^component: "@lf\/jev"$/m, 'connect installs jev as its component');
   }
-  const env = options.served ? { LF_SERVE_MODULE: SERVE_MODULE } : {};
+  const env: Record<string, string> = options.served ? { LF_SERVE_MODULE: SERVE_MODULE } : {};
   const added = await ok('credential add', lf(dir, ['credential', 'add', '--module', options.served ? 'jev' : '@lf/jev', 'my_jev'], { answers: [options.key, options.address], env }));
   // A module that offers functions is imported and called, never connected.
   assert.match(added, /import \{ `@lf\/jev` as jev \} from plugins/);
