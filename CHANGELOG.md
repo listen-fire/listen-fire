@@ -22,7 +22,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Fixed
 
-- A file a plugin module answers is stored under a safe name on disk: `/`, `\` and control characters in its name are replaced or dropped, `.` and `..` become `file`, and a name over 200 bytes is cut, keeping its extension. The name a program sees is unchanged. Before this, a module could answer a file named `../../x.txt` and `listen-fire` would write it, and overwrite a file already there, outside the store's folder.
+- A file a plugin module answers is stored under a safe name on disk: `/`, `\` and control characters in its name are replaced or dropped, `.` and `..` become `file`, and a name over 200 bytes is cut, keeping its extension. The name the file carries (what a write to another system receives) is unchanged. A file stored earlier under a name that had already escaped the store's folder, or under an empty name, can no longer be read back. A tenant name holding a `/` is refused on the files slot. Before this, a module could answer a file named `../../x.txt` and `listen-fire` would write it, and overwrite a file already there, outside the store's folder.
 
 ## [0.17.1] - 2026-12-12
 
