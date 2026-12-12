@@ -1,0 +1,29 @@
+{
+  "name": "@acme/dictionary",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The smallest module that offers functions: one looks a word up in a made up dictionary service, one counts words alone. docs/writing-a-module.md shows it.",
+  "scripts": {
+    "build:component": "lf-build-component",
+    "code:type-check": "tsc --pretty --noEmit"
+  },
+  "lf": {
+    "name": "@acme/dictionary",
+    "component": "dist/dictionary.wasm",
+    "reaches": ["api.dictionary.example"],
+    "kit": {
+      "fake": ["node", "fake.mjs"],
+      "credential": { "answers": ["test-token"] }
+    }
+  },
+  "dependencies": {
+    "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/module-kit": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
+    "esbuild": "0.27.4",
+    "typescript": "5.5.4"
+  }
+}
