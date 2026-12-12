@@ -208,6 +208,23 @@ impl SecretsFamily {
         self.settle(reference, outcome, fields.values())
     }
 
+    /// `update`, unless the credential stored now is another sign-in than
+    /// `sent`, the record `fields` came back from: a new sign-in writes a new
+    /// state id, and an older sign-in's token must not land beside it, where
+    /// calls would send it and be lent the new sign-in's state. Whether it
+    /// was written; a dropped update is said as a warning.
+    pub async fn update_same_sign_in(&self, reference: &str, fields: &Fields, sent: &Record) -> Result<bool, SecretError> {
+        let _held = self.lock(reference).await?;
+        let current = self.fresh(reference)?;
+        let state_id = |record: &Record| record.fields.get(crate::secrets::STATE_ID_FIELD).cloned();
+        if state_id(&current) != state_id(sent) {
+            (self.warn)(&format!("credential \"{reference}\" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written"));
+            return Ok(false);
+        }
+        let outcome = self.backend.write_back(reference, fields, &current.version).map_err(SecretError::Store)?;
+        self.settle(reference, outcome, fields.values()).map(|_| true)
+    }
+
     /// Refresh the credential the caller found stale at `seen_version`.
     pub async fn refresh(&self, reference: &str, seen_version: &str, refresher: &Refresher<'_>) -> Result<Record, SecretError> {
         let in_flight = self.flights.borrow().get(reference).cloned();
@@ -526,6 +543,28 @@ mod tests {
 
     fn block_on<F: Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+    }
+
+    #[test]
+    fn an_update_from_an_earlier_sign_in_is_dropped_and_said() {
+        block_on(async {
+            let warnings: Rc<RefCell<Vec<String>>> = Rc::default();
+            let f = family(false, warnings.clone());
+            let first = f.write_back("acme", &fields(&[("lf_state_id", "old")]), &f.resolve("acme").unwrap().version).await.unwrap();
+            // Another field changes: the same sign-in, so the update lands over it.
+            f.write_back("acme", &fields(&[("note", "n")]), &first.version).await.unwrap();
+            assert!(f.update_same_sign_in("acme", &fields(&[("access_token", "a1")]), &first).await.unwrap());
+            assert_eq!(f.resolve("acme").unwrap().fields["access_token"], "a1");
+            // A new sign-in writes a new state id: the earlier one's update is dropped.
+            let now = f.resolve("acme").unwrap();
+            f.write_back("acme", &fields(&[("lf_state_id", "new"), ("access_token", "a-new")]), &now.version).await.unwrap();
+            assert!(!f.update_same_sign_in("acme", &fields(&[("access_token", "a-old")]), &first).await.unwrap());
+            assert_eq!(f.resolve("acme").unwrap().fields["access_token"], "a-new");
+            assert_eq!(
+                *warnings.borrow(),
+                vec!["credential \"acme\" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written".to_string()]
+            );
+        });
     }
 
     #[test]

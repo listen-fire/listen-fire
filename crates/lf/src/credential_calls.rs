@@ -233,7 +233,7 @@ async fn sent_as(
             let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &record.fields) });
             let Answered { answer, update, .. } = post(target, credentials, sending, bearer.as_deref(), Presented { sent: Some(sent), ..Presented::entry(credential, &record.fields) }).await;
             if let Some(update) = update {
-                store_update(target, family, &credential.name, declaration, &update, &record.version).await?;
+                store_update(target, family, &credential.name, declaration, &update, &record).await?;
             }
             answer.map_err(SendError::Rpc)
         }
@@ -484,7 +484,7 @@ fn configuration_refusal(adapter_type: &str, fields: &Fields) -> Result<(), Stri
 /// Store a `credentialUpdate` over the credential the call was sent. If the
 /// stored one moved on meanwhile, the update still lands over it: losing a
 /// rotated refresh token is worse than replacing a newer access token.
-async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &str, declaration: &Declaration, update: &Js, sent_version: &str) -> Result<(), SendError> {
+async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &str, declaration: &Declaration, update: &Js, sent: &Record) -> Result<(), SendError> {
     let adapter_type = &target.external.manifest.name;
     let (name, fields) = update_of(adapter_type, update).map_err(SendError::Before)?;
     if name != declaration.name {
@@ -493,9 +493,9 @@ async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &s
         )));
     }
     let fields = stored_fields(target, declaration, fields).map_err(SendError::Before)?;
-    match family.write_back(reference, &fields, sent_version).await {
+    match family.write_back(reference, &fields, &sent.version).await {
         Ok(_) => Ok(()),
-        Err(SecretError::Conflict(_)) => family.update(reference, &fields).await.map(drop).map_err(SendError::Secret),
+        Err(SecretError::Conflict(_)) => family.update_same_sign_in(reference, &fields, sent).await.map(drop).map_err(SendError::Secret),
         Err(other) => Err(SendError::Secret(other)),
     }
 }
