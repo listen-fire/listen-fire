@@ -7,11 +7,18 @@
 // enforced (the store's tests, Task 5): a state's key and byte totals, one
 // module's share of a tenant, and a tenant's total.
 //
-// Not asserted here, because the command line cannot show them:
-// - a credential with no state id in `runs show`: the run fails while the module's
-//   records are described, so no run is stored; the run command's stderr carries the text.
-// - `this call has ended` after a call's time limit: `listen-fire run` exits at the
-//   time limit; the line is asserted in crates/module-component/tests/state.rs.
+// Covered by unit tests, not here: a value that is not JSON (the module's `set`
+// always writes JSON text, so the fixture cannot produce one; the store's tests
+// refuse it), and the keeper's late write through a closed handle in
+// `listen-fire run` (the process exits at the time limit; the write is proved
+// against a process that lives on, below, and in crates/module-component/tests/state.rs).
+//
+// A credential with no state id is asserted on the run command's stderr, not in
+// `runs show`: the run fails while the module's records are described, so no run is stored.
+//
+// A new sign-in's deletion of the replaced id's state is a unit test in
+// crates/lf/src/credential_cmd.rs: the keeper declares no OAuth credential, and
+// the Airtable test in credential_state_id.test.ts shows the id changes.
 
 import './no_module_process';
 import assert from 'node:assert/strict';
@@ -67,7 +74,8 @@ listen to manual-[:Invocations]-> fire look_${name}
 `;
 }
 
-function makeProgram(name: string, fn: string, text: string): string {
+function makeProgram(options: { credential: string; fn: string; text: string }): string {
+  const { credential: name, fn, text } = options;
   return `import { \`@lf/keeper\` as keeper } from adapters
 import { ${name} } from credentials
 
@@ -114,23 +122,30 @@ function inProject({ dir, env }: Project, ...args: string[]): { code: number; ou
 }
 
 interface RunDoc {
-  runId: string;
-  status: string;
   error: string | null;
-  returned: { value: unknown } | null;
+  returned: unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
 }
 
 function runOf(project: Project, fn: string): { code: number; out: string; run: RunDoc } {
   const ran = inProject(project, 'run', fn, '--json');
-  const doc = JSON.parse(ran.out.split('\n').filter((line) => line.startsWith('{"ok"'))[0]) as { runs: RunDoc[] };
-  return { ...ran, run: doc.runs[0] };
+  const line = ran.out.split('\n').find((text) => text.startsWith('{"ok"'));
+  assert.ok(line !== undefined, `run printed no JSON document:\n${ran.out}`);
+  const doc: unknown = JSON.parse(line);
+  const first = isRecord(doc) && Array.isArray(doc.runs) ? doc.runs[0] : undefined;
+  assert.ok(isRecord(first), ran.out);
+  const returned = isRecord(first.returned) ? first.returned.value : undefined;
+  return { ...ran, run: { error: typeof first.error === 'string' ? first.error : null, returned } };
 }
 
 /** What a look run returned: the notes' texts, the last of which is `reads=<n>`. */
 function reads(project: Project, name: string): string {
   const { code, out, run } = runOf(project, `look_${name}`);
   assert.equal(code, 0, out);
-  const texts = run.returned?.value;
+  const texts = run.returned;
   assert.ok(Array.isArray(texts), out);
   return String(texts[texts.length - 1]);
 }
@@ -138,7 +153,18 @@ function reads(project: Project, name: string): string {
 function stateKeys(project: Project, name: string): string[] {
   const listed = inProject(project, 'modules', 'state', 'list', name, '--json');
   assert.equal(listed.code, 0, listed.out);
-  return (JSON.parse(listed.out) as { entries: Array<{ key: string }> }).entries.map((entry) => entry.key);
+  const doc: unknown = JSON.parse(listed.out);
+  assert.ok(isRecord(doc) && Array.isArray(doc.entries), listed.out);
+  return doc.entries.map((entry: unknown) => (isRecord(entry) ? String(entry.key) : ''));
+}
+
+/** The ids of every state the store holds, whether or not a credential reaches it. */
+function stateIds(project: Project): string[] {
+  const listed = inProject(project, 'modules', 'state', 'list', '--json');
+  assert.equal(listed.code, 0, listed.out);
+  const doc: unknown = JSON.parse(listed.out);
+  assert.ok(isRecord(doc) && Array.isArray(doc.states), listed.out);
+  return doc.states.map((state: unknown) => (isRecord(state) ? String(state.stateId) : ''));
 }
 
 function stateIdOf(project: Project, name: string): string {
@@ -149,7 +175,8 @@ function stateIdOf(project: Project, name: string): string {
   return id[1];
 }
 
-function withoutLine(project: Project, name: string, field: string): void {
+function withoutLine(project: Project, options: { name: string; field: string }): void {
+  const { name, field } = options;
   const path = join(project.dir, '.lf/secrets.yaml');
   const text = readFileSync(path, 'utf8');
   const entry = new RegExp(`^${name}:\\n(?:[ ]+.*\\n)*`, 'm').exec(text);
@@ -157,8 +184,6 @@ function withoutLine(project: Project, name: string, field: string): void {
   const stripped = entry[0].split('\n').filter((line) => !line.trimStart().startsWith(`${field}:`)).join('\n');
   writeFileSync(path, text.replace(entry[0], stripped), { mode: 0o600 });
 }
-
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 test('state persists across two runs', async () => {
   const project = await setUp();
@@ -168,9 +193,9 @@ test('state persists across two runs', async () => {
 
 test('check reads state and cannot write it', async () => {
   const project = await setUp();
-  const shown = JSON.parse(inProject(project, 'modules', 'show', 'keeper', '--json').out) as { keepsState: boolean };
-  assert.equal(shown.keepsState, true);
-  writeFileSync(join(project.dir, 'movements', 'seed_k1.mvt'), makeProgram('k1', 'seed_k1', 'seen:hello'));
+  const shown: unknown = JSON.parse(inProject(project, 'modules', 'show', 'keeper', '--json').out);
+  assert.ok(isRecord(shown) && shown.keepsState === true);
+  writeFileSync(join(project.dir, 'movements', 'seed_k1.mvt'), makeProgram({ credential: 'k1', fn: 'seed_k1', text: 'seen:hello' }));
   assert.equal(runOf(project, 'seed_k1').code, 0);
   const checked = inProject(project, 'check');
   assert.equal(checked.code, 0, checked.out);
@@ -183,7 +208,7 @@ test('an inbound request is lent no state', async () => {
   const project = await setUp();
   const serving = await served(project.dir, [], project.env);
   try {
-    const answer = await fetch(`http://127.0.0.1:${serving.port}/hooks/keeper/k1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"hello":"door"}' });
+    const answer = await fetch(`http://127.0.0.1:${serving.port}/hooks/keeper/k1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"hello":"door"}', signal: AbortSignal.timeout(10_000) });
     await answer.text();
     const line = await serving.waitFor(/keeper checkInbound read=/, 10_000);
     assert.ok(line.includes('keeper checkInbound read=module state is not lent to a \\"checkInbound\\" call'), line);
@@ -205,13 +230,17 @@ test('an entry that gets a new state id starts with no state', async () => {
   assert.equal(reads(project, 'k1'), 'reads=1');
   assert.equal(reads(project, 'k1'), 'reads=2');
   const before = stateIdOf(project, 'k1');
+  assert.deepEqual(stateKeys(project, 'k1'), ['reads']);
 
   // The static credential has no sign-in to repeat, so the only way it gets a new id is an entry without one; the same minting after an OAuth sign-in is credential_state_id.test.ts, whose Airtable module keeps no state.
-  withoutLine(project, 'k1', 'lf_state_id');
+  withoutLine(project, { name: 'k1', field: 'lf_state_id' });
   await ok(lf(project.dir, ['credential', 'update', 'k1', '--no-reauthorize'], { answers: [''], env: project.env }));
   const after = stateIdOf(project, 'k1');
   assert.notEqual(after, before);
   assert.equal(reads(project, 'k1'), 'reads=1');
+  // An entry that had no id has nothing to delete: the state kept under the id it lost stays, reached by no credential. Deleting the replaced id's state is the sign-in's, in credential_cmd.rs's unit test.
+  assert.ok(stateIds(project).includes(before));
+  assert.deepEqual(stateKeys(project, before), ['reads']);
 });
 
 function withoutStateId(project: Project): void {
@@ -229,30 +258,77 @@ test('a credential with no state id is refused by name', async () => {
   assert.ok(ran.out.includes(NO_STATE_ID), ran.out);
 });
 
-test('a value over its limit and a call over its writes limit fail with their own texts', async () => {
+test('each limit accepts the value at the limit and refuses the one past it', async () => {
   const project = await setUp();
-  writeFileSync(join(project.dir, 'movements', 'big_k1.mvt'), makeProgram('k1', 'big_k1', 'big:262145'));
-  writeFileSync(join(project.dir, 'movements', 'many_k1.mvt'), makeProgram('k1', 'many_k1', 'many:1001'));
-  const big = runOf(project, 'big_k1');
+  const attempt = (fn: string, text: string) => {
+    writeFileSync(join(project.dir, 'movements', `${fn}.mvt`), makeProgram({ credential: 'k1', fn, text }));
+    return runOf(project, fn);
+  };
+
+  // The size is of the JSON text, so a string of 262142 characters is 262144 bytes, and 262145 characters are two bytes more than the limit allows.
+  assert.equal(attempt('big_at_k1', 'big:262142').code, 0);
+  const big = attempt('big_k1', 'big:262145');
   assert.notEqual(big.code, 0, big.out);
-  // The size is of the JSON text, so the 262145 characters the keeper keeps are two bytes more.
   assert.ok(big.run.error?.includes('the value of "big" is 262147 bytes; a module state value may be at most 262144 bytes'), big.out);
-  const many = runOf(project, 'many_k1');
+
+  assert.equal(attempt('key_at_k1', 'key:512').code, 0);
+  const key = attempt('key_k1', 'key:513');
+  assert.notEqual(key.code, 0, key.out);
+  assert.ok(key.run.error?.includes('a module state key is 1 to 512 bytes; this one is 513'), key.out);
+
+  // The thousandth write is the last a call may make.
+  assert.equal(attempt('many_at_k1', 'many:1000').code, 0);
+  const many = attempt('many_k1', 'many:1001');
   assert.notEqual(many.code, 0, many.out);
   assert.ok(many.run.error?.includes('this call made 1000 writes to module state, the most one call may'), many.out);
+
+  const kept = stateKeys(project, 'k1');
+  assert.ok(kept.includes('big') && kept.includes('k'.repeat(512)) && kept.includes('many/999'), kept.join(','));
+  assert.ok(!kept.includes('k'.repeat(513)));
 });
 
-async function lateRun(): Promise<{ project: Project; late: ReturnType<typeof runOf> }> {
+test('a call past its time limit fails as timed out', async () => {
   const project = await setUp({ callTimeoutSeconds: 1 });
-  writeFileSync(join(project.dir, 'movements', 'late_k1.mvt'), makeProgram('k1', 'late_k1', 'late:1500'));
-  return { project, late: runOf(project, 'late_k1') };
-}
-
-test('a call past its time limit fails as timed out and writes nothing afterwards', async () => {
-  const { project, late } = await lateRun();
+  writeFileSync(join(project.dir, 'movements', 'late_k1.mvt'), makeProgram({ credential: 'k1', fn: 'late_k1', text: 'late:1500' }));
+  const late = runOf(project, 'late_k1');
   assert.notEqual(late.code, 0, late.out);
   assert.match(late.run.error ?? late.out, /did not answer "createRecord" within 1s/);
-  await sleep(2_000);
+});
+
+// The write is made by the module after the host closed the call's handle, in a process that
+// stays up: a polled listen fires the function inside `serve`, which has state lent with write.
+test('a write started after the call has ended is refused, and nothing is kept', async () => {
+  const project = await setUp({ callTimeoutSeconds: 1 });
+  writeFileSync(
+    join(project.dir, 'movements', 'late_polled.mvt'),
+    `import { \`@lf/keeper\` as keeper } from adapters
+import { k1 } from credentials
+
+far = connect keeper using k1
+
+function late_polled(r: <far-[:Notes]->>) {
+  write far-[:Notes]-> { Text: "late:1500" }
+  return 1
+}
+
+listen to far-[:Notes]-> fire late_polled
+`,
+  );
+  const serving = await served(project.dir, [], project.env);
+  try {
+    const line = await serving.waitFor(/keeper late write=/, 30_000);
+    assert.ok(line.includes('late write=this call has ended'), line);
+    // The process that logged it is the one that outlived the call: it still answers.
+    const answer = await fetch(`http://127.0.0.1:${serving.port}/hooks/keeper/k1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10_000) });
+    await answer.text();
+    const listed: unknown = JSON.parse(inProject(project, 'runs', '--json').out);
+    const first = isRecord(listed) && Array.isArray(listed.runs) ? listed.runs[0] : undefined;
+    assert.ok(isRecord(first) && first.status === 'failed');
+    const shown = inProject(project, 'runs', 'show', String(first.runId), '--json');
+    assert.match(shown.out, /did not answer \\"createRecord\\" within 1s/);
+  } finally {
+    await serving.stop();
+  }
   assert.ok(!stateKeys(project, 'k1').includes('late'));
 });
 
@@ -277,6 +353,8 @@ listen to manual-[:Invocations]-> fire older
   );
   const checked = inProject(project, 'check');
   assert.equal(checked.code, 0, checked.out);
+  const shownReacher = inProject(project, 'modules', 'show', 'reacher', '--json');
+  assert.equal(shownReacher.code, 0, shownReacher.out);
   assert.equal(runOf(project, 'older').code, 0);
   assert.equal(reads(project, 'k1'), 'reads=1');
 });

@@ -771,6 +771,31 @@ mod tests {
         }
     }
 
+    /// What a new sign-in calls with the id it replaced: the old id's entries go, another credential's stay.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn forgetting_the_replaced_id_deletes_its_state_and_leaves_another_ids_alone() {
+        use module_component::{StateAt, StateStore};
+        let dir = std::env::temp_dir().join(format!("lf-forget-state-{}", crate::store::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = crate::backend::StoreSpec::Sqlite(dir.join("state.db"));
+        let held = |id: &str| StateAt { state_id: id.into(), module: "@lf/keeper".into() };
+        let store = crate::module_state::ModuleStateStore::open(&spec).unwrap();
+        store.set(&held("old"), "reads", "3").unwrap();
+        store.set(&held("old"), "seen", "\"hello\"").unwrap();
+        store.set(&held("other"), "reads", "7").unwrap();
+        drop(store);
+
+        let credentials = vec![entry("k1", "new"), entry("k2", "other")];
+        let forgetting = Forgetting { name: "k1", state_id: "old", credentials: &credentials };
+        forget_in(crate::module_state::ModuleStateStore::open_to_delete(&spec), &forgetting).unwrap();
+
+        let after = crate::module_state::ModuleStateStore::open(&spec).unwrap();
+        assert!(after.entries_of("old").unwrap().is_empty());
+        assert_eq!(after.entries_of("other").unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn an_update_replaces_the_id_only_when_a_new_sign_in_or_a_missing_id_calls_for_a_fresh_one() {
         let kept = state_id_after(Some("old"), false);

@@ -4,7 +4,7 @@
 
 import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, makeStablePosition, type GetRelatedInput, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
 
-import { defineModule, type ModuleContext } from '../../../define';
+import { defineModule, type ModuleContext, type PollEdgeInput } from '../../../define';
 
 const NOTES = 'Notes';
 const NOTE = 'Note';
@@ -32,6 +32,9 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
   switch (kind) {
     case 'seen':
       await ctx.kv.set('seen', argument);
+      return;
+    case 'key':
+      await ctx.kv.set('k'.repeat(count), 1);
       return;
     case 'big':
       await ctx.kv.set('big', 'x'.repeat(count));
@@ -62,8 +65,11 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
 export const keeperModule = defineModule({
   kind: 'adapter',
   name: '@lf/keeper',
-  manifest: { adapterType: 'keeper', displayName: 'Keeper', supportedTriggers: [], methods: ['listEntryPoints', 'describe', 'getRelated', 'createRecord', 'checkInbound'] },
+  manifest: { adapterType: 'keeper', displayName: 'Keeper', supportedTriggers: ['poll'], methods: ['listEntryPoints', 'describe', 'getRelated', 'createRecord', 'checkInbound', 'poll'] },
   credentials: [{ name: 'token', kind: 'static', fields: [{ name: 'token' }] }],
+  // A listen on Notes is polled, which is the one way a run starts inside a process that outlives it: `serve` polls, the poll's arrival fires the listen's function, and the function writes with state lent.
+  protocolMinor: 6,
+  poll: { intervalSeconds: 1 },
   inbound: { providerKey: 'keeper', scheme: 'module', secretIssuedBy: 'provider' },
   create: (ctx) => ({
     adapterType: 'keeper',
@@ -76,7 +82,7 @@ export const keeperModule = defineModule({
         (error: unknown) => said(error),
       );
       ctx.log.info(`keeper listEntryPoints read=${JSON.stringify(seen) ?? 'undefined'} write=${write}`);
-      return [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: true, writable: true }];
+      return [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: true, writable: true, listenable: true, delivery: 'polled', pollEverySeconds: 1, cursor: true, identity: 'Text' }];
     },
     async describe(typeId: string): Promise<SchemaTypeDescriptor | null> {
       if (typeId === META_RECORD_TYPE) {
@@ -104,6 +110,15 @@ export const keeperModule = defineModule({
     },
     deleteRecord: async () => {
       throw new Error('keeper deletes nothing');
+    },
+    // The first poll only sets the cursor; the second brings one note; later ones bring none.
+    async poll(input: PollEdgeInput) {
+      const polls = typeof input.cursor === 'number' ? input.cursor : 0;
+      const arrivals =
+        polls === 1
+          ? [{ edge: NOTES, identity: 'polled', landing: { recordId: 'polled', recordType: NOTE, fields: { Text: 'polled' } }, occurredAt: new Date().toISOString() }]
+          : [];
+      return { arrivals, cursor: polls + 1 };
     },
     async checkInbound() {
       const read = await ctx.kv.get('seen').then(
