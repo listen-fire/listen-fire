@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use crate::documents::Documents;
-use crate::credential_calls::{Sending, Target, send};
+use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::externals::{Reach, RunningExternal};
 use crate::file_ref::{Owner, descriptor_of, owned_file_source, owner_of, wire_position, wire_resource_record, wire_resource_shaped, wire_source};
 use crate::json::{Js, Obj};
@@ -258,6 +258,15 @@ impl<'s> SegmentAdapters<'s> {
         self.externals
     }
 
+    /// Where this segment's calls are made: inside its run, or, for a read
+    /// of a walk's positions, by the command that asked.
+    pub fn origin(&self) -> CallOrigin<'_> {
+        match self.run_id.as_deref() {
+            Some(run_id) => CallOrigin::Run(run_id),
+            None => CallOrigin::Command,
+        }
+    }
+
     pub fn new(segment_id: &str, externals: &'s Externals<'s>) -> SegmentAdapters<'s> {
         SegmentAdapters {
             segment_id: segment_id.to_string(),
@@ -424,7 +433,7 @@ impl<'s> SegmentAdapters<'s> {
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
         };
-        let sending = Sending { tenant: ext.tenant, method, cache_scope_id: &instance.cache_scope, params: json_of_js(&params), settings: instance.settings.clone(), kit_label: crate::protocol::kit_call_label(method), run_id: self.run_id.as_deref() };
+        let sending = Sending { tenant: ext.tenant, method, cache_scope_id: &instance.cache_scope, params: json_of_js(&params), settings: instance.settings.clone(), kit_label: crate::protocol::kit_call_label(method), origin: self.origin() };
         // The install's server secret signs a call made as a user credential.
         let signer = signer_of(ext.credentials, &running.external.manifest.name, credential);
         let raw = send(&target, ext.credentials, credential, signer, sending).await?;

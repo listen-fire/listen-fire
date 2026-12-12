@@ -21,7 +21,8 @@ use serde_json::json;
 
 use crate::catalog::{ConnectionSchemas, Described, catalog_of, connections_of};
 use crate::member_walk::{Walk, Walker, position_arg_options};
-use crate::externals::{External, RunningExternal, needed_externals, rpc_in, scan_externals, start_externals};
+use crate::credential_calls::CallOrigin;
+use crate::externals::{External, ModuleCall, RunningExternal, needed_externals, rpc_reaching, scan_externals, start_externals};
 use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE, MODULES_DIR, check_installed};
 use crate::json::Js;
 use crate::lfjson::Found;
@@ -382,7 +383,8 @@ impl Walk for ConnectionWalk<'_> {
         if let Some(cursor) = cursor {
             params["cursor"] = crate::wire::json_of_js(cursor);
         }
-        rpc_in(self.running, self.credentials, self.credential, LOCAL_TENANT, "edgesFrom", params, self.settings.clone()).await
+        let call = ModuleCall { credentials: self.credentials, credential: self.credential, tenant: LOCAL_TENANT, method: "edgesFrom", params, settings: self.settings.clone(), origin: CallOrigin::Command };
+        Ok(rpc_reaching(self.running, call).await?)
     }
 }
 
@@ -430,7 +432,10 @@ fn positions_of<'a>(running: &RunningExternal, imported: &'a Imported) -> Vec<(&
 /// asked as one connection, projected as the hosted product projects them.
 pub(crate) async fn describe_as(running: &RunningExternal, credentials: &Credentials, credential: Option<&Credential>, settings: Option<serde_json::Value>) -> Result<(Vec<Js>, Js), String> {
     let name = &running.external.manifest.name;
-    let rpc = |method: &'static str, params: serde_json::Value| rpc_in(running, credentials, credential, LOCAL_TENANT, method, params, settings.clone());
+    let rpc = |method: &'static str, params: serde_json::Value| {
+        let call = ModuleCall { credentials, credential, tenant: LOCAL_TENANT, method, params, settings: settings.clone(), origin: CallOrigin::Command };
+        async move { Ok::<_, String>(rpc_reaching(running, call).await?) }
+    };
     if let Some(refusal) = retired_entry_key(name, &running.manifest_answer, &RETIRED_MANIFEST_KEYS) {
         return Err(format!("Remote adapter \"{name}\": {refusal}"));
     }

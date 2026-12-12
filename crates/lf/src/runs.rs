@@ -15,7 +15,8 @@ use indexmap::IndexMap;
 use crate::catalog::{ConnectionSchemas, catalog_of};
 use crate::check::{LOCAL_TENANT, check_parsed, describe_external, missing_line};
 use crate::documents::Documents;
-use crate::externals::{External, Reach, RunningExternal, needed_externals, rpc_in, scan_externals, start_externals};
+use crate::credential_calls::CallOrigin;
+use crate::externals::{External, ModuleCall, Reach, RunningExternal, needed_externals, rpc_reaching, scan_externals, start_externals};
 use crate::module_hosts::{Hold, Keep, ModuleProcess};
 use movement_engine::executor::join_all;
 use crate::json::{Js, Obj};
@@ -299,7 +300,8 @@ impl AnswersHost for Session {
     /// Through the process's plugin modules, as the set has them now.
     async fn answer(&self, questions: &[PluginQuestion]) -> Result<PluginAnswers, Refused> {
         let (set, secrets) = (self.file_set(), self.secrets());
-        HostFunctions { running: &set.running, credentials: secrets.credentials(), tenant: LOCAL_TENANT }.answer(questions).await
+        // A session asks its host functions only while it judges an arrival.
+        HostFunctions { running: &set.running, credentials: secrets.credentials(), tenant: LOCAL_TENANT, origin: CallOrigin::Arrival }.answer(questions).await
     }
 }
 
@@ -1518,7 +1520,9 @@ impl Session {
                 if let Some(cursor) = cursor {
                     params["cursor"] = crate::wire::json_of_js(cursor);
                 }
-                let raw = rpc_in(running, credentials, credential, LOCAL_TENANT, "poll", params, key.position_settings()).await?;
+                // A poll fetches arrivals; its answer is judged before any run exists.
+                let call = ModuleCall { credentials, credential, tenant: LOCAL_TENANT, method: "poll", params, settings: key.position_settings(), origin: CallOrigin::Arrival };
+                let raw = rpc_reaching(running, call).await?;
                 (wire_results::check("poll", &key.adapter, &raw)?, credential, running.manifest_answer.clone())
             }
         };

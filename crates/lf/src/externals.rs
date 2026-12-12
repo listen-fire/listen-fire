@@ -26,7 +26,7 @@ use crate::json::{Js, Obj};
 use crate::module_hosts::{Launch, Lease, ModuleProcess, Mount};
 use crate::project::Project;
 use crate::sources::Parsed;
-use crate::credential_calls::{Sending, Target, send};
+use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::installed::{Installed, Refusal, installed_modules};
 use crate::oauth2::{Declaration, declarations_of, refuse_reserved_fields};
 use crate::protocol::{Package, Speaker, shape_error};
@@ -610,11 +610,6 @@ pub fn plugin_target<'r>(running: &'r [std::rc::Rc<RunningExternal>], plugin: &s
     }
 }
 
-/// One call to a running external, under the credential its secrets name.
-pub async fn rpc(running: &RunningExternal, credentials: &Credentials, tenant: &str, method: &str, params: serde_json::Value) -> Result<Js, String> {
-    rpc_as(running, credentials, credential_for(credentials, &running.external.manifest.name), tenant, method, params).await
-}
-
 /// Why a call to a module got no answer of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unanswered {
@@ -654,6 +649,7 @@ pub struct ModuleCall<'c> {
     pub method: &'c str,
     pub params: serde_json::Value,
     pub settings: Option<serde_json::Value>,
+    pub origin: CallOrigin<'c>,
 }
 
 /// `call` to a running module, saying whether a failure is the module's
@@ -681,25 +677,15 @@ fn unquoted(raw: &str) -> String {
     }
 }
 
-/// One call made as `credential` (one connection's), or as none.
-pub async fn rpc_as(running: &RunningExternal, credentials: &Credentials, credential: Option<&Credential>, tenant: &str, method: &str, params: serde_json::Value) -> Result<Js, String> {
-    rpc_in(running, credentials, credential, tenant, method, params, None).await
-}
-
-/// `rpc_as`, with the construction's position args (`settings`) carried on the call.
-pub async fn rpc_in(running: &RunningExternal, credentials: &Credentials, credential: Option<&Credential>, tenant: &str, method: &str, params: serde_json::Value, settings: Option<serde_json::Value>) -> Result<Js, String> {
-    Ok(rpc_reaching(running, ModuleCall { credentials, credential, tenant, method, params, settings }).await?)
-}
-
 async fn call(target: &Target<'_>, credentials: &Credentials, tenant: &str, method: &str, params: serde_json::Value) -> Result<Js, String> {
     let credential = credential_for(credentials, &target.external.manifest.name);
-    Ok(call_reaching(target, ModuleCall { credentials, credential, tenant, method, params, settings: None }).await?)
+    Ok(call_reaching(target, ModuleCall { credentials, credential, tenant, method, params, settings: None, origin: CallOrigin::Command }).await?)
 }
 
 async fn call_reaching(target: &Target<'_>, call: ModuleCall<'_>) -> Result<Js, Unanswered> {
-    let ModuleCall { credentials, credential, tenant, method, params, settings } = call;
+    let ModuleCall { credentials, credential, tenant, method, params, settings, origin } = call;
     let signer = signer_of(credentials, &target.external.manifest.name, credential);
-    send(target, credentials, credential, signer, Sending { tenant, method, cache_scope_id: "<none>", params, settings, kit_label: crate::protocol::kit_call_label(method), run_id: None }).await.map_err(Unanswered::of)
+    send(target, credentials, credential, signer, Sending { tenant, method, cache_scope_id: "<none>", params, settings, kit_label: crate::protocol::kit_call_label(method), origin }).await.map_err(Unanswered::of)
 }
 
 /// Each name the program imports or connects, with whether it is a plugin's.

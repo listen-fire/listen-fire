@@ -1543,7 +1543,7 @@ async fn kept_answer(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Faul
     let Some(asked) = args.get("args").and_then(Json::as_array) else { return Err(Fault(format!("{LABEL} args must be a list"))) };
     let question = PluginQuestion { plugin: plugin.clone(), args: asked.clone() };
     let externals = host.adapters.externals();
-    let functions = HostFunctions { running: externals.running, credentials: externals.credentials, tenant: externals.tenant };
+    let functions = HostFunctions { running: externals.running, credentials: externals.credentials, tenant: externals.tenant, origin: host.adapters.origin() };
     Ok(match functions.answer(std::slice::from_ref(&question)).await {
         Ok(answers) => match answers.get(&question) {
             Some(PluginAnswer::Value(value)) => Ok(Some(json!({ "value": value }))),
@@ -1572,16 +1572,25 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         Err(message) => return Ok(Err(failure(message))),
     };
     let params = json!({ "name": declared, "config": crate::wire::json_of_js(&config), "extractedContext": crate::wire::json_of_js(&extracted) });
-    let (answer, spent) = crate::protocol::spending(crate::externals::rpc(running, externals.credentials, externals.tenant, "invokePlugin", params)).await;
+    let call = crate::externals::ModuleCall {
+        credentials: externals.credentials,
+        credential: crate::secrets::credential_for(externals.credentials, &running.external.manifest.name),
+        tenant: externals.tenant,
+        method: "invokePlugin",
+        params,
+        settings: None,
+        origin: host.adapters.origin(),
+    };
+    let (answer, spent) = crate::protocol::spending(crate::externals::rpc_reaching(running, call)).await;
     // What the answer's `cost` says it spent rides the engine's own cost
     // lines; on a failure there are none to ride, so it goes to the run's
     // account directly.
     let mut lines = cost_lines(&spent);
     let answer = match answer {
         Ok(answer) => answer,
-        Err(message) => {
+        Err(unanswered) => {
             charge_run(host, &spent).map_err(Fault)?;
-            return Ok(Err(failure(message)));
+            return Ok(Err(failure(String::from(unanswered))));
         }
     };
     let Js::Obj(answered) = &answer else {

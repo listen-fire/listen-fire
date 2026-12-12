@@ -19,6 +19,7 @@ use movement_parser::catalog::plugin_args::PluginCallSite;
 use movement_parser::catalog::types::{FieldType, PluginOutput, PluginSpec, Scalar};
 use serde_json::Value as Json;
 
+use crate::credential_calls::CallOrigin;
 use crate::externals::{ModuleCall, RunningExternal, Unanswered};
 use crate::json::Js;
 use crate::secrets::Credentials;
@@ -166,6 +167,8 @@ pub struct HostFunctions<'a> {
     pub running: &'a [Rc<RunningExternal>],
     pub credentials: &'a Credentials,
     pub tenant: &'a str,
+    /// Where the questions are asked, which decides the module state each call is lent.
+    pub origin: CallOrigin<'a>,
 }
 
 /// A module that answered a question with an error of its own: no host
@@ -223,7 +226,7 @@ impl HostFunctions<'_> {
         let config: serde_json::Map<String, Json> = spec.as_called().positional_params(PluginCallSite::Plain).into_iter().map(str::to_string).zip(question.args.iter().cloned()).collect();
         let params = serde_json::json!({ "name": declared, "config": config, "extractedContext": {} });
         let credential = crate::secrets::credential_for(self.credentials, &running.external.manifest.name);
-        let call = ModuleCall { credentials: self.credentials, credential, tenant: self.tenant, method: "invokePlugin", params, settings: None };
+        let call = ModuleCall { credentials: self.credentials, credential, tenant: self.tenant, method: "invokePlugin", params, settings: None, origin: self.origin };
         match crate::externals::rpc_reaching(running, call).await {
             Ok(answer) => match value_of(&answer, &spec) {
                 Ok(value) => Ok(PluginAnswer::Value(value)),

@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, params};
 
 use crate::check::LOCAL_TENANT;
-use crate::credential_calls::{Sending, Target, send};
+use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::externals::{RunningExternal, Unanswered};
 use crate::inbound::{
     Answer, Declaration, Delivery, Extraction, InboundStore, Intercept, Kept, PushAuth, PushCaller, PushStore, RawRequest, Scheme, Source, Subscription, answer_delivery,
@@ -717,7 +717,7 @@ impl SessionReader<'_> {
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
         };
-        let sending = Sending { tenant: LOCAL_TENANT, method, cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label(method), run_id: None };
+        let sending = Sending { tenant: LOCAL_TENANT, method, cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label(method), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(install), sending).await.map_err(Unanswered::of)?;
         module_wire::results::check(method, external, &raw).map_err(Unanswered::Refused)
     }
@@ -790,7 +790,7 @@ impl Reader for SessionReader<'_> {
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
         };
-        let sending = Sending { tenant: LOCAL_TENANT, method: "checkInbound", cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label("checkInbound"), run_id: None };
+        let sending = Sending { tenant: LOCAL_TENANT, method: "checkInbound", cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label("checkInbound"), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(Some(install)), sending).await.map_err(Unanswered::of)?;
         module_wire::results::check("checkInbound", external, &raw).map_err(Unanswered::Refused)
     }

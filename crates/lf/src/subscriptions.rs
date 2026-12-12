@@ -74,7 +74,8 @@ use crate::connect::spread;
 use crate::units::{iso_of, ms_of};
 use crate::doors::inbound_of;
 use crate::edge_polls::{edge_subscription, pushed_keys};
-use crate::externals::{RunningExternal, rpc_in};
+use crate::credential_calls::CallOrigin;
+use crate::externals::{ModuleCall, RunningExternal, rpc_reaching};
 use crate::check::LOCAL_TENANT;
 use crate::json::{Js, Obj};
 use crate::routing::Scope;
@@ -735,7 +736,8 @@ async fn reconcile_one(session: &Session, webhook: &Webhook) -> Result<Option<(S
     let call = |method: &'static str, params: serde_json::Value| {
         let position = position.clone();
         async move {
-            let raw = rpc_in(running, credentials, Some(credential), LOCAL_TENANT, method, params, position).await?;
+            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command };
+            let raw = rpc_reaching(running, call).await.map_err(String::from)?;
             module_wire::results::check(method, name, &raw)
         }
     };
@@ -978,7 +980,8 @@ async fn refresh_one(session: &Session, external: &str, webhook: &Refreshing<'_>
         let params = subscribed.on(params);
         let position = subscribed.position();
         async move {
-            let raw = rpc_in(running, credentials, Some(credential), LOCAL_TENANT, method, params, position).await?;
+            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command };
+            let raw = rpc_reaching(running, call).await.map_err(String::from)?;
             module_wire::results::check(method, external, &raw)
         }
     };
