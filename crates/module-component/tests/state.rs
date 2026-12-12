@@ -383,10 +383,14 @@ fn reads_waiting_their_turn_when_the_call_ends_never_reach_the_store() {
         let module = keeper(Loading { call_deadline: Duration::from_secs(1), ..loading() });
         let at_once = r#"{"op":"at-once","n":40,"key":"k"}"#;
         assert_eq!(call(&module, at_once, read_write(&slow, "t")).await, Err(ComponentError::TimedOut(Duration::from_secs(1))));
+        // Each read holds the store for longer than the call's time limit, so
+        // the reads in the store now are the first the process let in.
+        let at_limit = slow.asked.load(Ordering::SeqCst);
+        assert!(at_limit <= module_component::BLOCKING_AT_ONCE as u64, "{at_limit} reads in the store at once");
         // Long enough for every read that had begun to end, and for any that waited to be let in.
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let asked = slow.asked.load(Ordering::SeqCst);
-        assert!(asked <= module_component::IN_FLIGHT_PER_CALL as u64, "{asked} reads reached the store after the call ended");
+        let after = slow.asked.load(Ordering::SeqCst) - at_limit;
+        assert_eq!(after, 0, "{after} reads reached the store after the call ended");
         assert_eq!(slow.in_store.load(Ordering::SeqCst), 0);
     });
 }
