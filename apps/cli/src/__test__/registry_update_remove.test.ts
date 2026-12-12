@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
@@ -14,6 +14,10 @@ import { lf as lfNow } from './example';
 import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
+
+// A worktree's listen-fire may be the main checkout's, so the bundled modules this tree holds are named.
+const REPO = resolve(__dirname, '../../../..');
+process.env.LF_MODULES_DIR ??= join(REPO, 'modules');
 
 const REPOSITORY = 'listen-fire/modules/airtable';
 const OTHER_REPOSITORY = 'listen-fire/modules/other';
