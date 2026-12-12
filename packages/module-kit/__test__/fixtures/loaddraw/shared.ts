@@ -11,7 +11,7 @@ import { componentAdapter } from '../../../component_entry';
 import { defineModule } from '../../../define';
 
 /** What the fixture's load time draw came to. */
-export const report: { drawn?: string; refused?: string } = {};
+export const report: { drawn?: string; refused?: string; tried?: string[]; loadWait?: string; callWait?: string } = {};
 
 /** The draw, kept whether it gave a value or was refused. */
 export function drawAndKeep(): void {

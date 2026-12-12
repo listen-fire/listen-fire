@@ -5,9 +5,9 @@
 //
 // A component's top level runs once, as it is built, and what it made then is
 // in every instance of that build. So a draw before the component's first call
-// (`startDrawing`, which `componentAdapter` calls) is refused by name, and a
-// module that draws as it loads fails its build rather than reusing one value
-// in every run.
+// (`startDrawing`, which `componentAdapter` calls) is refused by name: a
+// module that draws as it loads and does not catch the refusal fails its build,
+// rather than reusing one value in every run.
 //
 // They behave as Node's do (the Web Crypto standard): integer typed arrays
 // only, filled in place and returned; more than 65,536 bytes is refused; a
@@ -56,26 +56,57 @@ function onResizableMemory(view: ArrayBufferView): boolean {
 }
 
 let drawing = false;
-let inHostCall: (() => boolean) | undefined;
 
-/**
- * Says how to tell that code is running inside a call the host made, as
- * opposed to as the component loads. Set once, before any module code loads
- * (`component/globals.ts`): a later call is refused, so module code cannot
- * replace the probe with one that always says yes. Without one (plain Node,
- * where nothing is built) every `startDrawing` lets draws through.
- */
-export function tellHostCalls(probe: () => boolean): void {
-  if (inHostCall !== undefined) throw new Error('how to tell a host call was already set');
-  inHostCall = probe;
+// The component runtime's own wait, read from the import itself: the
+// runtime's call, not a function anything is handed. `require`, not `import`,
+// so this file still loads in plain Node, where there is no such interface and
+// so no way to ask; draws are then refused. The component build turns this
+// into an import of the bundle (`component/build.mjs`, `host-interfaces`).
+const clock: unknown = (() => {
+  try {
+    return require('wasi:clocks/monotonic-clock@0.3.0');
+  } catch {
+    return undefined;
+  }
+})();
+
+// Whether code is running inside a call the host made, as opposed to as the
+// component loads, asked of the runtime each time. Relies on what componentize-qjs
+// 0.6.1 does and does not document (its README says nothing of it; the refusal is
+// in its native binary, the message "operation requires an active async call"): a
+// wait outside a call throws at once, inside a call it answers a native Promise.
+// Only that answer counts; anything else (a throw, no wait, another kind of
+// value) is "no". The build time fixtures `probe_shape` and the `loaddraw` set
+// in `component_load_draws.unit.test.ts` fail if a newer builder answers
+// differently, and `component_random_draws.unit.test.ts` fails if a real call
+// is refused.
+function insideHostCall(): boolean {
+  if (typeof clock !== 'object' || clock === null) return false;
+  const waitFor: unknown = Reflect.get(clock, 'waitFor');
+  if (typeof waitFor !== 'function') return false;
+  let wait: unknown;
+  try {
+    wait = Reflect.apply(waitFor, undefined, [0n]);
+  } catch {
+    return false;
+  }
+  if (!(wait instanceof Promise)) return false;
+  // The wait is only a question; its answer, whatever it is, is not used.
+  try {
+    wait.then(undefined, () => undefined);
+  } catch {
+    // module code that replaced `then` must not make `handle` throw
+  }
+  return true;
 }
 
 /** Lets draws through from now on, when this runs inside a call the host
  *  made: the component's first call has started, so this is an instance
  *  running, not the build. Anything else (module code calling it, or
- *  `componentAdapter`'s `handle`, as the module loads) lets nothing through. */
+ *  `componentAdapter`'s `handle`, as the module loads) lets nothing through.
+ *  Asks the runtime each time it is not yet on; no way to ask is a refusal. */
 export function startDrawing(): void {
-  if (inHostCall === undefined || inHostCall()) drawing = true;
+  if (!drawing && insideHostCall()) drawing = true;
 }
 
 /** `bytes` filled from `getRandomBytes`, asking again after a short answer. */

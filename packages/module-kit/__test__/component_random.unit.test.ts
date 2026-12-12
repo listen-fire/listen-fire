@@ -7,6 +7,27 @@ import { randomBytes } from 'node:crypto';
 
 import { ComponentCrypto, componentMathRandom, startDrawing, type GetRandomBytes } from '../component/random';
 
+// The runtime's own wait, which the kit asks (`insideHostCall` in random.ts): a
+// call the host made answers a Promise, anything else is not one. Replaced here
+// because plain Node has no such interface.
+const mockWaitFor = jest.fn<unknown, [bigint]>();
+// `var`: the mock's factory runs as the file's imports load, before a `let` is set.
+// eslint-disable-next-line no-var
+var mockClockMissing = false;
+jest.mock(
+  'wasi:clocks/monotonic-clock@0.3.0',
+  () => {
+    // What a require of a name nothing provides does.
+    if (mockClockMissing) throw new Error("Cannot find module 'wasi:clocks/monotonic-clock@0.3.0'");
+    return { waitFor: (howLong: bigint) => mockWaitFor(howLong) };
+  },
+  { virtual: true },
+);
+beforeEach(() => {
+  mockClockMissing = false;
+  mockWaitFor.mockReset().mockImplementation(() => Promise.resolve());
+});
+
 const nodeCrypto = globalThis.crypto;
 const fromNode: GetRandomBytes = (maxLen) => new Uint8Array(randomBytes(Number(maxLen)));
 const ours = new ComponentCrypto(fromNode);
@@ -186,7 +207,7 @@ describe('Math.random', () => {
 });
 
 describe('telling a host call from the component loading', () => {
-  // Each test gets its own copy of the module, since what it tells is set once.
+  // Each test gets its own copy of the module, since whether draws are on is kept in it.
   async function fresh(): Promise<typeof import('../component/random')> {
     let loaded: typeof import('../component/random') | undefined;
     await jest.isolateModulesAsync(async () => {
@@ -205,22 +226,67 @@ describe('telling a host call from the component loading', () => {
     }
   };
 
-  test('a start outside a host call lets nothing through, and one inside a host call does', async () => {
+  test('a start where the runtime refuses the wait lets nothing through, and one where it answers a Promise does', async () => {
     const random = await fresh();
-    let insideCall = false;
-    random.tellHostCalls(() => insideCall);
+    mockWaitFor.mockImplementation(() => {
+      throw new TypeError('operation requires an active async call');
+    });
     random.startDrawing();
     expect(draws(random)).toBe(false);
-    insideCall = true;
+    mockWaitFor.mockImplementation(() => Promise.resolve());
     random.startDrawing();
     expect(draws(random)).toBe(true);
   });
 
-  test('how to tell is set once: a second setting, as module code might make, is refused', async () => {
+  test.each([
+    ['nothing', undefined],
+    ['true', true],
+    ['an object that is not a Promise', {}],
+    ['a thenable that is not a Promise', { then: () => undefined }],
+    ['a number', 0],
+  ])('an answer that is not a Promise (%s) lets nothing through', async (_what, answer) => {
     const random = await fresh();
-    random.tellHostCalls(() => false);
-    expect(() => random.tellHostCalls(() => true)).toThrow('how to tell a host call was already set');
+    mockWaitFor.mockImplementation(() => answer);
     random.startDrawing();
     expect(draws(random)).toBe(false);
+  });
+
+  test('a rejected Promise is not an unhandled rejection, and the wait is asked for no time', async () => {
+    const random = await fresh();
+    mockWaitFor.mockImplementation(() => Promise.reject(new Error('refused')));
+    random.startDrawing();
+    expect(mockWaitFor).toHaveBeenCalledWith(0n);
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  test('asks the runtime each time until draws are on, and no more after', async () => {
+    const random = await fresh();
+    mockWaitFor.mockImplementation(() => {
+      throw new TypeError('operation requires an active async call');
+    });
+    random.startDrawing();
+    random.startDrawing();
+    expect(mockWaitFor).toHaveBeenCalledTimes(2);
+    mockWaitFor.mockImplementation(() => Promise.resolve());
+    random.startDrawing();
+    random.startDrawing();
+    expect(mockWaitFor).toHaveBeenCalledTimes(3);
+  });
+
+  test('the random file exports nothing that sets how a call is told, or turns draws on without asking', async () => {
+    const random = await fresh();
+    expect(Object.keys(random).sort()).toEqual(['ComponentCrypto', 'ComponentDOMException', 'MOST_RANDOM_BYTES', 'componentMathRandom', 'startDrawing']);
+  });
+});
+
+describe('without the runtime (plain Node, with nothing lent)', () => {
+  test('there is no way to ask, so draws stay refused', async () => {
+    mockClockMissing = true;
+    // The mock's answer is kept in the registry, which an isolated copy still reads.
+    jest.resetModules();
+    const loaded = await import('../component/random');
+    loaded.startDrawing();
+    expect(() => new loaded.ComponentCrypto(fromNode).randomUUID()).toThrow(/was called as the module loads/);
+    expect(mockWaitFor).not.toHaveBeenCalled();
   });
 });
