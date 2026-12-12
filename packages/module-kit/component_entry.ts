@@ -4,7 +4,7 @@
 // file installs the globals (`component/globals.ts`) and passes the host's
 // `log` import, so this file loads in plain Node too.
 
-import type { AdapterModuleDefinition, ModuleLog } from './define';
+import type { ModuleDefinition, ModuleLog } from './define';
 import { answerEnvelope, type EnvelopeHost } from './answer_envelope';
 import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
@@ -42,13 +42,15 @@ function loggingTo(log: ComponentAdapterOptions['log']): ModuleLog {
 }
 
 /**
- * The `adapter` export of a component built from `definition`. `handle` never
+ * The `adapter` export of a component built from `definition`, an adapter or
+ * a set of plugins: the interface's name is the wire's, and either kind
+ * answers through it. `handle` never
  * throws: an error escaping it traps the component, and the host then never
  * sees its message, so a trap means a real crash only. A malformed envelope is
  * answered as the protocol's error envelope, as a served module answers it.
  */
 export function componentAdapter(
-  definition: AdapterModuleDefinition,
+  definition: ModuleDefinition,
   options: ComponentAdapterOptions,
 ): { handle(tenant: string, envelope: string): Promise<string> } {
   const host: EnvelopeHost = {
