@@ -2,7 +2,7 @@
   "name": "@listen-fire/stripe",
   "license": "Apache-2.0",
   "version": "0.14.1",
-  "description": "Stripe (customers, invoices, subscriptions, charges) as a module: its signed webhook deliveries as events typed by Stripe event type, and a read-only typed graph of customers, invoices, subscriptions and charges, every amount in major units of its currency. Loaded in process by the platform, served by serve-module everywhere else.",
+  "description": "Stripe (customers, invoices, subscriptions, charges) as a module: its signed webhook deliveries as events typed by Stripe event type, and a read-only typed graph of customers, invoices, subscriptions and charges, every amount in major units of its currency. Loaded in process by the platform, run by listen-fire as the WebAssembly component it ships (dist/stripe.wasm), and served by serve-module for a project that names it as a module.",
   "engines": {
     "node": ">=24.20.0 <25"
   },
@@ -10,11 +10,33 @@
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
     "test": "jest --config jest.config.cjs",
     "prepack": "node ../../scripts/build-packages.cjs .",
-    "postpack": "node ../../scripts/build-packages.cjs --restore ."
+    "postpack": "node ../../scripts/build-packages.cjs --restore .",
+    "build:component": "lf-build-component"
   },
   "main": "index.ts",
   "types": "index.ts",
   "type": "commonjs",
+  "lf": {
+    "name": "@lf/stripe",
+    "component": "dist/stripe.wasm",
+    "reaches": [
+      "api.stripe.com"
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "--require",
+        "tsx/cjs",
+        "__test__/serve_fake.ts"
+      ],
+      "credential": {
+        "answers": [
+          "kit-token",
+          ""
+        ]
+      }
+    }
+  },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
     "zod": "4.6.7"
@@ -30,10 +52,13 @@
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "movement-lang": "workspace:@listen-fire/movement-lang@*",
+    "tsx": "4.21.0",
     "typescript": "5.5.4"
   },
   "repository": {

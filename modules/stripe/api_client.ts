@@ -14,7 +14,8 @@
 
 import { z } from 'zod';
 
-import { retryingFetch, type ModuleLog, type RetryFetchOptions } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
+import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 
 import { majorUnits } from './money';
 import type { StripeChargePayload, StripeCustomerPayload, StripeInvoicePayload, StripeSubscriptionPayload } from './types';

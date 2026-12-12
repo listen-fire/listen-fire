@@ -5,7 +5,7 @@
 // `/hooks/stripe/<credential>`. `ctx.config.baseUrlOverride` (the dev loop's
 // fake) replaces api.stripe.com.
 
-import { defineModule, type CredentialFields, type ModuleContext } from 'module-kit';
+import { defineModule, type CredentialFields, type ModuleContext } from 'module-kit/define';
 
 import { StripeClient, stripeCredsParser } from './api_client';
 import { StripeAdapter, type StripeClientSource } from './adapter';

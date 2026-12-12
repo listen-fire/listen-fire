@@ -15,7 +15,8 @@
 import type { Arrival, AwaitLanding } from 'engine-contracts';
 import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 import type { SchemaTypeDescriptor } from 'movement-engine/public/catalog';
-import { accepted, inboundRequest, refused, reply, verifyStripeSignature } from 'module-kit';
+import { accepted, inboundRequest, refused, reply } from 'module-kit/inbound';
+import { verifyStripeSignature } from 'module-kit/stripe_signature';
 
 import { isObject, normalizeCharge, normalizeCustomer, normalizeInvoice, normalizeSubscription, type StripeObject } from './api_client';
 import { describeStripeType } from './schema';
