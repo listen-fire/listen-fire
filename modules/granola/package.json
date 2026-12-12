@@ -22,7 +22,19 @@
     "component": "dist/granola.wasm",
     "reaches": [
       "public-api.granola.ai"
-    ]
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "kit-key",
+          ""
+        ]
+      }
+    }
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",

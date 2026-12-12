@@ -6,7 +6,8 @@
 
 import { z } from 'zod';
 
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
+import { retryingFetch } from 'module-kit/retry_fetch';
 
 import type { GranolaNotePayload } from './types';
 
@@ -85,7 +86,11 @@ export class GranolaClient {
   constructor(options: GranolaClientOptions) {
     this.base = (options.baseUrl ?? GRANOLA_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.apiKey = options.apiKey;
-    this.fetchImpl = options.fetch;
+    // A 429, a 5xx and a lost connection are sent again, as far as the retry
+    // budget allows; the vendor's Retry-After sets the wait on a 429.
+    this.fetchImpl = retryingFetch(options.fetch, {
+      onRetry: (note) => options.log.warn(`[granola] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
+    });
     this.log = options.log;
   }
 
@@ -94,15 +99,11 @@ export class GranolaClient {
       headers: { Authorization: `Bearer ${this.apiKey}` },
     });
 
-    if (res.status === 429) {
-      const retryAfter = res.headers.get('retry-after');
-      const waitMs = retryAfter ? parseInt(retryAfter, 10) * 1000 : 2000;
-      this.log.warn(`[granola] rate limited, waiting ${waitMs}ms`);
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
-      return this.request<T>(path);
-    }
     if (!res.ok) {
       const body = await res.text().catch(() => '');
+      if (res.status === 401) {
+        throw new Error(`Granola refused the API key (401): check the API key of the @lf/granola credential. ${body}`.trim());
+      }
       throw new Error(`Granola API ${res.status}: ${body}`);
     }
     return res.json() as Promise<T>;
