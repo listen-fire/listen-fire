@@ -167,15 +167,16 @@ async fn sent_as(
     };
     let Some(declaration) = declared else {
         let Some(refresher) = fields_refresher(credential) else {
-            let bearer = bearer_for(&Record::of(current_fields(credential)))?;
-            return post(target, credentials, &sending, bearer.as_deref(), Presented::entry(credential)).await.answer.map_err(SendError::Rpc);
+            let record = Record::of(current_fields(credential));
+            let bearer = bearer_for(&record)?;
+            return post(target, credentials, &sending, bearer.as_deref(), Presented::entry(credential, &record.fields)).await.answer.map_err(SendError::Rpc);
         };
         let refresher = Some(refresher);
         return with_secret(&family, &credential.name, refresher.as_deref(), unauthorized, |record| {
             let sending = &sending;
             async move {
                 let bearer = bearer_for(&record)?;
-                post(target, credentials, sending, bearer.as_deref(), Presented::entry(credential)).await.answer.map_err(SendError::Rpc)
+                post(target, credentials, sending, bearer.as_deref(), Presented::entry(credential, &record.fields)).await.answer.map_err(SendError::Rpc)
             }
         })
         .await;
@@ -195,7 +196,7 @@ async fn sent_as(
         async move {
             let bearer = bearer_for(&record)?;
             let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &record.fields) });
-            let Answered { answer, update, .. } = post(target, credentials, sending, bearer.as_deref(), Presented { sent: Some(sent), ..Presented::entry(credential) }).await;
+            let Answered { answer, update, .. } = post(target, credentials, sending, bearer.as_deref(), Presented { sent: Some(sent), ..Presented::entry(credential, &record.fields) }).await;
             if let Some(update) = update {
                 store_update(target, family, &credential.name, declaration, &update, &record.version).await?;
             }
@@ -205,18 +206,37 @@ async fn sent_as(
     .await
 }
 
-/// The credential a call is made as: the entry (which the limiter counts a
-/// `credential` limit by, and whose module state the call is lent) and what
-/// of it is sent, for a declared one.
+/// The credential a call is made as (which the limiter counts a `credential`
+/// limit by, and whose module state the call is lent), and what of it is
+/// sent, for a declared one.
 #[derive(Default)]
 struct Presented<'a> {
-    credential: Option<&'a Credential>,
+    credential: Option<AsRead<'a>>,
     sent: Option<serde_json::Value>,
 }
 
+/// A credential as one call reads it.
+#[derive(Clone, Copy)]
+struct AsRead<'a> {
+    name: &'a str,
+    /// The fields the call's secret is taken from.
+    #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+    fields: &'a Fields,
+}
+
 impl<'a> Presented<'a> {
-    fn entry(credential: &'a Credential) -> Presented<'a> {
-        Presented { credential: Some(credential), sent: None }
+    fn entry(credential: &'a Credential, fields: &'a Fields) -> Presented<'a> {
+        Presented { credential: Some(AsRead { name: &credential.name, fields }), sent: None }
+    }
+}
+
+impl<'a> AsRead<'a> {
+    /// The credential the call's module state is lent by: its state id is
+    /// read from the fields the secret is taken from, never from the entry as
+    /// loaded, so the state and the secret are always the same sign-in's.
+    #[cfg(feature = "wasm")]
+    fn lent_by(self) -> crate::state_lending::CarriedCredential<'a> {
+        crate::state_lending::CarriedCredential { name: self.name, state_id: crate::secrets::state_id_of(self.fields) }
     }
 }
 
@@ -237,7 +257,7 @@ enum Counted {
 async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<'_>, bearer: Option<&str>, presented: Presented<'_>) -> Answered {
     let name = &target.external.manifest.name;
     let install = install_of(credentials, name);
-    let caller = Caller { module: name, install: install.map(|i| i.name.as_str()), credential: presented.credential.map(|c| c.name.as_str()), team: sending.tenant };
+    let caller = Caller { module: name, install: install.map(|i| i.name.as_str()), credential: presented.credential.map(|c| c.name), team: sending.tenant };
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
     let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None };
@@ -278,7 +298,7 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         #[cfg(feature = "wasm")]
         state: Some(crate::state_lending::lending(crate::state_lending::LendingFor {
             method: sending.method,
-            credential: presented.credential,
+            credential: presented.credential.map(AsRead::lent_by),
             module: target.external.manifest.module_name().unwrap_or(name),
             run_id: sending.run_id,
         })),
@@ -369,7 +389,7 @@ fn declared_refresher<'a>(
                 let bearer = bearer_for(&current).map_err(String::from)?;
                 let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &current.fields) });
                 let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None, kit_label: crate::protocol::kit_call_label("refreshCredential"), run_id: sending.run_id };
-                let presented = Presented { credential: Some(credential), sent: Some(sent) };
+                let presented = Presented { sent: Some(sent), ..Presented::entry(credential, &current.fields) };
                 let Answered { answer, update, .. } = post(target, credentials, &refreshing, bearer.as_deref(), presented).await;
                 let result = answer.map_err(|e| e.message())?;
                 let mut changed = match update {
@@ -501,6 +521,54 @@ mod tests {
             super::configuration_refusal("acme", &update).unwrap_err(),
             "module \"acme\" answered an update to its credential's lf_state_id: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets"
         );
+    }
+
+    /// A process that loaded `k1` before another shell signed it in again:
+    /// the call refused under the old token is retried under the new entry,
+    /// and is lent the new entry's state, not the one the process loaded.
+    #[cfg(feature = "wasm")]
+    #[tokio::test]
+    async fn a_call_is_lent_the_state_of_the_sign_in_whose_secret_it_sends() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use super::{AsRead, Presented};
+        use crate::protocol::RpcError;
+        use crate::secrets::{Binding, Credential, Origin};
+        use crate::secrets_family::{Fields, LocalFuture, Refresher, with_secret};
+
+        let (old_id, new_id) = ("9b1f0c2e-0000-4000-8000-00000000000a", "9b1f0c2e-0000-4000-8000-00000000000b");
+        let dir = std::env::temp_dir().join(format!("lf-lent-by-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.yaml");
+        crate::secret_stores::write_staged(&path, "k1", &format!("k1:\n  external: keeper\n  access_token: old\n  lf_state_id: {old_id}\n")).unwrap();
+        crate::secrets_slot::install(Rc::new(crate::secrets_slot::FileSecretsModule::at(&path).unwrap()));
+        let fields = Fields::from([("access_token".to_string(), "old".to_string()), ("lf_state_id".to_string(), old_id.to_string())]);
+        let loaded = Credential { name: "k1".into(), external: "keeper".into(), binding: Binding::Legacy, fields, origin: Origin { slot_ref: Some("k1".into()), env_fields: Default::default() } };
+        let family = crate::secret_stores::secrets_of(&loaded);
+        family.resolve("k1").unwrap();
+        crate::secret_stores::write_staged(&path, "k1", &format!("k1:\n  external: keeper\n  access_token: new\n  lf_state_id: {new_id}\n")).unwrap();
+
+        let refresher: Box<Refresher<'_>> = Box::new(|_| -> LocalFuture<'_, Result<Fields, String>> { Box::pin(async { Err("the stored entry moved on, so nothing is refreshed".to_string()) }) });
+        let sent: RefCell<Vec<(String, Option<String>)>> = RefCell::new(Vec::new());
+        let refused = |error: &SendError| matches!(error, SendError::Rpc(RpcError::Protocol { code, .. }) if code == "unauthorized").then(|| "refused".to_string());
+        with_secret(&family, "k1", Some(&*refresher), refused, |record| {
+            let (loaded, sent) = (&loaded, &sent);
+            async move {
+                let presented = Presented::entry(loaded, &record.fields);
+                let lent_by = presented.credential.map(AsRead::lent_by).unwrap();
+                sent.borrow_mut().push((record.fields["access_token"].clone(), lent_by.state_id.map(str::to_string)));
+                match sent.borrow().len() {
+                    1 => Err(SendError::Rpc(RpcError::Protocol { code: "unauthorized".into(), message: "expired".into(), method: "readRecord".into(), refusal: None })),
+                    _ => Ok(()),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(sent.into_inner(), [("old".to_string(), Some(old_id.to_string())), ("new".to_string(), Some(new_id.to_string()))]);
+        assert_eq!(loaded.state_id(), Some(old_id));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

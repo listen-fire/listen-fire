@@ -42,8 +42,13 @@ pub struct Credential {
 impl Credential {
     /// The id this credential's module state hangs off; absent or empty is none.
     pub fn state_id(&self) -> Option<&str> {
-        self.fields.get(STATE_ID_FIELD).map(String::as_str).filter(|id| !id.is_empty())
+        state_id_of(&self.fields)
     }
+}
+
+/// The state id among a credential's fields; absent or empty is none.
+pub fn state_id_of(fields: &BTreeMap<String, String>) -> Option<&str> {
+    fields.get(STATE_ID_FIELD).map(String::as_str).filter(|id| !id.is_empty())
 }
 
 /// secrets.ts `CredentialBinding`: a hand-written `external:` entry is an

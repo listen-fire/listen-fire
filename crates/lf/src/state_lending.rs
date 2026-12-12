@@ -6,8 +6,6 @@ use std::sync::Arc;
 
 use module_component::{Lending, StateAccess, StateAt, StatePlace, StateStore};
 
-use crate::secrets::Credential;
-
 /// The protocol's methods, as the lending table names them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -127,10 +125,19 @@ pub fn state_use(method: Option<Method>) -> StateUse {
     }
 }
 
+/// The credential a call carries, as that call reads it.
+pub struct CarriedCredential<'a> {
+    pub name: &'a str,
+    /// Read from the very fields the call's secret is taken from: the stored
+    /// entry can change while a process runs, and a new sign-in writes a new
+    /// id, so an id read anywhere else could name another sign-in's state.
+    pub state_id: Option<&'a str>,
+}
+
 pub struct LendingFor<'a> {
     /// The method as the call names it on the wire.
     pub method: &'a str,
-    pub credential: Option<&'a Credential>,
+    pub credential: Option<CarriedCredential<'a>>,
     /// The module's package (`@lf/google-drive`), which names its state.
     pub module: &'a str,
     pub run_id: Option<&'a str>,
@@ -156,8 +163,8 @@ fn lending_from(lending_for: LendingFor<'_>, store: Option<Arc<dyn StateStore>>)
     let Some(credential) = credential else {
         return refused("this call carries no credential, so it has no module state".to_string());
     };
-    let Some(state_id) = credential.state_id() else {
-        let name = &credential.name;
+    let Some(state_id) = credential.state_id else {
+        let name = credential.name;
         return refused(format!(
             "credential \"{name}\" has no state id, so it keeps no module state: listen-fire credential update {name} gives it one (a credential from the environment sets LF_SECRET__{}__LF_STATE_ID)",
             name.to_uppercase()
@@ -176,13 +183,11 @@ fn lending_from(lending_for: LendingFor<'_>, store: Option<Arc<dyn StateStore>>)
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use module_component::{Lending, StateAccess, StateAt, StatePage, StateStore, Swap};
 
-    use super::{LendingFor, Method, StateUse, lending, lending_from, state_use};
-    use crate::secrets::{Binding, Credential, Origin, STATE_ID_FIELD};
+    use super::{CarriedCredential, LendingFor, Method, StateUse, lending, lending_from, state_use};
 
     struct NoStore;
 
@@ -204,12 +209,11 @@ mod tests {
         }
     }
 
-    fn credential(state_id: Option<&str>) -> Credential {
-        let fields: BTreeMap<String, String> = state_id.map(|id| (STATE_ID_FIELD.to_string(), id.to_string())).into_iter().collect();
-        Credential { name: "drive_work".into(), external: "google_drive".into(), binding: Binding::Legacy, fields, origin: Origin::default() }
+    fn credential(state_id: Option<&str>) -> CarriedCredential<'_> {
+        CarriedCredential { name: "drive_work", state_id }
     }
 
-    fn lent(method: &str, credential: Option<&Credential>) -> Lending {
+    fn lent(method: &str, credential: Option<CarriedCredential<'_>>) -> Lending {
         lending_from(LendingFor { method, credential, module: "@lf/google-drive", run_id: Some("run-1") }, Some(Arc::new(NoStore)))
     }
 
@@ -282,7 +286,7 @@ mod tests {
     #[test]
     fn a_method_lent_nothing_is_refused_whatever_the_credential() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        assert_eq!(refusal(&lent("checkInbound", Some(&with_id))), "module state is not lent to a \"checkInbound\" call");
+        assert_eq!(refusal(&lent("checkInbound", Some(with_id))), "module state is not lent to a \"checkInbound\" call");
     }
 
     #[test]
@@ -294,7 +298,7 @@ mod tests {
     fn a_credential_without_a_state_id_is_named_with_its_remedy() {
         let without = credential(None);
         assert_eq!(
-            refusal(&lent("getRelated", Some(&without))),
+            refusal(&lent("getRelated", Some(without))),
             "credential \"drive_work\" has no state id, so it keeps no module state: listen-fire credential update drive_work gives it one (a credential from the environment sets LF_SECRET__DRIVE_WORK__LF_STATE_ID)"
         );
     }
@@ -302,14 +306,14 @@ mod tests {
     #[test]
     fn a_command_without_a_store_keeps_no_state() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lending_from(LendingFor { method: "getRelated", credential: Some(&with_id), module: "@lf/google-drive", run_id: None }, None);
+        let lent = lending_from(LendingFor { method: "getRelated", credential: Some(with_id), module: "@lf/google-drive", run_id: None }, None);
         assert_eq!(refusal(&lent), "this command keeps no module state");
     }
 
     #[test]
     fn a_reading_method_is_lent_read_only() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lent("describe", Some(&with_id));
+        let lent = lent("describe", Some(with_id));
         let StateAccess::Read { place, writes_refused } = &lent.state else { panic!("not lent read only") };
         assert_eq!(writes_refused, "module state is read only in a \"describe\" call");
         assert_eq!(place.at, StateAt { state_id: "3f1c2b8e-0000-4000-8000-000000000001".into(), module: "@lf/google-drive".into() });
@@ -318,7 +322,7 @@ mod tests {
     #[test]
     fn a_writing_method_is_lent_its_credentials_state_for_the_package() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lent("createRecord", Some(&with_id));
+        let lent = lent("createRecord", Some(with_id));
         let StateAccess::ReadWrite(place) = &lent.state else { panic!("not lent read and write") };
         assert_eq!(place.at, StateAt { state_id: "3f1c2b8e-0000-4000-8000-000000000001".into(), module: "@lf/google-drive".into() });
         assert_eq!(lent.run.as_deref(), Some("run-1"));
@@ -329,7 +333,7 @@ mod tests {
         // The slot is the process's, and other tests install a store in it, so
         // this asks a method that is lent nothing either way.
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lending(LendingFor { method: "poll", credential: Some(&with_id), module: "@lf/google-drive", run_id: Some("run-2") });
+        let lent = lending(LendingFor { method: "poll", credential: Some(with_id), module: "@lf/google-drive", run_id: Some("run-2") });
         assert_eq!(refusal(&lent), "module state is not lent to a \"poll\" call");
         assert_eq!(lent.run.as_deref(), Some("run-2"));
     }
