@@ -15,10 +15,10 @@
 //     },
 //   })
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
-
 import type { Arrival, WireCheckInboundInputShape } from 'engine-contracts';
 import type { DiscriminableEvent, InboundCheck } from 'engine-contracts/adapter';
+
+import { hmacSha256, sameBytes, toHex, utf8 } from './hashing';
 
 /** One inbound request, read. */
 export interface InboundRequest {
@@ -110,14 +110,16 @@ export function reply(status: number, body: { text: string } | { html: string } 
   return { outcome: 'reply', status, ...body };
 }
 
-/** Hex HMAC-SHA256 of `data`, keyed by `key`. */
-export function hmacSha256Hex(key: string | Buffer, data: string | Buffer): string {
-  return createHmac('sha256', key).update(data).digest('hex');
+function bytesOf(value: string | Uint8Array): Uint8Array {
+  return typeof value === 'string' ? utf8(value) : value;
 }
 
-/** Two texts compared in constant time; unequal lengths are unequal. */
+/** Hex HMAC-SHA256 of `data`, keyed by `key`; text is read as UTF-8. */
+export function hmacSha256Hex(key: string | Uint8Array, data: string | Uint8Array): string {
+  return toHex(hmacSha256(bytesOf(key), bytesOf(data)));
+}
+
+/** Two texts compared by their UTF-8 bytes, reading every byte when the lengths are equal (`sameBytes`); unequal lengths are unequal. */
 export function sameText(expected: string, presented: string): boolean {
-  const a = Buffer.from(expected, 'utf-8');
-  const b = Buffer.from(presented, 'utf-8');
-  return a.length === b.length && timingSafeEqual(a, b);
+  return sameBytes(utf8(expected), utf8(presented));
 }
