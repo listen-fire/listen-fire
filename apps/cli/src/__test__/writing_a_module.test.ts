@@ -89,8 +89,10 @@ test('the page shows the files it builds, and the versions the module kit asks f
   assert.equal(manifests.length, 1);
   assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   // The weather module reads only, so the refusal section's two fragments are not part of it: they are checked below.
-  const [component, declared, thrown, ...otherTs] = blocks(page, 'ts');
+  const [component, declared, thrown, functions, ...otherTs] = blocks(page, 'ts');
   assert.equal(component, readFileSync(join(WEATHER, 'component.ts'), 'utf8'));
+  assert.equal(functions, readFileSync(join(MODULES, 'dictionary/component.ts'), 'utf8'), 'the section on functions shows test-modules/dictionary/component.ts');
+  assert.ok(page.includes(`\n\`\`\`\n${readFileSync(join(MODULES, 'dictionary/kit-calls/define_ember.mvt'), 'utf8')}\`\`\`\n`), 'the section on functions shows kit-calls/define_ember.mvt');
   assert.deepEqual(otherTs, [], 'the page shows a TypeScript block this test does not check');
   assert.ok(declared !== undefined && thrown !== undefined, 'the page does not show the refusal declaration and the refusal thrown');
   const refusals = new Function(`return { ${declared} }`)().refusals;

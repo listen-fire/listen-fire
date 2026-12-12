@@ -230,6 +230,39 @@ Use `list_field` for a list.
 
 `modules test` holds your module to what it declares: a write it refuses with a kind the record type does not declare fails the test, as "`@lf/weather` refused a write of `Forecast` as `Frozen`, which it never declares".
 
+## Offer functions instead of records
+
+A module can give programs functions to call instead of records to read. [`test-modules/dictionary`](../test-modules/dictionary) has one: `define` looks a word up in a made up dictionary service, and `count` counts the words in a text without calling anything.
+
+In `dictionary.ts`, the module is `kind: 'plugin'`. It declares each function, with what it takes and what it answers, and `invokePlugin` answers each call by its name with `{ data: { value } }`. `component.ts` builds it as it builds any module:
+
+```ts
+// First, so that the module kit's code finds the globals it needs as it loads.
+import '@listen-fire/module-kit/component/install';
+
+import { baseUrlOverride, log } from 'lf:module/host@0.1.0';
+import { componentAdapter } from '@listen-fire/module-kit/component_entry';
+
+import dictionary from './dictionary';
+
+export const adapter = componentAdapter(dictionary, { log, baseUrlOverride });
+```
+
+A program imports the module and calls its functions. `modules test` runs the programs in the module's `kit-calls` folder and fails when a function is called by none of them. This one is `kit-calls/define_ember.mvt`:
+
+```
+import { `@acme/dictionary` as dictionary } from plugins
+
+function define_ember(run: <manual-[:Invocations]->>) {
+  meaning = dictionary.define("ember")
+  if (meaning != "A small piece of burning wood or coal.") { fail("define answered ${meaning}") }
+}
+
+listen to manual-[:Invocations]-> fire define_ember
+```
+
+A module that calls no service needs no fake and no credential: leave `fake` and `credential` out of `lf.kit`. `modules test` then runs its programs once, and says "not applicable" for each pass that breaks a service's answers.
+
 ## Publish it
 
 You publish a module to a container registry, such as GitHub's. Check first:

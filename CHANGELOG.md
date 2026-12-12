@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Added
+
+- A module that offers functions runs as a WebAssembly component, including one added from a registry, and `listen-fire modules test` tests it: it runs the module's own programs from `lf.kit.calls` and fails when a function is called by none of them. A module that calls no service needs no fake, and the passes that break a service's answers are reported as not applicable. `docs/writing-a-module.md` shows one.
+
 ### Fixed
 
 - `listen-fire modules test`: a fake now sees the address your module asked at as its `Host`, so the absolute links it answers with lead back through the test's proxy; before, a module that refuses a link outside its API base (GitHub's notifications) failed its read. A `--live` run is unchanged.
