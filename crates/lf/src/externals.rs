@@ -577,9 +577,16 @@ pub fn plugin_entries(declared: Option<&Js>) -> Vec<(String, Js)> {
         .collect()
 }
 
-/// The names of the settings a manifest answer declares (`settings`).
-fn setting_names(manifest: &Js) -> Vec<String> {
-    manifest.get("settings").and_then(Js::as_array).into_iter().flatten().filter_map(|s| s.get("name").and_then(Js::as_str).map(str::to_string)).collect()
+/// The names of the settings a manifest answer declares (`settings`). A
+/// setting is kept in the install's entry beside the fields the host reads as
+/// its user's configuration, so a module may not name one of those: it could
+/// read the value (the state id among them) and, through its default, choose it.
+fn setting_names(module: &str, manifest: &Js) -> Result<Vec<String>, String> {
+    let names: Vec<String> = manifest.get("settings").and_then(Js::as_array).into_iter().flatten().filter_map(|s| s.get("name").and_then(Js::as_str).map(str::to_string)).collect();
+    if let Some(reserved) = names.iter().find(|name| CONFIGURATION_FIELDS.iter().any(|(field, _)| field.eq_ignore_ascii_case(name))) {
+        return Err(format!("module \"{module}\" declares a setting named {reserved}, which listen-fire keeps for itself"));
+    }
+    Ok(names)
 }
 
 /// The plugin external that serves `plugin`, and the name it declares it
@@ -850,6 +857,7 @@ async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenan
     }
     let declared = declarations_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     refuse_reserved_fields(name, &declared)?;
+    let settings = setting_names(name, &raw)?;
     let credential_declarations = with_install_endpoints(declared, install);
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if let Some(refusal) = per_request_limits_refusal(external, &limits) {
@@ -871,7 +879,7 @@ async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenan
         webhook_event_type_id: manifest.webhook_event_type_id,
         plugins: manifest.plugins,
         credential_declarations,
-        settings: setting_names(&raw),
+        settings,
         limits,
         manifest_answer: raw,
         inbound: manifest.inbound,
@@ -1532,6 +1540,15 @@ fn serve_module_command(project: &Project, external: &str) -> Result<Vec<String>
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_module_cannot_declare_a_setting_named_after_a_field_the_host_keeps() {
+        let declaring = |name: &str| setting_names("acme", &Js::parse(format!(r#"{{"settings":[{{"name":"region"}},{{"name":"{name}"}}]}}"#).as_bytes()).unwrap());
+        for name in ["lf_state_id", "LF_STATE_ID", "client_secret", "module"] {
+            assert_eq!(declaring(name).unwrap_err(), format!("module \"acme\" declares a setting named {name}, which listen-fire keeps for itself"));
+        }
+        assert_eq!(declaring("folder"), Ok(vec!["region".to_string(), "folder".to_string()]));
+    }
 
     #[test]
     fn drop_own_messages_is_refused_with_its_replacement() {

@@ -114,6 +114,26 @@ pub enum CallOrigin<'a> {
     Command,
 }
 
+/// The `settings` a call carries: the install's fields under the setting names
+/// the module declares, the construction's position args lying over them.
+/// Never the state id, which an entry written by hand could hold among its
+/// settings: a module must neither see nor choose it.
+fn settings_sent(declared: &[String], install: Option<&Fields>, position: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+    let base = install.map(|fields| serde_json::Value::Object(declared.iter().filter_map(|s| fields.get(s).map(|v| (s.clone(), json!(v)))).collect()));
+    let mut settings = match (base, position) {
+        (Some(serde_json::Value::Object(mut base)), Some(serde_json::Value::Object(position))) => {
+            base.extend(position.clone());
+            Some(serde_json::Value::Object(base))
+        }
+        (base, None) => base,
+        (_, position) => position.cloned(),
+    };
+    if let Some(serde_json::Value::Object(sent)) = &mut settings {
+        sent.retain(|name, _| !name.eq_ignore_ascii_case(crate::secrets::STATE_ID_FIELD));
+    }
+    settings
+}
+
 /// One call as `credential`, its bearer secret read off `signer` (the entry
 /// whose secret the external checks; today the credential itself).
 pub async fn send(
@@ -292,19 +312,7 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
             Err(message) => return refused(message),
         },
     };
-    let settings = install.map(|install| {
-        let fields = current_fields(install);
-        serde_json::Value::Object(target.settings.iter().filter_map(|s| fields.get(s).map(|v| (s.clone(), json!(v)))).collect())
-    });
-    // The construction's position args lie over the install's settings.
-    let settings = match (settings, &sending.settings) {
-        (Some(serde_json::Value::Object(mut base)), Some(serde_json::Value::Object(position))) => {
-            base.extend(position.clone());
-            Some(serde_json::Value::Object(base))
-        }
-        (base, None) => base,
-        (_, position) => position.clone(),
-    };
+    let settings = settings_sent(target.settings, install.map(current_fields).as_ref(), sending.settings.as_ref());
     let carried = Carried {
         credential: presented.sent,
         settings: settings.filter(|s| s.as_object().is_some_and(|o| !o.is_empty())),
@@ -494,9 +502,20 @@ async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &s
 
 #[cfg(test)]
 mod tests {
-    use super::{SendError, is_credential_channel};
+    use super::{SendError, is_credential_channel, settings_sent};
     use crate::remote::CallFailure;
     use crate::secrets_family::SecretError;
+
+    #[test]
+    fn the_state_id_is_never_sent_among_the_settings() {
+        use crate::secrets_family::Fields;
+        let declared = ["region".to_string(), "lf_state_id".to_string()];
+        let install = Fields::from([("region".to_string(), "eu".to_string()), ("lf_state_id".to_string(), "3f1c2b8e-0000-4000-8000-000000000001".to_string())]);
+        let position = serde_json::json!({ "LF_STATE_ID": "chosen", "folder": "a" });
+        assert_eq!(settings_sent(&declared, Some(&install), None), Some(serde_json::json!({ "region": "eu" })));
+        assert_eq!(settings_sent(&declared, Some(&install), Some(&position)), Some(serde_json::json!({ "region": "eu", "folder": "a" })));
+        assert_eq!(settings_sent(&declared, None, Some(&position)), Some(serde_json::json!({ "folder": "a" })));
+    }
 
     #[test]
     fn a_refused_credential_that_could_not_be_refreshed_answers_credential_refused() {
