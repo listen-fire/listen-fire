@@ -21,6 +21,14 @@ use crate::sources::Parsed;
 
 pub const ENV_PREFIX: &str = "LF_SECRET__";
 
+/// The entry field holding the random id a module's state hangs off, so state
+/// outlives a rename of the credential and a fresh sign-in can start it anew.
+pub const STATE_ID_FIELD: &str = "lf_state_id";
+
+pub fn new_state_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 #[derive(Debug, Clone)]
 pub struct Credential {
     pub name: String,
@@ -29,6 +37,13 @@ pub struct Credential {
     pub binding: Binding,
     pub fields: BTreeMap<String, String>,
     pub origin: Origin,
+}
+
+impl Credential {
+    /// The id this credential's module state hangs off; absent or empty is none.
+    pub fn state_id(&self) -> Option<&str> {
+        self.fields.get(STATE_ID_FIELD).map(String::as_str).filter(|id| !id.is_empty())
+    }
 }
 
 /// secrets.ts `CredentialBinding`: a hand-written `external:` entry is an
@@ -492,7 +507,7 @@ pub fn missing_credentials(files: &[Rc<Parsed>], secrets: &Secrets) -> Vec<Missi
 
 #[cfg(test)]
 mod tests {
-    use super::{Binding, Construction, Credential, Credentials, Origin, apply_environment, imported_credentials, install_of, parse_entry};
+    use super::{Binding, Construction, Credential, Credentials, Origin, STATE_ID_FIELD, apply_environment, imported_credentials, install_of, new_state_id, parse_entry};
 
     #[test]
     fn a_construction_with_arguments_beyond_its_credential_is_collected_with_its_alias_resolved() {
@@ -626,5 +641,34 @@ mod tests {
 
         let both = apply_environment(&mut Vec::new(), &env(&[("LF_SECRET__SYS__EXTERNAL", "system"), ("LF_SECRET__SYS__MODULE", "system")])).unwrap_err();
         assert!(both.contains("LF_SECRET__SYS__EXTERNAL and LF_SECRET__SYS__MODULE") && both.contains("keep one"), "{both}");
+    }
+
+    #[test]
+    fn a_credentials_state_id_is_its_entrys_field_or_the_environments_and_never_empty() {
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let held = |fields: Vec<(String, String)>| Credential {
+            name: "k1".into(),
+            external: "keeper".into(),
+            binding: Binding::Credential("token".into()),
+            fields: fields.into_iter().collect(),
+            origin: Origin::default(),
+        };
+        let with_id = held(vec![pair("token", "x"), pair(STATE_ID_FIELD, "9b1f0c2e-0000-4000-8000-000000000001")]);
+        assert_eq!(with_id.state_id(), Some("9b1f0c2e-0000-4000-8000-000000000001"));
+
+        let mut without = vec![held(vec![pair("token", "x")])];
+        assert_eq!(without[0].state_id(), None);
+        apply_environment(&mut without, &env(&[("LF_SECRET__K1__LF_STATE_ID", "abc")])).unwrap();
+        assert_eq!(without[0].state_id(), Some("abc"));
+
+        assert_eq!(held(vec![pair(STATE_ID_FIELD, "")]).state_id(), None);
+    }
+
+    #[test]
+    fn a_new_state_id_is_a_lower_case_uuid() {
+        let id = new_state_id();
+        assert_eq!(id.len(), 36);
+        assert!(id.chars().all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c)), "{id}");
+        assert_ne!(id, new_state_id());
     }
 }

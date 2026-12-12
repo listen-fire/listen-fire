@@ -62,7 +62,7 @@ pub enum ReadAs {
 /// the host does on its behalf. The allowed-hosts union reads its base URLs
 /// from this list, so the two cannot drift apart.
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
-pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 11] = [
+pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 12] = [
     (CREDENTIAL_BASE_URL_FIELD, ReadAs::ReachableBaseUrl),
     (BASE_URL_OVERRIDE_FIELD, ReadAs::ReachableBaseUrl),
     (AUTHORIZE_URL_OVERRIDE_FIELD, ReadAs::HostSetting),
@@ -74,6 +74,7 @@ pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 11] = [
     (crate::secrets::EXTERNAL_KEY, ReadAs::HostSetting),
     (crate::secrets::MODULE_KEY, ReadAs::HostSetting),
     (crate::secrets::CREDENTIAL_KEY, ReadAs::HostSetting),
+    (crate::secrets::STATE_ID_FIELD, ReadAs::HostSetting),
 ];
 
 /// Whether the host reads `field` as its user's configuration.

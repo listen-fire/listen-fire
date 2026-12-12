@@ -659,4 +659,20 @@ mod tests {
         assert_eq!(delete_entry(&replaced, "acme"), "# listen-fire's app\n# about b\nb:\n  module: m\n");
         assert_eq!(replace_entry("{}\n", "x", &[("a".into(), "b".into())]), "x:\n  a: b\n");
     }
+
+    #[test]
+    fn a_refreshed_tokens_write_back_keeps_the_entrys_state_id() {
+        let dir = std::env::temp_dir().join(format!("lf-secrets-state-id-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("secrets.yaml");
+        write_staged(&path, "k1", "k1:\n  module: keeper\n  credential: token\n  access_token: old\n  lf_state_id: 9b1f0c2e-0000-4000-8000-000000000001\n").unwrap();
+        let store = FileSecrets { file: SecretsFile { path: path.clone(), encrypted: false } };
+        let held = store.resolve("k1").unwrap().unwrap();
+        let written = store.write_back("k1", &fields(&[("access_token", "new")]), &held.version).unwrap();
+        assert!(matches!(written, WriteBack::Written(_)));
+        let after = store.resolve("k1").unwrap().unwrap();
+        assert_eq!(after.fields.get("access_token").map(String::as_str), Some("new"));
+        assert_eq!(after.fields.get("lf_state_id").map(String::as_str), Some("9b1f0c2e-0000-4000-8000-000000000001"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

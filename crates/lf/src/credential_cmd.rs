@@ -27,7 +27,7 @@ use crate::oauth2::{ClientApp, Declaration, DeclarationKind};
 use crate::oauth_redirect::{RedirectMode, authorize_at_provider, public_redirect_uri};
 use crate::project::{Project, load_project};
 use crate::prompt::{Ask, Prompter};
-use crate::secrets::{Binding, Credential, Credentials, ENV_PREFIX, Secrets, install_of};
+use crate::secrets::{Binding, Credential, Credentials, ENV_PREFIX, STATE_ID_FIELD, Secrets, install_of, new_state_id};
 use crate::secrets_family::Fields;
 use crate::secrets_slot::EntryError;
 
@@ -104,6 +104,7 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
         let grant = authorize_at_provider(oauth2, &client, &mode, prompter, &format!("\"{name}\" ({module})")).await?;
         fields = crate::connect::spread(fields, fields_vec(&grant));
     }
+    fields.push((STATE_ID_FIELD.to_string(), new_state_id()));
     let binding = Binding::Credential(declaration.name.clone());
     secrets.store().create(&name, entry_content(&module, &binding, &fields)).await?;
     // A plugin module's calls carry its credential themselves: a movement
@@ -172,6 +173,10 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
         let grant = authorize_at_provider(oauth2, &client, &mode, prompter, &format!("\"{name}\" ({})", credential.external)).await?;
         edited.extend(grant);
     }
+    // A new sign-in is a new account, so its state starts empty; the id it replaces is the one
+    // whose state is left behind.
+    let signed_in_again = input.reauthorize && matches!(declaration.kind, DeclarationKind::OAuth2(_));
+    let replaced_state_id: Option<String> = if signed_in_again { credential.state_id().map(str::to_string) } else { None };
     let bound = Binding::Credential(declaration.name.clone());
     let cleared: Vec<&str> = declaration
         .fields
@@ -187,10 +192,15 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
             .into_iter()
             .filter(|(k, _)| !["external", "module", "credential"].contains(&k.as_str()) && !cleared.contains(&k.as_str()))
             .collect();
-        let changed = edited.iter().filter(|(k, _)| !cleared.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut changed: Vec<(String, String)> = edited.iter().filter(|(k, _)| !cleared.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let stored_has_id = kept.iter().any(|(k, v)| k == STATE_ID_FIELD && !v.is_empty());
+        if signed_in_again || !stored_has_id {
+            changed.push((STATE_ID_FIELD.to_string(), new_state_id()));
+        }
         Ok(entry_content(&credential.external, &bound, &crate::connect::spread(kept, changed)))
     };
     secrets.store().replace(name, &next).await?;
+    let _ = replaced_state_id;
     let recorded = if credential.binding == Binding::Legacy { "; its binding is now recorded" } else { "" };
     prompter.print(&format!("updated {name} ({}, credential {}){recorded}", credential.external, declaration.name));
     Ok(())

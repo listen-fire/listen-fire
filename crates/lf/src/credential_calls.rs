@@ -484,6 +484,17 @@ mod tests {
         assert_eq!(super::configuration_refusal("acme", &refreshed), Ok(()));
     }
 
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_components_update_naming_the_state_id_is_refused_like_any_configuration() {
+        use crate::secrets_family::Fields;
+        let update = Fields::from([(crate::secrets::STATE_ID_FIELD.to_string(), "other".to_string())]);
+        assert_eq!(
+            super::configuration_refusal("acme", &update).unwrap_err(),
+            "module \"acme\" answered an update to its credential's lf_state_id: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets"
+        );
+    }
+
     #[test]
     fn a_credential_goes_only_over_https_or_to_loopback() {
         assert!(is_credential_channel("https://crm.example.com/rpc"));
