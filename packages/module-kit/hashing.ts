@@ -10,6 +10,11 @@ export function utf8(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
 
+/** The text `bytes` spell in UTF-8. A byte sequence that is not UTF-8 becomes U+FFFD, and a leading byte order mark is kept, as in Node's `buffer.toString('utf-8')`. */
+export function fromUtf8(bytes: Uint8Array): string {
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+}
+
 /** SHA-256 of `data`: 32 bytes. */
 export function sha256(data: Uint8Array): Uint8Array {
   return sha256Of(data);
@@ -43,7 +48,9 @@ export function toHex(bytes: Uint8Array): string {
   return out;
 }
 
-/** The bytes `text` spells in hex, either letter case; undefined when it has an odd length or a character that is not a hex digit. */
+/** The bytes `text` spells in hex, either letter case; undefined when it has an odd length or a character that is not a hex digit.
+ *  Strict where Node's `Buffer.from(text, 'hex')` is lenient: that one stops at the first bad pair and drops a last odd digit,
+ *  and this one refuses the whole text (so does whitespace). A caller that needs Node's reading checks the text first. */
 export function fromHex(text: string): Uint8Array | undefined {
   if (text.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(text)) return undefined;
   const out = new Uint8Array(text.length / 2);
@@ -65,7 +72,9 @@ export function toBase64(bytes: Uint8Array): string {
   return out;
 }
 
-/** The bytes standard base64 `text` spells; undefined unless it is padded to a multiple of four, in the standard alphabet. */
+/** The bytes standard base64 `text` spells; undefined unless it is padded to a multiple of four, in the standard alphabet.
+ *  Strict where Node's `Buffer.from(text, 'base64')` is lenient: that one accepts missing padding, the URL safe alphabet
+ *  (`-` and `_`), skips whitespace and any other character, and stops at the first `=`. This refuses all of those. */
 export function fromBase64(text: string): Uint8Array | undefined {
   if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return undefined;
   const padding = text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0;

@@ -17,7 +17,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-import { STRIPE_TOLERANCE_SECONDS, verifyStripeSignature, type SignatureVerdict, type SignedRequest } from 'module-kit';
+import { STRIPE_TOLERANCE_SECONDS, verifyStripeSignature, type SignatureVerdict, type SignedBytes } from 'module-kit';
 
 // Stripe's check is module-kit's, shared with `@lf/stripe`.
 export { STRIPE_SIGNATURE_HEADER, STRIPE_TOLERANCE_SECONDS, stripeSignature } from 'module-kit';
@@ -77,7 +77,7 @@ export function signingOf(name: string, fields: Readonly<Record<string, string |
 }
 
 /** What a check reads of a request. */
-export type Signed = SignedRequest;
+export type Signed = SignedBytes;
 
 export type Verdict = SignatureVerdict;
 
@@ -87,7 +87,7 @@ function sameBytes(a: Buffer, b: Buffer): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function hmac(secret: string, data: Buffer): Buffer {
+function hmac(secret: string, data: Uint8Array): Buffer {
   return createHmac('sha256', secret).update(data).digest();
 }
 

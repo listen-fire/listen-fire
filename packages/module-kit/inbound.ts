@@ -18,7 +18,7 @@
 import type { Arrival, WireCheckInboundInputShape } from 'engine-contracts';
 import type { DiscriminableEvent, InboundCheck } from 'engine-contracts/adapter';
 
-import { hmacSha256, sameBytes, toHex, utf8 } from './hashing';
+import { fromUtf8, hmacSha256, sameBytes, toHex, utf8 } from './hashing';
 
 /** One inbound request, read. */
 export interface InboundRequest {
@@ -30,7 +30,7 @@ export interface InboundRequest {
   /** Lower-case names. */
   header(name: string): string | undefined;
   /** The exact bytes that arrived: what a signature is computed over. */
-  bytes: Buffer;
+  bytes: Uint8Array;
   text(): string;
   /** The body as JSON; undefined when it is not JSON. */
   json(): unknown;
@@ -56,10 +56,45 @@ function pairs(text: string): Record<string, string> {
   return out;
 }
 
+/** The value of one base64 character in either alphabet, or -1 for any other character. */
+function sextet(code: number): number {
+  if (code >= 65 && code <= 90) return code - 65;
+  if (code >= 97 && code <= 122) return code - 71;
+  if (code >= 48 && code <= 57) return code + 4;
+  if (code === 43 || code === 45) return 62;
+  if (code === 47 || code === 95) return 63;
+  return -1;
+}
+
+/**
+ * The bytes of a body as the envelope carries it. This reads what Node's
+ * `Buffer.from(text, 'base64')` read, for every text: either alphabet, padding
+ * optional, any other character skipped, reading stops at the first `=` or
+ * high surrogate. Both hosts send padded standard base64; this keeps the
+ * reading of anything else exactly as it was, so a request's outcome does not depend on the decoder.
+ */
+function bodyBytes(text: string): Uint8Array {
+  const values: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    // Found by running Node's reader beside this one: it stops at a padding sign and at a high surrogate.
+    if (code === 61 || (code >= 0xd800 && code <= 0xdbff)) break;
+    const value = sextet(code);
+    if (value >= 0) values.push(value);
+  }
+  const out = new Uint8Array(Math.floor((values.length * 6) / 8));
+  let at = 0;
+  for (let i = 0; i < values.length; i += 4) {
+    const chunk = (values[i] << 18) | ((values[i + 1] ?? 0) << 12) | ((values[i + 2] ?? 0) << 6) | (values[i + 3] ?? 0);
+    for (const shift of [16, 8, 0]) if (at < out.length) out[at++] = (chunk >> shift) & 255;
+  }
+  return out;
+}
+
 /** The request `checkInbound` was handed, read. */
 export function inboundRequest(input: WireCheckInboundInputShape): InboundRequest {
   const { request } = input;
-  const bytes = Buffer.from(request.body, 'base64');
+  const bytes = bodyBytes(request.body);
   const headers = new Map(Object.entries(request.headers).map(([name, value]) => [name.toLowerCase(), value]));
   return {
     method: request.method.toUpperCase(),
@@ -67,15 +102,15 @@ export function inboundRequest(input: WireCheckInboundInputShape): InboundReques
     query: pairs(request.query),
     header: (name) => headers.get(name.toLowerCase()),
     bytes,
-    text: () => bytes.toString('utf-8'),
+    text: () => fromUtf8(bytes),
     json: () => {
       try {
-        return JSON.parse(bytes.toString('utf-8'));
+        return JSON.parse(fromUtf8(bytes));
       } catch {
         return undefined;
       }
     },
-    form: () => pairs(bytes.toString('utf-8')),
+    form: () => pairs(fromUtf8(bytes)),
     secret: input.secret !== undefined && input.secret.trim() !== '' ? input.secret : undefined,
     checkpoint: input.checkpoint,
     replayed: input.replayed === true,
