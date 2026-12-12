@@ -296,7 +296,7 @@ const id = crypto.randomUUID();
 - `crypto.randomUUID` answers a version 4 id.
 - `Math.random` draws from the same bytes, so each run gets different numbers. It is not for tokens or keys: use `crypto.getRandomValues`.
 - `crypto` has nothing else. `crypto.subtle` does not exist; hash with the kit's functions above.
-- Draw inside a call, never as the module loads. A module's top level runs once, when its WebAssembly file is built, so a value drawn there would be the same in every run. A draw in the top level itself stops the build with an error that says so. A draw inside a promise callback you start as the module loads does not stop the build: it runs when the first call starts, so each run draws its own value. A `setTimeout` you set as the module loads stops the build too, because a timer needs a call to run in.
+- Draw inside a call, never as the module loads. A module's top level runs once, when its WebAssembly file is built, so a value drawn there would be the same in every run. A draw in the top level itself is refused with an error that says so: the build stops unless your code catches that error, and a module that catches it builds with that draw refused. A draw inside a promise callback you start as the module loads does not stop the build: it runs when the first call starts, so each run draws its own value. A `setTimeout` you set as the module loads stops the build too, because a timer needs a call to run in.
 
 ## Publish it
 
