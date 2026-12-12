@@ -7,7 +7,8 @@
 //!   module_state_usage  one row per state: its key count, its bytes (keys
 //!                       plus values) and the place the next new key takes
 //!
-//! Every write is one transaction that reads the state's usage row, checks
+//! Every write is one transaction that locks and reads the state's usage row
+//! before it reads the key (so two writers of one state take turns), checks
 //! every limit against the totals the write would leave, then writes the key
 //! and the usage row together, so the usage row is always what the keys add up
 //! to. Every query takes its values as bound parameters.
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::backend::StoreSpec;
@@ -26,9 +28,8 @@ const MAX_VALUE_BYTES: usize = 262_144;
 const PAGE_BYTES: usize = 1_048_576;
 /// Rows read from the database at a time while a page fills.
 const PAGE_BATCH: usize = 256;
-/// Deeper than this reads as not JSON: the parser recurses, and a value of
-/// 256 KiB of `[` would otherwise end the process.
-const MAX_DEPTH: usize = 512;
+/// How deep a value may nest: the parser recurses once per level.
+const MAX_DEPTH: usize = 128;
 /// A SQLite state file has one tenant.
 const LOCAL_TENANT: &str = "local";
 
@@ -224,6 +225,10 @@ impl ModuleStateStore {
             check_value(change.key, value)?;
         }
         self.within(Mode::Write, |rows| {
+            // The usage row is locked before the key is read: a key read first
+            // could change under a concurrent writer, so a compare would pass
+            // twice and the counts would drift.
+            let mut usage = rows.usage(at)?;
             let current = rows.value(at, change.key)?;
             if let Some(guard) = change.only_if {
                 let found = match (&current, guard) {
@@ -235,7 +240,6 @@ impl ModuleStateStore {
                     return Ok(false);
                 }
             }
-            let mut usage = rows.usage(at)?;
             let Some(value) = change.value else {
                 // A delete frees what the key held; deleting what was never written changes nothing.
                 if let Some(old) = current {
@@ -273,6 +277,10 @@ impl ModuleStateStore {
             ));
         }
         let grown = bytes - totals.was;
+        if grown <= 0 {
+            return Ok(());
+        }
+        // No lock across the tenant: two states written at once may each pass a total their sum exceeds, by at most one value each, because locking it would queue every module's writes behind one another.
         let module = rows.module_bytes(&at.module)? + grown;
         if module > i64::try_from(module_bytes).unwrap_or(i64::MAX) {
             return Err(format!("{} would hold {module} bytes of this tenant's module state; one module may hold {module_bytes}", at.module));
@@ -315,10 +323,35 @@ fn check_value(key: &str, value: &str) -> Result<(), String> {
     if value.len() > MAX_VALUE_BYTES {
         return Err(format!("the value of \"{key}\" is {} bytes; a module state value may be at most {MAX_VALUE_BYTES} bytes", value.len()));
     }
-    parse(value).map(|_| ()).ok_or_else(|| format!("the value of \"{key}\" is not JSON"))
+    match parse(value) {
+        Ok(_) => Ok(()),
+        Err(Unreadable::TooDeep) => Err(format!("the value of \"{key}\" is nested more than {MAX_DEPTH} levels deep; a module state value may nest at most {MAX_DEPTH}")),
+        Err(Unreadable::NotJson) => Err(format!("the value of \"{key}\" is not JSON")),
+    }
 }
 
-fn parse(text: &str) -> Option<Value> {
+enum Unreadable {
+    TooDeep,
+    NotJson,
+}
+
+fn parse(text: &str) -> Result<Value, Unreadable> {
+    if nests_too_deep(text) {
+        return Err(Unreadable::TooDeep);
+    }
+    // The parser's own limit is 127, not 128, and its refusal reads only as a
+    // message; with depth already bounded above, it is lifted so 128 is the one limit.
+    let mut parser = serde_json::Deserializer::from_str(text);
+    parser.disable_recursion_limit();
+    let value = Value::deserialize(&mut parser).map_err(|_| Unreadable::NotJson)?;
+    parser.end().map_err(|_| Unreadable::NotJson)?;
+    Ok(value)
+}
+
+/// Whether the text opens more than `MAX_DEPTH` arrays or objects inside one
+/// another, reading strings as the parser does, so it never undercounts what
+/// the parser would enter before it stops.
+fn nests_too_deep(text: &str) -> bool {
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
@@ -337,14 +370,14 @@ fn parse(text: &str) -> Option<Value> {
             b'[' | b'{' => {
                 depth += 1;
                 if depth > MAX_DEPTH {
-                    return None;
+                    return true;
                 }
             }
             b']' | b'}' => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
-    serde_json::from_str(text).ok()
+    false
 }
 
 /// Whether two JSON texts hold the same value, as the module kit's
@@ -352,8 +385,8 @@ fn parse(text: &str) -> Option<Value> {
 /// keys, and numbers are the doubles they read as (`1.0` is `1`, `-0` is `0`).
 pub fn same_json(stored: &str, expected: &str) -> bool {
     match (parse(stored), parse(expected)) {
-        (Some(stored), Some(expected)) => same_value(&stored, &expected),
-        (None, _) | (_, None) => false,
+        (Ok(stored), Ok(expected)) => same_value(&stored, &expected),
+        (Err(_), _) | (_, Err(_)) => false,
     }
 }
 
@@ -730,10 +763,10 @@ mod pg {
                 "select state_id, module, keys, bytes from lf.module_state_usage where team_id = $1::text::uuid and keys > 0 order by state_id, module",
                 &[&self.tenant],
             )?;
-            Ok(rows
-                .iter()
-                .map(|row| StateSummary { state_id: row.get(0), module: row.get(1), keys: row.get::<_, i64>(2).unsigned_abs(), bytes: row.get::<_, i64>(3).unsigned_abs() })
-                .collect())
+            let count = |n: i64| u64::try_from(n).map_err(|_| format!("the module state store holds a usage row counting {n}"));
+            rows.iter()
+                .map(|row| Ok(StateSummary { state_id: row.get(0), module: row.get(1), keys: count(row.get(2))?, bytes: count(row.get(3))? }))
+                .collect()
         }
 
         fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String> {
@@ -859,6 +892,14 @@ mod tests {
             "the value of \"j\" is not JSON"
         );
         assert_eq!(store.get(&l, "j").unwrap(), None);
+        let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        store.set(&l, "deep", &nested(128)).unwrap();
+        let too_deep = "the value of \"deep\" is nested more than 128 levels deep; a module state value may nest at most 128";
+        assert_eq!(store.set(&l, "deep", &nested(129)).unwrap_err(), too_deep);
+        assert_eq!(store.set(&l, "deep", &format!("{}1{}", "{\"a\":".repeat(129), "}".repeat(129))).unwrap_err(), too_deep);
+        assert_eq!(store.set(&l, "deep", &"[".repeat(262_144)).unwrap_err(), too_deep);
+        store.set(&l, "deep", &format!("[\"{}\"]", "[{".repeat(200))).unwrap();
+        assert!(serde_json::from_str::<Value>(&nested(128)).is_err(), "the parser's own limit is below 128, as `parse` says");
 
         let full = at(&crate::store::uuid(), "@acme/full");
         for i in 0..10_000 {
@@ -980,15 +1021,193 @@ mod tests {
     #[test]
     #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
     fn the_store_keeps_state_in_postgres() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| cases(&postgres_store(&url, &tenants[0], Limits::default())));
+    }
+
+    #[cfg(feature = "postgres")]
+    fn postgres_url() -> String {
         let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
-        crate::pg_store::PgStore::migrate(&url).unwrap();
-        let tenant = uuid::Uuid::new_v4().to_string();
-        let store = ModuleStateStore::open(&StoreSpec::Postgres { url, tenant }).unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases(&store)));
-        // The rows of this tenant's states, whether or not the cases held.
-        for state in store.states().unwrap() {
-            store.delete_state(&state.state_id).unwrap();
+        crate::pg_store::PgStore::migrate(&url).map_err(|e| e.to_string()).unwrap();
+        url
+    }
+
+    #[cfg(feature = "postgres")]
+    fn postgres_store(url: &str, tenant: &str, limits: Limits) -> ModuleStateStore {
+        ModuleStateStore::open_with_limits(&StoreSpec::Postgres { url: url.into(), tenant: tenant.into() }, limits).unwrap()
+    }
+
+    #[cfg(feature = "postgres")]
+    fn sql(url: &str) -> tokio_postgres::Client {
+        crate::pg_store::connect_client(url).map_err(|e| e.to_string()).unwrap()
+    }
+
+    /// Runs `work` with fresh tenants, then deletes every row they hold,
+    /// usage rows with no keys included, whether or not the work held.
+    #[cfg(feature = "postgres")]
+    fn with_tenants(url: &str, count: usize, work: impl FnOnce(&[String])) {
+        let tenants: Vec<String> = (0..count).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&tenants)));
+        let client = sql(url);
+        for tenant in &tenants {
+            for table in ["delete from lf.module_state where team_id = $1::text::uuid", "delete from lf.module_state_usage where team_id = $1::text::uuid"] {
+                crate::pg_store::block_on(client.execute(table, &[tenant])).unwrap();
+            }
         }
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
+
+    /// The usage row as stored, beside a recount of the state's entries.
+    #[cfg(feature = "postgres")]
+    fn usage_and_recount(client: &tokio_postgres::Client, tenant: &str, at: &StateAt) -> ((i64, i64), (i64, i64)) {
+        let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [&tenant, &at.state_id, &at.module];
+        let usage = crate::pg_store::block_on(client.query_opt(
+            "select keys, bytes from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text",
+            &params,
+        ))
+        .unwrap()
+        .map_or((0, 0), |row| (row.get(0), row.get(1)));
+        let recount = crate::pg_store::block_on(client.query_one(
+            "select count(*)::int8, coalesce(sum(octet_length(key) + octet_length(value)), 0)::int8 from lf.module_state
+             where team_id = $1::text::uuid and state_id = $2::text and module = $3::text",
+            &params,
+        ))
+        .unwrap();
+        (usage, (recount.get(0), recount.get(1)))
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn two_connections_racing_a_compare_in_postgres_never_both_win() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let stores = [postgres_store(&url, &tenants[0], Limits::default()), postgres_store(&url, &tenants[0], Limits::default())];
+            let a = at(&crate::store::uuid(), "@acme/race");
+            stores[0].set(&a, "n", "0").unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            for round in 0..300 {
+                let (expected, value) = (round.to_string(), (round + 1).to_string());
+                let won: Vec<bool> = std::thread::scope(|scope| {
+                    let racers: Vec<_> = stores
+                        .iter()
+                        .map(|store| {
+                            let (a, barrier, expected, value) = (&a, &barrier, &expected, &value);
+                            scope.spawn(move || {
+                                barrier.wait();
+                                store.compare_and_set(a, Swap { key: "n", expected: Some(expected), value }).unwrap()
+                            })
+                        })
+                        .collect();
+                    racers.into_iter().map(|racer| racer.join().unwrap()).collect()
+                });
+                assert_eq!(won.iter().filter(|w| **w).count(), 1, "round {round}: {won:?}");
+            }
+            assert_eq!(stores[0].get(&a, "n").unwrap().as_deref(), Some("300"));
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn concurrent_first_writes_and_deletes_in_postgres_keep_the_usage_row_true() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let stores = [postgres_store(&url, &tenants[0], Limits::default()), postgres_store(&url, &tenants[0], Limits::default())];
+            let client = sql(&url);
+            let barrier = std::sync::Barrier::new(2);
+            for round in 0..100 {
+                let a = at(&crate::store::uuid(), "@acme/counts");
+                std::thread::scope(|scope| {
+                    for (i, store) in stores.iter().enumerate() {
+                        let (a, barrier) = (&a, &barrier);
+                        scope.spawn(move || {
+                            // Different sizes, so a key counted twice shows in the bytes too.
+                            let value = format!("\"{}\"", "x".repeat(10 + i * 7));
+                            barrier.wait();
+                            store.set(a, "shared", &value).unwrap();
+                            store.set(a, &format!("own-{i}"), &value).unwrap();
+                            barrier.wait();
+                            store.delete(a, "shared").unwrap();
+                            store.delete(a, &format!("own-{}", 1 - i)).unwrap();
+                        });
+                    }
+                });
+                let (usage, recount) = usage_and_recount(&client, &tenants[0], &a);
+                assert_eq!(usage, recount, "round {round}");
+                assert_eq!(recount, (0, 0), "round {round}");
+            }
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn two_tenants_in_postgres_never_see_each_others_state() {
+        let url = postgres_url();
+        with_tenants(&url, 2, |tenants| {
+            let tight = Limits { module_bytes: 100, tenant_bytes: 100, ..Limits::default() };
+            let (x, y) = (postgres_store(&url, &tenants[0], tight), postgres_store(&url, &tenants[1], tight));
+            let a = at(&crate::store::uuid(), "@acme/shared");
+            // 2 + 80 bytes in each tenant: under 100 alone, past it if the other's counted.
+            let value = format!("\"{}\"", "x".repeat(78));
+            x.set(&a, "k1", &value).unwrap();
+            assert_eq!(y.get(&a, "k1").unwrap(), None);
+            assert!(y.entries(&a, "", None).unwrap().entries.is_empty());
+            assert!(y.entries_of(&a.state_id).unwrap().is_empty());
+            assert!(y.states().unwrap().is_empty());
+            assert!(!y.compare_and_set(&a, Swap { key: "k1", expected: Some(&value), value: "1" }).unwrap());
+            y.set(&a, "k1", &value).unwrap();
+            assert_eq!(
+                y.set(&at(&crate::store::uuid(), "@acme/other"), "k", &format!("\"{}\"", "x".repeat(18))).unwrap_err(),
+                "this tenant's module state would hold 103 bytes; it may hold 100"
+            );
+            assert_eq!(x.get(&a, "k1").unwrap().as_deref(), Some(value.as_str()));
+            assert_eq!(x.states().unwrap(), [StateSummary { state_id: a.state_id.clone(), module: a.module.clone(), keys: 1, bytes: 82 }]);
+            y.delete(&a, "k1").unwrap();
+            assert_eq!(x.get(&a, "k1").unwrap().as_deref(), Some(value.as_str()));
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn migration_20_applies_on_a_fresh_postgres_database_once() {
+        let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
+        // A database name cannot be a bound parameter; this one is a generated uuid.
+        let name = format!("lf_fresh_{}", uuid::Uuid::new_v4().simple());
+        let admin = sql(&url);
+        crate::pg_store::block_on(admin.batch_execute(&format!("create database {name}"))).unwrap();
+        let mut fresh = url::Url::parse(&url).unwrap();
+        fresh.set_path(&name);
+        let fresh = fresh.to_string();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let applied = crate::pg_store::PgStore::migrate(&fresh).map_err(|e| e.to_string()).unwrap();
+            assert!(applied.contains(&20), "{applied:?}");
+            let tables = |client: &tokio_postgres::Client| -> Vec<String> {
+                crate::pg_store::block_on(client.query(
+                    "select table_name::text from information_schema.tables where table_schema = 'lf' and table_name like 'module_state%' order by 1",
+                    &[],
+                ))
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect()
+            };
+            let client = sql(&fresh);
+            assert_eq!(tables(&client), ["module_state", "module_state_usage"]);
+            assert_eq!(crate::pg_store::PgStore::migrate(&fresh).map_err(|e| e.to_string()).unwrap(), Vec::<i32>::new());
+            assert_eq!(tables(&client), ["module_state", "module_state_usage"]);
+            let twenty: i64 = crate::pg_store::block_on(client.query_one("select count(*) from lf.schema_migration where version = 20", &[])).unwrap().get(0);
+            assert_eq!(twenty, 1);
+            let store = postgres_store(&fresh, &uuid::Uuid::new_v4().to_string(), Limits::default());
+            let a = at(&crate::store::uuid(), "@acme/fresh");
+            store.set(&a, "k", "1").unwrap();
+            assert_eq!(store.get(&a, "k").unwrap().as_deref(), Some("1"));
+        }));
+        crate::pg_store::block_on(admin.batch_execute(&format!("drop database {name} with (force)"))).unwrap();
         if let Err(failure) = result {
             std::panic::resume_unwind(failure);
         }
