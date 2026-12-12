@@ -354,6 +354,28 @@ fn forty_reads_started_at_once_take_turns_in_the_store() {
 }
 
 #[test]
+fn a_call_with_more_than_256_reads_waiting_is_refused_at_once_and_leaks_no_place() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let slow = Arc::new(Memory::slow(Duration::from_millis(20)));
+        let module = keeper(Loading { call_deadline: Duration::from_secs(60), ..loading() });
+        let waiting = module_component::WAITING_PER_CALL;
+        let started = module_component::IN_FLIGHT_PER_CALL + waiting + 5;
+        let at_once = format!(r#"{{"op":"at-once","n":{started},"key":"k"}}"#);
+        let answer = call(&module, &at_once, read_write(&slow, "w")).await.unwrap();
+        let answers: Vec<&str> = answer.split(',').collect();
+        let refused = "err:more than 256 module state calls are waiting in this call";
+        assert_eq!(answers.iter().filter(|answer| **answer == refused).count(), 5);
+        assert_eq!(answers.iter().filter(|answer| **answer == "ok:(unset)").count(), started - 5);
+        assert_eq!(slow.asked.load(Ordering::SeqCst) as usize, started - 5);
+        // A place leaked by a refused or finished call would refuse this one.
+        let again = format!(r#"{{"op":"at-once","n":{},"key":"k"}}"#, module_component::IN_FLIGHT_PER_CALL + waiting);
+        let answer = call(&module, &again, read_write(&slow, "w2")).await.unwrap();
+        assert_eq!(answer, vec!["ok:(unset)"; module_component::IN_FLIGHT_PER_CALL + waiting].join(","));
+    });
+}
+
+#[test]
 fn reads_waiting_their_turn_when_the_call_ends_never_reach_the_store() {
     keeper_wasm();
     on_listen_fire_runtime(async {

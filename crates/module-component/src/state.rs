@@ -7,7 +7,7 @@
 //! deadline.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Semaphore;
@@ -25,6 +25,9 @@ pub const READS_PER_CALL: u32 = 10_000;
 /// turn. After a call's time limit, at most this many of its store calls can
 /// still run.
 pub const IN_FLIGHT_PER_CALL: usize = 16;
+/// The most store calls of one handle that may wait for a turn; each holds its
+/// arguments (up to `VALUE_BYTES`), so the next is refused rather than kept.
+pub const WAITING_PER_CALL: usize = 256;
 /// The most module state calls on the runtime's blocking pool at once, in the
 /// whole process: the same pool does DNS lookups and file calls, which module
 /// state must never be able to fill.
@@ -157,6 +160,27 @@ struct OpenCall {
     writes: AtomicU32,
     reads: AtomicU32,
     in_flight: Arc<Semaphore>,
+    waiting: Arc<AtomicUsize>,
+}
+
+/// One store call's place among those waiting for a turn on its handle; it
+/// gives the place back however the call ends, being dropped at its time
+/// limit included.
+struct Waiting(Arc<AtomicUsize>);
+
+impl Waiting {
+    fn join(count: &Arc<AtomicUsize>) -> Result<Self, String> {
+        count
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |waiting| (waiting < WAITING_PER_CALL).then_some(waiting + 1))
+            .map_err(|_| format!("more than {WAITING_PER_CALL} module state calls are waiting in this call"))?;
+        Ok(Self(count.clone()))
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// The handles of one instance's calls in flight, by number.
@@ -174,7 +198,7 @@ impl Handles {
     pub(crate) fn open(self: &Arc<Self>, lending: Lending) -> Option<Opened> {
         let given = self.given.try_update(Ordering::Relaxed, Ordering::Relaxed, |given| given.checked_add(1)).ok()?;
         let rep = given + 1;
-        let open = OpenCall { lending, writes: AtomicU32::new(0), reads: AtomicU32::new(0), in_flight: Arc::new(Semaphore::new(IN_FLIGHT_PER_CALL)) };
+        let open = OpenCall { lending, writes: AtomicU32::new(0), reads: AtomicU32::new(0), in_flight: Arc::new(Semaphore::new(IN_FLIGHT_PER_CALL)), waiting: Arc::new(AtomicUsize::new(0)) };
         self.lock().insert(rep, Arc::new(open));
         Some(Opened { handles: self.clone(), rep })
     }
@@ -245,12 +269,18 @@ async fn through<R: Send + 'static>(
 ) -> Result<R, String> {
     let handles = accessor.with(|mut access| access.get().handles.clone());
     let rep = this.rep();
-    let (StatePlace { store, at }, in_flight) = {
+    let (StatePlace { store, at }, in_flight, waiting) = {
         let open = handles.find(rep).ok_or_else(|| ENDED.to_owned())?;
-        (open.place(using)?, open.in_flight.clone())
+        (open.place(using)?, open.in_flight.clone(), open.waiting.clone())
     };
     let ended = || handles.find(rep).is_none();
-    let turn = in_flight.acquire_owned().await.map_err(|_| ENDED.to_owned())?;
+    let turn = match in_flight.clone().try_acquire_owned() {
+        Ok(turn) => turn,
+        Err(_) => {
+            let _place = Waiting::join(&waiting)?;
+            in_flight.acquire_owned().await.map_err(|_| ENDED.to_owned())?
+        }
+    };
     if ended() {
         return Err(ENDED.to_owned());
     }

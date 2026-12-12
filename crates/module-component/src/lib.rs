@@ -51,7 +51,7 @@ pub use http::{HeaderName, HeaderValue};
 mod state;
 
 pub use state::{
-    BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore,
+    BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, WAITING_PER_CALL,
     Swap, VALUE_BYTES, WRITES_PER_CALL, capabilities_of, check_key, check_value_size,
 };
 
