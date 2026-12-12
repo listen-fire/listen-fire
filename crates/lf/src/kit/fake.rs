@@ -235,6 +235,7 @@ mod tests {
             slow_down: None,
             connect_with: None,
             settings: vec![],
+            state: vec![],
         }
     }
 

@@ -205,9 +205,33 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     };
     secrets.store().replace(name, &next).await?;
     let replaced_state_id: Option<String> = replaced.into_inner();
-    let _ = replaced_state_id;
     let recorded = if credential.binding == Binding::Legacy { "; its binding is now recorded" } else { "" };
     prompter.print(&format!("updated {name} ({}, credential {}){recorded}", credential.external, declaration.name));
+    match replaced_state_id {
+        Some(old) => forget_state(project, &old, name),
+        None => Ok(()),
+    }
+}
+
+/// The module state a credential no longer reaches goes with it: an account's state is no use to its next sign-in.
+/// The entry is already changed when this runs, so a failure names what is left and how to remove it.
+#[cfg(feature = "wasm")]
+fn forget_state(project: &Project, state_id: &str, name: &str) -> Result<(), EntryError> {
+    use crate::backend::StoreSpec;
+    let left = |why: String| EntryError::from(format!("{name}'s module state {state_id} could not be deleted ({why}): listen-fire modules state delete {state_id}"));
+    let spec = StoreSpec::of_command(None, project, None, &process_env()).map_err(left)?;
+    match &spec {
+        // A store module keeps no module state, and a database nobody wrote has none to delete.
+        StoreSpec::Module { .. } => Ok(()),
+        StoreSpec::Sqlite(path) if !path.exists() => Ok(()),
+        StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. } => {
+            crate::module_state::ModuleStateStore::open(&spec).and_then(|store| store.delete_state(state_id)).map(|_| ()).map_err(left)
+        }
+    }
+}
+
+#[cfg(not(feature = "wasm"))]
+fn forget_state(_project: &Project, _state_id: &str, _name: &str) -> Result<(), EntryError> {
     Ok(())
 }
 
@@ -235,7 +259,10 @@ pub async fn delete_credential(project: &Project, name: &str, prompter: &mut Pro
     }
     secrets.store().delete(name).await?;
     prompter.print(&format!("deleted {name} ({})", credential.external));
-    Ok(())
+    match credential.state_id() {
+        Some(id) => forget_state(project, id, name),
+        None => Ok(()),
+    }
 }
 
 /// A credential `list` shows: its line, and the same facts as JSON. Never a value.

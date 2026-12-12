@@ -255,7 +255,8 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), Stop> {
         ]);
     }
     tool.must(&connect.iter().map(String::as_str).collect::<Vec<_>>(), &[]).await?;
-    credential_added(tool, facts, &proxy).await
+    credential_added(tool, facts, &proxy).await?;
+    seed_state(tool, facts)
 }
 
 /// The module's declared settings, each given on the command line put in place of the declared one of its name.
@@ -276,7 +277,32 @@ pub async fn set_up_without_vendor(tool: &Tool, facts: &Facts, given: &[(String,
     }
     tool.must(&connect.iter().map(String::as_str).collect::<Vec<_>>(), &[]).await?;
     let Some(credential) = &facts.credential else { return Ok(()) };
-    tool.must(&credential_add(facts, credential).iter().map(String::as_str).collect::<Vec<_>>(), &credential.answers).await.map(|_| ())
+    tool.must(&credential_add(facts, credential).iter().map(String::as_str).collect::<Vec<_>>(), &credential.answers).await?;
+    seed_state(tool, facts)
+}
+
+/// What `lf.kit.state` says the test credential's state holds before the tests start.
+pub fn seed_state(tool: &Tool, facts: &Facts) -> Result<(), Stop> {
+    use module_component::{StateAt, StateStore};
+
+    if facts.state.is_empty() {
+        return Ok(());
+    }
+    let secrets = tool.secrets_file();
+    let text = std::fs::read_to_string(&secrets).map_err(|e| Stop::Kit(format!("cannot read {}: {e}", secrets.display())))?;
+    let entries: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| Stop::Kit(format!("{} is not YAML: {e}", secrets.display())))?;
+    let state_id = entries
+        .get(CREDENTIAL)
+        .and_then(|entry| entry.get(crate::secrets::STATE_ID_FIELD))
+        .and_then(serde_yaml::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| Stop::Kit(format!("lf.kit.state needs the credential {CREDENTIAL} to have a state id, and it has none: does the module declare lf.capabilities [\"state\"]?")))?;
+    let at = StateAt { state_id: state_id.to_string(), module: facts.module.clone() };
+    let store = crate::module_state::ModuleStateStore::open(&crate::backend::StoreSpec::Sqlite(tool.dir().join(".lf").join("state.db"))).map_err(Stop::Kit)?;
+    for (key, value) in &facts.state {
+        store.set(&at, key, &value.to_string()).map_err(|why| Stop::Kit(format!("lf.kit.state \"{key}\": {why}")))?;
+    }
+    Ok(())
 }
 
 fn credential_add(facts: &Facts, credential: &CredentialFacts) -> Vec<String> {
@@ -307,7 +333,8 @@ const CREDENTIAL_REQUIRED: &str = "lf.kit.credential is required: { \"answers\":
 /// A fresh fake never issued the tokens an earlier fake did, so a module that signs in with OAuth signs in again on each one; `proxy` already points at it.
 pub async fn signed_in_again(tool: &Tool, facts: &Facts, proxy: &str) -> Result<(), Stop> {
     tool.must(&["credential", "delete", CREDENTIAL], &[]).await?;
-    credential_added(tool, facts, proxy).await
+    credential_added(tool, facts, proxy).await?;
+    seed_state(tool, facts)
 }
 
 pub struct LiveSetup<'a> {
@@ -488,6 +515,25 @@ mod tests {
         let told = |variable: &str| command.as_std().get_envs().find(|(name, _)| *name == variable).and_then(|(_, value)| value).map(|v| v.to_string_lossy().into_owned());
         assert_eq!(told(crate::externals::KIT_MODULE_ENV), Some("@acme/weather=/work/weather".to_string()));
         assert_eq!(told(crate::externals::KIT_PROJECT_ENV), Some(tool.dir().display().to_string()));
+    }
+
+    #[test]
+    fn seeded_state_is_what_the_store_then_answers_for_the_test_credentials_state_id() {
+        use module_component::{StateAt, StateStore};
+        let facts = crate::kit::facts::facts_of(crate::kit::facts::Declared {
+            module: "@acme/keeps",
+            folder: std::path::Path::new("/work/keeps"),
+            package: &serde_json::json!({ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] }, "state": { "granted/a": { "name": "A" }, "count": 3 } } } }),
+        })
+        .unwrap();
+        let tool = Tool::in_temp_project(&facts).unwrap_or_else(|_| panic!("no project"));
+        std::fs::create_dir_all(tool.dir().join(".lf")).unwrap();
+        std::fs::write(tool.secrets_file(), format!("{CREDENTIAL}:\n  external: keeps\n  lf_state_id: 9b1f0c2e-0000-4000-8000-000000000001\n")).unwrap();
+        seed_state(&tool, &facts).unwrap_or_else(|_| panic!("seeding failed"));
+        let store = crate::module_state::ModuleStateStore::open(&crate::backend::StoreSpec::Sqlite(tool.dir().join(".lf").join("state.db"))).unwrap();
+        let at = StateAt { state_id: "9b1f0c2e-0000-4000-8000-000000000001".into(), module: "@acme/keeps".into() };
+        assert_eq!(store.get(&at, "granted/a").unwrap().as_deref(), Some(r#"{"name":"A"}"#));
+        assert_eq!(store.get(&at, "count").unwrap().as_deref(), Some("3"));
     }
 
     #[cfg(unix)]

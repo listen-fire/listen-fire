@@ -24,6 +24,8 @@ pub struct Facts {
     /// Written after `using kit_test` in the generated program.
     pub connect_with: Option<String>,
     pub settings: Vec<(String, String)>,
+    /// Module state the test credential's state already holds when the tests start; keys in sorted order (the parser keeps no insertion order).
+    pub state: Vec<(String, Value)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -89,7 +91,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -197,6 +199,12 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         Some(_) => return Err("lf.kit.settings must be an object".into()),
     };
 
+    let state = match kit.get("state") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => map.iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+        Some(_) => return Err("lf.kit.state must be an object of keys and their JSON values".into()),
+    };
+
     Ok(Facts {
         module: module.to_string(),
         folder: folder.to_path_buf(),
@@ -212,6 +220,7 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         slow_down,
         connect_with: text_of(kit.get("connectWith"), "lf.kit.connectWith")?,
         settings,
+        state,
     })
 }
 
@@ -304,6 +313,16 @@ mod tests {
         assert_eq!(facts.slow_down, Some(SlowDownAnswer { status: 429, headers: vec![("Retry-After".into(), "{seconds}".into())], body: String::new(), wait_seconds: Some(30.0) }));
         assert_eq!(facts.connect_with.as_deref(), Some("{ base: \"Pipeline Tracker\" }"));
         assert_eq!(facts.settings, vec![("name".to_string(), "value".to_string())]);
+    }
+
+    #[test]
+    fn kit_state_is_an_object_of_keys_and_json_values() {
+        let with = |state: &str| folder_with(&format!(r#"{{ "name": "@lf/k", "lf": {{ "kit": {{ "state": {state} }} }} }}"#));
+        let dir = with(r#"{ "granted/a": { "name": "A" } }"#);
+        let facts = facts_in("@lf/k", &dir).unwrap();
+        assert_eq!(facts.state, vec![("granted/a".to_string(), serde_json::json!({ "name": "A" }))]);
+        let dir = with("[]");
+        assert_eq!(facts_in("@lf/k", &dir).err().unwrap(), "lf.kit.state must be an object of keys and their JSON values");
     }
 
     #[test]

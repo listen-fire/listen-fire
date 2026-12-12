@@ -41,10 +41,111 @@ pub async fn run(project: &Project, rest: &[String], json: bool) -> Result<i32, 
             println!("{}", if json { summary.to_json() } else { summary.to_text() });
             Ok(0)
         }
+        [state, list] if state == "state" && list == "list" => module_state_commands::list(project, None, json),
+        [state, list, which] if state == "state" && list == "list" => module_state_commands::list(project, Some(which), json),
+        [state, delete, id] if state == "state" && delete == "delete" => module_state_commands::delete(project, id),
         _ => {
-            eprintln!("usage: listen-fire modules [--json]\n       listen-fire modules show <module or module folder> [--json]\n       listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
+            eprintln!("usage: listen-fire modules [--json]\n       listen-fire modules show <module or module folder> [--json]\n       listen-fire modules state list [<credential or state id>] [--json]\n       listen-fire modules state delete <state id>\n       listen-fire modules test <module folder> [--setting <name>=<value>]... [--live [--vendor-url <url>] [--connect-with <text>]] [--json]");
             Ok(2)
         }
+    }
+}
+
+/// What a module keeps for a credential (`modules state list`, `modules state delete`).
+#[cfg(feature = "wasm")]
+mod module_state_commands {
+    use crate::backend::StoreSpec;
+    use crate::connect::process_env;
+    use crate::json::{Js, Obj};
+    use crate::module_state::ModuleStateStore;
+    use crate::obj;
+    use crate::project::Project;
+    use crate::secrets::Secrets;
+
+    fn count(n: u64) -> Js {
+        Js::Num(serde_json::Number::from(n))
+    }
+
+    pub fn list(project: &Project, which: Option<&String>, json: bool) -> Result<i32, String> {
+        let env = process_env();
+        let secrets = Secrets::open(project, &env)?;
+        let store = ModuleStateStore::open_reading(&StoreSpec::of_command(None, project, None, &env)?)?;
+        match which {
+            None => {
+                let states = store.states()?;
+                if json {
+                    let listed = states.iter().map(|state| {
+                        let reached = reached_by(&secrets, &state.state_id);
+                        Js::Obj(obj! {
+                            "stateId" => Js::str(&state.state_id),
+                            "module" => Js::str(&state.module),
+                            "credential" => if reached.is_empty() { Js::Null } else { Js::str(reached.join(", ")) },
+                            "keys" => count(state.keys),
+                            "bytes" => count(state.bytes),
+                        })
+                    });
+                    println!("{}", Js::Obj(obj! { "states" => Js::Arr(listed.collect()) }).to_json());
+                } else if states.is_empty() {
+                    println!("no module state is kept here");
+                } else {
+                    for state in &states {
+                        let reached = reached_by(&secrets, &state.state_id);
+                        let by = if reached.is_empty() { "no credential reaches it".to_string() } else { reached.join(", ") };
+                        println!("{}  {}  {by}  {} keys, {} bytes", state.state_id, state.module, state.keys, state.bytes);
+                    }
+                }
+            }
+            Some(which) => {
+                let id = match secrets.credentials().iter().find(|credential| &credential.name == which) {
+                    Some(credential) => credential.state_id().ok_or_else(|| format!("credential \"{which}\" has no state id, so it keeps no module state"))?.to_string(),
+                    None => which.clone(),
+                };
+                let entries = store.entries_of(&id)?;
+                if json {
+                    let listed = entries.iter().map(|(module, entry)| -> Result<Js, String> {
+                        let value = Js::parse(entry.value.as_bytes()).map_err(|e| format!("the value of \"{}\" is not JSON: {e}", entry.key))?;
+                        Ok(Js::Obj(Obj::from_iter([("module".to_string(), Js::str(module)), ("key".to_string(), Js::str(&entry.key)), ("value".to_string(), value)])))
+                    });
+                    println!("{}", Js::Obj(obj! { "entries" => Js::Arr(listed.collect::<Result<_, _>>()?) }).to_json());
+                } else {
+                    for (module, entry) in &entries {
+                        println!("{module}  {}  {}", entry.key, entry.value);
+                    }
+                }
+            }
+        }
+        Ok(0)
+    }
+
+    pub fn delete(project: &Project, id: &str) -> Result<i32, String> {
+        let spec = StoreSpec::of_command(None, project, None, &process_env())?;
+        let deleted = match &spec {
+            // A database nobody wrote has nothing to delete, and opening it would create it.
+            StoreSpec::Sqlite(path) if !path.exists() => 0,
+            StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. } | StoreSpec::Module { .. } => ModuleStateStore::open(&spec)?.delete_state(id)?,
+        };
+        println!("deleted the module state {id} ({deleted} keys)");
+        Ok(0)
+    }
+
+    fn reached_by(secrets: &Secrets, state_id: &str) -> Vec<String> {
+        secrets.credentials().iter().filter(|credential| credential.state_id() == Some(state_id)).map(|credential| credential.name.clone()).collect()
+    }
+}
+
+/// A build without WebAssembly support keeps no module state to show.
+#[cfg(not(feature = "wasm"))]
+mod module_state_commands {
+    use crate::project::Project;
+
+    const WITHOUT: &str = "this listen-fire was built without WebAssembly support, so it keeps no module state";
+
+    pub fn list(_project: &Project, _which: Option<&String>, _json: bool) -> Result<i32, String> {
+        Err(WITHOUT.into())
+    }
+
+    pub fn delete(_project: &Project, _id: &str) -> Result<i32, String> {
+        Err(WITHOUT.into())
     }
 }
 
