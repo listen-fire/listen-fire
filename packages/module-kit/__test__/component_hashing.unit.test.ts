@@ -23,6 +23,7 @@ const ctx = moduleContext({
   log: { debug: quiet, info: quiet, warn: quiet, error: quiet },
   files: refusingFiles('no files here'),
   kv: refusingKv('no kv here'),
+  validateResults: true,
 });
 
 const KEY = 'clé secrète';
