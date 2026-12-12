@@ -11,7 +11,10 @@
 
 import { z } from 'zod';
 
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
+import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
+
+import packageJson from './package.json';
 
 export const DEALROOM_DEFAULT_BASE_URL = 'https://api.dealroom.co/api/v1';
 
@@ -355,7 +358,11 @@ export class DealroomApiError extends Error {
     readonly path: string,
     readonly body: string,
   ) {
-    super(`Dealroom API ${status} on ${method} ${path}${body ? `: ${body}` : ''}`);
+    super(
+      status === 401
+        ? `Dealroom refused the API key (401 on ${method} ${path}): check the API key of the @lf/dealroom credential.`
+        : `Dealroom API ${status} on ${method} ${path}${body ? `: ${body}` : ''}`,
+    );
     this.name = 'DealroomApiError';
   }
 }
@@ -378,18 +385,20 @@ export class DealroomOffsetCapError extends Error {
   }
 }
 
-/** How many times a 429 is honoured before the failure surfaces. */
-const RATE_LIMIT_RETRIES = 3;
-/** The wait when a 429 names no `Retry-After`. */
+/** The wait before a rate limited request is sent again when Dealroom names no `Retry-After`. */
 const RATE_LIMIT_FALLBACK_MS = 1_000;
-/** Anything longer than this is a wait the run should not spend. */
-const RATE_LIMIT_MAX_MS = 30_000;
+/** The most all waiting on one request may add up to; a longer ask from Dealroom fails the call. */
+const RETRY_BUDGET_MS = 90_000;
 
-function retryAfterMs(response: Response): number {
-  const header = response.headers.get('retry-after');
-  const seconds = header === null ? Number.NaN : Number(header);
-  if (!Number.isFinite(seconds)) return RATE_LIMIT_FALLBACK_MS;
-  return Math.min(Math.max(seconds, 0) * 1000, RATE_LIMIT_MAX_MS);
+/** Dealroom answers 503 for a spent allowance, which a retry inside the run does not fix. */
+const mayRetry: NonNullable<Parameters<typeof retryingFetch>[1]>['mayRetry'] = (failure) =>
+  !(failure.kind === 'status' && failure.status === 503);
+
+/** `Basic` credentials from the key as the username and a blank password. The
+ *  key is encoded as UTF-8 first, since `btoa` takes only one byte a character. */
+export function dealroomBasicAuthorization(apiKey: string): string {
+  const bytes = new TextEncoder().encode(`${apiKey}:`);
+  return `Basic ${btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))}`;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -420,20 +429,32 @@ export class DealroomApiClient {
   private readonly apiKey: string;
   /** Called unbound: a host's fetch may be the global one, which wants no receiver. */
   private readonly send: typeof fetch;
-  private readonly log: Pick<ModuleLog, 'warn'>;
   private readonly pacer: DealroomPacer;
 
   constructor(input: DealroomCredentials & { fetch: typeof fetch; log: Pick<ModuleLog, 'warn'>; pacer?: DealroomPacer }) {
     this.base = (input.baseUrl ?? DEALROOM_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.apiKey = input.apiKey;
-    this.send = input.fetch;
-    this.log = input.log;
     this.pacer = input.pacer ?? dealroomPacerFor(input.apiKey);
+    // Every attempt waits for its pacing slot, so a retry is paced like a first
+    // try. A 429 and a 5xx other than 503, and a lost connection, are sent again
+    // as far as the budget allows; every request here only reads, so any may be
+    // sent again. The wait on a 429 is Dealroom's `Retry-After`, else 1 s.
+    const paced: typeof fetch = async (target, init) => {
+      await this.pace();
+      return input.fetch(target, init);
+    };
+    this.send = retryingFetch(paced, {
+      declared: declaredRequests(packageJson),
+      mayRetry,
+      rateLimitWaitMs: RATE_LIMIT_FALLBACK_MS,
+      budgetMs: RETRY_BUDGET_MS,
+      onRetry: (note) => input.log.warn(`[dealroom] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
+    });
   }
 
   /** Dealroom's only scheme: the key as the Basic username, blank password. */
   private authorization(): string {
-    return `Basic ${Buffer.from(`${this.apiKey}:`).toString('base64')}`;
+    return dealroomBasicAuthorization(this.apiKey);
   }
 
   /**
@@ -467,45 +488,32 @@ export class DealroomApiClient {
     };
     if (input.body !== undefined) headers['Content-Type'] = 'application/json';
 
-    for (let attempt = 0; ; attempt++) {
-      await this.pace();
-      const send = this.send;
-      const response = await send(url, {
-        method: input.method,
-        headers,
-        ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
-      });
+    const response = await this.send(url, {
+      method: input.method,
+      headers,
+      ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+    });
 
-      if (response.status === 429 && attempt < RATE_LIMIT_RETRIES) {
-        const waitMs = retryAfterMs(response);
-        this.log.warn(
-          `[dealroom] rate limited on ${input.method} ${input.path}; waiting ${waitMs}ms`,
-        );
-        await sleep(waitMs);
-        continue;
-      }
-
-      // 503 is Dealroom's own "requests limit exceeded" — a quota, not an
-      // outage, and not something a retry inside this run fixes. Say which it
-      // is rather than letting it read as a generic server error.
-      if (response.status === 503) {
-        throw new DealroomApiError(
-          503,
-          input.method,
-          input.path,
-          'Dealroom request limit exceeded — this API key has spent its allowance.',
-        );
-      }
-
-      if (response.status >= 400) {
-        const body = await response.text().catch(() => '');
-        throw new DealroomApiError(response.status, input.method, input.path, body);
-      }
-
-      const text = await response.text();
-      const payload: unknown = text === '' ? null : JSON.parse(text);
-      return input.schema.parse(payload);
+    // 503 is Dealroom's own "requests limit exceeded" — a quota, not an
+    // outage, and not something a retry inside this run fixes. Say which it
+    // is rather than letting it read as a generic server error.
+    if (response.status === 503) {
+      throw new DealroomApiError(
+        503,
+        input.method,
+        input.path,
+        'Dealroom request limit exceeded — this API key has spent its allowance.',
+      );
     }
+
+    if (response.status >= 400) {
+      const body = await response.text().catch(() => '');
+      throw new DealroomApiError(response.status, input.method, input.path, body);
+    }
+
+    const text = await response.text();
+    const payload: unknown = text === '' ? null : JSON.parse(text);
+    return input.schema.parse(payload);
   }
 
   private searchBody(input: DealroomSearchRequest): Record<string, unknown> {
