@@ -160,6 +160,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (17, include_str!("pg_store_schema_17.sql")),
     (18, include_str!("pg_store_schema_18.sql")),
     (19, include_str!("pg_store_schema_19.sql")),
+    (20, include_str!("pg_store_schema_20.sql")),
 ];
 
 /// The advisory lock the migrations run under: "lf-store" as a number.

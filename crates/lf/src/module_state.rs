@@ -1,0 +1,996 @@
+//! Module state in the project's database: the keys and JSON values a module
+//! keeps, named by a credential's state id and the module's package, with the
+//! limits that keep one module from filling the database. Two tables, the
+//! same in SQLite (`.lf/state.db`) and Postgres (`lf`, migration 20):
+//!
+//!   module_state        one row per key, in the order keys were first written
+//!   module_state_usage  one row per state: its key count, its bytes (keys
+//!                       plus values) and the place the next new key takes
+//!
+//! Every write is one transaction that reads the state's usage row, checks
+//! every limit against the totals the write would leave, then writes the key
+//! and the usage row together, so the usage row is always what the keys add up
+//! to. Every query takes its values as bound parameters.
+
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+
+use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use serde_json::Value;
+
+use crate::backend::StoreSpec;
+
+const MAX_KEY_BYTES: usize = 512;
+const MAX_VALUE_BYTES: usize = 262_144;
+/// A page stops after the entry that passes this many bytes.
+const PAGE_BYTES: usize = 1_048_576;
+/// Rows read from the database at a time while a page fills.
+const PAGE_BATCH: usize = 256;
+/// Deeper than this reads as not JSON: the parser recurses, and a value of
+/// 256 KiB of `[` would otherwise end the process.
+const MAX_DEPTH: usize = 512;
+/// A SQLite state file has one tenant.
+const LOCAL_TENANT: &str = "local";
+
+/// The three totals a state, a module and a tenant may hold. The defaults are
+/// the design's; a test opens a store with lower ones.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub state_keys: u64,
+    pub state_bytes: u64,
+    pub module_bytes: u64,
+    pub tenant_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { state_keys: 10_000, state_bytes: 16_777_216, module_bytes: 67_108_864, tenant_bytes: 268_435_456 }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StateSummary {
+    pub state_id: String,
+    pub module: String,
+    pub keys: u64,
+    pub bytes: u64,
+}
+
+/// What a state's usage row holds.
+struct Usage {
+    keys: i64,
+    bytes: i64,
+    next_place: i64,
+}
+
+impl Usage {
+    const EMPTY: Usage = Usage { keys: 0, bytes: 0, next_place: 1 };
+}
+
+/// One stored entry and where it sits in the list order.
+struct Placed {
+    place: i64,
+    entry: StateEntry,
+}
+
+/// The rows of one tenant inside one transaction: the only thing that differs
+/// between the databases, so the limits and the list order are written once.
+trait Rows {
+    /// The state's usage row; the Postgres one is locked until the transaction ends.
+    fn usage(&self, at: &StateAt) -> Result<Usage, String>;
+    fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), String>;
+    fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, String>;
+    /// Writes the key; a key already there keeps the place it has.
+    fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), String>;
+    fn remove(&self, at: &StateAt, key: &str) -> Result<bool, String>;
+    fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, String>;
+    fn module_bytes(&self, module: &str) -> Result<i64, String>;
+    fn tenant_bytes(&self) -> Result<i64, String>;
+    fn states(&self) -> Result<Vec<StateSummary>, String>;
+    fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String>;
+    fn delete_state(&self, state_id: &str) -> Result<u64, String>;
+}
+
+struct Matching<'a> {
+    prefix: &'a str,
+    after: i64,
+    limit: usize,
+}
+
+enum Mode {
+    Read,
+    Write,
+}
+
+enum Backend {
+    /// A state file that does not exist: every read finds nothing.
+    Nothing,
+    Sqlite(Mutex<Connection>),
+    #[cfg(feature = "postgres")]
+    Postgres { client: Mutex<tokio_postgres::Client>, tenant: String },
+}
+
+pub struct ModuleStateStore {
+    backend: Backend,
+    limits: Limits,
+}
+
+impl ModuleStateStore {
+    pub fn open(spec: &StoreSpec) -> Result<ModuleStateStore, String> {
+        ModuleStateStore::open_with_limits(spec, Limits::default())
+    }
+
+    pub fn open_with_limits(spec: &StoreSpec, limits: Limits) -> Result<ModuleStateStore, String> {
+        let backend = match spec {
+            StoreSpec::Sqlite(path) => {
+                let db = Connection::open(path).map_err(sqlite_failed)?;
+                db.execute_batch("pragma journal_mode = wal; pragma busy_timeout = 5000;").map_err(sqlite_failed)?;
+                db.execute_batch(SQLITE_SCHEMA).map_err(sqlite_failed)?;
+                Backend::Sqlite(Mutex::new(db))
+            }
+            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant)?,
+            StoreSpec::Module { name, .. } => return Err(format!("the store module \"{name}\" keeps no module state")),
+        };
+        Ok(ModuleStateStore { backend, limits })
+    }
+
+    /// As `open`, but for a command that only looks: a SQLite file that does
+    /// not exist reads as empty and is not created, and nothing is written.
+    pub fn open_reading(spec: &StoreSpec) -> Result<ModuleStateStore, String> {
+        let backend = match spec {
+            StoreSpec::Sqlite(path) if !path.exists() => Backend::Nothing,
+            StoreSpec::Sqlite(path) => {
+                let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(sqlite_failed)?;
+                db.busy_timeout(std::time::Duration::from_millis(5000)).map_err(sqlite_failed)?;
+                // A state file written before module state has no tables.
+                let present = db
+                    .query_row("select 1 from sqlite_master where type = 'table' and name = 'module_state_usage'", [], |_| Ok(()))
+                    .optional()
+                    .map_err(sqlite_failed)?
+                    .is_some();
+                if present { Backend::Sqlite(Mutex::new(db)) } else { Backend::Nothing }
+            }
+            StoreSpec::Postgres { .. } | StoreSpec::Module { .. } => return ModuleStateStore::open(spec),
+        };
+        Ok(ModuleStateStore { backend, limits: Limits::default() })
+    }
+
+    #[cfg(feature = "postgres")]
+    fn connect_postgres(url: &str, tenant: &str) -> Result<Backend, String> {
+        let client = crate::pg_store::connect_client(url).map_err(|e| e.to_string())?;
+        let present = crate::pg_store::block_on(client.query_opt("select to_regclass('lf.module_state_usage')::text", &[])).map_err(|e| crate::pg_store::failed(e).to_string())?;
+        let ready = present.is_some_and(|row| row.get::<_, Option<String>>(0).is_some());
+        if !ready {
+            return Err("this database's lf schema has no module state tables: set the store up with `listen-fire connect @lf/postgres-store` (it creates and migrates the schema)".into());
+        }
+        Ok(Backend::Postgres { client: Mutex::new(client), tenant: tenant.to_string() })
+    }
+
+    #[cfg(not(feature = "postgres"))]
+    fn connect_postgres(_url: &str, _tenant: &str) -> Result<Backend, String> {
+        Err("this listen-fire was built without the `postgres` feature, so it cannot keep module state in Postgres".into())
+    }
+
+    /// Every state of this tenant that holds a key.
+    pub fn states(&self) -> Result<Vec<StateSummary>, String> {
+        self.within(Mode::Read, |rows| rows.states())
+    }
+
+    /// The entries of one state, each with the module that holds it, in list order.
+    pub fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String> {
+        self.within(Mode::Read, |rows| rows.entries_of(state_id))
+    }
+
+    /// Deletes the state in every module and every tenant; the entries deleted.
+    pub fn delete_state(&self, state_id: &str) -> Result<u64, String> {
+        self.within(Mode::Write, |rows| rows.delete_state(state_id))
+    }
+
+    fn within<T>(&self, mode: Mode, work: impl FnOnce(&dyn Rows) -> Result<T, String>) -> Result<T, String> {
+        match &self.backend {
+            Backend::Nothing => work(&NoRows),
+            Backend::Sqlite(db) => {
+                let mut db = lock(db);
+                let behavior = match mode {
+                    Mode::Read => TransactionBehavior::Deferred,
+                    Mode::Write => TransactionBehavior::Immediate,
+                };
+                let tx = db.transaction_with_behavior(behavior).map_err(sqlite_failed)?;
+                let done = work(&SqliteRows { db: &tx });
+                match done {
+                    Ok(value) => tx.commit().map(|()| value).map_err(sqlite_failed),
+                    Err(error) => Err(error),
+                }
+            }
+            #[cfg(feature = "postgres")]
+            Backend::Postgres { client, tenant } => {
+                let client = lock(client);
+                pg::run(&client, "begin")?;
+                let done = work(&pg::PgRows { client: &client, tenant });
+                match done {
+                    Ok(value) => pg::run(&client, "commit").map(|()| value),
+                    Err(error) => {
+                        let _ = pg::run(&client, "rollback");
+                        Err(error)
+                    }
+                }
+            }
+        }
+    }
+
+    fn write(&self, at: &StateAt, change: Write<'_>) -> Result<bool, String> {
+        check_key(change.key)?;
+        if let Some(value) = change.value {
+            check_value(change.key, value)?;
+        }
+        self.within(Mode::Write, |rows| {
+            let current = rows.value(at, change.key)?;
+            if let Some(guard) = change.only_if {
+                let found = match (&current, guard) {
+                    (None, None) => true,
+                    (Some(stored), Some(expected)) => same_json(stored, expected),
+                    (None, Some(_)) | (Some(_), None) => false,
+                };
+                if !found {
+                    return Ok(false);
+                }
+            }
+            let mut usage = rows.usage(at)?;
+            let Some(value) = change.value else {
+                // A delete frees what the key held; deleting what was never written changes nothing.
+                if let Some(old) = current {
+                    rows.remove(at, change.key)?;
+                    usage.keys -= 1;
+                    usage.bytes -= entry_bytes(change.key, &old);
+                    rows.save_usage(at, &usage)?;
+                }
+                return Ok(true);
+            };
+            let place = if current.is_some() { 0 } else { usage.next_place };
+            let (keys, bytes) = match &current {
+                Some(old) => (usage.keys, usage.bytes - entry_bytes(change.key, old) + entry_bytes(change.key, value)),
+                None => (usage.keys + 1, usage.bytes + entry_bytes(change.key, value)),
+            };
+            self.check_totals(rows, at, Totals { keys, bytes, was: usage.bytes })?;
+            rows.upsert(at, change.key, value, place)?;
+            usage.keys = keys;
+            usage.bytes = bytes;
+            if current.is_none() {
+                usage.next_place += 1;
+            }
+            rows.save_usage(at, &usage)?;
+            Ok(true)
+        })
+    }
+
+    fn check_totals(&self, rows: &dyn Rows, at: &StateAt, totals: Totals) -> Result<(), String> {
+        let Limits { state_keys, state_bytes, module_bytes, tenant_bytes } = self.limits;
+        let (keys, bytes) = (totals.keys, totals.bytes);
+        if keys > i64::try_from(state_keys).unwrap_or(i64::MAX) || bytes > i64::try_from(state_bytes).unwrap_or(i64::MAX) {
+            return Err(format!(
+                "this credential's state for {} would hold {keys} keys and {bytes} bytes; one state may hold {state_keys} keys and {state_bytes} bytes",
+                at.module
+            ));
+        }
+        let grown = bytes - totals.was;
+        let module = rows.module_bytes(&at.module)? + grown;
+        if module > i64::try_from(module_bytes).unwrap_or(i64::MAX) {
+            return Err(format!("{} would hold {module} bytes of this tenant's module state; one module may hold {module_bytes}", at.module));
+        }
+        let tenant = rows.tenant_bytes()? + grown;
+        if tenant > i64::try_from(tenant_bytes).unwrap_or(i64::MAX) {
+            return Err(format!("this tenant's module state would hold {tenant} bytes; it may hold {tenant_bytes}"));
+        }
+        Ok(())
+    }
+}
+
+/// What a state would hold after a write, and what it held before.
+struct Totals {
+    keys: i64,
+    bytes: i64,
+    was: i64,
+}
+
+/// One change: `value` none deletes; `only_if` some is a compare, holding
+/// what the key must hold (none: it must be unset).
+struct Write<'a> {
+    key: &'a str,
+    value: Option<&'a str>,
+    only_if: Option<Option<&'a str>>,
+}
+
+fn entry_bytes(key: &str, value: &str) -> i64 {
+    i64::try_from(key.len() + value.len()).unwrap_or(i64::MAX)
+}
+
+fn check_key(key: &str) -> Result<(), String> {
+    match key.len() {
+        1..=MAX_KEY_BYTES => Ok(()),
+        n => Err(format!("a module state key is 1 to {MAX_KEY_BYTES} bytes; this one is {n}")),
+    }
+}
+
+fn check_value(key: &str, value: &str) -> Result<(), String> {
+    if value.len() > MAX_VALUE_BYTES {
+        return Err(format!("the value of \"{key}\" is {} bytes; a module state value may be at most {MAX_VALUE_BYTES} bytes", value.len()));
+    }
+    parse(value).map(|_| ()).ok_or_else(|| format!("the value of \"{key}\" is not JSON"))
+}
+
+fn parse(text: &str) -> Option<Value> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if in_string {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                (false, _) => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return None;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    serde_json::from_str(text).ok()
+}
+
+/// Whether two JSON texts hold the same value, as the module kit's
+/// `sameJsonValue` judges it: objects are equal whatever the order of their
+/// keys, and numbers are the doubles they read as (`1.0` is `1`, `-0` is `0`).
+pub fn same_json(stored: &str, expected: &str) -> bool {
+    match (parse(stored), parse(expected)) {
+        (Some(stored), Some(expected)) => same_value(&stored, &expected),
+        (None, _) | (_, None) => false,
+    }
+}
+
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b))),
+        (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_), _) => false,
+    }
+}
+
+impl StateStore for ModuleStateStore {
+    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+        check_key(key)?;
+        self.within(Mode::Read, |rows| rows.value(at, key))
+    }
+
+    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), String> {
+        self.write(at, Write { key, value: Some(value), only_if: None }).map(|_| ())
+    }
+
+    fn delete(&self, at: &StateAt, key: &str) -> Result<(), String> {
+        self.write(at, Write { key, value: None, only_if: None }).map(|_| ())
+    }
+
+    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String> {
+        let mut cursor = match after {
+            None => 0,
+            Some(text) => text.parse::<i64>().map_err(|_| format!("\"{text}\" is not a cursor this module state gave"))?,
+        };
+        self.within(Mode::Read, |rows| {
+            let mut entries = Vec::new();
+            let mut size = 0usize;
+            loop {
+                let batch = rows.after(at, Matching { prefix, after: cursor, limit: PAGE_BATCH })?;
+                let full = batch.len() == PAGE_BATCH;
+                let mut batch = batch.into_iter().peekable();
+                while let Some(Placed { place, entry }) = batch.next() {
+                    size += entry.key.len() + entry.value.len();
+                    entries.push(entry);
+                    cursor = place;
+                    if size > PAGE_BYTES {
+                        let more = match (batch.peek().is_some(), full) {
+                            (true, _) => true,
+                            (false, false) => false,
+                            (false, true) => !rows.after(at, Matching { prefix, after: cursor, limit: 1 })?.is_empty(),
+                        };
+                        return Ok(StatePage { entries, next: more.then(|| cursor.to_string()) });
+                    }
+                }
+                if !full {
+                    return Ok(StatePage { entries, next: None });
+                }
+            }
+        })
+    }
+
+    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String> {
+        self.write(at, Write { key: change.key, value: Some(change.value), only_if: Some(change.expected) })
+    }
+}
+
+static SLOT: RwLock<Option<Arc<ModuleStateStore>>> = RwLock::new(None);
+
+/// The store the project's session opened, for the calls that lend state;
+/// none until one is installed.
+pub fn slot() -> Option<Arc<ModuleStateStore>> {
+    SLOT.read().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+pub fn install(store: Arc<ModuleStateStore>) {
+    *SLOT.write().unwrap_or_else(|p| p.into_inner()) = Some(store);
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+// ── A state file that does not exist ───────────────────────────────────
+
+struct NoRows;
+
+impl Rows for NoRows {
+    fn usage(&self, _: &StateAt) -> Result<Usage, String> {
+        Ok(Usage::EMPTY)
+    }
+    fn save_usage(&self, _: &StateAt, _: &Usage) -> Result<(), String> {
+        Err(NOTHING_TO_WRITE.into())
+    }
+    fn value(&self, _: &StateAt, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn upsert(&self, _: &StateAt, _: &str, _: &str, _: i64) -> Result<(), String> {
+        Err(NOTHING_TO_WRITE.into())
+    }
+    fn remove(&self, _: &StateAt, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn after(&self, _: &StateAt, _: Matching<'_>) -> Result<Vec<Placed>, String> {
+        Ok(Vec::new())
+    }
+    fn module_bytes(&self, _: &str) -> Result<i64, String> {
+        Ok(0)
+    }
+    fn tenant_bytes(&self) -> Result<i64, String> {
+        Ok(0)
+    }
+    fn states(&self) -> Result<Vec<StateSummary>, String> {
+        Ok(Vec::new())
+    }
+    fn entries_of(&self, _: &str) -> Result<Vec<(String, StateEntry)>, String> {
+        Ok(Vec::new())
+    }
+    fn delete_state(&self, _: &str) -> Result<u64, String> {
+        Ok(0)
+    }
+}
+
+const NOTHING_TO_WRITE: &str = "this state file was opened to read only";
+
+// ── SQLite ─────────────────────────────────────────────────────────────
+
+const SQLITE_SCHEMA: &str = "
+create table if not exists module_state (
+  team_id text not null, state_id text not null, module text not null, key text not null,
+  value text not null, place integer not null,
+  primary key (team_id, state_id, module, key)
+);
+create index if not exists module_state_place on module_state (team_id, state_id, module, place);
+create table if not exists module_state_usage (
+  team_id text not null, state_id text not null, module text not null,
+  keys integer not null, bytes integer not null, next_place integer not null,
+  primary key (team_id, state_id, module)
+);";
+
+fn sqlite_failed(error: rusqlite::Error) -> String {
+    format!("the module state store failed: {error}")
+}
+
+struct SqliteRows<'a> {
+    db: &'a Connection,
+}
+
+impl Rows for SqliteRows<'_> {
+    fn usage(&self, at: &StateAt) -> Result<Usage, String> {
+        let found = self
+            .db
+            .query_row(
+                "select keys, bytes, next_place from module_state_usage where team_id = ?1 and state_id = ?2 and module = ?3",
+                rusqlite::params![LOCAL_TENANT, at.state_id, at.module],
+                |row| Ok(Usage { keys: row.get(0)?, bytes: row.get(1)?, next_place: row.get(2)? }),
+            )
+            .optional()
+            .map_err(sqlite_failed)?;
+        Ok(found.unwrap_or(Usage::EMPTY))
+    }
+
+    fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), String> {
+        self.db
+            .execute(
+                "insert into module_state_usage (team_id, state_id, module, keys, bytes, next_place) values (?1, ?2, ?3, ?4, ?5, ?6)
+                 on conflict (team_id, state_id, module) do update set keys = excluded.keys, bytes = excluded.bytes, next_place = excluded.next_place",
+                rusqlite::params![LOCAL_TENANT, at.state_id, at.module, usage.keys, usage.bytes, usage.next_place],
+            )
+            .map(|_| ())
+            .map_err(sqlite_failed)
+    }
+
+    fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "select value from module_state where team_id = ?1 and state_id = ?2 and module = ?3 and key = ?4",
+                rusqlite::params![LOCAL_TENANT, at.state_id, at.module, key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_failed)
+    }
+
+    fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), String> {
+        self.db
+            .execute(
+                "insert into module_state (team_id, state_id, module, key, value, place) values (?1, ?2, ?3, ?4, ?5, ?6)
+                 on conflict (team_id, state_id, module, key) do update set value = excluded.value",
+                rusqlite::params![LOCAL_TENANT, at.state_id, at.module, key, value, place],
+            )
+            .map(|_| ())
+            .map_err(sqlite_failed)
+    }
+
+    fn remove(&self, at: &StateAt, key: &str) -> Result<bool, String> {
+        self.db
+            .execute(
+                "delete from module_state where team_id = ?1 and state_id = ?2 and module = ?3 and key = ?4",
+                rusqlite::params![LOCAL_TENANT, at.state_id, at.module, key],
+            )
+            .map(|n| n > 0)
+            .map_err(sqlite_failed)
+    }
+
+    fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, String> {
+        let limit = i64::try_from(matching.limit).unwrap_or(i64::MAX);
+        let mut statement = self
+            .db
+            .prepare(
+                "select place, key, value from module_state
+                 where team_id = ?1 and state_id = ?2 and module = ?3 and place > ?4 and substr(key, 1, length(?5)) = ?5
+                 order by place limit ?6",
+            )
+            .map_err(sqlite_failed)?;
+        let rows = statement
+            .query_map(rusqlite::params![LOCAL_TENANT, at.state_id, at.module, matching.after, matching.prefix, limit], |row| {
+                Ok(Placed { place: row.get(0)?, entry: StateEntry { key: row.get(1)?, value: row.get(2)? } })
+            })
+            .map_err(sqlite_failed)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_failed)
+    }
+
+    fn module_bytes(&self, module: &str) -> Result<i64, String> {
+        self.db
+            .query_row(
+                "select coalesce(sum(bytes), 0) from module_state_usage where team_id = ?1 and module = ?2",
+                rusqlite::params![LOCAL_TENANT, module],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_failed)
+    }
+
+    fn tenant_bytes(&self) -> Result<i64, String> {
+        self.db
+            .query_row("select coalesce(sum(bytes), 0) from module_state_usage where team_id = ?1", rusqlite::params![LOCAL_TENANT], |row| row.get(0))
+            .map_err(sqlite_failed)
+    }
+
+    fn states(&self) -> Result<Vec<StateSummary>, String> {
+        let mut statement = self
+            .db
+            .prepare("select state_id, module, keys, bytes from module_state_usage where team_id = ?1 and keys > 0 order by state_id, module")
+            .map_err(sqlite_failed)?;
+        let rows = statement
+            .query_map(rusqlite::params![LOCAL_TENANT], |row| {
+                Ok(StateSummary { state_id: row.get(0)?, module: row.get(1)?, keys: row.get(2)?, bytes: row.get(3)? })
+            })
+            .map_err(sqlite_failed)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_failed)
+    }
+
+    fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String> {
+        let mut statement = self
+            .db
+            .prepare("select module, key, value from module_state where team_id = ?1 and state_id = ?2 order by module, place")
+            .map_err(sqlite_failed)?;
+        let rows = statement
+            .query_map(rusqlite::params![LOCAL_TENANT, state_id], |row| Ok((row.get(0)?, StateEntry { key: row.get(1)?, value: row.get(2)? })))
+            .map_err(sqlite_failed)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_failed)
+    }
+
+    fn delete_state(&self, state_id: &str) -> Result<u64, String> {
+        let deleted = self.db.execute("delete from module_state where state_id = ?1", rusqlite::params![state_id]).map_err(sqlite_failed)?;
+        self.db.execute("delete from module_state_usage where state_id = ?1", rusqlite::params![state_id]).map_err(sqlite_failed)?;
+        Ok(deleted as u64)
+    }
+}
+
+// ── Postgres ───────────────────────────────────────────────────────────
+
+#[cfg(feature = "postgres")]
+mod pg {
+    use tokio_postgres::types::ToSql;
+    use tokio_postgres::{Client, Row};
+
+    use super::{Matching, Placed, Rows, StateAt, StateEntry, StateSummary, Usage};
+    use crate::pg_store::{block_on, failed};
+
+    type Params<'a> = [&'a (dyn ToSql + Sync)];
+
+    pub(super) fn run(client: &Client, statement: &str) -> Result<(), String> {
+        block_on(client.batch_execute(statement)).map_err(|e| failed(e).to_string())
+    }
+
+    pub(super) struct PgRows<'a> {
+        pub client: &'a Client,
+        pub tenant: &'a str,
+    }
+
+    impl PgRows<'_> {
+        fn query(&self, sql: &str, params: &Params<'_>) -> Result<Vec<Row>, String> {
+            block_on(self.client.query(sql, params)).map_err(|e| failed(e).to_string())
+        }
+
+        fn execute(&self, sql: &str, params: &Params<'_>) -> Result<u64, String> {
+            block_on(self.client.execute(sql, params)).map_err(|e| failed(e).to_string())
+        }
+
+        fn sum(&self, sql: &str, params: &Params<'_>) -> Result<i64, String> {
+            Ok(self.query(sql, params)?.first().map_or(0, |row| row.get(0)))
+        }
+    }
+
+    impl Rows for PgRows<'_> {
+        fn usage(&self, at: &StateAt) -> Result<Usage, String> {
+            // The row exists before it is locked, so two first writes of one state take turns.
+            self.execute(
+                "insert into lf.module_state_usage (team_id, state_id, module, keys, bytes, next_place) values ($1::text::uuid, $2::text, $3::text, 0, 0, 1) on conflict do nothing",
+                &[&self.tenant, &at.state_id, &at.module],
+            )?;
+            let rows = self.query(
+                "select keys, bytes, next_place from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text for update",
+                &[&self.tenant, &at.state_id, &at.module],
+            )?;
+            Ok(rows.first().map_or(Usage::EMPTY, |row| Usage { keys: row.get(0), bytes: row.get(1), next_place: row.get(2) }))
+        }
+
+        fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), String> {
+            self.execute(
+                "insert into lf.module_state_usage (team_id, state_id, module, keys, bytes, next_place) values ($1::text::uuid, $2::text, $3::text, $4::int8, $5::int8, $6::int8)
+                 on conflict (team_id, state_id, module) do update set keys = excluded.keys, bytes = excluded.bytes, next_place = excluded.next_place",
+                &[&self.tenant, &at.state_id, &at.module, &usage.keys, &usage.bytes, &usage.next_place],
+            )
+            .map(|_| ())
+        }
+
+        fn value(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+            let rows = self.query(
+                "select value from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = $3::text and key = $4::text",
+                &[&self.tenant, &at.state_id, &at.module, &key],
+            )?;
+            Ok(rows.first().map(|row| row.get(0)))
+        }
+
+        fn upsert(&self, at: &StateAt, key: &str, value: &str, place: i64) -> Result<(), String> {
+            self.execute(
+                "insert into lf.module_state (team_id, state_id, module, key, value, place) values ($1::text::uuid, $2::text, $3::text, $4::text, $5::text, $6::int8)
+                 on conflict (team_id, state_id, module, key) do update set value = excluded.value",
+                &[&self.tenant, &at.state_id, &at.module, &key, &value, &place],
+            )
+            .map(|_| ())
+        }
+
+        fn remove(&self, at: &StateAt, key: &str) -> Result<bool, String> {
+            self.execute(
+                "delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = $3::text and key = $4::text",
+                &[&self.tenant, &at.state_id, &at.module, &key],
+            )
+            .map(|n| n > 0)
+        }
+
+        fn after(&self, at: &StateAt, matching: Matching<'_>) -> Result<Vec<Placed>, String> {
+            let limit = i64::try_from(matching.limit).unwrap_or(i64::MAX);
+            let rows = self.query(
+                "select place, key, value from lf.module_state
+                 where team_id = $1::text::uuid and state_id = $2::text and module = $3::text and place > $4::int8 and left(key, char_length($5::text)) = $5::text
+                 order by place limit $6::int8",
+                &[&self.tenant, &at.state_id, &at.module, &matching.after, &matching.prefix, &limit],
+            )?;
+            Ok(rows.iter().map(|row| Placed { place: row.get(0), entry: StateEntry { key: row.get(1), value: row.get(2) } }).collect())
+        }
+
+        fn module_bytes(&self, module: &str) -> Result<i64, String> {
+            self.sum("select coalesce(sum(bytes), 0)::int8 from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])
+        }
+
+        fn tenant_bytes(&self) -> Result<i64, String> {
+            self.sum("select coalesce(sum(bytes), 0)::int8 from lf.module_state_usage where team_id = $1::text::uuid", &[&self.tenant])
+        }
+
+        fn states(&self) -> Result<Vec<StateSummary>, String> {
+            let rows = self.query(
+                "select state_id, module, keys, bytes from lf.module_state_usage where team_id = $1::text::uuid and keys > 0 order by state_id, module",
+                &[&self.tenant],
+            )?;
+            Ok(rows
+                .iter()
+                .map(|row| StateSummary { state_id: row.get(0), module: row.get(1), keys: row.get::<_, i64>(2).unsigned_abs(), bytes: row.get::<_, i64>(3).unsigned_abs() })
+                .collect())
+        }
+
+        fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String> {
+            let rows = self.query(
+                "select module, key, value from lf.module_state where team_id = $1::text::uuid and state_id = $2::text order by module, place",
+                &[&self.tenant, &state_id],
+            )?;
+            Ok(rows.iter().map(|row| (row.get(0), StateEntry { key: row.get(1), value: row.get(2) })).collect())
+        }
+
+        fn delete_state(&self, state_id: &str) -> Result<u64, String> {
+            let deleted = self.execute("delete from lf.module_state where state_id = $1::text", &[&state_id])?;
+            self.execute("delete from lf.module_state_usage where state_id = $1::text", &[&state_id])?;
+            Ok(deleted)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use module_component::{StateAt, StateStore, Swap};
+    use std::collections::HashMap;
+    use serde_json::value::RawValue;
+
+    fn at(state_id: &str, module: &str) -> StateAt {
+        StateAt { state_id: state_id.into(), module: module.into() }
+    }
+
+    fn temp_spec() -> StoreSpec {
+        let dir = std::env::temp_dir().join(format!("lf-module-state-{}", crate::store::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        StoreSpec::Sqlite(dir.join("state.db"))
+    }
+
+    fn keys_of(page: &module_component::StatePage) -> Vec<&str> {
+        page.entries.iter().map(|e| e.key.as_str()).collect()
+    }
+
+    /// What the usage row of a state says must be what its entries add up to.
+    fn assert_usage_matches_entries(store: &ModuleStateStore, state_id: &str, module: &str) {
+        let held: Vec<_> = store.entries_of(state_id).unwrap().into_iter().filter(|(m, _)| m == module).collect();
+        let keys = held.len() as u64;
+        let bytes: u64 = held.iter().map(|(_, e)| (e.key.len() + e.value.len()) as u64).sum();
+        let summary = store.states().unwrap().into_iter().find(|s| s.state_id == state_id && s.module == module);
+        match summary {
+            Some(s) => assert_eq!((s.keys, s.bytes), (keys, bytes), "usage of {state_id} {module}"),
+            None => assert_eq!((keys, bytes), (0, 0), "no usage row for {state_id} {module}"),
+        }
+    }
+
+    /// Everything that holds under the default limits, for any backend.
+    fn cases(store: &ModuleStateStore) {
+        let a = at(&crate::store::uuid(), "@acme/keeper");
+
+        assert_eq!(store.get(&a, "nothing").unwrap(), None);
+        store.set(&a, "k", "{\"n\":1}").unwrap();
+        assert_eq!(store.get(&a, "k").unwrap().as_deref(), Some("{\"n\":1}"));
+
+        let p = at(&crate::store::uuid(), "@acme/order");
+        for key in ["p/1", "q/1", "p/2"] {
+            store.set(&p, key, "1").unwrap();
+        }
+        store.set(&p, "p/1", "2").unwrap();
+        store.delete(&p, "p/2").unwrap();
+        store.set(&p, "p/2", "3").unwrap();
+        let page = store.entries(&p, "p/", None).unwrap();
+        assert_eq!(keys_of(&page), ["p/1", "p/2"]);
+        assert_eq!(page.entries[0].value, "2");
+        assert_eq!(page.next, None);
+
+        let pre = at(&crate::store::uuid(), "@acme/prefix");
+        for key in ["a%b", "a_b", "aXb", "a\\b", "é/1", "e/1"] {
+            store.set(&pre, key, "1").unwrap();
+        }
+        assert_eq!(keys_of(&store.entries(&pre, "a%", None).unwrap()), ["a%b"]);
+        assert_eq!(keys_of(&store.entries(&pre, "a_", None).unwrap()), ["a_b"]);
+        assert_eq!(keys_of(&store.entries(&pre, "a\\", None).unwrap()), ["a\\b"]);
+        assert_eq!(keys_of(&store.entries(&pre, "é/", None).unwrap()), ["é/1"]);
+        assert_eq!(store.entries(&pre, "", None).unwrap().entries.len(), 6);
+
+        let big = at(&crate::store::uuid(), "@acme/pages");
+        let value = format!("\"{}\"", "x".repeat(261_998));
+        for i in 0..6 {
+            store.set(&big, &format!("k{i}"), &value).unwrap();
+        }
+        let first = store.entries(&big, "", None).unwrap();
+        assert_eq!(keys_of(&first), ["k0", "k1", "k2", "k3", "k4"]);
+        let second = store.entries(&big, "", first.next.as_deref()).unwrap();
+        assert_eq!(keys_of(&second), ["k5"]);
+        assert_eq!(second.next, None);
+        assert!(store.entries(&big, "", Some("nonsense")).is_err());
+
+        let cases: Vec<HashMap<String, Box<RawValue>>> = serde_json::from_str(include_str!("../../../packages/module-kit/__test__/fixtures/kv_compare_cases.json")).unwrap();
+        let c = at(&crate::store::uuid(), "@acme/compare");
+        for (i, case) in cases.iter().enumerate() {
+            let key = format!("case-{i}");
+            if let Some(stored) = case.get("stored") {
+                store.set(&c, &key, stored.get()).unwrap();
+            }
+            let expected = case.get("expected").map(|e| e.get());
+            let same = case["same"].get() == "true";
+            let wrote = store.compare_and_set(&c, Swap { key: &key, expected, value: "\"swapped\"" }).unwrap();
+            assert_eq!(wrote, same, "case {i}: {case:?}");
+            assert_eq!(store.get(&c, &key).unwrap().as_deref() == Some("\"swapped\""), same, "case {i}");
+        }
+
+        let l = at(&crate::store::uuid(), "@acme/limits");
+        assert_eq!(store.set(&l, "", "1").unwrap_err(), "a module state key is 1 to 512 bytes; this one is 0");
+        assert_eq!(store.set(&l, &"k".repeat(513), "1").unwrap_err(), "a module state key is 1 to 512 bytes; this one is 513");
+        store.set(&l, &"k".repeat(512), "1").unwrap();
+        assert_eq!(store.get(&l, &"k".repeat(513)).unwrap_err(), "a module state key is 1 to 512 bytes; this one is 513");
+        let too_big = format!("\"{}\"", "x".repeat(262_143));
+        assert_eq!(
+            store.set(&l, "v", &too_big).unwrap_err(),
+            "the value of \"v\" is 262145 bytes; a module state value may be at most 262144 bytes"
+        );
+        store.set(&l, "v", &format!("\"{}\"", "x".repeat(262_142))).unwrap();
+        assert_eq!(store.set(&l, "j", "{").unwrap_err(), "the value of \"j\" is not JSON");
+        assert_eq!(store.set(&l, "j", "").unwrap_err(), "the value of \"j\" is not JSON");
+        assert_eq!(
+            store.compare_and_set(&l, Swap { key: "j", expected: None, value: "{" }).unwrap_err(),
+            "the value of \"j\" is not JSON"
+        );
+        assert_eq!(store.get(&l, "j").unwrap(), None);
+
+        let full = at(&crate::store::uuid(), "@acme/full");
+        for i in 0..10_000 {
+            store.set(&full, &i.to_string(), "1").unwrap();
+        }
+        let refused = store.set(&full, "one-more", "1").unwrap_err();
+        assert!(refused.starts_with("this credential's state for @acme/full would hold 10001 keys and "), "{refused}");
+        assert!(refused.ends_with("; one state may hold 10000 keys and 16777216 bytes"), "{refused}");
+        store.set(&full, "5", "2").unwrap();
+        assert_usage_matches_entries(store, &full.state_id, "@acme/full");
+
+        let r = at(&crate::store::uuid(), "@acme/recount");
+        store.set(&r, "k", "\"short\"").unwrap();
+        assert_usage_matches_entries(store, &r.state_id, &r.module);
+        store.set(&r, "k", "\"a much longer value than the first\"").unwrap();
+        assert_usage_matches_entries(store, &r.state_id, &r.module);
+        store.set(&r, "k", "\"a much longer value than the first\"").unwrap();
+        assert_usage_matches_entries(store, &r.state_id, &r.module);
+        store.delete(&r, "never-written").unwrap();
+        assert_usage_matches_entries(store, &r.state_id, &r.module);
+        assert!(!store.compare_and_set(&r, Swap { key: "k", expected: Some("1"), value: "2" }).unwrap());
+        assert!(!store.compare_and_set(&r, Swap { key: "other", expected: Some("1"), value: "2" }).unwrap());
+        assert_usage_matches_entries(store, &r.state_id, &r.module);
+        assert!(store.set(&r, "k2", "{").is_err());
+        assert!(store.set(&r, &"k".repeat(600), "1").is_err());
+        assert_usage_matches_entries(store, &r.state_id, &r.module);
+        store.delete(&r, "k").unwrap();
+        assert_usage_matches_entries(store, &r.state_id, &r.module);
+
+        let id = crate::store::uuid();
+        let (one, two) = (at(&id, "@acme/one"), at(&id, "@acme/two"));
+        let other = at(&crate::store::uuid(), "@acme/one");
+        store.set(&one, "shared", "1").unwrap();
+        assert_eq!(store.get(&two, "shared").unwrap(), None);
+        assert_eq!(store.get(&other, "shared").unwrap(), None);
+        store.set(&two, "shared", "2").unwrap();
+        store.set(&other, "shared", "3").unwrap();
+        assert_eq!(store.get(&one, "shared").unwrap().as_deref(), Some("1"));
+        assert_eq!(store.entries(&two, "", None).unwrap().entries.len(), 1);
+        assert_eq!(store.entries_of(&id).unwrap().len(), 2);
+        assert_eq!(store.delete_state(&id).unwrap(), 2);
+        assert_eq!(store.get(&one, "shared").unwrap(), None);
+        assert_eq!(store.get(&other, "shared").unwrap().as_deref(), Some("3"));
+        assert!(store.entries_of(&id).unwrap().is_empty());
+        assert!(store.states().unwrap().iter().all(|s| s.state_id != id));
+        store.set(&one, "again", "1").unwrap();
+        assert_eq!(keys_of(&store.entries(&one, "", None).unwrap()), ["again"]);
+    }
+
+    #[test]
+    fn the_store_keeps_state_in_sqlite() {
+        cases(&ModuleStateStore::open(&temp_spec()).unwrap());
+    }
+
+    #[test]
+    fn a_state_survives_the_store_being_opened_again() {
+        let spec = temp_spec();
+        let a = at(&crate::store::uuid(), "@acme/keeper");
+        ModuleStateStore::open(&spec).unwrap().set(&a, "k", "1").unwrap();
+        assert_eq!(ModuleStateStore::open(&spec).unwrap().get(&a, "k").unwrap().as_deref(), Some("1"));
+        assert_eq!(ModuleStateStore::open_reading(&spec).unwrap().get(&a, "k").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn a_state_file_that_does_not_exist_reads_as_empty_and_is_not_created() {
+        let spec = temp_spec();
+        let StoreSpec::Sqlite(path) = &spec else { unreachable!() };
+        let store = ModuleStateStore::open_reading(&spec).unwrap();
+        let a = at(&crate::store::uuid(), "@acme/keeper");
+        assert_eq!(store.get(&a, "k").unwrap(), None);
+        let page = store.entries(&a, "", None).unwrap();
+        assert!(page.entries.is_empty() && page.next.is_none());
+        assert!(store.states().unwrap().is_empty());
+        assert!(store.entries_of("x").unwrap().is_empty());
+        assert_eq!(store.delete_state("x").unwrap(), 0);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_store_module_keeps_no_module_state() {
+        let spec = StoreSpec::Module { name: "acme-store".into(), process: crate::core::ProcessModule { dir: Default::default(), command: Vec::new(), env: Default::default(), url: None, auth_field: None }, settings: Default::default() };
+        assert_eq!(ModuleStateStore::open(&spec).err().unwrap(), "the store module \"acme-store\" keeps no module state");
+    }
+
+    #[test]
+    fn the_byte_limits_refuse_with_their_texts() {
+        let limits = Limits { state_keys: 10_000, state_bytes: 100, module_bytes: 150, tenant_bytes: 250 };
+        let store = ModuleStateStore::open_with_limits(&temp_spec(), limits).unwrap();
+        // Each entry is 42 bytes: a 2 byte key and a 40 byte value.
+        let value = format!("\"{}\"", "x".repeat(38));
+        let (s1, s2, s3) = (crate::store::uuid(), crate::store::uuid(), crate::store::uuid());
+        store.set(&at(&s1, "@acme/a"), "k1", &value).unwrap();
+        store.set(&at(&s1, "@acme/a"), "k2", &value).unwrap();
+        assert_eq!(
+            store.set(&at(&s1, "@acme/a"), "k3", &value).unwrap_err(),
+            "this credential's state for @acme/a would hold 3 keys and 126 bytes; one state may hold 10000 keys and 100 bytes"
+        );
+        assert_usage_matches_entries(&store, &s1, "@acme/a");
+
+        store.set(&at(&s2, "@acme/a"), "k1", &value).unwrap();
+        assert_eq!(
+            store.set(&at(&s2, "@acme/a"), "k2", &value).unwrap_err(),
+            "@acme/a would hold 168 bytes of this tenant's module state; one module may hold 150"
+        );
+        assert_usage_matches_entries(&store, &s2, "@acme/a");
+
+        store.set(&at(&s1, "@acme/b"), "k1", &value).unwrap();
+        store.set(&at(&s1, "@acme/b"), "k2", &value).unwrap();
+        assert_eq!(
+            store.set(&at(&s3, "@acme/c"), "k1", &value).unwrap_err(),
+            "this tenant's module state would hold 252 bytes; it may hold 250"
+        );
+        assert_usage_matches_entries(&store, &s3, "@acme/c");
+        store.delete(&at(&s1, "@acme/b"), "k2").unwrap();
+        store.set(&at(&s3, "@acme/c"), "k1", &value).unwrap();
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn the_store_keeps_state_in_postgres() {
+        let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
+        crate::pg_store::PgStore::migrate(&url).unwrap();
+        let tenant = uuid::Uuid::new_v4().to_string();
+        let store = ModuleStateStore::open(&StoreSpec::Postgres { url, tenant }).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases(&store)));
+        // The rows of this tenant's states, whether or not the cases held.
+        for state in store.states().unwrap() {
+            store.delete_state(&state.state_id).unwrap();
+        }
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
+}

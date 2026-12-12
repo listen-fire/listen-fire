@@ -145,6 +145,8 @@ mod refinements;
 mod registry;
 #[cfg(feature = "registry")]
 mod modules_list;
+#[cfg(feature = "wasm")]
+mod module_state;
 #[cfg(feature = "registry")]
 mod install_cmd;
 #[cfg(all(feature = "registry", feature = "wasm"))]

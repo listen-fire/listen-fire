@@ -45,7 +45,9 @@ export function freshTeam(): { team: string; clear(): void } {
             delete from lf.inbound_checkpoint where team_id = '${team}';
             delete from lf.event_receipt where team_id = '${team}';
             delete from lf.delivery where team_id = '${team}';
-            delete from lf.module_processes where team_id = '${team}';`);
+            delete from lf.module_processes where team_id = '${team}';
+            delete from lf.module_state where team_id = '${team}';
+            delete from lf.module_state_usage where team_id = '${team}';`);
     },
   };
 }
