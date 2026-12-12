@@ -1,8 +1,10 @@
 // The proof of module state in the Rust host: a raw component of the
 // `adapter-component-state` world, using the handle its host lends each call.
 // Each envelope is `{ op, ... }`:
-// - `get` `key`, `set` `key` `value`: one method, answered as `ok`, `ok:<value>`
-//   (`ok:(unset)` for an unset key) or `err:<the host's text>`;
+// - `get` `key`, `set` `key` `value`, `delete` `key`, `cas` `key` `expected` `value`
+//   (`expected` left out for a key that must be unset): one method, answered as
+//   `ok`, `ok:<value>` (`ok:(unset)` for an unset key; `ok:true` or `ok:false`
+//   for `cas`) or `err:<the host's text>`;
 // - `set-get` `key` `value` `pauseMs`: sets, waits, reads back;
 // - `writes` `n`: sets `w/0`… one after another, answered `wrote <count>` and
 //   the first refusal;
@@ -34,7 +36,7 @@ const read = (cx: CallCtx, key: string) => attempt(async () => (await cx.get(key
 
 export const scopedAdapter = {
   async handle(cx: CallCtx, _tenant: string, envelope: string): Promise<string> {
-    const asked: { op: string; key?: string; value?: string; n?: number; pauseMs?: number; afterMs?: number; answerAfterMs?: number } = JSON.parse(envelope);
+    const asked: { op: string; key?: string; value?: string; expected?: string; n?: number; pauseMs?: number; afterMs?: number; answerAfterMs?: number } = JSON.parse(envelope);
     const key = asked.key ?? '';
     switch (asked.op) {
       case 'echo':
@@ -43,6 +45,10 @@ export const scopedAdapter = {
         return read(cx, key);
       case 'set':
         return attempt(() => cx.set(key, asked.value ?? 'null'));
+      case 'delete':
+        return attempt(() => cx.delete(key));
+      case 'cas':
+        return attempt(async () => String(await cx.compareAndSet(key, asked.expected, asked.value ?? 'null')));
       case 'set-get': {
         const set = await attempt(() => cx.set(key, asked.value ?? 'null'));
         await sleep(asked.pauseMs ?? 0);

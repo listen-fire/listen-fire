@@ -178,7 +178,14 @@ fn a_call_lent_state_to_read_reads_it_and_is_refused_writes_with_the_lenders_tex
         let reading = || Lending { state: StateAccess::Read { place: place(&store, "r"), writes_refused: refused.to_owned() }, run: None };
         assert_eq!(call(&module, r#"{"op":"get","key":"k"}"#, reading()).await.unwrap(), r#"ok:"stored""#);
         assert_eq!(call(&module, r#"{"op":"set","key":"k","value":"\"changed\""}"#, reading()).await.unwrap(), format!("err:{refused}"));
+        // A write the module could make by any other method is refused alike, and changes nothing.
+        assert_eq!(call(&module, r#"{"op":"delete","key":"k"}"#, reading()).await.unwrap(), format!("err:{refused}"));
+        let swap = r#"{"op":"cas","key":"k","expected":"\"stored\"","value":"\"swapped\""}"#;
+        assert_eq!(call(&module, swap, reading()).await.unwrap(), format!("err:{refused}"));
         assert_eq!(store.held(), vec![("r".into(), "k".into(), r#""stored""#.into())]);
+        // The same swap under a lending that writes goes through: the refusal above is the access, not the call.
+        assert_eq!(call(&module, swap, read_write(&store, "r")).await.unwrap(), "ok:true");
+        assert_eq!(store.held(), vec![("r".into(), "k".into(), r#""swapped""#.into())]);
     });
 }
 

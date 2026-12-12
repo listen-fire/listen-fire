@@ -428,8 +428,6 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         }
                         None => envelope,
                     };
-                    // Opened here, not in the future, so the handle closes
-                    // when the future is dropped unfinished too.
                     let opened = match entry {
                         Entry::Plain(_) => None,
                         Entry::Scoped(_) => handles.open(lending),

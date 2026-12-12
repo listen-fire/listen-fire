@@ -67,6 +67,7 @@ pub struct StatePage {
     pub next: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct StatePlace {
     pub store: Arc<dyn StateStore>,
     pub at: StateAt,
@@ -191,21 +192,11 @@ enum Use {
     Write,
 }
 
-/// Where one method of an open call reaches.
-struct Place {
-    store: Arc<dyn StateStore>,
-    at: StateAt,
-}
-
-impl Place {
-    fn of(place: &StatePlace) -> Place {
-        Place { store: place.store.clone(), at: place.at.clone() }
-    }
-
+impl StatePlace {
     /// `work` on the runtime's blocking pool: a slow store delays only the
     /// call that asked, never the thread every module runs on.
     async fn run<R: Send + 'static>(self, work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, String> + Send + 'static) -> Result<R, String> {
-        let Place { store, at } = self;
+        let StatePlace { store, at } = self;
         tokio::task::spawn_blocking(move || work(store.as_ref(), &at))
             .await
             .unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
@@ -213,23 +204,23 @@ impl Place {
 }
 
 impl OpenCall {
-    fn place(&self, using: Use) -> Result<Place, String> {
+    fn place(&self, using: Use) -> Result<StatePlace, String> {
         match (&self.lending.state, using) {
             (StateAccess::Refused(why), Use::Read | Use::Write) => Err(why.clone()),
-            (StateAccess::Read { place, .. } | StateAccess::ReadWrite(place), Use::Read) => Ok(Place::of(place)),
+            (StateAccess::Read { place, .. } | StateAccess::ReadWrite(place), Use::Read) => Ok(place.clone()),
             (StateAccess::Read { writes_refused, .. }, Use::Write) => Err(writes_refused.clone()),
             (StateAccess::ReadWrite(place), Use::Write) => {
                 self.writes
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |made| (made < WRITES_PER_CALL).then_some(made + 1))
                     .map_err(|_| format!("this call made {WRITES_PER_CALL} writes to module state, the most one call may"))?;
-                Ok(Place::of(place))
+                Ok(place.clone())
             }
         }
     }
 }
 
 /// Where the handle `this` reaches for `using`, or why it reaches nowhere.
-fn lent(accessor: &Accessor<Guest>, this: &Resource<CallCtx>, using: Use) -> Result<Place, String> {
+fn lent(accessor: &Accessor<Guest>, this: &Resource<CallCtx>, using: Use) -> Result<StatePlace, String> {
     let handles = accessor.with(|mut access| access.get().handles.clone());
     handles.find(this.rep()).ok_or_else(|| ENDED.to_owned())?.place(using)
 }
