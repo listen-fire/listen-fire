@@ -124,6 +124,7 @@ A project whose store cannot keep module state still runs. A store module is one
 | Writes in one call (`set`, `delete` and `compare-and-set`, counted whether or not they wrote) | 1,000 |
 | Reads in one call (`get` and `entries`) | 10,000 |
 | One call's functions under way at once | 16 |
+| One call's functions waiting for a turn | 256; the next is refused with `more than 256 module state calls are waiting in this call` |
 | One module's share of a tenant (one store's state: a SQLite file, or one team's rows in Postgres) | about 67,108,864 bytes (64 MiB) |
 | A tenant's total | about 268,435,456 bytes (256 MiB) |
 
@@ -142,7 +143,7 @@ State is kept under the credential's state id and the module's package, such as 
 - **A credential from the environment** carries the id as one more variable: `LF_SECRET__<NAME>__LF_STATE_ID`. `listen-fire` makes no id for it, so you choose the value, and `credential delete` does not delete that state: `modules state delete <id>` does.
 - **To find an id,** run `listen-fire modules state list`: each line has the id beside the credentials that reach it. The id is also the `lf_state_id` field of the entry in the secrets file, and `credential list` does not show it.
 - **A module may not declare a credential field of that name.** `listen-fire` keeps it for itself, and a module's own answer to a credential update cannot change it.
-- **A module may not declare a setting named after a field `listen-fire` keeps for itself**, `lf_state_id` among them. `listen-fire` refuses such a module by the setting's name. The id is never sent among a call's settings.
+- **A module may not declare a setting named `lf_state_id`** (in any case). `listen-fire` refuses such a module by the setting's name. The id is never sent among a call's settings.
 - **A credential update from an earlier sign-in is not written.** When a call answers a refreshed credential after the entry was signed in again, its state id differs from the one the call was sent with. `listen-fire` drops that update and says so in one line.
 - **`credential delete` deletes the state under the credential's id,** for every module that kept state under it, in this project's store only.
 - **Two entries that hold one id share the state.** This happens when an entry is copied by hand. Deleting one of them keeps the state, and deleting the last holder deletes it.
