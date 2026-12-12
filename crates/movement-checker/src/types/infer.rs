@@ -1207,16 +1207,19 @@ impl<'a> Typing<'a> {
                     self.report_scalar_field_read(&ScalarFieldRead { root: String::new(), field: field.to_string(), scalar, lists });
                     return None;
                 }
-                let message = format!("'{spelled}' answers {}, which has no field '{field}'", crate::types::field::spell_type(other));
+                let ty = crate::types::field::spell_type(other);
+                let message = if spelled == "this value" { format!("this value answers {ty}, which has no field '{field}'") } else { format!("'{spelled}' answers {ty}, which has no field '{field}'") };
                 self.report(codes::UNKNOWN_PROPERTY, message);
                 return None;
             }
         };
         let may_be_none = is_maybe_absent(Some(ty));
         if may_be_none && !optional {
-            let message = format!(
-                "'{spelled}' may answer no record, and '{spelled}.{quoted}' reads through it. Read it with `{spelled}?.{quoted}` (absent when it answers none)."
-            );
+            let message = if spelled == "this value" {
+                format!("this value may answer no record, and '.{quoted}' reads through it. Read it with `?.{quoted}` (absent when it answers none).")
+            } else {
+                format!("'{spelled}' may answer no record, and '{spelled}.{quoted}' reads through it. Read it with `{spelled}?.{quoted}` (absent when it answers none).")
+            };
             self.report(codes::ABSENT_REQUIRED, message);
         }
         let read = self.read_property(Some(&fields), field)?;
@@ -1258,8 +1261,12 @@ impl<'a> Typing<'a> {
         let (is, subject, bare) = scalar.nouns();
         if *lists > 0 {
             let of = "lists of ".repeat(lists - 1);
-            let root = if root.is_empty() { "this value" } else { root };
-            let message = format!("'{root}' is a list of {of}{bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from");
+            // A value no name stands for is named in words, never quoted as if it were code.
+            let message = if root.is_empty() {
+                format!("this is a list of {of}{bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves, or read '{field}' off the records the {bare}s came from")
+            } else {
+                format!("'{root}' is a list of {of}{bare}s, and {subject} has no fields — '{field}' is not something its members hold. Use the members themselves ('{root}'), or read '{field}' off the records the {bare}s came from")
+            };
             self.report(codes::TEXT_HAS_NO_FIELDS, message);
             return;
         }

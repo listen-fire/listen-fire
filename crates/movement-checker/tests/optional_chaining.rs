@@ -278,7 +278,7 @@ fn a_refused_read_is_never_called_an_always_present_test() {
 #[test]
 fn a_field_is_read_off_a_parenthesised_value() {
     let read = |body: &str| -> Vec<String> {
-        let source = format!("function go(a: <{{ Name: text }} | null>, b: <{{ Name: text }}>, c: <{{ Name: text }} | null>, j: <json>, t: <text>) {{\n{body}\n}}\n");
+        let source = format!("function go(a: <{{ Name: text }} | null>, b: <{{ Name: text }}>, c: <{{ Name: text }} | null>, j: <json>, t: <text>, l: <text[]>) {{\n{body}\n}}\n");
         let catalog = CatalogSnapshot::load(CATALOG).unwrap();
         let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
         let found = movement_checker::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
@@ -299,6 +299,10 @@ fn a_field_is_read_off_a_parenthesised_value() {
     assert_eq!(read("  n = (b).Missing"), [r#"MOV_DICT_UNKNOWN_KEY this dict has no key "Missing" — it was written with: "Name"."#]);
     // A value with no fields has none to read, and json holds whatever it holds.
     assert_eq!(read("  n = (t).Name"), ["MOV_TEXT_HAS_NO_FIELDS this is text, and a text has no fields — 'Name' is not something it holds. Use the text itself, or read 'Name' off the record the text came from"]);
+    assert_eq!(
+        read("  n = (l).Name"),
+        ["MOV_TEXT_HAS_NO_FIELDS this is a list of texts, and a text has no fields — 'Name' is not something its members hold. Use the members themselves, or read 'Name' off the records the texts came from"]
+    );
     assert_eq!(read("  n = (j).Name"), Vec::<String>::new());
     // Fields read one after another.
     assert_eq!(read("  n: <text> = ({ Name: { First: \"a\" } }).Name.First"), Vec::<String>::new());
