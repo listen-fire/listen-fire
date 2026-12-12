@@ -1,0 +1,7 @@
+ev = connect `@lf/evertrace` using kit_test
+
+function create_search(run: <manual-[:Invocations]->>) {
+  write ev-[:Searches]-> { Title: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_search

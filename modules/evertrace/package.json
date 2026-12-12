@@ -33,7 +33,13 @@
           "kit-key",
           ""
         ]
-      }
+      },
+      "onlyReads": [
+        {
+          "method": "POST",
+          "path": "/signals"
+        }
+      ]
     }
   },
   "dependencies": {

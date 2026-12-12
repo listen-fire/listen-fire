@@ -1,0 +1,9 @@
+ev = connect `@lf/evertrace` using kit_test
+
+function screen_signal(run: <manual-[:Invocations]->>) {
+  signal = only(ev-[s:Signals WHERE s.Name == "Marcus Webb"]->)
+  if (signal == null) { fail("no signal Marcus Webb") }
+  write signal { Screened: true }
+}
+
+listen to manual-[:Invocations]-> fire screen_signal

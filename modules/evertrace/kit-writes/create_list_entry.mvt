@@ -1,0 +1,11 @@
+ev = connect `@lf/evertrace` using kit_test
+
+function create_list_entry(run: <manual-[:Invocations]->>) {
+  list = only(ev-[l:Lists WHERE l.Name == "Watchlist"]->)
+  if (list == null) { fail("no list Watchlist") }
+  signal = only(ev-[s:Signals WHERE s.Name == "Ana Costa"]->)
+  if (signal == null) { fail("no signal Ana Costa") }
+  write (list-[:Entries]->, signal-[:`List Entries`]->) { }
+}
+
+listen to manual-[:Invocations]-> fire create_list_entry

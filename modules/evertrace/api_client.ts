@@ -11,6 +11,9 @@
 import { z } from 'zod';
 
 import type { ModuleLog } from 'module-kit/define';
+import { declaredRequests, isRead, retryingFetch, type DeclaredRequests } from 'module-kit/retry_fetch';
+
+import packageJson from './package.json';
 
 export const EVERTRACE_DEFAULT_BASE_URL = 'https://api.evertrace.ai';
 
@@ -272,48 +275,37 @@ export interface EvertraceSignalFilter {
 /** An Evertrace HTTP failure. Carries `status` so callers test the field
  *  (the not-found contract) rather than pattern-matching a message. */
 export class EvertraceApiError extends Error {
+  /** Set when Evertrace refused a write (a 4xx): nothing changed there, so the
+   *  host may say the write was not applied. The member is the kit's own
+   *  (`WRITE_OUTCOME_MEMBER`), read by what an error is answered as. */
+  readonly writeOutcome?: 'not_applied';
   constructor(
     readonly status: number,
     readonly method: string,
     readonly path: string,
     readonly body: string,
+    options: { refusedWrite?: boolean } = {},
   ) {
-    super(`Evertrace API ${status} on ${method} ${path}${body ? `: ${body}` : ''}`);
+    super(
+      status === 401
+        ? `Evertrace refused the API key (401 on ${method} ${path}): check the API key of the @lf/evertrace credential.`
+        : `Evertrace API ${status} on ${method} ${path}${body ? `: ${body}` : ''}`,
+    );
     this.name = 'EvertraceApiError';
+    if (options.refusedWrite === true) this.writeOutcome = 'not_applied';
   }
 }
 
-/** How many times a 429 is honoured before the failure surfaces. */
-const RATE_LIMIT_RETRIES = 3;
-/** The wait when a 429 names no `retryAfter`. */
+/** The wait before sending a rate limited request again when the vendor names none. */
 const RATE_LIMIT_FALLBACK_MS = 2_000;
-/** Anything longer than this is a wait the run should not spend. */
-const RATE_LIMIT_MAX_MS = 60_000;
+/** The most all waiting on one request may add up to; a longer ask from the vendor fails the call. */
+const RETRY_BUDGET_MS = 60_000;
 
 /** Statuses Evertrace answers with an EMPTY body — parsing one as JSON throws
  *  a syntax error that hides the real status from the caller. */
 function hasNoBody(status: number): boolean {
   return status === 204 || status === 401 || status === 403 || status === 503;
 }
-
-function retryAfterMs(response: Response, body: string): number {
-  const header = response.headers.get('retry-after');
-  const fromHeader = header === null ? undefined : Number(header);
-  let fromBody: number | undefined;
-  try {
-    const parsed: unknown = body === '' ? null : JSON.parse(body);
-    const value = (parsed as { retryAfter?: unknown } | null)?.retryAfter;
-    if (typeof value === 'number' && Number.isFinite(value)) fromBody = value;
-  } catch {
-    // A 429 whose body isn't the documented shape still has the header, and
-    // failing to read one hint is not a reason to fail the call.
-  }
-  const seconds = fromBody ?? (Number.isFinite(fromHeader) ? fromHeader : undefined);
-  if (seconds === undefined) return RATE_LIMIT_FALLBACK_MS;
-  return Math.min(Math.max(seconds, 0) * 1000, RATE_LIMIT_MAX_MS);
-}
-
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** `page` / `limit` cross as STRINGS everywhere except the CSV downloads (which
  *  this client does not surface) — one helper so no call site re-decides. */
@@ -335,11 +327,22 @@ export class EvertraceApiClient {
   private readonly apiKey: string;
   private readonly fetchImpl: typeof fetch;
   private readonly log: ModuleLog;
+  private readonly declared: DeclaredRequests;
 
   constructor(options: EvertraceClientOptions) {
     this.base = (options.baseUrl ?? EVERTRACE_DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.apiKey = options.apiKey;
-    this.fetchImpl = options.fetch;
+    this.declared = declaredRequests(packageJson);
+    // A 429, a 5xx and a lost connection are sent again, as far as the retry
+    // budget allows: a read always, a write only where that cannot apply it
+    // twice. The wait on a 429 is the vendor's Retry-After, else the 2 s this
+    // client always waited.
+    this.fetchImpl = retryingFetch(options.fetch, {
+      declared: this.declared,
+      rateLimitWaitMs: RATE_LIMIT_FALLBACK_MS,
+      budgetMs: RETRY_BUDGET_MS,
+      onRetry: (note) => options.log.warn(`[evertrace] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
+    });
     this.log = options.log;
   }
 
@@ -363,33 +366,24 @@ export class EvertraceApiClient {
     };
     if (input.body !== undefined) headers['Content-Type'] = 'application/json';
 
-    for (let attempt = 0; ; attempt++) {
-      const response = await this.fetchImpl(url, {
-        method: input.method,
-        headers,
-        ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
-      });
+    const response = await this.fetchImpl(url, {
+      method: input.method,
+      headers,
+      ...(input.body !== undefined ? { body: JSON.stringify(input.body) } : {}),
+    });
 
-      if (response.status === 429 && attempt < RATE_LIMIT_RETRIES) {
-        const body = await response.text().catch(() => '');
-        const waitMs = retryAfterMs(response, body);
-        this.log.warn(`[evertrace] rate limited on ${input.method} ${input.path}; waiting ${waitMs}ms`);
-        await sleep(waitMs);
-        continue;
-      }
-
-      if (response.status >= 400) {
-        const body = hasNoBody(response.status) ? '' : await response.text().catch(() => '');
-        throw new EvertraceApiError(response.status, input.method, input.path, body);
-      }
-
-      // Check the status BEFORE reaching for JSON: an empty-bodied success has
-      // nothing to parse, and parsing it would throw over a call that worked.
-      if (hasNoBody(response.status)) return undefined as T;
-      const text = await response.text();
-      if (text === '') return undefined as T;
-      return JSON.parse(text) as T;
+    if (response.status >= 400) {
+      const body = hasNoBody(response.status) ? '' : await response.text().catch(() => '');
+      const refusedWrite = response.status < 500 && !isRead(input.method, url.href, this.declared);
+      throw new EvertraceApiError(response.status, input.method, input.path, body, { refusedWrite });
     }
+
+    // Check the status BEFORE reaching for JSON: an empty-bodied success has
+    // nothing to parse, and parsing it would throw over a call that worked.
+    if (hasNoBody(response.status)) return undefined as T;
+    const text = await response.text();
+    if (text === '') return undefined as T;
+    return JSON.parse(text) as T;
   }
 
   // ── signals ───────────────────────────────────────────────────────────────
