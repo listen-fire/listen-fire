@@ -691,7 +691,7 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
 /// What the manifest says the module keeps must be what its file imports, before the file is placed.
 /// Bytes that do not read as a component are placed as they are: loading refuses them, and compares again.
 #[cfg(feature = "wasm")]
-fn agrees_with_component(name: &str, declared: &[crate::capabilities::Capability], bytes: &[u8]) -> Result<(), Refusal> {
+pub(crate) fn agrees_with_component(name: &str, declared: &[crate::capabilities::Capability], bytes: &[u8]) -> Result<(), Refusal> {
     let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
     let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
         return Ok(());

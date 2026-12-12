@@ -358,15 +358,20 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
             .ok_or_else(|| not_valid(name, "lf.reaches must list host names"))?,
         Some(_) => return Err(not_valid(name, "lf.reaches must be a list of host names")),
     };
-    let capabilities = match lf.and_then(|lf| lf.get("capabilities")) {
-        None => Vec::new(),
+    let capabilities = declared_capabilities(name, lf)?;
+    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, capabilities, source_url: source_url_of(folder, &package)? })
+}
+
+/// The capabilities a package's `lf` object declares.
+pub fn declared_capabilities(name: &str, lf: Option<&Map<String, Value>>) -> Result<Vec<Capability>, Refusal> {
+    match lf.and_then(|lf| lf.get("capabilities")) {
+        None => Ok(Vec::new()),
         Some(Value::Array(items)) => {
             let names = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>().ok_or_else(|| not_valid(name, "lf.capabilities must be a list of names"))?;
-            declared_names(names).map_err(|why| not_valid(name, &why))?
+            declared_names(names).map_err(|why| not_valid(name, &why))
         }
-        Some(_) => return Err(not_valid(name, "lf.capabilities must be a list of names")),
-    };
-    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, capabilities, source_url: source_url_of(folder, &package)? })
+        Some(_) => Err(not_valid(name, "lf.capabilities must be a list of names")),
+    }
 }
 
 fn not_built(shown_path: &str) -> Refusal {
@@ -548,6 +553,7 @@ async fn ready(folder: &Path, to: Option<&str>) -> Result<Ready, Refusal> {
     let module = read_module_folder(folder)?;
     let at = destination(Destination { name: &module.name, folder, to })?;
     let wasm = read_module_file(&module)?;
+    crate::install_cmd::agrees_with_component(&module.name, &module.capabilities, &wasm)?;
     let file = file_shown(&module);
     let not_started = |why: &str| refusal("PUBLISH_COMPONENT_REFUSED", format!("{file} did not start, so it was not published: {}.", why.strip_suffix('.').unwrap_or(why)));
     // Returned at once: a module that ran out of time is still running, until the process ends.

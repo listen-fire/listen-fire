@@ -553,6 +553,8 @@ pub async fn show_folder(_: &std::path::Path, _: bool) -> Result<i32, String> {
 async fn folder_summary(module: &crate::module_argument::FolderModule, file: &std::path::Path) -> Result<Summary, String> {
     use crate::publish_cmd::{read_component_file, unreaching_component, ComponentAt};
     let bytes = read_component_file(&ComponentAt { folder: &module.folder, wasm: file }).map_err(|refusal| refusal.message)?;
+    let declared = crate::publish_cmd::declared_capabilities(&module.name, module.package.get("lf").and_then(serde_json::Value::as_object)).map_err(|refusal| refusal.message)?;
+    crate::install_cmd::agrees_with_component(&module.name, &declared, &bytes).map_err(|refusal| refusal.message)?;
     let component = std::rc::Rc::new(unreaching_component(&bytes)?);
     let name = crate::connect::external_name_of(&module.name);
     let manifest: ExternalManifest = serde_yaml::from_str(&format!("name: {name}\ncomponent: {}\n", serde_json::Value::String(module.name.clone()))).map_err(|e| e.to_string())?;
