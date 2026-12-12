@@ -53,7 +53,7 @@ test('listen-fire modules lists every bundled module with what it is, and marks 
 
   await ok(lf(dir, ['connect', '@lf/stripe', '--yes']));
   const after = lfSync(dir, 'modules');
-  assert.match(after.out, /^stripe {2}installed \(module @lf\/stripe\); install set up \(stripe\); credentials: none - Stripe \(customers/m);
+  assert.match(after.out, /^stripe {2}installed \(component @lf\/stripe\); install set up \(stripe\); credentials: none - Stripe \(customers/m);
   assert.doesNotMatch(after.out, /^@lf\/stripe {2}not installed/m);
   assert.match(after.out, /^@lf\/slack {2}not installed/m);
 
