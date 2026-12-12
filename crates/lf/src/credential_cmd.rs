@@ -644,3 +644,14 @@ async fn credential(line: &Line, rest: &[String]) -> Result<i32, String> {
         }
     }
 }
+
+#[cfg(all(test, feature = "wasm"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_installed_component_that_answers_with_plugins_is_told_to_import_its_package_not_to_connect() {
+        let running = crate::externals::tests::dictionary_started_as_installed();
+        assert_eq!(plugin_package(&running.external, &running.manifest_answer).as_deref(), Some("@acme/dictionary"));
+    }
+}

@@ -1529,7 +1529,7 @@ fn serve_module_command(project: &Project, external: &str) -> Result<Vec<String>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1780,6 +1780,26 @@ mod tests {
         let served = installed("crm", Declared { kind: "adapter", module: Some("./crm.ts") });
         assert!(!served.offers_plugins(true), "a served module's settings file says what it is");
         assert!(installed("words", Declared { kind: "plugin", module: Some("./words.ts") }).offers_plugins(false));
+    }
+
+    /// The dictionary module (test-modules/dictionary) started as the tool starts an installed component: a settings file of only its name and where it runs, so `kind` is the default.
+    #[cfg(feature = "wasm")]
+    pub(crate) fn dictionary_started_as_installed() -> RunningExternal {
+        let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-modules/dictionary/dist/dictionary.wasm");
+        let bytes = std::fs::read(&wasm).expect("test-modules/dictionary is built (cd test-modules/dictionary && corepack pnpm build:component)");
+        let component = std::rc::Rc::new(crate::publish_cmd::unreaching_component(&bytes).unwrap());
+        let external = External { dir: PathBuf::from("/x"), manifest: ExternalManifest::of_component("dictionary", "@acme/dictionary"), installed: None };
+        assert_eq!(external.manifest.kind, "adapter", "an installed component's settings file does not say what it is");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, start_component_alone(&external, component)).unwrap()
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn an_installed_component_whose_manifest_answers_with_plugins_is_a_plugin_module_and_its_package_is_found() {
+        let running = dictionary_started_as_installed();
+        assert!(running.is_plugin());
+        assert_eq!(running.plugin_package(), Some("@acme/dictionary"));
     }
 
     #[test]
