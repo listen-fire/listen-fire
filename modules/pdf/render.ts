@@ -2,7 +2,9 @@
 // Helvetica writer and answers the PDF as a file for the host to store, with a
 // warning when some characters could not be drawn.
 
-import type { PluginAnswer } from 'module-kit';
+import type { PluginAnswer } from 'module-kit/define';
+
+import { base64Of } from './bytes';
 
 import { DEFAULT_LAYOUT, MAX_MARGIN, PAGE_SIZES, renderPlainTextPdf, type PageSize, type PdfLayout } from './plain_text_pdf';
 
@@ -55,7 +57,7 @@ export function renderPlugin(config: Record<string, unknown>): PluginAnswer {
   if (typeof text !== 'string') throw new Error('@lf/pdf: render takes the text to draw');
   const { bytes, lacking } = renderPlainTextPdf(text, layoutOf(config));
   return {
-    files: { value: { name: nameOf(config.name), contentType: 'application/pdf', base64: bytes.toString('base64') } },
+    files: { value: { name: nameOf(config.name), contentType: 'application/pdf', base64: base64Of(bytes) } },
     ...(lacking.length > 0 ? { warnings: [lackingWarning(lacking)] } : {}),
   };
 }

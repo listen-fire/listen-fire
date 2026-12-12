@@ -11,6 +11,8 @@
 // Windows-1252 punctuation prints as "?". `renderPlainTextPdf` says which
 // characters those were, so the caller can tell the author.
 
+import { latin1Bytes } from './bytes';
+
 /** Helvetica advance widths (1/1000 em) for WinAnsi bytes 32..=255; 0 marks a byte WinAnsi leaves undefined. */
 const WIDTHS: readonly number[] = [
   278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015,
@@ -198,7 +200,7 @@ function pageContent(lines: readonly (readonly number[])[], page: Geometry): str
 }
 
 export interface RenderedPdf {
-  bytes: Buffer;
+  bytes: Uint8Array;
   /** The distinct characters the font has no glyph for, each printed as "?", in the order met. */
   lacking: string[];
 }
@@ -236,5 +238,5 @@ export function renderPlainTextPdf(content: string, layout: PdfLayout = DEFAULT_
   out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
   for (const offset of offsets) out += `${String(offset).padStart(10, '0')} 00000 n \n`;
   out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return { bytes: Buffer.from(out, 'latin1'), lacking: [...lacking] };
+  return { bytes: latin1Bytes(out), lacking: [...lacking] };
 }

@@ -12,10 +12,11 @@
 // runs; this module supplies the body. The platform loads it in process, every
 // other host serves it as a process with `serve-module`.
 
-import type { PluginModuleDefinition } from 'module-kit';
+import type { PluginModuleDefinition } from 'module-kit/define';
 
-import { defineModule } from 'module-kit';
-import { PDF_PLUGINS, RENDER_PLUGIN, pluginProgramName } from 'movement-engine/public/plugins';
+import { defineModule } from 'module-kit/define';
+import { pluginProgramName } from 'engine-contracts/plugin_spec';
+import { PDF_PLUGINS, RENDER_PLUGIN } from 'movement-engine/public/plugins';
 import { renderPlugin } from './render';
 
 export const pdfModule: PluginModuleDefinition = defineModule({

@@ -11,8 +11,8 @@ const names = readdirSync(FIXTURES)
 
 // A real reader (pdf.js) cannot load under jest's VM, so the structure is read
 // off the bytes.
-function read(bytes: Buffer): { pages: number; text: string; mediaBox: string } {
-  const raw = bytes.toString('latin1');
+function read(bytes: Uint8Array): { pages: number; text: string; mediaBox: string } {
+  const raw = Buffer.from(bytes).toString('latin1');
   expect(raw.startsWith('%PDF-1.4\n')).toBe(true);
   expect(raw.trimEnd().endsWith('%%EOF')).toBe(true);
   const pages = (raw.match(/\/Type \/Page /g) ?? []).length;
@@ -24,7 +24,7 @@ describe('renderPlainTextPdf', () => {
   it.each(names)('%s renders the golden bytes', (name) => {
     const { bytes } = renderPlainTextPdf(readFileSync(join(FIXTURES, `${name}.txt`), 'utf8'));
     if (process.env.UPDATE_GOLDEN) writeFileSync(join(FIXTURES, `${name}.pdf`), bytes);
-    expect(bytes.equals(readFileSync(join(FIXTURES, `${name}.pdf`)))).toBe(true);
+    expect(Buffer.from(bytes).equals(readFileSync(join(FIXTURES, `${name}.pdf`)))).toBe(true);
   });
 
   it('is a PDF a reader can open, with the composed text in it', () => {
