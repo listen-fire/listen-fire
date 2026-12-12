@@ -263,6 +263,26 @@ listen to manual-[:Invocations]-> fire define_ember
 
 A module that calls no service needs no fake and no credential: leave `fake` and `credential` out of `lf.kit`. `modules test` then runs its programs once, and says "not applicable" for each pass that breaks a service's answers.
 
+## Check a signature and hash
+
+A WebAssembly module has no `crypto`, from the web or from Node, so a signature on an inbound request is checked with the module kit's own functions. They work the same in Node and inside the module, take and answer bytes (`Uint8Array`), and are imported from `@listen-fire/module-kit/hashing`:
+
+```ts
+import { fromHex, hmacSha256, sameBytes, utf8 } from '@listen-fire/module-kit/hashing';
+
+// The request's bytes, as they arrived, against the hex signature the sender put in a header.
+const expected = hmacSha256(utf8(secret), bytes);
+const presented = fromHex(header);
+const matches = presented !== undefined && sameBytes(expected, presented);
+```
+
+- `sha256(bytes)` and `hmacSha256(key, bytes)` answer 32 bytes. They are the functions of [@noble/hashes](https://github.com/paulmillr/noble-hashes), which the kit bundles.
+- `sameBytes(a, b)` answers whether two byte arrays are equal. It reads every byte before it answers when the lengths are equal, and answers `false` for different lengths. JavaScript promises nothing about how long an operation takes, so it is a comparison written not to stop at the first difference, and no more.
+- `utf8(text)`, `toHex`, `fromHex`, `toBase64` and `fromBase64` turn text into bytes and back. `fromHex` and `fromBase64` answer `undefined` for text that is not valid.
+- `verifyStripeSignature` checks Stripe's header, and `hmacSha256Hex` with `sameText` covers a signature sent as hex text. Both are in `@listen-fire/module-kit`.
+
+Inside a module, `crypto` does not exist, and `Math.random` answers the same numbers on every run, so neither can make a token, an identifier or a key. A module that needs random bytes cannot get them yet.
+
 ## Publish it
 
 You publish a module to a container registry, such as GitHub's. Check first:
