@@ -1,0 +1,11 @@
+{
+  "name": "@acme/dicer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A test component that answers random bytes, ids and Math.random, for the proof that a WebAssembly module draws fresh ones in both hosts. Not a workspace package: built by build.mjs.",
+  "lf": {
+    "name": "@acme/dicer",
+    "component": "dicer.wasm",
+    "reaches": []
+  }
+}
