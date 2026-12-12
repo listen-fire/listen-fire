@@ -200,19 +200,12 @@ impl SecretsFamily {
         self.settle(reference, outcome, fields.values())
     }
 
-    /// Store `fields` over whatever is stored now, under the lock.
-    pub async fn update(&self, reference: &str, fields: &Fields) -> Result<Record, SecretError> {
-        let _held = self.lock(reference).await?;
-        let current = self.fresh(reference)?;
-        let outcome = self.backend.write_back(reference, fields, &current.version).map_err(SecretError::Store)?;
-        self.settle(reference, outcome, fields.values())
-    }
-
-    /// `update`, unless the credential stored now is another sign-in than
-    /// `sent`, the record `fields` came back from: a new sign-in writes a new
-    /// state id, and an older sign-in's token must not land beside it, where
-    /// calls would send it and be lent the new sign-in's state. Whether it
-    /// was written; a dropped update is said as a warning.
+    /// Store `fields` over whatever is stored now, under the lock, unless the
+    /// credential stored now is another sign-in than `sent`, the record
+    /// `fields` came back from: a new sign-in writes a new state id, and an
+    /// older sign-in's token must not land beside it, where calls would send
+    /// it and be lent the new sign-in's state. Whether it was written; a
+    /// dropped update is said as a warning.
     pub async fn update_same_sign_in(&self, reference: &str, fields: &Fields, sent: &Record) -> Result<bool, SecretError> {
         let _held = self.lock(reference).await?;
         let current = self.fresh(reference)?;
