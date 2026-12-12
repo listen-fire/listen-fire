@@ -257,10 +257,7 @@ impl OpenCall {
     }
 }
 
-/// `work` through the handle `this`, on the runtime's blocking pool (a slow
-/// store delays only the call that asked, never the thread every module runs
-/// on), or why it reaches nowhere. It waits for a turn among its call's store
-/// calls and then among the process's; a call that ended meanwhile is refused.
+/// `work` through the handle `this`, or why it reaches nowhere.
 async fn through<R: Send + 'static>(
     accessor: &Accessor<Guest>,
     this: &Resource<CallCtx>,
@@ -268,34 +265,56 @@ async fn through<R: Send + 'static>(
     work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, String> + Send + 'static,
 ) -> Result<R, String> {
     let handles = accessor.with(|mut access| access.get().handles.clone());
-    let rep = this.rep();
-    let (StatePlace { store, at }, in_flight, waiting) = {
-        let open = handles.find(rep).ok_or_else(|| ENDED.to_owned())?;
-        (open.place(using)?, open.in_flight.clone(), open.waiting.clone())
-    };
-    let ended = || handles.find(rep).is_none();
-    let turn = match in_flight.clone().try_acquire_owned() {
-        Ok(turn) => turn,
-        Err(_) => {
-            let _place = Waiting::join(&waiting)?;
-            in_flight.acquire_owned().await.map_err(|_| ENDED.to_owned())?
+    handles.through(this.rep(), using, work).await
+}
+
+impl Handles {
+    /// `work` through the handle numbered `rep`, on the runtime's blocking
+    /// pool (a slow store delays only the call that asked, never the thread
+    /// every module runs on), or why it reaches nowhere. It waits for a turn
+    /// among its call's store calls and then among the process's; a call that
+    /// ended meanwhile is refused.
+    async fn through<R: Send + 'static>(
+        self: Arc<Self>,
+        rep: u32,
+        using: Use,
+        work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, String> + Send + 'static,
+    ) -> Result<R, String> {
+        let (StatePlace { store, at }, in_flight, waiting) = {
+            let open = self.find(rep).ok_or_else(|| ENDED.to_owned())?;
+            (open.place(using)?, open.in_flight.clone(), open.waiting.clone())
+        };
+        let turn = match in_flight.clone().try_acquire_owned() {
+            Ok(turn) => turn,
+            Err(_) => {
+                let _place = Waiting::join(&waiting)?;
+                in_flight.acquire_owned().await.map_err(|_| ENDED.to_owned())?
+            }
+        };
+        if self.find(rep).is_none() {
+            return Err(ENDED.to_owned());
         }
-    };
-    if ended() {
-        return Err(ENDED.to_owned());
+        // Only the module's own instance polls this future, and a module that
+        // computes without waiting gives it no turn: a process permit handed
+        // to it would stay held. The runtime polls a spawned task whenever the
+        // module yields, so the permit is taken, used and given back there. A
+        // dropped call leaves the task to finish on its own.
+        let asked = tokio::spawn(async move {
+            let pool = BLOCKING.acquire().await.map_err(|_| ENDED.to_owned())?;
+            if self.find(rep).is_none() {
+                return Err(ENDED.to_owned());
+            }
+            // The turns go with the work, not with this task: work already
+            // handed to the blocking pool still runs, and must still count.
+            tokio::task::spawn_blocking(move || {
+                let _turns = (turn, pool);
+                work(store.as_ref(), &at)
+            })
+            .await
+            .unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
+        });
+        asked.await.unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
     }
-    let pool = BLOCKING.acquire().await.map_err(|_| ENDED.to_owned())?;
-    if ended() {
-        return Err(ENDED.to_owned());
-    }
-    // The turns go with the work, not with this future: a call dropped at its
-    // time limit leaves the work running, and it must still count.
-    tokio::task::spawn_blocking(move || {
-        let _turns = (turn, pool);
-        work(store.as_ref(), &at)
-    })
-    .await
-    .unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
 }
 
 /// A key the store would refuse, refused before it is sent anywhere.
@@ -408,7 +427,12 @@ pub(crate) fn link(linker: &mut Linker<Guest>) -> wasmtime::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CALL_SCOPE, Capabilities, SCOPED_ADAPTER};
+    use std::future::Future;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use super::{BLOCKING, BLOCKING_AT_ONCE, CALL_SCOPE, Capabilities, Handles, Lending, SCOPED_ADAPTER, StateAccess, StateAt, StatePage, StatePlace, StateStore, Swap, Use};
     use crate::ADAPTER;
 
     const HOST: &str = "lf:module/host@0.1.0";
@@ -425,5 +449,91 @@ mod tests {
     fn state_is_what_the_component_imports() {
         assert_eq!(Capabilities::of([HOST, CALL_SCOPE], [SCOPED_ADAPTER]), Ok(Capabilities { state: true }));
         assert_eq!(Capabilities::of([HOST], [ADAPTER]), Ok(Capabilities { state: false }));
+    }
+
+    /// A store whose `get` holds its thread until the test opens the gate.
+    #[derive(Default)]
+    struct Gated {
+        open: Mutex<bool>,
+        opened: Condvar,
+        in_store: Mutex<usize>,
+    }
+
+    impl Gated {
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+
+        fn in_store(&self) -> usize {
+            *self.in_store.lock().unwrap()
+        }
+    }
+
+    impl StateStore for Gated {
+        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, String> {
+            *self.in_store.lock().unwrap() += 1;
+            let open = self.open.lock().unwrap();
+            drop(self.opened.wait_while(open, |open| !*open).unwrap());
+            Ok(None)
+        }
+        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), String> {
+            unreachable!("only read")
+        }
+        fn delete(&self, _: &StateAt, _: &str) -> Result<(), String> {
+            unreachable!("only read")
+        }
+        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, String> {
+            unreachable!("only read")
+        }
+        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, String> {
+            unreachable!("only read")
+        }
+    }
+
+    /// Polls `future` once, as an instance would before its module stops
+    /// giving it a turn, and hands it back to be kept but never polled again.
+    fn polled_once<F: Future>(future: F) -> std::pin::Pin<Box<F>> {
+        let mut future = Box::pin(future);
+        assert!(matches!(future.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Pending), "the read finished at once");
+        future
+    }
+
+    #[test]
+    fn the_process_turns_come_back_while_the_calls_that_asked_are_never_polled_again() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let store = Arc::new(Gated::default());
+            let handles = Arc::new(Handles::default());
+            let lend = || Lending { state: StateAccess::ReadWrite(StatePlace { store: store.clone(), at: StateAt { state_id: "s".into(), module: "@lf/keeper".into() } }), run: None };
+            let (spinning, other) = (handles.open(lend()).unwrap(), handles.open(lend()).unwrap());
+            let read = |rep: u32| handles.clone().through(rep, Use::Read, |store, at| store.get(at, "k"));
+            // Four reads take every turn the process has and wait in the store;
+            // four more queue for a turn. Their module then computes without
+            // waiting, so not one of the eight is polled again.
+            let mut unpolled: Vec<_> = (0..BLOCKING_AT_ONCE).map(|_| polled_once(read(spinning.rep))).collect();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while store.in_store() < BLOCKING_AT_ONCE {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("four reads in the store");
+            unpolled.extend((0..BLOCKING_AT_ONCE).map(|_| polled_once(read(spinning.rep))));
+            tokio::task::yield_now().await;
+            assert_eq!(store.in_store(), BLOCKING_AT_ONCE, "the queued reads wait for a turn");
+            store.open();
+            let answered = tokio::time::timeout(Duration::from_secs(5), read(other.rep)).await;
+            assert_eq!(answered, Ok(Ok(None)), "a read through another handle got a turn");
+            assert_eq!(store.in_store(), 2 * BLOCKING_AT_ONCE + 1, "the queued reads were let in and ran without being polled");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while BLOCKING.available_permits() < BLOCKING_AT_ONCE {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("every turn given back");
+            drop(unpolled);
+        });
     }
 }
