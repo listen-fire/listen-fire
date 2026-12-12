@@ -48,3 +48,35 @@ describe('EvertraceApiClient trouble', () => {
     expect(calls).toHaveLength(1);
   });
 });
+
+describe('EvertraceApiClient rate limit', () => {
+  afterEach(() => jest.useRealTimers());
+
+  /** How long the client waited before asking again, found by moving a fake clock to the second ask. */
+  async function waitBeforeSecondAsk(slowDown: Response): Promise<number> {
+    jest.useFakeTimers();
+    const { client, calls } = clientAnswering(slowDown, new Response('[]', { status: 200 }));
+    const done = client.listSearches();
+    let elapsed = 0;
+    while (calls.length < 2 && elapsed < 30_000) {
+      await jest.advanceTimersByTimeAsync(100);
+      elapsed += 100;
+    }
+    await done;
+    return elapsed;
+  }
+
+  const slowDown = (body: string, headers: Record<string, string> = {}): Response => new Response(body, { status: 429, headers });
+
+  it('waits the seconds the answer\'s body states when it has no Retry-After', async () => {
+    expect(await waitBeforeSecondAsk(slowDown('{"retryAfter":7}'))).toBe(7000);
+  });
+
+  it('waits the Retry-After header when the body states nothing', async () => {
+    expect(await waitBeforeSecondAsk(slowDown('{}', { 'retry-after': '4' }))).toBe(4000);
+  });
+
+  it('waits 2 seconds when neither says', async () => {
+    expect(await waitBeforeSecondAsk(slowDown('too many requests'))).toBe(2000);
+  });
+});

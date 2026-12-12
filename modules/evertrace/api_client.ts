@@ -301,6 +301,13 @@ const RATE_LIMIT_FALLBACK_MS = 2_000;
 /** The most all waiting on one request may add up to; a longer ask from the vendor fails the call. */
 const RETRY_BUDGET_MS = 60_000;
 
+/** Evertrace states the wait of a 429 in its body, `{ "retryAfter": <seconds> }`; its `Retry-After` header is read by the kit. */
+async function retryAfterOfBody(answer: Response): Promise<number | undefined> {
+  const body: unknown = await answer.json();
+  const seconds = typeof body === 'object' && body !== null ? Reflect.get(body, 'retryAfter') : undefined;
+  return typeof seconds === 'number' && Number.isFinite(seconds) ? seconds : undefined;
+}
+
 /** Statuses Evertrace answers with an EMPTY body — parsing one as JSON throws
  *  a syntax error that hides the real status from the caller. */
 function hasNoBody(status: number): boolean {
@@ -335,10 +342,11 @@ export class EvertraceApiClient {
     this.declared = declaredRequests(packageJson);
     // A 429, a 5xx and a lost connection are sent again, as far as the retry
     // budget allows: a read always, a write only where that cannot apply it
-    // twice. The wait on a 429 is the vendor's Retry-After, else the 2 s this
-    // client always waited.
+    // twice. The wait on a 429 is the vendor's Retry-After header, else the
+    // `retryAfter` in its body, else the 2 s this client always waited.
     this.fetchImpl = retryingFetch(options.fetch, {
       declared: this.declared,
+      askedWaitSeconds: retryAfterOfBody,
       rateLimitWaitMs: RATE_LIMIT_FALLBACK_MS,
       budgetMs: RETRY_BUDGET_MS,
       onRetry: (note) => options.log.warn(`[evertrace] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
