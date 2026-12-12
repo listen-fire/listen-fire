@@ -246,15 +246,9 @@ impl ModuleStateStore {
             #[cfg(feature = "postgres")]
             Backend::Postgres { client, tenant } => {
                 let client = lock(client);
-                pg::run(&client, "begin")?;
-                let done = work(&pg::PgRows { client: &client, tenant });
-                match done {
-                    Ok(value) => pg::run(&client, "commit").map(|()| value),
-                    Err(error) => {
-                        let _ = pg::run(&client, "rollback");
-                        Err(error)
-                    }
-                }
+                let begun = pg::Begun::begin(&client)?;
+                let value = work(&pg::PgRows { client: &client, tenant })?;
+                begun.commit().map(|()| value)
             }
         }
     }
@@ -712,6 +706,35 @@ mod pg {
         block_on(client.batch_execute(statement)).map_err(|e| failed(e).to_string())
     }
 
+    /// A transaction begun on one client, rolled back when it is dropped
+    /// uncommitted: an error, an early return or a panic inside it must never
+    /// leave it open, or the next call would run inside it and could commit
+    /// what this one half wrote.
+    pub(super) struct Begun<'a> {
+        client: &'a Client,
+        ended: bool,
+    }
+
+    impl<'a> Begun<'a> {
+        pub(super) fn begin(client: &'a Client) -> Result<Begun<'a>, String> {
+            run(client, "begin")?;
+            Ok(Begun { client, ended: false })
+        }
+
+        pub(super) fn commit(mut self) -> Result<(), String> {
+            self.ended = true;
+            run(self.client, "commit")
+        }
+    }
+
+    impl Drop for Begun<'_> {
+        fn drop(&mut self) {
+            if !self.ended {
+                let _ = run(self.client, "rollback");
+            }
+        }
+    }
+
     pub(super) struct PgRows<'a> {
         pub client: &'a Client,
         pub tenant: &'a str,
@@ -1112,6 +1135,30 @@ mod tests {
     fn the_store_keeps_state_in_postgres() {
         let url = postgres_url();
         with_tenants(&url, 1, |tenants| cases(&postgres_store(&url, &tenants[0], Limits::default())));
+    }
+
+    #[test]
+    #[cfg(feature = "postgres")]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_panic_inside_a_postgres_store_call_leaves_no_transaction_open() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let store = postgres_store(&url, &tenants[0], Limits::default());
+            let a = at(&crate::store::uuid(), "@acme/panics");
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store
+                    .within(Mode::Write, |rows| -> Result<(), String> {
+                        rows.upsert(&a, "ghost", "1", 1)?;
+                        panic!("the store call panicked half way through its write");
+                    })
+                    .unwrap();
+            }));
+            assert!(panicked.is_err());
+            // Run inside the panicked transaction, this write's commit would save the ghost too.
+            store.set(&a, "real", "1").unwrap();
+            assert_eq!(store.get(&a, "ghost").unwrap(), None);
+            assert_eq!(keys_of(&store.entries(&a, "", None).unwrap()), ["real"]);
+        });
     }
 
     #[cfg(feature = "postgres")]
