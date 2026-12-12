@@ -397,4 +397,15 @@ mod tests {
         assert_eq!(writes_refused, "module state is read only in a \"createRecord\" call");
         assert_eq!(lent.run, None);
     }
+
+    #[test]
+    fn a_listen_resolved_again_because_a_delivery_arrived_is_lent_nothing() {
+        let origin = crate::runs::Session::RESOLVED_BY_A_DELIVERY;
+        for method in ["getRelated", "describe"] {
+            let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
+            let lent = lent_from(method, Some(with_id), origin);
+            assert_eq!(refusal(&lent), "module state is not lent while an arrival is judged", "{method}");
+            assert_eq!(lent.run, None, "{method}");
+        }
+    }
 }

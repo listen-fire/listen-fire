@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use movement_parser::listen_plan::{HopJudged, ListenPlan, PlanHop};
 
+use crate::credential_calls::CallOrigin;
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::routing::Listen;
@@ -299,9 +300,9 @@ impl Listed {
 /// member's of a union) walked once. More than lf.yaml's `listenScopeLimit`
 /// heads of the listen, all its members' together, is a failure, as is more
 /// than it on one walk.
-pub async fn resolve_walk(session: &Session, set: &FileSet, listen: &Listen) -> Result<Listed, ResolveFailure> {
+pub async fn resolve_walk(session: &Session, set: &FileSet, listen: &Listen, origin: CallOrigin<'_>) -> Result<Listed, ResolveFailure> {
     if listen.plan.members.is_empty() {
-        let (heads, parents) = walk_traversal(session, set, listen, &listen.plan).await?;
+        let (heads, parents) = walk_traversal(session, set, listen, &listen.plan, origin).await?;
         return Ok(Listed { heads, parents, members: Vec::new() });
     }
     let (mut heads, mut parents, mut members) = (Vec::<Head>::new(), BTreeMap::<String, Vec<String>>::new(), Vec::new());
@@ -310,7 +311,7 @@ pub async fn resolve_walk(session: &Session, set: &FileSet, listen: &Listen) -> 
             members.push(Watching::default());
             continue;
         }
-        let (own, own_parents) = walk_traversal(session, set, listen, &plan).await?;
+        let (own, own_parents) = walk_traversal(session, set, listen, &plan, origin).await?;
         for head in &own {
             if !heads.iter().any(|h| h.record_id == head.record_id) {
                 heads.push(head.clone());
@@ -339,10 +340,10 @@ pub async fn resolve_walk(session: &Session, set: &FileSet, listen: &Listen) -> 
 /// `listenScopeLimit` of either is a failure, never a cut, named by the type
 /// that overflowed: the walk stops one past it at its last hop, so a listen
 /// over its limit is never listed whole.
-async fn walk_traversal(session: &Session, set: &FileSet, listen: &Listen, plan: &ListenPlan) -> Result<(Vec<Head>, BTreeMap<String, Vec<String>>), ResolveFailure> {
+async fn walk_traversal(session: &Session, set: &FileSet, listen: &Listen, plan: &ListenPlan, origin: CallOrigin<'_>) -> Result<(Vec<Head>, BTreeMap<String, Vec<String>>), ResolveFailure> {
     let earlier = &plan.hops[..plan.hops.len().saturating_sub(1)];
     let limit = session.project.listen_scope_limit;
-    let walk = Walk { source: &set.file(&listen.file).source, connection: &plan.connection, hops: earlier, limit: Some(limit) };
+    let walk = Walk { source: &set.file(&listen.file).source, connection: &plan.connection, hops: earlier, limit: Some(limit), origin };
     let walked = session.read_positions(set, walk).await.map_err(ResolveFailure::Read)?;
     // What each earlier hop landed on: `along`, then the heads' own hop.
     let landed_by = |hop: usize| if hop + 1 == earlier.len() { Some(&walked.landed) } else { walked.along.get(hop) };
@@ -454,7 +455,7 @@ pub async fn open(session: &Session, set: &FileSet, opening: Opening) -> Result<
         if !stale {
             continue;
         }
-        let changed = match resolve(session, set, listen).await? {
+        let changed = match resolve(session, set, listen, CallOrigin::Command).await? {
             Resolved::Kept(line) => line,
             Resolved::Elsewhere => {
                 arm_again(session, listen)?;
@@ -551,15 +552,16 @@ pub fn arm_again(session: &Session, listen: &Listen) -> Result<(), String> {
 /// Resolve the listen again, keep what it came to, and watch its last edge
 /// under its heads from now: a head that dropped out loses its cursor. Over
 /// its limit it is suspended, watched nowhere; a failed read keeps the heads
-/// it had, and when they were listed. Its pause is the pause's own.
-pub async fn resolve(session: &Session, set: &FileSet, listen: &Listen) -> Result<Resolved, String> {
+/// it had, and when they were listed. Its pause is the pause's own. Its
+/// walk's calls are made from `origin`, which the caller names.
+pub async fn resolve(session: &Session, set: &FileSet, listen: &Listen, origin: CallOrigin<'_>) -> Result<Resolved, String> {
     let pipeline = listen.pipeline();
     let Some(token) = session.store.claim_listen_resolve(&pipeline, RESOLVE_HOLD_MS).map_err(|e| e.to_string())? else {
         return Ok(Resolved::Elsewhere);
     };
     let before = session.store.listen_state(&pipeline).map_err(|e| e.to_string())?.unwrap_or_default().resolution;
     let polled = crate::edge_polls::polled_keys(set);
-    let resolution = match resolve_walk(session, set, listen).await {
+    let resolution = match resolve_walk(session, set, listen, origin).await {
         Ok(listed) => listed.resolution(),
         Err(failure @ ResolveFailure::OverLimit { .. }) => Resolution { resolved_at: Some(iso(0)), failure: Some(failure.line(listen)), ..Resolution::default() },
         Err(failure @ ResolveFailure::Read(_)) => Resolution { failure: Some(failure.line(listen)), ..before.clone() },

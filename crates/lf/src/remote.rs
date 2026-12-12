@@ -248,8 +248,9 @@ pub struct SegmentAdapters<'s> {
     /// Where each record created, updated or deleted is kept for the loop
     /// breaker (crate::loop_breaker); None for a walk, which writes nothing.
     pub ledger: Option<crate::loop_breaker::Ledger<'s>>,
-    /// The run whose segment this is, which a call's module state lending names.
-    pub run_id: Option<String>,
+    /// Where this segment's calls are made, which decides the module state
+    /// each call is lent; chosen by whoever builds the segment, never assumed.
+    origin: CallOrigin<'s>,
 }
 
 impl<'s> SegmentAdapters<'s> {
@@ -258,16 +259,13 @@ impl<'s> SegmentAdapters<'s> {
         self.externals
     }
 
-    /// Where this segment's calls are made: inside its run, or, for a read
-    /// of a walk's positions, by the command that asked.
-    pub fn origin(&self) -> CallOrigin<'_> {
-        match self.run_id.as_deref() {
-            Some(run_id) => CallOrigin::Run(run_id),
-            None => CallOrigin::Command,
-        }
+    /// Where this segment's calls are made: inside its run, while an arrival
+    /// is judged, or by a command.
+    pub fn origin(&self) -> CallOrigin<'s> {
+        self.origin
     }
 
-    pub fn new(segment_id: &str, externals: &'s Externals<'s>) -> SegmentAdapters<'s> {
+    pub fn new(segment_id: &str, externals: &'s Externals<'s>, origin: CallOrigin<'s>) -> SegmentAdapters<'s> {
         SegmentAdapters {
             segment_id: segment_id.to_string(),
             externals,
@@ -278,7 +276,7 @@ impl<'s> SegmentAdapters<'s> {
             captured: RefCell::new(Vec::new()),
             committed: RefCell::new(Vec::new()),
             ledger: None,
-            run_id: None,
+            origin,
         }
     }
 

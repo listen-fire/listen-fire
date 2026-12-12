@@ -241,6 +241,9 @@ pub struct Walk<'a> {
     pub connection: &'a str,
     pub hops: &'a [movement_parser::listen_plan::PlanHop],
     pub limit: Option<usize>,
+    /// Where the walk's calls are made: a walk has no run, so while an
+    /// arrival is judged or by a command.
+    pub origin: CallOrigin<'a>,
 }
 
 pub struct Session {
@@ -1218,7 +1221,7 @@ impl Session {
             JudgedBy::Sharing(_) | JudgedBy::Minted(_) => Vec::new(),
         };
         for listen in resolving {
-            if !self.re_resolve(set, listen).await? {
+            if !self.re_resolve(set, listen, Self::RESOLVED_BY_A_DELIVERY).await? {
                 crate::resolve::arm_again(self, listen)?;
             }
         }
@@ -1417,7 +1420,7 @@ impl Session {
     /// armed this row, or the process may be gone, its hold left to lapse.
     async fn resolve_row(&self, set: &FileSet, pipeline: &str) -> Result<(Next, Vec<RunOutcome>), String> {
         let Some(listen) = set.listens.iter().find(|l| l.pipeline() == pipeline && crate::edge_polls::resolves(l)) else { return Ok((Next::Done, Vec::new())) };
-        if !self.re_resolve(set, listen).await? {
+        if !self.re_resolve(set, listen, CallOrigin::Command).await? {
             return Ok((Next::Busy, Vec::new()));
         }
         let next = match crate::resolve::every_ms(set, listen, &self.project.resolve_every) {
@@ -1427,13 +1430,17 @@ impl Session {
         Ok((next, Vec::new()))
     }
 
+    /// A listen resolved again because a delivery arrived is resolved while
+    /// that arrival is judged: a stranger chose when its walk's calls are made.
+    pub(crate) const RESOLVED_BY_A_DELIVERY: CallOrigin<'static> = CallOrigin::Arrival;
+
     /// Resolve the listen again (crate::resolve::resolve), say a failure that
     /// changed, and move the webhooks a server holds with its heads and the
     /// records its hops reported per record hang off. False:
     /// another process held it, and nothing was listed here.
-    async fn re_resolve(&self, set: &FileSet, listen: &Listen) -> Result<bool, String> {
+    async fn re_resolve(&self, set: &FileSet, listen: &Listen, origin: CallOrigin<'_>) -> Result<bool, String> {
         let before = set.watched(listen);
-        match crate::resolve::resolve(self, set, listen).await? {
+        match crate::resolve::resolve(self, set, listen, origin).await? {
             crate::resolve::Resolved::Elsewhere => return Ok(false),
             crate::resolve::Resolved::Kept(Some(line)) => eprintln!("listen-fire: {line}"),
             crate::resolve::Resolved::Kept(None) => {}
@@ -1829,8 +1836,7 @@ impl Session {
             Entry::Settle { frame_address, .. } => Some(frame_address.clone()),
             _ => None,
         };
-        let mut adapters = SegmentAdapters::new(&segment_id, &externals);
-        adapters.run_id = Some(run_id.to_string());
+        let mut adapters = SegmentAdapters::new(&segment_id, &externals, CallOrigin::Run(run_id));
         adapters.ledger = Some(crate::loop_breaker::Ledger {
             store: &*self.store,
             run_id: run_id.to_string(),
@@ -1884,7 +1890,7 @@ impl Session {
             run_id: format!("read:{segment_id}"),
             fence: None,
             store: &*self.store,
-            adapters: SegmentAdapters::new(&segment_id, &externals),
+            adapters: SegmentAdapters::new(&segment_id, &externals, walk.origin),
             documents: &self.documents,
             resumed_leaf: None,
             resumed_state: None,
