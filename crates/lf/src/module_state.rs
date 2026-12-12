@@ -22,7 +22,8 @@ use serde_json::Value;
 
 use crate::backend::StoreSpec;
 
-/// A page stops after the entry that passes this many bytes.
+/// A page stops before the entry that would take it past this many bytes,
+/// unless that entry is its first.
 const PAGE_BYTES: usize = 1_048_576;
 /// Rows read from the database at a time while a page fills.
 const PAGE_BATCH: usize = 256;
@@ -457,19 +458,15 @@ impl StateStore for ModuleStateStore {
             loop {
                 let batch = rows.after(at, Matching { prefix, after: cursor, limit: PAGE_BATCH })?;
                 let full = batch.len() == PAGE_BATCH;
-                let mut batch = batch.into_iter().peekable();
-                while let Some(Placed { place, entry }) = batch.next() {
-                    size += entry.key.len() + entry.value.len();
+                for Placed { place, entry } in batch {
+                    let grown = size + entry.key.len() + entry.value.len();
+                    if grown > PAGE_BYTES && !entries.is_empty() {
+                        // This entry opens the next page, so there is one.
+                        return Ok(StatePage { entries, next: Some(cursor.to_string()) });
+                    }
+                    size = grown;
                     entries.push(entry);
                     cursor = place;
-                    if size > PAGE_BYTES {
-                        let more = match (batch.peek().is_some(), full) {
-                            (true, _) => true,
-                            (false, false) => false,
-                            (false, true) => !rows.after(at, Matching { prefix, after: cursor, limit: 1 })?.is_empty(),
-                        };
-                        return Ok(StatePage { entries, next: more.then(|| cursor.to_string()) });
-                    }
                 }
                 if !full {
                     return Ok(StatePage { entries, next: None });
@@ -895,15 +892,24 @@ mod tests {
         // Entries of 262,144 bytes (a key of 2, a value of 262,142): four make
         // exactly 1 MiB, which a page holds; the fifth would pass it.
         let big = at(&crate::store::uuid(), "@acme/pages");
-        let value = format!("\"{}\"", "x".repeat(261_998));
+        let value = format!("\"{}\"", "x".repeat(262_140));
         for i in 0..6 {
             store.set(&big, &format!("k{i}"), &value).unwrap();
         }
         let first = store.entries(&big, "", None).unwrap();
-        assert_eq!(keys_of(&first), ["k0", "k1", "k2", "k3", "k4"]);
+        assert_eq!(keys_of(&first), ["k0", "k1", "k2", "k3"]);
         let second = store.entries(&big, "", first.next.as_deref()).unwrap();
-        assert_eq!(keys_of(&second), ["k5"]);
+        assert_eq!(keys_of(&second), ["k4", "k5"]);
         assert_eq!(second.next, None);
+        // One byte more each, and the fourth would pass 1 MiB: the page stops before it.
+        let over = at(&crate::store::uuid(), "@acme/pages");
+        let value = format!("\"{}\"", "x".repeat(262_141));
+        for i in 0..4 {
+            store.set(&over, &format!("k{i}"), &value).unwrap();
+        }
+        let first = store.entries(&over, "", None).unwrap();
+        assert_eq!(keys_of(&first), ["k0", "k1", "k2"]);
+        assert_eq!(keys_of(&store.entries(&over, "", first.next.as_deref()).unwrap()), ["k3"]);
         assert!(store.entries(&big, "", Some("nonsense")).is_err());
 
         let cases: Vec<HashMap<String, Box<RawValue>>> = serde_json::from_str(include_str!("../../../packages/module-kit/__test__/fixtures/kv_compare_cases.json")).unwrap();
