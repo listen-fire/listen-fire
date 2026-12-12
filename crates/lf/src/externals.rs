@@ -1280,7 +1280,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     user.dedup();
     let DeclaredComponent { path, reaches, capabilities, checked } = declared;
     let checksum = checked.as_ref().map(|checked| checked.checksum.as_str());
-    let key = LoadKey { path: &path, declared: &reaches, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
+    let key = LoadKey { path: &path, declared: &reaches, capabilities: &capabilities, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
@@ -1308,6 +1308,8 @@ struct LoadKey<'k> {
     path: &'k Path,
     /// The hosts the module declares: an installed module's come from `lf.lock`, which can change while its file does not.
     declared: &'k [String],
+    /// What the package declares: the load is only good for the declaration it was compared with.
+    capabilities: &'k [crate::capabilities::Capability],
     /// An installed module's checksum, of the bytes that were checked and are loaded.
     checksum: Option<&'k str>,
     base_url_override: Option<&'k str>,
@@ -1318,7 +1320,7 @@ struct LoadKey<'k> {
 #[cfg(feature = "wasm")]
 impl LoadKey<'_> {
     fn text(&self) -> String {
-        let shared = format!("{}\0{}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
+        let shared = format!("{}\0{}\0{:?}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.capabilities, self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
         // `install` and `update` replace an installed file at the same path,
         // so the checksum tells the new file from the loaded one.
         match self.checksum {
@@ -2016,7 +2018,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
             place_airtable(&root, Placed { locked: &first, wasm: b"the first file" });
@@ -2036,7 +2038,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });

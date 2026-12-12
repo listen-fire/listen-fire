@@ -568,13 +568,11 @@ impl Summary {
             line(format!("listens: {how}"));
         }
 
-        if self.keeps_state {
+        if self.keeps_state || !self.credentials.is_empty() || !self.settings.is_empty() {
             line(String::new());
-            line("keeps state: yes, per credential, in this project's database (listen-fire modules state list)".into());
         }
-
-        if !self.credentials.is_empty() || !self.settings.is_empty() {
-            line(String::new());
+        if self.keeps_state {
+            line("keeps state: yes, per credential, in this project's database (listen-fire modules state list)".into());
         }
         for credential in &self.credentials {
             line(format!("credential: {credential}"));

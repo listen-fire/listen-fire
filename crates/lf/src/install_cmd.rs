@@ -689,10 +689,13 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
 }
 
 /// What the manifest says the module keeps must be what its file imports, before the file is placed.
+/// Bytes that do not read as a component are placed as they are: loading refuses them, and compares again.
 #[cfg(feature = "wasm")]
 fn agrees_with_component(name: &str, declared: &[crate::capabilities::Capability], bytes: &[u8]) -> Result<(), Refusal> {
     let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
-    let imported = module_component::capabilities_of(bytes, cache.as_deref()).map_err(|why| Refusal { code: "MODULE_CAPABILITIES_UNREADABLE", message: format!("{name}: {why}") })?;
+    let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
+        return Ok(());
+    };
     crate::capabilities::compare(crate::capabilities::Comparing { module: name, declared, imported }).map_err(|message| Refusal { code: "MODULE_CAPABILITIES_MISMATCH", message })
 }
 
@@ -701,6 +704,36 @@ mod tests {
     use super::*;
     use crate::installed::{ModuleManifest, SPEAKS_MAJOR};
     use crate::protocol::SPEAKS_MINOR;
+
+    #[cfg(feature = "wasm")]
+    fn built_fixture(name: &str) -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../packages/module-kit/__test__/fixtures/{name}/{name}.wasm"));
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built: {e}", path.display()))
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_component_that_imports_the_handle_is_refused_at_install_when_the_manifest_declares_nothing() {
+        let refused = agrees_with_component("@acme/keeper", &[], &built_fixture("keeper")).unwrap_err();
+        assert_eq!(refused.code, "MODULE_CAPABILITIES_MISMATCH");
+        assert!(refused.message.contains("declares capabilities [] in its package, but its component imports [state]"), "{}", refused.message);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_component_that_imports_nothing_is_refused_at_install_when_the_manifest_declares_state() {
+        let refused = agrees_with_component("@acme/reacher", &[crate::capabilities::Capability::State], &built_fixture("reacher")).unwrap_err();
+        assert_eq!(refused.code, "MODULE_CAPABILITIES_MISMATCH");
+        assert!(refused.message.contains("declares capabilities [state] in its package, but its component imports []"), "{}", refused.message);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_component_that_agrees_with_its_manifest_is_placed_and_bytes_that_are_no_component_are_left_to_the_load() {
+        assert!(agrees_with_component("@acme/keeper", &[crate::capabilities::Capability::State], &built_fixture("keeper")).is_ok());
+        assert!(agrees_with_component("@acme/reacher", &[], &built_fixture("reacher")).is_ok());
+        assert!(agrees_with_component("@acme/airtable", &[crate::capabilities::Capability::State], b"\0asm airtable component bytes").is_ok());
+    }
 
     #[test]
     fn add_asks_only_on_a_terminal_without_yes() {

@@ -127,7 +127,7 @@ fn capabilities_field(raw: &Map<String, Value>) -> Result<Vec<Capability>, Strin
         None => Ok(Vec::new()),
         Some(Value::Array(items)) => {
             let names = items.iter().map(|item| item.as_str().ok_or_else(wrong)).collect::<Result<Vec<_>, _>>()?;
-            declared_names(names).map_err(|why| format!("the manifest's {why}"))
+            declared_names(names).map_err(|why| format!("the manifest's {}", why.strip_prefix("lf.").unwrap_or(&why)))
         }
         Some(_) => Err(wrong()),
     }
