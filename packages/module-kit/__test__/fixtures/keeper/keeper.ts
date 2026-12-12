@@ -30,6 +30,9 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
   const [kind, argument] = text.split(':', 2);
   const count = Number(argument);
   switch (kind) {
+    case 'seen':
+      await ctx.kv.set('seen', argument);
+      return;
     case 'big':
       await ctx.kv.set('big', 'x'.repeat(count));
       return;
@@ -37,14 +40,17 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
       for (let at = 0; at < count; at++) await ctx.kv.set(`many/${at}`, at);
       return;
     case 'late':
-      // The call has ended by then: the answer is what the host says to a handle kept past its call.
-      setTimeout(async () => {
-        const result = await ctx.kv.set('late', true).then(
-          () => 'ok',
-          (error: unknown) => said(error),
-        );
-        ctx.log.info(`keeper late write=${result}`);
-      }, count);
+      // The write starts after the host's limit on the call and the answer after the write, so the call is the one that timed out, and the write is made with a handle the host has closed.
+      await new Promise<void>((answered) => {
+        setTimeout(async () => {
+          const result = await ctx.kv.set('late', true).then(
+            () => 'ok',
+            (error: unknown) => said(error),
+          );
+          ctx.log.info(`keeper late write=${result}`);
+          answered();
+        }, count);
+      });
       return;
     default: {
       const reads = await ctx.kv.get('reads');
@@ -88,7 +94,8 @@ export const keeperModule = defineModule({
       return [...kept.map((entry) => noteOf(entry.key, String(entry.value))), noteOf('reads', `reads=${reads}`)];
     },
     async createRecord(input: WriteInput) {
-      const text = String(input.fields.text);
+      // A program names a field by its display name, as the checker shows it.
+      const text = String(input.fields.Text);
       await written(ctx, text);
       return { adapterType: 'keeper', externalId: text, recordType: NOTE, data: { text } };
     },
