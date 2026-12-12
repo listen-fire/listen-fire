@@ -209,8 +209,7 @@ impl SecretsFamily {
     pub async fn update_same_sign_in(&self, reference: &str, fields: &Fields, sent: &Record) -> Result<bool, SecretError> {
         let _held = self.lock(reference).await?;
         let current = self.fresh(reference)?;
-        let state_id = |record: &Record| record.fields.get(crate::secrets::STATE_ID_FIELD).cloned();
-        if state_id(&current) != state_id(sent) {
+        if another_sign_in(sent, &current) {
             (self.warn)(&format!("credential \"{reference}\" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written"));
             return Ok(false);
         }
@@ -494,6 +493,16 @@ pub fn redact_secrets<'v>(text: &str, values: impl Iterator<Item = &'v String>) 
     out
 }
 
+/// Whether `current` is another sign-in than `sent`: only two ids that both
+/// exist and differ say so. A credential given its first id meanwhile is the
+/// same sign-in, and its rotated token must still be kept.
+fn another_sign_in(sent: &Record, current: &Record) -> bool {
+    match (crate::secrets::state_id_of(&sent.fields), crate::secrets::state_id_of(&current.fields)) {
+        (Some(sent), Some(current)) => sent != current,
+        (None, _) | (_, None) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,7 +510,7 @@ mod tests {
 
     /// A store in memory, as the engine's vault.
     struct Memory {
-        records: RefCell<HashMap<String, Fields>>,
+        records: Rc<RefCell<HashMap<String, Fields>>>,
         read_only: bool,
     }
 
@@ -530,8 +539,13 @@ mod tests {
     }
 
     fn family(read_only: bool, warnings: Rc<RefCell<Vec<String>>>) -> SecretsFamily {
-        let records = HashMap::from([("acme".to_string(), fields(&[("access_token", "a0"), ("refresh_token", "r0")]))]);
-        SecretsFamily::new(Box::new(Memory { records: RefCell::new(records), read_only }), Box::new(move |m| warnings.borrow_mut().push(m.to_string())))
+        family_over(Rc::default(), read_only, warnings)
+    }
+
+    /// A family over `records`, which the test may change behind its back.
+    fn family_over(records: Rc<RefCell<HashMap<String, Fields>>>, read_only: bool, warnings: Rc<RefCell<Vec<String>>>) -> SecretsFamily {
+        records.borrow_mut().insert("acme".to_string(), fields(&[("access_token", "a0"), ("refresh_token", "r0")]));
+        SecretsFamily::new(Box::new(Memory { records, read_only }), Box::new(move |m| warnings.borrow_mut().push(m.to_string())))
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -558,6 +572,27 @@ mod tests {
                 vec!["credential \"acme\" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written".to_string()]
             );
         });
+    }
+
+    #[test]
+    fn an_update_is_dropped_only_when_both_sign_ins_have_ids_and_they_differ() {
+        for (sent, stored, written) in [(None, Some("b"), true), (Some(""), Some("b"), true), (Some("a"), Some("a"), true), (Some("a"), Some("b"), false), (Some("a"), None, true)] {
+            block_on(async {
+                let records: Rc<RefCell<HashMap<String, Fields>>> = Rc::default();
+                let f = family_over(records.clone(), false, Rc::default());
+                let with_id = |id: Option<&str>| fields(&id.map_or(Vec::new(), |id| vec![("lf_state_id", id)]));
+                let seen = f.resolve("acme").unwrap();
+                let sent_record = f.write_back("acme", &with_id(sent), &seen.version).await.unwrap();
+                // Meanwhile an operator's command changed the entry: its version moved.
+                let mut stored_fields = sent_record.fields.clone();
+                stored_fields.remove("lf_state_id");
+                stored_fields.extend(with_id(stored));
+                stored_fields.insert("note".into(), "moved".into());
+                records.borrow_mut().insert("acme".into(), stored_fields);
+                assert_eq!(f.update_same_sign_in("acme", &fields(&[("access_token", "a1")]), &sent_record).await.unwrap(), written, "{sent:?} then {stored:?}");
+                assert_eq!(f.resolve("acme").unwrap().fields["access_token"] == "a1", written, "{sent:?} then {stored:?}");
+            });
+        }
     }
 
     #[test]
