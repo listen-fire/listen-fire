@@ -45,7 +45,7 @@ import { z } from 'zod';
 import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
-import { componentImports, fetchAsModule, hostsOfBaseUrl, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
+import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
 
@@ -255,6 +255,8 @@ function loadTools(): Promise<Tools> {
 
 interface Transpiled {
   imports: readonly string[];
+  /** The imports as the component writes them, with their versions. */
+  importedNames: readonly string[];
   instantiate(imports: Record<string, Record<string, unknown>>): Promise<unknown>;
 }
 
@@ -292,6 +294,14 @@ function transpile(source: ComponentSource): Promise<Transpiled> {
           throw new Error(`the WebAssembly module ${shown} could not be read as a component: ${error instanceof Error ? error.message : String(error)}`);
         })
       : run(bytes));
+    // After jco has accepted the bytes, so a file that is not a component is refused as jco refuses it.
+    const names = (() => {
+      try {
+        return importedNames(bytes);
+      } catch (error) {
+        throw new Error(`the WebAssembly module ${shown} has imports this host cannot read: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
     const code = files.get('component.js');
     if (code === undefined) throw new Error(`jco wrote no JavaScript for ${shown}`);
     const generated = await importEsm(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
@@ -303,7 +313,7 @@ function transpile(source: ComponentSource): Promise<Transpiled> {
       if (!cores.has(name)) cores.set(name, compileWasm(core));
       return cores.get(name);
     };
-    return { imports, instantiate: async (provided) => instantiate(coreModule, provided) };
+    return { imports, importedNames: names, instantiate: async (provided) => instantiate(coreModule, provided) };
   });
 }
 
@@ -353,6 +363,8 @@ async function instantiated(source: ComponentSource, reaches: readonly string[])
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
   }
+  const drifted = randomVersionRefusal(component.importedNames);
+  if (drifted !== undefined) throw new Error(`the WebAssembly module ${shown} ${drifted}`);
   const fresh = async (): Promise<Handle> => {
     const instance = await component.instantiate(imports).catch((error: unknown) => {
       throw new Error(`the WebAssembly module ${shown} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);

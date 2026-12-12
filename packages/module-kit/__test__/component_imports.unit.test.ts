@@ -3,7 +3,11 @@
 // back, and refused when the embedder's fetch followed one anyway. And the
 // random bytes Node lends a component.
 
-import { fetchAsModule, getRandomBytes, MOST_RANDOM_BYTES_PER_CALL } from '../component_imports';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+import { loadComponentBytes } from '../component_host';
+import { fetchAsModule, getRandomBytes, importedNames, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION } from '../component_imports';
 
 const hosts = { declared: ['api.airtable.com'], user: ['127.0.0.1'] };
 
@@ -59,4 +63,43 @@ test('random bytes are as many as asked, fresh each time, and at most the limit 
   // A short answer, which WASI allows: the component asks again for the rest.
   expect(getRandomBytes(BigInt(MOST_RANDOM_BYTES_PER_CALL) + 1n)).toHaveLength(MOST_RANDOM_BYTES_PER_CALL);
   expect(getRandomBytes(2n ** 64n - 1n)).toHaveLength(MOST_RANDOM_BYTES_PER_CALL);
+});
+
+/** A component with nothing in it but these imports, each an empty instance. */
+function componentImporting(names: readonly string[]): Uint8Array {
+  const text = (name: string) => [name.length, ...Buffer.from(name)];
+  const emptyInstanceType = [0x07, 0x03, 0x01, 0x42, 0x00];
+  const imports = names.flatMap((name) => [0x00, ...text(name), 0x05, 0x00]);
+  const section = [names.length, ...imports];
+  return new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, ...emptyInstanceType, 0x0a, section.length, ...section]);
+}
+
+test('the random interface is lent at the version the kit\'s world imports', () => {
+  const world = readFileSync(path.join(__dirname, '../wit/module.wit'), 'utf8');
+  expect(world).toContain(`import wasi:random/random@${RANDOM_VERSION};`);
+});
+
+test('a component\'s imports are read with their versions', () => {
+  expect(importedNames(componentImporting(['wasi:random/random@0.3.0', 'wasi:clocks/monotonic-clock@0.2.12']))).toEqual(['wasi:random/random@0.3.0', 'wasi:clocks/monotonic-clock@0.2.12']);
+});
+
+test('a component that imports the random interface at the version lent loads', async () => {
+  const loaded = await loadComponentBytes(componentImporting([`wasi:random/random@${RANDOM_VERSION}`]), { name: 'lent', shown: 'lent.wasm' }).then(
+    () => 'loaded',
+    (error: unknown) => (error instanceof Error ? error.message : String(error)),
+  );
+  // It is refused for having no adapter to call, which comes after its imports are accepted.
+  expect(loaded).toBe('the WebAssembly module lent.wasm has no adapter');
+});
+
+test('a component that imports another version of the random interface is refused by name, with the version asked and the version lent', async () => {
+  await expect(loadComponentBytes(componentImporting(['wasi:random/random@0.2.12']), { name: 'drifted', shown: 'drifted.wasm' })).rejects.toThrow(
+    `the WebAssembly module drifted.wasm imports wasi:random/random at version 0.2.12, and this host lends it at version ${RANDOM_VERSION} (the one module-kit's world imports)`,
+  );
+});
+
+test('a component that imports the random interface with no version is refused by name too', async () => {
+  await expect(loadComponentBytes(componentImporting(['wasi:random/random']), { name: 'bare', shown: 'bare.wasm' })).rejects.toThrow(
+    /imports wasi:random\/random at version \(none\), and this host lends it at version/,
+  );
 });

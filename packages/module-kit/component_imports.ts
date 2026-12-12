@@ -297,6 +297,87 @@ function refuse(what: string): () => never {
   };
 }
 
+/** The version of `wasi:random/random` this host lends: the one `wit/module.wit` imports. */
+export const RANDOM_VERSION = '0.3.0';
+
+/**
+ * The imports of a component's own top level, by the name it writes them:
+ * `wasi:random/random@0.3.0`. jco lists them without versions, and this host
+ * lends one object to every version of an interface (WASI 0.2's and 0.3's
+ * clocks arrive as one), so the version is read from the component's own
+ * import section. A component whose imports are written in a form this does
+ * not know is refused by name, never passed as having none.
+ */
+export function importedNames(bytes: Uint8Array): string[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 0;
+  const byte = (): number => {
+    if (at >= bytes.length) throw new Error('the component ends inside its import section');
+    return bytes[at++];
+  };
+  const leb = (): number => {
+    let value = 0;
+    for (let shift = 0; shift < 35; shift += 7) {
+      const next = byte();
+      value += (next & 0x7f) * 2 ** shift;
+      if ((next & 0x80) === 0) return value;
+    }
+    throw new Error('the component has a number too long to be a length');
+  };
+  const text = (): string => {
+    const length = leb();
+    if (at + length > bytes.length) throw new Error('the component ends inside a name');
+    const read = new TextDecoder().decode(bytes.subarray(at, at + length));
+    at += length;
+    return read;
+  };
+  if (bytes.length < 8 || view.getUint32(0, true) !== 0x6d736100 || view.getUint16(4, true) !== 0x0d || view.getUint16(6, true) !== 1) {
+    throw new Error('this is not a WebAssembly component of the version this host reads');
+  }
+  at = 8;
+  const names: string[] = [];
+  while (at < bytes.length) {
+    const id = byte();
+    const size = leb();
+    const end = at + size;
+    if (id === 10) {
+      for (let count = leb(); count > 0; count--) {
+        const form = byte();
+        if (form !== 0x00) throw new Error(`an import is written in a form this host does not read (0x${form.toString(16)})`);
+        names.push(text());
+        // The kind it imports, and the one index that follows: a core module
+        // (0x00 0x11), a function, a component or an instance (1, 4, 5), or a
+        // type bound (3, then 0 and an index, or 1).
+        const kind = byte();
+        if (kind === 0x00) {
+          byte();
+          leb();
+        } else if (kind === 0x01 || kind === 0x04 || kind === 0x05) {
+          leb();
+        } else if (kind === 0x03) {
+          if (byte() === 0x00) leb();
+        } else {
+          throw new Error(`an import has a kind this host does not read (0x${kind.toString(16)})`);
+        }
+      }
+    }
+    at = end;
+  }
+  return names;
+}
+
+/** What is wrong with the versions of `wasi:random/random` among `names`, if anything: the interface, the version asked and the version lent. */
+export function randomVersionRefusal(names: readonly string[]): string | undefined {
+  const interfaceName = 'wasi:random/random';
+  for (const name of names) {
+    const [imported, version] = name.split('@');
+    if (imported === interfaceName && version !== RANDOM_VERSION) {
+      return `imports ${interfaceName} at version ${version ?? '(none)'}, and this host lends it at version ${RANDOM_VERSION} (the one module-kit's world imports): build it against the module-kit this host is from`;
+    }
+  }
+  return undefined;
+}
+
 /** The most bytes one `get-random-bytes` answers, as wasmtime's own limit:
  *  WASI lets a host answer fewer than asked, and the component asks again. */
 export const MOST_RANDOM_BYTES_PER_CALL = 64 * 1024 * 1024;
