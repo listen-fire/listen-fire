@@ -75,6 +75,8 @@ jobs:
         run: corepack pnpm --filter @listen-fire/evertrace build:component
       - name: Stripe's WebAssembly component
         run: corepack pnpm --filter @listen-fire/stripe build:component
+      - name: Webhook's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/webhook build:component
       - name: Dealroom's WebAssembly component
         run: corepack pnpm --filter @listen-fire/dealroom build:component
       - name: Granola's WebAssembly component
