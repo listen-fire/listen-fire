@@ -87,7 +87,21 @@ trait Rows {
     fn tenant_bytes(&self) -> Result<i64, String>;
     fn states(&self) -> Result<Vec<StateSummary>, String>;
     fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String>;
-    fn delete_state(&self, state_id: &str) -> Result<u64, String>;
+    fn delete_state(&self, state_id: &str) -> Result<Deleted, String>;
+}
+
+/// What deleting a state id removed: its keys, and its usage rows (one per
+/// module), which a state whose keys were all deleted keeps.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Deleted {
+    pub keys: u64,
+    pub states: u64,
+}
+
+impl Deleted {
+    pub fn anything(&self) -> bool {
+        self.keys > 0 || self.states > 0
+    }
 }
 
 struct Matching<'a> {
@@ -204,8 +218,8 @@ impl ModuleStateStore {
         self.within(Mode::Read, |rows| rows.entries_of(state_id))
     }
 
-    /// Deletes the state in every module of this store's tenant; the entries deleted.
-    pub fn delete_state(&self, state_id: &str) -> Result<u64, String> {
+    /// Deletes the state in every module of this store's tenant.
+    pub fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
         self.within(Mode::Write, |rows| rows.delete_state(state_id))
     }
 
@@ -526,8 +540,8 @@ impl Rows for NoRows {
     fn entries_of(&self, _: &str) -> Result<Vec<(String, StateEntry)>, String> {
         Ok(Vec::new())
     }
-    fn delete_state(&self, _: &str) -> Result<u64, String> {
-        Ok(0)
+    fn delete_state(&self, _: &str) -> Result<Deleted, String> {
+        Ok(Deleted { keys: 0, states: 0 })
     }
 }
 
@@ -676,12 +690,12 @@ impl Rows for SqliteRows<'_> {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(sqlite_failed)
     }
 
-    fn delete_state(&self, state_id: &str) -> Result<u64, String> {
+    fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
         // The usage row goes first: a writer holds it before it touches a key, so
         // taking the two in the other order could deadlock with a writer.
-        self.db.execute("delete from module_state_usage where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
-        let deleted = self.db.execute("delete from module_state where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
-        Ok(deleted as u64)
+        let states = self.db.execute("delete from module_state_usage where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
+        let keys = self.db.execute("delete from module_state where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
+        Ok(Deleted { keys: keys as u64, states: states as u64 })
     }
 }
 
@@ -692,7 +706,7 @@ mod pg {
     use tokio_postgres::types::ToSql;
     use tokio_postgres::{Client, Row};
 
-    use super::{Matching, Placed, Rows, StateAt, StateEntry, StateSummary, Usage};
+    use super::{Deleted, Matching, Placed, Rows, StateAt, StateEntry, StateSummary, Usage};
     use crate::pg_store::{block_on, failed};
 
     type Params<'a> = [&'a (dyn ToSql + Sync)];
@@ -806,11 +820,11 @@ mod pg {
             Ok(rows.iter().map(|row| (row.get(0), StateEntry { key: row.get(1), value: row.get(2) })).collect())
         }
 
-        fn delete_state(&self, state_id: &str) -> Result<u64, String> {
+        fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
             // The usage row first, as a writer takes it: the other order could deadlock with one.
-            self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
-            let deleted = self.execute("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
-            Ok(deleted)
+            let states = self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
+            let keys = self.execute("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
+            Ok(Deleted { keys, states })
         }
     }
 }
@@ -878,6 +892,8 @@ mod tests {
         assert_eq!(keys_of(&store.entries(&pre, "é/", None).unwrap()), ["é/1"]);
         assert_eq!(store.entries(&pre, "", None).unwrap().entries.len(), 6);
 
+        // Entries of 262,144 bytes (a key of 2, a value of 262,142): four make
+        // exactly 1 MiB, which a page holds; the fifth would pass it.
         let big = at(&crate::store::uuid(), "@acme/pages");
         let value = format!("\"{}\"", "x".repeat(261_998));
         for i in 0..6 {
@@ -975,13 +991,20 @@ mod tests {
         assert_eq!(store.get(&one, "shared").unwrap().as_deref(), Some("1"));
         assert_eq!(store.entries(&two, "", None).unwrap().entries.len(), 1);
         assert_eq!(store.entries_of(&id).unwrap().len(), 2);
-        assert_eq!(store.delete_state(&id).unwrap(), 2);
+        assert_eq!(store.delete_state(&id).unwrap(), Deleted { keys: 2, states: 2 });
         assert_eq!(store.get(&one, "shared").unwrap(), None);
         assert_eq!(store.get(&other, "shared").unwrap().as_deref(), Some("3"));
         assert!(store.entries_of(&id).unwrap().is_empty());
         assert!(store.states().unwrap().iter().all(|s| s.state_id != id));
         store.set(&one, "again", "1").unwrap();
         assert_eq!(keys_of(&store.entries(&one, "", None).unwrap()), ["again"]);
+
+        // A state whose last key was deleted keeps its usage row, and deleting the id removes it.
+        let emptied = at(&crate::store::uuid(), "@acme/emptied");
+        store.set(&emptied, "k", "1").unwrap();
+        store.delete(&emptied, "k").unwrap();
+        assert_eq!(store.delete_state(&emptied.state_id).unwrap(), Deleted { keys: 0, states: 1 });
+        assert!(!store.delete_state(&emptied.state_id).unwrap().anything());
     }
 
     #[test]
@@ -1242,7 +1265,7 @@ mod tests {
             x.set(&a, "k1", "1").unwrap();
             y.set(&a, "k1", "2").unwrap();
             y.set(&a, "k2", "3").unwrap();
-            assert_eq!(x.delete_state(&a.state_id).unwrap(), 1);
+            assert_eq!(x.delete_state(&a.state_id).unwrap(), Deleted { keys: 1, states: 1 });
             assert_eq!(x.get(&a, "k1").unwrap(), None);
             assert!(x.states().unwrap().is_empty());
             assert_eq!(y.get(&a, "k1").unwrap().as_deref(), Some("2"));

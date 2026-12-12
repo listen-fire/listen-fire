@@ -60,7 +60,7 @@ mod module_state_commands {
     use crate::connect::process_env;
     use crate::installed::escaped;
     use crate::json::{Js, Obj};
-    use crate::module_state::ModuleStateStore;
+    use crate::module_state::{Deleted, ModuleStateStore};
     use crate::obj;
     use crate::project::Project;
     use crate::secrets::Secrets;
@@ -129,12 +129,13 @@ mod module_state_commands {
         // A database without module state tables holds no state, and opening it to write would create them.
         let deleted = match ModuleStateStore::open_to_delete(&spec)? {
             Some(store) => store.delete_state(id)?,
-            None => 0,
+            None => Deleted { keys: 0, states: 0 },
         };
-        if deleted == 0 {
+        // A state whose keys were all deleted still has its usage row: removing that is a deletion too.
+        if !deleted.anything() {
             return Err(format!("no module state has the id {id}"));
         }
-        println!("deleted the module state {id} ({deleted} keys)");
+        println!("deleted the module state {id} ({} keys)", deleted.keys);
         Ok(0)
     }
 
