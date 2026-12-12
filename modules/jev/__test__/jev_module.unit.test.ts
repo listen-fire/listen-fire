@@ -6,9 +6,10 @@ import type { ModuleCredential } from 'module-kit';
 
 import { pluginSpecsOf } from 'engine-contracts/plugin_spec';
 import { pluginsInProcess, refusingFiles, refusingKv } from 'module-kit';
+import { ComponentTextEncoder } from 'module-kit/component/web';
 
 import { jevModule, jevModuleWith } from '../index';
-import { JEV_PRICE_PER_MILLION_INPUT_TOKENS } from '../client';
+import { DEFAULT_JEV_BASE_URL, endpointOf, estimatedTokens, JEV_PRICE_PER_MILLION_INPUT_TOKENS } from '../client';
 import { startFakeJev, type FakeJev } from './fake_jev';
 
 const quiet = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -18,7 +19,7 @@ function credential(fields: Record<string, string>): ModuleCredential {
 }
 
 function loaded(fields: Record<string, string>) {
-  return pluginsInProcess(jevModuleWith({ retryDelayMs: 1 }), {
+  return pluginsInProcess(jevModuleWith({ retry: { baseDelayMs: 1, sleep: async () => undefined } }), {
     tenant: 't',
     credential: credential(fields),
     log: quiet,
@@ -108,13 +109,52 @@ describe('@lf/jev', () => {
     expect(fake.requests).toEqual([]);
   });
 
-  it('retries a rate-limited or overloaded Jev, and fails naming the status after three tries', async () => {
-    fake.failNext(429, 529);
+  it('retries a rate limit, an overload or a server error, and fails naming the status after four tries', async () => {
+    fake.failNext(429, 529, 500);
     expect((await call('score', { subject: 'a round', question: 'round?' })).data).toEqual({ value: 0.83 });
-    expect(fake.requests).toHaveLength(3);
-    fake.failNext(529, 529, 529);
-    await expect(call('score', { subject: 'a round', question: 'round?' })).rejects.toThrow('Jev is overloaded or rate-limiting (529) after 3 tries');
-    expect(fake.requests).toHaveLength(6);
+    expect(fake.requests).toHaveLength(4);
+    fake.failNext(529, 529, 529, 529);
+    await expect(call('score', { subject: 'a round', question: 'round?' })).rejects.toThrow(
+      /Jev is overloaded or not answering after 4 tries: HTTP 529 after 4 attempts/,
+    );
+    expect(fake.requests).toHaveLength(8);
+  });
+
+  it('waits as long as Jev asks in Retry-After, and gives up at once when that is past the budget', async () => {
+    const waits: number[] = [];
+    const module = jevModuleWith({ retry: { sleep: async (ms) => void waits.push(ms) } });
+    const asking = () =>
+      pluginsInProcess(module, { tenant: 't', credential: credential({ apiKey: 'jev-key', baseUrl: fake.url }), log: quiet, files: refusingFiles('none'), kv: refusingKv('none'), validateResults: true });
+    fake.failNext({ status: 429, retryAfter: 7 });
+    expect((await asking().invoke({ name: 'score', config: { subject: 'a round', question: 'round?' }, extractedContext: {} })).data).toEqual({ value: 0.83 });
+    expect(waits).toEqual([7000]);
+    fake.failNext({ status: 429, retryAfter: 90 });
+    await expect(asking().invoke({ name: 'score', config: { subject: 'a round', question: 'round?' }, extractedContext: {} })).rejects.toThrow(/asked to wait 90s, over the retry budget/);
+    expect(waits).toEqual([7000]);
+  });
+
+  it('reads the address the host gives before the credential\'s, and the credential\'s before Jev\'s own', async () => {
+    const withHost = pluginsInProcess(jevModuleWith(), {
+      tenant: 't',
+      credential: credential({ apiKey: 'jev-key', baseUrl: 'http://127.0.0.1:1/never' }),
+      log: quiet,
+      files: refusingFiles('none'),
+      kv: refusingKv('none'),
+      validateResults: true,
+      baseUrlOverride: fake.url,
+    });
+    expect((await withHost.invoke({ name: 'score', config: { subject: 'a round', question: 'round?' }, extractedContext: {} })).data).toEqual({ value: 0.83 });
+    expect(fake.requests).toHaveLength(1);
+    expect(endpointOf({ apiKey: 'k', baseUrl: 'https://own.example/v1/' }, 'https://host.example/v1/').baseUrl).toBe('https://host.example/v1');
+    expect(endpointOf({ apiKey: 'k', baseUrl: 'https://own.example/v1/' }).baseUrl).toBe('https://own.example/v1');
+    expect(endpointOf({ apiKey: 'k', baseUrl: ' ' }, '').baseUrl).toBe(DEFAULT_JEV_BASE_URL);
+    expect(endpointOf({ apiKey: 'k' }).baseUrl).toBe(DEFAULT_JEV_BASE_URL);
+  });
+
+  it('measures a request in bytes of UTF-8 as Node does, for text above ASCII, with the component\'s own encoder too', () => {
+    const body = JSON.stringify({ state: 'Zürich café 東京 😀 \u00ff', q: 'ok' });
+    expect(estimatedTokens(body)).toBe(Math.ceil(Buffer.byteLength(body, 'utf8') / 3));
+    expect(Array.from(new ComponentTextEncoder().encode(body))).toEqual(Array.from(Buffer.from(body, 'utf8')));
   });
 
   it('fails at once, naming the credential, when Jev refuses the key or there is none', async () => {

@@ -1,0 +1,8 @@
+import { `@lf/jev` as jev } from plugins
+
+function score(run: <manual-[:Invocations]->>) {
+  likely = jev.score("We are raising a seed round", "Is this about a round")
+  if (likely != 0.83) { fail("score answered ${likely}") }
+}
+
+listen to manual-[:Invocations]-> fire score

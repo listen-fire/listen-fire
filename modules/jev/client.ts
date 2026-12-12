@@ -6,6 +6,8 @@
 
 import { z } from 'zod';
 
+import { RetriesExhaustedError } from 'module-kit/retry_fetch';
+
 export const DEFAULT_JEV_BASE_URL = 'https://api.typesafe.ai/v1';
 const REQUEST_MODEL = 'jev-latest';
 
@@ -24,9 +26,6 @@ export const JEV_PRICE_PER_MILLION_INPUT_TOKENS = 0.042;
  */
 export const JEV_MAX_INPUT_TOKENS = 30_000;
 const BYTES_PER_TOKEN_ESTIMATE = 3;
-
-const ATTEMPTS = 3;
-const DEFAULT_RETRY_DELAY_MS = 1000;
 
 const noulAnswerSchema = z.object({ type: z.literal('noul'), noul: z.number() });
 const choiceAnswerSchema = z.object({
@@ -59,19 +58,23 @@ export interface JevEndpoint {
   baseUrl: string;
 }
 
-/** The credential's fields as an endpoint, refusing by name when there is no key. */
-export function endpointOf(fields: Readonly<Record<string, string | undefined>>): JevEndpoint {
+/**
+ * The credential's fields as an endpoint, refusing by name when there is no key.
+ * The address the host gives (`baseUrlOverride`: what `modules test` and an
+ * embedder set) wins over the credential's `baseUrl`, which wins over Jev's own.
+ */
+export function endpointOf(fields: Readonly<Record<string, string | undefined>>, baseUrlOverride?: string): JevEndpoint {
   const apiKey = fields.apiKey?.trim();
   if (apiKey === undefined || apiKey === '') {
     throw new Error('@lf/jev has no API key: add a credential with `listen-fire credential add --module @lf/jev <name>`');
   }
-  const baseUrl = fields.baseUrl?.trim();
-  return { apiKey, baseUrl: (baseUrl === undefined || baseUrl === '' ? DEFAULT_JEV_BASE_URL : baseUrl).replace(/\/+$/, '') };
+  const chosen = [baseUrlOverride, fields.baseUrl].map((address) => address?.trim()).find((address) => address !== undefined && address !== '');
+  return { apiKey, baseUrl: (chosen ?? DEFAULT_JEV_BASE_URL).replace(/\/+$/, '') };
 }
 
 /** The request's size in tokens, estimated high (see `JEV_MAX_INPUT_TOKENS`). */
 export function estimatedTokens(body: string): number {
-  return Math.ceil(Buffer.byteLength(body, 'utf8') / BYTES_PER_TOKEN_ESTIMATE);
+  return Math.ceil(new TextEncoder().encode(body).length / BYTES_PER_TOKEN_ESTIMATE);
 }
 
 /** Microdollars for a call that read `inputTokens`, never zero: every call counts against the cap. */
@@ -79,20 +82,15 @@ export function costOf(inputTokens: number): number {
   return Math.max(1, Math.ceil(inputTokens * JEV_PRICE_PER_MILLION_INPUT_TOKENS));
 }
 
-function retryable(status: number): boolean {
-  return status === 429 || status === 529;
-}
-
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-
 /**
- * Ask Jev `questions` over `state`. A rate limit or an overload (429, 529) is
- * retried with a growing, jittered delay, three tries in all; anything else
- * Jev refuses fails at once, since asking again would be refused again.
+ * Ask Jev `questions` over `state`. `options.fetch` is the one that retries
+ * (see `jevModuleWith`): a rate limit, an overload, a server error or a lost
+ * connection is sent again, waiting as long as Jev asks. Anything else Jev
+ * refuses fails at once, since asking again would be refused again.
  */
 export async function askJev(
   input: { state: unknown; questions: Record<string, JevQuestion>; caller: string },
-  options: { endpoint: JevEndpoint; fetch: typeof fetch; retryDelayMs?: number },
+  options: { endpoint: JevEndpoint; fetch: typeof fetch },
 ): Promise<JevReply> {
   const body = JSON.stringify({ model: REQUEST_MODEL, state: input.state, questions: input.questions });
   const tokens = estimatedTokens(body);
@@ -102,22 +100,25 @@ export async function askJev(
         'Pass less: the fields that matter, or one piece of a long text (Text.chunks).',
     );
   }
-  const delay = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
-  for (let attempt = 1; ; attempt++) {
-    const response = await options.fetch(`${options.endpoint.baseUrl}/systemone`, {
+  let response: Response;
+  try {
+    response = await options.fetch(`${options.endpoint.baseUrl}/systemone`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${options.endpoint.apiKey}`, 'Content-Type': 'application/json' },
       body,
     });
-    if (response.ok) return replyOf(await response.json(), tokens);
-    const text = await response.text().catch(() => '');
-    if (response.status === 401 || response.status === 403) {
-      throw new Error(`Jev refused the API key (${response.status}): check the apiKey of the @lf/jev credential. ${text}`.trim());
+  } catch (error) {
+    if (error instanceof RetriesExhaustedError) {
+      throw new Error(`Jev is overloaded or not answering after ${error.attempts} tries: ${error.message}`, { cause: error });
     }
-    if (!retryable(response.status)) throw new Error(`Jev refused the request (${response.status}): ${text}`);
-    if (attempt === ATTEMPTS) throw new Error(`Jev is overloaded or rate-limiting (${response.status}) after ${ATTEMPTS} tries: ${text}`);
-    await sleep(Math.random() * delay * 2 ** (attempt - 1));
+    throw error;
   }
+  if (response.ok) return replyOf(await response.json(), tokens);
+  const text = await response.text().catch(() => '');
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(`Jev refused the API key (${response.status}): check the apiKey of the @lf/jev credential. ${text}`.trim());
+  }
+  throw new Error(`Jev refused the request (${response.status}): ${text}`);
 }
 
 function replyOf(raw: unknown, estimated: number): JevReply {

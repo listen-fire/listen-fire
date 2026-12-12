@@ -77,7 +77,6 @@ export const JEV_PLUGINS: readonly PluginDeclaration[] = [SCORE_PLUGIN, CLASSIFY
 export interface JevCall {
   endpoint: JevEndpoint;
   fetch: typeof fetch;
-  retryDelayMs?: number;
 }
 
 /** The one key each request asks its question under. */

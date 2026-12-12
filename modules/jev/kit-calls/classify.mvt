@@ -1,0 +1,8 @@
+import { `@lf/jev` as jev } from plugins
+
+function classify(run: <manual-[:Invocations]->>) {
+  kind = jev.classify("Hi, a quick intro to Ada at Vireo", ["pitch", "intro", "spam"], "What kind of email is this?")
+  if (kind.label != "intro") { fail("classify answered ${kind.label}") }
+}
+
+listen to manual-[:Invocations]-> fire classify

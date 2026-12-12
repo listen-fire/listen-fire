@@ -24,8 +24,8 @@ export interface FakeJev {
   /** The base URL a credential names: `http://127.0.0.1:<port>/v1`. */
   url: string;
   requests: FakeJevRequest[];
-  /** Statuses to answer the next requests with, in order, before answering. */
-  failNext(...statuses: number[]): void;
+  /** Failures to answer the next requests with, in order, before answering: a status, or a status with the seconds a `Retry-After` header asks for. */
+  failNext(...failures: Array<number | { status: number; retryAfter: number }>): void;
   close(): Promise<void>;
 }
 
@@ -46,7 +46,7 @@ function lastWord(text: string): string {
 
 export async function startFakeJev(options: { key: string }): Promise<FakeJev> {
   const requests: FakeJevRequest[] = [];
-  const failures: number[] = [];
+  const failures: Array<number | { status: number; retryAfter: number }> = [];
   const server = createServer(async (req, res) => {
     const raw = await bodyOf(req);
     const send = (status: number, body: unknown): void => {
@@ -57,7 +57,11 @@ export async function startFakeJev(options: { key: string }): Promise<FakeJev> {
     const body = JSON.parse(raw) as FakeJevRequest['body'];
     requests.push({ authorization: req.headers.authorization, body });
     const failure = failures.shift();
-    if (failure !== undefined) return send(failure, { error: failure === 429 ? 'rate_limited' : 'overloaded' });
+    if (failure !== undefined) {
+      const { status, retryAfter } = typeof failure === 'number' ? { status: failure, retryAfter: undefined } : failure;
+      if (retryAfter !== undefined) res.setHeader('retry-after', String(retryAfter));
+      return send(status, { error: status === 429 ? 'rate_limited' : 'overloaded' });
+    }
     if (req.headers.authorization !== `Bearer ${options.key}`) return send(401, { error: 'invalid_api_key' });
     const answers: Record<string, unknown> = {};
     for (const [key, question] of Object.entries(body.questions)) {
@@ -83,7 +87,7 @@ export async function startFakeJev(options: { key: string }): Promise<FakeJev> {
   return {
     url: `http://127.0.0.1:${port}/v1`,
     requests,
-    failNext: (...statuses) => failures.push(...statuses),
+    failNext: (...queued) => failures.push(...queued),
     close: () => new Promise((done) => server.close(() => done())),
   };
 }

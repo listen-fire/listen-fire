@@ -9,11 +9,15 @@
 // started once the run has spent its cap. The credential is an API key and,
 // optionally, the address of another Jev.
 
-import type { PluginModuleDefinition } from 'module-kit';
+import type { PluginModuleDefinition } from 'module-kit/define';
+import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 
-import { defineModule } from 'module-kit';
+import { defineModule } from 'module-kit/define';
+import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
 import { pluginProgramName } from 'engine-contracts/plugin_spec';
+
+import packageJson from './package.json';
 
 import { endpointOf } from './client';
 import { CLASSIFY_PLUGIN, JEV_PLUGINS, SCORE_PLUGIN, classify, score } from './plugins';
@@ -32,8 +36,8 @@ const BODIES = {
   [pluginProgramName(CLASSIFY_PLUGIN.signature.name)]: classify,
 };
 
-/** The module, with how long its first retry may wait (tests shorten it). */
-export function jevModuleWith(options: { retryDelayMs?: number } = {}): PluginModuleDefinition {
+/** The module, with how it retries (tests shorten the waits). */
+export function jevModuleWith(options: { retry?: RetryFetchOptions } = {}): PluginModuleDefinition {
   return defineModule({
     kind: 'plugin',
     name: '@lf/jev',
@@ -43,8 +47,14 @@ export function jevModuleWith(options: { retryDelayMs?: number } = {}): PluginMo
       async invokePlugin({ name, config }) {
         const body = BODIES[pluginProgramName(name)];
         if (body === undefined) throw new Error(`@lf/jev has no plugin "${name}"`);
-        const endpoint = endpointOf(await ctx.credential.fields().catch(() => ({})));
-        return body(config, { endpoint, fetch: ctx.fetch, retryDelayMs: options.retryDelayMs });
+        const endpoint = endpointOf(await ctx.credential.fields().catch(() => ({})), ctx.config.baseUrlOverride);
+        // Jev's request is a POST that only asks, so it is sent again like a read.
+        const retrying = retryingFetch(ctx.fetch, {
+          declared: declaredRequests(packageJson),
+          onRetry: (note) => ctx.log.warn(`[jev] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
+          ...options.retry,
+        });
+        return body(config, { endpoint, fetch: retrying });
       },
     }),
   });
