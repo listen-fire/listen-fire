@@ -71,6 +71,11 @@ declare module 'wasi:clocks/monotonic-clock@0.3.0' {
   export function waitFor(howLong: bigint): Promise<void> & { cancel?(): void };
 }
 
+declare module 'wasi:random/random@0.3.0' {
+  /** Up to `maxLen` bytes from the host's random source; the host may answer fewer. */
+  export function getRandomBytes(maxLen: bigint): Uint8Array;
+}
+
 declare module 'lf:module/host@0.1.0' {
   export function log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   export function baseUrlOverride(): string | undefined;

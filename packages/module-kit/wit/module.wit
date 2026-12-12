@@ -2,7 +2,8 @@
 // `handle` one adapter-protocol envelope at a time and may overlap calls on
 // one instance, so `handle` is async (WASI 0.3). Everything the module reaches
 // outside itself goes through the imports below; the host checks every
-// outbound request against the module's allowed hosts.
+// outbound request against the module's allowed hosts. Random bytes come
+// from the host's own source through `wasi:random/random`.
 //
 // `deps/` is WASI 0.3.0 as wasmtime-wasi-http 51.0.1 ships it.
 package lf:module@0.1.0;
@@ -23,5 +24,6 @@ world adapter-component {
   import wasi:http/types@0.3.0;
   import wasi:http/client@0.3.0;
   import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
   export adapter;
 }

@@ -2,8 +2,9 @@
 // the component's own imports: `fetch` over `wasi:http` (the host checks each
 // request against the module's allowed hosts), `setTimeout`/`clearTimeout`
 // over `wasi:clocks`, `console` over the host's `log`, `TextEncoder` and
-// `TextDecoder` (`web.ts`), and `URL` and `URLSearchParams` (core-js's
-// standard ones, installed as this file loads).
+// `TextDecoder` (`web.ts`), `URL` and `URLSearchParams` (core-js's standard
+// ones, installed as this file loads), and `crypto.getRandomValues`,
+// `crypto.randomUUID` and `Math.random` over `wasi:random` (`random.ts`).
 //
 // Module code that builds a `TextEncoder` as it loads needs these before it
 // loads: a component's own file imports `install.ts` first.
@@ -20,7 +21,9 @@ import { log } from 'lf:module/host@0.1.0';
 import { Fields, Request, Response } from 'wasi:http/types@0.3.0';
 import { send } from 'wasi:http/client@0.3.0';
 import { waitFor } from 'wasi:clocks/monotonic-clock@0.3.0';
+import { getRandomBytes } from 'wasi:random/random@0.3.0';
 
+import { ComponentCrypto, componentMathRandom } from './random';
 import { ComponentTextDecoder, ComponentTextEncoder, componentConsole, componentFetch, componentTimers, type ComponentIntrinsics } from './web';
 
 function isIntrinsics(value: unknown): value is ComponentIntrinsics {
@@ -57,4 +60,8 @@ export function installComponentGlobals(): void {
   Reflect.set(globalThis, 'console', componentConsole(log));
   Reflect.set(globalThis, 'TextEncoder', ComponentTextEncoder);
   Reflect.set(globalThis, 'TextDecoder', ComponentTextDecoder);
+  Reflect.set(globalThis, 'crypto', new ComponentCrypto(getRandomBytes));
+  // QuickJS's own is seeded once as the component is built, so every
+  // instance of one build would draw the same numbers.
+  Reflect.set(Math, 'random', componentMathRandom(getRandomBytes));
 }

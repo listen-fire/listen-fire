@@ -10,6 +10,7 @@ import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
 import { errorAnswer, malformedRequest } from './adapter_protocol';
 import { fetchAs, takeHostPart } from './component/call';
+import { startDrawing } from './component/random';
 
 export type ComponentLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -67,6 +68,7 @@ export function componentAdapter(
   };
   return {
     async handle(tenant, envelope) {
+      startDrawing();
       let parsed: unknown;
       try {
         parsed = JSON.parse(envelope);
