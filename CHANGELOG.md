@@ -23,6 +23,7 @@ named in [`RELEASING.md`](RELEASING.md).
 ### Added
 
 - The module kit hashes without Node's `crypto`, so a module that checks the signature on an inbound request can run as a WebAssembly module: SHA-256, HMAC SHA-256, a byte comparison, hex and base64 in `@listen-fire/module-kit/hashing`. `docs/writing-a-module.md` has a section on it.
+- The module kit reads an inbound request without Node's `Buffer`, so a module that checks its own inbound requests (`scheme: 'module'`) can run as a WebAssembly module: `inboundRequest(...).bytes` is a `Uint8Array`. A request is read exactly as before. The kit's tests now run such a module as a component, and `docs/writing-a-module.md` says where `fromHex` and `fromBase64` are stricter than Node's.
 - A module that offers functions runs as a WebAssembly component, including one added from a registry, and `listen-fire modules test` tests it: it runs the module's own programs from `lf.kit.calls` and fails when a function is called by none of them. A module that calls no service needs no fake, and the passes that break a service's answers are reported as not applicable. A pass that broke no request, because the programs sent none of its kind (no write in a pass on writes), says `not applicable: no write was sent` instead of `pass`, for a module with records too. `docs/writing-a-module.md` shows one.
 
 ### Fixed

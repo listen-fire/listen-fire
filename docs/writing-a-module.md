@@ -265,7 +265,7 @@ A module that calls no service needs no fake and no credential: leave `fake` and
 
 ## Check a signature and hash
 
-A WebAssembly module has no `crypto`, from the web or from Node, so a signature on an inbound request is checked with the module kit's own functions. They work the same in Node and inside the module, take and answer bytes (`Uint8Array`), and are imported from `@listen-fire/module-kit/hashing`:
+A WebAssembly module has no `crypto`, from the web or from Node, so a signature on an inbound request is checked with the module kit's own functions. They take and answer bytes (`Uint8Array`) and are imported from `@listen-fire/module-kit/hashing`. The kit's tests run them inside a built WebAssembly module and compare the answers with Node's `crypto` for SHA-256, HMAC SHA-256 (a key and a message that are not ASCII, and 1 MB of data) and a Stripe signature (accepted, one byte off, stale, a missing header, an empty body):
 
 ```ts
 import { fromHex, hmacSha256, sameBytes, utf8 } from '@listen-fire/module-kit/hashing';
@@ -278,8 +278,9 @@ const matches = presented !== undefined && sameBytes(expected, presented);
 
 - `sha256(bytes)` and `hmacSha256(key, bytes)` answer 32 bytes. They are the functions of [@noble/hashes](https://github.com/paulmillr/noble-hashes), which the kit bundles.
 - `sameBytes(a, b)` answers whether two byte arrays are equal. It reads every byte before it answers when the lengths are equal, and answers `false` for different lengths. JavaScript promises nothing about how long an operation takes, so it is a comparison written not to stop at the first difference, and no more.
-- `utf8(text)`, `toHex`, `fromHex`, `toBase64` and `fromBase64` turn text into bytes and back. `fromHex` and `fromBase64` answer `undefined` for text that is not valid.
-- `verifyStripeSignature` checks Stripe's header, and `hmacSha256Hex` with `sameText` covers a signature sent as hex text. Both are in `@listen-fire/module-kit`.
+- `utf8(text)`, `toHex`, `fromHex`, `toBase64` and `fromBase64` turn text into bytes and back. `fromHex` and `fromBase64` answer `undefined` for text that is not valid, and they are stricter than Node's `Buffer.from(text, 'hex')` and `Buffer.from(text, 'base64')`: `fromHex` refuses an odd length, `fromBase64` refuses missing padding, the URL safe characters `-` and `_`, and whitespace, where Node reads something from each of those. Check the text first if you are replacing a `Buffer.from` call.
+- `verifyStripeSignature` checks Stripe's header, and `hmacSha256Hex` with `sameText` covers a signature sent as hex text. `sameText` compares exactly: `A` and `a` are different, so lower case the sender's text first if the sender may send either case. Both are in `@listen-fire/module-kit`.
+- `inboundRequest(input)` reads the request your `checkInbound` is handed with no Node type: `bytes` is a `Uint8Array`, and `text()`, `json()` and `form()` read it. A module that checks its own inbound requests runs as a WebAssembly module, and the kit's tests run one that verifies a Stripe signature there.
 
 Inside a module, `crypto` does not exist, and `Math.random` answers the same numbers on every run, so neither can make a token, an identifier or a key. A module that needs random bytes cannot get them yet.
 
