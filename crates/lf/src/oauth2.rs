@@ -68,6 +68,15 @@ pub fn declarations_of(manifest: &Js) -> Result<Vec<Declaration>, String> {
     items.iter().map(declaration_of).collect()
 }
 
+/// The credential fields a module may declare: not the one the host keeps for itself.
+pub fn refuse_reserved_fields(module: &str, declarations: &[Declaration]) -> Result<(), String> {
+    let reserved = crate::secrets::STATE_ID_FIELD;
+    if declarations.iter().flat_map(|d| &d.fields).any(|f| f.name.eq_ignore_ascii_case(reserved)) {
+        return Err(format!("module \"{module}\" declares a credential field named {reserved}, which listen-fire keeps for itself"));
+    }
+    Ok(())
+}
+
 fn string_at(value: &Js, key: &str) -> Result<Option<String>, String> {
     match value.get(key) {
         None => Ok(None),
@@ -202,6 +211,15 @@ mod tests {
         assert_eq!(read[0].oauth2().unwrap().scopes, vec!["crm.read".to_string()]);
         assert!(declared(r#"[{ "name": "x", "kind": "magic", "fields": [] }]"#).is_err());
         assert!(declared(r#"[{ "name": "x", "kind": "oauth2", "fields": [], "oauth2": { "authorizeUrl": "nope", "tokenUrl": "https://a.test/t" } }]"#).is_err());
+    }
+
+    #[test]
+    fn a_module_cannot_declare_the_field_the_host_keeps_for_itself() {
+        let refused = |name: &str| refuse_reserved_fields("acme", &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
+        for name in ["lf_state_id", "LF_State_Id"] {
+            assert_eq!(refused(name).unwrap_err(), "module \"acme\" declares a credential field named lf_state_id, which listen-fire keeps for itself");
+        }
+        assert_eq!(refused("token"), Ok(()));
     }
 
     #[test]

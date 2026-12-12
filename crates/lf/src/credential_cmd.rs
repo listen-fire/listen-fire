@@ -176,7 +176,9 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     // A new sign-in is a new account, so its state starts empty; the id it replaces is the one
     // whose state is left behind.
     let signed_in_again = input.reauthorize && matches!(declaration.kind, DeclarationKind::OAuth2(_));
-    let replaced_state_id: Option<String> = if signed_in_again { credential.state_id().map(str::to_string) } else { None };
+    // Recorded from the entry the store really replaced (every run overwrites it), not from the
+    // snapshot read before the prompts and the sign-in.
+    let replaced = std::cell::RefCell::new(None::<String>);
     let bound = Binding::Credential(declaration.name.clone());
     let cleared: Vec<&str> = declaration
         .fields
@@ -193,17 +195,36 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
             .filter(|(k, _)| !["external", "module", "credential"].contains(&k.as_str()) && !cleared.contains(&k.as_str()))
             .collect();
         let mut changed: Vec<(String, String)> = edited.iter().filter(|(k, _)| !cleared.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
-        let stored_has_id = kept.iter().any(|(k, v)| k == STATE_ID_FIELD && !v.is_empty());
-        if signed_in_again || !stored_has_id {
-            changed.push((STATE_ID_FIELD.to_string(), new_state_id()));
+        let stored_id = kept.iter().find(|(k, v)| k == STATE_ID_FIELD && !v.is_empty()).map(|(_, v)| v.as_str());
+        let choice = state_id_after(stored_id, signed_in_again);
+        *replaced.borrow_mut() = choice.replaced;
+        if let Some(written) = choice.written {
+            changed.push((STATE_ID_FIELD.to_string(), written));
         }
         Ok(entry_content(&credential.external, &bound, &crate::connect::spread(kept, changed)))
     };
     secrets.store().replace(name, &next).await?;
+    let replaced_state_id: Option<String> = replaced.into_inner();
     let _ = replaced_state_id;
     let recorded = if credential.binding == Binding::Legacy { "; its binding is now recorded" } else { "" };
     prompter.print(&format!("updated {name} ({}, credential {}){recorded}", credential.external, declaration.name));
     Ok(())
+}
+
+/// The id an update writes, and the id it replaced.
+struct StateIdChoice {
+    written: Option<String>,
+    replaced: Option<String>,
+}
+
+/// A new sign-in is a new account and an entry with no id has none to keep: both get a fresh id.
+/// Only a fresh id written over an existing one replaces it.
+fn state_id_after(stored: Option<&str>, signed_in_again: bool) -> StateIdChoice {
+    if signed_in_again || stored.is_none() {
+        StateIdChoice { written: Some(new_state_id()), replaced: stored.map(str::to_string) }
+    } else {
+        StateIdChoice { written: None, replaced: None }
+    }
 }
 
 pub async fn delete_credential(project: &Project, name: &str, prompter: &mut Prompter) -> Result<(), EntryError> {
@@ -663,5 +684,21 @@ mod tests {
     fn an_installed_component_that_answers_with_plugins_is_told_to_import_its_package_not_to_connect() {
         let running = crate::externals::tests::dictionary_started_as_installed();
         assert_eq!(plugin_package(&running.external, &running.manifest_answer).as_deref(), Some("@acme/dictionary"));
+    }
+
+    #[test]
+    fn an_update_replaces_the_id_only_when_a_new_sign_in_or_a_missing_id_calls_for_a_fresh_one() {
+        let kept = state_id_after(Some("old"), false);
+        assert_eq!((kept.written, kept.replaced), (None, None));
+
+        let signed_in = state_id_after(Some("old"), true);
+        assert_eq!(signed_in.replaced.as_deref(), Some("old"));
+        assert!(signed_in.written.is_some_and(|id| id != "old" && !id.is_empty()));
+
+        for signed_in_again in [false, true] {
+            let first = state_id_after(None, signed_in_again);
+            assert_eq!(first.replaced, None);
+            assert!(first.written.is_some_and(|id| !id.is_empty()));
+        }
     }
 }

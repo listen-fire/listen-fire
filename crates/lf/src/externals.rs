@@ -28,7 +28,7 @@ use crate::project::Project;
 use crate::sources::Parsed;
 use crate::credential_calls::{Sending, Target, send};
 use crate::installed::{Installed, Refusal, installed_modules};
-use crate::oauth2::{Declaration, declarations_of};
+use crate::oauth2::{Declaration, declarations_of, refuse_reserved_fields};
 use crate::protocol::{Package, Speaker, shape_error};
 use crate::secrets::{Credential, Credentials, credential_for, install_of, signer_of};
 
@@ -862,7 +862,9 @@ async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenan
     if manifest.adapter_type != *name {
         return Err(format!("external folder \"{name}\" serves \"{}\"; the names must agree", manifest.adapter_type));
     }
-    let credential_declarations = with_install_endpoints(declarations_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?, install);
+    let declared = declarations_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
+    refuse_reserved_fields(name, &declared)?;
+    let credential_declarations = with_install_endpoints(declared, install);
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if let Some(refusal) = per_request_limits_refusal(external, &limits) {
         return Err(refusal);

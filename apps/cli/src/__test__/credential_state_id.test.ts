@@ -4,14 +4,16 @@
 
 import './no_module_process';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
 import { lf as lfSync, lfCommand } from './example';
-import { lf, ok } from './interactive';
+import { freePort, lf, ok, type Running } from './interactive';
+import { within } from './step_helpers';
 
 const KEEPER_FIXTURE = resolve(__dirname, '../../../../packages/module-kit/__test__/fixtures/keeper');
 const PACKAGE = { name: '@lf/keeper', version: '0.0.0', lf: { component: 'keeper.wasm', reaches: [], capabilities: ['state'] } };
@@ -80,4 +82,63 @@ test('credential list shows no field values, the state id included', async () =>
   assert.equal(listed.status, 0, out);
   assert.ok(out.includes('k1'), out);
   assert.ok(!out.includes(id) && !out.includes('secret-token'), out);
+});
+
+async function fakeProvider(): Promise<{ url: string; stop(): Promise<void> }> {
+  const child = spawn(process.execPath, [require.resolve('@listen-fire/fake-channels/bin/fake-channels.cjs')], {
+    cwd: mkdtempSync(join(tmpdir(), 'lf-state-id-fake-')),
+    env: { ...process.env, FAKE_CHANNELS_PORT: '0' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = new Promise<void>((done) => child.once('exit', () => done()));
+  const url = await new Promise<string>((found, failed) => {
+    createInterface({ input: child.stdout }).on('line', (line) => {
+      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
+      if (port !== undefined) found(`http://127.0.0.1:${port}`);
+    });
+    void exited.then(() => failed(new Error('fake-channels exited before listening')));
+  });
+  return { url, stop: async () => (child.kill('SIGTERM'), exited) };
+}
+
+/** Plays the person at the fake provider's sign-in page: opens the authorize URL and pastes where it sent the browser. */
+async function signIn(running: Running): Promise<void> {
+  try {
+    const authorize = (await within('authorize URL', running.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/))).trim();
+    const answer = await fetch(authorize, { redirect: 'manual', signal: AbortSignal.timeout(60_000) });
+    const location = answer.headers.get('location');
+    assert.ok(location !== null, `fake OAuth answered ${answer.status} with no redirect to ${authorize}`);
+    await within('paste prompt', running.line(/paste the URL your browser was sent back to/));
+    running.answer(location);
+  } catch (e) {
+    running.stop();
+    throw e;
+  }
+}
+
+test('signing in again gets a new id, and an update that signs nobody in keeps it', async () => {
+  const fake = await fakeProvider();
+  try {
+    const dir = join(mkdtempSync(join(tmpdir(), 'lf-state-id-oauth-')), 'proj');
+    assert.equal(lfSync(join(dir, '..'), 'init', 'proj').code, 0);
+    await ok(lf(dir, ['connect', '@lf/airtable', '--yes', '--base-url', `${fake.url}/airtable`, '--oauth-authorize-url', `${fake.url}/oauth/authorize`, '--oauth-token-url', `${fake.url}/oauth/token`, '--client-id', 'lf-airtable-app', '--client-secret', 'lf-airtable-secret', '--redirect-port', '0']));
+
+    const adding = lf(dir, ['credential', 'add', '--module', '@lf/airtable', 'my_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+    await signIn(adding);
+    await ok(adding);
+    const first = entries(dir).my_airtable.lf_state_id;
+    assert.match(first, ID);
+
+    await ok(lf(dir, ['credential', 'update', 'my_airtable', '--no-reauthorize'], { answers: ['', ''] }));
+    assert.equal(entries(dir).my_airtable.lf_state_id, first);
+
+    const again = lf(dir, ['credential', 'update', 'my_airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
+    await signIn(again);
+    await ok(again);
+    const second = entries(dir).my_airtable.lf_state_id;
+    assert.match(second, ID);
+    assert.notEqual(second, first);
+  } finally {
+    await fake.stop();
+  }
 });
