@@ -71,6 +71,8 @@ jobs:
         run: corepack pnpm --filter @listen-fire/airtable build:component
       - name: GitHub's WebAssembly component
         run: corepack pnpm --filter @listen-fire/github build:component
+      - name: Granola's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/granola build:component
       - name: Pipedrive's WebAssembly component
         run: corepack pnpm --filter @listen-fire/pipedrive build:component
       # The module test kit, run on its own fixture: the real command, no network.
