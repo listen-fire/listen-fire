@@ -12,7 +12,8 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
 import { lf as lfSync } from './example';
-import { freePort, lf, ok } from './interactive';
+import { ok, within } from './fake_airtable';
+import { freePort, lf } from './interactive';
 
 async function fakeChannels(): Promise<{ url: string; stop(): Promise<void> }> {
   const cwd = mkdtempSync(join(tmpdir(), 'lf-airtable-fake-'));
@@ -36,15 +37,23 @@ async function connected(url: string): Promise<string> {
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-airtable-')), 'airtable-base');
   assert.equal(lfSync(join(dir, '..'), 'init', 'airtable-base').code, 0);
   await ok(
+    'connect',
     lf(dir, ['connect', '@lf/airtable', '--yes', '--base-url', `${url}/airtable`, '--oauth-authorize-url', `${url}/oauth/authorize`, '--oauth-token-url', `${url}/oauth/token`, '--client-id', 'lf-airtable-app', '--client-secret', 'lf-airtable-secret', '--redirect-port', '0']),
   );
   const adding = lf(dir, ['credential', 'add', '--module', '@lf/airtable', 'my_airtable', '--credential', 'airtable', '--headless', '--redirect-port', String(await freePort())], { answers: ['', ''] });
-  const authorize = (await adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/)).trim();
-  const location = (await fetch(authorize, { redirect: 'manual' })).headers.get('location');
-  assert.ok(location !== null);
-  await adding.line(/paste the URL your browser was sent back to/);
-  adding.answer(location);
-  await ok(adding);
+  // Every wait is limited and stops the sign-in on failure: it waits on a paste that only this test can send, so a failed check here would otherwise leave it running.
+  try {
+    const authorize = (await within('credential add: authorize URL', adding.line(/^\s+http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?/))).trim();
+    const answer = await fetch(authorize, { redirect: 'manual', signal: AbortSignal.timeout(60_000) });
+    const location = answer.headers.get('location');
+    assert.ok(location !== null, `fake OAuth answered ${answer.status} with no redirect to ${authorize}:\n${await answer.text()}`);
+    await within('credential add: paste prompt', adding.line(/paste the URL your browser was sent back to/));
+    adding.answer(location);
+  } catch (e) {
+    adding.stop();
+    throw e;
+  }
+  await ok('credential add', adding);
   mkdirSync(join(dir, 'movements'), { recursive: true });
   return dir;
 }
