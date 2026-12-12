@@ -23,7 +23,7 @@ import { send } from 'wasi:http/client@0.3.0';
 import { waitFor } from 'wasi:clocks/monotonic-clock@0.3.0';
 import { getRandomBytes } from 'wasi:random/random@0.3.0';
 
-import { ComponentCrypto, componentMathRandom } from './random';
+import { ComponentCrypto, componentMathRandom, tellHostCalls } from './random';
 import { ComponentTextDecoder, ComponentTextEncoder, componentConsole, componentFetch, componentTimers, type ComponentIntrinsics } from './web';
 
 function isIntrinsics(value: unknown): value is ComponentIntrinsics {
@@ -51,6 +51,17 @@ function intrinsics(): ComponentIntrinsics {
 /** Sets the globals above for the component's module code. */
 export function installComponentGlobals(): void {
   const wit = intrinsics();
+  // The runtime refuses a wait outside a call the host made ("operation
+  // requires an active async call"), as it does a `setTimeout` as the module
+  // loads, so a wait of no time tells the two apart.
+  tellHostCalls(() => {
+    try {
+      waitFor(0n).catch(() => undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  });
   const timers = componentTimers(waitFor);
   // Reflect.set, not assignment: these are the subsets in `web.ts`, not the
   // DOM's, which the type checker knows.

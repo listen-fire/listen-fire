@@ -105,3 +105,20 @@ describe('a draw inside a setTimeout callback scheduled as the module loads', ()
     expect(result).toEqual({ failed: expect.stringMatching(/operation requires an active async call.*at setTimeout/s) });
   });
 });
+
+describe('module code that tries to turn draws on as the module loads', () => {
+  // Draws are let through only from a call the host made. The runtime refuses
+  // a wait outside such a call, and the kit asks it for one when a draw is to
+  // be let through, so neither a `startDrawing` imported from the kit nor a
+  // call of the component's own `handle` as the module loads turns them on.
+  test.each([
+    ['start_deep', 'importing startDrawing from the kit and calling it'],
+    ['handle_early', "calling the component's handle"],
+  ])('%s, %s: the draw is still refused, in both instances', async (variant) => {
+    const result = await build(variant);
+    if (!('built' in result)) throw new Error(`the build failed: ${result.failed}`);
+    const [first, second] = await reports(result.built);
+    expect(first).toEqual({ refused: expect.stringMatching(/^crypto\.randomUUID was called as the module loads/) });
+    expect(second).toEqual(first);
+  });
+});

@@ -56,11 +56,26 @@ function onResizableMemory(view: ArrayBufferView): boolean {
 }
 
 let drawing = false;
+let inHostCall: (() => boolean) | undefined;
 
-/** Lets draws through from now on: the component's first call has started, so
- *  this is an instance running, not the build. */
+/**
+ * Says how to tell that code is running inside a call the host made, as
+ * opposed to as the component loads. Set once, before any module code loads
+ * (`component/globals.ts`): a later call is refused, so module code cannot
+ * replace the probe with one that always says yes. Without one (plain Node,
+ * where nothing is built) every `startDrawing` lets draws through.
+ */
+export function tellHostCalls(probe: () => boolean): void {
+  if (inHostCall !== undefined) throw new Error('how to tell a host call was already set');
+  inHostCall = probe;
+}
+
+/** Lets draws through from now on, when this runs inside a call the host
+ *  made: the component's first call has started, so this is an instance
+ *  running, not the build. Anything else (module code calling it, or
+ *  `componentAdapter`'s `handle`, as the module loads) lets nothing through. */
 export function startDrawing(): void {
-  drawing = true;
+  if (inHostCall === undefined || inHostCall()) drawing = true;
 }
 
 /** `bytes` filled from `getRandomBytes`, asking again after a short answer. */

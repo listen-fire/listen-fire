@@ -184,3 +184,43 @@ describe('Math.random', () => {
     expect(new Set(drawn).size).toBe(100);
   });
 });
+
+describe('telling a host call from the component loading', () => {
+  // Each test gets its own copy of the module, since what it tells is set once.
+  async function fresh(): Promise<typeof import('../component/random')> {
+    let loaded: typeof import('../component/random') | undefined;
+    await jest.isolateModulesAsync(async () => {
+      loaded = await import('../component/random');
+    });
+    if (loaded === undefined) throw new Error('the module did not load');
+    return loaded;
+  }
+  const draws = (random: typeof import('../component/random')): boolean => {
+    const crypto = new random.ComponentCrypto(fromNode);
+    try {
+      crypto.randomUUID();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  test('a start outside a host call lets nothing through, and one inside a host call does', async () => {
+    const random = await fresh();
+    let insideCall = false;
+    random.tellHostCalls(() => insideCall);
+    random.startDrawing();
+    expect(draws(random)).toBe(false);
+    insideCall = true;
+    random.startDrawing();
+    expect(draws(random)).toBe(true);
+  });
+
+  test('how to tell is set once: a second setting, as module code might make, is refused', async () => {
+    const random = await fresh();
+    random.tellHostCalls(() => false);
+    expect(() => random.tellHostCalls(() => true)).toThrow('how to tell a host call was already set');
+    random.startDrawing();
+    expect(draws(random)).toBe(false);
+  });
+});

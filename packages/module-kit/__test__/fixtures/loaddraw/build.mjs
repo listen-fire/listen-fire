@@ -1,6 +1,6 @@
 // Builds one load time draw fixture with module-kit's component build.
 //
-//   node packages/module-kit/__test__/fixtures/loaddraw/build.mjs <direct|promise|timer>[_caught] <out.wasm>
+//   node packages/module-kit/__test__/fixtures/loaddraw/build.mjs <direct|promise|timer|start_deep|handle_early>[_caught] <out.wasm>
 //
 // Prints the error the build fails with, as JSON, or the size it wrote.
 
