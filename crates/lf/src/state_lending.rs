@@ -1,0 +1,336 @@
+//! What one call to a module may do with its module state: decided by the
+//! call's method and the credential it carries, at the one place a call is
+//! sent (`credential_calls::post`).
+
+use std::sync::Arc;
+
+use module_component::{Lending, StateAccess, StateAt, StatePlace, StateStore};
+
+use crate::secrets::Credential;
+
+/// The protocol's methods, as the lending table names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    ResolveEntity,
+    GetFieldValue,
+    GetRelated,
+    IterateRelated,
+    IterateRelatedPage,
+    ReadRecord,
+    CreateRecord,
+    UpdateRecord,
+    DeleteRecord,
+    LinkRecords,
+    UnlinkRecords,
+    InvokeFieldFunction,
+    InvokePlugin,
+    ResolveFileRef,
+    ListEntryPoints,
+    Describe,
+    EdgesFrom,
+    ListEventTypes,
+    DescribeOpaqueId,
+    TranslateFilter,
+    GetDedupRules,
+    CheckInbound,
+    PreprocessInbound,
+    AwaitKeys,
+    RefreshCredential,
+    Manifest,
+    EnsureEventSubscription,
+    RemoveEventSubscription,
+    RefreshEventSubscription,
+    Poll,
+}
+
+impl Method {
+    /// The method a call names on the wire; none for a text the table does not know.
+    pub fn of(wire: &str) -> Option<Method> {
+        Some(match wire {
+            "resolveEntity" => Method::ResolveEntity,
+            "getFieldValue" => Method::GetFieldValue,
+            "getRelated" => Method::GetRelated,
+            "iterateRelated" => Method::IterateRelated,
+            "iterateRelatedPage" => Method::IterateRelatedPage,
+            "readRecord" => Method::ReadRecord,
+            "createRecord" => Method::CreateRecord,
+            "updateRecord" => Method::UpdateRecord,
+            "deleteRecord" => Method::DeleteRecord,
+            "linkRecords" => Method::LinkRecords,
+            "unlinkRecords" => Method::UnlinkRecords,
+            "invokeFieldFunction" => Method::InvokeFieldFunction,
+            "invokePlugin" => Method::InvokePlugin,
+            "resolveFileRef" => Method::ResolveFileRef,
+            "listEntryPoints" => Method::ListEntryPoints,
+            "describe" => Method::Describe,
+            "edgesFrom" => Method::EdgesFrom,
+            "listEventTypes" => Method::ListEventTypes,
+            "describeOpaqueId" => Method::DescribeOpaqueId,
+            "translateFilter" => Method::TranslateFilter,
+            "getDedupRules" => Method::GetDedupRules,
+            "checkInbound" => Method::CheckInbound,
+            "preprocessInbound" => Method::PreprocessInbound,
+            "awaitKeys" => Method::AwaitKeys,
+            "refreshCredential" => Method::RefreshCredential,
+            "manifest" => Method::Manifest,
+            "ensureEventSubscription" => Method::EnsureEventSubscription,
+            "removeEventSubscription" => Method::RemoveEventSubscription,
+            "refreshEventSubscription" => Method::RefreshEventSubscription,
+            "poll" => Method::Poll,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StateUse {
+    Nothing,
+    Read,
+    ReadWrite,
+}
+
+/// The lending table. No arm covers methods it does not name, so a method
+/// added to `Method` gets no state until it is placed here.
+pub fn state_use(method: Option<Method>) -> StateUse {
+    let Some(method) = method else { return StateUse::Nothing };
+    match method {
+        Method::ResolveEntity
+        | Method::GetFieldValue
+        | Method::GetRelated
+        | Method::IterateRelated
+        | Method::IterateRelatedPage
+        | Method::ReadRecord
+        | Method::CreateRecord
+        | Method::UpdateRecord
+        | Method::DeleteRecord
+        | Method::LinkRecords
+        | Method::UnlinkRecords
+        | Method::InvokeFieldFunction
+        | Method::InvokePlugin
+        | Method::ResolveFileRef => StateUse::ReadWrite,
+        Method::ListEntryPoints
+        | Method::Describe
+        | Method::EdgesFrom
+        | Method::ListEventTypes
+        | Method::DescribeOpaqueId
+        | Method::TranslateFilter
+        | Method::GetDedupRules => StateUse::Read,
+        Method::CheckInbound
+        | Method::PreprocessInbound
+        | Method::AwaitKeys
+        | Method::RefreshCredential
+        | Method::Manifest
+        | Method::EnsureEventSubscription
+        | Method::RemoveEventSubscription
+        | Method::RefreshEventSubscription
+        | Method::Poll => StateUse::Nothing,
+    }
+}
+
+pub struct LendingFor<'a> {
+    /// The method as the call names it on the wire.
+    pub method: &'a str,
+    pub credential: Option<&'a Credential>,
+    /// The module's package (`@lf/google-drive`), which names its state.
+    pub module: &'a str,
+    pub run_id: Option<&'a str>,
+}
+
+/// What the call's handle binds: the credential's state for the module,
+/// read only or read and write as the table says, from the store the
+/// session installed.
+pub fn lending(lending_for: LendingFor<'_>) -> Lending {
+    let store = crate::module_state::slot().map(|store| -> Arc<dyn StateStore> { store });
+    lending_from(lending_for, store)
+}
+
+fn lending_from(lending_for: LendingFor<'_>, store: Option<Arc<dyn StateStore>>) -> Lending {
+    let LendingFor { method, credential, module, run_id } = lending_for;
+    let run = run_id.map(str::to_string);
+    let refused = |why: String| Lending { state: StateAccess::Refused(why), run: run.clone() };
+    let writes_refused = match state_use(Method::of(method)) {
+        StateUse::Nothing => return refused(format!("module state is not lent to a \"{method}\" call")),
+        StateUse::Read => Some(format!("module state is read only in a \"{method}\" call")),
+        StateUse::ReadWrite => None,
+    };
+    let Some(credential) = credential else {
+        return refused("this call carries no credential, so it has no module state".to_string());
+    };
+    let Some(state_id) = credential.state_id() else {
+        let name = &credential.name;
+        return refused(format!(
+            "credential \"{name}\" has no state id, so it keeps no module state: listen-fire credential update {name} gives it one (a credential from the environment sets LF_SECRET__{}__LF_STATE_ID)",
+            name.to_uppercase()
+        ));
+    };
+    let Some(store) = store else {
+        return refused("this command keeps no module state".to_string());
+    };
+    let place = StatePlace { store, at: StateAt { state_id: state_id.to_string(), module: module.to_string() } };
+    let state = match writes_refused {
+        Some(writes_refused) => StateAccess::Read { place, writes_refused },
+        None => StateAccess::ReadWrite(place),
+    };
+    Lending { state, run }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use module_component::{Lending, StateAccess, StateAt, StatePage, StateStore, Swap};
+
+    use super::{LendingFor, Method, StateUse, lending, lending_from, state_use};
+    use crate::secrets::{Binding, Credential, Origin, STATE_ID_FIELD};
+
+    struct NoStore;
+
+    impl StateStore for NoStore {
+        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &StateAt, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, String> {
+            Ok(StatePage { entries: Vec::new(), next: None })
+        }
+        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
+    fn credential(state_id: Option<&str>) -> Credential {
+        let fields: BTreeMap<String, String> = state_id.map(|id| (STATE_ID_FIELD.to_string(), id.to_string())).into_iter().collect();
+        Credential { name: "drive_work".into(), external: "google_drive".into(), binding: Binding::Legacy, fields, origin: Origin::default() }
+    }
+
+    fn lent(method: &str, credential: Option<&Credential>) -> Lending {
+        lending_from(LendingFor { method, credential, module: "@lf/google-drive", run_id: Some("run-1") }, Some(Arc::new(NoStore)))
+    }
+
+    fn refusal(lending: &Lending) -> &str {
+        match &lending.state {
+            StateAccess::Refused(why) => why,
+            StateAccess::Read { .. } => panic!("lent read only"),
+            StateAccess::ReadWrite(_) => panic!("lent read and write"),
+        }
+    }
+
+    #[test]
+    fn each_method_is_lent_what_the_table_says() {
+        for method in [
+            "resolveEntity",
+            "getFieldValue",
+            "getRelated",
+            "iterateRelated",
+            "iterateRelatedPage",
+            "readRecord",
+            "createRecord",
+            "updateRecord",
+            "deleteRecord",
+            "linkRecords",
+            "unlinkRecords",
+            "invokeFieldFunction",
+            "invokePlugin",
+            "resolveFileRef",
+        ] {
+            assert_eq!(state_use(Method::of(method)), StateUse::ReadWrite, "{method}");
+        }
+        for method in ["listEntryPoints", "describe", "edgesFrom", "listEventTypes", "describeOpaqueId", "translateFilter", "getDedupRules"] {
+            assert_eq!(state_use(Method::of(method)), StateUse::Read, "{method}");
+        }
+        for method in [
+            "checkInbound",
+            "preprocessInbound",
+            "awaitKeys",
+            "refreshCredential",
+            "manifest",
+            "ensureEventSubscription",
+            "removeEventSubscription",
+            "refreshEventSubscription",
+            "poll",
+        ] {
+            assert!(Method::of(method).is_some(), "{method}");
+            assert_eq!(state_use(Method::of(method)), StateUse::Nothing, "{method}");
+        }
+        assert_eq!(state_use(Method::of("fooBar")), StateUse::Nothing);
+    }
+
+    #[test]
+    fn every_method_a_call_names_is_in_the_table() {
+        let named = crate::remote::ADAPTER_METHODS.iter().chain(crate::remote::OPTIONAL_REMOTE_METHODS).chain(&[
+            "manifest",
+            "refreshCredential",
+            "checkInbound",
+            "invokePlugin",
+            "poll",
+            "refreshEventSubscription",
+            "iterateRelated",
+        ]);
+        for method in named {
+            assert!(Method::of(method).is_some(), "{method} is not in the lending table");
+        }
+        assert_eq!(Method::of("fooBar"), None);
+        assert_eq!(state_use(None), StateUse::Nothing);
+    }
+
+    #[test]
+    fn a_method_lent_nothing_is_refused_whatever_the_credential() {
+        let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
+        assert_eq!(refusal(&lent("checkInbound", Some(&with_id))), "module state is not lent to a \"checkInbound\" call");
+    }
+
+    #[test]
+    fn a_call_without_a_credential_has_no_state() {
+        assert_eq!(refusal(&lent("getRelated", None)), "this call carries no credential, so it has no module state");
+    }
+
+    #[test]
+    fn a_credential_without_a_state_id_is_named_with_its_remedy() {
+        let without = credential(None);
+        assert_eq!(
+            refusal(&lent("getRelated", Some(&without))),
+            "credential \"drive_work\" has no state id, so it keeps no module state: listen-fire credential update drive_work gives it one (a credential from the environment sets LF_SECRET__DRIVE_WORK__LF_STATE_ID)"
+        );
+    }
+
+    #[test]
+    fn a_command_without_a_store_keeps_no_state() {
+        let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
+        let lent = lending_from(LendingFor { method: "getRelated", credential: Some(&with_id), module: "@lf/google-drive", run_id: None }, None);
+        assert_eq!(refusal(&lent), "this command keeps no module state");
+    }
+
+    #[test]
+    fn a_reading_method_is_lent_read_only() {
+        let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
+        let lent = lent("describe", Some(&with_id));
+        let StateAccess::Read { place, writes_refused } = &lent.state else { panic!("not lent read only") };
+        assert_eq!(writes_refused, "module state is read only in a \"describe\" call");
+        assert_eq!(place.at, StateAt { state_id: "3f1c2b8e-0000-4000-8000-000000000001".into(), module: "@lf/google-drive".into() });
+    }
+
+    #[test]
+    fn a_writing_method_is_lent_its_credentials_state_for_the_package() {
+        let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
+        let lent = lent("createRecord", Some(&with_id));
+        let StateAccess::ReadWrite(place) = &lent.state else { panic!("not lent read and write") };
+        assert_eq!(place.at, StateAt { state_id: "3f1c2b8e-0000-4000-8000-000000000001".into(), module: "@lf/google-drive".into() });
+        assert_eq!(lent.run.as_deref(), Some("run-1"));
+    }
+
+    #[test]
+    fn the_lending_names_the_run_whatever_the_slot_holds() {
+        // The slot is the process's, and other tests install a store in it, so
+        // this asks a method that is lent nothing either way.
+        let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
+        let lent = lending(LendingFor { method: "poll", credential: Some(&with_id), module: "@lf/google-drive", run_id: Some("run-2") });
+        assert_eq!(refusal(&lent), "module state is not lent to a \"poll\" call");
+        assert_eq!(lent.run.as_deref(), Some("run-2"));
+    }
+}

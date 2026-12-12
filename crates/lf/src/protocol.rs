@@ -138,6 +138,10 @@ pub struct Carried {
     pub host_limits: Option<serde_json::Value>,
     /// Where the install's inbound requests reach the module (`{ url }`).
     pub inbound: Option<serde_json::Value>,
+    /// What a component's handle binds for this call (crate::state_lending);
+    /// never part of the envelope.
+    #[cfg(feature = "wasm")]
+    pub state: Option<module_component::Lending>,
 }
 
 tokio::task_local! {
@@ -296,11 +300,11 @@ pub struct Module<'a> {
 /// past `callTimeout`, fails as an unreachable process does; after a trap the
 /// module starts afresh on the next call.
 #[cfg(feature = "wasm")]
-pub async fn call_component_carrying(component: &module_component::ComponentModule, module: Module<'_>, call: Call<'_>, carried: Carried) -> Answered {
+pub async fn call_component_carrying(component: &module_component::ComponentModule, module: Module<'_>, call: Call<'_>, mut carried: Carried) -> Answered {
     let mut beside = Beside::default();
+    let lending = carried.state.take().unwrap_or_else(|| module_component::Lending::refusing("this call lends no module state"));
     let body = request_body(&call, carried).to_string();
     let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
-    let lending = module_component::Lending::refusing("this call lends no module state");
     let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending };
     let answer = match component.call_with(calling).await {
         Ok(bytes) => read_answer(&call, &bytes, &mut beside),

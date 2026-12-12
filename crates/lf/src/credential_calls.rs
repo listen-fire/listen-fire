@@ -95,6 +95,8 @@ pub struct Sending<'a> {
     pub settings: Option<serde_json::Value>,
     /// Which module call this is, under the module test kit only (`protocol::kit_call_label`).
     pub kit_label: Option<String>,
+    /// The run the call is part of, which its module state lending names.
+    pub run_id: Option<&'a str>,
 }
 
 /// One call as `credential`, its bearer secret read off `signer` (the entry
@@ -204,16 +206,17 @@ async fn sent_as(
 }
 
 /// The credential a call is made as: the entry (which the limiter counts a
-/// `credential` limit by) and what of it is sent, for a declared one.
+/// `credential` limit by, and whose module state the call is lent) and what
+/// of it is sent, for a declared one.
 #[derive(Default)]
 struct Presented<'a> {
-    entry: Option<&'a str>,
+    credential: Option<&'a Credential>,
     sent: Option<serde_json::Value>,
 }
 
 impl<'a> Presented<'a> {
     fn entry(credential: &'a Credential) -> Presented<'a> {
-        Presented { entry: Some(&credential.name), sent: None }
+        Presented { credential: Some(credential), sent: None }
     }
 }
 
@@ -234,7 +237,7 @@ enum Counted {
 async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<'_>, bearer: Option<&str>, presented: Presented<'_>) -> Answered {
     let name = &target.external.manifest.name;
     let install = install_of(credentials, name);
-    let caller = Caller { module: name, install: install.map(|i| i.name.as_str()), credential: presented.entry, team: sending.tenant };
+    let caller = Caller { module: name, install: install.map(|i| i.name.as_str()), credential: presented.credential.map(|c| c.name.as_str()), team: sending.tenant };
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
     let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None };
@@ -272,6 +275,13 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         settings: settings.filter(|s| s.as_object().is_some_and(|o| !o.is_empty())),
         host_limits,
         inbound: target.inbound_url.map(|url| json!({ "url": url })),
+        #[cfg(feature = "wasm")]
+        state: Some(crate::state_lending::lending(crate::state_lending::LendingFor {
+            method: sending.method,
+            credential: presented.credential,
+            module: target.external.manifest.module_name().unwrap_or(name),
+            run_id: sending.run_id,
+        })),
     };
     // The platform in front of a served module checks its outgoing auth; a
     // component has nothing in front of it.
@@ -348,20 +358,18 @@ fn fields_refresher<'a>(credential: &Credential) -> Option<Box<Refresher<'a>>> {
 fn declared_refresher<'a>(
     target: &'a Target<'a>,
     credentials: &'a Credentials,
-    credential: &Credential,
+    credential: &'a Credential,
     declaration: &'a Declaration,
     sending: &'a Sending<'a>,
     bearer_for: &'a (dyn Fn(&Record) -> Result<Option<String>, SendError> + 'a),
 ) -> Option<Box<Refresher<'a>>> {
     if target.methods.iter().any(|m| m == "refreshCredential") {
-        let entry = credential.name.clone();
         return Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
-            let entry = entry.clone();
             Box::pin(async move {
                 let bearer = bearer_for(&current).map_err(String::from)?;
                 let sent = json!({ "name": declaration.name, "fields": declared_fields(declaration, &current.fields) });
-                let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None, kit_label: crate::protocol::kit_call_label("refreshCredential") };
-                let presented = Presented { entry: Some(entry.as_str()), sent: Some(sent) };
+                let refreshing = Sending { tenant: sending.tenant, method: "refreshCredential", cache_scope_id: sending.cache_scope_id, params: json!({}), settings: None, kit_label: crate::protocol::kit_call_label("refreshCredential"), run_id: sending.run_id };
+                let presented = Presented { credential: Some(credential), sent: Some(sent) };
                 let Answered { answer, update, .. } = post(target, credentials, &refreshing, bearer.as_deref(), presented).await;
                 let result = answer.map_err(|e| e.message())?;
                 let mut changed = match update {

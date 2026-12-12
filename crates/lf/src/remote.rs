@@ -73,7 +73,7 @@ fn committed_action(method: &str) -> Option<&'static str> {
 
 /// `OPTIONAL_REMOTE_METHODS`: a remote instance has one only when the
 /// external advertises it.
-const OPTIONAL_REMOTE_METHODS: &[&str] = &[
+pub(crate) const OPTIONAL_REMOTE_METHODS: &[&str] = &[
     "edgesFrom",
     "preprocessInbound",
     "listEventTypes",
@@ -248,6 +248,8 @@ pub struct SegmentAdapters<'s> {
     /// Where each record created, updated or deleted is kept for the loop
     /// breaker (crate::loop_breaker); None for a walk, which writes nothing.
     pub ledger: Option<crate::loop_breaker::Ledger<'s>>,
+    /// The run whose segment this is, which a call's module state lending names.
+    pub run_id: Option<String>,
 }
 
 impl<'s> SegmentAdapters<'s> {
@@ -267,6 +269,7 @@ impl<'s> SegmentAdapters<'s> {
             captured: RefCell::new(Vec::new()),
             committed: RefCell::new(Vec::new()),
             ledger: None,
+            run_id: None,
         }
     }
 
@@ -421,7 +424,7 @@ impl<'s> SegmentAdapters<'s> {
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
         };
-        let sending = Sending { tenant: ext.tenant, method, cache_scope_id: &instance.cache_scope, params: json_of_js(&params), settings: instance.settings.clone(), kit_label: crate::protocol::kit_call_label(method) };
+        let sending = Sending { tenant: ext.tenant, method, cache_scope_id: &instance.cache_scope, params: json_of_js(&params), settings: instance.settings.clone(), kit_label: crate::protocol::kit_call_label(method), run_id: self.run_id.as_deref() };
         // The install's server secret signs a call made as a user credential.
         let signer = signer_of(ext.credentials, &running.external.manifest.name, credential);
         let raw = send(&target, ext.credentials, credential, signer, sending).await?;

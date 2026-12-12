@@ -374,13 +374,23 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     crate::remote_slots::install(&project, credentials).await?;
     let due_offset_ms = due_clock_offset()?;
     let watch_pause = movements_watch_pause()?;
-    let (store, ephemeral_dir) = if ephemeral {
+    let ephemeral_spec;
+    let (spec, ephemeral_dir) = if ephemeral {
         let dir = std::env::temp_dir().join(format!("lf-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        (open_store(&StoreSpec::Sqlite(dir.join("state.db")))?, Some(dir))
+        ephemeral_spec = StoreSpec::Sqlite(dir.join("state.db"));
+        (&ephemeral_spec, Some(dir))
     } else {
-        (open_store(store)?, None)
+        (store, None)
     };
+    let store = open_store(spec)?;
+    // A store that keeps no module state still runs movements: the calls
+    // that would be lent state are refused instead.
+    #[cfg(feature = "wasm")]
+    match crate::module_state::ModuleStateStore::open(spec) {
+        Ok(state) => crate::module_state::install(std::sync::Arc::new(state)),
+        Err(why) => eprintln!("listen-fire: module state is not kept: {why}"),
+    }
     let store: std::rc::Rc<dyn RunHostStore> = store.into();
     // Before any module starts: what an earlier listen-fire left running is
     // stopped, and what this one starts is listed in the store.
@@ -1813,6 +1823,7 @@ impl Session {
             _ => None,
         };
         let mut adapters = SegmentAdapters::new(&segment_id, &externals);
+        adapters.run_id = Some(run_id.to_string());
         adapters.ledger = Some(crate::loop_breaker::Ledger {
             store: &*self.store,
             run_id: run_id.to_string(),

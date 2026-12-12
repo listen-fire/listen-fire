@@ -699,7 +699,7 @@ async fn call(target: &Target<'_>, credentials: &Credentials, tenant: &str, meth
 async fn call_reaching(target: &Target<'_>, call: ModuleCall<'_>) -> Result<Js, Unanswered> {
     let ModuleCall { credentials, credential, tenant, method, params, settings } = call;
     let signer = signer_of(credentials, &target.external.manifest.name, credential);
-    send(target, credentials, credential, signer, Sending { tenant, method, cache_scope_id: "<none>", params, settings, kit_label: crate::protocol::kit_call_label(method) }).await.map_err(Unanswered::of)
+    send(target, credentials, credential, signer, Sending { tenant, method, cache_scope_id: "<none>", params, settings, kit_label: crate::protocol::kit_call_label(method), run_id: None }).await.map_err(Unanswered::of)
 }
 
 /// Each name the program imports or connects, with whether it is a plugin's.

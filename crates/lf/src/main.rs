@@ -223,6 +223,8 @@ mod slot_client;
 #[cfg(feature = "serve")]
 mod slot_server;
 mod sources;
+#[cfg(feature = "wasm")]
+mod state_lending;
 mod store;
 mod store_module;
 mod store_wire;
