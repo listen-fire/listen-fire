@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import { lf as lfSync } from './example';
-import { ok, within } from './fake_airtable';
+import { ok, within } from './step_helpers';
 import { lf } from './interactive';
 import { startFakeGithub } from '../../../../modules/github/__test__/fake_github';
 
@@ -112,7 +112,8 @@ test('GitHub as its WebAssembly component: a walk, a comment written, and a poll
     const armed = await run(dir, 'run', '--poll', 'arrivals');
     assert.equal(armed.code, 0, armed.out);
     assert.match(armed.out, /github: arrivals:arrivals armed; it fires on changes from now/);
-    const later = new Date(Date.now() + 60_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    // Far ahead on purpose: the mark was set at arm time from the clock, and an update only arrives if it is after the mark.
+    const later = '2999-01-01T00:00:00Z';
     github.notify({ id: 't-review', reason: 'review_requested', repo: 'acme/api', type: 'PullRequest', number: 42, title: 'Add retries', updated_at: later });
     github.notify({ id: 't-watch', reason: 'subscribed', repo: 'acme/api', type: 'Release', title: 'v1.2.0', updated_at: later });
     const fired = await run(dir, 'run', '--poll', 'arrivals');

@@ -12,7 +12,7 @@ import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
 import { lf as lfSync } from './example';
-import { ok, within } from './fake_airtable';
+import { ok, within } from './step_helpers';
 import { freePort, lf } from './interactive';
 
 async function fakeChannels(): Promise<{ url: string; stop(): Promise<void> }> {

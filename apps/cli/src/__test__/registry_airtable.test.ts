@@ -15,7 +15,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { airtableListed, airtableSpec, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, within } from './fake_airtable';
+import { airtableListed, airtableSpec, companies, fakeChannels, PUBLISH_TOKEN, publishAirtable, WASM_PATH } from './fake_airtable';
+import { ok, within } from './step_helpers';
 import { startFakeRegistry } from './fake_registry';
 import { freePort, lf, type Running } from './interactive';
 

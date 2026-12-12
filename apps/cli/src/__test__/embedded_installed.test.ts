@@ -15,7 +15,8 @@ import { test } from 'node:test';
 import { createEmbeddedHost, loadInstalledModules, type PackagedModule } from 'embed';
 import type { ModuleLog } from 'module-kit';
 
-import { airtableListed, airtableSpec, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, type Fake } from './fake_airtable';
+import { airtableListed, airtableSpec, companies, fakeChannels, PUBLISH_TOKEN, publishAirtable, WASM_PATH, type Fake } from './fake_airtable';
+import { ok } from './step_helpers';
 import { startFakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 

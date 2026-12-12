@@ -10,7 +10,8 @@ import { createInterface } from 'node:readline';
 
 import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import type { FakeRegistry } from './fake_registry';
-import { lf, ok as okUntimed, type Running } from './interactive';
+import { lf } from './interactive';
+import { ok, within } from './step_helpers';
 
 // Reading what a module states of itself needs its process; a test that forbids module processes for its runs (no_module_process.ts) still reads this one way.
 const SERVE_MODULE = resolve(__dirname, '../../../../packages/module-kit/bin/serve-module.cjs');
@@ -98,24 +99,6 @@ export async function fakeChannels(): Promise<Fake> {
     void exited.then(() => failed(new Error('fake-channels exited before listening')));
   });
   return { url, json: async (path) => (await fetch(`${url}${path}`)).json(), stop: async () => (child.kill('SIGTERM'), await exited, rmSync(cwd, { recursive: true, force: true })) };
-}
-
-/** Every wait on a child fails by naming its step, so a prompt that never comes cannot hang the run. */
-export function within<T>(step: string, waiting: Promise<T>, ms = 60_000): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, failed) => {
-    timer = setTimeout(() => failed(new Error(`timed out after ${ms / 1000}s: ${step}`)), ms);
-  });
-  return Promise.race([waiting, late]).finally(() => clearTimeout(timer));
-}
-
-export async function ok(step: string, running: Running): Promise<string> {
-  try {
-    return await within(step, okUntimed(running));
-  } catch (e) {
-    running.stop();
-    throw e;
-  }
 }
 
 export async function companies(fake: Fake): Promise<string[]> {
