@@ -54,8 +54,11 @@ pub async fn run(project: &Project, rest: &[String], json: bool) -> Result<i32, 
 /// What a module keeps for a credential (`modules state list`, `modules state delete`).
 #[cfg(feature = "wasm")]
 mod module_state_commands {
+    use module_component::StateEntry;
+
     use crate::backend::StoreSpec;
     use crate::connect::process_env;
+    use crate::installed::escaped;
     use crate::json::{Js, Obj};
     use crate::module_state::ModuleStateStore;
     use crate::obj;
@@ -107,13 +110,13 @@ mod module_state_commands {
                 }
                 if json {
                     let listed = entries.iter().map(|(module, entry)| -> Result<Js, String> {
-                        let value = Js::parse(entry.value.as_bytes()).map_err(|e| format!("the value of \"{}\" is not JSON: {e}", entry.key))?;
+                        let value = Js::parse(entry.value.as_bytes()).map_err(|e| format!("the value of \"{}\" is not JSON: {e}", escaped(&entry.key)))?;
                         Ok(Js::Obj(Obj::from_iter([("module".to_string(), Js::str(module)), ("key".to_string(), Js::str(&entry.key)), ("value".to_string(), value)])))
                     });
                     println!("{}", Js::Obj(obj! { "entries" => Js::Arr(listed.collect::<Result<_, _>>()?) }).to_json());
                 } else {
                     for (module, entry) in &entries {
-                        println!("{module}  {}  {}", entry.key, entry.value);
+                        println!("{}", entry_line(module, entry));
                     }
                 }
             }
@@ -135,8 +138,30 @@ mod module_state_commands {
         Ok(0)
     }
 
+    /// One entry as `list` prints it. A module chose the key and the value, so
+    /// neither may forge or hide a line of the operator's terminal.
+    fn entry_line(module: &str, entry: &StateEntry) -> String {
+        format!("{module}  {}  {}", escaped(&entry.key), escaped(&entry.value))
+    }
+
     fn reached_by(secrets: &Secrets, state_id: &str) -> Vec<String> {
         secrets.credentials().iter().filter(|credential| credential.state_id() == Some(state_id)).map(|credential| credential.name.clone()).collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use module_component::StateEntry;
+
+        use super::entry_line;
+
+        #[test]
+        fn a_listed_entry_cannot_forge_or_hide_a_line() {
+            let entry = StateEntry { key: "k\ndeleted the module state 0000 (99 keys)\u{1b}[2K".into(), value: "{\n\"a\":\"\u{202e}\"}".into() };
+            assert_eq!(
+                entry_line("@lf/keeper", &entry),
+                "@lf/keeper  k\\u{a}deleted the module state 0000 (99 keys)\\u{1b}[2K  {\\u{a}\"a\":\"\\u{202e}\"}"
+            );
+        }
     }
 }
 
