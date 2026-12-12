@@ -11,5 +11,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["component.ts"]
+  "include": ["component.ts", "dictionary.ts"]
 }

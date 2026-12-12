@@ -233,6 +233,14 @@ impl External {
         }
     }
 
+    /// Whether it offers functions (a plugin module) rather than an adapter,
+    /// given whether its manifest answer declares plugins. A settings file
+    /// says so (`kind: plugin`); a component is what it answers, since one
+    /// installed from a registry has no settings file to say it.
+    pub fn offers_plugins(&self, answer_declares_plugins: bool) -> bool {
+        self.manifest.kind == "plugin" || (self.manifest.component.is_some() && answer_declares_plugins)
+    }
+
     pub fn points_at(&self, module: &str) -> bool {
         self.manifest.component.as_deref() == Some(module)
     }
@@ -516,7 +524,7 @@ pub struct PositionArg {
 
 impl RunningExternal {
     pub fn is_plugin(&self) -> bool {
-        self.external.manifest.kind == "plugin"
+        self.external.offers_plugins(self.plugins.is_some())
     }
 
     /// The construction args its manifest declares as entry positions (`positionArgs`).
@@ -1762,6 +1770,16 @@ mod tests {
         let package = file("import { `@acme/words` as words } from plugins\n");
         assert_eq!(names(needed_externals(all(), &[package], |_| false)), ["cron", "words", "pdf"]);
         assert_eq!(names(needed_externals(all(), &[], |e| e.manifest.name == "acme_crm")), ["acme_crm", "cron"]);
+    }
+
+    #[test]
+    fn a_component_offers_plugins_when_its_answer_declares_them_and_a_served_module_when_its_settings_say_so() {
+        let component = External { dir: PathBuf::from("/x"), manifest: ExternalManifest::of_component("dictionary", "@acme/dictionary"), installed: None };
+        assert!(component.offers_plugins(true), "an installed component has no settings file: its answer says what it is");
+        assert!(!component.offers_plugins(false));
+        let served = installed("crm", Declared { kind: "adapter", module: Some("./crm.ts") });
+        assert!(!served.offers_plugins(true), "a served module's settings file says what it is");
+        assert!(installed("words", Declared { kind: "plugin", module: Some("./words.ts") }).offers_plugins(false));
     }
 
     #[test]

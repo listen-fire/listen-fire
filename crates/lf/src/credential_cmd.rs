@@ -121,7 +121,7 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
 /// The package a plugin module's manifest serves its plugins under, which a
 /// movement imports them by.
 fn plugin_package(external: &crate::externals::External, manifest: &Js) -> Option<String> {
-    if external.manifest.kind != "plugin" {
+    if !external.offers_plugins(manifest.get("plugins").is_some()) {
         return None;
     }
     let Js::Obj(manifest) = manifest else { return None };
