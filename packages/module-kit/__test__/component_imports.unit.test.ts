@@ -1,8 +1,9 @@
 // What a component's request, or a URL it hands its host, comes to in Node:
 // checked by the host `fetch` will connect to, sent with its redirects handed
-// back, and refused when the embedder's fetch followed one anyway.
+// back, and refused when the embedder's fetch followed one anyway. And the
+// random bytes Node lends a component.
 
-import { fetchAsModule } from '../component_imports';
+import { fetchAsModule, getRandomBytes, MOST_RANDOM_BYTES_PER_CALL } from '../component_imports';
 
 const hosts = { declared: ['api.airtable.com'], user: ['127.0.0.1'] };
 
@@ -47,4 +48,15 @@ test('an answer from a host the module may not reach is refused by name', async 
   const { fetch } = recording(() => Object.defineProperty(new Response('elsewhere'), 'url', { value: 'http://intranet.example/x' }));
   const fetched = await fetchAsModule({ url: new URL('http://127.0.0.1:5123/x'), fetch, hosts });
   expect(fetched).toEqual({ kind: 'followed', message: expect.stringMatching(/it answered from intranet\.example/) });
+});
+
+test('random bytes are as many as asked, fresh each time, and at most the limit in one answer', () => {
+  expect(getRandomBytes(0n)).toEqual(new Uint8Array(0));
+  const first = getRandomBytes(32n);
+  const second = getRandomBytes(32n);
+  expect(first).toHaveLength(32);
+  expect(Buffer.from(first).equals(Buffer.from(second))).toBe(false);
+  // A short answer, which WASI allows: the component asks again for the rest.
+  expect(getRandomBytes(BigInt(MOST_RANDOM_BYTES_PER_CALL) + 1n)).toHaveLength(MOST_RANDOM_BYTES_PER_CALL);
+  expect(getRandomBytes(2n ** 64n - 1n)).toHaveLength(MOST_RANDOM_BYTES_PER_CALL);
 });

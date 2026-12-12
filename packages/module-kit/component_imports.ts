@@ -2,10 +2,11 @@
 // thread, as `listen-fire`'s wasmtime host lends it, so one component answers
 // the same in both. Its outbound HTTP passes the allowed hosts and then goes
 // out through the `ctx.fetch` of the module whose call sent it, so the
-// embedder's limits and logging apply. WASI 0.3's monotonic clock, and the
-// WASI 0.2 pieces the JavaScript runtime inside the component is built
-// against: clocks, random, stdio that is empty or discarded, no files and no
-// environment. No worker thread: preview2-shim's I/O and preview3-shim's HTTP
+// embedder's limits and logging apply. WASI 0.3's monotonic clock and random
+// bytes (Node's `crypto.randomFillSync`), and the WASI 0.2 pieces the
+// JavaScript runtime inside the component is built against: clocks, random,
+// stdio that is empty or discarded, no files and no environment. No worker
+// thread: preview2-shim's I/O and preview3-shim's HTTP
 // client each send everything through one, so of the shims only preview3-shim's
 // HTTP resource types are used (they keep no thread).
 //
@@ -17,7 +18,7 @@
 // instance's: its log lines, and the hosts it may reach (the package's, and
 // every user base URL it has served), as listen-fire's host keeps them.
 
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomFillSync } from 'node:crypto';
 
 import { CALL_HEADER } from './component/call';
 import type { ModuleLog } from './define';
@@ -296,6 +297,16 @@ function refuse(what: string): () => never {
   };
 }
 
+/** The most bytes one `get-random-bytes` answers, as wasmtime's own limit:
+ *  WASI lets a host answer fewer than asked, and the component asks again. */
+export const MOST_RANDOM_BYTES_PER_CALL = 64 * 1024 * 1024;
+
+/** `wasi:random/random`'s `get-random-bytes`: fresh bytes from Node's own source, up to the limit above. */
+export function getRandomBytes(maxLen: bigint): Uint8Array {
+  const length = maxLen < BigInt(MOST_RANDOM_BYTES_PER_CALL) ? Number(maxLen) : MOST_RANDOM_BYTES_PER_CALL;
+  return randomFillSync(new Uint8Array(length));
+}
+
 /** The instance's log: a line cannot name its call, so none goes to a call's
  *  own log, as listen-fire's host keeps them per instance too. */
 const INSTANCE_LOG: ModuleLog = {
@@ -377,6 +388,8 @@ export function componentImports(input: { shim: HttpShim; reaches: readonly stri
       },
     },
     'wasi:io/streams': { InputStream, OutputStream },
+    // As with the clock, WASI 0.2's and 0.3's arrive as one object.
+    'wasi:random/random': { getRandomBytes, getRandomU64: () => randomBytes(8).readBigUInt64LE() },
     'wasi:random/insecure-seed': { insecureSeed: () => [randomBytes(8).readBigUInt64LE(), randomBytes(8).readBigUInt64LE()] },
   };
 }
