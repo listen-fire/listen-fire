@@ -750,6 +750,12 @@ pub fn addable_adapters(program: &Program) -> Vec<Addable> {
     found
 }
 
+/// Whether an external may serve plugins before it has started: a settings file says so, and a component installed from a registry has none, so only
+/// its answer will.
+fn may_offer_plugins(external: &External) -> bool {
+    external.manifest.kind == "plugin" || external.manifest.component.is_some()
+}
+
 /// The externals the files connect or import (`from adapters`, `from
 /// plugins`), by name or by the module they serve; an external that takes a run host
 /// unit's name always (it replaces the unit, imported or not). A plugin
@@ -765,7 +771,7 @@ pub fn needed_externals(externals: Vec<External>, files: &[std::rc::Rc<Parsed>],
         .filter(|e| {
             movement_parser::version::RUN_HOST_UNITS.contains(&e.manifest.name.as_str())
                 || imported.iter().any(|(_, name)| names(e, name))
-                || (unnamed_plugin && e.manifest.kind == "plugin")
+                || (unnamed_plugin && may_offer_plugins(e))
                 || also(e)
         })
         .collect()
@@ -1770,6 +1776,22 @@ pub(crate) mod tests {
         let package = file("import { `@acme/words` as words } from plugins\n");
         assert_eq!(names(needed_externals(all(), &[package], |_| false)), ["cron", "words", "pdf"]);
         assert_eq!(names(needed_externals(all(), &[], |e| e.manifest.name == "acme_crm")), ["acme_crm", "cron"]);
+    }
+
+    #[test]
+    fn a_plugin_package_named_in_no_install_is_also_looked_for_in_an_installed_component_which_has_no_settings_file_to_say_it_offers_plugins() {
+        let file = |source: &str| std::rc::Rc::new(Parsed::of(&crate::sources::MovementFile { name: "m".into(), path: PathBuf::from("m.mvt"), source: source.into(), version: None }));
+        let all = || {
+            vec![
+                installed("attio", Declared { kind: "adapter", module: Some("@lf/attio") }),
+                External { dir: PathBuf::from("/x"), manifest: ExternalManifest::of_component("dictionary", "@acme/dictionary"), installed: None },
+            ]
+        };
+        let names = |needed: Vec<External>| needed.into_iter().map(|e| e.manifest.name).collect::<Vec<_>>();
+        let by_package = file("import { `@acme/dictionary` as dictionary } from plugins\n");
+        assert_eq!(names(needed_externals(all(), &[by_package], |_| false)), ["dictionary"]);
+        let by_another_package = file("import { `@acme/words` as words } from plugins\n");
+        assert_eq!(names(needed_externals(all(), &[by_another_package], |_| false)), ["dictionary"]);
     }
 
     #[test]
