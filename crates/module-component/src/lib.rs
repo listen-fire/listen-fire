@@ -17,9 +17,14 @@
 //! is stopped; that, or a trap, fails every call in flight, and the next call
 //! starts a fresh instance, as a crashed module process restarts.
 //!
+//! A component that keeps module state exports `lf:module/scoped-adapter`
+//! instead, whose `handle` also takes the handle the host makes for that one
+//! call (`state`).
+//!
 //! Everything here runs on the current-thread runtime listen-fire runs on: no
-//! call blocks the thread or needs another. A running guest yields to the
-//! runtime on every tick of the engine's epoch, ticked by one thread.
+//! call blocks the thread, and only a module state store's work goes to the
+//! runtime's blocking pool. A running guest yields to the runtime on every
+//! tick of the engine's epoch, ticked by one thread.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -35,13 +40,17 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use tokio::sync::{mpsc, oneshot};
-use wasmtime::component::{Component, Linker, ResourceTable, TypedFunc};
+use wasmtime::component::{Component, Linker, Resource, ResourceTable, TypedFunc};
 use wasmtime::error::Context as _;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
 pub use http::{HeaderName, HeaderValue};
+
+mod state;
+
+pub use state::{Capabilities, Lending, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, Swap, WRITES_PER_CALL, capabilities_of};
 
 /// The interface and function the component exports.
 const ADAPTER: &str = "lf:module/adapter@0.1.0";
@@ -149,6 +158,7 @@ struct Loaded {
     base_url_override: Option<String>,
     deadline: Duration,
     logs: Arc<Mutex<Vec<LogLine>>>,
+    capabilities: Capabilities,
 }
 
 /// A compiled component and the one instance its calls share.
@@ -172,6 +182,8 @@ pub struct Calling<'a> {
     /// carries. A request the module sends with the global `fetch` names no
     /// call, so it carries none.
     pub header: Option<(HeaderName, HeaderValue)>,
+    /// The module state the call's handle reaches, for a component that keeps state.
+    pub lending: Lending,
 }
 
 /// One call waiting for the instance.
@@ -179,6 +191,7 @@ struct Job {
     tenant: String,
     envelope: String,
     header: Option<(HeaderName, HeaderValue)>,
+    lending: Lending,
     answer: oneshot::Sender<Result<String, ComponentError>>,
 }
 
@@ -238,6 +251,7 @@ impl ComponentModule {
         let Loading { reaches, base_url_override, call_deadline, cache_dir } = loading;
         let engine = engine(cache_dir.as_deref())?;
         let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
+        let capabilities = state::capabilities_in(&engine, &component)?;
         let mut linker = Linker::new(&engine);
         // QuickJS itself is built against WASI 0.2; the module's own imports are 0.3.
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|e| ComponentError::load("linking WASI 0.2", e))?;
@@ -258,29 +272,38 @@ impl ComponentModule {
                 })
             })
             .map_err(|e| ComponentError::load("linking lf:module/host", e))?;
-        let loaded = Loaded { engine, linker, component, reaches: Arc::new(reaches), base_url_override, deadline: call_deadline, logs: Arc::default() };
+        state::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", state::CALL_SCOPE), e))?;
+        let loaded =
+            Loaded { engine, linker, component, reaches: Arc::new(reaches), base_url_override, deadline: call_deadline, logs: Arc::default(), capabilities };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
 
     /// Calls `handle` once with one adapter-protocol envelope, on the
     /// module's instance (started now if none is running), and answers the
-    /// module's answer envelope. Must run inside a `LocalSet`.
+    /// module's answer envelope. Must run inside a `LocalSet`. It lends no
+    /// module state.
     pub async fn call(&self, tenant: &str, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
-        self.call_with(Calling { tenant, envelope, header: None }).await
+        self.call_with(Calling { tenant, envelope, header: None, lending: Lending::refusing("this call lends no module state") }).await
     }
 
-    /// `call`, whose requests carry `calling.header` when it has one.
+    /// `call`, whose requests carry `calling.header` when it has one, and
+    /// whose handle reaches `calling.lending` when the component keeps state.
     pub async fn call_with(&self, calling: Calling<'_>) -> Result<Vec<u8>, ComponentError> {
-        let Calling { tenant, envelope, header } = calling;
+        let Calling { tenant, envelope, header, lending } = calling;
         let envelope = String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))?;
         let (answer, answered) = oneshot::channel();
-        self.instance().send(Job { tenant: tenant.to_owned(), envelope, header, answer }).unwrap_or_else(|unsent| {
+        self.instance().send(Job { tenant: tenant.to_owned(), envelope, header, lending, answer }).unwrap_or_else(|unsent| {
             let _ = unsent.0.answer.send(Err(ComponentError::Crashed("the instance stopped".to_owned())));
         });
         match answered.await {
             Ok(answer) => answer.map(String::into_bytes),
             Err(_) => Err(ComponentError::Crashed("the instance stopped before it answered".to_owned())),
         }
+    }
+
+    /// What the component takes from its host, read from its imports.
+    pub fn capabilities(&self) -> Capabilities {
+        self.loaded.capabilities
     }
 
     /// Whether the module could itself reach `uri` through `wasi:http`: an
@@ -359,7 +382,7 @@ impl<F: Future> Future for Marking<F> {
 /// sender is gone.
 async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let Some(first) = queue.recv().await else { return };
-    let (mut store, handle) = match instantiate(&loaded).await {
+    let (mut store, entry) = match instantiate(&loaded).await {
         Ok(started) => started,
         Err(error) => {
             let _ = first.answer.send(Err(error.clone()));
@@ -376,6 +399,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let deadline = loaded.deadline;
     let (turns, stopped, lent) = (store.data().turns.clone(), store.data().stopped.clone(), store.data().hooks.lent.clone());
     let ever_lent = store.data().hooks.ever_lent.clone();
+    let handles = store.data().handles.clone();
     let base_url_override = loaded.base_url_override.as_deref();
     let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
         true => ComponentError::TimedOut(deadline),
@@ -389,24 +413,40 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 let mut next_id = 0u64;
                 let mut in_flight = FuturesUnordered::new();
                 let mut call = |job: Job| {
+                    let Job { tenant, envelope, header, lending, answer } = job;
                     let id = next_id;
                     next_id += 1;
-                    owed.borrow_mut().insert(id, job.answer);
+                    owed.borrow_mut().insert(id, answer);
                     let owed = owed.clone();
                     let lent = lent.clone();
                     let ever_lent = ever_lent.clone();
-                    let envelope = match job.header {
+                    let envelope = match header {
                         Some(header) => {
                             ever_lent.store(true, Ordering::Relaxed);
                             lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), header);
-                            with_host_part(&job.envelope, &id.to_string(), base_url_override)
+                            with_host_part(&envelope, &id.to_string(), base_url_override)
                         }
-                        None => job.envelope,
+                        None => envelope,
+                    };
+                    // Opened here, not in the future, so the handle closes
+                    // when the future is dropped unfinished too.
+                    let opened = match entry {
+                        Entry::Plain(_) => None,
+                        Entry::Scoped(_) => handles.open(lending),
                     };
                     async move {
                         // Past its deadline the call is let go: wasmtime runs
                         // a dropped call to its end and drops its answer.
-                        let called = tokio::time::timeout(deadline, handle.call_concurrent(accessor, (job.tenant, envelope))).await;
+                        let called = match (entry, &opened) {
+                            (Entry::Plain(handle), _) => tokio::time::timeout(deadline, handle.call_concurrent(accessor, (tenant, envelope))).await,
+                            (Entry::Scoped(handle), Some(opened)) => {
+                                tokio::time::timeout(deadline, handle.call_concurrent(accessor, (opened.handle(), tenant, envelope))).await
+                            }
+                            // Fatal, so the next call starts a fresh instance,
+                            // which numbers its handles afresh.
+                            (Entry::Scoped(_), None) => Ok(Err(wasmtime::format_err!("this instance has lent every handle number it has"))),
+                        };
+                        drop(opened);
                         lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id.to_string());
                         let (answer, ended) = match called {
                             Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
@@ -450,8 +490,16 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     }
 }
 
+/// The `handle` a component exports: the plain adapter's, or, for a
+/// component that keeps state, the one that also takes the call's handle.
+#[derive(Clone, Copy)]
+enum Entry {
+    Plain(TypedFunc<(String, String), (String,)>),
+    Scoped(TypedFunc<(Resource<state::CallCtx>, String, String), (String,)>),
+}
+
 /// A fresh instance with its own memory, and its `handle`.
-async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, TypedFunc<(String, String), (String,)>), ComponentError> {
+async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), ComponentError> {
     let guest = Guest {
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
@@ -461,6 +509,7 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, TypedFunc<(String
         base_url_override: loaded.base_url_override.clone(),
         turns: Turns::now(),
         stopped: Arc::default(),
+        handles: Arc::default(),
     };
     let mut store = Store::new(&loaded.engine, guest);
     // Every tick a running guest yields to the runtime, so a module that
@@ -483,14 +532,17 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, TypedFunc<(String
         .instantiate_async(&mut store, &loaded.component)
         .await
         .map_err(|e| ComponentError::load("instantiating", e))?;
+    let exported = if loaded.capabilities.state { state::SCOPED_ADAPTER } else { ADAPTER };
     let handle = instance
-        .get_export_index(&mut store, None, ADAPTER)
+        .get_export_index(&mut store, None, exported)
         .and_then(|adapter| instance.get_export_index(&mut store, Some(&adapter), HANDLE))
-        .ok_or_else(|| ComponentError::Load(format!("the component exports no {ADAPTER}#{HANDLE}")))?;
-    let handle = instance
-        .get_typed_func::<(String, String), (String,)>(&mut store, handle)
-        .map_err(|e| ComponentError::load(&format!("reading {ADAPTER}#{HANDLE}"), e))?;
-    Ok((store, handle))
+        .ok_or_else(|| ComponentError::Load(format!("the component exports no {exported}#{HANDLE}")))?;
+    let reading = |e| ComponentError::load(&format!("reading {exported}#{HANDLE}"), e);
+    let entry = match loaded.capabilities.state {
+        true => Entry::Scoped(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+        false => Entry::Plain(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+    };
+    Ok((store, entry))
 }
 
 /// The store's state: WASI's, the hosts the module may reach, and what the
@@ -505,6 +557,8 @@ struct Guest {
     turns: Turns,
     /// Set once a spinning guest was stopped.
     stopped: Arc<AtomicBool>,
+    /// The handles of the calls in flight that keep state.
+    handles: Arc<state::Handles>,
 }
 
 impl WasiView for Guest {

@@ -118,7 +118,7 @@ fn labels(asked: &Asked, _: usize) -> Answer {
 
 async fn labelled(module: &ComponentModule, envelope: &str, label: &'static str) -> Result<String, ComponentError> {
     let header = (module_component::HeaderName::from_static(LABEL), module_component::HeaderValue::from_static(label));
-    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header) };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: module_component::Lending::refusing("none") };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 

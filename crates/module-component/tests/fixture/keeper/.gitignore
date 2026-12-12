@@ -1,0 +1,3 @@
+# Built by build.mjs, which the state tests run first.
+keeper.wasm
+keeper.wasm.*

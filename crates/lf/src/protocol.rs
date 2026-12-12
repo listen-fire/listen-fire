@@ -300,7 +300,8 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
     let mut beside = Beside::default();
     let body = request_body(&call, carried).to_string();
     let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
-    let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header };
+    let lending = module_component::Lending::refusing("this call lends no module state");
+    let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending };
     let answer = match component.call_with(calling).await {
         Ok(bytes) => read_answer(&call, &bytes, &mut beside),
         Err(error) => Err(component_fault(&module, call.method, error)),

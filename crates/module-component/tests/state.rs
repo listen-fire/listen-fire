@@ -1,0 +1,281 @@
+// Module state lent to a component (tests/fixture/keeper) through the handle
+// the host makes for each call, on the runtime listen-fire itself uses: one
+// thread, a `LocalSet`, the module held in an `Rc`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use module_component::{
+    Calling, ComponentError, ComponentModule, Lending, Loading, Reaches, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, Swap,
+};
+
+/// Builds a fixture once per test binary, with module-kit's tools.
+fn built(script: &'static str, once: &'static OnceLock<PathBuf>) -> PathBuf {
+    once.get_or_init(|| {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(script);
+        let output = Command::new("node")
+            .arg(&script)
+            .output()
+            .unwrap_or_else(|e| panic!("running `node {}` (needs Node and `pnpm install`): {e}", script.display()));
+        assert!(output.status.success(), "`node {}` failed:\n{}", script.display(), String::from_utf8_lossy(&output.stderr));
+        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+    })
+    .clone()
+}
+
+fn keeper_wasm() -> PathBuf {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    built("tests/fixture/keeper/build.mjs", &BUILT)
+}
+
+fn hello_wasm() -> PathBuf {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    built("tests/fixture/hello/build.mjs", &BUILT)
+}
+
+fn on_listen_fire_runtime<F: Future>(future: F) -> F::Output {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    tokio::task::LocalSet::new().block_on(&runtime, future)
+}
+
+/// Module state in memory, each key with the place it was first written at.
+#[derive(Default)]
+struct Memory {
+    kept: Mutex<HashMap<(StateAt, String), (u64, String)>>,
+    places: AtomicU64,
+    /// How long a `get` holds the thread it runs on.
+    slow_get: Option<Duration>,
+}
+
+impl Memory {
+    fn slow(get: Duration) -> Self {
+        Self { slow_get: Some(get), ..Self::default() }
+    }
+
+    /// Every (state id, key, value), oldest first.
+    fn held(&self) -> Vec<(String, String, String)> {
+        let kept = self.kept.lock().unwrap();
+        let mut held: Vec<_> = kept.iter().map(|((at, key), (place, value))| (*place, at.state_id.clone(), key.clone(), value.clone())).collect();
+        held.sort();
+        held.into_iter().map(|(_, state, key, value)| (state, key, value)).collect()
+    }
+}
+
+impl StateStore for Memory {
+    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+        if let Some(slow) = self.slow_get {
+            std::thread::sleep(slow);
+        }
+        Ok(self.kept.lock().unwrap().get(&(at.clone(), key.to_owned())).map(|(_, value)| value.clone()))
+    }
+
+    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), String> {
+        let place = self.places.fetch_add(1, Ordering::Relaxed);
+        let mut kept = self.kept.lock().unwrap();
+        let entry = kept.entry((at.clone(), key.to_owned())).or_insert((place, String::new()));
+        entry.1 = value.to_owned();
+        Ok(())
+    }
+
+    fn delete(&self, at: &StateAt, key: &str) -> Result<(), String> {
+        self.kept.lock().unwrap().remove(&(at.clone(), key.to_owned()));
+        Ok(())
+    }
+
+    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String> {
+        let after: Option<u64> = after.map(|after| after.parse().map_err(|_| format!("{after:?} is not a cursor"))).transpose()?;
+        let kept = self.kept.lock().unwrap();
+        let mut found: Vec<_> = kept
+            .iter()
+            .filter(|((there, key), (place, _))| there == at && key.starts_with(prefix) && after.is_none_or(|after| *place > after))
+            .map(|((_, key), (place, value))| (*place, StateEntry { key: key.clone(), value: value.clone() }))
+            .collect();
+        found.sort_by_key(|(place, _)| *place);
+        Ok(StatePage { entries: found.into_iter().map(|(_, entry)| entry).collect(), next: None })
+    }
+
+    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String> {
+        let present = self.get(at, change.key)?;
+        if present.as_deref() != change.expected {
+            return Ok(false);
+        }
+        self.set(at, change.key, change.value).map(|()| true)
+    }
+}
+
+fn at(state_id: &str) -> StateAt {
+    StateAt { state_id: state_id.to_owned(), module: "@lf/keeper".to_owned() }
+}
+
+fn place(store: &Arc<Memory>, state_id: &str) -> StatePlace {
+    StatePlace { store: store.clone(), at: at(state_id) }
+}
+
+fn read_write(store: &Arc<Memory>, state_id: &str) -> Lending {
+    Lending { state: StateAccess::ReadWrite(place(store, state_id)), run: None }
+}
+
+fn keeper(loading: Loading) -> Rc<ComponentModule> {
+    Rc::new(ComponentModule::load(&keeper_wasm(), loading).unwrap())
+}
+
+fn loading() -> Loading {
+    Loading::new(Reaches::default())
+}
+
+async fn call(module: &ComponentModule, envelope: &str, lending: Lending) -> Result<String, ComponentError> {
+    let calling = Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending };
+    module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
+}
+
+const ENDED: &str = "this call has ended";
+
+#[test]
+fn a_component_that_keeps_state_says_so_and_one_that_does_not_does_not() {
+    let (keeper_wasm, hello_wasm) = (keeper_wasm(), hello_wasm());
+    on_listen_fire_runtime(async {
+        assert!(ComponentModule::load(&keeper_wasm, loading()).unwrap().capabilities().state);
+        assert!(!ComponentModule::load(&hello_wasm, loading()).unwrap().capabilities().state);
+        let bytes = std::fs::read(&keeper_wasm).unwrap();
+        assert!(module_component::capabilities_of(&bytes, None).unwrap().state);
+    });
+}
+
+#[test]
+fn two_calls_at_once_each_reach_only_their_own_state() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(loading());
+        let caller = |state: &'static str| {
+            let (module, store) = (module.clone(), store.clone());
+            let envelope = format!(r#"{{"op":"set-get","key":"k","value":"\"value of {state}\"","pauseMs":300}}"#);
+            tokio::task::spawn_local(async move { call(&module, &envelope, read_write(&store, state)).await })
+        };
+        let (one, two) = (caller("one"), caller("two"));
+        assert_eq!(one.await.unwrap().unwrap(), r#"ok|ok:"value of one""#);
+        assert_eq!(two.await.unwrap().unwrap(), r#"ok|ok:"value of two""#);
+        assert_eq!(
+            store.held(),
+            vec![("one".into(), "k".into(), r#""value of one""#.into()), ("two".into(), "k".into(), r#""value of two""#.into())]
+        );
+    });
+}
+
+#[test]
+fn a_call_lent_state_to_read_reads_it_and_is_refused_writes_with_the_lenders_text() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        store.set(&at("r"), "k", r#""stored""#).unwrap();
+        let module = keeper(loading());
+        let refused = "module state is read only in a \"describe\" call";
+        let reading = || Lending { state: StateAccess::Read { place: place(&store, "r"), writes_refused: refused.to_owned() }, run: None };
+        assert_eq!(call(&module, r#"{"op":"get","key":"k"}"#, reading()).await.unwrap(), r#"ok:"stored""#);
+        assert_eq!(call(&module, r#"{"op":"set","key":"k","value":"\"changed\""}"#, reading()).await.unwrap(), format!("err:{refused}"));
+        assert_eq!(store.held(), vec![("r".into(), "k".into(), r#""stored""#.into())]);
+    });
+}
+
+#[test]
+fn a_call_lent_no_state_is_answered_the_lenders_text() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let module = keeper(loading());
+        let refused = "module state is not lent to a \"checkInbound\" call";
+        assert_eq!(call(&module, r#"{"op":"get","key":"k"}"#, Lending::refusing(refused)).await.unwrap(), format!("err:{refused}"));
+        assert_eq!(module.call("t", br#"{"op":"get","key":"k"}"#).await.unwrap(), b"err:this call lends no module state");
+    });
+}
+
+#[test]
+fn a_call_may_make_a_thousand_writes_and_no_more() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(loading());
+        let answer = call(&module, r#"{"op":"writes","n":1001}"#, read_write(&store, "w")).await.unwrap();
+        assert_eq!(answer, "wrote 1000|err:this call made 1000 writes to module state, the most one call may");
+        assert_eq!(store.held().len(), 1000);
+    });
+}
+
+#[test]
+fn a_handle_used_after_its_call_passed_its_deadline_is_refused() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(Loading { call_deadline: Duration::from_secs(1), ..loading() });
+        let late = r#"{"op":"late-set","key":"late","afterMs":1500,"answerAfterMs":3000}"#;
+        assert_eq!(call(&module, late, read_write(&store, "l")).await, Err(ComponentError::TimedOut(Duration::from_secs(1))));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(store.held(), vec![]);
+        let logs = module.take_logs();
+        assert!(logs.iter().any(|line| line.message == format!("late-set late: err:{ENDED}")), "{logs:?}");
+    });
+}
+
+#[test]
+fn a_handle_used_after_its_call_answered_is_refused() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(loading());
+        let late = r#"{"op":"late-set","key":"late","afterMs":300}"#;
+        assert_eq!(call(&module, late, read_write(&store, "l")).await.unwrap(), "answered");
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(store.held(), vec![]);
+        let logs = module.take_logs();
+        assert!(logs.iter().any(|line| line.message == format!("late-set late: err:{ENDED}")), "{logs:?}");
+    });
+}
+
+#[test]
+fn a_slow_store_delays_only_the_call_that_reads_through_it() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let slow = Arc::new(Memory::slow(Duration::from_secs(2)));
+        let (module, other) = (keeper(loading()), keeper(loading()));
+        for second in [module.clone(), other] {
+            let reading = {
+                let (module, slow) = (module.clone(), slow.clone());
+                tokio::task::spawn_local(async move { call(&module, r#"{"op":"get","key":"k"}"#, read_write(&slow, "s")).await })
+            };
+            // Timed from here: a store holding the runtime's thread would hold this pause too.
+            let started = Instant::now();
+            // The slow read is under way before the second call starts.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(call(&second, r#"{"op":"echo"}"#, Lending::refusing("none")).await.unwrap(), "echo");
+            assert!(started.elapsed() < Duration::from_secs(1), "the second call took {:?}", started.elapsed());
+            assert_eq!(reading.await.unwrap().unwrap(), "ok:(unset)");
+        }
+    });
+}
+
+#[test]
+fn a_kept_handle_meets_the_hosts_check_and_never_reaches_a_later_calls_state() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(loading());
+        assert_eq!(call(&module, r#"{"op":"keep"}"#, read_write(&store, "kept")).await.unwrap(), "kept");
+        let refused = format!("err:{ENDED}|err:{ENDED}");
+        assert_eq!(call(&module, r#"{"op":"use-kept"}"#, read_write(&store, "two")).await.unwrap(), refused);
+        assert_eq!(store.held(), vec![]);
+        // A third call is open while the kept handle is used again.
+        let third = {
+            let (module, store) = (module.clone(), store.clone());
+            let envelope = r#"{"op":"set-get","key":"k","value":"\"value of three\"","pauseMs":300}"#;
+            tokio::task::spawn_local(async move { call(&module, envelope, read_write(&store, "three")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(call(&module, r#"{"op":"use-kept"}"#, Lending::refusing("none")).await.unwrap(), refused);
+        assert_eq!(third.await.unwrap().unwrap(), r#"ok|ok:"value of three""#);
+        assert_eq!(store.held(), vec![("three".into(), "k".into(), r#""value of three""#.into())]);
+    });
+}
