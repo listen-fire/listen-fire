@@ -5,7 +5,7 @@
 // `ctx.config.baseUrlOverride` (the dev loop's fake) wins over the
 // credential's own base URL.
 
-import { defineModule, type CredentialFields, type ModuleContext, type PollEdgeInput } from 'module-kit';
+import { defineModule, type CredentialFields, type ModuleContext, type PollEdgeInput } from 'module-kit/define';
 
 import { GithubClient, githubCredsParser } from './api_client';
 import { GithubAdapter, type GithubClientSource } from './adapter';

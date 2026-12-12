@@ -20,7 +20,8 @@
 // comparison on `Participating` (inside an OR, or `!=`) over a value that is
 // always there.
 
-import { holds, takenComparisons, type PollEdgeAnswer, type PollEdgeInput, type TakenComparison } from 'module-kit';
+import type { PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
+import { holds, takenComparisons, type TakenComparison } from 'module-kit/taken';
 
 import { normalizeNotification, type GithubClient, type GithubThread } from './api_client';
 import { GITHUB_NOTIFICATIONS_COLLECTION, GITHUB_NOTIFICATION_DISPLAY_NAME, GITHUB_PARTICIPATING_FIELD, GITHUB_POLL_EVERY_SECONDS, type GithubCheckpoint } from './types';

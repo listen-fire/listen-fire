@@ -9,7 +9,7 @@
 
 import type { ParentLink, WriteInput, WriteResult } from 'movement-engine/public/adapter';
 
-import { singleParentLink } from 'movement-engine/public/adapter';
+import { singleParentLink } from 'engine-contracts/adapter';
 import { normalizeComment, normalizeLabel, type GithubClient } from './api_client';
 import {
   GITHUB_ADAPTER_TYPE,
