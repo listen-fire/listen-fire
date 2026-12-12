@@ -70,7 +70,7 @@ impl Documents {
                 other => Err(format!("{}: files.put answered {}, not a file's descriptor", module.label, other.to_json())),
             };
         }
-        let key = format!("{}/{}/{name}", team_prefix(tenant), uuid::Uuid::new_v4());
+        let key = stored_key(tenant, &uuid::Uuid::new_v4().to_string(), &path_segment(name))?;
         self.write(&key, bytes)?;
         Ok(obj! {
             "__brand" => Js::str("FileRef"),
@@ -155,6 +155,46 @@ impl Documents {
     }
 }
 
+/// The key a new file is stored at: `movement-files/<tenant>/<id>/<segment>`.
+/// A second guard behind `path_segment`: the key must be exactly those four
+/// plain names, so a caller that skipped the cleaning (or a tenant that is
+/// a path) still cannot write outside the file's own folder.
+fn stored_key(tenant: &str, id: &str, segment: &str) -> Result<String, String> {
+    let key = format!("{}/{id}/{segment}", team_prefix(tenant));
+    let parts: Vec<&str> = key.split('/').collect();
+    let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('\\') && !s.contains('\0');
+    let inside = parts.len() == 4 && parts.iter().all(|s| plain(s)) && Path::new(&key).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if inside {
+        Ok(key)
+    } else {
+        Err(format!("refusing to store a file at {key:?}: the tenant, the file's folder and its name must each be one plain name, so the file stays inside {}/{id}/", team_prefix(tenant)))
+    }
+}
+
+const SEGMENT_BYTES: usize = 200;
+const EXTENSION_BYTES: usize = 16;
+
+/// The last path segment a file's name becomes on disk. The name a program sees
+/// is not changed; only where the bytes are written. Separators become `_`,
+/// control characters go, `.`, `..` and nothing become `file`, and a long name
+/// is cut on a character boundary keeping a short extension.
+fn path_segment(name: &str) -> String {
+    let cleaned: String = name.chars().filter(|c| !c.is_control()).map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
+    if matches!(cleaned.as_str(), "" | "." | "..") {
+        return "file".into();
+    }
+    if cleaned.len() <= SEGMENT_BYTES {
+        return cleaned;
+    }
+    let extension = cleaned.rfind('.').map(|at| &cleaned[at..]).filter(|ext| ext.len() > 1 && ext.len() - 1 <= EXTENSION_BYTES).unwrap_or("");
+    let stem = &cleaned[..cleaned.len() - extension.len()];
+    let mut end = SEGMENT_BYTES - extension.len();
+    while !stem.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{extension}", &stem[..end])
+}
+
 /// The exposed file an id names: a uuid's characters only, never a path.
 fn exposed_file(exposed: &Path, id: &str) -> Option<Vec<u8>> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
@@ -190,6 +230,110 @@ mod tests {
         assert!(documents.owns(&uri, "local"));
         assert!(!documents.owns(&uri, "other"));
         assert_eq!(documents.open(&uri).unwrap(), b"hello");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Stores a file of this name and checks where its bytes landed: one file,
+    /// in the one folder named by the handle, with the display name unchanged.
+    fn stored_inside_its_folder(name: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("lf-docs-{}", uuid::Uuid::new_v4()));
+        let store = dir.join("files");
+        let documents = Documents::new(&dir);
+        let file = documents.put("local", b"bytes", name, "text/plain").unwrap();
+        assert_eq!(file["name"].as_str(), Some(name), "the display name is what was given");
+        let uri = file["source"].get("objectUri").and_then(Js::as_str).unwrap().to_string();
+        let key = key_of(&uri).expect("the handle is one the store reads").to_string();
+        let parts: Vec<&str> = key.split('/').collect();
+        assert_eq!(parts.len(), 4, "{key}");
+        let folder = store.join(parts[0]).join(parts[1]).join(parts[2]);
+        let mut found = Vec::new();
+        let mut pending = vec![dir.clone()];
+        while let Some(at) = pending.pop() {
+            for entry in std::fs::read_dir(&at).unwrap().flatten() {
+                if entry.path().is_dir() { pending.push(entry.path()) } else { found.push(entry.path()) }
+            }
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].parent().unwrap(), folder, "the bytes landed outside the file's folder: {found:?}");
+        assert!(documents.owns(&uri, "local"));
+        assert_eq!(documents.open(&uri).unwrap(), b"bytes");
+        std::fs::remove_dir_all(dir).unwrap();
+        parts[3].to_string()
+    }
+
+    #[test]
+    fn a_name_with_separators_or_dot_dots_is_stored_inside_the_files_folder() {
+        assert_eq!(stored_inside_its_folder("../../escaped.txt"), ".._.._escaped.txt");
+        assert_eq!(stored_inside_its_folder(".."), "file");
+        assert_eq!(stored_inside_its_folder("."), "file");
+        assert_eq!(stored_inside_its_folder(""), "file");
+        assert_eq!(stored_inside_its_folder("/etc/passwd"), "_etc_passwd");
+        assert_eq!(stored_inside_its_folder("C:\\x\\y.txt"), "C:_x_y.txt");
+        assert_eq!(stored_inside_its_folder("a/b/c.txt"), "a_b_c.txt");
+        assert_eq!(stored_inside_its_folder("....//....//x"), "....__....__x");
+        assert_eq!(stored_inside_its_folder("...."), "....");
+    }
+
+    #[test]
+    fn control_characters_are_removed_from_the_stored_name() {
+        assert_eq!(stored_inside_its_folder("a\0b.txt"), "ab.txt");
+        assert_eq!(stored_inside_its_folder("a\nb\r.txt"), "ab.txt");
+        assert_eq!(stored_inside_its_folder("\0\n"), "file");
+    }
+
+    #[test]
+    fn letters_outside_ascii_are_kept() {
+        assert_eq!(stored_inside_its_folder("Übersicht-日本語-é.pdf"), "Übersicht-日本語-é.pdf");
+    }
+
+    #[test]
+    fn a_long_name_is_cut_to_200_bytes_keeping_its_extension() {
+        let name = format!("{}.pdf", "x".repeat(296));
+        let stored = stored_inside_its_folder(&name);
+        assert_eq!(stored.len(), 200);
+        assert!(stored.ends_with(".pdf") && stored.starts_with("xxx"));
+        // Cut on a character boundary: 3-byte letters never split.
+        let wide = format!("{}.txt", "日".repeat(100));
+        let stored = stored_inside_its_folder(&wide);
+        assert!(stored.len() <= 200 && stored.ends_with(".txt"));
+        assert!(stored.starts_with('日'));
+        // A long extension is not kept whole: the whole name is cut.
+        let odd = format!("a.{}", "e".repeat(298));
+        assert_eq!(stored_inside_its_folder(&odd).len(), 200);
+        assert_eq!(stored_inside_its_folder(&".".repeat(300)).len(), 200);
+    }
+
+    #[test]
+    fn the_second_guard_refuses_a_path_that_cleaning_would_have_stopped() {
+        let id = uuid::Uuid::new_v4().to_string();
+        assert!(stored_key("local", &id, "ok.txt").is_ok());
+        for segment in ["../../escaped.txt", "..", ".", "", "a/b", "a\\b", "a\0b"] {
+            let refused = stored_key("local", &id, segment).unwrap_err();
+            assert!(refused.contains("refusing to store a file"), "{segment:?}: {refused}");
+        }
+        for tenant in ["", "..", ".", "a/b", "../other", "/abs", "a\\b"] {
+            assert!(stored_key(tenant, &id, "ok.txt").is_err(), "tenant {tenant:?}");
+        }
+    }
+
+    #[test]
+    fn a_tenant_that_is_a_path_stores_nothing() {
+        let dir = std::env::temp_dir().join(format!("lf-docs-{}", uuid::Uuid::new_v4()));
+        let documents = Documents::new(&dir);
+        let refused = documents.put("../../x", b"b", "a.txt", "text/plain").unwrap_err();
+        assert!(refused.contains("refusing to store a file"), "{refused}");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_file_stored_before_the_cleaning_still_reads_back() {
+        let dir = std::env::temp_dir().join(format!("lf-docs-{}", uuid::Uuid::new_v4()));
+        let documents = Documents::new(&dir);
+        let key = "movement-files/local/0a0a/Quarterly report (final).pdf";
+        documents.write(key, b"old").unwrap();
+        let uri = format!("{HANDLE_PREFIX}{key}");
+        assert!(documents.owns(&uri, "local"));
+        assert_eq!(documents.open(&uri).unwrap(), b"old");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
