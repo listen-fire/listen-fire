@@ -79,6 +79,8 @@ jobs:
         run: corepack pnpm --filter @listen-fire/granola build:component
       - name: Pipedrive's WebAssembly component
         run: corepack pnpm --filter @listen-fire/pipedrive build:component
+      - name: pdf's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/pdf build:component
       # The module test kit, run on its own fixture: the real command, no network.
       # The fixture's fake and the served module run from TypeScript sources (tsx),
       # so the workspace install above is all they need. The description's cache is

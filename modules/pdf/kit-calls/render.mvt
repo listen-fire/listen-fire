@@ -1,0 +1,8 @@
+import { `@lf/pdf` as pdf } from plugins
+
+function render(run: <manual-[:Invocations]->>) {
+  doc = pdf.render("Quarterly update", { name: "update" })
+  if (doc == null) { fail("render answered no file") }
+}
+
+listen to manual-[:Invocations]-> fire render
