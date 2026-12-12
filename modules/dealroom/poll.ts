@@ -13,7 +13,8 @@
 // again here: its taxonomy is wider than the names a round lists (a location
 // may be a region). The rest is judged over the round.
 
-import { holds, narrowedTo, takenComparisons, type PollEdgeAnswer, type PollEdgeInput, type TakenComparison } from 'module-kit';
+import type { PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
+import { holds, narrowedTo, takenComparisons, type TakenComparison } from 'module-kit/taken';
 
 import {
   DEALROOM_MAX_LIMIT,
