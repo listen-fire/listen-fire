@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.15.2 - 2026-12-12
+
+- A module refuses a write with a kind a program may handle (listen-fire 0.17.1): declare it on the record type with `TypeDescriptor::refuses(Refusal::new(kind, description).field(name, RefusalFieldKind::…))`, and answer it with `ModuleError::write_refused(kind, message, fields)`, only when nothing changed in the service. It answers `write_not_applied` with the kind and fields beside the code.
+- `ModuleError` gains the public field `refusal`. Code that builds a `ModuleError` by writing out its fields adds `refusal: None`; code that uses its constructors is unchanged.
+
 ## 0.15.1 - 2026-12-08
 
 - `ModuleError::write_not_applied` and `ModuleError::write_may_have_applied` answer the protocol's two kinds of failed write, so a host can tell a person whether running again is safe.

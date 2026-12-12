@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.2 - 2026-12-12
+
+- `REFUSAL_MEMBER`: the member of a `write_not_applied` error that names the kind of refusal a program may handle, `refusal: { kind, fields? }` (listen-fire 0.17.1). A host passes it on whole.
+- The results check takes `refusals` on a type's descriptor: the kinds of refusal a write of that type may answer, each with its `kind`, an optional `description` and optional `fields`. Additive, within adapter protocol 2.
+
 ## 0.13.1 - 2026-12-08
 
 - `WRITE_NOT_APPLIED_CODE` and `WRITE_MAY_HAVE_APPLIED_CODE`: the two error codes of a failed write, one the vendor refused or never received (sending it again is safe), one that may have been applied (sending it again may apply it twice). Both are not retryable; additive, within adapter protocol 2.

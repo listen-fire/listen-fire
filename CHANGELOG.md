@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.17.1] - 2026-12-12
+
+A patch of the 0.17 key. It lets a program handle a write a system refused, narrows a value that is one of several records by a field, makes `type` name any type, and fixes the faults under Fixed. **Which pins it reads:** `0.17.x`, as 0.17.0 did. It drops no pins. **Three programs that checked clean on 0.17.0 are refused now**, each narrow and each named below: a written text compared with a value that can never hold it (`MOV_ENUM_UNKNOWN_VALUE`), a list whose members may be absent under a type such as `<number[]>`, and a mixed list held by a name and then used where one type is declared (`MOV_BINDING_TYPE`).
+
 ### Added
 
 - `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score>` or `<Score[]>` wherever `<number | null>` written in place goes. That is:
@@ -3399,7 +3403,8 @@ Releases before v0.11 are kept one file per minor line, newest first:
 - [v0.2.x](docs/changelog/v0.2.md) (v0.2.0)
 - [v0.1.x](docs/changelog/v0.1.md) (v0.1.0 to v0.1.2)
 
-[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.17.1...HEAD
+[0.17.1]: https://github.com/listen-fire/listen-fire/compare/v0.17.0...v0.17.1
 [0.17.0]: https://github.com/listen-fire/listen-fire/compare/v0.16.5...v0.17.0
 [0.16.0]: https://github.com/listen-fire/listen-fire/compare/v0.15.3...v0.16.0
 [0.14.2]: https://github.com/listen-fire/listen-fire/compare/v0.14.1...v0.14.2

@@ -1,5 +1,11 @@
 # @listen-fire/fake-channels
 
+## 0.13.4
+
+### Patch Changes
+
+- 9c6145f: The fake Airtable refuses a write of a select option the field lacks, as the real service does, so a module's refusal of it can be tried against the fake.
+
 ## 0.13.3
 
 ### Patch Changes
