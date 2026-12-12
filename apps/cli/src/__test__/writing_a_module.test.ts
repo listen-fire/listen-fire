@@ -79,6 +79,38 @@ function checkRefusalFragments(page: { declared: string; thrown: string }): void
   assert.equal(checked.status, 0, `the refusal fragments on the page do not type-check:\n${checked.stdout}${checked.stderr}`);
 }
 
+/** Type-checks the blocks the sections on hashing, random bytes and state show, against the module kit's own sources: the examples that show a few lines run inside a function with what they use declared, the module's entry file builds on the kit's keeper fixture. */
+function checkKitBlocks(shown: { hashing: string; random: string; entry: string; state: string }): void {
+  const dir = join(work, 'kit-blocks');
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(join(WEATHER, 'node_modules'), join(dir, 'node_modules'));
+  const KIT = join(WT, 'packages/module-kit');
+  const split = (block: string): { imports: string; body: string } => {
+    const lines = block.split('\n');
+    return { imports: lines.filter((line) => line.startsWith('import ')).join('\n'), body: lines.filter((line) => !line.startsWith('import ')).join('\n') };
+  };
+  const hashing = split(shown.hashing);
+  writeFileSync(
+    join(dir, 'hashing.ts'),
+    `${hashing.imports}\nexport function check(secret: string, bytes: Uint8Array, header: string): boolean {\n${hashing.body}\nreturn matches;\n}\n`,
+  );
+  writeFileSync(join(dir, 'random.ts'), `export function draw(): [Uint8Array, string] {\n${shown.random}\nreturn [token, id];\n}\n`);
+  writeFileSync(join(dir, 'feed.ts'), `export { keeperModule as default } from '${join(KIT, '__test__/fixtures/keeper/keeper')}';\n`);
+  writeFileSync(join(dir, 'component.ts'), shown.entry);
+  const state = split(shown.state);
+  writeFileSync(join(dir, 'state.ts'), `import type { ModuleContext } from '@listen-fire/module-kit/define';\n${state.imports}\nexport async function keep(ctx: ModuleContext): Promise<void> {\n${state.body}\nvoid [after, seen, won];\n}\n`);
+  writeFileSync(
+    join(dir, 'tsconfig.json'),
+    JSON.stringify({
+      extends: join(WEATHER, 'tsconfig.json'),
+      compilerOptions: { baseUrl: dir, paths: { '@listen-fire/module-kit/*': [join(KIT, '*')] }, typeRoots: [join(WEATHER, 'node_modules/@types')] },
+      include: [join(KIT, 'component/wasi.ts'), 'hashing.ts', 'random.ts', 'component.ts', 'state.ts'],
+    }),
+  );
+  const checked = spawnSync(join(WEATHER, 'node_modules/.bin/tsc'), ['-p', dir], { encoding: 'utf8' });
+  assert.equal(checked.status, 0, `the hashing, random bytes and state examples on the page do not type-check against the module kit:\n${checked.stdout}${checked.stderr}`);
+}
+
 test('the page shows the files it builds, and the versions the module kit asks for', () => {
   const page = readFileSync(join(WT, 'docs/writing-a-module.md'), 'utf8');
   const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
@@ -88,12 +120,14 @@ test('the page shows the files it builds, and the versions the module kit asks f
   const manifest = blocks(page, 'json').find((block) => 'lf' in JSON.parse(block));
   assert.deepEqual(JSON.parse(manifest ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   // The weather module reads only, so the refusal section's two fragments are not part of it: they are checked below.
-  const [component, declared, thrown, functions, ...otherTs] = blocks(page, 'ts');
+  const [component, declared, thrown, functions, hashing, random, entry, state, ...otherTs] = blocks(page, 'ts');
   assert.equal(component, readFileSync(join(WEATHER, 'component.ts'), 'utf8'));
   assert.equal(functions, readFileSync(join(MODULES, 'dictionary/component.ts'), 'utf8'), 'the section on functions shows test-modules/dictionary/component.ts');
   assert.ok(page.includes(`\n\`\`\`\n${readFileSync(join(MODULES, 'dictionary/kit-calls/define_ember.mvt'), 'utf8')}\`\`\`\n`), 'the section on functions shows kit-calls/define_ember.mvt');
   assert.deepEqual(otherTs, [], 'the page shows a TypeScript block this test does not check');
   assert.ok(declared !== undefined && thrown !== undefined, 'the page does not show the refusal declaration and the refusal thrown');
+  assert.ok(hashing !== undefined && random !== undefined && entry !== undefined && state !== undefined, 'the page does not show the hashing, random bytes, state entry and state examples');
+  checkKitBlocks({ hashing, random, entry, state });
   const refusals = new Function(`return { ${declared} }`)().refusals;
   assert.deepEqual(refusalFaults('Record', refusals), [], 'the refusal the page declares is not one a descriptor may carry');
   checkRefusalFragments({ declared, thrown });
