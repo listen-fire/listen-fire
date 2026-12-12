@@ -206,7 +206,7 @@ impl ModuleStateStore {
         self.within(Mode::Read, |rows| rows.entries_of(state_id))
     }
 
-    /// Deletes the state in every module and every tenant; the entries deleted.
+    /// Deletes the state in every module of this store's tenant; the entries deleted.
     pub fn delete_state(&self, state_id: &str) -> Result<u64, String> {
         self.within(Mode::Write, |rows| rows.delete_state(state_id))
     }
@@ -492,6 +492,12 @@ pub fn install(store: Arc<ModuleStateStore>) {
     *SLOT.write().unwrap_or_else(|p| p.into_inner()) = Some(store);
 }
 
+/// For a store that failed to open: the slot must not keep the one an earlier
+/// session in this process installed, which may allow what this one would not.
+pub fn uninstall() {
+    *SLOT.write().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -682,8 +688,10 @@ impl Rows for SqliteRows<'_> {
     }
 
     fn delete_state(&self, state_id: &str) -> Result<u64, String> {
-        let deleted = self.db.execute("delete from module_state where state_id = ?1", rusqlite::params![state_id]).map_err(sqlite_failed)?;
-        self.db.execute("delete from module_state_usage where state_id = ?1", rusqlite::params![state_id]).map_err(sqlite_failed)?;
+        // The usage row goes first: a writer holds it before it touches a key, so
+        // taking the two in the other order could deadlock with a writer.
+        self.db.execute("delete from module_state_usage where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
+        let deleted = self.db.execute("delete from module_state where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
         Ok(deleted as u64)
     }
 }
@@ -810,8 +818,9 @@ mod pg {
         }
 
         fn delete_state(&self, state_id: &str) -> Result<u64, String> {
-            let deleted = self.execute("delete from lf.module_state where state_id = $1::text", &[&state_id])?;
-            self.execute("delete from lf.module_state_usage where state_id = $1::text", &[&state_id])?;
+            // The usage row first, as a writer takes it: the other order could deadlock with one.
+            self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
+            let deleted = self.execute("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
             Ok(deleted)
         }
     }
@@ -931,6 +940,11 @@ mod tests {
         assert_eq!(store.set(&l, "deep", &format!("{}1{}", "{\"a\":".repeat(129), "}".repeat(129))).unwrap_err(), too_deep);
         assert_eq!(store.set(&l, "deep", &"[".repeat(262_144)).unwrap_err(), too_deep);
         store.set(&l, "deep", &format!("[\"{}\"]", "[{".repeat(200))).unwrap();
+        // Inside a string a backslash escapes the next byte, so `\"` does not end it and `\\"` does: the
+        // scan must neither count the brackets after the first nor miss the ones after the second.
+        store.set(&l, "deep", &format!("[\"\\\"{}\"]", "[".repeat(200))).unwrap();
+        store.set(&l, "deep", &format!("{{\"a\":\"\\\\\",\"b\":{}}}", nested(127))).unwrap();
+        assert_eq!(store.set(&l, "deep", &format!("{{\"a\":\"\\\\\",\"b\":{}}}", nested(128))).unwrap_err(), too_deep);
         assert!(serde_json::from_str::<Value>(&nested(128)).is_err(), "the parser's own limit is below 128, as `parse` says");
 
         let full = at(&crate::store::uuid(), "@acme/full");
@@ -1225,6 +1239,26 @@ mod tests {
             assert_eq!(x.states().unwrap(), [StateSummary { state_id: a.state_id.clone(), module: a.module.clone(), keys: 1, bytes: 82 }]);
             y.delete(&a, "k1").unwrap();
             assert_eq!(x.get(&a, "k1").unwrap().as_deref(), Some(value.as_str()));
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn deleting_a_state_in_postgres_leaves_another_tenants_state_of_the_same_id_alone() {
+        let url = postgres_url();
+        with_tenants(&url, 2, |tenants| {
+            let (x, y) = (postgres_store(&url, &tenants[0], Limits::default()), postgres_store(&url, &tenants[1], Limits::default()));
+            let a = at(&crate::store::uuid(), "@acme/shared");
+            x.set(&a, "k1", "1").unwrap();
+            y.set(&a, "k1", "2").unwrap();
+            y.set(&a, "k2", "3").unwrap();
+            assert_eq!(x.delete_state(&a.state_id).unwrap(), 1);
+            assert_eq!(x.get(&a, "k1").unwrap(), None);
+            assert!(x.states().unwrap().is_empty());
+            assert_eq!(y.get(&a, "k1").unwrap().as_deref(), Some("2"));
+            assert_eq!(y.get(&a, "k2").unwrap().as_deref(), Some("3"));
+            assert_eq!(y.states().unwrap(), [StateSummary { state_id: a.state_id.clone(), module: a.module.clone(), keys: 2, bytes: 4 }]);
         });
     }
 

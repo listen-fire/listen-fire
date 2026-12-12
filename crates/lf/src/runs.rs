@@ -389,7 +389,10 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     #[cfg(feature = "wasm")]
     match crate::module_state::ModuleStateStore::open(spec) {
         Ok(state) => crate::module_state::install(std::sync::Arc::new(state)),
-        Err(why) => eprintln!("listen-fire: module state is not kept: {why}"),
+        Err(why) => {
+            crate::module_state::uninstall();
+            eprintln!("listen-fire: module state is not kept: {why}");
+        }
     }
     let store: std::rc::Rc<dyn RunHostStore> = store.into();
     // Before any module starts: what an earlier listen-fire left running is

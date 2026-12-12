@@ -565,7 +565,10 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     if let Ok(spec) = &store {
         match crate::module_state::ModuleStateStore::open_reading(spec) {
             Ok(state) => crate::module_state::install(std::sync::Arc::new(state)),
-            Err(why) => eprintln!("listen-fire: module state is not read: {why}"),
+            Err(why) => {
+                crate::module_state::uninstall();
+                eprintln!("listen-fire: module state is not read: {why}");
+            }
         }
     }
     let checking = match open_checking(project).await? {
