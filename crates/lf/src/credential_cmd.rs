@@ -208,12 +208,12 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     let recorded = if credential.binding == Binding::Legacy { "; its binding is now recorded" } else { "" };
     prompter.print(&format!("updated {name} ({}, credential {}){recorded}", credential.external, declaration.name));
     match replaced_state_id {
-        Some(old) => forget_state(project, Forgetting { name, state_id: &old, credentials }),
+        Some(old) => forget_state(project, name, &old),
         None => Ok(()),
     }
 }
 
-/// The state a credential no longer reaches, and every credential as loaded before the change.
+/// The state a credential no longer reaches, and every credential as the store holds them after the change.
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
 struct Forgetting<'a> {
     name: &'a str,
@@ -224,13 +224,17 @@ struct Forgetting<'a> {
 /// The module state a credential no longer reaches goes with it: an account's state is no use to its next sign-in.
 /// The entry is already changed when this runs, so a failure names what is left and how to remove it.
 /// An entry copied by hand shares its id: the state stays while another entry still reaches it.
+/// The entries are read again here, after the change, so two commands running at once each see the
+/// other's write and cannot both keep the state, or both delete what an entry still reaches.
 #[cfg(feature = "wasm")]
-fn forget_state(project: &Project, forgetting: Forgetting<'_>) -> Result<(), EntryError> {
+fn forget_state(project: &Project, name: &str, state_id: &str) -> Result<(), EntryError> {
     use crate::backend::StoreSpec;
+    let secrets = Secrets::open(project, &process_env()).map_err(|why| left_behind(name, state_id, why))?;
+    let forgetting = Forgetting { name, state_id, credentials: secrets.credentials() };
     if held_elsewhere(&forgetting) {
         return Ok(());
     }
-    let spec = StoreSpec::of_command(None, project, None, &process_env()).map_err(|why| left_behind(&forgetting, why))?;
+    let spec = StoreSpec::of_command(None, project, None, &process_env()).map_err(|why| left_behind(name, state_id, why))?;
     match &spec {
         // A store module keeps no module state.
         StoreSpec::Module { .. } => Ok(()),
@@ -244,14 +248,13 @@ fn forget_state(project: &Project, forgetting: Forgetting<'_>) -> Result<(), Ent
 fn forget_in(opened: Result<Option<crate::module_state::ModuleStateStore>, String>, forgetting: &Forgetting<'_>) -> Result<(), EntryError> {
     match opened {
         Ok(None) => Ok(()),
-        Ok(Some(store)) => store.delete_state(forgetting.state_id).map(drop).map_err(|why| left_behind(forgetting, why)),
-        Err(why) => Err(left_behind(forgetting, why)),
+        Ok(Some(store)) => store.delete_state(forgetting.state_id).map(drop).map_err(|why| left_behind(forgetting.name, forgetting.state_id, why)),
+        Err(why) => Err(left_behind(forgetting.name, forgetting.state_id, why)),
     }
 }
 
 #[cfg(feature = "wasm")]
-fn left_behind(forgetting: &Forgetting<'_>, why: String) -> EntryError {
-    let Forgetting { name, state_id, .. } = forgetting;
+fn left_behind(name: &str, state_id: &str, why: String) -> EntryError {
     EntryError::from(format!("{name}'s module state {state_id} could not be deleted ({why}): listen-fire modules state delete {state_id}"))
 }
 
@@ -261,7 +264,7 @@ fn held_elsewhere(forgetting: &Forgetting<'_>) -> bool {
 }
 
 #[cfg(not(feature = "wasm"))]
-fn forget_state(_project: &Project, _forgetting: Forgetting<'_>) -> Result<(), EntryError> {
+fn forget_state(_project: &Project, _name: &str, _state_id: &str) -> Result<(), EntryError> {
     Ok(())
 }
 
@@ -290,7 +293,7 @@ pub async fn delete_credential(project: &Project, name: &str, prompter: &mut Pro
     secrets.store().delete(name).await?;
     prompter.print(&format!("deleted {name} ({})", credential.external));
     match credential.state_id() {
-        Some(id) => forget_state(project, Forgetting { name, state_id: id, credentials: secrets.credentials() }),
+        Some(id) => forget_state(project, name, id),
         None => Ok(()),
     }
 }
