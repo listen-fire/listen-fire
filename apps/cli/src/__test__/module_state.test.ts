@@ -34,6 +34,7 @@ import { lf, ok } from './interactive';
 const FIXTURES = resolve(__dirname, '../../../../packages/module-kit/__test__/fixtures');
 const KEEPER = { name: '@lf/keeper', version: '0.0.0', lf: { component: 'keeper.wasm', reaches: [], capabilities: ['state'] } };
 const REACHER = { name: '@lf/reacher', version: '0.0.0', lf: { component: 'reacher.wasm', reaches: ['reacher.example'] } };
+const JUDGE = { name: '@lf/judge', version: '0.0.0', lf: { component: 'judge.wasm', reaches: [], capabilities: ['state'] } };
 
 const roots: string[] = [];
 after(() => {
@@ -41,18 +42,20 @@ after(() => {
 });
 
 const wasms = new Map<string, string>();
-function built(fixture: string): string {
-  let wasm = wasms.get(fixture);
+/** The component a fixture's build makes; `which` names another its folder builds (keeper's `judge`). */
+function built(fixture: string, which?: string): string {
+  const name = which ?? fixture;
+  let wasm = wasms.get(name);
   if (wasm === undefined) {
-    wasm = execFileSync(process.execPath, [join(FIXTURES, fixture, 'build.mjs')], { encoding: 'utf8' }).trim();
-    wasms.set(fixture, wasm);
+    wasm = execFileSync(process.execPath, [join(FIXTURES, fixture, 'build.mjs'), ...(which === undefined ? [] : [which])], { encoding: 'utf8' }).trim();
+    wasms.set(name, wasm);
   }
   return wasm;
 }
 
-function install(modules: string, folder: string, fixture: string, manifest: Record<string, unknown>): void {
+function install(modules: string, folder: string, fixture: string, manifest: Record<string, unknown>, which?: string): void {
   mkdirSync(join(modules, folder), { recursive: true });
-  copyFileSync(built(fixture), join(modules, folder, `${fixture}.wasm`));
+  copyFileSync(built(fixture, which), join(modules, folder, `${which ?? fixture}.wasm`));
   writeFileSync(join(modules, folder, 'package.json'), JSON.stringify(manifest));
 }
 
@@ -101,6 +104,7 @@ async function setUp(options: { callTimeoutSeconds?: number } = {}): Promise<Pro
   const modules = join(root, 'modules');
   install(modules, 'keeper', 'keeper', KEEPER);
   install(modules, 'reacher', 'reacher', REACHER);
+  install(modules, 'judge', 'keeper', JUDGE, 'judge');
   assert.equal(lfSync(root, 'init', 'proj').code, 0);
   const dir = join(root, 'proj');
   mkdirSync(join(dir, 'externals', 'keeper'), { recursive: true });
@@ -226,6 +230,40 @@ test('an inbound request is lent no state', async () => {
   } finally {
     await serving.stop();
   }
+});
+
+// A listen's filter is judged on each arrival before any run exists, so what it hands a
+// function came from outside: the function is lent no state, even to read.
+test('a function a listen\'s filter calls while an arrival is judged is lent no state', async () => {
+  const project = await setUp();
+  mkdirSync(join(project.dir, 'externals', 'judge'), { recursive: true });
+  writeFileSync(join(project.dir, 'externals', 'judge', 'lf-external.yaml'), 'name: judge\nkind: plugin\ncomponent: "@lf/judge"\n');
+  await ok(lf(project.dir, ['credential', 'add', '--module', 'judge', 'j1'], { answers: ['secret-token'], env: project.env }));
+  writeFileSync(
+    join(project.dir, 'movements', 'judged.mvt'),
+    `import { \`@lf/keeper\` as keeper } from adapters
+import { \`@lf/judge\` as judge } from plugins
+import { k1 } from credentials
+
+far = connect keeper using k1
+
+function judged(n: <far-[:Notes]->>) {
+  return n.Text
+}
+
+listen to far-[n:Notes WHERE judge.marks(n.Text)]-> fire judged
+`,
+  );
+  const checked = inProject(project, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  const serving = await served(project.dir, [], project.env);
+  try {
+    const line = await serving.waitFor(/judge marks write=/, 30_000);
+    assert.ok(line.includes('judge marks write=module state is not lent while an arrival is judged'), line);
+  } finally {
+    await serving.stop();
+  }
+  assert.deepEqual(stateKeys(project, 'j1'), []);
 });
 
 test('two credentials do not see each other\'s state', async () => {

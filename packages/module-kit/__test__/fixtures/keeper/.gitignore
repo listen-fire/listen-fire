@@ -1,3 +1,5 @@
 # Built by build.mjs, which the tests run first.
 keeper.wasm
 keeper.wasm.*
+judge.wasm
+judge.wasm.*
