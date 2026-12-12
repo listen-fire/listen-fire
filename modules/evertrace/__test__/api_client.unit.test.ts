@@ -36,6 +36,13 @@ describe('EvertraceApiClient trouble', () => {
     expect(Reflect.get(refused as object, 'writeOutcome')).toBeUndefined();
   });
 
+  it('does not say a write that timed out (408) was not applied', async () => {
+    const { client } = clientAnswering(answer(408, 'timeout'));
+    const failed = await client.createList({ name: 'x', accesses: [] }).catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(EvertraceApiError);
+    expect(Reflect.get(failed as object, 'writeOutcome')).toBeUndefined();
+  });
+
   it('sends a read again after a server error, as a read cannot apply twice, and a signal query sent as POST counts as a read', async () => {
     const { client, calls } = clientAnswering(answer(500), new Response(JSON.stringify({ data: [], meta: { page: 1, limit: 100 } }), { status: 200 }));
     await client.listSignals({ filter: {}, page: 1, limit: 100 });

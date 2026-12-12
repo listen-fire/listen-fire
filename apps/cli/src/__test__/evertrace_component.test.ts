@@ -9,7 +9,7 @@
 import './no_module_process';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -107,6 +107,16 @@ listen to ev-[e:\`List Entries\`]-> fire entry_arrived
 `,
 };
 
+// Evertrace discovers signals; a program may update one but not create one.
+const MAKE_SIGNAL = `ev = connect \`@lf/evertrace\` using my_evertrace
+
+function make_signal(run: <manual-[:Invocations]->>) {
+  write ev-[:Signals]-> { Screened: true }
+}
+
+listen to manual-[:Invocations]-> fire make_signal
+`;
+
 // Far ahead on purpose: a poll's mark is set at arm time from the clock, and a
 // row only arrives if it was created after the mark.
 const LATER = Date.UTC(2999, 0, 1);
@@ -182,6 +192,14 @@ test('Evertrace as its WebAssembly component: reads, each write, and two polls',
     for (const [name, text] of Object.entries(PROGRAMS)) writeFileSync(join(dir, 'movements', `${name}.mvt`), text);
     const checked = await run(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
+
+    // A signal can be updated (`screen`, checked above) but not created: the checker refuses that.
+    const makeSignal = join(dir, 'movements', 'make_signal.mvt');
+    writeFileSync(makeSignal, MAKE_SIGNAL);
+    const refused = await run(dir, 'check');
+    rmSync(makeSignal);
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /MOV_WRITE_READ_ONLY_EDGE.*'-\[:Signals\]->' is read-only/, refused.out);
 
     // The reads: the fake's four signals, two saved searches and two lists.
     const walked = await run(dir, 'run', 'walk');

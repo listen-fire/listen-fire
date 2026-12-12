@@ -207,7 +207,7 @@ describe('EvertraceAdapter entry surface', () => {
         collection: e.collectionName ?? null,
       })),
     ).toEqual([
-      { typeId: EVERTRACE_SIGNAL_TYPE_ID, readable: true, writable: true, listenable: true, collection: 'Signals' },
+      { typeId: EVERTRACE_SIGNAL_TYPE_ID, readable: true, writable: false, listenable: true, collection: 'Signals' },
       { typeId: EVERTRACE_SEARCH_TYPE_ID, readable: true, writable: true, listenable: false, collection: 'Searches' },
       { typeId: EVERTRACE_LIST_TYPE_ID, readable: true, writable: true, listenable: false, collection: 'Lists' },
       { typeId: EVERTRACE_COMPANY_TYPE_ID, readable: true, writable: false, listenable: false, collection: 'Companies' },

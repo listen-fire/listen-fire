@@ -382,7 +382,8 @@ export class EvertraceApiClient {
 
     if (response.status >= 400) {
       const body = hasNoBody(response.status) ? '' : await response.text().catch(() => '');
-      const refusedWrite = response.status < 500 && !isRead(input.method, url.href, this.declared);
+      // A 408 says the request timed out, which Evertrace may have said after applying it: every other 4xx is a refusal.
+      const refusedWrite = response.status < 500 && response.status !== 408 && !isRead(input.method, url.href, this.declared);
       throw new EvertraceApiError(response.status, input.method, input.path, body, { refusedWrite });
     }
 

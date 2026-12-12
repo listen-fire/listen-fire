@@ -127,13 +127,14 @@ export function evertraceEntryPoints(): SchemaEntryPoint[] {
     {
       typeId: EVERTRACE_SIGNAL_TYPE_ID,
       displayName: EVERTRACE_SIGNAL_DISPLAY_NAME,
-      // Signals are DISCOVERED by Evertrace, never created — the root's
-      // `Signals` edge makes no write promise, so `write evertrace-[:Signals]->`
-      // is refused at author time. `writable` here is what publishes the write
-      // SHAPE, which is how `write <signal> { Screened: true }` reaches
-      // `updateRecord`: screening and viewing are facts about a signal that a
-      // person changes, so they are fields, not action nodes.
-      writable: true,
+      // Signals are DISCOVERED by Evertrace, never created, so the entry is not
+      // `writable`: that would tell the checker a program may create one. The
+      // type still has writable fields, and because it is not creatable the
+      // projection files its shape under the update shapes, which is how
+      // `write <signal> { Screened: true }` reaches `updateRecord`: screening and
+      // viewing are facts about a signal that a person changes, so they are
+      // fields, not action nodes.
+      writable: false,
       readable: true,
       collectionName: EVERTRACE_SIGNALS_COLLECTION,
       description: SIGNALS_DESCRIPTION,
