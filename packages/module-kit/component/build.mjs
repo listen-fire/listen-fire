@@ -102,12 +102,27 @@ export async function bundleComponent({ entry }) {
   return bundle.outputFiles[0].text;
 }
 
+const WORLDS = { state: 'adapter-component-state' };
+
+/** The world a module that declares `capabilities` is built against. */
+export function worldFor(capabilities) {
+  const declared = capabilities ?? [];
+  if (declared.length === 0) return 'adapter-component';
+  for (const name of declared) {
+    if (!Object.hasOwn(WORLDS, name)) throw new Error(`lf.capabilities names "${name}", which this module kit does not build (it builds: ${Object.keys(WORLDS).join(', ')})`);
+  }
+  // Each capability is a world of its own until two are built together.
+  if (declared.length > 1) throw new Error(`lf.capabilities names ${declared.map((name) => `"${name}"`).join(' and ')}, and this module kit builds one capability at a time`);
+  return WORLDS[declared[0]];
+}
+
 /** Bundles `entry` and writes its component to `out`; the bytes' size. */
-export async function buildComponent({ entry, out }) {
+export async function buildComponent({ entry, out, capabilities }) {
   const { componentize } = loadTools();
+  const world = worldFor(capabilities);
   const { component } = await componentize({
     witPath: path.join(kit, 'wit'),
-    world: 'adapter-component',
+    world,
     jsSource: await bundleComponent({ entry }),
   });
   await mkdir(path.dirname(out), { recursive: true });
@@ -125,7 +140,7 @@ export async function buildModuleComponent(dir, { out } = {}) {
   const declared = manifest.lf?.component;
   if (typeof declared !== 'string') throw new Error(`${manifest.name} declares no component (\`lf.component\` in its package.json)`);
   const written = out ?? path.join(dir, declared);
-  const bytes = await buildComponent({ entry: path.join(dir, 'component.ts'), out: written });
+  const bytes = await buildComponent({ entry: path.join(dir, 'component.ts'), out: written, capabilities: manifest.lf?.capabilities });
   return { path: written, bytes };
 }
 

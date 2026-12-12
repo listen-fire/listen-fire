@@ -11,6 +11,7 @@ import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from '.
 import { errorAnswer, malformedRequest } from './adapter_protocol';
 import { fetchAs, takeHostPart } from './component/call';
 import { startDrawing } from './component/random';
+import { kvOverHandle, type CallCtx } from './component/state';
 
 export type ComponentLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -42,19 +43,10 @@ function loggingTo(log: ComponentAdapterOptions['log']): ModuleLog {
   return { debug: at('debug'), info: at('info'), warn: at('warn'), error: at('error') };
 }
 
-/**
- * The `adapter` export of a component built from `definition`, an adapter or
- * a set of plugins: the interface's name is the wire's, and either kind
- * answers through it. `handle` never
- * throws: an error escaping it traps the component, and the host then never
- * sees its message, so a trap means a real crash only. A malformed envelope is
- * answered as the protocol's error envelope, as a served module answers it.
- */
-export function componentAdapter(
-  definition: ModuleDefinition,
-  options: ComponentAdapterOptions,
-): { handle(tenant: string, envelope: string): Promise<string> } {
-  const host: EnvelopeHost = {
+/** What a component lends a call besides the handle: every door but `kv`,
+ *  which a component without a handle refuses. */
+function lentDoors(options: ComponentAdapterOptions): EnvelopeHost {
+  return {
     fetch: (input, init) => (options.fetch ?? fetch)(input, init),
     log: loggingTo(options.log),
     files: refusingFiles(notAvailable('files')),
@@ -66,25 +58,54 @@ export function componentAdapter(
     records: refusingRecords(notAvailable('records')),
     browser: { module: '(none)', emptyBecause: notAvailable('browser'), withPage: async () => refuse('browser') },
   };
-  return {
-    async handle(tenant, envelope) {
-      startDrawing();
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(envelope);
-      } catch (error) {
-        return JSON.stringify(malformedRequest(error).body);
-      }
-      try {
-        const part = takeHostPart(parsed);
-        const baseUrlOverride = part !== undefined ? part.baseUrlOverride : options.baseUrlOverride?.();
-        const called = part === undefined ? host : { ...host, fetch: fetchAs(part.call, host.fetch) };
-        const lent = baseUrlOverride === undefined ? called : { ...called, baseUrlOverride };
-        const answer = await answerEnvelope(definition, { tenant, envelope: parsed }, lent);
-        return JSON.stringify(answer.body);
-      } catch (error) {
-        return JSON.stringify(errorAnswer('handle', error));
-      }
-    },
-  };
+}
+
+/** One call's answer, never a throw: an error escaping `handle` traps the
+ *  component, and the host then never sees its message, so a trap means a real
+ *  crash only. A malformed envelope is answered as the protocol's error
+ *  envelope, as a served module answers it. */
+async function answerCall(definition: ModuleDefinition, options: ComponentAdapterOptions, host: EnvelopeHost, call: { tenant: string; envelope: string }): Promise<string> {
+  startDrawing();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(call.envelope);
+  } catch (error) {
+    return JSON.stringify(malformedRequest(error).body);
+  }
+  try {
+    const part = takeHostPart(parsed);
+    const baseUrlOverride = part !== undefined ? part.baseUrlOverride : options.baseUrlOverride?.();
+    const called = part === undefined ? host : { ...host, fetch: fetchAs(part.call, host.fetch) };
+    const lent = baseUrlOverride === undefined ? called : { ...called, baseUrlOverride };
+    const answer = await answerEnvelope(definition, { tenant: call.tenant, envelope: parsed }, lent);
+    return JSON.stringify(answer.body);
+  } catch (error) {
+    return JSON.stringify(errorAnswer('handle', error));
+  }
+}
+
+/**
+ * The `adapter` export of a component built from `definition`, an adapter or
+ * a set of plugins: the interface's name is the wire's, and either kind
+ * answers through it. `handle` never throws (see `answerCall`).
+ */
+export function componentAdapter(
+  definition: ModuleDefinition,
+  options: ComponentAdapterOptions,
+): { handle(tenant: string, envelope: string): Promise<string> } {
+  const host = lentDoors(options);
+  return { handle: (tenant, envelope) => answerCall(definition, options, host, { tenant, envelope }) };
+}
+
+/**
+ * The `scoped-adapter` export of a component that keeps state: as
+ * `componentAdapter`, but the host lends each call a handle, and `ctx.kv` is
+ * that handle's state.
+ */
+export function componentScopedAdapter(
+  definition: ModuleDefinition,
+  options: ComponentAdapterOptions,
+): { handle(cx: CallCtx, tenant: string, envelope: string): Promise<string> } {
+  const host = lentDoors(options);
+  return { handle: (cx, tenant, envelope) => answerCall(definition, options, { ...host, kv: kvOverHandle(cx) }, { tenant, envelope }) };
 }

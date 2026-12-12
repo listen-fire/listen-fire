@@ -12,6 +12,24 @@ interface adapter {
   handle: async func(tenant: string, envelope: string) -> string;
 }
 
+/// The handle the host makes for one call and lends it.
+interface call-scope {
+  record state-entry { key: string, value: string }
+  record state-page { entries: list<state-entry>, next: option<string> }
+  resource call-ctx {
+    get: async func(key: string) -> result<option<string>, string>;
+    set: async func(key: string, value: string) -> result<_, string>;
+    delete: async func(key: string) -> result<_, string>;
+    entries: async func(prefix: string, after: option<string>) -> result<state-page, string>;
+    compare-and-set: async func(key: string, expected: option<string>, value: string) -> result<bool, string>;
+  }
+}
+
+interface scoped-adapter {
+  use call-scope.{call-ctx};
+  handle: async func(cx: call-ctx, tenant: string, envelope: string) -> string;
+}
+
 interface host {
   log: func(level: string, message: string);
   /// The API root the module's user points it at in place of its provider's
@@ -26,4 +44,14 @@ world adapter-component {
   import wasi:clocks/monotonic-clock@0.3.0;
   import wasi:random/random@0.3.0;
   export adapter;
+}
+
+world adapter-component-state {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import call-scope;
+  export scoped-adapter;
 }
