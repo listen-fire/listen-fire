@@ -15,12 +15,13 @@
 // top-level body field the credential names, is the sender's id for the
 // delivery (`stripe` always uses `id`). Without it nothing is deduplicated.
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { fromHex, hmacSha256, sameBytes, utf8 } from 'module-kit/hashing';
+import { STRIPE_TOLERANCE_SECONDS, verifyStripeSignature, type SignatureVerdict, type SignedBytes } from 'module-kit/stripe_signature';
 
-import { STRIPE_TOLERANCE_SECONDS, verifyStripeSignature, type SignatureVerdict, type SignedBytes } from 'module-kit';
+import { lenientBase64 } from './lenient_base64';
 
 // Stripe's check is module-kit's, shared with `@lf/stripe`.
-export { STRIPE_SIGNATURE_HEADER, STRIPE_TOLERANCE_SECONDS, stripeSignature } from 'module-kit';
+export { STRIPE_SIGNATURE_HEADER, STRIPE_TOLERANCE_SECONDS, stripeSignature } from 'module-kit/stripe_signature';
 
 export const SCHEMES = ['stripe', 'hmac-sha256', 'none'] as const;
 export type SchemeName = (typeof SCHEMES)[number];
@@ -83,19 +84,18 @@ export type Verdict = SignatureVerdict;
 
 const REFUSED = (reason: string): Verdict => ({ ok: false, reason });
 
-function sameBytes(a: Buffer, b: Buffer): boolean {
-  return a.length === b.length && timingSafeEqual(a, b);
-}
+const NO_BYTES = new Uint8Array(0);
 
-function hmac(secret: string, data: Uint8Array): Buffer {
-  return createHmac('sha256', secret).update(data).digest();
+/** Hex digits, read as `Buffer.from(text, 'hex')` reads them once the text is known to be all hex digits: a last odd digit is dropped. */
+function hexBytes(digits: string): Uint8Array {
+  return fromHex(digits.slice(0, digits.length - (digits.length % 2))) ?? NO_BYTES;
 }
 
 function verifyHmac(signing: Extract<Signing, { scheme: 'hmac-sha256' }>, request: Signed): Verdict {
   const presented = request.header(signing.header)?.trim().replace(/^sha256=/i, '');
   if (presented === undefined || presented === '') return REFUSED(`no ${signing.header} header`);
-  const decoded = signing.encoding === 'hex' ? (/^[0-9a-f]+$/i.test(presented) ? Buffer.from(presented, 'hex') : Buffer.alloc(0)) : Buffer.from(presented, 'base64');
-  return sameBytes(hmac(signing.secret, request.bytes), decoded) ? { ok: true } : REFUSED('the signature does not match the secret');
+  const decoded = signing.encoding === 'hex' ? (/^[0-9a-f]+$/i.test(presented) ? hexBytes(presented) : NO_BYTES) : lenientBase64(presented);
+  return sameBytes(hmacSha256(utf8(signing.secret), request.bytes), decoded) ? { ok: true } : REFUSED('the signature does not match the secret');
 }
 
 /** One request against the connection's signing. */

@@ -2,7 +2,7 @@
 // (`listen-fire credential add --module webhook <name>`) holds how its deliveries are
 // signed and the secret; `listen-fire serve` serves it at `/hooks/webhook/<name>`.
 
-import { defineModule, type ModuleContext } from 'module-kit';
+import { defineModule, type ModuleContext } from 'module-kit/define';
 
 import { WebhookAdapter, type WebhookSources } from './adapter';
 import { WEBHOOK_MANIFEST, WEBHOOK_REDACT_FIELDS } from './manifest';

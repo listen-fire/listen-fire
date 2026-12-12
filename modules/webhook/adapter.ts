@@ -4,12 +4,10 @@
 // what they are is the node the listen states, which listen-fire checks the
 // body against before any run.
 
-import { randomUUID } from 'node:crypto';
-
 import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor } from 'engine-contracts';
 import { BaseAdapter } from 'module-kit/adapter/base';
-import { accepted, inboundRequest, refused, reply } from 'module-kit';
+import { accepted, inboundRequest, refused, reply } from 'module-kit/inbound';
 
 import { REQUESTS_EDGE, REQUEST_TYPE, WEBHOOK_ADAPTER_TYPE } from './manifest';
 import { verify, type Signing } from './signing';
@@ -64,7 +62,7 @@ export class WebhookAdapter extends BaseAdapter {
     const id = signing.idField === undefined ? undefined : body[signing.idField];
     const deliveryId = typeof id === 'string' && id !== '' ? id : typeof id === 'number' ? String(id) : undefined;
     // A delivery the sender names nothing by is its own arrival: nothing to dedupe it by.
-    const arrival = { edge: REQUESTS_EDGE, identity: deliveryId ?? randomUUID(), landing: { recordType: REQUEST_TYPE, fields: body } };
+    const arrival = { edge: REQUESTS_EDGE, identity: deliveryId ?? crypto.randomUUID(), landing: { recordType: REQUEST_TYPE, fields: body } };
     return accepted([], { arrivals: [arrival], ...(deliveryId === undefined ? {} : { deliveryId }) });
   }
 }
