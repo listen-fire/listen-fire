@@ -5,8 +5,8 @@ A module that talks to Google Drive needs to remember where it stopped reading, 
 This page carries no version number of its own. It describes `listen-fire` from the release that ships it, for a module built with a module kit from the same release. The adapter protocol describes `ctx.kv` under [Serving a module](adapter-protocol.md#serving-a-module) and components under [A module as a WebAssembly component](adapter-protocol.md#a-module-as-a-webassembly-component).
 
 - **Who reads this:** a module author, an operator, and anyone building another host for components.
-- **Not a place for secrets.** Values are stored as the module gives them, not encrypted. A copy of the project's database carries them, and `listen-fire modules state list` shows every value to whoever runs it. Keep a token in the credential, not in state.
-- **One state for each credential and module.** Two credentials of one module have two states, and two modules on one credential do not see each other's keys.
+- **Not a place for secrets.** Values are stored as the module gives them, not encrypted. A copy of the project's database carries them, and `listen-fire modules state list <credential>` shows every value to whoever runs it. Keep a token in the credential, not in state.
+- **One state for each credential and module.** Two credentials of one module have two states, unless two entries hold the same state id. Two modules on one credential do not see each other's keys.
 - **Signing in again deletes the state.** For a credential that signs in with OAuth, `listen-fire credential update <name>` signs in again unless you add `--no-reauthorize`, and a new sign-in deletes the credential's state. `listen-fire credential update <name> --no-reauthorize` edits the fields and keeps the state. [The state id](#the-state-id) has the rest.
 
 ## What a module declares
@@ -69,14 +69,16 @@ What a call may do with state depends on what the call is and where it is made. 
 
 | The call | What it may do with state |
 |---|---|
-| any call made while an arrival is judged | nothing |
+| any call made while an arrival is judged, a listen listing its records again because of a delivery included | nothing |
 | `resolveEntity`, `getFieldValue`, `getRelated`, `iterateRelated`, `iterateRelatedPage`, `readRecord`, `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords`, `unlinkRecords`, `invokeFieldFunction`, `invokePlugin`, `resolveFileRef` | read and write |
 | `listEntryPoints`, `describe`, `edgesFrom`, `listEventTypes`, `describeOpaqueId`, `translateFilter`, `getDedupRules` | read |
 | `checkInbound`, `preprocessInbound`, `awaitKeys`, `refreshCredential`, `manifest`, `ensureEventSubscription`, `removeEventSubscription`, `refreshEventSubscription`, `poll` | nothing |
 | any other method | nothing |
 
-- **An arrival is judged before any run exists.** A listen's filter that calls a function is judged on each inbound request, replayed delivery and poll answer, and the arguments it hands the function come from outside. That call gets nothing, whatever its method, and is refused with `module state is not lent while an arrival is judged`.
-- **Read and write needs a run.** A call of the read and write row made inside a run may read and write. Made by a command outside any run, it may only read, and a write is refused with `module state is read only in a "{method}" call`.
+- **An arrival is judged before any run exists.** A listen's filter that calls a function is judged on each inbound request, replayed delivery and poll answer, and the arguments it hands the function come from outside. That call gets nothing.
+- **A delivery can make a listen list its records again.** When a delivery says that the records a listen watches have changed, `listen-fire` lists them again as it handles the delivery. The module calls of that listing get nothing, and so does a function its filter calls.
+- **Two texts refuse these calls.** A call of the read, or read and write, rows made while an arrival is judged is refused with `module state is not lent while an arrival is judged`. A call of the nothing rows, such as `checkInbound` and `poll`, is refused with `module state is not lent to a "{method}" call`.
+- **Read and write needs a run.** A call of the read and write row made inside a run may read and write. Made by a command outside any run, it may only read, and a write is refused with `module state is read only in a "{method}" call`. A listen that lists its records again as `listen-fire` opens, or on its clock, does so outside any run.
 - **`check` gives reading only.** `listen-fire check` opens the state store read only, and a write in a `check` call is refused with `module state is read only in a "{method}" call`.
 - **An inbound request, a replayed delivery, a subscription and a poll get nothing.** A module that needs a value in one of them cannot get it from state.
 - **A call that carries no credential** has no state.
@@ -88,7 +90,7 @@ Every refusal reaches the module as an error whose message is this text, with `{
 | When | Text |
 |---|---|
 | the call gets no state | `module state is not lent to a "{method}" call` |
-| the call is made while an arrival is judged | `module state is not lent while an arrival is judged` |
+| a call of the read, or read and write, rows is made while an arrival is judged | `module state is not lent while an arrival is judged` |
 | a write in a read only call | `module state is read only in a "{method}" call` |
 | the call carries no credential | `this call carries no credential, so it has no module state` |
 | the credential has no state id | `credential "{name}" has no state id, so it keeps no module state: listen-fire credential update {name} gives it one (a credential from the environment sets LF_SECRET__{NAME}__LF_STATE_ID)` |
@@ -144,7 +146,7 @@ State is kept under the credential's state id and the module's package, such as 
 - **To find an id,** run `listen-fire modules state list`: each line has the id beside the credentials that reach it. The id is also the `lf_state_id` field of the entry in the secrets file, and `credential list` does not show it.
 - **A module may not declare a credential field of that name.** `listen-fire` keeps it for itself, and a module's own answer to a credential update cannot change it.
 - **A module may not declare a setting named `lf_state_id`** (in any case). `listen-fire` refuses such a module by the setting's name. The id is never sent among a call's settings.
-- **A credential update from an earlier sign-in is not written.** When a call answers a refreshed credential after the entry was signed in again, its state id differs from the one the call was sent with. `listen-fire` drops that update and says so in one line.
+- **A credential update from an earlier sign-in is not written.** A call can answer a refreshed credential after the entry was signed in again. The entry then holds a state id that differs from the one the call was sent with, and `listen-fire` drops that update and says so in one line. An entry that had no id when the call was sent, and was given its first one meanwhile, still takes the update.
 - **`credential delete` deletes the state under the credential's id,** for every module that kept state under it, in this project's store only.
 - **Two entries that hold one id share the state.** This happens when an entry is copied by hand. Deleting one of them keeps the state, and deleting the last holder deletes it.
 - **Another project that uses the same secrets file has its own state database.** Deleting a credential in one project does not delete its state in the other.
@@ -163,6 +165,7 @@ State lives in the project's database, in two tables, the same in both databases
 - A write is one transaction. Two writers of one state take turns.
 - Postgres rows carry the tenant the store was opened for, and the tenant totals count only that tenant's rows.
 - Values are stored exactly as given. They are not encrypted, so anyone who can read the database can read them, and a copy of the database carries them.
+- With `--ephemeral`, a command keeps its state in a temporary file, and it is gone when the command exits.
 
 ## For the operator
 
@@ -179,8 +182,8 @@ $ listen-fire modules state list
 ```
 
 - A state no credential reaches shows `no credential reaches it` where the names go.
-- Nothing kept in a SQLite file, or no SQLite file yet, shows `no module state is kept here`. A Postgres database without the tables fails with the text shown above for `{why}`, and a store module fails with `the store module "{name}" keeps no module state`.
-- With `--json`, `{"states":[{"stateId":…,"module":…,"credential":…,"keys":…,"bytes":…}]}`. `credential` is null when none reaches it.
+- Nothing kept in a SQLite file, or no SQLite file yet, shows `no module state is kept here`, and `{"states":[]}` with `--json`. A Postgres database without the tables fails with the text shown above for `{why}`, and a store module fails with `the store module "{name}" keeps no module state`.
+- With `--json`, `{"states":[{"stateId":…,"module":…,"credential":…,"keys":…,"bytes":…}]}`. `credential` is the names of the credentials that reach the state, joined with ", ", and null when none reaches it.
 
 With a credential's name or a state id, `list` shows every key and value: `<module>  <key>  <value>`, one line each, or `{"entries":[{"module":…,"key":…,"value":…}]}` with `--json`. An operator can read every value this way. A module chose its keys and values, so `list` prints control characters, line breaks and characters that print as nothing escaped, as `\u{a}`. A key or value then cannot add or hide a line. `--json` prints them as JSON.
 
@@ -189,7 +192,7 @@ $ listen-fire modules state list k1
 @lf/keeper  reads  1
 ```
 
-`list` never creates the database or its tables. A credential that has a state id but no state prints nothing and succeeds. A name that is neither a credential nor a state id is refused: `no credential is named {which}, and no module state has that id`. A credential with no id is refused: `credential "{which}" has no state id, so it keeps no module state`.
+`list` never creates the database or its tables. A credential that has a state id but no state prints nothing, or `{"entries":[]}` with `--json`, and succeeds. A name that is neither a credential nor a state id is refused: `no credential is named {which}, and no module state has that id`. A credential with no id is refused: `credential "{which}" has no state id, so it keeps no module state`.
 
 `delete` removes everything kept under that id: the state of every module that kept state under it, in this store's own tenant (on Postgres, another tenant's rows with the same id stay). It says how many keys it removed:
 
