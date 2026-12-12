@@ -96,11 +96,15 @@ mod module_state_commands {
                 }
             }
             Some(which) => {
-                let id = match secrets.credentials().iter().find(|credential| &credential.name == which) {
+                let named = secrets.credentials().iter().find(|credential| &credential.name == which);
+                let id = match named {
                     Some(credential) => credential.state_id().ok_or_else(|| format!("credential \"{which}\" has no state id, so it keeps no module state"))?.to_string(),
                     None => which.clone(),
                 };
                 let entries = store.entries_of(&id)?;
+                if named.is_none() && entries.is_empty() {
+                    return Err(format!("no credential is named {which}, and no module state has that id"));
+                }
                 if json {
                     let listed = entries.iter().map(|(module, entry)| -> Result<Js, String> {
                         let value = Js::parse(entry.value.as_bytes()).map_err(|e| format!("the value of \"{}\" is not JSON: {e}", entry.key))?;
@@ -119,11 +123,14 @@ mod module_state_commands {
 
     pub fn delete(project: &Project, id: &str) -> Result<i32, String> {
         let spec = StoreSpec::of_command(None, project, None, &process_env())?;
-        let deleted = match &spec {
-            // A database nobody wrote has nothing to delete, and opening it would create it.
-            StoreSpec::Sqlite(path) if !path.exists() => 0,
-            StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. } | StoreSpec::Module { .. } => ModuleStateStore::open(&spec)?.delete_state(id)?,
+        // A database without module state tables holds no state, and opening it to write would create them.
+        let deleted = match ModuleStateStore::open_to_delete(&spec)? {
+            Some(store) => store.delete_state(id)?,
+            None => 0,
         };
+        if deleted == 0 {
+            return Err(format!("no module state has the id {id}"));
+        }
         println!("deleted the module state {id} ({deleted} keys)");
         Ok(0)
     }
