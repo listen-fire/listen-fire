@@ -83,7 +83,7 @@ impl Bench<'_> {
             Ok(fake) => fake,
             Err(why) => return Ok(ran(Err(why.into()), Vec::new())),
         };
-        self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new() });
+        self.proxy.retarget(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true });
         if self.facts.oauth.is_some() {
             self.proxy.trouble(None);
             let signed_in = tool::signed_in_again(self.tool, self.facts, &self.proxy.url).await;
@@ -281,7 +281,7 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     let fake = start_fake(&facts, FAKE_STARTS_WITHIN).await?;
     let classify = classify_of(&facts);
     let exempt = classify.exempt.clone();
-    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
+    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true }, classify).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project(&facts)?;
     tool::set_up(&tool, &Setup { facts: &facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &options.settings }).await?;
     let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
@@ -390,7 +390,7 @@ fn connect_argument(declared: Option<&str>, options: &KitOptions) -> Result<Opti
 /// It runs as a normal clean run does, with the module's declared answers and none of the person's.
 async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers, Stop> {
     let fake = start_fake(facts, FAKE_STARTS_WITHIN).await?;
-    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new() }, classify_of(facts)).await.map_err(Stop::Kit)?;
+    let proxy = Proxy::start(Upstream { origin: fake.origin.clone(), strip: String::new(), forward_host: true }, classify_of(facts)).await.map_err(Stop::Kit)?;
     let tool = Tool::in_temp_project(facts)?;
     tool::set_up(&tool, &Setup { facts, base_url: format!("{}{}", proxy.url, fake.path), settings: &[] }).await?;
     let plan = read_plan(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }).await?;
@@ -411,7 +411,7 @@ async fn live(module: &str, facts: Facts, options: &KitOptions) -> Result<i32, S
     let origin = vendor_origin(&facts, options).map_err(Stop::Kit)?;
     // A module's sign in addresses are absolute (`credentials.oauth2.tokenUrl`) and live mode does not move them, so the token exchange goes straight to the vendor, never through this proxy: no write is passed on.
     let classify = Classify { only_reads: facts.only_reads.clone(), exempt: Vec::new() };
-    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new() }, classify).await.map_err(Stop::Kit)?;
+    let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new(), forward_host: false }, classify).await.map_err(Stop::Kit)?;
     proxy.reads_only(true);
     // The project holds the person's credential; it is removed when this ends, by an error, by Ctrl-C and by SIGTERM too.
     let tool = Tool::in_temp_project(&facts)?.withholding_output();
@@ -709,7 +709,7 @@ mod tests {
                 );
                 std::fs::write(module.join("package.json"), manifest).unwrap();
                 let facts = facts::facts_in("@lf/x", &module).unwrap();
-                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new() }, classify_of(&facts)).await.unwrap();
+                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new(), forward_host: true }, classify_of(&facts)).await.unwrap();
                 let log = root.join("commands.log");
                 let exe = root.join("lf.sh");
                 let script = format!(
@@ -758,7 +758,7 @@ mod tests {
                         "oauth": { "authorizePath": "/oauth/authorize", "tokenPath": "/oauth/token", "clientId": "id", "clientSecret": "secret" } } } }"#;
                 std::fs::write(module.join("package.json"), manifest).unwrap();
                 let facts = facts::facts_in("@lf/x", &module).unwrap();
-                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new() }, classify_of(&facts)).await.unwrap();
+                let proxy = Proxy::start(Upstream { origin: "http://127.0.0.1:1".into(), strip: String::new(), forward_host: true }, classify_of(&facts)).await.unwrap();
                 let log = root.join("commands.log");
                 let exe = root.join("lf.sh");
                 let script = format!("#!/bin/sh\necho \"$*\" >> {log}\ncase \"$1 $2\" in\n  'credential add') echo 'the token exchange was refused' >&2; exit 3;;\nesac\nexit 0\n", log = log.display());

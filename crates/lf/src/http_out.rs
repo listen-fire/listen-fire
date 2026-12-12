@@ -46,9 +46,14 @@ mod request {
 
     /// One request out; the answer whatever its status. No redirect is followed.
     pub async fn send(outgoing: Outgoing<'_>) -> Result<Answer, String> {
+        send_as_host(outgoing, None).await
+    }
+
+    /// `send`, with the `Host` header the caller names instead of the one derived from the url. Still exactly one `Host` goes out.
+    pub async fn send_as_host(outgoing: Outgoing<'_>, host: Option<&str>) -> Result<Answer, String> {
         let url = outgoing.url;
         let most = outgoing.most_answer_bytes;
-        sent(outgoing).await.map_err(|failure| match failure {
+        sent_as_host(outgoing, host).await.map_err(|failure| match failure {
             Failure::TooLong { .. } => format!("{url}: the answer was longer than {} MiB", most >> 20),
             Failure::Failed(why) => format!("{url}: {why}"),
         })
@@ -56,6 +61,10 @@ mod request {
 
     /// `send`, telling an answer that was too long apart from no answer at all.
     pub async fn sent(outgoing: Outgoing<'_>) -> Result<Answer, Failure> {
+        sent_as_host(outgoing, None).await
+    }
+
+    async fn sent_as_host(outgoing: Outgoing<'_>, host_header: Option<&str>) -> Result<Answer, Failure> {
         let Outgoing { method, url, headers, body, most_answer_bytes } = outgoing;
         let failed = |why: String| Failure::Failed(why);
         let target = url::Url::parse(url).map_err(|e| failed(e.to_string()))?;
@@ -69,7 +78,7 @@ mod request {
             Some(port) => format!("{}:{port}", target.host_str().unwrap_or_default()),
             None => target.host_str().unwrap_or_default().to_string(),
         };
-        let mut request = Request::builder().method(method).uri(path).header("host", authority);
+        let mut request = Request::builder().method(method).uri(path).header("host", host_header.unwrap_or(&authority));
         for (name, value) in headers {
             request = request.header(name.as_str(), value.as_str());
         }
@@ -111,7 +120,7 @@ mod request {
 #[cfg(feature = "oauth")]
 pub use request::post;
 #[cfg(any(feature = "kit", feature = "registry"))]
-pub use request::{send, Answer, Outgoing};
+pub use request::{send, send_as_host, Answer, Outgoing};
 #[cfg(feature = "registry")]
 pub use request::{sent, Failure};
 

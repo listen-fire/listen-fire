@@ -16,12 +16,14 @@ use tokio::net::TcpListener;
 use tokio::task::AbortHandle;
 
 use super::facts::{RequestPattern, SlowDownAnswer};
-use crate::http_out::{send, Outgoing};
+use crate::http_out::{send, send_as_host, Outgoing};
 
 pub struct Upstream {
     pub origin: String,
     /// A path prefix removed before forwarding (live mode).
     pub strip: String,
+    /// Forward the `Host` the module asked for. Right for a fake, whose absolute links must lead back through this proxy; wrong for a vendor over TLS, which needs its own.
+    pub forward_host: bool,
 }
 
 pub struct Classify {
@@ -334,7 +336,7 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
         Err(error) => return Err(std::io::Error::other(error)),
     };
 
-    let (write, verdict, target, refused) = {
+    let (write, verdict, target, refused, forward_host) = {
         let mut state = state.borrow_mut();
         let write = is_write(&state, &method, &path);
         let refused = write && state.reads_only;
@@ -348,7 +350,7 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
             target.push('?');
             target.push_str(&query);
         }
-        (write, verdict, target, refused)
+        (write, verdict, target, refused, state.upstream.forward_host)
     };
     let record = |answer: Answered| {
         state.borrow_mut().exchanges.push(Exchange { method: method.clone(), path: path.clone(), query: query.clone(), headers: headers.clone(), body: body.clone(), write, call: call.clone(), sent_at, answer });
@@ -365,8 +367,9 @@ async fn handle(state: Rc<RefCell<State>>, request: Request<Incoming>) -> Result
         return Ok(built);
     }
 
+    let asked_host = forward_host.then(|| headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("host")).map(|(_, value)| value.clone())).flatten();
     let forwarded_headers: Vec<(String, String)> = headers.iter().filter(|(name, _)| !["host", "connection", "transfer-encoding"].contains(&name.to_ascii_lowercase().as_str())).cloned().collect();
-    let sending = send(Outgoing { method: &method, url: &target, headers: &forwarded_headers, body: body.clone(), most_answer_bytes: MOST_BODY_BYTES });
+    let sending = send_as_host(Outgoing { method: &method, url: &target, headers: &forwarded_headers, body: body.clone(), most_answer_bytes: MOST_BODY_BYTES }, asked_host.as_deref());
     let answer = tokio::time::timeout(UPSTREAM_WITHIN, sending).await.unwrap_or_else(|_| Err(format!("{target}: no answer within {} s", UPSTREAM_WITHIN.as_secs())));
     match answer {
         Err(why) => {
@@ -454,7 +457,7 @@ mod tests {
     }
 
     async fn proxy_to(origin: &str, classify: Classify) -> Proxy {
-        Proxy::start(Upstream { origin: origin.into(), strip: String::new() }, classify).await.unwrap()
+        Proxy::start(Upstream { origin: origin.into(), strip: String::new(), forward_host: true }, classify).await.unwrap()
     }
 
     async fn call(proxy: &Proxy, method: &str, path: &str) -> Result<crate::http_out::Answer, String> {
@@ -733,7 +736,7 @@ mod tests {
             let (second, second_count) = upstream().await;
             let proxy = proxy_to(&first, plain()).await;
             call(&proxy, "GET", "/a").await.unwrap();
-            proxy.retarget(Upstream { origin: second, strip: String::new() });
+            proxy.retarget(Upstream { origin: second, strip: String::new(), forward_host: true });
             call(&proxy, "GET", "/a").await.unwrap();
             assert_eq!((first_count.load(Ordering::SeqCst), second_count.load(Ordering::SeqCst)), (1, 1));
         })
@@ -744,9 +747,36 @@ mod tests {
     async fn the_strip_prefix_is_removed_before_forwarding() {
         locally(async {
             let (origin, _) = upstream().await;
-            let proxy = Proxy::start(Upstream { origin, strip: "/fake".into() }, plain()).await.unwrap();
+            let proxy = Proxy::start(Upstream { origin, strip: "/fake".into(), forward_host: true }, plain()).await.unwrap();
             assert_eq!(call(&proxy, "GET", "/fake/v1/a").await.unwrap().status, 200);
             assert_eq!(proxy.take()[0].path, "/fake/v1/a");
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_fake_sees_the_host_the_module_asked_for_once() {
+        locally(async {
+            let (origin, seen) = recording_upstream(200).await;
+            let proxy = proxy_to(&origin, plain()).await;
+            call(&proxy, "GET", "/v1/a").await.unwrap();
+            let asked = proxy.url.trim_start_matches("http://").to_string();
+            let seen = seen.lock().unwrap();
+            let hosts: Vec<&str> = seen[0].headers.iter().filter(|(n, _)| n == "host").map(|(_, v)| v.as_str()).collect();
+            assert_eq!(hosts, vec![asked.as_str()]);
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_live_upstream_keeps_its_own_host() {
+        locally(async {
+            let (origin, seen) = recording_upstream(200).await;
+            let proxy = Proxy::start(Upstream { origin: origin.clone(), strip: String::new(), forward_host: false }, plain()).await.unwrap();
+            call(&proxy, "GET", "/v1/a").await.unwrap();
+            let seen = seen.lock().unwrap();
+            let hosts: Vec<&str> = seen[0].headers.iter().filter(|(n, _)| n == "host").map(|(_, v)| v.as_str()).collect();
+            assert_eq!(hosts, vec![origin.trim_start_matches("http://")]);
         })
         .await;
     }
@@ -824,7 +854,7 @@ mod tests {
     async fn a_strip_prefix_matches_whole_segments() {
         locally(async {
             let (origin, seen) = recording_upstream(200).await;
-            let proxy = Proxy::start(Upstream { origin, strip: "/fake".into() }, plain()).await.unwrap();
+            let proxy = Proxy::start(Upstream { origin, strip: "/fake".into(), forward_host: true }, plain()).await.unwrap();
             call(&proxy, "GET", "/fake/v1/a").await.unwrap();
             call(&proxy, "GET", "/fakeish/x").await.unwrap();
             let targets: Vec<String> = seen.lock().unwrap().iter().map(|r| r.target.clone()).collect();
