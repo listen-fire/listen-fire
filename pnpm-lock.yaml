@@ -1673,6 +1673,9 @@ importers:
       '@listen-fire/module-runtime':
         specifier: workspace:^
         version: link:../module-runtime
+      '@noble/hashes':
+        specifier: 2.0.1
+        version: 2.0.1
       core-js:
         specifier: 3.38.1
         version: 3.38.1
@@ -2900,6 +2903,10 @@ packages:
 
   '@napi-rs/wasm-runtime@0.2.4':
     resolution: {integrity: sha512-9zESzOO5aDByvhIAsOy9TbpZ0Ur2AJbUI7UT73kcUTS2mxAMHOBaa1st/jAymNoCtvrit99kkzT1FZuXVcgfIQ==}
+
+  '@noble/hashes@2.0.1':
+    resolution: {integrity: sha512-XlOlEbQcE9fmuXxrVTXCTlG2nlRXa9Rj3rr5Ue/+tX+nmkgbX720YHh0VR3hBF9xDvwnb8D2shVGOwNx+ulArw==}
+    engines: {node: '>= 20.19.0'}
 
   '@node-rs/crc32-android-arm-eabi@1.10.3':
     resolution: {integrity: sha512-V9iNJd5ux9I415qOldmxZIHrazYMJNsQ6v+Kq/t9FTQyYqiEeHvRc1FzBh9MT6Uc24InwMhBeC1WVw0BL4VaxQ==}
@@ -7327,6 +7334,8 @@ snapshots:
       '@emnapi/runtime': 1.8.1
       '@tybys/wasm-util': 0.9.0
     optional: true
+
+  '@noble/hashes@2.0.1': {}
 
   '@node-rs/crc32-android-arm-eabi@1.10.3':
     optional: true
