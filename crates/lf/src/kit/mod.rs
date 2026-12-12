@@ -123,7 +123,7 @@ struct Judging<'r> {
 /// A run that stopped before it started is judged as a failed run where the pass expects one.
 fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
     let Judging { pass, clean, run, .. } = judging;
-    let failed = |why: &str| ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: vec![why.to_string()], note: None };
+    let failed = |why: &str| ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: vec![why.to_string()], note: None, troubled_nothing: false };
     let refresh_path = facts.oauth.as_ref().map(|oauth| oauth.token_path.as_str());
     let observed = |clean_result, result| Observed {
         clean: clean_result,
@@ -139,13 +139,14 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
         (Err(no_run), _) => failed(no_run.why()),
         (Ok(clean_result), Ok(result)) => {
             let judged = passes::judge(pass, &observed(clean_result, result));
-            ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), skipped: false, failures: judged.failures, note: judged.note }
+            let troubled_nothing = judged.failures.is_empty() && passes::troubled_nothing(pass, &run.exchanges);
+            ProgramReport { program: run.program.clone(), run_id: Some(result.run_id.clone()), skipped: false, failures: judged.failures, note: judged.note, troubled_nothing }
         }
         (Ok(clean_result), Err(NoRun::BeforeStart { error, took, .. })) if pass.expects_failure(refresh_path.is_some()) => {
             let stopped = passes::stopped_before_start(error, *took);
             let judged = passes::judge(pass, &observed(clean_result, &stopped));
             let note = judged.note.map(|note| format!("{note}, before the run started"));
-            ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: judged.failures, note }
+            ProgramReport { program: run.program.clone(), run_id: None, skipped: false, failures: judged.failures, note, troubled_nothing: false }
         }
         (Ok(_), Err(no_run)) => failed(no_run.why()),
     }
@@ -350,7 +351,7 @@ async fn trouble_passes(bench: &Bench<'_>, clean: &[&ProgramRun], refusals: &pro
         let mut programs = Vec::new();
         for clean_run in clean.iter().filter(|run| pass.runs_read_program() || run.program != programs::READ_FUNCTION) {
             if !clean_run.result.as_ref().is_ok_and(|result| result.status == "completed") {
-                programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, skipped: true, failures: Vec::new(), note: Some("skipped: its clean run failed".into()) });
+                programs.push(ProgramReport { program: clean_run.program.clone(), run_id: None, skipped: true, failures: Vec::new(), note: Some("skipped: its clean run failed".into()), troubled_nothing: false });
                 continue;
             }
             let run = bench.run(&clean_run.program, trouble.clone()).await?;

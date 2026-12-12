@@ -83,6 +83,16 @@ impl Pass {
         }
     }
 
+    /// Why a run of this pass troubled nothing: the program sent no request of the kind the pass breaks.
+    pub fn nothing_to_trouble(self) -> &'static str {
+        match self {
+            Pass::Clean => "nothing is troubled in it",
+            Pass::SlowDown | Pass::NotSignedIn => "no request was sent",
+            Pass::ServerErrorReads | Pass::LostAnswerReads | Pass::FailsEveryTimeReads => "no read was sent",
+            Pass::ServerErrorWrites | Pass::LostAnswerWrites | Pass::FailsEveryTimeWrites => "no write was sent",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Pass::Clean => "clean run",
@@ -208,6 +218,11 @@ fn unsent_repeat_header(observed: &Observed<'_>) -> Option<String> {
 
 fn count_writes(n: usize) -> String {
     format!("{n} {}", if n == 1 { "write" } else { "writes" })
+}
+
+/// A trouble pass whose run had no request broken: nothing of the pass's kind was sent, so the run proves nothing about it.
+pub fn troubled_nothing(pass: Pass, exchanges: &[Exchange]) -> bool {
+    pass != Pass::Clean && !exchanges.iter().any(troubled)
 }
 
 /// The proxy broke this request's answer: refused it, or lost it.
@@ -693,6 +708,19 @@ pub(crate) mod tests {
         assert!(matches!(Pass::SlowDown.trouble(None), Some(Trouble::SlowDown(answer)) if answer.status == 429));
         let declared = SlowDownAnswer { status: 420, headers: vec![], body: String::new(), wait_seconds: Some(30.0) };
         assert!(matches!(Pass::SlowDown.trouble(Some(&declared)), Some(Trouble::SlowDown(answer)) if answer.status == 420));
+    }
+
+    #[test]
+    fn a_run_with_no_request_broken_troubled_nothing_and_a_run_with_one_broken_did_not() {
+        let reads_only = [sent("GET", 0, passed(200))];
+        assert!(troubled_nothing(Pass::ServerErrorWrites, &reads_only));
+        assert!(troubled_nothing(Pass::SlowDown, &[]));
+        assert!(!troubled_nothing(Pass::ServerErrorReads, &[sent("GET", 0, refused(503, 1)), sent("GET", 5, passed(200))]));
+        assert!(!troubled_nothing(Pass::LostAnswerWrites, &[sent("POST", 0, dropped(1))]));
+        assert!(!troubled_nothing(Pass::Clean, &[]), "the clean pass troubles nothing by design and is never n/a");
+        assert_eq!(Pass::ServerErrorWrites.nothing_to_trouble(), "no write was sent");
+        assert_eq!(Pass::FailsEveryTimeReads.nothing_to_trouble(), "no read was sent");
+        assert_eq!(Pass::NotSignedIn.nothing_to_trouble(), "no request was sent");
     }
 
     #[test]

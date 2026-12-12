@@ -108,6 +108,8 @@ pub struct ProgramReport {
     pub skipped: bool,
     pub failures: Vec<String>,
     pub note: Option<String>,
+    /// Ran, and the pass found nothing of its kind to trouble (no write was sent in a writes pass): it proves nothing, so it is neither a pass nor a failure.
+    pub troubled_nothing: bool,
 }
 
 /// The longest label, "fails every time on writes", and two spaces.
@@ -121,9 +123,19 @@ impl PassReport {
         !self.programs.is_empty() && self.programs.iter().all(|p| p.skipped)
     }
 
-    /// `pass (what the programs noted)`, `<k> of <n> programs pass`, or `not run` when every program was skipped.
+    /// Every program ran, and none had a request of this pass's kind to trouble.
+    fn troubled_nothing(&self) -> bool {
+        let mut ran = self.programs.iter().filter(|p| !p.skipped).peekable();
+        ran.peek().is_some() && ran.all(|p| p.troubled_nothing)
+    }
+
+    /// `pass (what the programs noted)`, `<k> of <n> programs pass`, `not applicable: <why>`, or `not run` when every program was skipped.
+    /// A program that troubled nothing is left out of the count: a pass is claimed only for programs it was tried on.
     fn summary(&self) -> String {
-        let ran: Vec<&ProgramReport> = self.programs.iter().filter(|p| !p.skipped).collect();
+        if self.troubled_nothing() {
+            return format!("not applicable: {}", self.pass.nothing_to_trouble());
+        }
+        let ran: Vec<&ProgramReport> = self.programs.iter().filter(|p| !p.skipped && !p.troubled_nothing).collect();
         let passed = ran.iter().filter(|p| p.failures.is_empty()).count();
         if self.programs.is_empty() {
             return "not run: it has no program to run".into();
@@ -259,14 +271,18 @@ impl Report {
                         Js::Obj(obj! {
                             "program" => Js::str(&p.program),
                             "runId" => text_or_null(p.run_id.as_ref()),
-                            "ok" => if p.skipped { Js::Null } else { Js::Bool(p.failures.is_empty()) },
+                            "ok" => if p.skipped || p.troubled_nothing { Js::Null } else { Js::Bool(p.failures.is_empty()) },
                             "failures" => Js::strings(&p.failures),
                             "note" => text_or_null(p.note.as_ref()),
                         })
                     })
                     .collect();
                 let failures: Vec<String> = if pass.none_ran() { vec![NONE_RAN.to_string()] } else { Vec::new() };
-                Js::Obj(obj! { "pass" => Js::str(pass.pass.json_name()), "programs" => Js::Arr(programs), "failures" => Js::strings(&failures) })
+                let mut judged = Js::Obj(obj! { "pass" => Js::str(pass.pass.json_name()), "programs" => Js::Arr(programs), "failures" => Js::strings(&failures) });
+                if let (true, Js::Obj(judged)) = (pass.troubled_nothing(), &mut judged) {
+                    judged.insert("notApplicable".into(), Js::str(pass.pass.nothing_to_trouble()));
+                }
+                judged
             })
             .collect();
         let mut report = Js::Obj(obj! {
@@ -327,8 +343,8 @@ mod tests {
             passes: vec![PassReport {
                 pass: Pass::Clean,
                 programs: vec![
-                    ProgramReport { program: "kit_reads".into(), run_id: Some("r1".into()), skipped: false, failures: vec![], note: None },
-                    ProgramReport { program: "create_thing".into(), run_id: Some("r2".into()), skipped: false, failures: program_failures, note: None },
+                    ProgramReport { program: "kit_reads".into(), run_id: Some("r1".into()), skipped: false, failures: vec![], note: None, troubled_nothing: false },
+                    ProgramReport { program: "create_thing".into(), run_id: Some("r2".into()), skipped: false, failures: program_failures, note: None, troubled_nothing: false },
                 ],
             }],
         }
@@ -359,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_trouble_pass_shows_what_its_programs_noted_and_which_were_skipped() {
-        let program = |name: &str, run_id: Option<&str>, failures: Vec<String>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none() && failures.is_empty(), failures, note: note.map(str::to_string) };
+        let program = |name: &str, run_id: Option<&str>, failures: Vec<String>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none() && failures.is_empty(), failures, note: note.map(str::to_string), troubled_nothing: false };
         let mut text = report(vec![], vec![]);
         text.passes = vec![
             PassReport { pass: Pass::SlowDown, programs: vec![program("kit_reads", Some("r1"), vec![], Some("waited 1.0 s, as asked")), program("create_thing", Some("r2"), vec![], Some("waited 1.0 s, as asked"))] },
@@ -470,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_pass_none_of_whose_programs_ran_is_a_failure_and_a_pass_with_no_programs_is_not() {
-        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()) };
+        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()), troubled_nothing: false };
         let mut report = report(vec![], vec![]);
         report.passes.push(PassReport { pass: Pass::ServerErrorWrites, programs: vec![skipped] });
         report.passes.push(PassReport { pass: Pass::LostAnswerWrites, programs: vec![] });
@@ -483,7 +499,7 @@ mod tests {
 
     #[test]
     fn a_pass_none_of_whose_programs_ran_names_that_failure_in_the_json_too() {
-        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()) };
+        let skipped = ProgramReport { program: "create_thing".into(), run_id: None, skipped: true, failures: vec![], note: Some("skipped: its clean run failed".into()), troubled_nothing: false };
         let mut report = report(vec![], vec![]);
         report.passes.push(PassReport { pass: Pass::ServerErrorWrites, programs: vec![skipped] });
         let json = report.to_json();
@@ -495,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_skipped_program_was_not_judged_so_its_ok_is_null_and_it_does_not_count_as_passing() {
-        let program = |name: &str, run_id: Option<&str>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none(), failures: vec![], note: note.map(str::to_string) };
+        let program = |name: &str, run_id: Option<&str>, note: Option<&str>| ProgramReport { program: name.into(), run_id: run_id.map(str::to_string), skipped: run_id.is_none(), failures: vec![], note: note.map(str::to_string), troubled_nothing: false };
         let mut report = report(vec![], vec![]);
         report.passes = vec![PassReport { pass: Pass::SlowDown, programs: vec![program("kit_reads", Some("r1"), None), program("create_thing", None, Some("skipped: its clean run failed"))] }];
         let programs = report.to_json().get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap().to_vec();
@@ -504,6 +520,34 @@ mod tests {
         let text = report.to_text();
         assert!(text.contains("slow down                   pass\n  create_thing skipped: its clean run failed\n"), "{text}");
         assert!(!text.contains("programs pass"), "{text}");
+    }
+
+    fn untroubled(name: &str) -> ProgramReport {
+        ProgramReport { program: name.into(), run_id: Some("r9".into()), skipped: false, failures: vec![], note: None, troubled_nothing: true }
+    }
+
+    #[test]
+    fn a_pass_that_troubled_nothing_says_not_applicable_in_words_and_is_neither_a_pass_nor_a_failure() {
+        let mut report = report(vec![], vec![]);
+        report.passes = vec![PassReport { pass: Pass::ServerErrorWrites, programs: vec![untroubled("count"), untroubled("define")] }];
+        let text = report.to_text();
+        assert!(text.contains("server error on writes      not applicable: no write was sent\n"), "{text}");
+        assert!(!text.contains("server error on writes      pass"), "{text}");
+        assert_eq!(report.failure_count(), 0);
+        let json = report.to_json();
+        let pass = &json.get("passes").and_then(Js::as_array).unwrap()[0];
+        assert_eq!(pass.get("notApplicable"), Some(&Js::str("no write was sent")));
+        assert_eq!(pass.get("programs").and_then(Js::as_array).unwrap()[0].get("ok"), Some(&Js::Null));
+    }
+
+    #[test]
+    fn a_pass_is_claimed_when_one_program_was_troubled_even_if_another_sent_nothing() {
+        let mut report = report(vec![], vec![]);
+        let troubled = ProgramReport { program: "define".into(), run_id: Some("r1".into()), skipped: false, failures: vec![], note: Some("2 tries".into()), troubled_nothing: false };
+        report.passes = vec![PassReport { pass: Pass::ServerErrorReads, programs: vec![untroubled("count"), troubled] }];
+        let text = report.to_text();
+        assert!(text.contains("server error on reads       pass (2 tries)\n"), "{text}");
+        assert!(report.to_json().get("passes").and_then(Js::as_array).unwrap()[0].get("notApplicable").is_none());
     }
 
     #[test]

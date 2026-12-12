@@ -1,6 +1,7 @@
 // `listen-fire modules test` on a module that offers functions: the example
 // module (test-modules/dictionary), which calls a vendor, passes every pass
-// against its fake; a module that calls no vendor has its trouble passes
+// against its fake, and a pass that troubled nothing (no write was sent) says
+// so instead of passing; a module that calls no vendor has its trouble passes
 // reported as not applicable; and a function no program calls fails by name.
 
 import assert from 'node:assert/strict';
@@ -24,7 +25,7 @@ async function tested(dir: string, folder: string): Promise<{ code: number; show
   return { code, shown };
 }
 
-test('the example module passes against its fake, each function called and each pass run', { timeout: 5 * 60_000 }, async () => {
+test('the example module passes against its fake, and the passes on writes say that no write was sent', { timeout: 5 * 60_000 }, async () => {
   const { code, shown } = await tested(MODULES, './dictionary');
   assert.equal(
     shown,
@@ -37,11 +38,11 @@ test('the example module passes against its fake, each function called and each 
       'clean run                   pass',
       'slow down                   pass (waited 1.0 s, as asked)',
       'server error on reads       pass',
-      'server error on writes      pass',
+      'server error on writes      not applicable: no write was sent',
       'lost answer on reads        pass',
-      'lost answer on writes       pass',
+      'lost answer on writes       not applicable: no write was sent',
       'fails every time on reads   pass (gave up after 4 tries, <seconds> s)',
-      'fails every time on writes  pass',
+      'fails every time on writes  not applicable: no write was sent',
       'not signed in               pass (1 try, error names the connection kit_test)',
       '',
       `no failures. Report written to ${DICTIONARY}/kit-report.json`,
