@@ -11,7 +11,7 @@ repository = "https://github.com/listen-fire/listen-fire"
 # that commit in a following commit.
 [grammars.movement]
 repository = "https://github.com/listen-fire/listen-fire"
-rev = "2b2b0728bee66565ee166dcb6ec0e8688256c760"
+rev = "f41c9bdf94f4a8c6acf3730721eaa5d25009a48e"
 path = "editors/tree-sitter-movement"
 
 [language_servers.listen-fire]
