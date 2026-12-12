@@ -550,12 +550,14 @@ pub fn spell_among<'s>(expr: &Expression, alias: Option<&str>, landing: Option<&
             };
             format!("{} ? {} : {}", arm(condition), arm(then), arm(else_))
         }
-        // Only a name or another field read can head a read bare; any other value
-        // written bare would take the field into its own last operand.
+        // A name, a call or another field read heads a read bare (the text
+        // release 0.17.0 wrote, which its tools read); an operator of lower
+        // precedence written bare would take the field into its own last operand.
         Expression::Field { expression, field, optional } => {
             let head = spell(expression, alias);
             let head = match &**expression {
-                Expression::Property { .. } | Expression::EdgeProperty { .. } | Expression::AliasRef { .. } | Expression::Field { .. } => head,
+                Expression::Property { .. } | Expression::EdgeProperty { .. } | Expression::AliasRef { .. } | Expression::Field { .. } | Expression::Function { .. } => head,
+                Expression::Traverse { alias_root: Some(_), steps, .. } if steps.is_empty() => head,
                 _ => format!("({head})"),
             };
             format!("{head}{}{}", if *optional { "?." } else { "." }, spell_name(field))
