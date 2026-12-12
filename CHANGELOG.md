@@ -22,7 +22,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Added
 
-- A module that offers functions runs as a WebAssembly component, including one added from a registry, and `listen-fire modules test` tests it: it runs the module's own programs from `lf.kit.calls` and fails when a function is called by none of them. A module that calls no service needs no fake, and the passes that break a service's answers are reported as not applicable. `docs/writing-a-module.md` shows one.
+- A module that offers functions runs as a WebAssembly component, including one added from a registry, and `listen-fire modules test` tests it: it runs the module's own programs from `lf.kit.calls` and fails when a function is called by none of them. A module that calls no service needs no fake, and the passes that break a service's answers are reported as not applicable. A pass that broke no request, because the programs sent none of its kind (no write in a pass on writes), says `not applicable: no write was sent` instead of `pass`, for a module with records too. `docs/writing-a-module.md` shows one.
 
 ### Fixed
 
