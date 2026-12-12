@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 import { lf as lfSync, lfCommand } from '../example';
+import { lfBinary } from '../lf_bin';
 import { lf, ok } from '../interactive';
 import { freshTeam, POSTGRES_URL, psql } from './pg';
 
@@ -171,6 +172,9 @@ test('deleting a credential succeeds quietly against a Postgres database with no
 test('deleting a credential deletes its state from the Postgres database the project names, and not from the SQLite file', async () => {
   const project = await keptProject();
   await inThrowawayDatabase(project, (url) => {
+    // The setup the contract bridge runs before it listens creates and migrates the schema.
+    const setup = spawnSync(lfBinary(), ['--contract-store', url.href, '--listen', '0'], { encoding: 'utf8', timeout: 15_000 });
+    assert.ok(setup.stdout.includes('listening '), setup.stderr);
     const ran = inProject(project, ['run', 'note', '--json']);
     assert.equal(ran.code, 0, ran.out);
     assert.notEqual(inDatabase(url, 'select count(*) from lf.module_state'), '0', 'the run kept its state in the named database');

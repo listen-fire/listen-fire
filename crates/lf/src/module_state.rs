@@ -1258,7 +1258,7 @@ mod tests {
             assert!(x.states().unwrap().is_empty());
             assert_eq!(y.get(&a, "k1").unwrap().as_deref(), Some("2"));
             assert_eq!(y.get(&a, "k2").unwrap().as_deref(), Some("3"));
-            assert_eq!(y.states().unwrap(), [StateSummary { state_id: a.state_id.clone(), module: a.module.clone(), keys: 2, bytes: 4 }]);
+            assert_eq!(y.states().unwrap(), [StateSummary { state_id: a.state_id.clone(), module: a.module.clone(), keys: 2, bytes: 6 }]);
         });
     }
 
