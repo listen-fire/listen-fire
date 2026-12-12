@@ -114,6 +114,9 @@ enum Backend {
 pub struct ModuleStateStore {
     backend: Backend,
     limits: Limits,
+    /// Opened by a command that only looks (`check`): every write is refused,
+    /// whatever the backend would allow.
+    reads_only: bool,
 }
 
 impl ModuleStateStore {
@@ -129,14 +132,14 @@ impl ModuleStateStore {
                 db.execute_batch(SQLITE_SCHEMA).map_err(sqlite_failed)?;
                 Backend::Sqlite(Mutex::new(db))
             }
-            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant)?,
+            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant, Mode::Write)?,
             StoreSpec::Module { name, .. } => return Err(format!("the store module \"{name}\" keeps no module state")),
         };
-        Ok(ModuleStateStore { backend, limits })
+        Ok(ModuleStateStore { backend, limits, reads_only: false })
     }
 
     /// As `open`, but for a command that only looks: a SQLite file that does
-    /// not exist reads as empty and is not created, and nothing is written.
+    /// not exist reads as empty and is not created, and every write is refused.
     pub fn open_reading(spec: &StoreSpec) -> Result<ModuleStateStore, String> {
         let backend = match spec {
             StoreSpec::Sqlite(path) if !path.exists() => Backend::Nothing,
@@ -151,14 +154,23 @@ impl ModuleStateStore {
                     .is_some();
                 if present { Backend::Sqlite(Mutex::new(db)) } else { Backend::Nothing }
             }
-            StoreSpec::Postgres { .. } | StoreSpec::Module { .. } => return ModuleStateStore::open(spec),
+            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant, Mode::Read)?,
+            StoreSpec::Module { .. } => return ModuleStateStore::open(spec),
         };
-        Ok(ModuleStateStore { backend, limits: Limits::default() })
+        Ok(ModuleStateStore { backend, limits: Limits::default(), reads_only: true })
+    }
+
+    pub fn reads_only(&self) -> bool {
+        self.reads_only
     }
 
     #[cfg(feature = "postgres")]
-    fn connect_postgres(url: &str, tenant: &str) -> Result<Backend, String> {
+    fn connect_postgres(url: &str, tenant: &str, mode: Mode) -> Result<Backend, String> {
         let client = crate::pg_store::connect_client(url).map_err(|e| e.to_string())?;
+        // The database refuses a write too, not only this store's own check.
+        if let Mode::Read = mode {
+            pg::run(&client, "set session characteristics as transaction read only")?;
+        }
         let present = crate::pg_store::block_on(client.query_opt("select to_regclass('lf.module_state_usage')::text", &[])).map_err(|e| crate::pg_store::failed(e).to_string())?;
         let ready = present.is_some_and(|row| row.get::<_, Option<String>>(0).is_some());
         if !ready {
@@ -168,7 +180,7 @@ impl ModuleStateStore {
     }
 
     #[cfg(not(feature = "postgres"))]
-    fn connect_postgres(_url: &str, _tenant: &str) -> Result<Backend, String> {
+    fn connect_postgres(_url: &str, _tenant: &str, _mode: Mode) -> Result<Backend, String> {
         Err("this listen-fire was built without the `postgres` feature, so it cannot keep module state in Postgres".into())
     }
 
@@ -188,6 +200,9 @@ impl ModuleStateStore {
     }
 
     fn within<T>(&self, mode: Mode, work: impl FnOnce(&dyn Rows) -> Result<T, String>) -> Result<T, String> {
+        if let (Mode::Write, true) = (&mode, self.reads_only) {
+            return Err(READS_ONLY.into());
+        }
         match &self.backend {
             Backend::Nothing => work(&NoRows),
             Backend::Sqlite(db) => {
@@ -510,6 +525,7 @@ impl Rows for NoRows {
 }
 
 const NOTHING_TO_WRITE: &str = "this state file was opened to read only";
+const READS_ONLY: &str = "this module state store was opened to read only";
 
 // ── SQLite ─────────────────────────────────────────────────────────────
 
@@ -974,8 +990,25 @@ mod tests {
         assert!(page.entries.is_empty() && page.next.is_none());
         assert!(store.states().unwrap().is_empty());
         assert!(store.entries_of("x").unwrap().is_empty());
-        assert_eq!(store.delete_state("x").unwrap(), 0);
+        assert_eq!(store.delete_state("x").unwrap_err(), "this module state store was opened to read only");
+        assert_eq!(store.delete(&a, "k").unwrap_err(), "this module state store was opened to read only");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_store_opened_to_read_refuses_every_write() {
+        let spec = temp_spec();
+        let a = at(&crate::store::uuid(), "@acme/keeper");
+        ModuleStateStore::open(&spec).unwrap().set(&a, "k", "1").unwrap();
+        let store = ModuleStateStore::open_reading(&spec).unwrap();
+        assert!(store.reads_only());
+        let refused = "this module state store was opened to read only";
+        assert_eq!(store.set(&a, "k", "2").unwrap_err(), refused);
+        assert_eq!(store.delete(&a, "k").unwrap_err(), refused);
+        assert_eq!(store.delete(&a, "never").unwrap_err(), refused);
+        assert_eq!(store.compare_and_set(&a, module_component::Swap { key: "k", expected: Some("1"), value: "3" }).unwrap_err(), refused);
+        assert_eq!(store.delete_state(&a.state_id).unwrap_err(), refused);
+        assert_eq!(store.get(&a, "k").unwrap().as_deref(), Some("1"));
     }
 
     #[test]

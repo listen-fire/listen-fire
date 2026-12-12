@@ -147,18 +147,25 @@ pub struct LendingFor<'a> {
 /// read only or read and write as the table says, from the store the
 /// session installed.
 pub fn lending(lending_for: LendingFor<'_>) -> Lending {
-    let store = crate::module_state::slot().map(|store| -> Arc<dyn StateStore> { store });
-    lending_from(lending_for, store)
+    let installed = crate::module_state::slot().map(|store| Installed { reads_only: store.reads_only(), store });
+    lending_from(lending_for, installed)
 }
 
-fn lending_from(lending_for: LendingFor<'_>, store: Option<Arc<dyn StateStore>>) -> Lending {
+/// The store the session installed, and whether the command that opened it
+/// only looks: `check` lends reading only, whatever the method's row says.
+struct Installed {
+    store: Arc<dyn StateStore>,
+    reads_only: bool,
+}
+
+fn lending_from(lending_for: LendingFor<'_>, installed: Option<Installed>) -> Lending {
     let LendingFor { method, credential, module, run_id } = lending_for;
     let run = run_id.map(str::to_string);
     let refused = |why: String| Lending { state: StateAccess::Refused(why), run: run.clone() };
-    let writes_refused = match state_use(Method::of(method)) {
+    let writes = match state_use(Method::of(method)) {
         StateUse::Nothing => return refused(format!("module state is not lent to a \"{method}\" call")),
-        StateUse::Read => Some(format!("module state is read only in a \"{method}\" call")),
-        StateUse::ReadWrite => None,
+        StateUse::Read => false,
+        StateUse::ReadWrite => true,
     };
     let Some(credential) = credential else {
         return refused("this call carries no credential, so it has no module state".to_string());
@@ -170,13 +177,13 @@ fn lending_from(lending_for: LendingFor<'_>, store: Option<Arc<dyn StateStore>>)
             name.to_uppercase()
         ));
     };
-    let Some(store) = store else {
+    let Some(Installed { store, reads_only }) = installed else {
         return refused("this command keeps no module state".to_string());
     };
     let place = StatePlace { store, at: StateAt { state_id: state_id.to_string(), module: module.to_string() } };
-    let state = match writes_refused {
-        Some(writes_refused) => StateAccess::Read { place, writes_refused },
-        None => StateAccess::ReadWrite(place),
+    let state = match writes && !reads_only {
+        true => StateAccess::ReadWrite(place),
+        false => StateAccess::Read { place, writes_refused: format!("module state is read only in a \"{method}\" call") },
     };
     Lending { state, run }
 }
@@ -187,7 +194,7 @@ mod tests {
 
     use module_component::{Lending, StateAccess, StateAt, StatePage, StateStore, Swap};
 
-    use super::{CarriedCredential, LendingFor, Method, StateUse, lending, lending_from, state_use};
+    use super::{CarriedCredential, Installed, LendingFor, Method, StateUse, lending, lending_from, state_use};
 
     struct NoStore;
 
@@ -214,7 +221,7 @@ mod tests {
     }
 
     fn lent(method: &str, credential: Option<CarriedCredential<'_>>) -> Lending {
-        lending_from(LendingFor { method, credential, module: "@lf/google-drive", run_id: Some("run-1") }, Some(Arc::new(NoStore)))
+        lending_from(LendingFor { method, credential, module: "@lf/google-drive", run_id: Some("run-1") }, Some(Installed { store: Arc::new(NoStore), reads_only: false }))
     }
 
     fn refusal(lending: &Lending) -> &str {
@@ -317,6 +324,16 @@ mod tests {
         let StateAccess::Read { place, writes_refused } = &lent.state else { panic!("not lent read only") };
         assert_eq!(writes_refused, "module state is read only in a \"describe\" call");
         assert_eq!(place.at, StateAt { state_id: "3f1c2b8e-0000-4000-8000-000000000001".into(), module: "@lf/google-drive".into() });
+    }
+
+    #[test]
+    fn a_store_that_only_reads_lends_a_writing_method_reading_only() {
+        let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
+        let reading = Some(Installed { store: Arc::new(NoStore), reads_only: true });
+        let lent = lending_from(LendingFor { method: "createRecord", credential: Some(with_id), module: "@lf/google-drive", run_id: None }, reading);
+        let StateAccess::Read { place, writes_refused } = &lent.state else { panic!("not lent read only") };
+        assert_eq!(writes_refused, "module state is read only in a \"createRecord\" call");
+        assert_eq!(place.at.state_id, "3f1c2b8e-0000-4000-8000-000000000001");
     }
 
     #[test]
