@@ -45,7 +45,7 @@ Airtable leaves an empty cell out of a row, so a field that can be empty may be 
 
 ### a-select-option-the-table-lacks
 
-A write checks a select value written in the program against the field's choices when you save. A value worked out while the run goes can be one the field lacks (a choice another table offers, or one added since). Airtable then refuses the write, and the module reports it as \`UnknownOption\`, with the \`Field\` and the \`Option\`. Nothing is written, so a program may handle it:
+A write checks a select value written in the program against the field's choices when you save, as they were when the connection was last described. A value worked out while the run goes can be one the field lacks: a choice removed or renamed in Airtable since, one added to the field it was read from but not to the field it is written to, or text read from json, which has no choices of its own. Airtable then refuses the write, and the module reports it as \`UnknownOption\`, with the \`Field\` and the \`Option\`. Nothing is written, so a program may handle it. Here \`Leads.Phase\` offers the choices \`Stage\` does, so the program checks clean, and a lead whose \`Phase\` has since gained a choice reaches the handler:
 
 \`\`\`
 crm-[lead:Leads]-> {
