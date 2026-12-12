@@ -1,0 +1,12 @@
+{
+  "name": "@lf/keeper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A test component that keeps module state, for the tests of state in listen-fire. Not a workspace package: built by build.mjs.",
+  "lf": {
+    "name": "@lf/keeper",
+    "component": "keeper.wasm",
+    "reaches": [],
+    "capabilities": ["state"]
+  }
+}

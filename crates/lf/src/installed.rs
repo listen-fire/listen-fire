@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::capabilities::{declared_names, Capability};
 use crate::http_out::hex;
 use crate::module_source::{is_digest, Address, Range};
 use crate::protocol::SPEAKS_MINOR;
@@ -81,7 +82,7 @@ pub struct ModuleManifest {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Runs {
-    Component { reaches: Vec<String> },
+    Component { reaches: Vec<String>, capabilities: Vec<Capability> },
     Remote { url: String, reaches: Vec<String> },
     Mcp { url: String },
 }
@@ -117,6 +118,18 @@ fn reaches_field(raw: &Map<String, Value>) -> Result<Vec<String>, String> {
             })
             .collect(),
         Some(_) => Err("the manifest's \"reaches\" must be a list of host names".to_string()),
+    }
+}
+
+fn capabilities_field(raw: &Map<String, Value>) -> Result<Vec<Capability>, String> {
+    let wrong = || "the manifest's \"capabilities\" must be a list of names".to_string();
+    match raw.get("capabilities") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            let names = items.iter().map(|item| item.as_str().ok_or_else(wrong)).collect::<Result<Vec<_>, _>>()?;
+            declared_names(names).map_err(|why| format!("the manifest's {why}"))
+        }
+        Some(_) => Err(wrong()),
     }
 }
 
@@ -157,7 +170,7 @@ impl ModuleManifest {
                 .ok_or("the manifest's \"protocolMinor\" must be a whole number")?,
         };
         let runs = match string_field(raw, "runs")?.as_str() {
-            "component" => Runs::Component { reaches: reaches_field(raw)? },
+            "component" => Runs::Component { reaches: reaches_field(raw)?, capabilities: capabilities_field(raw)? },
             "remote" => Runs::Remote {
                 url: string_field(raw, "url")?,
                 reaches: reaches_field(raw)?,
@@ -476,6 +489,7 @@ pub struct Ready {
     /// Where the file was read from. Loading it again from here would run bytes nobody checked.
     pub wasm: PathBuf,
     pub reaches: Vec<String>,
+    pub capabilities: Vec<Capability>,
     pub checked: Checked,
 }
 
@@ -495,7 +509,7 @@ impl fmt::Debug for Checked {
 
 impl fmt::Debug for Ready {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Ready").field("wasm", &self.wasm).field("reaches", &self.reaches).field("checked", &self.checked).finish()
+        f.debug_struct("Ready").field("wasm", &self.wasm).field("reaches", &self.reaches).field("capabilities", &self.capabilities).field("checked", &self.checked).finish()
     }
 }
 
@@ -653,8 +667,8 @@ impl Installed {
             code: "MODULE_KIND_NOT_INSTALLABLE",
             message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", self.name, self.locked.version),
         };
-        let reaches = match manifest.runs {
-            Runs::Component { reaches } => reaches,
+        let (reaches, capabilities) = match manifest.runs {
+            Runs::Component { reaches, capabilities } => (reaches, capabilities),
             Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
             Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
         };
@@ -679,7 +693,7 @@ impl Installed {
                 ),
             });
         }
-        Ok(Ready { wasm, reaches, checked: Checked { bytes, checksum: found } })
+        Ok(Ready { wasm, reaches, capabilities, checked: Checked { bytes, checksum: found } })
     }
 }
 
@@ -1331,6 +1345,16 @@ mod tests {
     }
 
     #[test]
+    fn a_component_manifest_lists_the_capabilities_it_declares() {
+        let manifest = |capabilities: serde_json::Value| ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": capabilities})).unwrap().runs;
+        assert_eq!(manifest(json!(["state"])), Runs::Component { reaches: vec![], capabilities: vec![Capability::State] });
+        assert_eq!(manifest(json!([])), Runs::Component { reaches: vec![], capabilities: vec![] });
+        let without = ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component"})).unwrap();
+        assert_eq!(without.runs, Runs::Component { reaches: vec![], capabilities: vec![] });
+        assert!(ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["files"]})).is_err());
+    }
+
+    #[test]
     fn a_manifest_of_each_kind_parses_and_unknown_fields_are_ignored() {
         let component = ModuleManifest::parse(&json!({
             "name": "@lf/airtable", "version": "0.14.0", "protocol": 2, "protocolMinor": 0,
@@ -1340,7 +1364,7 @@ mod tests {
         assert_eq!(component.name, "@lf/airtable");
         assert_eq!(component.version, "0.14.0");
         assert_eq!(component.protocol, Some(2));
-        assert_eq!(component.runs, Runs::Component { reaches: vec!["api.airtable.com".into()] });
+        assert_eq!(component.runs, Runs::Component { reaches: vec!["api.airtable.com".into()], capabilities: vec![] });
 
         let remote = ModuleManifest::parse(&json!({
             "name": "@acme/crm", "version": "1.2.0", "protocol": 2, "runs": "remote",

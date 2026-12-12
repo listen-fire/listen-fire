@@ -549,7 +549,7 @@ fn entry_matches_lock(module: &Installed, entry: &Entry) -> Result<(), Refusal> 
 
 fn reaches_of(runs: &Runs) -> &[String] {
     match runs {
-        Runs::Component { reaches } | Runs::Remote { reaches, .. } => reaches.as_slice(),
+        Runs::Component { reaches, .. } | Runs::Remote { reaches, .. } => reaches.as_slice(),
         Runs::Mcp { .. } => &[],
     }
 }
@@ -678,10 +678,22 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
         })?),
         None => None,
     };
+    #[cfg(feature = "wasm")]
+    if let (Some(bytes), Runs::Component { capabilities, .. }) = (&wasm, &manifest.runs) {
+        agrees_with_component(&manifest.name, capabilities, bytes)?;
+    }
     let note = place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
     // The module is whole by now; a leftover partial folder is only clutter, so failing to sweep it must not fail the add.
     let _ = remove_partials(&project.root);
     Ok(note)
+}
+
+/// What the manifest says the module keeps must be what its file imports, before the file is placed.
+#[cfg(feature = "wasm")]
+fn agrees_with_component(name: &str, declared: &[crate::capabilities::Capability], bytes: &[u8]) -> Result<(), Refusal> {
+    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
+    let imported = module_component::capabilities_of(bytes, cache.as_deref()).map_err(|why| Refusal { code: "MODULE_CAPABILITIES_UNREADABLE", message: format!("{name}: {why}") })?;
+    crate::capabilities::compare(crate::capabilities::Comparing { module: name, declared, imported }).map_err(|message| Refusal { code: "MODULE_CAPABILITIES_MISMATCH", message })
 }
 
 #[cfg(test)]

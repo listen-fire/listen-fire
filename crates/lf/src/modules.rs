@@ -116,6 +116,8 @@ struct Summary {
     needs: Vec<String>,
     /// The adapter protocol minor the module needs its host to speak; none for a slot module.
     protocol_minor: Option<u64>,
+    /// Whether the module keeps state per credential (its component imports the handle).
+    keeps_state: bool,
 }
 
 /// What a project holds by a module's name.
@@ -222,6 +224,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
         plugins: plugins_of(running),
         needs: needs_of(running),
         protocol_minor: Some(module_wire::envelope::protocol_minor_of(answer)),
+        keeps_state: keeps_state(&running.reach),
     };
     if summary.kind == "plugin" {
         return Ok(summary);
@@ -281,6 +284,15 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
         plugins: Vec::new(),
         needs,
         protocol_minor: None,
+        keeps_state: false,
+    }
+}
+
+fn keeps_state(reach: &crate::externals::Reach) -> bool {
+    match reach {
+        #[cfg(feature = "wasm")]
+        crate::externals::Reach::Component(module) => module.capabilities().state,
+        crate::externals::Reach::Url(_) | crate::externals::Reach::Process(_) => false,
     }
 }
 
@@ -556,6 +568,11 @@ impl Summary {
             line(format!("listens: {how}"));
         }
 
+        if self.keeps_state {
+            line(String::new());
+            line("keeps state: yes, per credential, in this project's database (listen-fire modules state list)".into());
+        }
+
         if !self.credentials.is_empty() || !self.settings.is_empty() {
             line(String::new());
         }
@@ -624,6 +641,7 @@ impl Summary {
             })).collect()),
             "connectNeeds" => Js::strings(&self.needs),
             "protocolMinor" => self.protocol_minor.map_or(Js::Null, |m| Js::Num(m.into())),
+            "keepsState" => Js::Bool(self.keeps_state),
         });
         Js::Obj(doc).to_json()
     }

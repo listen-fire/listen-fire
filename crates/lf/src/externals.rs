@@ -1278,7 +1278,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
     user.sort();
     user.dedup();
-    let DeclaredComponent { path, reaches, checked } = declared;
+    let DeclaredComponent { path, reaches, capabilities, checked } = declared;
     let checksum = checked.as_ref().map(|checked| checked.checksum.as_str());
     let key = LoadKey { path: &path, declared: &reaches, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
@@ -1295,6 +1295,8 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         None => ComponentModule::load(&path, loading),
     };
     let module = Rc::new(loaded.map_err(|error| format!("external \"{name}\": {error}"))?);
+    let module_name = external.package().unwrap_or(name);
+    crate::capabilities::compare(crate::capabilities::Comparing { module: module_name, declared: &capabilities, imported: module.capabilities() }).map_err(|why| format!("external \"{name}\": {why}"))?;
     LOADED.with_borrow_mut(|loaded| loaded.insert(key, module.clone()));
     Ok(Reach::Component(module))
 }
@@ -1362,6 +1364,7 @@ pub fn cache_dir() -> Option<PathBuf> {
 struct DeclaredComponent {
     path: PathBuf,
     reaches: Vec<String>,
+    capabilities: Vec<crate::capabilities::Capability>,
     /// An installed module's file as it was checked, loaded in place of reading `path` again.
     checked: Option<crate::installed::Checked>,
 }
@@ -1370,7 +1373,7 @@ struct DeclaredComponent {
 impl DeclaredComponent {
     /// An installed module's file, once its folder matches `lf.lock`.
     fn installed(ready: crate::installed::Ready) -> DeclaredComponent {
-        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, checked: Some(ready.checked) }
+        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, capabilities: ready.capabilities, checked: Some(ready.checked) }
     }
 
     /// Why `component` names no module of the release's, nor the kit's in its own project.
@@ -1395,12 +1398,13 @@ impl DeclaredComponent {
             return Err(refuse(format!("{component} declares no component (`lf.component` in {})", manifest_path.display())));
         };
         let reaches = declared.and_then(|lf| lf.get("reaches")).and_then(Js::as_array).map(|hosts| hosts.iter().filter_map(Js::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let capabilities = crate::capabilities::declared(declared).map_err(|why| refuse(format!("{component}: {why}")))?;
         let path = folder.join(file);
         if !path.is_file() {
             let package = manifest.get("name").and_then(Js::as_str).unwrap_or(component);
             return Err(refuse(format!("its component {} is not built: build it with `pnpm --filter {package} build:component`", path.display())));
         }
-        Ok(DeclaredComponent { path, reaches, checked: None })
+        Ok(DeclaredComponent { path, reaches, capabilities, checked: None })
     }
 }
 

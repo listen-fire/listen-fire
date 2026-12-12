@@ -89,6 +89,7 @@ mod documents;
 mod drain;
 mod edge_polls;
 mod examples;
+mod capabilities;
 mod externals;
 mod file_ref;
 mod http;

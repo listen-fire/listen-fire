@@ -9,6 +9,7 @@ use std::time::Duration;
 use module_component::{ComponentModule, Loading, Reaches};
 use serde_json::{json, Map, Value};
 
+use crate::capabilities::{declared_names, Capability};
 use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
 use crate::installed::{escaped, is_module_name, short, shown, ModuleManifest, Refusal};
@@ -25,6 +26,7 @@ pub struct ModuleFolder {
     pub version: semver::Version,
     pub wasm: PathBuf,
     pub reaches: Vec<String>,
+    pub capabilities: Vec<Capability>,
     pub source_url: Option<String>,
 }
 
@@ -356,7 +358,15 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
             .ok_or_else(|| not_valid(name, "lf.reaches must list host names"))?,
         Some(_) => return Err(not_valid(name, "lf.reaches must be a list of host names")),
     };
-    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, source_url: source_url_of(folder, &package)? })
+    let capabilities = match lf.and_then(|lf| lf.get("capabilities")) {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            let names = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>().ok_or_else(|| not_valid(name, "lf.capabilities must be a list of names"))?;
+            declared_names(names).map_err(|why| not_valid(name, &why))?
+        }
+        Some(_) => return Err(not_valid(name, "lf.capabilities must be a list of names")),
+    };
+    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, capabilities, source_url: source_url_of(folder, &package)? })
 }
 
 fn not_built(shown_path: &str) -> Refusal {
@@ -435,7 +445,7 @@ pub struct ManifestParts<'a> {
 /// sorted), so the same parts always give the same bytes. It is parsed as `add` parses it.
 pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
     let ManifestParts { module, stated } = parts;
-    let manifest = json!({
+    let mut manifest = json!({
         "name": module.name,
         "protocol": stated.protocol,
         "protocolMinor": stated.protocol_minor,
@@ -443,6 +453,9 @@ pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
         "runs": "component",
         "version": module.version.to_string(),
     });
+    if !module.capabilities.is_empty() {
+        manifest["capabilities"] = json!(module.capabilities.iter().map(|capability| capability.name()).collect::<Vec<_>>());
+    }
     ModuleManifest::parse(&manifest).map_err(|why| not_valid(&module.name, &why))?;
     Ok(manifest.to_string())
 }
@@ -655,7 +668,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     fn airtable() -> ModuleFolder {
-        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], source_url: None }
+        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], capabilities: vec![], source_url: None }
     }
     fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, adapter_type: "airtable".into() } }
 
@@ -808,7 +821,7 @@ mod tests {
         let bytes = std::fs::read(&wasm).unwrap_or_else(|e| {
             panic!("{} is not built ({e}). Build it: cd test-modules/pipedrive && corepack pnpm build:component", wasm.display())
         });
-        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], source_url: None };
+        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], capabilities: vec![], source_url: None };
         (module, bytes)
     }
 
@@ -847,6 +860,16 @@ mod tests {
         assert_eq!(
             manifest_text(ManifestParts { module: &airtable(), stated: &stated() }).unwrap(),
             r#"{"name":"@lf/airtable","protocol":2,"protocolMinor":6,"reaches":["api.airtable.com"],"runs":"component","version":"0.14.0"}"#
+        );
+    }
+
+    #[test]
+    fn a_module_that_keeps_state_publishes_the_capability_in_its_manifest() {
+        let module = ModuleFolder { capabilities: vec![Capability::State], ..airtable() };
+        let text = manifest_text(ManifestParts { module: &module, stated: &stated() }).unwrap();
+        assert_eq!(
+            text,
+            r#"{"capabilities":["state"],"name":"@lf/airtable","protocol":2,"protocolMinor":6,"reaches":["api.airtable.com"],"runs":"component","version":"0.14.0"}"#
         );
     }
 

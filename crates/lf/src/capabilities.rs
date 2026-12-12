@@ -1,0 +1,122 @@
+//! What a module's package declares it keeps (`"lf": { "capabilities": ["state"] }`), and the check
+//! that its built component imports exactly that.
+
+use crate::json::Js;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capability {
+    State,
+}
+
+impl Capability {
+    pub const LENT: [Capability; 1] = [Capability::State];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Capability::State => "state",
+        }
+    }
+
+    fn named(name: &str) -> Option<Capability> {
+        Self::LENT.into_iter().find(|capability| capability.name() == name)
+    }
+}
+
+fn lent_names() -> String {
+    Capability::LENT.map(Capability::name).join(", ")
+}
+
+/// The capabilities `names` declare, in the order given and each once.
+pub fn declared_names<'n>(names: impl IntoIterator<Item = &'n str>) -> Result<Vec<Capability>, String> {
+    let mut declared = Vec::new();
+    for name in names {
+        let capability = Capability::named(name).ok_or_else(|| format!("lf.capabilities names \"{name}\", which this listen-fire does not lend (it lends: {})", lent_names()))?;
+        if !declared.contains(&capability) {
+            declared.push(capability);
+        }
+    }
+    Ok(declared)
+}
+
+/// The capabilities a package's `lf` object declares; none when it says nothing.
+pub fn declared(lf: Option<&Js>) -> Result<Vec<Capability>, String> {
+    let Some(listed) = lf.and_then(|lf| lf.get("capabilities")) else {
+        return Ok(Vec::new());
+    };
+    let items = listed.as_array().ok_or("lf.capabilities must be a list of names")?;
+    let names = items.iter().map(|item| item.as_str().ok_or("lf.capabilities must be a list of names")).collect::<Result<Vec<_>, _>>()?;
+    declared_names(names)
+}
+
+#[cfg(feature = "wasm")]
+pub struct Comparing<'a> {
+    pub module: &'a str,
+    pub declared: &'a [Capability],
+    pub imported: module_component::Capabilities,
+}
+
+/// The package says what its component imports, or the module is refused.
+#[cfg(feature = "wasm")]
+pub fn compare(comparing: Comparing<'_>) -> Result<(), String> {
+    let Comparing { module, declared, imported } = comparing;
+    let imports: Vec<Capability> = Capability::LENT
+        .into_iter()
+        .filter(|capability| match capability {
+            Capability::State => imported.state,
+        })
+        .collect();
+    let list = |capabilities: &[Capability]| capabilities.iter().map(|capability| capability.name()).collect::<Vec<_>>().join(", ");
+    let agrees = Capability::LENT.iter().all(|capability| declared.contains(capability) == imports.contains(capability));
+    match agrees {
+        true => Ok(()),
+        false => Err(format!(
+            "module \"{module}\" declares capabilities [{}] in its package, but its component imports [{}]: rebuild it with the module kit, or correct lf.capabilities",
+            list(declared),
+            list(&imports)
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lf(text: &str) -> Js {
+        Js::parse(text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_package_that_says_nothing_declares_nothing() {
+        assert_eq!(declared(None), Ok(vec![]));
+        assert_eq!(declared(Some(&lf(r#"{"component":"x.wasm"}"#))), Ok(vec![]));
+        assert_eq!(declared(Some(&lf(r#"{"capabilities":[]}"#))), Ok(vec![]));
+    }
+
+    #[test]
+    fn state_is_declared_by_name() {
+        assert_eq!(declared(Some(&lf(r#"{"capabilities":["state"]}"#))), Ok(vec![Capability::State]));
+    }
+
+    #[test]
+    fn a_capability_this_release_does_not_lend_is_refused() {
+        assert_eq!(declared(Some(&lf(r#"{"capabilities":["files"]}"#))), Err("lf.capabilities names \"files\", which this listen-fire does not lend (it lends: state)".to_string()));
+        assert!(declared(Some(&lf(r#"{"capabilities":"state"}"#))).is_err());
+        assert!(declared(Some(&lf(r#"{"capabilities":[1]}"#))).is_err());
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_declaration_that_differs_from_the_imports_names_the_module() {
+        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state } });
+        assert_eq!(
+            compared(&[], true),
+            Err("module \"@acme/keeper\" declares capabilities [] in its package, but its component imports [state]: rebuild it with the module kit, or correct lf.capabilities".to_string())
+        );
+        assert_eq!(
+            compared(&[Capability::State], false),
+            Err("module \"@acme/keeper\" declares capabilities [state] in its package, but its component imports []: rebuild it with the module kit, or correct lf.capabilities".to_string())
+        );
+        assert_eq!(compared(&[Capability::State], true), Ok(()));
+        assert_eq!(compared(&[], false), Ok(()));
+    }
+}
