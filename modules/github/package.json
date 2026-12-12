@@ -21,7 +21,22 @@
     "component": "dist/github.wasm",
     "reaches": [
       "api.github.com"
-    ]
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "--require",
+        "tsx/cjs",
+        "__test__/serve_fake.ts"
+      ],
+      "credential": {
+        "answers": [
+          "kit-token",
+          ""
+        ]
+      },
+      "writes": "kit-writes"
+    }
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
@@ -44,6 +59,7 @@
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "movement-lang": "workspace:@listen-fire/movement-lang@*",
+    "tsx": "4.21.0",
     "typescript": "5.5.4"
   },
   "repository": {

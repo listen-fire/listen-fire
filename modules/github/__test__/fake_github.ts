@@ -71,6 +71,8 @@ export interface FakeGithub {
   pull(repo: string, pull: FakePull): void;
   issue(repo: string, issue: FakeIssue): void;
   notify(notification: FakeNotification): void;
+  /** A comment already in a conversation, at a fixed time, as a seed. */
+  comment(repo: string, number: number, comment: { body: string; author?: string; created_at: string }): void;
   /** What `X-Poll-Interval` says from now on. */
   pollInterval(seconds: number): void;
   comments(repo: string, number: number): Array<{ id: number; body: string; user: { login: string } }>;
@@ -227,6 +229,11 @@ export async function startFakeGithub(options: { token: string; pollIntervalSeco
 
   const server = createServer(async (req, res) => {
     const body = await bodyOf(req);
+    // The links an answer carries name the address it was asked at, as
+    // GitHub's name the API base the client used: behind a proxy, such as the
+    // module test kit's, that is the proxy. Everything below runs before the
+    // next request can change it.
+    base = typeof req.headers.host === 'string' ? `http://${req.headers.host}` : own;
     const url = new URL(req.url ?? '/', 'http://fake');
     requests.push({
       method: req.method ?? 'GET',
@@ -355,10 +362,11 @@ export async function startFakeGithub(options: { token: string; pollIntervalSeco
   });
 
   await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const own = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  base = own;
 
   return {
-    url: base,
+    url: own,
     requests,
     repo: (repo) => void repos.set(`${repo.owner}/${repo.name}`, { ...repo, id: nextId++ }),
     pull: (repo, pull) => void pulls.set(repo, [...(pulls.get(repo) ?? []), pull]),
@@ -367,6 +375,11 @@ export async function startFakeGithub(options: { token: string; pollIntervalSeco
       const at = notifications.findIndex((n) => n.id === notification.id);
       if (at >= 0) notifications.splice(at, 1);
       notifications.push(notification);
+    },
+    comment: (repo, number, comment) => {
+      const thread = comments.get(key(repo, number)) ?? [];
+      thread.push({ id: nextId++, body: comment.body, user: { login: comment.author ?? 'octocat' }, created_at: comment.created_at });
+      comments.set(key(repo, number), thread);
     },
     pollInterval: (seconds) => void (interval = seconds),
     comments: (repo, number) => (comments.get(key(repo, number)) ?? []).map(({ id, body, user }) => ({ id, body, user })),

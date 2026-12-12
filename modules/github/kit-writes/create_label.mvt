@@ -1,0 +1,11 @@
+gh = connect `@lf/github` using kit_test
+
+function create_label(run: <manual-[:Invocations]->>) {
+  repo = only(gh-[r:Repositories WHERE r.`Full Name` == "acme/api"]->)
+  if (repo == null) { fail("no repository acme/api") }
+  issue = only(repo-[i:Issues WHERE i.State == "open"]->)
+  if (issue == null) { fail("no open issue") }
+  write issue-[:Labels]-> { Name: "triaged" }
+}
+
+listen to manual-[:Invocations]-> fire create_label

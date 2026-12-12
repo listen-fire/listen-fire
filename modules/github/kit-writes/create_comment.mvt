@@ -1,0 +1,11 @@
+gh = connect `@lf/github` using kit_test
+
+function create_comment(run: <manual-[:Invocations]->>) {
+  repo = only(gh-[r:Repositories WHERE r.`Full Name` == "acme/api"]->)
+  if (repo == null) { fail("no repository acme/api") }
+  pr = only(repo-[p:`Pull Requests` WHERE p.State == "open"]->)
+  if (pr == null) { fail("no open pull request") }
+  write pr-[:Comments]-> { Body: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_comment
