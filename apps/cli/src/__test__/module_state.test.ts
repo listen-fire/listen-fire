@@ -6,6 +6,12 @@
 // Not reachable within a test's time through a module, so covered where they are
 // enforced (the store's tests, Task 5): a state's key and byte totals, one
 // module's share of a tenant, and a tenant's total.
+//
+// Not asserted here, because the command line cannot show them:
+// - a credential with no state id in `runs show`: the run fails while the module's
+//   records are described, so no run is stored; the run command's stderr carries the text.
+// - `this call has ended` after a call's time limit: `listen-fire run` exits at the
+//   time limit; the line is asserted in crates/module-component/tests/state.rs.
 
 import './no_module_process';
 import assert from 'node:assert/strict';
@@ -223,16 +229,6 @@ test('a credential with no state id is refused by name', async () => {
   assert.ok(ran.out.includes(NO_STATE_ID), ran.out);
 });
 
-test('a credential with no state id is refused by name in the run that shows it', async () => {
-  const project = await setUp();
-  withoutStateId(project);
-  inProject(project, 'run', 'look_by_hand');
-  const listed = inProject(project, 'runs');
-  const id = /^([0-9a-f-]{36}) /m.exec(listed.out)?.[1];
-  assert.ok(id !== undefined, `the refused run left no run to show:\n${listed.out}`);
-  assert.ok(inProject(project, 'runs', 'show', id).out.includes(NO_STATE_ID));
-});
-
 test('a value over its limit and a call over its writes limit fail with their own texts', async () => {
   const project = await setUp();
   writeFileSync(join(project.dir, 'movements', 'big_k1.mvt'), makeProgram('k1', 'big_k1', 'big:262145'));
@@ -258,12 +254,6 @@ test('a call past its time limit fails as timed out and writes nothing afterward
   assert.match(late.run.error ?? late.out, /did not answer "createRecord" within 1s/);
   await sleep(2_000);
   assert.ok(!stateKeys(project, 'k1').includes('late'));
-});
-
-test('a write begun after the call\'s time limit says the call has ended', async () => {
-  const { late } = await lateRun();
-  await sleep(2_000);
-  assert.ok(late.out.replace(/\\"/g, '"').includes('this call has ended'), late.out);
 });
 
 test('a module of an older world still loads and runs in the same project', async () => {
