@@ -17,6 +17,15 @@ const SERVE_MODULE = resolve(__dirname, '../../../../packages/module-kit/bin/ser
 const AIRTABLE_FOLDER = resolve(__dirname, '../../../../modules/airtable');
 export const WASM_PATH = join(AIRTABLE_FOLDER, 'dist/airtable.wasm');
 
+/** The `major.minor` Airtable's package.json states, read so a test's `add @lf/airtable@...` cannot go stale when the module's version moves. */
+export function airtableSpec(): string {
+  const pkg: unknown = JSON.parse(readFileSync(join(AIRTABLE_FOLDER, 'package.json'), 'utf8'));
+  const version = typeof pkg === 'object' && pkg !== null && 'version' in pkg && typeof pkg.version === 'string' ? pkg.version : undefined;
+  const match = version === undefined ? null : /^(\d+\.\d+)\./.exec(version);
+  if (match === null) throw new Error("Airtable's package.json states no version");
+  return `@lf/airtable@${match[1]}`;
+}
+
 /** A modules list whose entry for @lf/airtable names the fake registry and the hosts Airtable's package.json lists,
  *  and lists each version `publishAirtable` publishes there with the checksum of the release. */
 export async function airtableListed(registry: FakeRegistry): Promise<FakeModulesList> {

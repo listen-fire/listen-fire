@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import { createEmbeddedHost, loadInstalledModules, type PackagedModule } from 'embed';
 import type { ModuleLog } from 'module-kit';
 
-import { airtableListed, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, type Fake } from './fake_airtable';
+import { airtableListed, airtableSpec, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, type Fake } from './fake_airtable';
 import { startFakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 
@@ -65,7 +65,7 @@ test('installed by listen-fire, loaded by the embedded host', async () => {
     await ok('init', lf(parent, ['init', 'proj'], { env }));
     const source = join(parent, 'proj');
     await publishAirtable(registry, { workDir: source, env });
-    await ok('add', lf(source, ['add', '@lf/airtable@0.14', '--yes'], { env }));
+    await ok('add', lf(source, ['add', airtableSpec(), '--yes'], { env }));
 
     const clean = join(mkdtempSync(join(tmpdir(), 'lf-embedded-clean-')), 'proj');
     made.push(join(clean, '..'));

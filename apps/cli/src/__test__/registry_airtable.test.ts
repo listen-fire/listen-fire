@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { airtableListed, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, within } from './fake_airtable';
+import { airtableListed, airtableSpec, companies, fakeChannels, ok, PUBLISH_TOKEN, publishAirtable, WASM_PATH, within } from './fake_airtable';
 import { startFakeRegistry } from './fake_registry';
 import { freePort, lf, type Running } from './interactive';
 
@@ -90,7 +90,7 @@ test('airtable from the registry: publish, add, install --frozen in a clean copy
     const dir = join(parent, 'proj');
 
     const published = await publishAirtable(registry, { workDir: dir, env });
-    await ok('add', lf(dir, ['add', '@lf/airtable@0.14', '--yes'], { env }));
+    await ok('add', lf(dir, ['add', airtableSpec(), '--yes'], { env }));
     // Only add reads the list: install, check and run below go on with it closed.
     await list.close();
     const locked = lockedAirtable(dir);
