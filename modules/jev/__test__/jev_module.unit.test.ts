@@ -120,6 +120,59 @@ describe('@lf/jev', () => {
     expect(fake.requests).toHaveLength(8);
   });
 
+  describe('what is sent again (each row of the retry table)', () => {
+    const score = (fields?: Record<string, string>) => call('score', { subject: 'a round', question: 'round?' }, fields);
+    const spentAfter = (failures: Parameters<FakeJev['failNext']>) => {
+      fake.failNext(...failures);
+      return expect(score()).rejects.toThrow(/Jev is overloaded or not answering after 4 tries/);
+    };
+
+    it('429 without Retry-After: four tries, then the error', async () => {
+      await spentAfter([429, 429, 429, 429]);
+      expect(fake.requests).toHaveLength(4);
+    });
+
+    it('429 with Retry-After: waits as asked, then succeeds on the second try', async () => {
+      const waits: number[] = [];
+      const asking = pluginsInProcess(jevModuleWith({ retry: { sleep: async (ms) => void waits.push(ms) } }), {
+        tenant: 't', credential: credential({ apiKey: 'jev-key', baseUrl: fake.url }), log: quiet, files: refusingFiles('none'), kv: refusingKv('none'), validateResults: true,
+      });
+      fake.failNext({ status: 429, retryAfter: 3 });
+      expect((await asking.invoke({ name: 'score', config: { subject: 'a round', question: 'round?' }, extractedContext: {} })).data).toEqual({ value: 0.83 });
+      expect(waits).toEqual([3000]);
+      expect(fake.requests).toHaveLength(2);
+    });
+
+    it('529: four tries', async () => {
+      await spentAfter([529, 529, 529, 529]);
+      expect(fake.requests).toHaveLength(4);
+    });
+
+    it('500: four tries', async () => {
+      await spentAfter([500, 500, 500, 500]);
+      expect(fake.requests).toHaveLength(4);
+    });
+
+    it('a connection never made: four tries, none reaching Jev', async () => {
+      await expect(score({ apiKey: 'jev-key', baseUrl: 'http://127.0.0.1:1/v1' })).rejects.toThrow(/Jev is overloaded or not answering after 4 tries/);
+      expect(fake.requests).toHaveLength(0);
+    });
+
+    it('an answer lost after the request was sent: four tries, each reaching Jev', async () => {
+      fake.failNext('drop', 'drop', 'drop', 'drop');
+      await expect(score()).rejects.toThrow();
+      expect(fake.requests).toHaveLength(4);
+    });
+
+    it('401 and 400: one try', async () => {
+      await expect(score({ apiKey: 'wrong', baseUrl: fake.url })).rejects.toThrow(/refused the API key \(401\)/);
+      expect(fake.requests).toHaveLength(1);
+      fake.failNext(400);
+      await expect(score()).rejects.toThrow(/Jev refused the request \(400\)/);
+      expect(fake.requests).toHaveLength(2);
+    });
+  });
+
   it('waits as long as Jev asks in Retry-After, and gives up at once when that is past the budget', async () => {
     const waits: number[] = [];
     const module = jevModuleWith({ retry: { sleep: async (ms) => void waits.push(ms) } });

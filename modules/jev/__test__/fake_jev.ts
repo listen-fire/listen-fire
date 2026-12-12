@@ -24,8 +24,8 @@ export interface FakeJev {
   /** The base URL a credential names: `http://127.0.0.1:<port>/v1`. */
   url: string;
   requests: FakeJevRequest[];
-  /** Failures to answer the next requests with, in order, before answering: a status, or a status with the seconds a `Retry-After` header asks for. */
-  failNext(...failures: Array<number | { status: number; retryAfter: number }>): void;
+  /** Failures to answer the next requests with, in order, before answering: a status, a status with the seconds a `Retry-After` header asks for, or `'drop'` to close the connection after reading the request. */
+  failNext(...failures: Array<number | 'drop' | { status: number; retryAfter: number }>): void;
   close(): Promise<void>;
 }
 
@@ -46,7 +46,7 @@ function lastWord(text: string): string {
 
 export async function startFakeJev(options: { key: string }): Promise<FakeJev> {
   const requests: FakeJevRequest[] = [];
-  const failures: Array<number | { status: number; retryAfter: number }> = [];
+  const failures: Array<number | 'drop' | { status: number; retryAfter: number }> = [];
   const server = createServer(async (req, res) => {
     const raw = await bodyOf(req);
     const send = (status: number, body: unknown): void => {
@@ -57,6 +57,7 @@ export async function startFakeJev(options: { key: string }): Promise<FakeJev> {
     const body = JSON.parse(raw) as FakeJevRequest['body'];
     requests.push({ authorization: req.headers.authorization, body });
     const failure = failures.shift();
+    if (failure === 'drop') return void req.socket.destroy();
     if (failure !== undefined) {
       const { status, retryAfter } = typeof failure === 'number' ? { status: failure, retryAfter: undefined } : failure;
       if (retryAfter !== undefined) res.setHeader('retry-after', String(retryAfter));
