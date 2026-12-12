@@ -7,11 +7,13 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, test } from 'node:test';
+
+import { refusalFaults } from 'engine-contracts';
 
 import { startFakeRegistry, type FakeRegistry } from './fake_registry';
 import { lf } from './interactive';
@@ -54,6 +56,29 @@ function blocks(page: string, language: string): string[] {
   return [...page.matchAll(new RegExp(`^\`\`\`${language}\\n([\\s\\S]*?)^\`\`\`$`, 'gm'))].map((block) => block[1] ?? '');
 }
 
+/** Type-checks the fragments the refusal section shows against the module kit: the declaration as a record type's descriptor member, the throw inside a function. */
+function checkRefusalFragments(page: { declared: string; thrown: string }): void {
+  const dir = join(work, 'refusal-fragments');
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(join(WEATHER, 'node_modules'), join(dir, 'node_modules'));
+  const lines = page.thrown.split('\n');
+  const imports = lines.filter((line) => line.startsWith('import '));
+  const body = lines.filter((line) => !line.startsWith('import '));
+  writeFileSync(
+    join(dir, 'fragments.ts'),
+    [
+      "import type { SchemaTypeDescriptor } from '@listen-fire/engine-contracts';",
+      ...imports,
+      `export const descriptor: Pick<SchemaTypeDescriptor, 'refusals'> = { ${page.declared} };`,
+      `export function refuse(): never {\n${body.join('\n')}\n}`,
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(join(dir, 'tsconfig.json'), readFileSync(join(WEATHER, 'tsconfig.json'), 'utf8').replace('component.ts', 'fragments.ts'));
+  const checked = spawnSync(join(WEATHER, 'node_modules/.bin/tsc'), ['-p', dir], { encoding: 'utf8' });
+  assert.equal(checked.status, 0, `the refusal fragments on the page do not type-check:\n${checked.stdout}${checked.stderr}`);
+}
+
 test('the page shows the files it builds, and the versions the module kit asks for', () => {
   const page = readFileSync(join(WT, 'docs/writing-a-module.md'), 'utf8');
   const tracked = JSON.parse(readFileSync(join(WEATHER, 'package.json'), 'utf8'));
@@ -63,7 +88,14 @@ test('the page shows the files it builds, and the versions the module kit asks f
   const manifests = blocks(page, 'json').filter((block) => 'lf' in JSON.parse(block));
   assert.equal(manifests.length, 1);
   assert.deepEqual(JSON.parse(manifests[0] ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
-  assert.deepEqual(blocks(page, 'ts'), [readFileSync(join(WEATHER, 'component.ts'), 'utf8')]);
+  // The weather module reads only, so the refusal section's two fragments are not part of it: they are checked below.
+  const [component, declared, thrown, ...otherTs] = blocks(page, 'ts');
+  assert.equal(component, readFileSync(join(WEATHER, 'component.ts'), 'utf8'));
+  assert.deepEqual(otherTs, [], 'the page shows a TypeScript block this test does not check');
+  assert.ok(declared !== undefined && thrown !== undefined, 'the page does not show the refusal declaration and the refusal thrown');
+  const refusals = new Function(`return { ${declared} }`)().refusals;
+  assert.deepEqual(refusalFaults('Record', refusals), [], 'the refusal the page declares is not one a descriptor may carry');
+  checkRefusalFragments({ declared, thrown });
   assert.deepEqual(blocks(page, 'js'), [readFileSync(join(WEATHER, 'fake.mjs'), 'utf8')]);
 
   // The builder does not export its message, so a copy of it runs beside the kit's manifest where neither tool resolves, and prints it.
