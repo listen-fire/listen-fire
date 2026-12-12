@@ -1,12 +1,13 @@
 # Module state
 
-A module that talks to Google Drive needs to remember where it stopped reading, and a module that signs requests needs to remember the last number it used. A module built with the module kit can keep that: keys with JSON values, kept by `listen-fire` between calls and between runs. This page says what a module declares to get it, when `listen-fire` lends it, what limits it has, where it is kept and how an operator reads and deletes it.
+A module that talks to Google Drive needs to remember where it stopped reading, and a module that signs requests needs to remember the last number it used. A module built with the module kit can keep that: keys with JSON values, kept by `listen-fire` between calls and between runs. This page says what a module declares to get it, when a call gets it, what limits it has, where it is kept and how an operator reads and deletes it.
 
 This page carries no version number of its own. It describes `listen-fire` from the release that ships it, for a module built with a module kit from the same release. The adapter protocol describes `ctx.kv` under [Serving a module](adapter-protocol.md#serving-a-module) and components under [A module as a WebAssembly component](adapter-protocol.md#a-module-as-a-webassembly-component).
 
 - **Who reads this:** a module author, an operator, and anyone building another host for components.
-- **What it is not:** a place for secrets. Values are stored as the module gives them, not encrypted. A copy of the project's database carries them, and `listen-fire modules state list` shows every value to whoever runs it. Keep a token in the credential, not in state.
-- **What it is not, also:** state shared between credentials. Each credential has its own state for each module.
+- **Not a place for secrets.** Values are stored as the module gives them, not encrypted. A copy of the project's database carries them, and `listen-fire modules state list` shows every value to whoever runs it. Keep a token in the credential, not in state.
+- **One state for each credential and module.** Two credentials of one module have two states, and two modules on one credential do not see each other's keys.
+- **Signing in again deletes the state.** For a credential that signs in with OAuth, `listen-fire credential update <name>` signs in again unless you add `--no-reauthorize`, and a new sign-in deletes the credential's state. `listen-fire credential update <name> --no-reauthorize` edits the fields and keeps the state. [The state id](#the-state-id) has the rest.
 
 ## What a module declares
 
@@ -18,14 +19,14 @@ A module says it keeps state in its `package.json`:
 
 - Absent, or `[]`, means the module keeps no state. Such a module is built and run exactly as before.
 - The module kit builds a module that declares `"state"` against a different world, `adapter-component-state`. The world adds the interface below and exports `lf:module/scoped-adapter@0.1.0` where other modules export `lf:module/adapter@0.1.0`. A component exports one of the two, never both.
-- A module's package and its component must agree. `listen-fire` reads what the component imports. When it differs from `lf.capabilities`, `check` and `add` refuse the module: `module "{name}" declares capabilities [{declared}] in its package, but its component imports [{imported}]: rebuild it with the module kit, or correct lf.capabilities`.
+- A module's package and its component must agree. `listen-fire` reads what the component imports. When it differs from `lf.capabilities`, `check`, `add`, `publish` and `modules show <folder>` refuse the module (`check` starts the text with `external "{name}": `): `module "{name}" declares capabilities [{declared}] in its package, but its component imports [{imported}]: rebuild it with the module kit, or correct lf.capabilities`.
 - A component that imports the handle and also exports `lf:module/adapter@0.1.0` is refused: `the component imports lf:module/call-scope@0.1.0 and also exports lf:module/adapter@0.1.0; a module that keeps state exports only lf:module/scoped-adapter@0.1.0`.
 - `listen-fire modules show <module>` says `keeps state: yes, per credential, in this project's database (listen-fire modules state list)` for such a module, and `"keepsState": true` with `--json`.
 - The installed manifest records `"capabilities": ["state"]`, and only when the list is not empty.
 
 ## What the module is given
 
-For each call, `listen-fire` makes one handle and lends it to the component. The handle ends when the call ends, or when the call passes its time limit.
+For each call, `listen-fire` makes one handle and gives it to the component. The handle is the object whose functions (`get`, `set` and the rest) read and write the state, and the kit makes `ctx.kv` from it. The handle ends when the call ends, or when the call runs past the project's `callTimeout` (set in `lf.yaml`, 600 seconds unless the project sets another).
 
 ```wit
 interface call-scope {
@@ -59,10 +60,10 @@ world adapter-component-state {
 - **Values are JSON text.** The module kit turns `ctx.kv`'s values into text and back, so a module author never writes this.
 - **`expected: none`** in `compare-and-set` means "the key is unset". The call writes only when the key holds exactly that value, compared as JSON, and answers whether it wrote.
 - **`entries`** answers the entries whose key starts with `prefix`, in the order the keys were first written. Writing a key again does not move it. `after` is the `next` of the page before, and `next` is none on the last page. A page ends after the entry that takes it past 1,048,576 bytes.
-- **After the call.** A handle a module keeps and uses after its call is answered `this call has ended`. When a call passes its time limit, the handle is closed at that moment, and a function the module starts afterwards is refused with the same text. A write already under way at that moment may finish.
-- **Which state.** The handle reaches one state: the one for the credential the call carries and the module that is running. It cannot name another.
+- **After the call.** A handle a module keeps and uses after its call is answered `this call has ended`. When a call runs past `callTimeout`, the handle is closed at that moment, and a function the module starts afterwards is refused with the same text. A write already under way at that moment may finish.
+- **Which state.** `listen-fire` makes the handle for one state: the one for the credential the call carries and the module that is running. No function of the handle takes the name of a state.
 
-## When state is lent
+## When a call gets state
 
 What a call may do with state depends on what the call is. This is the table `listen-fire` holds, by the method the call names:
 
@@ -73,8 +74,8 @@ What a call may do with state depends on what the call is. This is the table `li
 | `checkInbound`, `preprocessInbound`, `awaitKeys`, `refreshCredential`, `manifest`, `ensureEventSubscription`, `removeEventSubscription`, `refreshEventSubscription`, `poll` | nothing |
 | any other method | nothing |
 
-- **`check` lends reading only.** While `listen-fire check` asks a module what it offers, every call that would write is read only instead, so checking a project never changes state.
-- **An inbound request, a replayed delivery, a subscription and a poll are lent nothing.** A module that needs a value in one of them cannot get it from state.
+- **`check` gives reading only.** `listen-fire check` opens the state store read only, and a write in a `check` call is refused with `module state is read only in a "{method}" call`.
+- **An inbound request, a replayed delivery, a subscription and a poll get nothing.** A module that needs a value in one of them cannot get it from state.
 - **A call that carries no credential** has no state.
 
 ## Refusals
@@ -83,11 +84,11 @@ Every refusal reaches the module as an error whose message is this text, with `{
 
 | When | Text |
 |---|---|
-| the call is lent nothing | `module state is not lent to a "{method}" call` |
+| the call gets no state | `module state is not lent to a "{method}" call` |
 | a write in a read only call | `module state is read only in a "{method}" call` |
 | the call carries no credential | `this call carries no credential, so it has no module state` |
 | the credential has no state id | `credential "{name}" has no state id, so it keeps no module state: listen-fire credential update {name} gives it one (a credential from the environment sets LF_SECRET__{NAME}__LF_STATE_ID)` |
-| the project's store keeps no module state (see below) | `this command keeps no module state` |
+| the command that made the call opens no state store, or the project's store cannot keep state (see below) | `this command keeps no module state` |
 | the handle is used after its call | `this call has ended` |
 | a call writes too often | `this call made 1000 writes to module state, the most one call may` |
 | a key is empty or too long | `a module state key is 1 to 512 bytes; this one is {n}` |
@@ -98,7 +99,12 @@ Every refusal reaches the module as an error whose message is this text, with `{
 | one module's share would be too large | `{module} would hold {bytes} bytes of this tenant's module state; one module may hold 67108864` |
 | the tenant's total would be too large | `this tenant's module state would hold {bytes} bytes; it may hold 268435456` |
 
-A project whose store cannot keep module state still runs. A store module is one such store, and a Postgres database that has not been set up with the current `@lf/postgres-store` is another. `listen-fire` prints one line to say why, such as `the store module "{name}" keeps no module state`, or that the database's `lf` schema has no module state tables and `listen-fire connect @lf/postgres-store` creates them. A module that asks for state is refused with the text in the table.
+A project whose store cannot keep module state still runs. A store module is one such store, and a Postgres database that has not been set up with the current `@lf/postgres-store` is another. A module that asks for state in such a project gets `this command keeps no module state`.
+
+- **Commands that open the state store to write:** `run`, `resume`, `runs rerun`, `listens` when it replays, `drain` and `serve`. When the store cannot keep state, each prints one line to stderr: `listen-fire: module state is not kept: {why}`. `{why}` is `the store module "{name}" keeps no module state`, or, for a Postgres database without the tables, ``this database's lf schema has no module state tables: set the store up with `listen-fire connect @lf/postgres-store` (it creates and migrates the schema)``.
+- **Commands that open it to read:** `check`, which prints `listen-fire: module state is not read: {why}` in the same case, and `modules state list`, which fails with `{why}`.
+- **Commands that open it to delete:** `modules state delete`, `credential update` and `credential delete`.
+- **Every other command that calls a module opens no state store**, `connect` and `catalog` among them. A module's state call there gets the same text, `this command keeps no module state`.
 
 ## Limits
 
@@ -108,7 +114,7 @@ A project whose store cannot keep module state still runs. A store module is one
 | A value | at most 262,144 bytes (256 KiB), valid JSON, nested at most 128 levels |
 | One state (one credential, one module) | 10,000 keys and 16,777,216 bytes (keys plus values) |
 | Writes in one call (`set`, `delete` and `compare-and-set`, counted whether or not they wrote) | 1,000 |
-| One module's share of a tenant | about 67,108,864 bytes (64 MiB) |
+| One module's share of a tenant (one store's state: a SQLite file, or one team's rows in Postgres) | about 67,108,864 bytes (64 MiB) |
 | A tenant's total | about 268,435,456 bytes (256 MiB) |
 
 The two totals are "about" because `listen-fire` does not lock the whole tenant while it writes: when several states are written at the same moment, each may pass the total by at most one value. One state's own limits are exact.
@@ -118,27 +124,29 @@ The two totals are "about" because `listen-fire` does not lock the whole tenant 
 State is kept under the credential's state id and the module's package, such as `@lf/google-drive`. The id, not the credential's name, finds the state, so renaming a credential keeps it.
 
 - **`credential add` makes the id.** It is a random lower case uuid, written into the entry as the field `lf_state_id`.
-- **Editing a credential's own fields keeps the id.** `credential update` of a static field changes nothing about the state.
-- **A new OAuth sign-in makes a new id and deletes the old id's state.** A new sign-in can be a different account, and one account's state is no use to another. `credential update` of an entry that has no id gives it one; it deletes nothing.
+- **Editing a credential that has no OAuth sign-in keeps the id.** `credential update` of a static field changes nothing about the state.
+- **Signing in again makes a new id and deletes the old id's state.** For a credential that signs in with OAuth, plain `listen-fire credential update <name>` signs in again, so run it with `--no-reauthorize` to edit the fields and keep the id and the state. A new sign-in can be a different account, and one account's state is no use to another. `credential update` of an entry that has no id gives it one; it deletes nothing.
 - **An entry with no id is refused by name**, with the text above, when a module asks for state.
-- **A credential from the environment** carries the id as one more variable: `LF_SECRET__<NAME>__LF_STATE_ID`.
+- **A credential from the environment** carries the id as one more variable: `LF_SECRET__<NAME>__LF_STATE_ID`. `listen-fire` makes no id for it, so you choose the value, and `credential delete` does not delete that state: `modules state delete <id>` does.
+- **To find an id,** run `listen-fire modules state list`: each line has the id beside the credentials that reach it. The id is also the `lf_state_id` field of the entry in the secrets file, and `credential list` does not show it.
 - **A module may not declare a credential field of that name.** `listen-fire` keeps it for itself, and a module's own answer to a credential update cannot change it.
-- **Two entries that hold one id share the state.** This happens when an entry is copied by hand. Deleting one of them keeps the state, and deleting the last one deletes it.
+- **`credential delete` deletes the state under the credential's id,** for every module that kept state under it, in this project's store only.
+- **Two entries that hold one id share the state.** This happens when an entry is copied by hand. Deleting one of them keeps the state, and deleting the last holder deletes it.
 - **Another project that uses the same secrets file has its own state database.** Deleting a credential in one project does not delete its state in the other.
 
 ## Where it is kept
 
-State lives in the project's database, in two tables, the same in both databases.
+State lives in the project's database, in two tables, the same in both databases. A tenant is the set of rows one store was opened for: a SQLite file holds one, and Postgres holds one for each team.
 
 | | SQLite | Postgres |
 |---|---|---|
-| Where | `.lf/state.db` | schema `lf`, set up by migration 20 |
+| Where | `.lf/state.db` by default, or the file named by the `path` setting of `@lf/sqlite-store` | schema `lf`, set up by migration 20 |
 | Keys and values | `module_state` | `lf.module_state` |
 | Counts for each state | `module_state_usage` | `lf.module_state_usage` |
 
 - `module_state` has one row for each key. `module_state_usage` has one row for each state, with its key count and its bytes, and the limits are checked against it.
 - A write is one transaction. Two writers of one state take turns.
-- Postgres rows carry the tenant the store was opened for, and the tenant totals count only that tenant's rows. A SQLite file has one tenant.
+- Postgres rows carry the tenant the store was opened for, and the tenant totals count only that tenant's rows.
 - Values are stored exactly as given. They are not encrypted, so anyone who can read the database can read them, and a copy of the database carries them.
 
 ## For the operator
@@ -152,11 +160,11 @@ With no argument, `list` shows one line for each state: its id, the module, the 
 
 ```
 $ listen-fire modules state list
-9b1f0c2e-3d4a-4e0b-8c1f-5a6b7c8d9e0f  @lf/keeper  k1  1 keys, 12 bytes
+9b1f0c2e-3d4a-4e0b-8c1f-5a6b7c8d9e0f  @lf/keeper  k1  1 keys, 6 bytes
 ```
 
 - A state no credential reaches shows `no credential reaches it` where the names go.
-- Nothing kept shows `no module state is kept here`.
+- Nothing kept in a SQLite file, or no SQLite file yet, shows `no module state is kept here`. A Postgres database without the tables fails with the text shown above for `{why}`, and a store module fails with `the store module "{name}" keeps no module state`.
 - With `--json`, `{"states":[{"stateId":…,"module":…,"credential":…,"keys":…,"bytes":…}]}`. `credential` is null when none reaches it.
 
 With a credential's name or a state id, `list` shows every key and value: `<module>  <key>  <value>`, one line each, or `{"entries":[{"module":…,"key":…,"value":…}]}` with `--json`. An operator can read every value this way.
@@ -166,21 +174,23 @@ $ listen-fire modules state list k1
 @lf/keeper  reads  1
 ```
 
-`list` never creates the database or its tables. A name that is neither a credential nor a state id is refused: `no credential is named {which}, and no module state has that id`. A credential with no id is refused: `credential "{which}" has no state id, so it keeps no module state`.
+`list` never creates the database or its tables. A credential that has a state id but no state prints nothing and succeeds. A name that is neither a credential nor a state id is refused: `no credential is named {which}, and no module state has that id`. A credential with no id is refused: `credential "{which}" has no state id, so it keeps no module state`.
 
-`delete` removes one state by its id and says how many keys it held:
+`delete` removes everything kept under that id: the state of every module that kept state under it, in this store's own tenant (on Postgres, another tenant's rows with the same id stay). It says how many keys it removed:
 
 ```
 $ listen-fire modules state delete 9b1f0c2e-3d4a-4e0b-8c1f-5a6b7c8d9e0f
 deleted the module state 9b1f0c2e-3d4a-4e0b-8c1f-5a6b7c8d9e0f (1 keys)
 ```
 
-An id no state has is refused: `no module state has the id {id}`. `listen-fire credential delete` deletes the state its credential reached, unless another entry holds the same id. When it cannot, it says which state is left and the `delete` command to run.
+An id no state has is refused: `no module state has the id {id}`. `listen-fire credential delete` runs the same delete for its credential's id, unless another entry holds that id. When it cannot, it says which state is left and the `delete` command to run.
 
-## Where a host does not lend it yet
+Removing or updating a module does not touch its state. `listen-fire remove <module>` and `listen-fire update` leave the state under its id, `modules state list` still shows it, and `modules state delete <id>` removes it. A new version of a module reads what an older version wrote, so a version that changes the shape of a value has to read the old shape too.
 
-- **The module kit's own Node loader, and `serve-module`, cannot run a module that keeps state.** A module that declares `"state"` runs in `listen-fire`. Run in Node, it does not run. An embedder that loads components in Node cannot load one until a later release lends the handle.
-- **A served module (a process started by `serve-module`) keeps its `ctx.kv` as before,** in files, and is not this page's subject.
+## Which host runs it
+
+- **`listen-fire` is the host that runs a module that keeps state today.**
+- **`serve-module` is a different thing.** It starts a module's own code as a process and keeps that module's `ctx.kv` in files, apart from the state on this page.
 
 ## Changes
 

@@ -1940,7 +1940,7 @@ writes only when the key still holds `expected` (undefined: unset), compared
 as JSON values, and answers whether it wrote — of two writers that read the
 same value, one wins.
 
-A module built as a component keeps `ctx.kv` in `listen-fire`'s database, for the credential the call carries: [module-state.md](module-state.md) says what it declares, when state is lent, its limits and the commands that show and delete it. The module kit's own Node loader does not lend it yet, so a component that keeps state cannot run there.
+A module built as a component keeps `ctx.kv` in `listen-fire`'s database, for the credential the call carries: [module-state.md](module-state.md) says what it declares, when state is lent, its limits and the commands that show and delete it. `listen-fire` is the host that runs a module that keeps state today.
 
 ### A module as a WebAssembly component
 
@@ -1953,7 +1953,7 @@ A module built with the module kit may be compiled to a WebAssembly component an
 - **Logs.** A component's own log lines go to the host process's console, once per instance, not to a connection's log.
 - **In `listen-fire`.** Compiled code is kept under `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere; a cache that cannot be used is compiled past. The light build (no WebAssembly) refuses a component with "this build of listen-fire has no WebAssembly support".
 - **In Node.** Loading a component needs Node 24.20 or later (older Node is refused by name) and two optional peers of `module-kit`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`; without them the load is refused with that command. Requests go out through the embedder's own `ctx.fetch` on its main thread. That `ctx.fetch` must honour `redirect: 'manual'`: an answer it reached by following a redirect is refused by name. There is no per-call deadline: a component that loops forever freezes the embedder, as an in-process TypeScript module would.
-- **Not lent yet.** `listen-fire` refuses, by name, a component whose manifest declares limits counted per provider request (`hostLimits`), and an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). Node passes `hostLimits` on to the embedder, which counts them as it does for any module. In Node, a write of an attachment through a component is refused, since the Node host exposes no stored file at a URL, and a component that keeps state (`lf.capabilities` `["state"]`) cannot run.
+- **Not lent yet.** `listen-fire` refuses, by name, a component whose manifest declares limits counted per provider request (`hostLimits`), and an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). Node passes `hostLimits` on to the embedder, which counts them as it does for any module. In Node, a write of an attachment through a component is refused, since the Node host exposes no stored file at a URL.
 
 ## Paging
 

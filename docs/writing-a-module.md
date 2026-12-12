@@ -323,17 +323,19 @@ Then use `ctx.kv` in your functions:
 
 ```ts
 const after = await ctx.kv.get('cursor');            // undefined when the key is unset
-await ctx.kv.set('cursor', { page: 3 });             // any JSON value
+await ctx.kv.set('cursor', { page: 3 });             // any JSON value (undefined is stored as null)
 await ctx.kv.delete('old');
 const seen = await ctx.kv.list('seen:');             // [{ key, value }], in the order the keys were first written
 const won = await ctx.kv.compareAndSet('lock', undefined, 'mine'); // writes only when 'lock' is still unset, and says whether it did
 ```
 
+- `"state"` is the one name the kit builds. Another name, a repeated name, or more than one name stops the build with a message that says which.
 - `compareAndSet(key, expected, value)` writes only when the key holds `expected` (`undefined` means unset), compared as JSON values. Of two calls that read the same value, one wins.
 - A key is 1 to 512 bytes. A value is at most 256 KiB of JSON, nested at most 128 levels. One credential's state for your module holds 10,000 keys and 16 MiB. One call makes at most 1,000 writes. [module-state.md](contracts/module-state.md#limits) has every limit, and the refusal text each one gives.
-- State is lent while a call reads or writes records. A call that checks an inbound request, a replayed delivery, a subscription or a poll has none, and `listen-fire check` lends reading only.
+- A call gets state while it reads or writes records. A call that checks an inbound request, a replayed delivery, a subscription or a poll has none, and `listen-fire check` gives reading only.
 - Values are stored as you give them, not encrypted, and anyone who can read the project's database or run `listen-fire modules state list` can read them. Keep tokens in the credential, never in state.
-- The module kit's Node loader (`serve-module` and `@listen-fire/embed`) cannot run a module that keeps state yet. Test it with `listen-fire modules test`.
+- `listen-fire` is the host that runs a module that keeps state today. Test it with `listen-fire modules test`. `serve-module` keeps a served module's `ctx.kv` in files, apart from this state.
+- Removing or updating a module leaves its state where it is, so a new version reads what the old one wrote. `listen-fire modules state delete <id>` removes it, and so does deleting the credential. Signing in again with `listen-fire credential update <name>` deletes a credential's state too, unless you add `--no-reauthorize`.
 - To start a test with state already in place, give `lf.kit` a `state` object: `"lf": { "kit": { "state": { "cursor": { "page": 3 } } } }`. `modules test` writes the keys, in sorted order, before the programs run.
 
 ## Publish it
