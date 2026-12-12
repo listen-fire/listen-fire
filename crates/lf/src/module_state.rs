@@ -132,10 +132,24 @@ impl ModuleStateStore {
                 db.execute_batch(SQLITE_SCHEMA).map_err(sqlite_failed)?;
                 Backend::Sqlite(Mutex::new(db))
             }
-            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant, Mode::Write)?,
+            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant, Mode::Write)?.ok_or_else(no_tables)?,
             StoreSpec::Module { name, .. } => return Err(format!("the store module \"{name}\" keeps no module state")),
         };
         Ok(ModuleStateStore { backend, limits, reads_only: false })
+    }
+
+    /// As `open`, for a command that deletes: none when the database holds no
+    /// module state tables (a SQLite file nobody wrote, a Postgres schema not
+    /// migrated to them), since then it holds no state to delete. A database
+    /// that cannot be reached is still an error.
+    pub fn open_to_delete(spec: &StoreSpec) -> Result<Option<ModuleStateStore>, String> {
+        match spec {
+            StoreSpec::Sqlite(path) if !path.exists() => Ok(None),
+            StoreSpec::Sqlite(_) | StoreSpec::Module { .. } => ModuleStateStore::open(spec).map(Some),
+            StoreSpec::Postgres { url, tenant } => {
+                Ok(Self::connect_postgres(url, tenant, Mode::Write)?.map(|backend| ModuleStateStore { backend, limits: Limits::default(), reads_only: false }))
+            }
+        }
     }
 
     /// As `open`, but for a command that only looks: a SQLite file that does
@@ -154,7 +168,7 @@ impl ModuleStateStore {
                     .is_some();
                 if present { Backend::Sqlite(Mutex::new(db)) } else { Backend::Nothing }
             }
-            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant, Mode::Read)?,
+            StoreSpec::Postgres { url, tenant } => Self::connect_postgres(url, tenant, Mode::Read)?.ok_or_else(no_tables)?,
             StoreSpec::Module { .. } => return ModuleStateStore::open(spec),
         };
         Ok(ModuleStateStore { backend, limits: Limits::default(), reads_only: true })
@@ -165,7 +179,8 @@ impl ModuleStateStore {
     }
 
     #[cfg(feature = "postgres")]
-    fn connect_postgres(url: &str, tenant: &str, mode: Mode) -> Result<Backend, String> {
+    /// None when the schema has no module state tables yet.
+    fn connect_postgres(url: &str, tenant: &str, mode: Mode) -> Result<Option<Backend>, String> {
         let client = crate::pg_store::connect_client(url).map_err(|e| e.to_string())?;
         // The database refuses a write too, not only this store's own check.
         if let Mode::Read = mode {
@@ -173,14 +188,11 @@ impl ModuleStateStore {
         }
         let present = crate::pg_store::block_on(client.query_opt("select to_regclass('lf.module_state_usage')::text", &[])).map_err(|e| crate::pg_store::failed(e).to_string())?;
         let ready = present.is_some_and(|row| row.get::<_, Option<String>>(0).is_some());
-        if !ready {
-            return Err("this database's lf schema has no module state tables: set the store up with `listen-fire connect @lf/postgres-store` (it creates and migrates the schema)".into());
-        }
-        Ok(Backend::Postgres { client: Mutex::new(client), tenant: tenant.to_string() })
+        Ok(ready.then(|| Backend::Postgres { client: Mutex::new(client), tenant: tenant.to_string() }))
     }
 
     #[cfg(not(feature = "postgres"))]
-    fn connect_postgres(_url: &str, _tenant: &str, _mode: Mode) -> Result<Backend, String> {
+    fn connect_postgres(_url: &str, _tenant: &str, _mode: Mode) -> Result<Option<Backend>, String> {
         Err("this listen-fire was built without the `postgres` feature, so it cannot keep module state in Postgres".into())
     }
 
@@ -525,6 +537,10 @@ impl Rows for NoRows {
 }
 
 const NOTHING_TO_WRITE: &str = "this state file was opened to read only";
+fn no_tables() -> String {
+    "this database's lf schema has no module state tables: set the store up with `listen-fire connect @lf/postgres-store` (it creates and migrates the schema)".into()
+}
+
 const READS_ONLY: &str = "this module state store was opened to read only";
 
 // ── SQLite ─────────────────────────────────────────────────────────────
@@ -992,6 +1008,14 @@ mod tests {
         assert!(store.entries_of("x").unwrap().is_empty());
         assert_eq!(store.delete_state("x").unwrap_err(), "this module state store was opened to read only");
         assert_eq!(store.delete(&a, "k").unwrap_err(), "this module state store was opened to read only");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_state_file_nobody_wrote_has_nothing_to_delete_and_is_not_created() {
+        let spec = temp_spec();
+        let StoreSpec::Sqlite(path) = &spec else { unreachable!() };
+        assert!(ModuleStateStore::open_to_delete(&spec).unwrap().is_none());
         assert!(!path.exists());
     }
 

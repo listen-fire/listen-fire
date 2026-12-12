@@ -208,30 +208,60 @@ pub async fn update_credential(project: &Project, input: UpdateInput<'_>, prompt
     let recorded = if credential.binding == Binding::Legacy { "; its binding is now recorded" } else { "" };
     prompter.print(&format!("updated {name} ({}, credential {}){recorded}", credential.external, declaration.name));
     match replaced_state_id {
-        Some(old) => forget_state(project, &old, name),
+        Some(old) => forget_state(project, Forgetting { name, state_id: &old, credentials }),
         None => Ok(()),
     }
 }
 
+/// The state a credential no longer reaches, and every credential as loaded before the change.
+#[cfg_attr(not(feature = "wasm"), allow(dead_code))]
+struct Forgetting<'a> {
+    name: &'a str,
+    state_id: &'a str,
+    credentials: &'a Credentials,
+}
+
 /// The module state a credential no longer reaches goes with it: an account's state is no use to its next sign-in.
 /// The entry is already changed when this runs, so a failure names what is left and how to remove it.
+/// An entry copied by hand shares its id: the state stays while another entry still reaches it.
 #[cfg(feature = "wasm")]
-fn forget_state(project: &Project, state_id: &str, name: &str) -> Result<(), EntryError> {
+fn forget_state(project: &Project, forgetting: Forgetting<'_>) -> Result<(), EntryError> {
     use crate::backend::StoreSpec;
-    let left = |why: String| EntryError::from(format!("{name}'s module state {state_id} could not be deleted ({why}): listen-fire modules state delete {state_id}"));
-    let spec = StoreSpec::of_command(None, project, None, &process_env()).map_err(left)?;
+    if held_elsewhere(&forgetting) {
+        return Ok(());
+    }
+    let spec = StoreSpec::of_command(None, project, None, &process_env()).map_err(|why| left_behind(&forgetting, why))?;
     match &spec {
-        // A store module keeps no module state, and a database nobody wrote has none to delete.
+        // A store module keeps no module state.
         StoreSpec::Module { .. } => Ok(()),
-        StoreSpec::Sqlite(path) if !path.exists() => Ok(()),
-        StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. } => {
-            crate::module_state::ModuleStateStore::open(&spec).and_then(|store| store.delete_state(state_id)).map(|_| ()).map_err(left)
-        }
+        StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. } => forget_in(crate::module_state::ModuleStateStore::open_to_delete(&spec), &forgetting),
     }
 }
 
+/// A database with no module state tables holds no state, so there is nothing to delete; one
+/// that cannot be reached leaves the state behind, and the person is told how to remove it.
+#[cfg(feature = "wasm")]
+fn forget_in(opened: Result<Option<crate::module_state::ModuleStateStore>, String>, forgetting: &Forgetting<'_>) -> Result<(), EntryError> {
+    match opened {
+        Ok(None) => Ok(()),
+        Ok(Some(store)) => store.delete_state(forgetting.state_id).map(drop).map_err(|why| left_behind(forgetting, why)),
+        Err(why) => Err(left_behind(forgetting, why)),
+    }
+}
+
+#[cfg(feature = "wasm")]
+fn left_behind(forgetting: &Forgetting<'_>, why: String) -> EntryError {
+    let Forgetting { name, state_id, .. } = forgetting;
+    EntryError::from(format!("{name}'s module state {state_id} could not be deleted ({why}): listen-fire modules state delete {state_id}"))
+}
+
+#[cfg(feature = "wasm")]
+fn held_elsewhere(forgetting: &Forgetting<'_>) -> bool {
+    forgetting.credentials.iter().any(|credential| credential.name != forgetting.name && credential.state_id() == Some(forgetting.state_id))
+}
+
 #[cfg(not(feature = "wasm"))]
-fn forget_state(_project: &Project, _state_id: &str, _name: &str) -> Result<(), EntryError> {
+fn forget_state(_project: &Project, _forgetting: Forgetting<'_>) -> Result<(), EntryError> {
     Ok(())
 }
 
@@ -260,7 +290,7 @@ pub async fn delete_credential(project: &Project, name: &str, prompter: &mut Pro
     secrets.store().delete(name).await?;
     prompter.print(&format!("deleted {name} ({})", credential.external));
     match credential.state_id() {
-        Some(id) => forget_state(project, id, name),
+        Some(id) => forget_state(project, Forgetting { name, state_id: id, credentials: secrets.credentials() }),
         None => Ok(()),
     }
 }
@@ -711,6 +741,34 @@ mod tests {
     fn an_installed_component_that_answers_with_plugins_is_told_to_import_its_package_not_to_connect() {
         let running = crate::externals::tests::dictionary_started_as_installed();
         assert_eq!(plugin_package(&running.external, &running.manifest_answer).as_deref(), Some("@acme/dictionary"));
+    }
+
+    #[cfg(feature = "wasm")]
+    fn entry(name: &str, state_id: &str) -> Credential {
+        let fields = std::collections::BTreeMap::from([(STATE_ID_FIELD.to_string(), state_id.to_string())]);
+        Credential { name: name.into(), external: "keeper".into(), binding: Binding::Credential("token".into()), fields, origin: Default::default() }
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_state_another_entry_still_holds_is_kept() {
+        let credentials = vec![entry("k1", "shared"), entry("k1_copy", "shared"), entry("k2", "own")];
+        assert!(held_elsewhere(&Forgetting { name: "k1", state_id: "shared", credentials: &credentials }));
+        assert!(!held_elsewhere(&Forgetting { name: "k2", state_id: "own", credentials: &credentials }));
+        let alone = vec![entry("k1", "shared")];
+        assert!(!held_elsewhere(&Forgetting { name: "k1", state_id: "shared", credentials: &alone }));
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_database_without_module_state_tables_has_nothing_to_delete_and_one_unreached_names_the_remedy() {
+        let credentials = Vec::new();
+        let forgetting = Forgetting { name: "k1", state_id: "9b1f", credentials: &credentials };
+        assert!(forget_in(Ok(None), &forgetting).is_ok());
+        match forget_in(Err("connection refused".into()), &forgetting) {
+            Err(EntryError::Failed(message)) => assert_eq!(message, "k1's module state 9b1f could not be deleted (connection refused): listen-fire modules state delete 9b1f"),
+            _ => panic!("an unreached database was not an error"),
+        }
     }
 
     #[test]
