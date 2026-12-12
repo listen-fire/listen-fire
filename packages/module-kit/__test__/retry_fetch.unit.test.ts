@@ -388,3 +388,69 @@ test('a write refused 429 until spent keeps its status as a field', async () => 
   expect(error).toBeInstanceOf(WriteNotAppliedError);
   expect(error).toMatchObject({ status: 429 });
 });
+
+describe('a wait the vendor states in the answer, read by the module', () => {
+  const statedInBody = async (answer: Response): Promise<number | undefined> => {
+    const body: unknown = await answer.json();
+    const value = typeof body === 'object' && body !== null ? Reflect.get(body, 'retryAfter') : undefined;
+    return typeof value === 'number' ? value : undefined;
+  };
+
+  test('a 429 whose body states 5 seconds and has no header waits 5 seconds with the option, and the default without it', async () => {
+    const withOption = clock();
+    await retryingFetch(script([{ status: 429, body: '{"retryAfter":5}' }, { status: 200 }]).impl, { ...withOption, askedWaitSeconds: statedInBody })(URL_);
+    expect(withOption.waits).toEqual([5000]);
+
+    const without = clock();
+    await retryingFetch(script([{ status: 429, body: '{"retryAfter":5}' }, { status: 200 }]).impl, { ...without, baseDelayMs: 100 })(URL_);
+    expect(without.waits).toEqual([100]);
+
+    const penalty = clock();
+    await retryingFetch(script([{ status: 429, body: '{"retryAfter":5}' }, { status: 200 }]).impl, { ...penalty, rateLimitWaitMs: 2000 })(URL_);
+    expect(penalty.waits).toEqual([2000]);
+  });
+
+  test('a Retry-After header wins, and the function is not asked', async () => {
+    const asked: Response[] = [];
+    const c = clock();
+    await retryingFetch(script([{ status: 429, retryAfter: '3', body: '{"retryAfter":5}' }, { status: 200 }]).impl, { ...c, askedWaitSeconds: async (answer) => (asked.push(answer), 5) })(URL_);
+    expect(c.waits).toEqual([3000]);
+    expect(asked).toEqual([]);
+  });
+
+  test('the stated wait gets the header\'s clamps and its budget', async () => {
+    const short = clock();
+    await retryingFetch(script([{ status: 429, body: '{"retryAfter":0}' }, { status: 200 }]).impl, { ...short, askedWaitSeconds: statedInBody })(URL_);
+    expect(short.waits).toEqual([1000]);
+
+    const { impl, sent } = script([{ status: 429, body: '{"retryAfter":60}' }]);
+    const error = await retryingFetch(impl, { ...clock(), budgetMs: 10_000, askedWaitSeconds: statedInBody })(URL_).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RetriesExhaustedError);
+    expect((error as Error).message).toMatch(/HTTP 429 .*asked to wait 60s.*budget of 10s/);
+    expect(sent).toHaveLength(1);
+  });
+
+  test('a body the function cannot read answers nothing and does not fail the call', async () => {
+    for (const ask of [statedInBody, async () => { throw new Error('unreadable'); }, () => undefined, () => Number.NaN]) {
+      const c = clock();
+      const response = await retryingFetch(script([{ status: 429, body: 'not json' }, { status: 200 }]).impl, { ...c, baseDelayMs: 100, askedWaitSeconds: ask })(URL_);
+      expect(response.status).toBe(200);
+      expect(c.waits).toEqual([100]);
+    }
+  });
+
+  test('the caller still reads the final answer\'s body, and a failed one names it', async () => {
+    const c = clock();
+    const ok = await retryingFetch(script([{ status: 429, body: '{"retryAfter":2}' }, { status: 200, body: 'the data' }]).impl, { ...c, askedWaitSeconds: statedInBody })(URL_);
+    expect(await ok.text()).toBe('the data');
+
+    const error = await retryingFetch(script([{ status: 429, body: '{"retryAfter":1}' }, { status: 429, body: '{"retryAfter":1,"error":"slow down"}' }]).impl, { ...clock(), attempts: 2, askedWaitSeconds: statedInBody })(URL_).catch((e: unknown) => e);
+    expect((error as Error).message).toBe('HTTP 429 after 2 attempts (waited 1.0s): {"retryAfter":1,"error":"slow down"}');
+  });
+
+  test('a 503 is read too, a 500 is not', async () => {
+    const c = clock();
+    await retryingFetch(script([{ status: 503, body: '{"retryAfter":4}' }, { status: 500, body: '{"retryAfter":9}' }, { status: 200 }]).impl, { ...c, baseDelayMs: 100, askedWaitSeconds: statedInBody })(URL_);
+    expect(c.waits).toEqual([4000, 200]);
+  });
+});

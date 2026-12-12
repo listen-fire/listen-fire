@@ -2,7 +2,8 @@
 // a 429, a 5xx (not 501) or a network error; every other status returns to the
 // caller as it is. The wait before a retry is exponential with full jitter,
 // or, on a 429 or 503, as long as the server's Retry-After asked (seconds or
-// an HTTP date, `vendorWaitMs`). Attempts and total waiting are both capped so
+// an HTTP date, `vendorWaitMs`), or as long as the module's `askedWaitSeconds`
+// reads from the answer when the vendor states it elsewhere. Attempts and total waiting are both capped so
 // a run is never stalled past the call that holds it; past either, the error
 // says which status, how many attempts and how long was waited.
 //
@@ -65,6 +66,15 @@ export interface RetryFetchOptions {
    *  that documents a fixed penalty instead (Airtable: 30 s). Default: the
    *  exponential wait any other transient failure gets. */
   rateLimitWaitMs?: number;
+  /** For a vendor that states how long to wait somewhere other than the
+   *  `Retry-After` header (a field in the answer's body). Asked of a 429 or a
+   *  503 that has no `Retry-After`, and handed a copy of the answer, so reading
+   *  its body leaves the caller's to read. Answer the wait in seconds, or
+   *  nothing when the answer does not say: the wait is then the same as with no
+   *  function. A wait you answer is used as a `Retry-After` of that many seconds
+   *  would be: at least 1 s, at most 120 s, and a wait past the budget fails the
+   *  call at once. A function that throws answers nothing. */
+  askedWaitSeconds?: (answer: Response) => number | undefined | Promise<number | undefined>;
   /** The most all waiting may add up to; a Retry-After past what is left
    *  fails at once rather than waiting. Default: 20000. */
   budgetMs?: number;
@@ -251,6 +261,22 @@ function transient(status: number): boolean {
   return status === 429 || (status >= 500 && status !== 501);
 }
 
+/** The module's own reading of a wait the vendor stated outside `Retry-After`, put through the header's parser so it gets the header's clamps. */
+async function statedWaitMs(response: Response, read: RetryFetchOptions['askedWaitSeconds'], at: number): Promise<number | undefined> {
+  if (read === undefined) return undefined;
+  // A response from a WebAssembly component has no `clone`, and its body can be read again as it is.
+  const answer = typeof Reflect.get(response, 'clone') === 'function' ? response.clone() : response;
+  try {
+    const stated = await read(answer);
+    return stated === undefined ? undefined : vendorWaitMs({ headers: { 'retry-after': String(stated) } }, at);
+  } catch {
+    return undefined;
+  } finally {
+    // Let this half of the copied body go without waiting: a half's cancel settles only once the other half is let go too, and the caller does that.
+    if (answer !== response) void answer.body?.cancel().catch(() => undefined);
+  }
+}
+
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
 
 export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOptions = {}): typeof fetch {
@@ -276,7 +302,8 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
       try {
         response = await fetchImpl(input, init);
         if (!transient(response.status)) return response;
-        const asked = response.status === 429 || response.status === 503 ? vendorWaitMs(response, now()) : undefined;
+        const rateLimited = response.status === 429 || response.status === 503;
+        const asked = !rateLimited ? undefined : (vendorWaitMs(response, now()) ?? (await statedWaitMs(response, options.askedWaitSeconds, now())));
         failure = { kind: 'status', status: response.status, ...(asked === undefined ? {} : { retryAfterMs: asked }) };
       } catch (error) {
         if (typeof error === 'object' && error !== null && Reflect.get(error, 'name') === 'AbortError') throw error;
