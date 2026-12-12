@@ -543,7 +543,23 @@ pub fn spell_among<'s>(expr: &Expression, alias: Option<&str>, landing: Option<&
             let args: Vec<String> = args.iter().map(|a| spell(a, alias)).collect();
             format!("{}({})", movement_parser::surface::table::spell(fn_), args.join(", "))
         }
-        Expression::Field { expression, field, optional } => format!("{}{}{}", spell(expression, alias), if *optional { "?." } else { "." }, spell_name(field)),
+        Expression::Conditional { condition, then, else_ } => {
+            let arm = |e: &Expression| match e {
+                Expression::Conditional { .. } => format!("({})", spell(e, alias)),
+                _ => spell(e, alias),
+            };
+            format!("{} ? {} : {}", arm(condition), arm(then), arm(else_))
+        }
+        // Only a name or another field read can head a read bare; any other value
+        // written bare would take the field into its own last operand.
+        Expression::Field { expression, field, optional } => {
+            let head = spell(expression, alias);
+            let head = match &**expression {
+                Expression::Property { .. } | Expression::EdgeProperty { .. } | Expression::AliasRef { .. } | Expression::Field { .. } => head,
+                _ => format!("({head})"),
+            };
+            format!("{head}{}{}", if *optional { "?." } else { "." }, spell_name(field))
+        }
         _ => "…".to_string(),
     }
 }

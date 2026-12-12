@@ -905,3 +905,17 @@ describe('SORT orders a collection already in hand', () => {
     }
   });
 });
+
+describe('a field read off a parenthesised value keeps its parentheses when printed', () => {
+  it.each([
+    ['(a ?? b).Name', '(COALESCE(a, b)).Name'],
+    ['(a ?? b)?.Name', '(COALESCE(a, b))?.Name'],
+    ['(cond ? a : b).Name', '(IF cond THEN a ELSE b END).Name'],
+    ['(f(x)).Name', '(F(x)).Name'],
+  ])('%s', (source, printed) => {
+    const tree = parseMovementExpression(source);
+    const text = serialize(tree, (id) => id);
+    expect(text).toBe(printed);
+    expect(parseMovementExpression(text)).toEqual(tree);
+  });
+});

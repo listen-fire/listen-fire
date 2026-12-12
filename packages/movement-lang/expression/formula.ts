@@ -353,7 +353,11 @@ export function serialize(
       return `AT(${ser(expr.expression)}, ${ser(expr.index)})`;
     }
     case 'field': {
-      return `${ser(expr.expression)}${expr.optional === true ? '?.' : '.'}${quoteName(expr.field)}`;
+      // Only a name or another field read can head a chain bare; any other
+      // value read bare would take the field into its own last operand.
+      const bare = expr.expression.type === 'property' || expr.expression.type === 'field';
+      const head = ser(expr.expression);
+      return `${bare ? head : `(${head})`}${expr.optional === true ? '?.' : '.'}${quoteName(expr.field)}`;
     }
   }
 

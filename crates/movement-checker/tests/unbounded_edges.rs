@@ -524,3 +524,11 @@ fn a_record_s_field_in_its_own_list_field_is_one_test_to_the_gate() {
     let retired: Vec<String> = check("  xs = gmail-[m:Messages WHERE m.Subject IN m.Tags]->\n").into_iter().filter(|d| d.starts_with("MOV_V5_SPELLING")).collect();
     assert_eq!(retired, ["MOV_V5_SPELLING 2:32-2:51 the retired spelling `IN` is written `List.includes(xs, v)` for a list"]);
 }
+
+/// A field read off a conditional is written out, not elided, in the text a
+/// message shows for a filter.
+#[test]
+fn a_field_read_off_a_conditional_is_written_with_its_parentheses() {
+    let read = movement_checker::slots::expression_of_text("(c ? a : b).Name").unwrap();
+    assert_eq!(spell(&read, Some("m")), "(c ? a : b).Name");
+}
