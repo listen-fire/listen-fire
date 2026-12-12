@@ -15,15 +15,13 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap};
+use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap, check_key, check_value_size};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::backend::StoreSpec;
 
-const MAX_KEY_BYTES: usize = 512;
-const MAX_VALUE_BYTES: usize = 262_144;
 /// A page stops after the entry that passes this many bytes.
 const PAGE_BYTES: usize = 1_048_576;
 /// Rows read from the database at a time while a page fills.
@@ -339,17 +337,8 @@ fn entry_bytes(key: &str, value: &str) -> i64 {
     i64::try_from(key.len() + value.len()).unwrap_or(i64::MAX)
 }
 
-fn check_key(key: &str) -> Result<(), String> {
-    match key.len() {
-        1..=MAX_KEY_BYTES => Ok(()),
-        n => Err(format!("a module state key is 1 to {MAX_KEY_BYTES} bytes; this one is {n}")),
-    }
-}
-
 fn check_value(key: &str, value: &str) -> Result<(), String> {
-    if value.len() > MAX_VALUE_BYTES {
-        return Err(format!("the value of \"{key}\" is {} bytes; a module state value may be at most {MAX_VALUE_BYTES} bytes", value.len()));
-    }
+    check_value_size(key, value)?;
     match parse(value) {
         Ok(_) => Ok(()),
         Err(Unreadable::TooDeep) => Err(format!("the value of \"{key}\" is nested more than {MAX_DEPTH} levels deep; a module state value may nest at most {MAX_DEPTH}")),

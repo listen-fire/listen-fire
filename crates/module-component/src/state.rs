@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::Semaphore;
 use wasmtime::component::{Accessor, Component, ComponentType, Lift, Linker, Lower, Resource, ResourceType};
 use wasmtime::Engine;
 
@@ -18,6 +19,22 @@ use super::{ComponentError, Guest};
 /// The most writes (`set`, `delete`, `compare-and-set`, counted whether or
 /// not they wrote) one call may make.
 pub const WRITES_PER_CALL: u32 = 1000;
+/// The most reads (`get` and `entries`) one call may make.
+pub const READS_PER_CALL: u32 = 10_000;
+/// The most store calls of one handle under way at once; the next waits its
+/// turn. After a call's time limit, at most this many of its store calls can
+/// still run.
+pub const IN_FLIGHT_PER_CALL: usize = 16;
+/// The most module state calls on the runtime's blocking pool at once, in the
+/// whole process: the same pool does DNS lookups and file calls, which module
+/// state must never be able to fill.
+pub const BLOCKING_AT_ONCE: usize = 4;
+pub const KEY_BYTES: usize = 512;
+pub const VALUE_BYTES: usize = 262_144;
+/// A cursor the store gives is the decimal text of a place number.
+pub const CURSOR_BYTES: usize = 64;
+
+static BLOCKING: Semaphore = Semaphore::const_new(BLOCKING_AT_ONCE);
 
 pub(crate) const CALL_SCOPE: &str = "lf:module/call-scope@0.1.0";
 pub(crate) const SCOPED_ADAPTER: &str = "lf:module/scoped-adapter@0.1.0";
@@ -138,6 +155,8 @@ pub(crate) struct CallCtx;
 struct OpenCall {
     lending: Lending,
     writes: AtomicU32,
+    reads: AtomicU32,
+    in_flight: Arc<Semaphore>,
 }
 
 /// The handles of one instance's calls in flight, by number.
@@ -155,7 +174,8 @@ impl Handles {
     pub(crate) fn open(self: &Arc<Self>, lending: Lending) -> Option<Opened> {
         let given = self.given.try_update(Ordering::Relaxed, Ordering::Relaxed, |given| given.checked_add(1)).ok()?;
         let rep = given + 1;
-        self.lock().insert(rep, Arc::new(OpenCall { lending, writes: AtomicU32::new(0) }));
+        let open = OpenCall { lending, writes: AtomicU32::new(0), reads: AtomicU32::new(0), in_flight: Arc::new(Semaphore::new(IN_FLIGHT_PER_CALL)) };
+        self.lock().insert(rep, Arc::new(open));
         Some(Opened { handles: self.clone(), rep })
     }
 
@@ -192,22 +212,16 @@ enum Use {
     Write,
 }
 
-impl StatePlace {
-    /// `work` on the runtime's blocking pool: a slow store delays only the
-    /// call that asked, never the thread every module runs on.
-    async fn run<R: Send + 'static>(self, work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, String> + Send + 'static) -> Result<R, String> {
-        let StatePlace { store, at } = self;
-        tokio::task::spawn_blocking(move || work(store.as_ref(), &at))
-            .await
-            .unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
-    }
-}
-
 impl OpenCall {
     fn place(&self, using: Use) -> Result<StatePlace, String> {
         match (&self.lending.state, using) {
             (StateAccess::Refused(why), Use::Read | Use::Write) => Err(why.clone()),
-            (StateAccess::Read { place, .. } | StateAccess::ReadWrite(place), Use::Read) => Ok(place.clone()),
+            (StateAccess::Read { place, .. } | StateAccess::ReadWrite(place), Use::Read) => {
+                self.reads
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |made| (made < READS_PER_CALL).then_some(made + 1))
+                    .map_err(|_| format!("this call made {READS_PER_CALL} reads of module state, the most one call may"))?;
+                Ok(place.clone())
+            }
             (StateAccess::Read { writes_refused, .. }, Use::Write) => Err(writes_refused.clone()),
             (StateAccess::ReadWrite(place), Use::Write) => {
                 self.writes
@@ -219,10 +233,76 @@ impl OpenCall {
     }
 }
 
-/// Where the handle `this` reaches for `using`, or why it reaches nowhere.
-fn lent(accessor: &Accessor<Guest>, this: &Resource<CallCtx>, using: Use) -> Result<StatePlace, String> {
+/// `work` through the handle `this`, on the runtime's blocking pool (a slow
+/// store delays only the call that asked, never the thread every module runs
+/// on), or why it reaches nowhere. It waits for a turn among its call's store
+/// calls and then among the process's; a call that ended meanwhile is refused.
+async fn through<R: Send + 'static>(
+    accessor: &Accessor<Guest>,
+    this: &Resource<CallCtx>,
+    using: Use,
+    work: impl FnOnce(&dyn StateStore, &StateAt) -> Result<R, String> + Send + 'static,
+) -> Result<R, String> {
     let handles = accessor.with(|mut access| access.get().handles.clone());
-    handles.find(this.rep()).ok_or_else(|| ENDED.to_owned())?.place(using)
+    let rep = this.rep();
+    let (StatePlace { store, at }, in_flight) = {
+        let open = handles.find(rep).ok_or_else(|| ENDED.to_owned())?;
+        (open.place(using)?, open.in_flight.clone())
+    };
+    let ended = || handles.find(rep).is_none();
+    let turn = in_flight.acquire_owned().await.map_err(|_| ENDED.to_owned())?;
+    if ended() {
+        return Err(ENDED.to_owned());
+    }
+    let pool = BLOCKING.acquire().await.map_err(|_| ENDED.to_owned())?;
+    if ended() {
+        return Err(ENDED.to_owned());
+    }
+    // The turns go with the work, not with this future: a call dropped at its
+    // time limit leaves the work running, and it must still count.
+    tokio::task::spawn_blocking(move || {
+        let _turns = (turn, pool);
+        work(store.as_ref(), &at)
+    })
+    .await
+    .unwrap_or_else(|failed| Err(format!("the module state store failed: {failed}")))
+}
+
+/// A key the store would refuse, refused before it is sent anywhere.
+pub fn check_key(key: &str) -> Result<(), String> {
+    match key.len() {
+        1..=KEY_BYTES => Ok(()),
+        n => Err(format!("a module state key is 1 to {KEY_BYTES} bytes; this one is {n}")),
+    }
+}
+
+/// A value too long for the store, refused before it is sent anywhere.
+pub fn check_value_size(key: &str, value: &str) -> Result<(), String> {
+    match value.len() {
+        0..=VALUE_BYTES => Ok(()),
+        n => Err(format!("the value of \"{key}\" is {n} bytes; a module state value may be at most {VALUE_BYTES} bytes")),
+    }
+}
+
+fn check_prefix(prefix: &str) -> Result<(), String> {
+    match prefix.len() {
+        0..=KEY_BYTES => Ok(()),
+        n => Err(format!("a module state prefix is at most {KEY_BYTES} bytes; this one is {n}")),
+    }
+}
+
+fn check_expected(key: &str, expected: Option<&str>) -> Result<(), String> {
+    match expected.map_or(0, str::len) {
+        0..=VALUE_BYTES => Ok(()),
+        n => Err(format!("the expected value of \"{key}\" is {n} bytes; a module state value may be at most {VALUE_BYTES} bytes")),
+    }
+}
+
+fn check_cursor(after: Option<&str>) -> Result<(), String> {
+    match after.map_or(0, str::len) {
+        0..=CURSOR_BYTES => Ok(()),
+        n => Err(format!("a module state cursor is at most {CURSOR_BYTES} bytes; this one is {n}")),
+    }
 }
 
 type Answer<T> = wasmtime::Result<(Result<T, String>,)>;
@@ -235,19 +315,32 @@ pub(crate) fn link(linker: &mut Linker<Guest>) -> wasmtime::Result<()> {
     scope.resource("call-ctx", ResourceType::host::<CallCtx>(), |_, _| Ok(()))?;
     scope.func_wrap_concurrent("[method]call-ctx.get", |accessor: &Accessor<Guest>, (this, key): (Resource<CallCtx>, String)| {
         Box::pin(async move {
-            let answer = async { lent(accessor, &this, Use::Read)?.run(move |store, at| store.get(at, &key)).await }.await;
+            let answer = async {
+                check_key(&key)?;
+                through(accessor, &this, Use::Read, move |store, at| store.get(at, &key)).await
+            }
+            .await;
             Answer::Ok((answer,))
         })
     })?;
     scope.func_wrap_concurrent("[method]call-ctx.set", |accessor: &Accessor<Guest>, (this, key, value): (Resource<CallCtx>, String, String)| {
         Box::pin(async move {
-            let answer = async { lent(accessor, &this, Use::Write)?.run(move |store, at| store.set(at, &key, &value)).await }.await;
+            let answer = async {
+                check_key(&key)?;
+                check_value_size(&key, &value)?;
+                through(accessor, &this, Use::Write, move |store, at| store.set(at, &key, &value)).await
+            }
+            .await;
             Answer::Ok((answer,))
         })
     })?;
     scope.func_wrap_concurrent("[method]call-ctx.delete", |accessor: &Accessor<Guest>, (this, key): (Resource<CallCtx>, String)| {
         Box::pin(async move {
-            let answer = async { lent(accessor, &this, Use::Write)?.run(move |store, at| store.delete(at, &key)).await }.await;
+            let answer = async {
+                check_key(&key)?;
+                through(accessor, &this, Use::Write, move |store, at| store.delete(at, &key)).await
+            }
+            .await;
             Answer::Ok((answer,))
         })
     })?;
@@ -255,7 +348,12 @@ pub(crate) fn link(linker: &mut Linker<Guest>) -> wasmtime::Result<()> {
         "[method]call-ctx.entries",
         |accessor: &Accessor<Guest>, (this, prefix, after): (Resource<CallCtx>, String, Option<String>)| {
             Box::pin(async move {
-                let answer = async { lent(accessor, &this, Use::Read)?.run(move |store, at| store.entries(at, &prefix, after.as_deref())).await }.await;
+                let answer = async {
+                    check_prefix(&prefix)?;
+                    check_cursor(after.as_deref())?;
+                    through(accessor, &this, Use::Read, move |store, at| store.entries(at, &prefix, after.as_deref())).await
+                }
+                .await;
                 Answer::Ok((answer,))
             })
         },
@@ -265,9 +363,10 @@ pub(crate) fn link(linker: &mut Linker<Guest>) -> wasmtime::Result<()> {
         |accessor: &Accessor<Guest>, (this, key, expected, value): (Resource<CallCtx>, String, Option<String>, String)| {
             Box::pin(async move {
                 let answer = async {
-                    lent(accessor, &this, Use::Write)?
-                        .run(move |store, at| store.compare_and_set(at, Swap { key: &key, expected: expected.as_deref(), value: &value }))
-                        .await
+                    check_key(&key)?;
+                    check_expected(&key, expected.as_deref())?;
+                    check_value_size(&key, &value)?;
+                    through(accessor, &this, Use::Write, move |store, at| store.compare_and_set(at, Swap { key: &key, expected: expected.as_deref(), value: &value })).await
                 }
                 .await;
                 Answer::Ok((answer,))

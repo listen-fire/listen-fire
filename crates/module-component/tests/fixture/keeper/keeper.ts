@@ -8,6 +8,10 @@
 // - `set-get` `key` `value` `pauseMs`: sets, waits, reads back;
 // - `writes` `n`: sets `w/0`… one after another, answered `wrote <count>` and
 //   the first refusal;
+// - `reads` `n`: gets `r/0`… one after another, answered `read <count>` and the
+//   first refusal;
+// - `at-once` `n` `key`: starts `n` gets of `key` together, answered each
+//   answer in order, joined by `,`;
 // - `late-set` `key` `afterMs` `answerAfterMs`: answers after `answerAfterMs`
 //   (at once by default), sets `key` after `afterMs` and logs how that went;
 // - `keep`: keeps the handle past its call; `use-kept`: uses the kept handle;
@@ -62,6 +66,16 @@ export const scopedAdapter = {
         }
         return `wrote ${n}`;
       }
+      case 'reads': {
+        const n = asked.n ?? 0;
+        for (let i = 0; i < n; i++) {
+          const got = await read(cx, `r/${i}`);
+          if (!got.startsWith('ok')) return `read ${i}|${got}`;
+        }
+        return `read ${n}`;
+      }
+      case 'at-once':
+        return (await Promise.all(Array.from({ length: asked.n ?? 0 }, () => read(cx, key)))).join(',');
       case 'late-set': {
         setTimeout(async () => log('info', `late-set ${key}: ${await attempt(() => cx.set(key, '"late"'))}`), asked.afterMs ?? 0);
         await sleep(asked.answerAfterMs ?? 0);

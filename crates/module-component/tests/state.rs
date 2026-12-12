@@ -50,6 +50,11 @@ struct Memory {
     places: AtomicU64,
     /// How long a `get` holds the thread it runs on.
     slow_get: Option<Duration>,
+    /// How many times any method was called.
+    asked: AtomicU64,
+    /// How many `get`s are under way now, and the most there ever were at once.
+    in_store: AtomicU64,
+    most_in_store: AtomicU64,
 }
 
 impl Memory {
@@ -68,13 +73,18 @@ impl Memory {
 
 impl StateStore for Memory {
     fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let now = self.in_store.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_in_store.fetch_max(now, Ordering::SeqCst);
         if let Some(slow) = self.slow_get {
             std::thread::sleep(slow);
         }
+        self.in_store.fetch_sub(1, Ordering::SeqCst);
         Ok(self.kept.lock().unwrap().get(&(at.clone(), key.to_owned())).map(|(_, value)| value.clone()))
     }
 
     fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), String> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         let place = self.places.fetch_add(1, Ordering::Relaxed);
         let mut kept = self.kept.lock().unwrap();
         let entry = kept.entry((at.clone(), key.to_owned())).or_insert((place, String::new()));
@@ -83,11 +93,13 @@ impl StateStore for Memory {
     }
 
     fn delete(&self, at: &StateAt, key: &str) -> Result<(), String> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         self.kept.lock().unwrap().remove(&(at.clone(), key.to_owned()));
         Ok(())
     }
 
     fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
         let after: Option<u64> = after.map(|after| after.parse().map_err(|_| format!("{after:?} is not a cursor"))).transpose()?;
         let kept = self.kept.lock().unwrap();
         let mut found: Vec<_> = kept
@@ -284,5 +296,75 @@ fn a_kept_handle_meets_the_hosts_check_and_never_reaches_a_later_calls_state() {
         assert_eq!(call(&module, r#"{"op":"use-kept"}"#, Lending::refusing("none")).await.unwrap(), refused);
         assert_eq!(third.await.unwrap().unwrap(), r#"ok|ok:"value of three""#);
         assert_eq!(store.held(), vec![("three".into(), "k".into(), r#""value of three""#.into())]);
+    });
+}
+
+#[test]
+fn an_oversize_key_or_value_is_refused_before_the_store_is_asked() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(loading());
+        let key = "k".repeat(513);
+        let get = format!(r#"{{"op":"get","key":"{key}"}}"#);
+        assert_eq!(call(&module, &get, read_write(&store, "o")).await.unwrap(), "err:a module state key is 1 to 512 bytes; this one is 513");
+        // A JSON text of 262,145 bytes: the quotes and 262,143 letters.
+        let value = format!(r#"\"{}\""#, "v".repeat(262_143));
+        let set = format!(r#"{{"op":"set","key":"big","value":"{value}"}}"#);
+        assert_eq!(
+            call(&module, &set, read_write(&store, "o")).await.unwrap(),
+            "err:the value of \"big\" is 262145 bytes; a module state value may be at most 262144 bytes"
+        );
+        let swap = format!(r#"{{"op":"cas","key":"big","expected":"{value}","value":"1"}}"#);
+        assert_eq!(
+            call(&module, &swap, read_write(&store, "o")).await.unwrap(),
+            "err:the expected value of \"big\" is 262145 bytes; a module state value may be at most 262144 bytes"
+        );
+        assert_eq!(store.asked.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
+fn a_call_may_make_ten_thousand_reads_and_no_more() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(loading());
+        let answer = call(&module, r#"{"op":"reads","n":10001}"#, read_write(&store, "r")).await.unwrap();
+        assert_eq!(answer, "read 10000|err:this call made 10000 reads of module state, the most one call may");
+        assert_eq!(store.asked.load(Ordering::SeqCst), 10_000);
+    });
+}
+
+#[test]
+fn forty_reads_started_at_once_take_turns_in_the_store() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let slow = Arc::new(Memory::slow(Duration::from_millis(50)));
+        let module = keeper(loading());
+        let answer = call(&module, r#"{"op":"at-once","n":40,"key":"k"}"#, read_write(&slow, "a")).await.unwrap();
+        assert_eq!(answer, vec!["ok:(unset)"; 40].join(","));
+        assert_eq!(slow.asked.load(Ordering::SeqCst), 40);
+        let most = slow.most_in_store.load(Ordering::SeqCst);
+        assert!(most > 1, "the reads never overlapped, so nothing here waited its turn");
+        assert!(most <= module_component::IN_FLIGHT_PER_CALL as u64, "{most} in the store at once");
+        // The process's own cap on module state calls in the blocking pool is the lower one.
+        assert!(most <= module_component::BLOCKING_AT_ONCE as u64, "{most} in the store at once");
+    });
+}
+
+#[test]
+fn reads_waiting_their_turn_when_the_call_ends_never_reach_the_store() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let slow = Arc::new(Memory::slow(Duration::from_millis(1500)));
+        let module = keeper(Loading { call_deadline: Duration::from_secs(1), ..loading() });
+        let at_once = r#"{"op":"at-once","n":40,"key":"k"}"#;
+        assert_eq!(call(&module, at_once, read_write(&slow, "t")).await, Err(ComponentError::TimedOut(Duration::from_secs(1))));
+        // Long enough for every read that had begun to end, and for any that waited to be let in.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let asked = slow.asked.load(Ordering::SeqCst);
+        assert!(asked <= module_component::IN_FLIGHT_PER_CALL as u64, "{asked} reads reached the store after the call ended");
+        assert_eq!(slow.in_store.load(Ordering::SeqCst), 0);
     });
 }
