@@ -64,6 +64,10 @@ fn stopped() -> ComponentError {
     ComponentError::Crashed("the module's thread stopped before it answered".to_owned())
 }
 
+fn failed_inside() -> String {
+    "the call failed inside listen-fire; the module is still kept".to_owned()
+}
+
 impl KeptModule {
     /// Compiles on the module's own thread and answers once it is compiled, or why not.
     pub fn start(keeping: Keeping<'_>) -> Result<Arc<KeptModule>, String> {
@@ -166,7 +170,13 @@ fn keep(kept: Kept) {
         while let Some(Job { envelope, reply }) = queue.recv().await {
             let module = module.clone();
             tokio::task::spawn_local(async move {
-                let answered = module.call_role(envelope.as_bytes()).await;
+                // A panic in the call's own task is caught by the task set; the thread and the module carry on.
+                let call = tokio::task::spawn_local(async move { module.call_role(envelope.as_bytes()).await });
+                let answered = match call.await {
+                    Ok(answered) => answered,
+                    Err(task) if task.is_panic() => Err(ComponentError::Crashed(failed_inside())),
+                    Err(_) => Err(stopped()),
+                };
                 reply.send(answered.and_then(|answer| String::from_utf8(answer).map_err(|e| ComponentError::Crashed(format!("the answer is not UTF-8: {e}")))));
             });
         }
@@ -277,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spin_is_stopped_at_the_roles_deadline_without_holding_the_other_calls_or_the_callers() {
+    fn a_spin_stops_at_the_deadline_and_a_call_sent_meanwhile_waits_for_that_then_fails_with_it() {
         let kept = kept_with(&SHORT);
         kept.call_blocking(asking("limiter.acquire", "{}")).unwrap();
         let spinning = {
@@ -287,12 +297,23 @@ mod tests {
                 (kept.call_blocking(asking("probe.spin", "{}")), started.elapsed())
             })
         };
-        // While the guest spins, the thread is given back on every tick: another call is still taken.
         std::thread::sleep(Duration::from_millis(200));
-        let (spun, took) = spinning.join().unwrap();
+        let meanwhile = {
+            let kept = kept.clone();
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                (kept.call_blocking(asking("probe.state", "{}")), started.elapsed())
+            })
+        };
+        let (spun, spun_after) = spinning.join().unwrap();
+        let (second, second_after) = meanwhile.join().unwrap();
+        eprintln!("spin: {spun:?} after {spun_after:?}; second call: {second:?} after {second_after:?}");
         assert_eq!(spun.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
-        assert!(took < Duration::from_secs(3), "stopped after {took:?}");
-        assert_eq!(kept.call_blocking(asking("probe.state", "{}")).unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a fresh instance");
+        assert!(spun_after < Duration::from_secs(3), "stopped after {spun_after:?}");
+        assert!(second.is_err(), "the call sent while the guest spun was not answered by it: {second:?}");
+        assert!(second_after >= Duration::from_millis(500), "the second call was held until the instance was stopped: {second_after:?}");
+        assert!(second_after < Duration::from_secs(3), "and then failed with it: {second_after:?}");
+        assert_eq!(kept.call_blocking(asking("probe.state", "{}")).unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a call after that gets a fresh instance");
     }
 
     #[test]
@@ -339,8 +360,7 @@ mod tests {
         let spun = client.call_text("probe.spin", crate::json::Obj::new()).unwrap_err();
         let own = client.call_text("probe.\u{1b}[2K\u{202e}forged", crate::json::Obj::new()).unwrap_err();
         eprintln!("trapped: {trapped}\nspun: {spun}\nown: {own}");
-        assert!(trapped.starts_with("the limiter module limiter=@acme/probe: probe.trap: "), "{trapped}");
-        assert!(!trapped.chars().any(char::is_control) && trapped.chars().count() < 200, "{trapped:?}");
+        assert_eq!(trapped, "the limiter module limiter=@acme/probe: probe.trap: wasm trap: wasm `unreachable` instruction executed");
         assert_eq!(spun, "the limiter module limiter=@acme/probe: probe.spin: the module did not answer within 1s");
         assert!(own.ends_with(": the probe has no method probe.\\u{1b}[2K\\u{202e}forged"), "{own:?}");
         assert_eq!(client.call_text("limiter.acquire", crate::json::Obj::new()).unwrap().to_json(), r#"{"granted":true,"permit":"p-1"}"#, "a fresh instance after the trap and the spin");

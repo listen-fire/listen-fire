@@ -80,7 +80,7 @@ fn a_trap_fails_the_call_and_the_next_call_gets_a_fresh_instance() {
         ask(&module, "limiter.open", "{}").await.unwrap();
         ask(&module, "limiter.acquire", "{}").await.unwrap();
         let trapped = ask(&module, "probe.trap", "{}").await.unwrap_err();
-        assert!(matches!(trapped, ComponentError::Crashed(_)), "{trapped:?}");
+        assert_eq!(trapped, ComponentError::Crashed("wasm trap: wasm `unreachable` instruction executed".to_owned()), "the reason alone, no backtrace");
         assert_eq!(ask(&module, "probe.state", "{}").await.unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#);
     });
 }

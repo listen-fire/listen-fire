@@ -82,8 +82,9 @@ const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub enum ComponentError {
     /// The component could not be read, compiled, linked or instantiated.
     Load(String),
-    /// The instance failed mid-call: a trap, with wasmtime's whole account
-    /// of it (the guest's backtrace). A crashed module.
+    /// The instance failed mid-call: a trap, as the reason wasmtime gives for
+    /// it ("wasm trap: wasm unreachable instruction executed"), without the
+    /// guest's backtrace. A crashed module.
     Crashed(String),
     /// The call did not answer within its deadline.
     TimedOut(Duration),
@@ -494,7 +495,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let base_url_override = loaded.base_url_override.as_deref();
     let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
         true => ComponentError::TimedOut(deadline),
-        false => ComponentError::Crashed(format!("{trap:?}")),
+        false => ComponentError::Crashed(trap.root_cause().to_string()),
     };
     let run = {
         let owed = owed.clone();
