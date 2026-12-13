@@ -66,6 +66,17 @@ pub struct AddInput<'a> {
 }
 
 pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &mut Prompter) -> Result<(), EntryError> {
+    if let Ok(name) = crate::module_name::ModuleName::parse(input.module)
+        && let Some(role) = name.role
+    {
+        let written = name.written();
+        return Err(match crate::core::builtin_written(&written) {
+            Some(_) => format!("{written} is built into listen-fire and takes no user credential: listen-fire connect {written} sets it up"),
+            None if name.is_builtin() => crate::core::not_found(role, &name.name(), None),
+            None => crate::connect::not_a_part(project, &name)?,
+        }
+        .into());
+    }
     let secrets = Secrets::open(project, &process_env())?;
     let credentials = secrets.credentials();
     let Some(external) = find_external(project, input.module)? else {

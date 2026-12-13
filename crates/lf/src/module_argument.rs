@@ -1,5 +1,5 @@
-//! What a command that takes a module was given: an argument that starts with `@` is a
-//! module's name, and any other argument is the module's folder. `modules test` and
+//! What a command that takes a module was given: an argument that reads as a module's name
+//! (`@scope/name`, or `role=@scope/name`) is a name, and any other argument is the module's folder. `modules test` and
 //! `modules show` both take either, and read a folder here, by `modules publish`'s reader.
 
 use std::path::Path;
@@ -11,7 +11,7 @@ pub enum Given<'a> {
 }
 
 pub fn given(argument: &str) -> Given<'_> {
-    if argument.starts_with('@') { Given::Name(argument) } else { Given::Folder(Path::new(argument)) }
+    if crate::module_name::ModuleName::parse(argument).is_ok() { Given::Name(argument) } else { Given::Folder(Path::new(argument)) }
 }
 
 #[cfg(feature = "kit")]
@@ -75,5 +75,13 @@ mod tests {
         assert_eq!(given("./weather"), Given::Folder(Path::new("./weather")));
         assert_eq!(given("weather"), Given::Folder(Path::new("weather")));
         assert_eq!(given("/work/@acme/weather"), Given::Folder(Path::new("/work/@acme/weather")));
+    }
+
+    #[test]
+    fn a_written_role_form_is_a_name_and_the_same_text_after_a_dot_slash_is_a_folder() {
+        assert_eq!(given("limiter=@lf/postgres"), Given::Name("limiter=@lf/postgres"));
+        assert_eq!(given("store=@builtin/sqlite"), Given::Name("store=@builtin/sqlite"));
+        assert_eq!(given("./limiter=@lf/x"), Given::Folder(Path::new("./limiter=@lf/x")));
+        assert_eq!(given("vision=@lf/x"), Given::Folder(Path::new("vision=@lf/x")));
     }
 }

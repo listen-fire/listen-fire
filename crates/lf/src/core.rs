@@ -194,7 +194,18 @@ pub fn builtin_written(written: &str) -> Option<&'static CoreModule> {
     builtin(name.role?, &name.name())
 }
 
+/// A built in part asked for by its name alone (`@builtin/postgres`), whatever role it fills.
+pub fn builtin_in_any_role(name: &str) -> Option<&'static CoreModule> {
+    BUILTIN.iter().find(|m| m.name == name)
+}
+
 impl CoreModule {
+    /// What a command says when it was given a built in part's name without its role.
+    pub fn needs_role(&self, command: &str) -> String {
+        let written = self.written();
+        format!("{} is built into listen-fire and fills the {} role, so it is written {written}: listen-fire {command} {written}", self.name, self.slot.name())
+    }
+
     /// A built in part is written with its role (`store=@builtin/postgres`); a
     /// project's own module keeps its bare name.
     pub fn written(&self) -> String {
@@ -232,6 +243,15 @@ pub fn retired(old: &str) -> Option<&'static Retired> {
 impl Retired {
     pub fn written(&self) -> String {
         builtin(self.slot, self.name).expect("a retired name's part is built in").written()
+    }
+
+    pub fn in_command(&self, command: &str) -> String {
+        let written = self.written();
+        format!(
+            "{} was the name of the built in {} part before listen-fire 0.18. It is now {written}: listen-fire {command} {written} (BUILTIN_NAME_RETIRED)",
+            self.old,
+            self.slot.name()
+        )
     }
 
     fn in_lf_yaml(&self, at: &str, key: &str) -> String {
@@ -331,24 +351,7 @@ impl CoreChoice {
                 if let Some(name) = installed_as_role {
                     return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(name, Doing::Run)));
                 }
-                return Err(match slot {
-                    Slot::Browser => format!(
-                        "{at}: core.browser: {module_name} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {module_name}`; listen-fire builds no browser in, so the slot takes a browser module (a process or a remote url) or stays empty"
-                    ),
-                    Slot::Wake => format!(
-                        "{at}: core.wake: {module_name} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {module_name}`; listen-fire builds no wake in, so the slot takes a wake module (a process or a remote url) or stays empty"
-                    ),
-                    Slot::Ocr => format!(
-                        "{at}: core.ocr: {module_name} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {module_name}`; listen-fire builds no OCR in, so the slot takes an OCR module (a process or a remote url, such as @listen-fire/document-ai) or stays empty"
-                    ),
-                    Slot::Models | Slot::Judge | Slot::Store | Slot::Files | Slot::Limiter | Slot::Secrets | Slot::Movements => {
-                        let not_installed = as_role.map_or_else(String::new, |name| format!(", not installed as {}", name.written()));
-                        format!(
-                            "{at}: core.{slot_name}: \"{module_name}\" is not built in (the built in {slot_name} parts: {}){not_installed}, and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {module_name}`",
-                            builtin_names(slot)
-                        )
-                    }
-                });
+                return Err(format!("{at}: core.{slot_name}: {}", not_found(slot, module_name, as_role.as_ref())));
             };
             if module.slot != slot {
                 return Err(format!("{at}: core.{slot_name}: {module_name} fills the {} slot, not {slot_name}", module.slot.name()));
@@ -368,6 +371,30 @@ impl CoreChoice {
             }
         }
         Ok(choice)
+    }
+}
+
+/// What a name asked for under `slot` is told when nothing of that name fills it. `installed_as` is the
+/// written form the lock was searched for, when the name is a module name.
+pub fn not_found(slot: Slot, value: &str, installed_as: Option<&ModuleName>) -> String {
+    match slot {
+        Slot::Browser => format!(
+            "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no browser in, so the slot takes a browser module (a process or a remote url) or stays empty"
+        ),
+        Slot::Wake => format!(
+            "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no wake in, so the slot takes a wake module (a process or a remote url) or stays empty"
+        ),
+        Slot::Ocr => format!(
+            "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no OCR in, so the slot takes an OCR module (a process or a remote url, such as @listen-fire/document-ai) or stays empty"
+        ),
+        Slot::Models | Slot::Judge | Slot::Store | Slot::Files | Slot::Limiter | Slot::Secrets | Slot::Movements => {
+            let not_installed = installed_as.map_or_else(String::new, |name| format!(", not installed as {}", name.written()));
+            format!(
+                "\"{value}\" is not built in (the built in {} parts: {}){not_installed}, and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`",
+                slot.name(),
+                builtin_names(slot)
+            )
+        }
     }
 }
 
@@ -552,6 +579,30 @@ mod tests {
             ]
         );
         assert_eq!(retired("@lf/postgres"), None);
+    }
+
+    #[test]
+    fn a_command_told_an_old_name_or_a_bare_built_in_name_says_how_the_part_is_written() {
+        assert_eq!(
+            retired("@lf/postgres-store").unwrap().in_command("connect"),
+            "@lf/postgres-store was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: listen-fire connect store=@builtin/postgres (BUILTIN_NAME_RETIRED)"
+        );
+        assert_eq!(
+            builtin(Slot::Store, POSTGRES_STORE).unwrap().needs_role("connect"),
+            "@builtin/postgres is built into listen-fire and fills the store role, so it is written store=@builtin/postgres: listen-fire connect store=@builtin/postgres"
+        );
+        assert_eq!(builtin_in_any_role("@builtin/sqlite").map(|m| m.slot), Some(Slot::Store));
+        assert_eq!(builtin_in_any_role("@builtin/nothing"), None);
+    }
+
+    #[test]
+    fn a_part_that_is_not_found_under_its_role_says_where_it_looked() {
+        assert_eq!(
+            not_found(Slot::Store, "@builtin/nothing", None),
+            "\"@builtin/nothing\" is not built in (the built in store parts: @builtin/sqlite, @builtin/postgres), and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: @builtin/nothing`"
+        );
+        let installed = ModuleName::parse("store=@lf/pg").unwrap();
+        assert!(not_found(Slot::Store, "@lf/pg", Some(&installed)).contains("), not installed as store=@lf/pg, and not a folder"));
     }
 
     #[test]

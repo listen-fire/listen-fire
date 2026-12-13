@@ -104,8 +104,9 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
     }
     let core_processes = crate::externals::core_modules_in(&project.externals_dir)?;
     for module in crate::core::BUILTIN.iter().chain(&core_processes) {
+        let written = module.written();
         let needs_setup = module.settings.iter().any(|s| !s.optional);
-        let has_install = install_of(&credentials, &module.name).is_some();
+        let has_install = install_of(&credentials, &written).is_some();
         let set_up = match (has_install, needs_setup) {
             (true, _) => "set up",
             (false, false) => "ready with its defaults",
@@ -113,15 +114,22 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
         };
         let how = if module.process.is_some() { "installed" } else { "built-in" };
         modules.push(KnownModule {
-            line: format!("{}  {how} {} module; {set_up} (listen-fire connect {})", module.name, module.slot.name(), module.name),
+            line: format!("{written}  {how} {} module; {set_up} (listen-fire connect {written})", module.slot.name()),
             facts: obj! {
-                "name" => Js::str(module.name.as_ref()),
+                "name" => Js::str(&written),
                 "kind" => Js::str("core"),
                 "slot" => Js::str(module.slot.name()),
                 "state" => Js::str(how),
                 "setUp" => Js::Bool(has_install || !needs_setup),
                 "setupNote" => Js::str(set_up),
             },
+        });
+    }
+    for held in crate::installed::installed_modules(&project.root)?.iter().filter(|held| held.module.role.is_some()) {
+        let role = held.module.role.map_or("", |role| role.name());
+        modules.push(KnownModule {
+            line: format!("{}  installed {role} module; this release of listen-fire cannot run it yet", held.name),
+            facts: obj! { "name" => Js::str(&held.name), "kind" => Js::str("role module"), "role" => Js::str(role), "state" => Js::str("installed") },
         });
     }
     let installed_modules: BTreeSet<&str> = installed.iter().filter_map(|e| e.manifest.module_name()).collect();
@@ -359,8 +367,8 @@ impl<'p> Interview<'p> {
 
 pub async fn connect_module(project: &Project, reference: &str, prompter: &mut Prompter, options: &ConnectOptions<'_>) -> Result<(), EntryError> {
     let mut interview = Interview::new(prompter, options.yes);
-    if let Some(module) = crate::core::builtin_written(reference) {
-        return connect_core(project, module, &mut interview, options).await;
+    if let Some(module) = named_module_part(project, reference)? {
+        return connect_core(project, &module, &mut interview, options).await;
     }
     if let Some(module) = crate::externals::core_modules_in(&project.externals_dir)?.into_iter().find(|m| m.name == reference) {
         return connect_core(project, &module, &mut interview, options).await;
@@ -388,6 +396,50 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
             _ => Ok(()),
         },
     }
+}
+
+/// The part a written name asks for, when it asks for one: a built in part by `role=@builtin/name`.
+/// A name that fills a role but is no built in part, a built in part named without its role, and a
+/// built in part's name from before 0.18 are told what they are called now, never connected.
+fn named_module_part(project: &Project, reference: &str) -> Result<Option<crate::core::CoreModule>, String> {
+    use crate::module_name::ModuleName;
+    if let Ok(name) = ModuleName::parse(reference) {
+        match (name.role, name.is_builtin()) {
+            (Some(role), true) => {
+                return match crate::core::builtin(role, &name.name()) {
+                    Some(part) => Ok(Some(part.clone())),
+                    None => Err(crate::core::not_found(role, &name.name(), None)),
+                };
+            }
+            (Some(_), false) => return Err(not_a_part(project, &name)?),
+            (None, true) => {
+                return Err(match crate::core::builtin_in_any_role(&name.name()) {
+                    Some(part) => part.needs_role("connect"),
+                    None => format!("{} is not built into listen-fire (the built in parts: {})", name.name(), built_in_written().join(", ")),
+                });
+            }
+            (None, false) => {}
+        }
+    }
+    match crate::core::retired(reference) {
+        Some(old) if find_external(project, reference)?.is_none() => Err(old.in_command("connect")),
+        Some(_) | None => Ok(None),
+    }
+}
+
+/// What a module written with a role, which is no built in part, is told: this release cannot run it
+/// when the lock holds it, and how to add it when it does not.
+pub(crate) fn not_a_part(project: &Project, name: &crate::module_name::ModuleName) -> Result<String, String> {
+    let locked = crate::installed::installed_modules(&project.root)?.iter().any(|held| held.module == *name);
+    Ok(if locked {
+        crate::module_name::role_not_supported(name, crate::module_name::Doing::Run).message
+    } else {
+        format!("{} is not installed here: listen-fire add {}", name.written(), name.written())
+    })
+}
+
+fn built_in_written() -> Vec<String> {
+    crate::core::BUILTIN.iter().map(|part| part.written()).collect()
 }
 
 /// The module's only credential that must be had is one OAuth 2 sign-in.
@@ -734,7 +786,7 @@ async fn install_external(project: &Project, reference: &str, interview: &mut In
         (false, Some(url)) => Some(url.to_string()),
         (false, None) => {
             // `add` finds any `@scope/name` through the modules list; anything else is fetched by its address.
-            let asked = if crate::installed::is_module_name(reference) { reference } else { "<its registry address>" };
+            let asked = crate::module_name::ModuleName::parse(reference).map_or_else(|_| "<its registry address>".to_string(), |name| name.written());
             interview.prompter.print(&format!("{reference} is not installed here and is not one of this release's modules. To fetch it: listen-fire add {asked}"));
             let question = Question {
                 text: format!("\"{reference}\" is not installed or a package here; the server URL of the separately-run module"),

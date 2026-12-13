@@ -4,7 +4,7 @@
 // that fills a role is never connected or run in this release.
 
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -375,4 +375,67 @@ test('modules test of a folder that fills a role says this release cannot run it
   const refused = lfNow(folder, 'modules', 'test', folder);
   assert.notEqual(refused.code, 0);
   assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This release of listen-fire cannot run a module that fills a role yet\./);
+});
+
+const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet.';
+
+test('connect of a locked role module says this release cannot run it, and of one that is not locked says how to add it, fetching nothing', async () => {
+  const at = await both();
+  const fetched = at.fake.requests.length;
+  const externals = existsSync(join(at.dir, 'externals')) ? readdirSync(join(at.dir, 'externals')) : [];
+  const locked = await run(at, 'connect', ROLE);
+  assert.notEqual(locked.code, 0, locked.out);
+  assert.ok(locked.out.includes(CANNOT_RUN), locked.out);
+
+  const bare = setup(await registry());
+  const absent = await run(bare, 'connect', ROLE);
+  assert.notEqual(absent.code, 0, absent.out);
+  assert.ok(absent.out.includes('limiter=@lf/postgres is not installed here: listen-fire add limiter=@lf/postgres'), absent.out);
+  assert.equal(at.fake.requests.length, fetched, 'the locked project fetched nothing');
+  assert.equal(bare.fake.requests.length, 0, 'the other project fetched nothing');
+  nothingAdded(bare.dir);
+  assert.deepEqual(existsSync(join(at.dir, 'externals')) ? readdirSync(join(at.dir, 'externals')) : [], externals, 'no settings file was written');
+});
+
+test('connect with no module lists the locked role module beside the adapter of its name, and the built in parts by their written form', async () => {
+  const at = await both();
+  const listed = await run(at, 'connect');
+  assert.equal(listed.code, 0, listed.out);
+  assert.match(listed.out, /^limiter=@lf\/postgres {2}installed limiter module; this release of listen-fire cannot run it yet$/m);
+  assert.match(listed.out, /^postgres {2}installed \(component @lf\/postgres 1\.0\.0/m);
+  assert.match(listed.out, /^store=@builtin\/postgres {2}built-in store module; not set up \(listen-fire connect store=@builtin\/postgres\)$/m);
+  const json = JSON.parse((await run(at, 'modules', '--json')).out).modules as Array<{ name: string; role?: string }>;
+  assert.equal(json.find((m) => m.name === ROLE)?.role, 'limiter');
+});
+
+test('credential add of a role module says this release cannot run it', async () => {
+  const at = await both();
+  const added = await run(at, 'credential', 'add', '--module', ROLE, 'k1');
+  assert.notEqual(added.code, 0, added.out);
+  assert.ok(added.out.includes(CANNOT_RUN), added.out);
+  const absent = await run(setup(await registry()), 'credential', 'add', '--module', ROLE, 'k1');
+  assert.ok(absent.out.includes('limiter=@lf/postgres is not installed here: listen-fire add limiter=@lf/postgres'), absent.out);
+});
+
+test('modules show of a locked role module prints what the lock holds and starts nothing', async () => {
+  const at = await both();
+  const json = await run(at, 'modules', 'show', ROLE, '--json');
+  assert.equal(json.code, 0, json.out);
+  const shown = JSON.parse(json.out);
+  assert.equal(shown.module, ROLE);
+  assert.equal(shown.role, 'limiter');
+  assert.equal(shown.version, '1.2.0');
+  assert.equal(shown.runs, false);
+  assert.deepEqual(shown.reaches, []);
+  assert.ok(String(shown.source).includes(at.fake.address), json.out);
+
+  const text = await run(at, 'modules', 'show', ROLE);
+  assert.equal(text.code, 0, text.out);
+  assert.match(text.out, /^limiter=@lf\/postgres \(limiter role module\)$/m);
+  assert.match(text.out, /^version 1\.2\.0, from /m);
+  assert.ok(text.out.includes(CANNOT_RUN), text.out);
+  assert.ok(!existsSync(join(at.dir, '.lf/externals')), 'no module was started, so no state folder was made');
+
+  const plain = await run(at, 'modules', 'show', PLAIN, '--json');
+  assert.equal(JSON.parse(plain.out).role, undefined, 'the adapter of the same name is still its own');
 });

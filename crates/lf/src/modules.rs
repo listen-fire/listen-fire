@@ -37,6 +37,10 @@ pub async fn run(project: &Project, rest: &[String], json: bool) -> Result<i32, 
     match rest {
         [] => list(project, json),
         [show, reference] if show == "show" => {
+            if let Some(role_module) = locked_role_module(project, reference)? {
+                println!("{}", if json { role_module.to_json() } else { role_module.to_text() });
+                return Ok(0);
+            }
             let summary = summarize(project, reference).await?;
             println!("{}", if json { summary.to_json() } else { summary.to_text() });
             Ok(0)
@@ -252,6 +256,57 @@ struct Summary {
     protocol_minor: Option<u64>,
     /// Whether the module keeps state per credential (its component imports the handle).
     keeps_state: bool,
+}
+
+/// A module that fills a role, as the lock holds it. It is read from the lock and never started:
+/// this release has no contract to start it by.
+struct RoleModule {
+    written: String,
+    role: String,
+    version: String,
+    source: String,
+    reaches: Vec<String>,
+    cannot_run: String,
+}
+
+fn locked_role_module(project: &Project, reference: &str) -> Result<Option<RoleModule>, String> {
+    let Ok(name) = crate::module_name::ModuleName::parse(reference) else { return Ok(None) };
+    let Some(role) = name.role else { return Ok(None) };
+    let Some(held) = crate::installed::installed_modules(&project.root)?.into_iter().find(|held| held.module == name) else { return Ok(None) };
+    let reaches = match crate::installed::ModuleManifest::parse(&held.locked.manifest)?.runs {
+        crate::installed::Runs::Component { reaches, .. } | crate::installed::Runs::Remote { reaches, .. } => reaches,
+        crate::installed::Runs::Mcp { .. } => Vec::new(),
+    };
+    Ok(Some(RoleModule {
+        written: name.written(),
+        role: role.name().to_string(),
+        version: held.locked.version.clone(),
+        source: held.locked.source.to_string(),
+        reaches,
+        cannot_run: crate::module_name::role_not_supported(&name, crate::module_name::Doing::Run).message,
+    }))
+}
+
+impl RoleModule {
+    fn to_text(&self) -> String {
+        let reaches = if self.reaches.is_empty() { "nothing".to_string() } else { self.reaches.join(", ") };
+        let text = format!("{} ({} role module)\nversion {}, from {}\nreaches: {reaches}\n\n{}", self.written, self.role, self.version, self.source, self.cannot_run);
+        movement_parser::util::form::external_text(&text).into_owned()
+    }
+
+    fn to_json(&self) -> String {
+        Js::Obj(obj! {
+            "module" => Js::str(&self.written),
+            "role" => Js::str(&self.role),
+            "kind" => Js::str("role module"),
+            "version" => Js::str(&self.version),
+            "source" => Js::str(&self.source),
+            "reaches" => Js::strings(&self.reaches),
+            "runs" => Js::Bool(false),
+            "note" => Js::str(&self.cannot_run),
+        })
+        .to_json()
+    }
 }
 
 /// What a project holds by a module's name.
@@ -523,7 +578,7 @@ fn needs_of(running: &RunningExternal) -> Vec<String> {
 /// What `modules show <argument>` was given.
 #[derive(Debug, PartialEq)]
 pub enum Showing<'a> {
-    /// Starts with `@`: a module's name.
+    /// Starts with `@`, or is a written role form (`limiter=@lf/postgres`): a module's name.
     Name(&'a str),
     /// Holds a path separator, is `.` or `..`, or is absolute: a module's folder, whatever a project holds.
     Path(&'a std::path::Path),
@@ -534,7 +589,7 @@ pub enum Showing<'a> {
 
 pub fn showing(argument: &str) -> Showing<'_> {
     let path = std::path::Path::new(argument);
-    if argument.starts_with('@') {
+    if argument.starts_with('@') || crate::module_name::ModuleName::parse(argument).is_ok() {
         Showing::Name(argument)
     } else if path.is_absolute() || argument.contains(std::path::is_separator) || argument == "." || argument == ".." {
         Showing::Path(path)
@@ -836,6 +891,14 @@ mod tests {
         for word in ["weather", "airtable", "kit-fixture", ".hidden"] {
             assert_eq!(showing(word), Showing::Word(word));
         }
+    }
+
+    #[test]
+    fn show_reads_a_written_role_form_as_a_name_though_it_holds_a_slash() {
+        for name in ["limiter=@lf/postgres", "models=@builtin/anthropic"] {
+            assert_eq!(showing(name), Showing::Name(name));
+        }
+        assert_eq!(showing("./limiter=@lf/postgres"), Showing::Path(Path::new("./limiter=@lf/postgres")));
     }
 
     #[test]

@@ -158,3 +158,68 @@ test("a project's own secrets module keeps its bare name and is connected by it"
     await vault.close();
   }
 });
+
+test('connect of a built in part by its name alone says how the part is written, and connect of an old name says its new one', async () => {
+  const dir = project();
+  const bare = await lf(dir, ['connect', '@builtin/postgres']).done;
+  assert.notEqual(bare.code, 0, bare.out);
+  assert.ok(bare.out.includes('@builtin/postgres is built into listen-fire and fills the store role, so it is written store=@builtin/postgres: listen-fire connect store=@builtin/postgres'), bare.out);
+
+  const old = await lf(dir, ['connect', '@lf/postgres-store']).done;
+  assert.notEqual(old.code, 0, old.out);
+  assert.ok(
+    old.out.includes(
+      '@lf/postgres-store was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: listen-fire connect store=@builtin/postgres (BUILTIN_NAME_RETIRED)',
+    ),
+    old.out,
+  );
+
+  const unknown = await lf(dir, ['connect', 'store=@builtin/nothing']).done;
+  assert.notEqual(unknown.code, 0, unknown.out);
+  assert.ok(unknown.out.includes('"@builtin/nothing" is not built in (the built in store parts: @builtin/sqlite, @builtin/postgres)'), unknown.out);
+  assert.ok(!existsSync(join(dir, '.lf/secrets.yaml')) || !readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8').includes('nothing'), 'nothing was written');
+});
+
+test('connect of the Anthropic client by its written form keeps its entry under models_anthropic and lists it as set up under that form', async () => {
+  const dir = project();
+  const before = await lf(dir, ['connect']).done;
+  assert.equal(before.code, 0, before.out);
+  assert.match(before.out, /^models=@builtin\/anthropic {2}built-in models module; not set up \(listen-fire connect models=@builtin\/anthropic\)$/m);
+
+  const connected = await lf(dir, ['connect', 'models=@builtin/anthropic', '--yes', '--setting', 'api_key=sk-test']).done;
+  assert.equal(connected.code, 0, connected.out);
+  assert.match(readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8'), /\nmodels_anthropic:\n {2}module: models=@builtin\/anthropic\n/);
+
+  const after = await lf(dir, ['connect']).done;
+  assert.match(after.out, /^models=@builtin\/anthropic {2}built-in models module; set up \(listen-fire connect models=@builtin\/anthropic\)$/m);
+  assert.doesNotMatch(after.out, /^@builtin\//m, 'no built in part is listed by a name without its role');
+
+  const listed = await lf(dir, ['modules', '--json']).done;
+  const modules: Array<{ name: string; setUp?: boolean }> = JSON.parse(listed.out).modules;
+  assert.equal(modules.find((m) => m.name === 'models=@builtin/anthropic')?.setUp, true, listed.out);
+});
+
+test('connect of the SQLite store with a path lists it as set up under its written form', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'state'));
+  const connected = await lf(dir, ['connect', 'store=@builtin/sqlite', '--yes', '--setting', 'path=state/run.db']).done;
+  assert.equal(connected.code, 0, connected.out);
+  const listed = await lf(dir, ['modules']).done;
+  assert.match(listed.out, /^store=@builtin\/sqlite {2}built-in store module; set up \(listen-fire connect store=@builtin\/sqlite\)$/m);
+  assert.match(listed.out, /^store=@builtin\/postgres {2}built-in store module; not set up \(listen-fire connect store=@builtin\/postgres\)$/m);
+});
+
+test('credential add of a built in part says it takes no user credential and names the command that sets it up', async () => {
+  const dir = project();
+  const added = await lf(dir, ['credential', 'add', '--module', 'store=@builtin/postgres', 'k1']).done;
+  assert.notEqual(added.code, 0, added.out);
+  assert.ok(added.out.includes('store=@builtin/postgres is built into listen-fire and takes no user credential: listen-fire connect store=@builtin/postgres sets it up'), added.out);
+});
+
+test('modules show of a built in part is its summary under the written form', async () => {
+  const dir = project();
+  const shown = await lf(dir, ['modules', 'show', 'models=@builtin/anthropic']).done;
+  assert.equal(shown.code, 0, shown.out);
+  assert.match(shown.out, /^models=@builtin\/anthropic \(models slot\)$/m);
+  assert.match(shown.out, /setting: api_key \(secret\)/);
+});
