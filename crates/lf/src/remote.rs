@@ -97,6 +97,17 @@ const RESOURCES_REFERENCE_FIELD_ID: &str = "_resources";
 const CEILING_ENV: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
 const DEFAULT_CEILING: u64 = 2000;
 
+/// The most calls to modules one run makes, as a run is held to it and as the
+/// check tells the catalog.
+pub fn call_ceiling() -> u64 {
+    ceiling_from(std::env::var(CEILING_ENV).ok().as_deref())
+}
+
+fn ceiling_from(raw: Option<&str>) -> u64 {
+    let ceiling = raw.and_then(|v| v.parse::<f64>().ok()).filter(|n| n.is_finite() && *n > 0.0);
+    ceiling.map(|n| n as u64).unwrap_or(DEFAULT_CEILING)
+}
+
 /// What the host's adapters reach: the project's started externals, the
 /// credentials they are called under, and the document store files cross by.
 pub struct Externals<'s> {
@@ -430,8 +441,7 @@ impl<'s> SegmentAdapters<'s> {
     }
 
     fn count(&self) -> Result<(), CallFailure> {
-        let ceiling = std::env::var(CEILING_ENV).ok().and_then(|v| v.parse::<f64>().ok()).filter(|n| n.is_finite() && *n > 0.0);
-        let ceiling = ceiling.map(|n| n as u64).unwrap_or(DEFAULT_CEILING);
+        let ceiling = call_ceiling();
         let next = self.calls.get() + 1;
         if next > ceiling {
             return Err(CallFailure::Ceiling(format!(
@@ -975,6 +985,15 @@ async fn http_get(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ceiling_reads_a_positive_number_and_otherwise_the_default() {
+        assert_eq!(ceiling_from(None), 2000);
+        assert_eq!(ceiling_from(Some("100")), 100);
+        for refused in ["0", "abc", "-3"] {
+            assert_eq!(ceiling_from(Some(refused)), 2000, "{refused}");
+        }
+    }
 
     #[test]
     fn a_failure_answers_as_an_adapter_call_error() {

@@ -1638,6 +1638,10 @@ interval is the edge's own (below).
 - An entry point's root collection says what it takes with `capability` on
   the entry (`{ "filter": "native", "supportsLimit": false }`), as a
   reference does on its edge.
+- An entry point may state `expectedRecords`: about how many records the
+  collection holds in the connected account, a whole number of zero or more.
+  State it only where the system gives it cheaply. The checker uses it to say
+  how much a walk over the collection reads.
 
 Housekeeping on a schedule, per install (renewing a webhook the provider
 expires, say):

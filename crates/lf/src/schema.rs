@@ -392,6 +392,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 if let Some(capability) = root_capabilities.get(&collection_name).or(entry.get("capability")) {
                     collection.insert("capability".into(), capability.clone());
                 }
+                if let Some(count) = entry.get("expectedRecords") {
+                    collection.insert("expectedRecords".into(), count.clone());
+                }
                 if !readable {
                     collection.insert("readable".into(), Js::Bool(false));
                 }
@@ -1918,6 +1921,15 @@ mod tests {
             r#"{"target":"Tick","readable":false,"listenable":true,"bounded":false,"boundedBy":["Schedule"],"delivery":"polled","pollEverySeconds":60}"#
         );
         assert!(schema.get("positions").and_then(|p| p.get("Tick")).is_some(), "what a root listen lands on is a position");
+    }
+
+    #[test]
+    fn an_entry_point_s_count_rides_its_root_collection() {
+        let counted = tick_schema(r#"{"typeId":"tick","displayName":"Tick","writable":false,"readable":true,"expectedRecords":40}"#);
+        let collection = counted.get("collections").and_then(|c| c.get("Tick")).unwrap();
+        assert_eq!(collection.get("expectedRecords").map(Js::to_json).as_deref(), Some("40"));
+        let uncounted = tick_schema(r#"{"typeId":"tick","displayName":"Tick","writable":false,"readable":true}"#);
+        assert!(uncounted.get("collections").and_then(|c| c.get("Tick")).unwrap().get("expectedRecords").is_none());
     }
 
     #[test]

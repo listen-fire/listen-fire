@@ -141,6 +141,16 @@ pub struct EntryPoint {
     pub rest: Obj,
 }
 
+impl EntryPoint {
+    /// About how many records the collection holds in the connected account.
+    /// State it only where the system gives it cheaply: the checker uses it
+    /// to say how much a walk over the collection reads.
+    pub fn expected_records(mut self, records: u64) -> EntryPoint {
+        self.rest.insert("expectedRecords".into(), Js::Num(records.into()));
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypeDescriptor {
@@ -552,6 +562,13 @@ mod tests {
             writable: false,
             rest: Obj::new(),
         }
+    }
+
+    #[test]
+    fn an_entry_point_says_how_many_records_it_holds_on_the_wire() {
+        let entry = || EntryPoint { type_id: "Thing".into(), display_name: "Thing".into(), writable: false, readable: true, description: None, rest: Obj::new() };
+        assert_eq!(serde_json::to_value(entry().expected_records(40)).unwrap()["expectedRecords"], 40);
+        assert!(serde_json::to_value(entry()).unwrap().get("expectedRecords").is_none());
     }
 
     #[test]

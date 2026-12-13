@@ -713,6 +713,10 @@ pub struct CollectionSchema {
     /// position to say it on (one known only by what is written to it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// About how many records the collection holds in the connected account.
+    /// The checker reads it to say how much a walk over it reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_records: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1208,4 +1212,16 @@ pub struct CatalogSnapshot {
     pub files: Option<JsMap<SnapshotFile>>,
     #[serde(default)]
     pub models: Option<Vec<String>>,
+    /// The limits the host gives a run, so the checker can say where a walk
+    /// would stop.
+    #[serde(default, rename = "runLimits")]
+    pub run_limits: Option<RunLimits>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunLimits {
+    /// The most calls to modules one run makes.
+    #[serde(default)]
+    pub module_calls: Option<u64>,
 }

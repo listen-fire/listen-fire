@@ -238,6 +238,8 @@ If several processes share one store, call `tick` only in the process that calls
 
 A customer's programs are checked and run against their catalog: the record types and fields of the modules they connected. The host builds it by asking each connected module for its record types and describing each one, and keeps it until the customer's connections change. When a customer's fields change some other way, such as a field added in your product, call `host.schemaChanged(tenant)`. `host.catalog(tenant)` returns it.
 
+A host may set `runLimits.moduleCalls` and a collection's `expectedRecords` on the snapshot it builds. The check then says how much a filtered walk reads and where the run stops.
+
 ### Options
 
 | option | default | what it is |

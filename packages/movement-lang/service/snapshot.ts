@@ -107,6 +107,9 @@ export interface CatalogSnapshot {
    *  so the editor refuses a model the save would refuse. Absent on a
    *  snapshot written before it existed: the model is then left unchecked. */
   models?: string[];
+  /** The limits the host gives a run, so the checker can say where a walk
+   *  would stop. Absent: the message has no stop size. */
+  runLimits?: { moduleCalls?: number };
 }
 
 export const EMPTY_CATALOG_SNAPSHOT: CatalogSnapshot = {

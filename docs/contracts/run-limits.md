@@ -20,6 +20,8 @@ What keeps a movement someone else wrote from harming the host that runs it. An 
 | Cost per run: model calls and priced plugins | engine and run host | no cap | `spend.capMicrodollars` (listen-fire: `maxRunCostUsd` in lf.yaml) | `RunCostCapExceeded` (the flow suspends where the host can park it) |
 | Module calls per run | run host | 2,000 | listen-fire: `REMOTE_ADAPTER_MAX_CALLS_PER_RUN` | `AdapterCallCeilingExceeded` |
 
+The check reads the module calls limit from the catalog (`runLimits.moduleCalls`) to say where a walk would stop.
+
 ```ts
 type SegmentLimits = {          // on the segment's input, beside maxCallDepth
   maxSteps?: number;            // whole and positive; absent: the default

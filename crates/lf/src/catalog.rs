@@ -164,6 +164,7 @@ pub fn catalog_of(running: &[Rc<RunningExternal>], schemas: &IndexMap<String, Co
         "credentials" => Js::from(credential_specs),
         "plugins" => Js::from(plugins_of(running)),
         "files" => Js::from(files),
+        "runLimits" => Js::from(obj! { "moduleCalls" => Js::Num(crate::remote::call_ceiling().into()) }),
     })
 }
 
@@ -454,6 +455,13 @@ fn plugins_of(running: &[Rc<RunningExternal>]) -> Obj {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_snapshot_carries_the_limit_a_run_gets_on_calls_to_modules() {
+        let catalog = catalog_of(&[], &IndexMap::new(), &Vec::new(), &[]);
+        let limit = catalog.get("runLimits").and_then(|limits| limits.get("moduleCalls")).map(Js::to_json);
+        assert_eq!(limit, Some(crate::remote::call_ceiling().to_string()));
+    }
 
     #[test]
     fn a_connect_s_package_name_is_compared_whole_against_each_adapter_s_package() {

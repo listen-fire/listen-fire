@@ -591,6 +591,7 @@ export function instanceSchemaFromDescriptors(input: {
         collections[collectionName] = {
           target: name,
           ...(capability !== undefined ? { capability } : {}),
+          ...(entry.expectedRecords !== undefined ? { expectedRecords: entry.expectedRecords } : {}),
           ...(entry.readable ? {} : { readable: false as const }),
           ...(entry.listenable === true ? { listenable: true as const } : {}),
           ...listeningOf(entry),

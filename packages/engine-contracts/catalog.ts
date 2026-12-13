@@ -1934,6 +1934,10 @@ export const schemaEntryPointSchema = z.preprocess(refuseRetiredEntryPointKeys, 
    *  filters its fields' `filterOperators` name). A root descriptor's word on
    *  the collection wins. */
   capability: edgeCapabilitySchema.optional(),
+  /** About how many records the root collection holds in the connected
+   *  account. State it only where the system gives it cheaply: the checker
+   *  uses it to say how much a walk over the collection reads. */
+  expectedRecords: z.number().int().nonnegative().optional(),
   ...listeningDeclarationShape,
 }));
 
