@@ -1,5 +1,5 @@
 // Google Sheets cell-value construction — a pure helper (no API/auth deps) so
-// it's unit-testable in isolation. Builds a `userEnteredValue` that keeps a
+// a unit test reaches it alone. Builds a `userEnteredValue` that keeps a
 // value TYPED to its column rather than stringifying everything (the old path
 // turned a date into "Thu Jun 18 2026…").
 

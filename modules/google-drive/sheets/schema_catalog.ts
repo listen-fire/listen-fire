@@ -132,7 +132,7 @@ export function rangeTypeNamesOf(c: SheetsTableCatalog): string[] {
  *  spreadsheet, so nothing clashes with another grant), plus the A1 cell escape
  *  hatches. This is the `spreadsheet:` construction-arg surface — "start me at
  *  this sheet so I can write its leaves directly", the convenience the default
- *  (meta-node) position trades for cross-grant safety. */
+ *  (meta-node) position gives up so that two grants never clash. */
 export function entryPointsForSpreadsheet(
   c: SheetsTableCatalog,
   spreadsheetId: string,
