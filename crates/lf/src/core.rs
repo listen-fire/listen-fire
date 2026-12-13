@@ -198,9 +198,9 @@ impl CoreModule {
     /// A built in part is written with its role (`store=@builtin/postgres`); a
     /// project's own module keeps its bare name.
     pub fn written(&self) -> String {
-        match ModuleName::parse(&self.name).ok().filter(ModuleName::is_builtin) {
-            Some(name) => ModuleName { role: Some(self.slot), ..name }.written(),
-            None => self.name.to_string(),
+        match ModuleName::parse(&self.name) {
+            Ok(name) if self.process.is_none() => ModuleName { role: Some(self.slot), ..name }.written(),
+            Ok(_) | Err(_) => self.name.to_string(),
         }
     }
 }
