@@ -14,7 +14,8 @@ const WORLD: &str = include_str!("fixtures/list_world.json");
 /// `n` is one note, `monster` one monster whose `Lair` holds many notes.
 fn told(body: &str) -> Vec<(String, String)> {
     let source = format!("import {{ world }} from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>, n: <game-[:notes]->>) {{\n  {body}\n  return 1\n}}\n");
-    check_source(&source, &CatalogSnapshot::load(WORLD).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().map(|d| (d.code, d.message)).collect()
+    // The read off the connection is warned as filtered here (hop_read.rs pins it).
+    check_source(&source, &CatalogSnapshot::load(WORLD).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.code != "MOV_HOP_FILTER_ENGINE").map(|d| (d.code, d.message)).collect()
 }
 
 const AFTER_A_READ: &str = "'….lower(…)' calls 'lower' on what a read gives, and there are no methods: a dot on a record or a walk reads a field. A function is called by its name, with the value as an argument (see handbook: front#functions-not-methods)";

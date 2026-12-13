@@ -1660,6 +1660,9 @@ impl Run<'_> {
             target_type: target.record_type.clone(),
             graph,
         };
+        if let Some(Binding::Landed(landed)) = &binding {
+            landed.void_carried();
+        }
         let Some(written) = self.apply_update(&target, &external_id, &fields, &[], vec![LockRequest::exclusive(lock)], Some(prior)).await? else {
             return Err(thrown(Failure::engine(
                 "MOVENG_RUNTIME",

@@ -272,7 +272,11 @@ test('publish, then add it to a project, connect it to its fake, and run a progr
     join(dir, 'movements/forecast.mvt'),
     ['weather = connect `@acme/weather` using my_weather', '', 'listen to manual-[:Invocations]-> fire forecast {', '  return weather-[c:Cities WHERE c.Temperature > 15]->.Name', '}', ''].join('\n'),
   );
-  assert.equal(await run(dir, ['check']), '2 file(s), 0 error(s)\n');
+  // The weather module declares nothing it filters by, so the check warns
+  // that every run reads all the cities; a warning, so the check passes.
+  const checked = await run(dir, ['check']);
+  assert.match(checked, /warning MOV_HOP_FILTER_ENGINE Every run reads all of 'Cities' to apply this WHERE\./);
+  assert.ok(checked.endsWith('2 file(s), 0 error(s)\n'), checked);
   const ran = await run(dir, ['run', 'forecast']);
   assert.match(ran, /^run \S+ forecast:forecast completed — 0 write\(s\), 0 trace entries\n {2}returned \["Lisbon","Lagos"\]\n$/);
 });

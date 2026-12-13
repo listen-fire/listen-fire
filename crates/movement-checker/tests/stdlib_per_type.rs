@@ -37,7 +37,9 @@ fn options() -> CheckOptions<'static> {
 
 fn check(body: &str) -> Vec<Diagnostic> {
     let source = source(body);
-    check_source(&source, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}"))
+    // The read off the connection is warned as filtered here (hop_read.rs
+    // pins that warning); these rows are about something else.
+    check_source(&source, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.code != "MOV_HOP_FILTER_ENGINE").collect()
 }
 
 /// The errors and warnings `body` raises (no information).
@@ -1570,7 +1572,7 @@ fn a_keyed_sort_is_fixed_on_every_path_that_holds_one() {
             let (fixed, safe) = fixed_whole(&source);
             assert_eq!(fixed, function(now).replace('\n', line_end), "{body:?}");
             assert_eq!(safe, !now.contains("Number.sort") && !now.contains("Date.sort"), "{body:?}");
-            let after: Vec<Diagnostic> = check_source(&fixed, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap().into_iter().filter(|d| d.severity != Some(Severity::Info)).collect();
+            let after: Vec<Diagnostic> = check_source(&fixed, &CatalogSnapshot::load(CATALOG).unwrap(), options()).unwrap().into_iter().filter(|d| d.severity != Some(Severity::Info) && d.code != "MOV_HOP_FILTER_ENGINE").collect();
             assert!(after.is_empty(), "{fixed:?}: {after:#?}");
         }
     }

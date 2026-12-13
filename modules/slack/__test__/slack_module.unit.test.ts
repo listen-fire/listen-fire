@@ -732,6 +732,33 @@ describe('@lf/slack', () => {
     });
   });
 
+  it('a list answer carries the fields held on the record and leaves out those read from Slack, which are still asked', async () => {
+    const api = await slackApi({ C1: 'office' });
+    try {
+      const { adapter } = load({ credential: credential({ accessToken: 'xoxb-list-fields', baseUrl: api.baseUrl }) });
+      const { makeUnstablePosition } = await import('movement-engine/public/catalog');
+      const pressed = { ts: '1700000000.000100', text: 'Lunch?', user: 'U1', blocks: [{ type: 'actions', block_id: 'lf:lunch-poll' }] };
+      const press = makeUnstablePosition({ adapterType: 'slack', recordType: 'Interaction', data: { id: 'trig-1', at: null, actions: [], user: { id: 'U1' }, channel: 'C1', message: pressed } });
+      const asked = ['Topic', 'Message', 'Id', 'Timestamp', 'User Email', 'Mentions App', 'Sent By This App', 'Gone'];
+      const [message] = await adapter.getRelated({ position: press, fieldId: 'Message', direction: 'outgoing', fields: asked });
+      expect(Object.keys(message?.fields ?? {}).sort()).toEqual(['Id', 'Message', 'Timestamp', 'Topic']);
+      // A name that is no field of the record is not answered for: getFieldValue refuses it, so the engine is left to ask.
+      await expect(adapter.getFieldValue({ position: message!.position, fieldId: 'Gone' })).rejects.toThrow(/not a known field/);
+      // Each value is what getFieldValue answers for it.
+      for (const [fieldId, value] of Object.entries(message?.fields ?? {})) {
+        await expect(adapter.getFieldValue({ position: message!.position, fieldId })).resolves.toEqual(value);
+      }
+      expect(api.methods).toEqual([]);
+      // A field read from Slack is asked for, as before.
+      await expect(adapter.getFieldValue({ position: message!.position, fieldId: 'User Email' })).resolves.toBe('ada@example.com');
+      expect(api.methods).toContain('users.info');
+      const [bare] = await adapter.getRelated({ position: press, fieldId: 'Message', direction: 'outgoing' });
+      expect(bare).not.toHaveProperty('fields');
+    } finally {
+      await api.close();
+    }
+  });
+
   it('a press walks to the message pressed, as it came with the press, with nothing fetched', async () => {
     const { adapter } = load({ credential: credential({}) });
     const { makeUnstablePosition } = await import('movement-engine/public/catalog');

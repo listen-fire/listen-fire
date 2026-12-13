@@ -24,7 +24,9 @@ fn src(body: &str) -> String {
 }
 
 fn told_of(source: &str) -> Vec<Diagnostic> {
-    check_source(source, &CatalogSnapshot::load(WORLD).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}"))
+    // The read off the connection is warned as filtered here (hop_read.rs
+    // pins that warning); these rows are about something else.
+    check_source(source, &CatalogSnapshot::load(WORLD).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.code != "MOV_HOP_FILTER_ENGINE").collect()
 }
 
 fn said(body: &str) -> Vec<Diagnostic> {

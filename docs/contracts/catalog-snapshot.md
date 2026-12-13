@@ -193,6 +193,7 @@ interface WritableRootSchema {
 interface CollectionSchema extends EdgeListening {
   target: string;
   capability?: EdgeCapability;
+  expectedRecords?: number;                       // about how many records the collection holds in a connected account (a whole number, zero or more, a rough order of magnitude); the check warns on a walk that reads all of a collection of 10,000 or more, or of one without it
   readable?: false;                               // absent: it can be listed; `false`: it is only written to or listened to
   listenable?: true;                              // as on an edge: a listen can start here (`cron-[t:Ticks WHERE …]->`)
   cursor?: boolean;
@@ -261,6 +262,7 @@ interface FieldCapability {
 
 ## Changes
 
+- **Still version 3, with the checker's warning on a filtered walk:** a `CollectionSchema` gains `expectedRecords?`. It is optional and additive, so the version stays 3. A negative or fractional number is refused at load. A Rust reader built before it refuses a snapshot that carries it, so a host's cached catalog stays keyed by the release that built it.
 - **Still version 3, with 0.17.1:** an `InstanceSchema` gains `refusals?`, the refusals a write of each record type may be answered with, by type name (a module's type descriptor `refusals`). It is optional and additive, so the version stays 3, and a project whose modules declare no refusal writes a snapshot byte for byte as before. Both readers carry it. A Rust reader built before it (0.17.0) refuses a snapshot that carries it, as it refuses the other optional members added since.
 - **Version 3, with 0.17:** a `WritableRootSchema` gains `fieldFunctions?`, the functions each writable field offers as its value (a module's field `functions`: Slack's `SLACK_MESSAGE` on a message's text), by name. The checker accepts a plain call of such a name only inside the value written to a field that offers it, compared lower cased as the engine runs it, and refuses it elsewhere (`MOV_FUNCTION_UNKNOWN`, saying which field offers it). It is optional and additive, so the version stays 3. A catalog built without it offers no function: such a call is refused by the check, though the run would call it. A Rust reader built before it refuses a snapshot that carries it.
 - **Version 3, after 0.16:** an `InstanceSchema` gains `updateShapes?`, the fields an update in place (`write t { … }`) takes on a type nothing may create, on an instance that updates in place. Membership of `writableRoots` or `createShapes` says a type may be created, so such a type had no shape anywhere, and the checker let any field, value or enum option through an update. The three registries are disjoint. It is optional and additive, so the version stays 3. A Rust reader built before it refuses a snapshot that carries it.

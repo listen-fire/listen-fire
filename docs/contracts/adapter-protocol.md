@@ -613,7 +613,44 @@ Listen-Fire's credential or construction args.
   - A module read page by page returns its pages in the order the edge
     declares (`naturalOrder`, if it declares one), and Listen-Fire may stop
     asking before the last page (see [Paging](#paging)).
+- `fields` may arrive too: the fields the program reads from the records of
+  this step. Send those values with each record and Listen-Fire reads them
+  without a `getFieldValue` call per record (see
+  [Fields with a record](#fields-with-a-record)).
 - For a large collection, implement [`iterateRelatedPage`](#paging) too.
+
+#### Fields with a record
+
+A program that runs `crm-[c:Companies WHERE c.Stage == "Open"]->` over 2,500
+companies reads `Stage` 2,500 times. Without this, each read is a
+`getFieldValue` call to you. The request names the fields instead:
+
+```json
+{ "position": { "…": "…" }, "fieldId": "Companies", "direction": "outgoing",
+  "fields": ["Stage", "Name"] }
+```
+→
+```json
+[ { "position": { "adapterType": "acme_crm", "recordType": "Company",
+                  "identity": { "kind": "stable", "recordId": "company-7", "data": { "…": "…" } } },
+    "fields": { "Stage": "Open", "Name": "Vireo Robotics" } } ]
+```
+
+- Each string in `fields` is exactly the `fieldId` a `getFieldValue` call for
+  that record would carry. Key your answer by the same strings.
+- A value is what you would answer to that `getFieldValue` call. `null` says
+  the field is empty.
+- Leave a key out and Listen-Fire asks for it with `getFieldValue`, as before.
+  You may ignore `fields` altogether.
+- Send only a value you would answer from the `data` on the record. Leave out
+  a field you would ask your system for: Listen-Fire may keep the value you
+  sent for the rest of the run. It stops using it when the program refreshes
+  the record, or writes to it through the handle the value came with.
+- A field that holds a file is always asked for.
+- The items of an [`iterateRelatedPage`](#paging) answer carry `fields` the
+  same way.
+
+Listen-Fire trusts what you send, as it trusts every other answer.
 
 ### createRecord
 
@@ -1638,6 +1675,11 @@ interval is the edge's own (below).
 - An entry point's root collection says what it takes with `capability` on
   the entry (`{ "filter": "native", "supportsLimit": false }`), as a
   reference does on its edge.
+- An entry point may state `expectedRecords`: about how many records the
+  collection holds in a connected account, a whole number of zero or more. A
+  rough order of magnitude is enough. A walk whose `WHERE` the module does not
+  apply reads the whole collection on every run: the checker warns on one
+  over a collection of 10,000 records or more, or one that states no size.
 
 Housekeeping on a schedule, per install (renewing a webhook the provider
 expires, say):
@@ -2466,6 +2508,7 @@ Later runs of `modules test` hold the fake to those shapes whenever the file exi
 
 ## Changes
 
+- **Records may come with the fields the program reads** (within version 2, no bump; additive). The request for a step's records (`getRelated`, `iterateRelatedPage`) may carry `fields`, the fields the program reads from those records, and each record answered may carry their values in `fields` ([Fields with a record](#fields-with-a-record)). The engine reads a value that came with a record and calls `getFieldValue` only for one that did not. A module that ignores the member works as before. Why: reading one field of 2,500 records was 2,500 calls, each answered from data the module already held, and each counted against the run's limit on calls.
 - **An edge's count is enforced** (within version 2, no bump; listen-fire 0.17.0). A reference's `cardinality` was declared and never checked, and `neverEmpty` is new. The engine now fails a run where a module answers more records than a `"one"` edge holds, or none for a `neverEmpty` edge, naming the record, the edge and the module. A module whose declaration was loose fails runs it did not fail before. A writable field's `functions` are read by the checker, which accepts a call of one only as that field's value. Why: the count types a program's reads (a list over many, a value that may be absent over one), so a wrong count would give a wrong type.
 - **Adapter protocol 2.11: two kinds of failed write** (within version 2; listen-fire 0.16.6; additive). A module answers a failed write with `write_not_applied` or `write_may_have_applied`, and `listen-fire` reports which in the run's JSON (`writeFailed`, [lf-json.md](../lf-json.md)). The Node engine reads either code as a failed write and does not record which. Why: a person deciding whether running again is safe needs to know. An older host fails the run with the message as before. A host behaviour: a module states no minor for it, because an older host reads either code as a plain failure.
 - **A module may be a WebAssembly component** (within version 2, no bump; additive; no change for an existing project). `@lf/airtable` is built as a component that `listen-fire` and an embedder's Node load in process, named by `component:` in `lf-external.yaml`, with the hosts it may reach declared in `lf.reaches` ([A module as a WebAssembly component](#a-module-as-a-webassembly-component)). Why: a module that runs inside the host needs no process and no Node on the box, and one file runs the same under both hosts. A module served as a process, and every project that names one, is unchanged.

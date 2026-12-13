@@ -18,8 +18,6 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ## [Unreleased]
 
-<!-- add merged PRs here -->
-
 ### Added
 
 - A module built as a WebAssembly component can keep state, one state for each credential and module, in the project's database (`.lf/state.db`, or the `lf` schema in Postgres). The module declares `lf.capabilities: ["state"]` and reads and writes keys with `ctx.kv`. A call gets state while it reads or writes records in a run, `check` gives reading only, and an inbound request, a replayed delivery, a subscription, a poll and a function a listen's filter calls while it judges an arrival get nothing. Neither do the calls a listen makes when a delivery makes it list its records again. A key is at most 512 bytes and a value at most 256 KiB of JSON; one state holds 10,000 keys and 16 MiB, and one call makes at most 1,000 writes and 10,000 reads. `listen-fire modules state list <credential>` shows every value, and `listen-fire modules state delete <id>` removes everything kept under that id. Deleting a credential deletes its state unless another entry holds the same id. For a credential that signs in with OAuth, plain `listen-fire credential update <name>` signs in again, as it always has, and a new sign-in now deletes the old state: add `--no-reauthorize` to edit the fields and keep it. `listen-fire remove` deletes the removed module's state first, and removes nothing when it cannot; a listen-fire built without the `wasm` feature refuses to remove a module that declares state, since it cannot delete it; `listen-fire update` between two versions that declare state leaves it in place, and an update (or an `add` of another version) to one that no longer declares state deletes it first, the same way. Values are not encrypted, so a copy of the database carries them. A store module and a Postgres database not yet set up with the current built in Postgres store keep no state: the project still runs, and a module that asks for state is refused by name. This is an addition: a module that declares nothing and a credential entry made earlier behave as before, except that `credential add` now writes one more field, `lf_state_id`, into the entry it makes (an entry without one gets it from `credential update`). `listen-fire` is the host that runs such a module today. `docs/contracts/module-state.md` is the contract and `docs/writing-a-module.md` has a section on it.
@@ -27,6 +25,8 @@ named in [`RELEASING.md`](RELEASING.md).
 - The module kit reads an inbound request without Node's `Buffer`, so a module that checks its own inbound requests (`scheme: 'module'`) can run as a WebAssembly module: `inboundRequest(...).bytes` is a `Uint8Array`. A request body reads as the same bytes as Node 24 reads it for the texts the tests run, characters above U+00FF and lone surrogates included. The kit's tests now run such a module as a component, and `docs/writing-a-module.md` says where `fromHex` and `fromBase64` are stricter than Node's.
 - A module running as a WebAssembly module can make tokens and ids: `crypto.getRandomValues` and `crypto.randomUUID` work as in Node, and `Math.random` gives different numbers in each run (it used to repeat the same numbers in every run of one build). The bytes come from listen-fire through WASI's standard random interface. `docs/writing-a-module.md` has a section on it.
 - A module that offers functions runs as a WebAssembly component, including one added from a registry, and `listen-fire modules test` tests it: it runs the module's own programs from `lf.kit.calls` and fails when a function is called by none of them. A module that calls no service needs no fake, and the passes that break a service's answers are reported as not applicable. A pass that broke no request, because the programs sent none of its kind (no write in a pass on writes), says `not applicable: no write was sent` instead of `pass`, for a module with records too. `docs/writing-a-module.md` shows one.
+- A module may say about how many records a root collection holds, as the optional `expectedRecords` on the collection's entry point (`EntryPoint::expected_records` in the Rust kit). A rough order of magnitude is enough. Below 10,000 the check says nothing of a walk that reads the whole collection; from 10,000 it warns with the size. `@lf/slack`, `@lf/affinity` and `@lf/airtable` state one on every root collection except an Airtable table's rows.
+- The catalog snapshot carries `expectedRecords` on a collection. It is optional, so the snapshot stays at contract version 3.
 
 ### Changed
 
@@ -64,9 +64,34 @@ named in [`RELEASING.md`](RELEASING.md).
   - **`lf.lock` is format 2.** Every command that writes the lock writes format 2. 0.18 still reads format 1, and a format 1 lock holds no role key. `@listen-fire/embed` reads formats 1 and 2. `listen-fire install --frozen` installs from a format 1 lock that differs from what would be written only in its format number, and leaves the file as it is. A 0.17 release refuses a format 2 lock by name (`LOCK_FORMAT_UNKNOWN`). Upgrade to 0.18 to read it. A module whose manifest says `role` has a folder `lf-modules/<role>=@<scope>/<name>/`, its entry is `list/<role>=@<scope>/<name>.json` in the modules list, and a package says it with `"lf": { "role": "limiter" }`.
   - **This release can add and store a module that fills a role. It cannot run or publish one.** `docs/contracts/module-lock.md` says which commands refuse it and how. `docs/contracts/modules-list.md`, `docs/core-slots.md` and `docs/writing-a-module.md` have the rest.
 
+- A walk from a system's root whose filter listen-fire applies itself reads the whole collection on every run. `listen-fire check` now warns on one where the module says the collection holds 10,000 records or more, or does not say how many. This holds for every module, including one that declares no abilities (Airtable). Before, only a module that declared it left the filter to listen-fire got a warning, whatever the size. It is a warning, so `listen-fire check` still passes, but a program that checked with no output may now print one. Say `crm` is connected to Affinity, and a program looks for one company among its organizations:
+
+  ```
+  found = exists(crm-[o:Organization WHERE o.Name == "Acme"]->)
+  ```
+
+  `listen-fire check` prints:
+
+  ```
+  warning MOV_HOP_FILTER_ENGINE: Every run reads all of 'Organization' (about 100,000 records) to apply this WHERE.
+  ```
+
+  A walk over Slack's channels gets no warning: Slack says a workspace holds about 1,000.
+
+- A walk no longer asks a module for a field once per record, where the module sends the field with the record. The request for a step's records now names the fields the program reads from them, and the engine reads a value that came with a record instead of calling the module. Say `chat` is connected to Slack, in a workspace of 2,500 channels:
+
+  ```
+  channel = only(chat-[ch:Channels WHERE ch.Name == "alerts"]->)
+  ```
+
+  Before, this was one call for the channels and 2,500 calls for `Name`, each answered from data the module already held, and the run failed at its limit of 2,000 calls to modules. Now it is the one call. `@lf/airtable` and `@lf/slack` send the fields they hold; Slack's `User Email`, `Mentions App` and `Sent By This App` each ask Slack, so they are still read by a call. A module that does not send fields works as before, and so does a field a module leaves out. A value that came with a record is used until the program updates, deletes or refreshes that record. No program changes meaning. For a module author: [Fields with a record](docs/contracts/adapter-protocol.md#fields-with-a-record) (adapter protocol, within version 2, additive).
+
 ### Fixed
 
 - `listen-fire modules test`: a fake now sees the address your module asked at as its `Host`, so the absolute links it answers with lead back through the test's proxy; before, a module that refuses a link outside its API base (GitHub's notifications) failed its read. A `--live` run is unchanged.
+- A run whose limiter is a process module could wait for ever while it started, when an external's start called the limiter (`listen-fire drain --until-idle` never ended). It no longer does: two reads of a module's manifest at the same moment each ask the module, and neither waits on the other.
+
+<!-- add merged PRs here -->
 
 ## [0.17.2] - 2026-12-12
 

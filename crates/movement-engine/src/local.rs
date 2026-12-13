@@ -266,6 +266,9 @@ impl Run<'_> {
                         let mut sent = JsObject::clone_of(update);
                         sent.set("recordType".into(), Js::str(real.record_type.clone()));
                         sent.set("externalId".into(), real.external_id.clone());
+                        if let Binding::Landed(landed) = &reference {
+                            landed.void_carried();
+                        }
                         let updated = self.store_call(&real.adapter, "updateRecord", Js::object(sent)).await?;
                         if let Js::Object(object) = &updated
                             && object.get("notFound").is_some()

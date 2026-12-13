@@ -42,7 +42,7 @@ import {
   positionData,
 } from '@listen-fire/engine/public/catalog';
 import { BaseAdapter } from '@listen-fire/module-kit/adapter/base';
-import { hydrateTargets, targetStubs } from '@listen-fire/module-kit/adapter/hop';
+import { hydrateTargets, relatedWithFields, targetStubs } from '@listen-fire/module-kit/adapter/hop';
 import { isHttp404 } from '@listen-fire/module-kit/adapter/not_found';
 import { stubTargetOf } from '@listen-fire/engine-contracts';
 import { memoizedResolver, naturalName, type ScopedResolver } from '@listen-fire/module-kit/adapter/name_resolution';
@@ -97,6 +97,7 @@ import {
 import {
   resolveEntity as recordResolveEntity,
   getFieldValue as recordGetFieldValue,
+  fieldValueOf,
   getRelated as recordGetRelated,
   listCollection,
   readRecord as recordReadRecord,
@@ -511,6 +512,19 @@ export class AirtableAdapter extends BaseAdapter {
   }
 
   async getRelated(input: GetRelatedInput): Promise<RelatedResult[]> {
+    const related = await this.relatedRecords(input);
+    // Every position this module answers carries its data, and `getFieldValue`
+    // reads only that, so any field the request names can come with the record.
+    return related.map((item) => ({
+      ...item,
+      ...relatedWithFields(item.position, {
+        asked: input.fields,
+        held: (fieldId) => ({ value: fieldValueOf({ adapterType: this.adapterType, get: { position: item.position, fieldId } }) }),
+      }),
+    }));
+  }
+
+  private async relatedRecords(input: GetRelatedInput): Promise<RelatedResult[]> {
     // A change's `Record` edge: the row it changed, as it is NOW — read from
     // Airtable by the ids the change carries (what the edit left is the
     // change's own `Current`). A row deleted since is none.

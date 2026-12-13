@@ -184,6 +184,42 @@ describe('paged traversal: an adapter that only streams', () => {
   });
 });
 
+describe('fields with a record: the request names them, the answer carries them', () => {
+  const seen: GetRelatedInput[] = [];
+  const withName = (n: number, input: GetRelatedInput): RelatedResult => ({
+    ...related(n),
+    ...(input.fields?.includes('Name') ? { fields: { Name: `Company ${n}`, Gone: null } } : {}),
+  });
+  const handler = createAdapterProtocolHandler({
+    adapter: baseAdapter({
+      getRelated: async (input) => (seen.push(input), [withName(1, input)]),
+      iterateRelatedPage: async (input) => (seen.push(input), { items: [withName(2, input)] }),
+    }),
+  });
+
+  beforeEach(() => {
+    seen.length = 0;
+  });
+
+  it('getRelated hands the adapter the names asked for and sends back the values it answered', async () => {
+    const answer = await rpc(handler, 'getRelated', { ...relatedInput, fields: ['Name', 'Gone'] });
+    expect(seen[0]!.fields).toEqual(['Name', 'Gone']);
+    expect(answer.body.result).toMatchObject([{ fields: { Name: 'Company 1', Gone: null } }]);
+  });
+
+  it('iterateRelatedPage does the same for a page', async () => {
+    const answer = await rpc(handler, 'iterateRelatedPage', { ...relatedInput, fields: ['Name'] });
+    expect(seen[0]!.fields).toEqual(['Name']);
+    expect(answer.body.result).toMatchObject({ items: [{ fields: { Name: 'Company 2' } }] });
+  });
+
+  it('a request that names none reaches the adapter with none, and an item with no values carries no member', async () => {
+    const answer = await rpc(handler, 'getRelated', relatedInput);
+    expect(seen[0]).not.toHaveProperty('fields');
+    expect((answer.body.result as object[])[0]).not.toHaveProperty('fields');
+  });
+});
+
 describe('resolveFileRef answers by URL', () => {
   const fileOwner = baseAdapter({
     resolveFileRef: async () => {

@@ -122,7 +122,11 @@ struct Standing {
     slot: String,
     dir: PathBuf,
     manifest_body: String,
-    manifest: tokio::sync::OnceCell<Js>,
+    /// Kept by whichever read is accepted first. Two reads at once each ask the module, rather
+    /// than one waiting on the other: the other may be a future on a thread that is itself
+    /// waiting on this one (a session's open reads it while an external's start, on the same
+    /// thread, waits on the slot's calling thread), and would never finish.
+    manifest: std::sync::OnceLock<Js>,
 }
 
 impl Reached {
@@ -130,14 +134,14 @@ impl Reached {
     /// listen-fire speaks is refused by name (`core module "<name>" (<slot> slot) …`).
     pub async fn manifest(&self) -> Result<Js, SlotError> {
         let standing = &self.standing;
-        let read = standing.manifest.get_or_try_init(|| async {
-            let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), standing.manifest_body.clone()).await?;
-            let package = crate::protocol::Package::in_dir(&standing.dir);
-            let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
-            crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
-            Ok::<Js, SlotError>(manifest)
-        });
-        read.await.cloned()
+        if let Some(manifest) = standing.manifest.get() {
+            return Ok(manifest.clone());
+        }
+        let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), standing.manifest_body.clone()).await?;
+        let package = crate::protocol::Package::in_dir(&standing.dir);
+        let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
+        crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
+        Ok(standing.manifest.get_or_init(|| manifest).clone())
     }
 
     /// `manifest`, its failure as one message.
@@ -234,7 +238,7 @@ impl SlotClient {
             slot: kind.to_string(),
             dir: process.dir.clone(),
             manifest_body: request_body("manifest", Obj::new(), &declared),
-            manifest: tokio::sync::OnceCell::new(),
+            manifest: std::sync::OnceLock::new(),
         };
         let reached = Reached { label: label.clone(), target, auth, standing: Arc::new(standing) };
         if let Target::Process { process, .. } = &reached.target {
@@ -439,6 +443,62 @@ mod tests {
         let hung = runtime.block_on(answer_within(std::future::pending::<Result<Js, SlotError>>(), regardless, &mut silent_until)).unwrap_err();
         assert_eq!(hung.message, "did not answer within 40ms", "waited its time, not refused");
         assert!(started.elapsed() >= limit);
+    }
+
+    /// A limiter module at a url that answers every request: its manifest, or `{}`.
+    fn limiter_answering() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut received = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let body = loop {
+                        let n = stream.read(&mut chunk).unwrap_or(0);
+                        received.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&received).to_string();
+                        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                            let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                            if rest.len() >= length {
+                                break rest[..length].to_string();
+                            }
+                        }
+                        if n == 0 {
+                            return;
+                        }
+                    };
+                    let request = Js::parse(body.as_bytes()).unwrap();
+                    let result = match request.get("method").and_then(Js::as_str) {
+                        Some("manifest") => crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"]),
+                        _ => Js::from(Obj::new()),
+                    };
+                    let answer = Js::from(obj! { "ok" => Js::Bool(true), "result" => result }).to_json();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len());
+                });
+            }
+        });
+        url
+    }
+
+    /// A session's open reads a slot's manifest on its thread while an external's start, on the
+    /// same thread, calls the limiter and waits: the read it started is never driven again until
+    /// that call is answered.
+    #[test]
+    fn a_call_is_answered_while_a_manifest_read_on_the_callers_thread_stands_still() {
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(limiter_answering()), auth_field: None };
+        let client = SlotClient::start("limiter", "acme_limits", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(5));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _entered = runtime.enter();
+        let mut reading = std::pin::pin!(client.reached.manifest());
+        let polled = std::future::Future::poll(reading.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop()));
+        assert!(polled.is_pending(), "the read is under way and left standing");
+
+        let started = Instant::now();
+        let opened = client.call("limiter.open", Obj::new());
+        assert_eq!(opened, Ok(Js::from(Obj::new())), "answered, not left waiting on the read that stands still");
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

@@ -80,16 +80,16 @@ test('listen-fire serve --doors-only starts the slots a door calls, never the mo
 });
 
 /** The example project with one slot module answering `manifest` as `answered`
- *  (and nothing else), filling the models slot. */
-function withManifestModule(answered: object): string {
+ *  (and nothing else), filling the models slot, or the one named. */
+function withManifestModule(answered: object, slot: 'models' | 'limiter' = 'models'): string {
   const dir = project();
   const folder = join(dir, 'externals', 'acme_future');
   mkdirSync(folder, { recursive: true });
   copyFileSync(join(FAKES, 'manifest_module/serve.mjs'), join(folder, 'serve.mjs'));
-  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ name: 'acme_future', kind: 'core', slot: 'models', methods: ['models.call'], ...answered }));
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ name: 'acme_future', kind: 'core', slot, methods: slot === 'models' ? ['models.call'] : ['limiter.open', 'limiter.acquire', 'limiter.release', 'limiter.throttle'], ...answered }));
   writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: '@acme/future', version: '3.0.0' }));
-  writeFileSync(join(folder, 'lf-external.yaml'), ['name: acme_future', 'kind: core', 'slot: models', 'command: [node, serve.mjs]', ''].join('\n'));
-  appendFileSync(join(dir, 'lf.yaml'), '\ncore:\n  models: acme_future\n');
+  writeFileSync(join(folder, 'lf-external.yaml'), ['name: acme_future', 'kind: core', `slot: ${slot}`, 'command: [node, serve.mjs]', ''].join('\n'));
+  appendFileSync(join(dir, 'lf.yaml'), `\ncore:\n  ${slot}: acme_future\n`);
   return dir;
 }
 
@@ -115,4 +115,10 @@ test('listen-fire drain opens with slot modules that state no minor, as before',
   const dir = withManifestModule({ protocolVersion: 2 });
   const drained = lfIn(dir, 'drain', '--until-idle');
   assert.equal(drained.code, 0, drained.out);
+});
+
+test('listen-fire drain ends, with the protocol refusal of the limiter, when an external started on the way calls through a limiter process that fails at open', () => {
+  const drained = lfIn(withManifestModule({ protocolVersion: 3 }, 'limiter'), 'drain', '--until-idle');
+  assert.equal(drained.code, 1, drained.out);
+  assert.match(drained.out, new RegExp(String.raw`core module "acme_future" \(limiter slot\) \(@acme\/future 3\.0\.0\): speaks adapter protocol 3; this listen-fire \([^)]+\) speaks 2\.0–2\.${PROTOCOL_MINOR}\. Upgrade listen-fire\.`));
 });

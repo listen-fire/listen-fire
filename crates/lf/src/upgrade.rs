@@ -1470,6 +1470,8 @@ mod tests {
         assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)));
     }
 
+    // `Monsters` declares nothing it filters by, so a WHERE on it off the
+    // connection is warned as run here (MOV_HOP_FILTER_ENGINE).
     const LAIRS: &str = r#"{"adapters":{
       "world":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
         "Monster":{"properties":{"Name":"text","Tags":{"kind":"list","of":"text"}},"edges":{"Lair":{"target":"Note"}}},
@@ -1546,7 +1548,7 @@ mod tests {
             let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
             assert_eq!(upgraded.source, lairs(&walk(new)), "{old}");
             assert!(upgraded.remaining.is_empty(), "{old}: {:?}", upgraded.remaining);
-            assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", upgraded.source);
+            assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| matches!(d.code.as_str(), "MOV_LISTEN_MISSING" | "MOV_HOP_FILTER_ENGINE")), "{}", upgraded.source);
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{old}");
         }
     }
@@ -1570,7 +1572,7 @@ mod tests {
             let upgraded = upgrade_source(&source, &catalog, false, "0.16.5");
             assert_eq!(upgraded.source, lairs(&walk(new)), "{old}");
             assert!(upgraded.remaining.is_empty(), "{old}: {:?}", upgraded.remaining);
-            assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", upgraded.source);
+            assert!(check_text(&upgraded.source, &catalog, Some("0.16.5")).iter().all(|d| matches!(d.code.as_str(), "MOV_LISTEN_MISSING" | "MOV_HOP_FILTER_ENGINE")), "{}", upgraded.source);
             assert!(matches!(pin_step("engine: 0.15.0\n", upgraded.remaining.len(), upgraded.notes.len()).unwrap(), PinStep::Set(_)), "{old}");
         }
         // Two whose rewrite answers otherwise: `IN` over text, and a list's
@@ -1585,7 +1587,7 @@ mod tests {
             let all = upgrade_source(&source, &catalog, true, "0.16.5");
             assert_eq!(all.source, lairs(&walk(new)), "{old}");
             assert!(all.remaining.is_empty(), "{old}: {:?}", all.remaining);
-            assert!(check_text(&all.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", all.source);
+            assert!(check_text(&all.source, &catalog, Some("0.16.5")).iter().all(|d| matches!(d.code.as_str(), "MOV_LISTEN_MISSING" | "MOV_HOP_FILTER_ENGINE")), "{}", all.source);
             assert!(matches!(pin_step("engine: 0.15.0\n", all.remaining.len(), all.notes.len()).unwrap(), PinStep::Set(_)), "{old}");
         }
     }
@@ -1642,7 +1644,7 @@ mod tests {
         let all = upgrade_source(&source, &catalog, true, "0.16.5");
         assert_eq!(all.source, lairs(&body("List.includes(m.Tags, \"u\")", "Text.includes(m.Name, \"s\")", "List.includes(m.Tags, \"u\")", "List.includes(m.Tags, \"Lead\")")));
         assert!(all.remaining.is_empty(), "{:?}", all.remaining);
-        assert!(check_text(&all.source, &catalog, Some("0.16.5")).iter().all(|d| d.code == "MOV_LISTEN_MISSING"), "{}", all.source);
+        assert!(check_text(&all.source, &catalog, Some("0.16.5")).iter().all(|d| matches!(d.code.as_str(), "MOV_LISTEN_MISSING" | "MOV_HOP_FILTER_ENGINE")), "{}", all.source);
         assert!(matches!(pin_step("engine: 0.15.0\n", all.remaining.len(), all.notes.len()).unwrap(), PinStep::Set(_)));
     }
 

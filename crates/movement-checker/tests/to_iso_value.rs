@@ -23,7 +23,7 @@ fn program(body: &str) -> String {
 
 fn told(source: &str) -> Vec<Diagnostic> {
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    check_source(source, &CatalogSnapshot::load(CATALOG).unwrap(), options).unwrap().into_iter().filter(|d| d.code != "MOV_LAZY_RETIRED").collect()
+    check_source(source, &CatalogSnapshot::load(CATALOG).unwrap(), options).unwrap().into_iter().filter(|d| d.code != "MOV_LAZY_RETIRED" && d.code != "MOV_HOP_FILTER_ENGINE").collect()
 }
 
 /// The sentence is there if and only if a fix is.

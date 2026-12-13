@@ -20,7 +20,7 @@
 // a stub be an edit in one place rather than sixteen; that promise is only
 // true if sixteen adapters do not each hand-roll it.
 
-import type { SchemaReferenceDescriptor, SchemaTypeDescriptor, SourcePosition } from 'engine-contracts';
+import type { RelatedResult, SchemaReferenceDescriptor, SchemaTypeDescriptor, SourcePosition } from 'engine-contracts';
 
 import { stubTargetOf, targetNodeOf, type EdgesFromResult, type EdgeTargetNode, type StubTargetNode } from 'engine-contracts';
 import { META_RECORD_TYPE, makeUnstablePosition } from 'engine-contracts';
@@ -219,4 +219,35 @@ export async function uniformWalk(input: {
     ...(Object.keys(targetPositions).length > 0 ? { targetPositions } : {}),
     ...(targetNodes !== undefined ? { targetNodes } : {}),
   };
+}
+
+/**
+ * A value a module holds for a field the request named: what its
+ * `getFieldValue` would answer, `null` for an empty field. `undefined` is a
+ * field the module would have to ask its system for, so it is left to the
+ * engine to ask.
+ */
+export type HeldValue = { value: unknown } | undefined;
+
+/**
+ * One record of a `getRelated` or `iterateRelatedPage` answer, carrying the
+ * value of each field the request named (`GetRelatedInput.fields`) that the
+ * module holds. A request that named none yields a record with no `fields`;
+ * a name `held` does not answer is left out, so the engine asks for it.
+ *
+ * Nothing is attached on a module's behalf: a module answers `held` from the
+ * same reader its `getFieldValue` uses, or the two drift.
+ */
+export function relatedWithFields(
+  position: SourcePosition,
+  options: { asked: readonly string[] | undefined; held: (fieldId: string) => HeldValue },
+): RelatedResult {
+  const { asked, held } = options;
+  if (asked === undefined || asked.length === 0) return { position };
+  const fields: Record<string, unknown> = {};
+  for (const fieldId of asked) {
+    const answer = held(fieldId);
+    if (answer !== undefined && answer.value !== undefined) fields[fieldId] = answer.value;
+  }
+  return Object.keys(fields).length === 0 ? { position } : { position, fields };
 }
