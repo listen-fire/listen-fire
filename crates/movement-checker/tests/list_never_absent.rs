@@ -25,10 +25,12 @@ fn src(body: &str) -> String {
 }
 
 /// Every diagnostic the body draws, the Info ones too: a row says what is
-/// told, not only what is refused.
+/// told, not only what is refused. The warning on a WHERE off the
+/// connection, which this world declares nothing it filters by, is
+/// hop_read.rs's to pin.
 fn told(body: &str) -> Vec<Diagnostic> {
     let source = src(body);
-    check_source(&source, &CatalogSnapshot::load(WORLD).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}"))
+    check_source(&source, &CatalogSnapshot::load(WORLD).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.code != "MOV_HOP_FILTER_ENGINE").collect()
 }
 
 fn codes(body: &str) -> Vec<String> {

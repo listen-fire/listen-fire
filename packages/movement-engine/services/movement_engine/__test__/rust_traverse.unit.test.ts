@@ -587,6 +587,7 @@ describe('traversal blocks in the Rust engine', () => {
       'where',
       'orderBy',
       'limit',
+      'fields',
     ]);
     expect(fetch).toMatchObject({
       fieldId: 'company',

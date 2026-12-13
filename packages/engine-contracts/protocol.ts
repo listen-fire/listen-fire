@@ -585,6 +585,9 @@ export type WireUniquenessConstraintsShape = z.infer<typeof WireUniquenessConstr
 export const WireRelatedResult = z.object({
   position: WireLandedRecordPosition,
   edgeId: z.string().optional(),
+  // Values of the fields the request named, keyed by the strings it sent; a
+  // key left out is asked for with getFieldValue.
+  fields: z.record(z.string(), z.unknown()).optional(),
 });
 export type WireRelatedResultShape = z.infer<typeof WireRelatedResult>;
 
@@ -700,6 +703,10 @@ export const WireGetRelatedInput = z.object({
   where: z.unknown().optional(),
   orderBy: z.object({ fieldId: z.string(), direction: z.enum(['asc', 'desc']) }).optional(),
   limit: z.number().optional(),
+  // The fields the program reads off these records, each as getFieldValue
+  // would be asked for it — a hint the adapter may answer in each item's
+  // `fields` or ignore.
+  fields: z.array(z.string()).optional(),
 });
 
 // ── Write DTOs ───────────────────────────────────────────────────────────────

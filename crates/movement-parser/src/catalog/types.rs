@@ -713,6 +713,11 @@ pub struct CollectionSchema {
     /// position to say it on (one known only by what is written to it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// About how many records the collection holds in the connected account,
+    /// as a rough order of magnitude. The checker warns on a walk that reads
+    /// all of a large one, or of one that states no size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_records: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

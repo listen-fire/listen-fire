@@ -18,11 +18,13 @@ const BOX: &str = r#"{"adapters":{"box":{"canFire":false,"constructionArgs":[],"
 fn check_with(source: &str, snapshot: &str) -> Vec<String> {
     let catalog = CatalogSnapshot::load(snapshot).unwrap();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    // The settings form's retirement is listen_settings_retired.rs's to pin.
+    // The settings form's retirement is listen_settings_retired.rs's to pin,
+    // and the warning on a WHERE off a connection, which the TypeScript's
+    // answers predate, hop_read.rs's.
     check_source(source, &catalog, options)
         .unwrap()
         .into_iter()
-        .filter(|d| d.code != "MOV_LISTEN_SETTINGS_RETIRED")
+        .filter(|d| d.code != "MOV_LISTEN_SETTINGS_RETIRED" && d.code != "MOV_HOP_FILTER_ENGINE")
         .map(|d| format!("{} {}:{}-{}:{} {}", d.code, d.span.start.line, d.span.start.col, d.span.end.line, d.span.end.col, d.message))
         .collect()
 }

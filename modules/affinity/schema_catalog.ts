@@ -705,20 +705,26 @@ function builtinDescriptor(field: BuiltinField): SchemaFieldDescriptor {
  *     list (POST /opportunities requires list_id) — not wired. Reminders /
  *     interactions / relationship strengths are read surfaces.
  */
-const ENTRY_PROMISES: Record<AffinityEntity, { readable: boolean; writable: boolean; description: string }> = {
+const ENTRY_PROMISES: Record<AffinityEntity, { readable: boolean; writable: boolean; description: string; expectedRecords?: number }> = {
+  // A root read lists every record, so each readable root states a rough
+  // size (an order of magnitude): an organization or a person is every one
+  // the team's mail and calendars have touched, the rest is what people enter.
   organization: {
     readable: true,
     writable: true,
+    expectedRecords: 100_000,
     description: 'A company in the CRM. Identity: domain (strongest) or name.',
   },
   person: {
     readable: true,
     writable: true,
+    expectedRecords: 100_000,
     description: 'A person in the CRM. Identity: email.',
   },
   opportunity: {
     readable: true,
     writable: false,
+    expectedRecords: 1_000,
     description:
       'A potential deal. Read-only here — Affinity creates opportunities on their list; every opportunity lives on exactly one list.',
   },
@@ -756,6 +762,7 @@ const ENTRY_PROMISES: Record<AffinityEntity, { readable: boolean; writable: bool
   reminder: {
     readable: true,
     writable: false,
+    expectedRecords: 1_000,
     description: 'A one-time or recurring reminder, optionally tagged with a person, organization, or opportunity. Read-only.',
   },
   interaction: {
@@ -789,6 +796,7 @@ export async function listEntryPoints(input: {
       readable: promises.readable,
       description: promises.description,
       scope: INHERITS_PARENT.has(entity) ? 'inherits-parent-config' : 'self-configured',
+      ...(promises.expectedRecords === undefined ? {} : { expectedRecords: promises.expectedRecords }),
     });
   }
 
@@ -818,6 +826,9 @@ export async function listEntryPoints(input: {
       // { listName: … }`).
       writable: false,
       readable: true,
+      // No size is stated: a pipeline kept by hand holds hundreds, a sourcing
+      // list tens of thousands, and stating the small one would silence the
+      // check's warning on the large one.
       scope: 'inherits-parent-config',
       labelTemplate: perListTypeName(list.name),
     });

@@ -3590,10 +3590,12 @@
           },
           "collections": {
             "Channels": {
-              "target": "Channel"
+              "target": "Channel",
+              "expectedRecords": 1000
             },
             "Users": {
-              "target": "User"
+              "target": "User",
+              "expectedRecords": 1000
             }
           },
           "writableRoots": {},
@@ -4108,10 +4110,12 @@
           },
           "collections": {
             "Channels": {
-              "target": "Channel"
+              "target": "Channel",
+              "expectedRecords": 1000
             },
             "Users": {
-              "target": "User"
+              "target": "User",
+              "expectedRecords": 1000
             }
           },
           "writableRoots": {},
@@ -4626,10 +4630,12 @@
           },
           "collections": {
             "Channels": {
-              "target": "Channel"
+              "target": "Channel",
+              "expectedRecords": 1000
             },
             "Users": {
-              "target": "User"
+              "target": "User",
+              "expectedRecords": 1000
             }
           },
           "writableRoots": {},
@@ -5144,10 +5150,12 @@
           },
           "collections": {
             "Channels": {
-              "target": "Channel"
+              "target": "Channel",
+              "expectedRecords": 1000
             },
             "Users": {
-              "target": "User"
+              "target": "User",
+              "expectedRecords": 1000
             }
           },
           "writableRoots": {},

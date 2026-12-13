@@ -134,6 +134,7 @@ export function dealroomEntryPoints(): SchemaEntryPoint[] {
       readable: true,
       collectionName: DEALROOM_COMPANIES_COLLECTION,
       description: COMPANIES_DESCRIPTION,
+      capability: ROOT_SEARCH,
     },
     {
       typeId: DEALROOM_INVESTOR_TYPE_ID,
@@ -142,6 +143,7 @@ export function dealroomEntryPoints(): SchemaEntryPoint[] {
       readable: true,
       collectionName: DEALROOM_INVESTORS_COLLECTION,
       description: INVESTORS_DESCRIPTION,
+      capability: ROOT_SEARCH,
     },
     {
       typeId: DEALROOM_PERSON_TYPE_ID,
@@ -150,6 +152,7 @@ export function dealroomEntryPoints(): SchemaEntryPoint[] {
       readable: true,
       collectionName: DEALROOM_PEOPLE_COLLECTION,
       description: PEOPLE_DESCRIPTION,
+      capability: ROOT_SEARCH,
     },
     // One edge, two promises: past rounds can be searched, and each round
     // Dealroom records after the listen began arrives on it.
