@@ -24,7 +24,10 @@
 //! A module that fills one of the host's roles exports that role's contract,
 //! `lf:module/<role>@0.1.0`, whose `handle` takes one slot request and
 //! answers it (`call_role`). Only such a module may be lent connections
-//! (`net`).
+//! (`net`): loading an adapter that is offered some fails. An instance's
+//! connections are closed when one of its calls passes its deadline, when the
+//! instance ends, and when the module is dropped; making an instance is held to
+//! the call deadline too, as its start may wait on a connection.
 //!
 //! Everything here runs on the current-thread runtime listen-fire runs on: no
 //! call blocks the thread, and only a module state store's work goes to the
@@ -38,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -203,6 +206,19 @@ struct Loaded {
     capabilities: Capabilities,
     contract: Contract,
     connecting: Arc<Connecting>,
+    /// The connection table of every instance still alive, so dropping the
+    /// module closes their connections even when no instance's loop runs again.
+    tables: Mutex<Vec<Weak<net::Table>>>,
+}
+
+impl Loaded {
+    fn table(&self) -> Arc<net::Table> {
+        let table = net::Table::new(self.connecting.clone());
+        let mut tables = self.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        tables.retain(|table| table.strong_count() > 0);
+        tables.push(Arc::downgrade(&table));
+        table
+    }
 }
 
 /// A compiled component and the one instance its calls share.
@@ -310,6 +326,10 @@ impl ComponentModule {
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
         let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting } = loading;
+        match (&contract, &connecting) {
+            (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
+            (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
+        }
         let engine = engine(cache_dir.as_deref())?;
         let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
         let capabilities = state::capabilities_in(&engine, &component)?;
@@ -346,6 +366,7 @@ impl ComponentModule {
             capabilities,
             contract,
             connecting: Arc::new(connecting),
+            tables: Mutex::default(),
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
@@ -430,6 +451,15 @@ impl ComponentModule {
     }
 }
 
+impl Drop for ComponentModule {
+    fn drop(&mut self) {
+        let tables = std::mem::take(&mut *self.loaded.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        for table in tables.iter().filter_map(Weak::upgrade) {
+            table.close(Closed::Unloaded);
+        }
+    }
+}
+
 /// How a call ended, for the instance.
 enum Ended {
     /// Answered, or let go past its deadline: the instance carries on.
@@ -477,9 +507,14 @@ impl<F: Future> Future for Marking<F> {
 /// sender is gone.
 async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let Some(first) = queue.recv().await else { return };
-    let (mut store, entry) = match instantiate(&loaded).await {
+    let table = loaded.table();
+    // A start that waits on a host call is not stopped by the epoch check,
+    // which counts only a guest that keeps the thread.
+    let started = tokio::time::timeout(loaded.deadline, instantiate(&loaded, table.clone())).await.unwrap_or(Err(ComponentError::TimedOut(loaded.deadline)));
+    let (mut store, entry) = match started {
         Ok(started) => started,
         Err(error) => {
+            table.close(Closed::Unloaded);
             let _ = first.answer.send(Err(error.clone()));
             queue.close();
             while let Some(job) = queue.recv().await {
@@ -500,6 +535,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         true => ComponentError::TimedOut(deadline),
         false => ComponentError::Crashed(trap.root_cause().to_string()),
     };
+    let on_time_limit = table.clone();
     let run = {
         let owed = owed.clone();
         let failed = &failed;
@@ -523,6 +559,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         }
                         None => envelope,
                     };
+                    let table = on_time_limit.clone();
                     let opened = match entry {
                         Entry::Plain(_) | Entry::Role(_) => None,
                         Entry::Scoped(_) => handles.open(lending),
@@ -545,7 +582,10 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         let (answer, ended) = match called {
                             Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
                             Ok(Err(trap)) => (Err(failed(&trap)), Ended::Fatal),
-                            Err(_) => (Err(ComponentError::TimedOut(deadline)), Ended::Done),
+                            Err(_) => {
+                                table.close(Closed::TimeLimit);
+                                (Err(ComponentError::TimedOut(deadline)), Ended::Done)
+                            }
                         };
                         if let Some(owed) = owed.borrow_mut().remove(&id) {
                             let _ = owed.send(answer);
@@ -579,6 +619,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         Ok(()) => ComponentError::Crashed("an earlier call crashed the instance".to_owned()),
         Err(trap) => failed(&trap),
     };
+    table.close(Closed::Unloaded);
     for (_, owed) in owed.borrow_mut().drain() {
         let _ = owed.send(Err(why.clone()));
     }
@@ -595,7 +636,7 @@ enum Entry {
 }
 
 /// A fresh instance with its own memory, and its `handle`.
-async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), ComponentError> {
+async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Guest>, Entry), ComponentError> {
     let guest = Guest {
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
@@ -606,7 +647,7 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), Component
         turns: Turns::now(),
         stopped: Arc::default(),
         handles: Arc::default(),
-        connecting: loaded.connecting.clone(),
+        net,
     };
     let mut store = Store::new(&loaded.engine, guest);
     // Every tick a running guest yields to the runtime, so a module that
@@ -661,7 +702,8 @@ struct Guest {
     stopped: Arc<AtomicBool>,
     /// The handles of the calls in flight that keep state.
     handles: Arc<state::Handles>,
-    connecting: Arc<Connecting>,
+    /// The instance's lent connections.
+    net: Arc<net::Table>,
 }
 
 impl WasiView for Guest {
