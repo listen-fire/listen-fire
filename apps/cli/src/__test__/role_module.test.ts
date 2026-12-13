@@ -35,7 +35,7 @@ function callingNoModule(dir: string): void {
   writeFileSync(join(dir, 'movements/quiet.mvt'), 'function quiet(run: <manual-[:Invocations]->>) {\n  return "quiet ${run.Text}"\n}\n\nlisten to manual-[:Invocations]-> fire quiet\n');
 }
 
-test('a project whose core names an installed limiter loads, checks, and every call of its run goes through the module', async () => {
+test('a project whose core names an installed limiter loads, checks, and runs, the write its limiter granted being made', async () => {
   const at = await probeProject({ target: '127.0.0.1:9' });
   const checked = await at.run('check');
   assert.equal(checked.code, 0, checked.out);
