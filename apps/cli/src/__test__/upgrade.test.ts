@@ -188,7 +188,7 @@ test('listen-fire upgrade on a 0.12 project with waits and callbacks', () => {
   const held = lf(dir, 'upgrade');
   assert.equal(held.code, 1, held.out);
   assert.equal(readFileSync(waits, 'utf8'), WAITS_012.replace('await first(company-[x:Comments WHERE x.Text == company.Name]->)', 'await company-[x:Comments WHERE x.Text == company.Name]->'));
-  assert.match(held.out, /^movements\/asks\.mvt:7:8 error MOV_CALLBACK_RETIRED 'callback\(…\)' is retired in 0\.13\. For a form a person opens, connect `@lf\/forms`/m);
+  assert.match(held.out, /^movements\/asks\.mvt:7:8 error MOV_CALLBACK_RETIRED 'callback\(…\)' is retired in 0\.13\. For a person to answer, write buttons on the message \(`Buttons: \[\{ Text: …, Value: … \}\]`\) and `await msg-\[:Interactions\]->`, or use a module of your own\./m);
   assert.match(held.out, /^movements\/companies\.mvt:7:\d+ warning MOV_AWAIT_VALUE_CAPTURED 'company\.Name' in this wait's WHERE is read once/m);
   assert.match(held.out, /engine: left at 0\.12\.13 until the 1 remaining diagnostic\(s\) are fixed/);
   assert.match(held.out, /2 file\(s\), 1 rewritten, 1 left to change by hand/);
