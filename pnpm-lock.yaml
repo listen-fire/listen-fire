@@ -803,6 +803,43 @@ importers:
         specifier: 5.5.4
         version: 5.5.4
 
+  modules/mailgun:
+    dependencies:
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../../packages/module-kit
+      html-to-text:
+        specifier: 9.0.5
+        version: 9.0.5
+    devDependencies:
+      '@listen-fire/engine':
+        specifier: workspace:^
+        version: link:../../packages/movement-engine
+      '@listen-fire/engine-contracts':
+        specifier: workspace:^
+        version: link:../../packages/engine-contracts
+      '@types/html-to-text':
+        specifier: 9.0.4
+        version: 9.0.4
+      '@types/jest':
+        specifier: 29.5.14
+        version: 29.5.14
+      '@types/node':
+        specifier: 20.16.5
+        version: 20.16.5
+      engine-contracts:
+        specifier: workspace:@listen-fire/engine-contracts@*
+        version: link:../../packages/engine-contracts
+      module-kit:
+        specifier: workspace:@listen-fire/module-kit@*
+        version: link:../../packages/module-kit
+      movement-engine:
+        specifier: workspace:@listen-fire/engine@*
+        version: link:../../packages/movement-engine
+      typescript:
+        specifier: 5.5.4
+        version: 5.5.4
+
   modules/mcp:
     dependencies:
       '@listen-fire/module-kit':

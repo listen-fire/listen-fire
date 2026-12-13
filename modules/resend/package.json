@@ -7,7 +7,7 @@
     "node": ">=24.20.0 <25"
   },
   "scripts": {
-    "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
+    "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs && node ../../scripts/check-email-shared.cjs",
     "test": "jest --config jest.config.cjs",
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore ."

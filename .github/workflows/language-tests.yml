@@ -55,6 +55,8 @@ jobs:
         run: node scripts/check-module-boundary.cjs
       - name: Engine boundary
         run: node scripts/check-engine-boundary.cjs
+      - name: Email modules' shared files
+        run: node scripts/check-email-shared.cjs
       - name: Typecheck
         run: corepack pnpm -r code:type-check
       - name: engine-contracts tests

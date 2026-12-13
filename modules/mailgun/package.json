@@ -1,0 +1,73 @@
+{
+  "name": "@listen-fire/mailgun",
+  "license": "Apache-2.0",
+  "version": "0.17.0",
+  "description": "Inbound email through Mailgun as a module (`@lf/mailgun`): each message Mailgun posts from the address you set up, checked by its signature, with its fields and attachments. Served by serve-module.",
+  "engines": {
+    "node": ">=24.20.0 <25"
+  },
+  "scripts": {
+    "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs && node ../../scripts/check-email-shared.cjs",
+    "test": "jest --config jest.config.cjs",
+    "prepack": "node ../../scripts/build-packages.cjs .",
+    "postpack": "node ../../scripts/build-packages.cjs --restore ."
+  },
+  "main": "index.ts",
+  "types": "index.ts",
+  "type": "commonjs",
+  "lf": {
+    "name": "@lf/mailgun",
+    "reaches": []
+  },
+  "dependencies": {
+    "@listen-fire/module-kit": "workspace:^",
+    "html-to-text": "9.0.5"
+  },
+  "peerDependencies": {
+    "@listen-fire/engine": ">=0.12.0 <1.0.0",
+    "@listen-fire/engine-contracts": ">=0.12.0 <1.0.0"
+  },
+  "devDependencies": {
+    "@listen-fire/engine": "workspace:^",
+    "@listen-fire/engine-contracts": "workspace:^",
+    "@types/html-to-text": "9.0.4",
+    "@types/jest": "29.5.14",
+    "@types/node": "20.16.5",
+    "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "module-kit": "workspace:@listen-fire/module-kit@*",
+    "movement-engine": "workspace:@listen-fire/engine@*",
+    "typescript": "5.5.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/listen-fire/listen-fire.git",
+    "directory": "modules/mailgun"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./*": {
+        "types": "./dist/*.d.ts",
+        "default": "./dist/*.js"
+      },
+      "./package.json": "./package.json"
+    },
+    "typesVersions": {
+      "*": {
+        "*": [
+          "dist/*",
+          "*"
+        ]
+      }
+    }
+  }
+}

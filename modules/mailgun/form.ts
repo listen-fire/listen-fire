@@ -1,0 +1,110 @@
+// A Mailgun form post: the message it carries, and the signature that proves
+// Mailgun sent it. Every refusal is final — a bad signature never becomes good
+// — so none of them answers with a code Mailgun would retry.
+
+import { hmacSha256Hex, sameText } from 'module-kit/inbound';
+
+import type { EmailAttachment, EmailPayload } from './types';
+
+/** The form fields Mailgun signs a post with. They prove the post; they are not
+ *  the email, so no record carries them and a kept request drops them. */
+export const MAILGUN_SIGNING_FIELDS = ['token', 'timestamp', 'signature'] as const;
+
+/** A Mailgun form without its signing fields: the email's own fields. */
+export function withoutMailgunSigning(form: Record<string, unknown>): Record<string, unknown> {
+  const own = { ...form };
+  for (const field of MAILGUN_SIGNING_FIELDS) delete own[field];
+  return own;
+}
+
+export interface MailgunSignature {
+  signature: string;
+  token: string;
+  timestamp: string;
+}
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+/** The signature a Mailgun form post carries; null when the post has no
+ *  sender, which every message Mailgun posts has. */
+export function readMailgunSignature(form: Record<string, unknown>): MailgunSignature | null {
+  if (nonEmpty(form['sender']) === undefined) return null;
+  return {
+    signature: nonEmpty(form['signature']) ?? '',
+    token: nonEmpty(form['token']) ?? '',
+    timestamp: nonEmpty(form['timestamp']) ?? '',
+  };
+}
+
+/** HMAC-SHA256(signing key, timestamp + token) as hex, the signature Mailgun
+ *  sends. A signature of the wrong length is a wrong signature, never an
+ *  error: a throw is a 500 that invites a redelivery of a payload that will
+ *  never verify. */
+export function mailgunSignatureVerifies(message: MailgunSignature, signingKey: string): boolean {
+  return sameText(hmacSha256Hex(signingKey, message.timestamp + message.token), message.signature);
+}
+
+/**
+ * Map a Mailgun form post onto the `EmailPayload` the adapter describes
+ * (`bodyText`, `bodyHtml`, `messageId`, typed `attachments`, …), merged over
+ * the raw form so Mailgun's own keys stay readable. Mailgun puts the body at
+ * `body-plain`, where nothing the adapter describes would read it.
+ */
+export function normaliseInboundEmailPayload(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const str = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.length > 0 ? v : undefined;
+
+  const attachments: EmailAttachment[] = (() => {
+    const value = raw['attachments'];
+    const parsed =
+      typeof value === 'string'
+        ? (() => {
+            try {
+              return JSON.parse(value);
+            } catch {
+              return [];
+            }
+          })()
+        : value;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((entry): EmailAttachment[] => {
+      if (entry === null || typeof entry !== 'object') return [];
+      const att = entry as Record<string, unknown>;
+      const url = str(att['url']);
+      const filename = str(att['name']) ?? str(att['filename']);
+      if (!filename) return [];
+      return [
+        {
+          key: url ?? filename,
+          filename,
+          contentType: str(att['content-type']) ?? str(att['contentType']) ?? 'application/octet-stream',
+          ...(typeof att['size'] === 'number' ? { size: att['size'] } : {}),
+          ...(url !== undefined ? { url } : {}),
+        },
+      ];
+    });
+  })();
+
+  const normalised: Partial<EmailPayload> = {
+    messageId: str(raw['Message-Id']) ?? str(raw['messageId']) ?? '',
+    subject: str(raw['subject']) ?? '',
+    sender: str(raw['sender']) ?? str(raw['from']) ?? '',
+    recipient: str(raw['recipient']) ?? '',
+    ...(str(raw['body-html']) !== undefined || str(raw['bodyHtml']) !== undefined
+      ? { bodyHtml: str(raw['body-html']) ?? str(raw['bodyHtml']) }
+      : {}),
+    // Prefer the full plain body; fall back to Mailgun's reply-stripped
+    // text, then to a payload that already carries the contract shape.
+    ...(str(raw['body-plain']) ?? str(raw['stripped-text']) ?? str(raw['bodyText'])
+      ? { bodyText: str(raw['body-plain']) ?? str(raw['stripped-text']) ?? str(raw['bodyText']) }
+      : {}),
+    attachments,
+  };
+
+  return { ...raw, ...normalised };
+}
+
