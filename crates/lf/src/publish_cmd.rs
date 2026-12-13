@@ -37,10 +37,8 @@ pub struct ModuleFolder {
 impl ModuleFolder {
     /// `role=@scope/name` for a module that fills a role, the plain name for any other.
     pub fn written(&self) -> String {
-        match self.role {
-            Some(role) => format!("{}={}", role.name(), self.name),
-            None => self.name.clone(),
-        }
+        let name = ModuleName::parse(&self.name).expect("a package's lf.name is a module name once its folder is read");
+        ModuleName { role: self.role, ..name }.written()
     }
 }
 

@@ -217,10 +217,8 @@ impl ModuleManifest {
 
     /// The lock key and the folder name: the role is never read back out of `name`.
     pub fn written(&self) -> String {
-        match self.role {
-            Some(role) => format!("{}={}", role.name(), self.name),
-            None => self.name.clone(),
-        }
+        let name = ModuleName::parse(&self.name).expect("a manifest's name is a module name once it is read");
+        ModuleName { role: self.role, ..name }.written()
     }
 }
 

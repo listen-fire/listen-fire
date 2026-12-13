@@ -720,14 +720,16 @@ pub(crate) struct Agreeing<'a> {
 pub(crate) fn agrees_with_component(bytes: &[u8], agreeing: Agreeing<'_>) -> Result<(), Refusal> {
     let Agreeing { written, role, declared } = agreeing;
     let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
-    if let (Some(role), Ok(Some(export))) = (role, module_component::adapter_export_of(bytes, cache.as_deref())) {
-        return Err(Refusal {
-            code: "MODULE_CONTRACT_MISMATCH",
-            message: format!(
-                "{written} says it fills the {} role, but its file offers the adapter contract ({export}). A module that fills a role offers that role's contract instead.",
-                role.name()
-            ),
-        });
+    if let Some(role) = role {
+        if let Ok(Some(export)) = module_component::adapter_export_of(bytes, cache.as_deref()) {
+            return Err(Refusal {
+                code: "MODULE_CONTRACT_MISMATCH",
+                message: format!(
+                    "{written} says it fills the {} role, but its file offers the adapter contract ({export}). A module that fills a role offers that role's contract instead.",
+                    role.name()
+                ),
+            });
+        }
     }
     let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
         return Ok(());
