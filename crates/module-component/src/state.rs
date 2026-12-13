@@ -543,7 +543,15 @@ mod tests {
             store.open();
             let answered = tokio::time::timeout(Duration::from_secs(5), read(other.rep)).await;
             assert_eq!(answered, Ok(Ok(None)), "a read through another handle got a turn");
-            assert_eq!(store.in_store(), 2 * BLOCKING_AT_ONCE + 1, "the queued reads were let in and ran without being polled");
+            // The other read needed only one of the queued reads to end; the
+            // rest may still be starting on the blocking pool.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while store.in_store() < 2 * BLOCKING_AT_ONCE + 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the queued reads were let in and ran without being polled");
             tokio::time::timeout(Duration::from_secs(5), async {
                 while BLOCKING.available_permits() < BLOCKING_AT_ONCE {
                     tokio::task::yield_now().await;
