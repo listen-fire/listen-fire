@@ -439,3 +439,15 @@ test('modules show of a locked role module prints what the lock holds and starts
   const plain = await run(at, 'modules', 'show', PLAIN, '--json');
   assert.equal(JSON.parse(plain.out).role, undefined, 'the adapter of the same name is still its own');
 });
+
+test('lf.yaml writing a role in a core: value is refused, whichever role it writes', async () => {
+  const at = await both();
+  for (const value of ['store=@lf/postgres', 'limiter=@lf/postgres']) {
+    const yaml = readFileSync(join(at.dir, 'lf.yaml'), 'utf8').replace(/\ncore:[\s\S]*$/, '');
+    writeFileSync(join(at.dir, 'lf.yaml'), `${yaml}\ncore:\n  limiter: "${value}"\n`);
+    const checked = await run(at, 'check');
+    assert.notEqual(checked.code, 0, `${value}: ${checked.out}`);
+    assert.ok(checked.out.includes('core.limiter: write "@lf/postgres": the key gives the role. (MODULE_NAME_INVALID)'), `${value}: ${checked.out}`);
+    assert.ok(!checked.out.includes('MODULE_ROLE_NOT_SUPPORTED'), `${value}: ${checked.out}`);
+  }
+});

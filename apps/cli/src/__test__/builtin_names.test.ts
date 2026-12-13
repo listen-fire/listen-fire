@@ -260,3 +260,11 @@ test('modules show of a built in part without its role, or by its old name, says
   assert.notEqual(old.code, 0, old.out);
   assert.ok(old.out.includes(POSTGRES_RETIRED('modules show')), old.out);
 });
+
+test('lf.yaml writing a role in a core: value is refused: the key gives the role', async () => {
+  const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  store: "store=@builtin/sqlite"\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.ok(checked.out.includes('core.store: write "@builtin/sqlite": the key gives the role. (MODULE_NAME_INVALID)'), checked.out);
+});

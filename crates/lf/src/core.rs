@@ -341,7 +341,12 @@ impl CoreChoice {
                 let slots: Vec<&str> = Slot::ALL.iter().map(|s| s.name()).collect();
                 return Err(format!("{at}: core.{slot_name}: not a core slot (the slots: {})", slots.join(", ")));
             };
-            let as_role = ModuleName::parse(module_name).ok().map(|name| ModuleName { role: Some(slot), ..name });
+            let parsed = ModuleName::parse(module_name).ok();
+            if let Some(written) = parsed.as_ref().filter(|name| name.role.is_some()) {
+                let refusal = crate::installed::Refusal { code: "MODULE_NAME_INVALID", message: format!("write \"{}\": the key gives the role.", written.name()) };
+                return Err(format!("{at}: core.{slot_name}: {refusal}"));
+            }
+            let as_role = parsed.map(|name| ModuleName { role: Some(slot), ..name });
             let installed_as_role = as_role.as_ref().filter(|name| installed.contains(name));
             if let (Some(old), None) = (retired(module_name), installed_as_role) {
                 return Err(old.in_lf_yaml(at, slot_name));
@@ -635,6 +640,22 @@ mod tests {
         assert_eq!(CoreChoice::of(&named(&[("store", POSTGRES_STORE)]), choosing(&[], &[])).unwrap().store.name, POSTGRES_STORE);
         assert!(CoreChoice::of(&named(&[("store", ANTHROPIC)]), choosing(&[], &[])).unwrap_err().contains("the built in store parts: @builtin/sqlite, @builtin/postgres"));
         assert!(CoreChoice::of(&named(&[("vision", ANTHROPIC)]), choosing(&[], &[])).unwrap_err().contains("not a core slot"));
+    }
+
+    #[test]
+    fn a_core_value_holding_a_role_is_refused_because_the_key_gives_the_role() {
+        let installed = [parsed("limiter=@lf/postgres"), parsed("store=@lf/postgres")];
+        for value in ["store=@lf/postgres", "limiter=@lf/postgres"] {
+            assert_eq!(
+                CoreChoice::of(&named(&[("limiter", value)]), choosing(&[], &installed)).unwrap_err(),
+                "lf.yaml: core.limiter: write \"@lf/postgres\": the key gives the role. (MODULE_NAME_INVALID)",
+                "{value}"
+            );
+        }
+        assert_eq!(
+            CoreChoice::of(&named(&[("store", "store=@builtin/sqlite")]), choosing(&[], &[])).unwrap_err(),
+            "lf.yaml: core.store: write \"@builtin/sqlite\": the key gives the role. (MODULE_NAME_INVALID)"
+        );
     }
 
     #[test]
