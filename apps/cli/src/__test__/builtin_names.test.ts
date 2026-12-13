@@ -343,6 +343,19 @@ test('check counts a secrets entry under an old built in name as an error, as ru
   assert.equal(passes.code, 0, `a secrets entry that is simply absent is not an error of check: ${passes.out}`);
 });
 
+test('connect of a written form it cannot read is refused as not a module name, and asks for no url', async () => {
+  const dir = project();
+  for (const reference of ['Store=@builtin/postgres', 'store=@builtin/postgres@1', 'store=@builtin/postgres ']) {
+    const refused = await lf(dir, ['connect', reference, '--yes']).done;
+    assert.notEqual(refused.code, 0, `${reference}: ${refused.out}`);
+    assert.ok(refused.out.includes(`"${reference}" is not a module name.`), `${reference}: ${refused.out}`);
+    assert.ok(refused.out.includes('A module that fills a role is written role=@scope/name'), `${reference}: ${refused.out}`);
+    assert.ok(refused.out.includes('(MODULE_NAME_INVALID)'), `${reference}: ${refused.out}`);
+    assert.ok(!refused.out.includes('--url'), `${reference}: ${refused.out}`);
+  }
+  assert.ok(!existsSync(join(dir, 'externals/postgres')), 'nothing was written');
+});
+
 test('a built in name asked for under another role names the role its part fills, and no folder', async () => {
   const dir = project();
   const refused = await lf(dir, ['connect', 'store=@builtin/memory', '--yes']).done;

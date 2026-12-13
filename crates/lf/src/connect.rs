@@ -375,7 +375,10 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
     let secrets = Secrets::open(project, &process_env())?;
     let (external, created) = match find_external(project, reference)? {
         Some(found) => (found, false),
-        None => (install_external(project, reference, &mut interview, options.url).await?, true),
+        None => {
+            read_as_a_name(reference)?;
+            (install_external(project, reference, &mut interview, options.url).await?, true)
+        }
     };
     // "installed" is said once the setup has written, never before: a setup
     // that is refused removes the folder it made.
@@ -425,6 +428,15 @@ pub(crate) fn named_module_part(project: &Project, reference: &str, command: &st
         Some(old) if find_external(project, reference)?.is_none() => Err(old.in_command(command)),
         Some(_) | None => Ok(None),
     }
+}
+
+/// A reference written as a module's name (it starts with `@` or holds `=`) that the name parser
+/// cannot read is a mistyped name, never a remote module to be asked a url for.
+fn read_as_a_name(reference: &str) -> Result<(), String> {
+    if reference.starts_with('@') || reference.contains('=') {
+        crate::module_name::ModuleName::parse(reference).map_err(|refusal| refusal.to_string())?;
+    }
+    Ok(())
 }
 
 /// What a module written with a role, which is no built in part, is told: this release cannot run it
