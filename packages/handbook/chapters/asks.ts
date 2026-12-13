@@ -288,7 +288,7 @@ if (r[0] == true) { … }
 
 ### how-long-a-wait-lives
 
-What a person can act on lives as long as its system keeps it: a message's buttons, a question's link. The run waits only while it is parked on them: once its race settles or the run ends, a later press or answer wakes nothing, though a form answered then still records its answer. Something that must react at any time, forever, is a listen (\`buttons\`).
+What a person can act on lives as long as its system keeps it: a message's buttons, a question's link. The run waits only while it is parked on them: once its race settles or the run ends, a later press or answer wakes nothing. Something that must react at any time, forever, is a listen (\`buttons\`).
 
 ### a-waiting-run-is-checked-when-it-resumes
 
