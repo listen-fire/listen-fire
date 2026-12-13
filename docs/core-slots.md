@@ -25,12 +25,12 @@ core:
 ## Changing a slot
 
 1. Name the module under `core:` in `lf.yaml`. A default needs no line.
-2. Run `listen-fire connect <module>`. It asks for the module's settings, keeps them in your secrets file, and runs the module's setup. The Postgres store, for example, creates and migrates its own `lf` schema.
+2. Run `listen-fire connect <role>=<module>`, as in the examples below. It asks for the module's settings, keeps them in your secrets file, and runs the module's setup. The Postgres store, for example, creates and migrates its own `lf` schema.
 
 ```
-listen-fire connect                              # lists the modules listen-fire knows, and which are set up
+listen-fire connect                             # lists the modules listen-fire knows, and which are set up
 listen-fire connect models=@builtin/anthropic   # asks for api_key, and base_url for another Messages API endpoint
-listen-fire connect store=@builtin/postgres   # asks for url (postgres://…?sslmode=verify-full), creates the schema
+listen-fire connect store=@builtin/postgres     # asks for url (postgres://…?sslmode=verify-full), creates the schema
 ```
 
 The settings are kept under an entry named after the role and the module without its scope: `store=@builtin/postgres` is `store_postgres`. In containers and CI, set them as environment variables instead of keeping a file:
@@ -48,7 +48,7 @@ You can write a module for any slot. Its `lf-external.yaml` says `kind: core`, a
 
 ## Names
 
-A slot's role is the key under `core:`. Everywhere else a module is written with its role in front, joined by `=`:
+A slot's role is the key under `core:`. In a command, in `lf.lock` and in a folder name, a module that fills a role is written `role=@scope/name`:
 
 ```yaml
 core:
@@ -61,9 +61,9 @@ listen-fire connect store=@builtin/postgres   # elsewhere, role=@scope/name
 
 - The roles are `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` and `movements`.
 - The parts built into listen-fire have names under `@builtin/`. A module that is added, installed or published takes another scope. listen-fire refuses a name under `@builtin/` there (`MODULE_NAME_RESERVED`).
-- Two parts can share a system name when they fill different roles, so the role is part of the name: `limiter=@acme/postgres` and the adapter `@acme/postgres` can be in one project.
+- A module that fills a role and an adapter can have the same scope and name: `limiter=@acme/postgres` and `@acme/postgres` can be in one project.
 - A module of your own in the externals folder keeps its plain name, as `models` and `judge_llm` are named above.
-- A module can be added under a role, and is stored under its written name. This release cannot run or publish one yet ([Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
+- A module can be added under a role, and is stored under its written name. This release cannot run or publish one ([Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
 
 ## Models from another vendor
 

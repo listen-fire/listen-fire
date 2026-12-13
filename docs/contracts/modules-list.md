@@ -65,7 +65,7 @@ interface ListEntry {
 
 `add` reads the list only when it is given a name. Given an address, it reads no list.
 
-For `listen-fire add @scope/name[@range]`, in this order:
+For `listen-fire add @scope/name[@range]` and `listen-fire add role=@scope/name[@range]`, in this order:
 
 1. It reads the entry. Each refusal above stops `add` before any request to a registry.
 2. It picks the newest version the entry lists that the range holds. With no range, a prerelease is never picked. A prerelease is picked only when named exactly. The registry is never asked which versions exist. None fits: `MODULE_VERSION_NOT_LISTED`, which names what was asked and what the list holds.

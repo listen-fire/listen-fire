@@ -501,6 +501,6 @@ A module can fill one of the ten roles listen-fire has: `models`, `judge`, `stor
 
 The module is then written `limiter=@acme/pg-limiter` wherever a module's name is typed or stored: `listen-fire add limiter=@acme/pg-limiter`, a key in `lf.lock`, a folder under `lf-modules/`. A module with no `lf.role` fills no role, and is written `@acme/weather` as before.
 
-This release names and stores such a module but cannot run or publish it yet. `add`, `install`, `update` and `remove` take it. `connect`, `modules test` and `modules publish` refuse it with `MODULE_ROLE_NOT_SUPPORTED`, and `@listen-fire/embed` refuses to start it.
+This release can add and store a module that fills a role. It cannot run or publish one. [The module lock contract](contracts/module-lock.md#the-module-manifest) says which commands refuse it and how.
 
 [The adapter protocol](contracts/adapter-protocol.md) has everything else a module can do, such as writing records and listening for changes. [The module lock contract](contracts/module-lock.md) has what publish writes to the registry, and [the modules list contract](contracts/modules-list.md) has the file you add to the list.
