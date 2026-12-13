@@ -298,6 +298,21 @@ test("a project's own module named near @builtin/ is refused as not a module nam
   }
 });
 
+test('a module whose entry name is a filled built in part’s is refused when the project loads', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'externals/pg'));
+  writeFileSync(join(dir, 'externals/pg/lf-external.yaml'), 'name: store_postgres\nurl: http://127.0.0.1:1/\n');
+  const before = await lf(dir, ['check']).done;
+  assert.ok(!before.out.includes('MODULE_NAME_TAKEN'), before.out);
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  store: "@builtin/postgres"\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.ok(
+    checked.out.includes('externals/pg would be connected as "store_postgres", a name store=@builtin/postgres already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)'),
+    checked.out,
+  );
+});
+
 test('a built in name asked for under another role names the role its part fills, and no folder', async () => {
   const dir = project();
   const refused = await lf(dir, ['connect', 'store=@builtin/memory', '--yes']).done;

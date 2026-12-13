@@ -377,6 +377,14 @@ impl CoreChoice {
         }
         Ok(choice)
     }
+
+    /// Every module the project fills a role with.
+    pub fn filled(&self) -> Vec<&CoreModule> {
+        let CoreChoice { models, judge, store, files, limiter, browser, wake, ocr, secrets, movements } = self;
+        let mut filled = vec![models, judge, store, files, limiter, secrets, movements];
+        filled.extend([browser, wake, ocr].into_iter().flatten());
+        filled
+    }
 }
 
 /// A name asked for under a role that nothing of that name fills.

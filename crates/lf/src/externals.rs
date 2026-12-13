@@ -275,26 +275,60 @@ impl External {
 /// `lf.lock` pins that no settings file points at. A settings file whose
 /// `component:` names a pinned module runs the pinned file.
 pub fn scan_externals(project: &Project) -> Result<Vec<External>, String> {
-    let mut found = settings_files(project)?;
+    let folders = scan_folders(&project.externals_dir)?;
+    let mut found: Vec<External> = folders.iter().filter(|e| e.manifest.kind != CORE_KIND).cloned().collect();
+    let mut entries = EntryNames::default();
+    // A built in part with no settings never writes an entry (crate::connect::connect_core).
+    for part in project.core.filled().into_iter().filter(|part| part.process.is_none() && !part.settings.is_empty()) {
+        entries.take(&crate::connect::core_entry_name(part), part.written())?;
+    }
     let mut unpointed = Vec::new();
     for installed in installed_modules(&project.root)? {
-        // A module that fills a role is never an adapter or a plugin: no connection is made for it here.
+        // A module that fills a role is never an adapter or a plugin: no connection is made for it here,
+        // but its entry name is its own.
         if installed.module.role.is_some() {
+            entries.take(&installed.external_name, installed.name.clone())?;
             continue;
         }
         let names = ModuleNames { name: &installed.name, external_name: &installed.external_name };
         match settings_file_among(&found, names) {
             SettingsFile::Conflicts(refusal) => return Err(refusal.into()),
+            // The settings file pointing at it takes the entry, under its own name.
             SettingsFile::PointsAt { .. } => {
                 for external in found.iter_mut().filter(|e| e.points_at(&installed.name)) {
                     external.installed = Some(installed.clone());
                 }
             }
-            SettingsFile::Absent => unpointed.push(External::of_installed(installed)),
+            SettingsFile::Absent => {
+                entries.take(&installed.external_name, installed.name.clone())?;
+                unpointed.push(External::of_installed(installed));
+            }
         }
+    }
+    for settings in &folders {
+        entries.take(&settings.manifest.name, format!("externals/{}", settings.folder()))?;
     }
     found.extend(unpointed);
     Ok(found)
+}
+
+/// The secrets entry each module of the project reads its settings from, and which module took it
+/// first: two modules on one entry would each read the other's fields.
+#[derive(Default)]
+struct EntryNames {
+    taken: BTreeMap<String, String>,
+}
+
+impl EntryNames {
+    fn take(&mut self, entry: &str, module: String) -> Result<(), Refusal> {
+        match self.taken.get(entry) {
+            Some(other) => Err(crate::installed::name_taken(crate::installed::NameClash { name: &module, external_name: entry, other })),
+            None => {
+                self.taken.insert(entry.to_string(), module);
+                Ok(())
+            }
+        }
+    }
 }
 
 fn settings_files(project: &Project) -> Result<Vec<External>, String> {
@@ -2171,6 +2205,46 @@ pub(crate) mod tests {
             let refusal = scan_externals(&test_project(&root)).err().unwrap();
             assert!(refusal.contains("(MODULE_TWO_SOURCES)"), "{refusal}");
             assert!(refusal.contains("externals/crm/lf-external.yaml as at http://x."), "{refusal}");
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn a_project_core_module_taking_an_installed_modules_entry_is_refused() {
+            let root = temp_root();
+            lock_airtable(&root, b"wasm");
+            settings_file(&root, SettingsAt { folder: "core_crm", yaml: "name: airtable\nkind: core\nslot: limiter\ncommand: [node, l.js]\n" });
+            assert_eq!(
+                scan_externals(&test_project(&root)).err().unwrap(),
+                "externals/core_crm would be connected as \"airtable\", a name @lf/airtable already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)"
+            );
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn a_module_taking_the_entry_of_a_built_in_part_the_project_fills_is_refused() {
+            let root = temp_root();
+            settings_file(&root, SettingsAt { folder: "pg", yaml: "name: store_postgres\nurl: http://127.0.0.1:1/\n" });
+            let mut project = test_project(&root);
+            assert!(scan_externals(&project).is_ok(), "the default store, SQLite, has another entry");
+            project.core.store = crate::core::builtin(crate::core::Slot::Store, crate::core::POSTGRES_STORE).unwrap().clone();
+            assert_eq!(
+                scan_externals(&project).err().unwrap(),
+                "externals/pg would be connected as \"store_postgres\", a name store=@builtin/postgres already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)"
+            );
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn two_settings_files_of_one_name_are_refused_and_one_pointing_at_the_lock_is_not() {
+            let root = temp_root();
+            lock_airtable(&root, b"wasm");
+            settings_file(&root, SettingsAt { folder: "airtable", yaml: "name: airtable\ncomponent: \"@lf/airtable\"\n" });
+            assert!(scan_externals(&test_project(&root)).is_ok());
+            settings_file(&root, SettingsAt { folder: "vault", yaml: "name: airtable\nkind: core\nslot: secrets\ncommand: [node, v.js]\n" });
+            assert_eq!(
+                scan_externals(&test_project(&root)).err().unwrap(),
+                "externals/vault would be connected as \"airtable\", a name externals/airtable already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)"
+            );
             std::fs::remove_dir_all(&root).ok();
         }
 

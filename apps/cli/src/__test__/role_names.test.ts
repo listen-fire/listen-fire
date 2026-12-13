@@ -451,3 +451,27 @@ test('lf.yaml writing a role in a core: value is refused, whichever role it writ
     assert.ok(!checked.out.includes('MODULE_ROLE_NOT_SUPPORTED'), `${value}: ${checked.out}`);
   }
 });
+
+test("a project's own core module and an installed adapter of one entry name are refused when the project loads", async () => {
+  const at = await both();
+  mkdirSync(join(at.dir, 'externals/pgcore'), { recursive: true });
+  writeFileSync(join(at.dir, 'externals/pgcore/lf-external.yaml'), 'name: postgres\nkind: core\nslot: limiter\ncommand: [node, l.js]\nsettings:\n  - { name: token, secret: true }\n');
+  const checked = await run(at, 'check');
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.ok(
+    checked.out.includes('externals/pgcore would be connected as "postgres", a name @lf/postgres already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)'),
+    checked.out,
+  );
+});
+
+test("a settings file adapter taking a role module's entry name is refused when the project loads", async () => {
+  const at = await both();
+  mkdirSync(join(at.dir, 'externals/lp'), { recursive: true });
+  writeFileSync(join(at.dir, 'externals/lp/lf-external.yaml'), 'name: limiter_postgres\nurl: http://127.0.0.1:1/\n');
+  const checked = await run(at, 'check');
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.ok(
+    checked.out.includes('externals/lp would be connected as "limiter_postgres", a name limiter=@lf/postgres already has in this project. Remove one of them first. (MODULE_NAME_TAKEN)'),
+    checked.out,
+  );
+});
