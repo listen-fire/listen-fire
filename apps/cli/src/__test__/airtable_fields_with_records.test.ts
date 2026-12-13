@@ -14,8 +14,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { lf as lfSync, lfCommand } from './example';
-import { fakeChannels, ok, within } from './fake_airtable';
+import { fakeChannels } from './fake_airtable';
 import { freePort, lf } from './interactive';
+import { ok, within } from './step_helpers';
 
 const RECORDS = 40;
 const CEILING = '30';
