@@ -441,6 +441,62 @@ mod tests {
         assert!(started.elapsed() >= limit);
     }
 
+    /// A limiter module at a url that answers every request: its manifest, or `{}`.
+    fn limiter_answering() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut received = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let body = loop {
+                        let n = stream.read(&mut chunk).unwrap_or(0);
+                        received.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&received).to_string();
+                        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                            let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                            if rest.len() >= length {
+                                break rest[..length].to_string();
+                            }
+                        }
+                        if n == 0 {
+                            return;
+                        }
+                    };
+                    let request = Js::parse(body.as_bytes()).unwrap();
+                    let result = match request.get("method").and_then(Js::as_str) {
+                        Some("manifest") => crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"]),
+                        _ => Js::from(Obj::new()),
+                    };
+                    let answer = Js::from(obj! { "ok" => Js::Bool(true), "result" => result }).to_json();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len());
+                });
+            }
+        });
+        url
+    }
+
+    /// A session's open reads a slot's manifest on its thread while an external's start, on the
+    /// same thread, calls the limiter and waits: the read it started is never driven again until
+    /// that call is answered.
+    #[test]
+    fn a_call_is_answered_while_a_manifest_read_on_the_callers_thread_stands_still() {
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(limiter_answering()), auth_field: None };
+        let client = SlotClient::start("limiter", "acme_limits", &process, &BTreeMap::new()).unwrap().answering_within(Duration::from_secs(5));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _entered = runtime.enter();
+        let mut reading = std::pin::pin!(client.reached.manifest());
+        let polled = std::future::Future::poll(reading.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop()));
+        assert!(polled.is_pending(), "the read is under way and left standing");
+
+        let started = Instant::now();
+        let opened = client.call("limiter.open", Obj::new());
+        assert_eq!(opened, Ok(Js::from(Obj::new())), "answered, not left waiting on the read that stands still");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn every_slot_request_carries_the_release_that_sent_it() {
         let body = Js::parse(request_body("list", Obj::new(), &Obj::new()).as_bytes()).unwrap();
