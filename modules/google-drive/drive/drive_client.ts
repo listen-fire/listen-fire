@@ -1,14 +1,12 @@
-// The Drive v3 client. googleapis builds every request (the query strings,
-// the multipart uploads) as it always has; it reaches Google through the
-// caller's fetch (gaxios's `fetchImplementation`) with a token the caller
-// supplies per call. The client holds only that token, never a refresh token:
-// whoever hands it the token keeps it fresh (the module's host, or the
-// platform's google-auth-library client for the platform's own callers).
+// The Drive v3 client: plain fetch over the host's fetch, through the kit's
+// retries (google_fetch.ts), with a token the caller supplies per call. It
+// holds only that token, never a refresh token: whoever hands it the token
+// keeps it fresh (the module's host, or the platform's own client for the
+// platform's callers). Every id and name goes into a path or a query encoded.
 
-import { Readable } from 'node:stream';
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
+import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 
-import { google, type drive_v3 } from 'googleapis';
+import { GoogleApiError, googleFetch, multipartRelated, queryString } from '../google_fetch';
 
 /** One Drive item as the read surface projects it. */
 export interface DriveItem {
@@ -20,157 +18,179 @@ export interface DriveItem {
 }
 
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+const DRIVE_DOC_MIME = 'application/vnd.google-apps.document';
+const DRIVE_ROOT = 'https://www.googleapis.com';
+const ITEM_FIELDS = 'id,name,mimeType,webViewLink,size';
 
 export interface GoogleDriveClientOptions {
   /** The current access token, asked for per call. */
   accessToken: () => Promise<string>;
   fetch: typeof fetch;
-  /** The test-harness redirect (the dev loop's fake): Google's root URL. */
+  /** The test harness redirect (the dev loop's fake): Google's root URL. */
   baseUrl?: string;
+  /** The kit's retry options, for a test to collapse the waits. */
+  retry?: RetryFetchOptions;
 }
 
-/** A stream as Node's: gaxios answers a web stream through Node's fetch, a
- *  Node one through node-fetch. */
-function nodeStream(body: unknown): Readable {
-  if (body instanceof Readable) return body;
-  if (body !== null && typeof body === 'object' && 'getReader' in body) return Readable.fromWeb(body as WebReadableStream);
-  throw new Error('Google Drive: the download answered no stream');
+/** A text inside a quoted term of a Drive query (`name = '…'`): Drive reads
+ *  a backslash and a single quote escaped by a backslash. */
+export function driveQueryText(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+/** Drive's answer for a file, as far as this client reads it. */
+interface DriveFileAnswer {
+  id?: string | null;
+  name?: string | null;
+  mimeType?: string | null;
+  webViewLink?: string | null;
+  size?: string | number | null;
+}
+
+function toDriveItem(f: DriveFileAnswer): DriveItem {
+  return {
+    id: f.id ?? '',
+    name: f.name ?? '',
+    mimeType: f.mimeType ?? '',
+    webViewLink: f.webViewLink ?? null,
+    size: f.size != null ? Number(f.size) : null,
+  };
 }
 
 export class GoogleDriveClient {
-  private readonly drive: drive_v3.Drive;
-  private readonly auth = new google.auth.OAuth2();
-  private readonly rootUrl: string | undefined;
+  private readonly root: string;
+  private readonly send: typeof fetch;
 
-  /** The service-level `rootUrl` rewrites plain request URLs, but googleapis
-   *  does NOT rewrite MEDIA upload URLs from it: media-bearing calls pass
-   *  `rootUrl` per request (see `mediaOptions`). */
   constructor(private readonly options: GoogleDriveClientOptions) {
-    this.rootUrl = options.baseUrl;
-    this.drive = google.drive({
-      version: 'v3',
-      auth: this.auth,
-      fetchImplementation: options.fetch,
-      ...(options.baseUrl ? { rootUrl: options.baseUrl } : {}),
+    this.root = (options.baseUrl ?? DRIVE_ROOT).replace(/\/+$/, '');
+    this.send = googleFetch(options.fetch, options.retry);
+  }
+
+  /** One request to Drive; an answer that is not a success throws, naming
+   *  what was asked and what Drive said. */
+  private async request(input: {
+    what: string;
+    method: 'GET' | 'POST';
+    path: string;
+    query?: Record<string, string | number | undefined>;
+    json?: unknown;
+    body?: { contentType: string; bytes: Uint8Array };
+  }): Promise<Response> {
+    const headers: Record<string, string> = { Authorization: `Bearer ${await this.options.accessToken()}` };
+    let body: Uint8Array | string | undefined;
+    if (input.json !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(input.json);
+    } else if (input.body !== undefined) {
+      headers['Content-Type'] = input.body.contentType;
+      body = input.body.bytes;
+    }
+    const response = await this.send(`${this.root}${input.path}${queryString(input.query ?? {})}`, {
+      method: input.method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
     });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new GoogleApiError(`Google Drive: ${input.what} failed: HTTP ${response.status}: ${text.slice(0, 300)}`, response.status);
+    }
+    return response;
   }
 
-  /** The drive, holding the caller's current token. */
-  private async authorized(): Promise<drive_v3.Drive> {
-    this.auth.setCredentials({ access_token: await this.options.accessToken() });
-    return this.drive;
+  private async json<T>(input: Parameters<GoogleDriveClient['request']>[0]): Promise<T> {
+    return (await (await this.request(input)).json()) as T;
   }
 
-  private mediaOptions(): { rootUrl?: string } {
-    return this.rootUrl ? { rootUrl: this.rootUrl } : {};
+  /** `files.create` with the metadata and the media in one
+   *  `multipart/related` body, as Google's upload endpoint takes it. */
+  private async createWithMedia(input: {
+    what: string;
+    metadata: Record<string, unknown>;
+    media: { contentType: string; body: Uint8Array | string };
+  }): Promise<{ id: string; webViewLink: string }> {
+    const answer = await this.json<DriveFileAnswer>({
+      what: input.what,
+      method: 'POST',
+      path: '/upload/drive/v3/files',
+      query: { fields: 'id,webViewLink', uploadType: 'multipart' },
+      body: multipartRelated([
+        { contentType: 'application/json', body: JSON.stringify(input.metadata) },
+        input.media,
+      ]),
+    });
+    if (!answer.id) throw new Error(`Google Drive: ${input.what} answered no id`);
+    return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
   }
 
   async findFolder(options: { name: string; parentId: string }): Promise<string | null> {
     const q = [
-      `name = '${options.name.replace(/'/g, "\\'")}'`,
-      `'${options.parentId}' in parents`,
-      `mimeType = 'application/vnd.google-apps.folder'`,
+      `name = '${driveQueryText(options.name)}'`,
+      `'${driveQueryText(options.parentId)}' in parents`,
+      `mimeType = '${DRIVE_FOLDER_MIME}'`,
       'trashed = false',
     ].join(' and ');
-
-    const response = await (await this.authorized()).files.list({
-      q,
-      fields: 'files(id,name)',
-      spaces: 'drive',
+    const answer = await this.json<{ files?: DriveFileAnswer[] }>({
+      what: 'finding a folder',
+      method: 'GET',
+      path: '/drive/v3/files',
+      query: { q, fields: 'files(id,name)', spaces: 'drive' },
     });
-
-    return response.data.files?.[0]?.id ?? null;
+    return answer.files?.[0]?.id ?? null;
   }
 
   async createFolder(options: { name: string; parentId: string }): Promise<{ id: string; webViewLink: string }> {
-    const response = await (await this.authorized()).files.create({
-      requestBody: {
-        name: options.name,
-        mimeType: 'application/vnd.google-apps.folder',
-        parents: [options.parentId],
-      },
-      fields: 'id,webViewLink',
+    const answer = await this.json<DriveFileAnswer>({
+      what: 'creating a folder',
+      method: 'POST',
+      path: '/drive/v3/files',
+      query: { fields: 'id,webViewLink' },
+      json: { name: options.name, mimeType: DRIVE_FOLDER_MIME, parents: [options.parentId] },
     });
-
-    if (!response.data.id) {
-      throw new Error('Google Drive: failed to create folder');
-    }
-
-    return { id: response.data.id, webViewLink: response.data.webViewLink ?? '' };
+    if (!answer.id) throw new Error('Google Drive: failed to create folder');
+    return { id: answer.id, webViewLink: answer.webViewLink ?? '' };
   }
 
+  /** Text imported as a Google Doc (or the type given). */
   async createDocument(options: {
     name: string;
     content: string;
     parentId: string;
     mimeType?: string;
   }): Promise<{ id: string; webViewLink: string }> {
-    const response = await (await this.authorized()).files.create(
-      {
-        requestBody: {
-          name: options.name,
-          mimeType: options.mimeType ?? 'application/vnd.google-apps.document',
-          parents: [options.parentId],
-        },
-        media: {
-          mimeType: 'text/plain',
-          body: Readable.from(options.content),
-        },
-        fields: 'id,webViewLink',
-      },
-      this.mediaOptions(),
-    );
-
-    if (!response.data.id) {
-      throw new Error('Google Drive: failed to create document');
-    }
-
-    return { id: response.data.id, webViewLink: response.data.webViewLink ?? '' };
+    return this.createWithMedia({
+      what: 'creating a document',
+      metadata: { name: options.name, mimeType: options.mimeType ?? DRIVE_DOC_MIME, parents: [options.parentId] },
+      media: { contentType: 'text/plain', body: options.content },
+    });
   }
 
+  /** A file's bytes, uploaded as they are. The metadata names no type, so
+   *  Drive takes the media part's. */
   async uploadFile(options: {
     name: string;
     parentId: string;
-    stream: Readable;
+    body: Uint8Array | string;
     mimeType?: string;
   }): Promise<{ id: string; webViewLink: string }> {
-    const response = await (await this.authorized()).files.create(
-      {
-        requestBody: {
-          name: options.name,
-          parents: [options.parentId],
-        },
-        media: {
-          mimeType: options.mimeType ?? 'application/octet-stream',
-          body: options.stream,
-        },
-        fields: 'id,webViewLink',
-      },
-      this.mediaOptions(),
-    );
-
-    if (!response.data.id) {
-      throw new Error('Google Drive: failed to upload file');
-    }
-
-    return { id: response.data.id, webViewLink: response.data.webViewLink ?? '' };
+    return this.createWithMedia({
+      what: 'uploading a file',
+      metadata: { name: options.name, parents: [options.parentId] },
+      media: { contentType: options.mimeType ?? 'application/octet-stream', body: options.body },
+    });
   }
 
   /** `files.copy`: a copy of a file the app may read, placed in `parentId`.
    *  Under drive.file the copy is created by the app, so it is granted. */
   async copyFile(options: { fileId: string; name?: string; parentId: string }): Promise<DriveItem> {
-    const response = await (await this.authorized()).files.copy({
-      fileId: options.fileId,
-      requestBody: {
-        ...(options.name !== undefined ? { name: options.name } : {}),
-        parents: [options.parentId],
-      },
-      fields: 'id,name,mimeType,webViewLink,size',
+    const answer = await this.json<DriveFileAnswer>({
+      what: `copying ${options.fileId}`,
+      method: 'POST',
+      path: `/drive/v3/files/${encodeURIComponent(options.fileId)}/copy`,
+      query: { fields: ITEM_FIELDS },
+      json: { ...(options.name !== undefined ? { name: options.name } : {}), parents: [options.parentId] },
     });
-    if (!response.data.id) {
-      throw new Error('Google Drive: failed to copy file');
-    }
-    return toDriveItem(response.data);
+    if (!answer.id) throw new Error('Google Drive: failed to copy file');
+    return toDriveItem(answer);
   }
 
   // ── Read surface ──────────────────────────────────────────────────────────
@@ -183,47 +203,47 @@ export class GoogleDriveClient {
     limit?: number;
   }): Promise<DriveItem[]> {
     const q = [
-      `'${options.parentId.replace(/'/g, "\\'")}' in parents`,
+      `'${driveQueryText(options.parentId)}' in parents`,
       'trashed = false',
       ...(options.kind === 'folder' ? [`mimeType = '${DRIVE_FOLDER_MIME}'`] : []),
       ...(options.kind === 'file' ? [`mimeType != '${DRIVE_FOLDER_MIME}'`] : []),
     ].join(' and ');
-    const response = await (await this.authorized()).files.list({
-      q,
-      fields: 'files(id,name,mimeType,webViewLink,size)',
-      pageSize: options.limit ?? 200,
-      spaces: 'drive',
+    const answer = await this.json<{ files?: DriveFileAnswer[] }>({
+      what: 'listing a folder',
+      method: 'GET',
+      path: '/drive/v3/files',
+      query: { q, fields: `files(${ITEM_FIELDS})`, pageSize: options.limit ?? 200, spaces: 'drive' },
     });
-    return (response.data.files ?? []).flatMap((f) => (f.id ? [toDriveItem(f)] : []));
+    return (answer.files ?? []).flatMap((f) => (f.id ? [toDriveItem(f)] : []));
   }
 
+  /** A file's fields, or null when Drive does not have it (or this
+   *  connection was not granted it: Drive answers 404 for both). */
   async getFile(options: { fileId: string }): Promise<DriveItem | null> {
     try {
-      const response = await (await this.authorized()).files.get({
-        fileId: options.fileId,
-        fields: 'id,name,mimeType,webViewLink,size',
+      const answer = await this.json<DriveFileAnswer>({
+        what: `reading ${options.fileId}`,
+        method: 'GET',
+        path: `/drive/v3/files/${encodeURIComponent(options.fileId)}`,
+        query: { fields: ITEM_FIELDS },
       });
-      return response.data.id ? toDriveItem(response.data) : null;
+      return answer.id ? toDriveItem(answer) : null;
     } catch (err) {
-      if (err !== null && typeof err === 'object' && Reflect.get(err, 'code') === 404) return null;
+      if (err instanceof GoogleApiError && err.status === 404) return null;
       throw err;
     }
   }
 
-  /** The file's bytes (binary content; Docs-native files can't be fetched
-   *  this way — export is a follow-up). */
-  async downloadFile(options: { fileId: string }): Promise<Readable> {
-    const response = await (await this.authorized()).files.get({ fileId: options.fileId, alt: 'media' }, { responseType: 'stream' });
-    return nodeStream(response.data);
+  /** The file's bytes, as they arrive (binary content; Docs native files
+   *  can't be fetched this way — export is a follow-up). */
+  async downloadFile(options: { fileId: string }): Promise<ReadableStream<Uint8Array>> {
+    const response = await this.request({
+      what: `downloading ${options.fileId}`,
+      method: 'GET',
+      path: `/drive/v3/files/${encodeURIComponent(options.fileId)}`,
+      query: { alt: 'media' },
+    });
+    if (response.body === null) throw new Error('Google Drive: the download answered no body');
+    return response.body;
   }
-}
-
-function toDriveItem(f: drive_v3.Schema$File): DriveItem {
-  return {
-    id: f.id ?? '',
-    name: f.name ?? '',
-    mimeType: f.mimeType ?? '',
-    webViewLink: f.webViewLink ?? null,
-    size: f.size != null ? Number(f.size) : null,
-  };
 }

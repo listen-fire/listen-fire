@@ -1,10 +1,12 @@
-// The Google Sheets REST client: plain fetch over the host's `fetch`, an
-// access token from whoever built it (the module's credential, or the
-// platform's google-auth-library client for its own callers), and retries on
-// Sheets' transient failures. It never refreshes a token: the host does.
+// The Google Sheets REST client: plain fetch over the host's `fetch`, through
+// the kit's retries (google_fetch.ts), an access token from whoever built it
+// (the module's credential, or the platform's own client for its callers).
+// It never refreshes a token: the host does. Every spreadsheet id goes into a
+// path encoded.
 
-import { backOff } from 'exponential-backoff';
+import type { RetryFetchOptions } from 'module-kit/retry_fetch';
 
+import { googleFetch } from '../google_fetch';
 import { sheetCellValue } from './cells';
 import {
   columnLetter,
@@ -35,83 +37,35 @@ export interface TableColumnInfo {
   columnType: string;
 }
 
-/** A retryable Sheets upstream failure (5xx / 429) — thrown inside the
- *  backoff loop; surfaces to callers only once the attempts are spent. */
-class TransientSheetsError extends Error {
-  constructor(
-    readonly status: number,
-    body: string,
-  ) {
-    super(`Google Sheets ${status} (transient, retries exhausted): ${body.slice(0, 500)}`);
-    this.name = 'TransientSheetsError';
-  }
-}
-
-/**
- * `fetch` with exponential backoff on TRANSIENT upstream failures — the
- * Sheets API 503s ("The service is currently unavailable") routinely, and
- * 429 is its quota sibling. Retries 5xx / 429 / network errors with full
- * jitter (~0.5s, 1.5s, 4.5s, 13.5s caps); anything else (2xx, 4xx) returns
- * to the caller's own handling. Once the attempts are spent the transient
- * error surfaces with its status + body, so run errors stay informative.
- * Exported for tests; `retryOptions` lets them collapse the delays.
- */
-export async function sheetsFetchWithRetry(
-  url: string | URL,
-  init?: RequestInit,
-  retryOptions?: { numOfAttempts?: number; startingDelay?: number; fetch?: typeof fetch },
-): Promise<Response> {
-  const doFetch = retryOptions?.fetch ?? fetch;
-  return backOff(
-    async () => {
-      const response = await doFetch(url, init);
-      if (response.status >= 500 || response.status === 429) {
-        let text = '';
-        try {
-          text = await response.text();
-        } catch {
-          // unreadable body — the status carries the signal
-        }
-        throw new TransientSheetsError(response.status, text);
-      }
-      return response;
-    },
-    {
-      numOfAttempts: retryOptions?.numOfAttempts ?? 5,
-      startingDelay: retryOptions?.startingDelay ?? 500,
-      timeMultiple: 3,
-      jitter: 'full',
-      retry: (e) => e instanceof TransientSheetsError || e instanceof TypeError,
-    },
-  );
-}
-
 export interface GoogleSheetsClientOptions {
   /** The current access token, asked for before each request. */
   accessToken: () => Promise<string>;
   fetch: typeof fetch;
   /** Where Sheets (and Drive's permissions API) is reached instead of
-   *  Google: the dev loop's fake. */
+   *  Google: the dev loop's fake, one root for both. */
   baseUrl?: string;
+  /** The kit's retry options, for a test to collapse the waits. */
+  retry?: RetryFetchOptions;
 }
 
 class GoogleSheetsApiClient {
   private readonly accessToken: () => Promise<string>;
-  private readonly fetch: typeof fetch;
-  private baseUrl: string;
-  private driveBaseUrl: string;
+  private readonly send: typeof fetch;
+  private readonly baseUrl: string;
+  private readonly driveBaseUrl: string;
 
   constructor(options: GoogleSheetsClientOptions) {
     this.accessToken = options.accessToken;
-    this.fetch = options.fetch;
-    this.baseUrl = options.baseUrl ?? 'https://sheets.googleapis.com';
-    // Sharing goes through the Drive permissions API; the fake serves it
-    // from the same base as the sheets routes.
-    this.driveBaseUrl = options.baseUrl ?? 'https://www.googleapis.com';
+    this.send = googleFetch(options.fetch, options.retry);
+    const root = options.baseUrl?.replace(/\/+$/, '');
+    this.baseUrl = root ?? 'https://sheets.googleapis.com';
+    // Sharing goes through the Drive permissions API; an override names one
+    // root for both.
+    this.driveBaseUrl = root ?? 'https://www.googleapis.com';
   }
 
-  private fetchWithRetry(url: string | URL, init?: RequestInit): Promise<Response> {
-    return sheetsFetchWithRetry(url, init, { fetch: this.fetch });
+  private fetchWithRetry(url: string, init?: RequestInit): Promise<Response> {
+    return this.send(url, init);
   }
 
   /** The `Authorization` header value for the next request. */
@@ -126,7 +80,7 @@ class GoogleSheetsApiClient {
   async listSheets({ spreadsheetId }: { spreadsheetId: string }) {
     const authorization = await this.bearer();
 
-    const url = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`;
+    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`;
     const response = await this.fetchWithRetry(url, {
       headers: { Authorization: authorization },
     });
@@ -156,7 +110,7 @@ class GoogleSheetsApiClient {
     email: string;
   }): Promise<void> {
     const authorization = await this.bearer();
-    const url = `${this.driveBaseUrl}/drive/v3/files/${spreadsheetId}/permissions?sendNotificationEmail=false`;
+    const url = `${this.driveBaseUrl}/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false`;
     const response = await this.fetchWithRetry(url, {
       method: 'POST',
       headers: {
@@ -192,7 +146,7 @@ class GoogleSheetsApiClient {
     const authorization = await this.bearer();
 
     // Fetch spreadsheet data with tables using the REST API directly
-    const url = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}?fields=sheets(properties(sheetId,title),tables(tableId,name,range,columnProperties))`;
+    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets(properties(sheetId,title),tables(tableId,name,range,columnProperties))`;
     const response = await this.fetchWithRetry(url, {
       headers: {
         Authorization: authorization,
@@ -259,7 +213,7 @@ class GoogleSheetsApiClient {
     { namedRangeId: string; name: string; range: TableRange & { sheetId?: number } }[]
   > {
     const authorization = await this.bearer();
-    const url = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}?fields=namedRanges(namedRangeId,name,range)`;
+    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=namedRanges(namedRangeId,name,range)`;
     const response = await this.fetchWithRetry(url, {
       headers: { Authorization: authorization },
     });
@@ -300,7 +254,7 @@ class GoogleSheetsApiClient {
     range: string;
   }): Promise<unknown[][]> {
     const authorization = await this.bearer();
-    const url = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}`;
+    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`;
     const response = await this.fetchWithRetry(url, {
       headers: { Authorization: authorization },
     });
@@ -329,7 +283,7 @@ class GoogleSheetsApiClient {
     if (!named) {
       throw new Error(`Named range not found: ${namedRangeId}`);
     }
-    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
       method: 'POST',
       headers: {
         Authorization: authorization,
@@ -369,7 +323,7 @@ class GoogleSheetsApiClient {
     range: { sheetId: number; rowIndex: number; columnIndex: number };
   }): Promise<{ namedRangeId: string }> {
     const authorization = await this.bearer();
-    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
       method: 'POST',
       headers: {
         Authorization: authorization,
@@ -422,7 +376,7 @@ class GoogleSheetsApiClient {
     value: unknown;
   }) {
     const authorization = await this.bearer();
-    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${spreadsheetId}:batchUpdate`, {
+    const response = await this.fetchWithRetry(`${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, {
       method: 'POST',
       headers: {
         Authorization: authorization,
@@ -477,7 +431,7 @@ class GoogleSheetsApiClient {
     const authorization = await this.bearer();
     const authHeaders = { Authorization: authorization };
 
-    const metaUrl = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title,gridProperties.columnCount)`;
+    const metaUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title,gridProperties.columnCount)`;
     const metaResp = await this.fetchWithRetry(metaUrl, { headers: authHeaders });
     if (!metaResp.ok) {
       throw new Error(`Failed to fetch spreadsheet metadata: ${await metaResp.text()}`);
@@ -493,7 +447,7 @@ class GoogleSheetsApiClient {
     const columnCount: number =
       sheetMeta.properties?.gridProperties?.columnCount ?? DEFAULT_COLUMN_COUNT;
 
-    const headerUrl = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${sheetName}'!1:1`)}`;
+    const headerUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetName}'!1:1`)}`;
     const headerResp = await this.fetchWithRetry(headerUrl, { headers: authHeaders });
     if (!headerResp.ok) {
       throw new Error(`Failed to read header row: ${await headerResp.text()}`);
@@ -520,7 +474,7 @@ class GoogleSheetsApiClient {
     const authHeaders = { Authorization: authorization };
 
     // Resolve sheet name from sheetId
-    const metaUrl = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`;
+    const metaUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties(sheetId,title)`;
     const metaResp = await this.fetchWithRetry(metaUrl, { headers: authHeaders });
     if (!metaResp.ok) {
       throw new Error(`Failed to fetch spreadsheet metadata: ${await metaResp.text()}`);
@@ -565,7 +519,7 @@ class GoogleSheetsApiClient {
     const values = Array.from({ length: width }, (_, i) => cells[i] ?? '');
 
     // Append row
-    const appendUrl = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${sheetName}'`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+    const appendUrl = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(`'${sheetName}'`)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
     const appendResp = await this.fetchWithRetry(appendUrl, {
       method: 'POST',
       headers: { ...authHeaders, 'Content-Type': 'application/json' },
@@ -608,7 +562,7 @@ class GoogleSheetsApiClient {
     const colA = columnLetter(startColumnIndex);
     const colB = columnLetter(endColumnIndex - 1);
     const a1 = `'${table.sheetName}'!${colA}${firstDataRow}:${colB}${lastRow}`;
-    const url = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(a1)}`;
+    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(a1)}`;
     const response = await this.fetchWithRetry(url, {
       headers: { Authorization: authorization },
     });
@@ -655,7 +609,7 @@ class GoogleSheetsApiClient {
         fields: 'userEnteredValue',
       },
     }));
-    const url = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}:batchUpdate`;
+    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
     const response = await this.fetchWithRetry(url, {
       method: 'POST',
       headers: {
@@ -702,7 +656,7 @@ class GoogleSheetsApiClient {
       );
     }
 
-    const url = `${this.baseUrl}/v4/spreadsheets/${spreadsheetId}:batchUpdate`;
+    const url = `${this.baseUrl}/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
     const response = await this.fetchWithRetry(url, {
       method: 'POST',
       headers: {

@@ -12,7 +12,6 @@
 // The Drive client is a fake the adapter is constructed with; fake-channels
 // is never hit. A handed file's bytes come from a fake reader.
 
-import { Readable } from 'node:stream';
 
 import type { ModuleLog } from 'module-kit';
 import type {
@@ -25,6 +24,7 @@ import type {
 import { refusingKv } from 'module-kit';
 import { GoogleDriveFilesAdapter } from '../drive/adapter';
 import { GoogleDriveClient } from '../drive/drive_client';
+import { GoogleApiError } from '../google_fetch';
 import {
   DISPLAY_NAME_BY_KIND,
   structuredIdFor,
@@ -91,8 +91,8 @@ function makeAdapter(options?: { existingFolderId?: string; copyError?: Error })
       calls.createDocument.push(args);
       return { id: 'docNEW01', webViewLink: 'https://docs.google.com/document/d/docNEW01' };
     },
-    uploadFile: async (args: { name: string; parentId: string; stream: Readable; mimeType?: string }) => {
-      const body = await streamToString(args.stream);
+    uploadFile: async (args: { name: string; parentId: string; body: Uint8Array | string; mimeType?: string }) => {
+      const body = typeof args.body === 'string' ? args.body : new TextDecoder().decode(args.body);
       calls.uploadFile.push({ name: args.name, parentId: args.parentId, mimeType: args.mimeType, body });
       return { id: 'fileNEW01', webViewLink: 'https://drive.google.com/file/d/fileNEW01' };
     },
@@ -109,12 +109,6 @@ function makeAdapter(options?: { existingFolderId?: string; copyError?: Error })
     },
   };
   return { adapter, calls };
-}
-
-async function streamToString(stream: Readable): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString('utf8');
 }
 
 // ---------------------------------------------------------------------------
@@ -428,7 +422,7 @@ describe('GoogleDriveFilesAdapter.createRecord — copy (a file written along tw
   });
 
   it('says plainly when Drive refuses the source because the app was not granted it', async () => {
-    const { adapter } = makeAdapter({ copyError: Object.assign(new Error('File not found: docTEMPLATE.'), { code: 404 }) });
+    const { adapter } = makeAdapter({ copyError: new GoogleApiError('Google Drive: copying docTEMPLATE failed: HTTP 404: File not found: docTEMPLATE.', 404) });
     await expect(
       adapter.createRecord({
         recordType: FILE_TYPE,
@@ -477,7 +471,7 @@ describe('GoogleDriveClient.copyFile over a fake Drive (files.copy)', () => {
   it('is refused for a file the app was not granted', async () => {
     const { fetchImpl } = fakeDrive();
     const client = new GoogleDriveClient({ accessToken: async () => 't', fetch: fetchImpl });
-    await expect(client.copyFile({ fileId: 'docSTRANGER', parentId: 'fldrDEST' })).rejects.toMatchObject({ code: 404 });
+    await expect(client.copyFile({ fileId: 'docSTRANGER', parentId: 'fldrDEST' })).rejects.toMatchObject({ status: 404 });
   });
 });
 

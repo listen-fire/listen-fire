@@ -630,12 +630,6 @@ importers:
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../../packages/module-kit
-      exponential-backoff:
-        specifier: 3.1.1
-        version: 3.1.1
-      googleapis:
-        specifier: 164.1.0
-        version: 164.1.0
       zod:
         specifier: 4.6.7
         version: 4.6.7

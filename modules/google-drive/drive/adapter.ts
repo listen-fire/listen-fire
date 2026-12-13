@@ -19,6 +19,9 @@
 // out is named by its own handle (the Drive file id); the host names it as
 // the install's.
 
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
+
 import type { ModuleKv, ModuleLog } from 'module-kit';
 import type {
   AdapterManifest,
@@ -232,8 +235,11 @@ export class GoogleDriveFilesAdapter extends BaseAdapter {
       throw new Error('GoogleDriveAdapter.resolveFileRef: FileRef has no source handle.');
     }
     const client = await this.getClient();
+    // The host takes a Node stream here (module-runtime's adapter contract);
+    // the client answers the web stream fetch gave it.
+    const body = await client.downloadFile({ fileId: handle });
     return {
-      stream: await client.downloadFile({ fileId: handle }),
+      stream: Readable.fromWeb(body as WebReadableStream<Uint8Array>),
       contentType: input.ref.contentType,
     };
   }

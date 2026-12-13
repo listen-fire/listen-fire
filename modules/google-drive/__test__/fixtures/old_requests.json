@@ -1,0 +1,497 @@
+{
+ "_": "What the clients sent before googleapis and exponential-backoff were removed: the googleapis Drive client and the fetch Sheets client of modules/google-drive at 294715d5e1 plus the merge, run once against packages/fake-channels. Query values are decoded; a multipart boundary reads BOUNDARY.",
+ "requests": [
+  {
+   "call": "drive.findFolder",
+   "method": "GET",
+   "path": "/drive/v3/files",
+   "query": [
+    [
+     "q",
+     "name = 'Bob\\'s folder' and 'fold-briefs' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+    ],
+    [
+     "fields",
+     "files(id,name)"
+    ],
+    [
+     "spaces",
+     "drive"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-drive"
+  },
+  {
+   "call": "drive.createFolder",
+   "method": "POST",
+   "path": "/drive/v3/files",
+   "query": [
+    [
+     "fields",
+     "id,webViewLink"
+    ]
+   ],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-drive",
+   "body": "{\"name\":\"Clients\",\"mimeType\":\"application/vnd.google-apps.folder\",\"parents\":[\"fold-briefs\"]}"
+  },
+  {
+   "call": "drive.createDocument",
+   "method": "POST",
+   "path": "/upload/drive/v3/files",
+   "query": [
+    [
+     "fields",
+     "id,webViewLink"
+    ],
+    [
+     "uploadType",
+     "multipart"
+    ]
+   ],
+   "contentType": "multipart/related; boundary=BOUNDARY",
+   "authorization": "Bearer tok-drive",
+   "body": "--BOUNDARY\r\ncontent-type: application/json\r\n\r\n{\"name\":\"Notes\",\"mimeType\":\"application/vnd.google-apps.document\",\"parents\":[\"fold-briefs\"]}\r\n--BOUNDARY\r\ncontent-type: text/plain\r\n\r\nhello\nworld\r\n--BOUNDARY--"
+  },
+  {
+   "call": "drive.uploadFile",
+   "method": "POST",
+   "path": "/upload/drive/v3/files",
+   "query": [
+    [
+     "fields",
+     "id,webViewLink"
+    ],
+    [
+     "uploadType",
+     "multipart"
+    ]
+   ],
+   "contentType": "multipart/related; boundary=BOUNDARY",
+   "authorization": "Bearer tok-drive",
+   "bodyBase64": "LS1CT1VOREFSWQ0KY29udGVudC10eXBlOiBhcHBsaWNhdGlvbi9qc29uDQoNCnsibmFtZSI6InJlcG9ydC5wZGYiLCJwYXJlbnRzIjpbImZvbGQtYnJpZWZzIl19DQotLUJPVU5EQVJZDQpjb250ZW50LXR5cGU6IGFwcGxpY2F0aW9uL3BkZg0KDQolUERGAP8NCg0KLS1CT1VOREFSWS0t"
+  },
+  {
+   "call": "drive.uploadFile untyped",
+   "method": "POST",
+   "path": "/upload/drive/v3/files",
+   "query": [
+    [
+     "fields",
+     "id,webViewLink"
+    ],
+    [
+     "uploadType",
+     "multipart"
+    ]
+   ],
+   "contentType": "multipart/related; boundary=BOUNDARY",
+   "authorization": "Bearer tok-drive",
+   "body": "--BOUNDARY\r\ncontent-type: application/json\r\n\r\n{\"name\":\"blob\",\"parents\":[\"fold-briefs\"]}\r\n--BOUNDARY\r\ncontent-type: application/octet-stream\r\n\r\nplain text\r\n--BOUNDARY--"
+  },
+  {
+   "call": "drive.copyFile",
+   "method": "POST",
+   "path": "/drive/v3/files/doc-template/copy",
+   "query": [
+    [
+     "fields",
+     "id,name,mimeType,webViewLink,size"
+    ]
+   ],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-drive",
+   "body": "{\"name\":\"Acme brief\",\"parents\":[\"fold-briefs\"]}"
+  },
+  {
+   "call": "drive.copyFile unnamed",
+   "method": "POST",
+   "path": "/drive/v3/files/doc-template/copy",
+   "query": [
+    [
+     "fields",
+     "id,name,mimeType,webViewLink,size"
+    ]
+   ],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-drive",
+   "body": "{\"parents\":[\"fold-briefs\"]}"
+  },
+  {
+   "call": "drive.listChildren folder",
+   "method": "GET",
+   "path": "/drive/v3/files",
+   "query": [
+    [
+     "q",
+     "'fold-briefs' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'"
+    ],
+    [
+     "fields",
+     "files(id,name,mimeType,webViewLink,size)"
+    ],
+    [
+     "pageSize",
+     "200"
+    ],
+    [
+     "spaces",
+     "drive"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-drive"
+  },
+  {
+   "call": "drive.listChildren file",
+   "method": "GET",
+   "path": "/drive/v3/files",
+   "query": [
+    [
+     "q",
+     "'fold-briefs' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'"
+    ],
+    [
+     "fields",
+     "files(id,name,mimeType,webViewLink,size)"
+    ],
+    [
+     "pageSize",
+     "200"
+    ],
+    [
+     "spaces",
+     "drive"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-drive"
+  },
+  {
+   "call": "drive.listChildren any",
+   "method": "GET",
+   "path": "/drive/v3/files",
+   "query": [
+    [
+     "q",
+     "'fold-briefs' in parents and trashed = false"
+    ],
+    [
+     "fields",
+     "files(id,name,mimeType,webViewLink,size)"
+    ],
+    [
+     "pageSize",
+     "5"
+    ],
+    [
+     "spaces",
+     "drive"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-drive"
+  },
+  {
+   "call": "drive.getFile",
+   "method": "GET",
+   "path": "/drive/v3/files/doc-template",
+   "query": [
+    [
+     "fields",
+     "id,name,mimeType,webViewLink,size"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-drive"
+  },
+  {
+   "call": "drive.getFile missing",
+   "method": "GET",
+   "path": "/drive/v3/files/nope",
+   "query": [
+    [
+     "fields",
+     "id,name,mimeType,webViewLink,size"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-drive"
+  },
+  {
+   "call": "drive.downloadFile",
+   "method": "GET",
+   "path": "/drive/v3/files/doc-template",
+   "query": [
+    [
+     "alt",
+     "media"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-drive"
+  },
+  {
+   "call": "sheets.listSheets",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets.properties(sheetId,title)"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.listTables",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets(properties(sheetId,title),tables(tableId,name,range,columnProperties))"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.listNamedRanges",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "namedRanges(namedRangeId,name,range)"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.getRangeValues",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001/values/'Companies'!A2%3AB3",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.getSheetLayout",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets.properties(sheetId,title,gridProperties.columnCount)"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.getSheetLayout",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001/values/'Companies'!1%3A1",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.getTableColumns",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets(properties(sheetId,title),tables(tableId,name,range,columnProperties))"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.addTableRow",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets(properties(sheetId,title),tables(tableId,name,range,columnProperties))"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.addTableRow",
+   "method": "POST",
+   "path": "/v4/spreadsheets/test-spreadsheet-001:batchUpdate",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"requests\":[{\"appendCells\":{\"sheetId\":0,\"tableId\":\"table-companies\",\"rows\":[{\"values\":[{\"userEnteredValue\":{\"stringValue\":\"Acme\"}},{},{\"userEnteredValue\":{\"stringValue\":\"acme.com\"}}]}],\"fields\":\"userEnteredValue\"}}]}"
+  },
+  {
+   "call": "sheets.getTableRows",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets(properties(sheetId,title),tables(tableId,name,range,columnProperties))"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.getTableRows",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001/values/'Companies'!A2%3AD2",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.updateTableRow",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets(properties(sheetId,title),tables(tableId,name,range,columnProperties))"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.updateTableRow",
+   "method": "POST",
+   "path": "/v4/spreadsheets/test-spreadsheet-001:batchUpdate",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"requests\":[{\"updateCells\":{\"start\":{\"sheetId\":0,\"rowIndex\":1,\"columnIndex\":1},\"rows\":[{\"values\":[{\"userEnteredValue\":{\"stringValue\":\"Seed\"}}]}],\"fields\":\"userEnteredValue\"}}]}"
+  },
+  {
+   "call": "sheets.addRow",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets.properties(sheetId,title)"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.addRow",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "sheets.properties(sheetId,title,gridProperties.columnCount)"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.addRow",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001/values/'Companies'!1%3A1",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.addRow",
+   "method": "POST",
+   "path": "/v4/spreadsheets/test-spreadsheet-001/values/'Companies':append",
+   "query": [
+    [
+     "valueInputOption",
+     "USER_ENTERED"
+    ],
+    [
+     "insertDataOption",
+     "INSERT_ROWS"
+    ]
+   ],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"values\":[[\"Beta\",\"Series A\"]]}"
+  },
+  {
+   "call": "sheets.setCellValue",
+   "method": "POST",
+   "path": "/v4/spreadsheets/test-spreadsheet-001:batchUpdate",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"requests\":[{\"updateCells\":{\"start\":{\"sheetId\":0,\"rowIndex\":4,\"columnIndex\":1},\"rows\":[{\"values\":[{\"userEnteredValue\":{\"numberValue\":42}}]}],\"fields\":\"userEnteredValue\"}}]}"
+  },
+  {
+   "call": "sheets.addNamedRange",
+   "method": "POST",
+   "path": "/v4/spreadsheets/test-spreadsheet-001:batchUpdate",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"requests\":[{\"addNamedRange\":{\"namedRange\":{\"name\":\"Total\",\"range\":{\"sheetId\":0,\"startRowIndex\":4,\"endRowIndex\":5,\"startColumnIndex\":1,\"endColumnIndex\":2}}}}]}"
+  },
+  {
+   "call": "sheets.setNamedRangeValue",
+   "method": "GET",
+   "path": "/v4/spreadsheets/test-spreadsheet-001",
+   "query": [
+    [
+     "fields",
+     "namedRanges(namedRangeId,name,range)"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-sheets"
+  },
+  {
+   "call": "sheets.setNamedRangeValue",
+   "method": "POST",
+   "path": "/v4/spreadsheets/test-spreadsheet-001:batchUpdate",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"requests\":[{\"updateCells\":{\"start\":{\"sheetId\":0,\"rowIndex\":5,\"columnIndex\":1},\"rows\":[{\"values\":[{\"userEnteredValue\":{\"numberValue\":1.27}}]}],\"fields\":\"userEnteredValue\"}}]}"
+  },
+  {
+   "call": "sheets.createSpreadsheet",
+   "method": "POST",
+   "path": "/v4/spreadsheets",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"properties\":{\"title\":\"Report\"}}"
+  },
+  {
+   "call": "sheets.addWriterPermission",
+   "method": "POST",
+   "path": "/drive/v3/files/test-spreadsheet-001/permissions",
+   "query": [
+    [
+     "sendNotificationEmail",
+     "false"
+    ]
+   ],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-sheets",
+   "body": "{\"role\":\"writer\",\"type\":\"user\",\"emailAddress\":\"a@example.com\"}"
+  }
+ ]
+}

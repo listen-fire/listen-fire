@@ -1,0 +1,61 @@
+// How both halves reach Google: the host's fetch through the kit's retries,
+// queries with every value encoded, and Google's `multipart/related` upload
+// body. Nothing here is Node's.
+//
+// The retries are the kit's standard (`retryingFetch`): a read is sent again
+// after a 429, a 5xx (not 501) or a network error; a write only after a 429 or
+// a connection that was never made, since a write answered 500 may have been
+// applied. A 429 or 503 waits the `Retry-After` Google states; any other wait
+// is exponential with full jitter. Four tries in all, at most 20 s of waiting.
+
+import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
+
+/** Google answered a request with a status that is not a success. */
+export class GoogleApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = 'GoogleApiError';
+  }
+}
+
+/** The host's fetch, sent again where the kit's standard says it may be. */
+export function googleFetch(fetchImpl: typeof fetch, retry?: RetryFetchOptions): typeof fetch {
+  return retryingFetch(fetchImpl, retry);
+}
+
+/** `?name=value&…` with every name and value through `encodeURIComponent`;
+ *  an absent value is left out, and no value at all is an empty string. */
+export function queryString(params: Record<string, string | number | undefined>): string {
+  const pairs = Object.entries(params).flatMap(([name, value]) =>
+    value === undefined ? [] : [`${encodeURIComponent(name)}=${encodeURIComponent(String(value))}`],
+  );
+  return pairs.length === 0 ? '' : `?${pairs.join('&')}`;
+}
+
+/** One body of parts, each with its own type, as Google's upload endpoint
+ *  takes it (`uploadType=multipart`): the metadata first, then the media. The
+ *  media's bytes are sent as they are. */
+export function multipartRelated(parts: ReadonlyArray<{ contentType: string; body: Uint8Array | string }>): {
+  contentType: string;
+  bytes: Uint8Array;
+} {
+  const boundary = crypto.randomUUID();
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  for (const part of parts) {
+    chunks.push(encoder.encode(`--${boundary}\r\ncontent-type: ${part.contentType}\r\n\r\n`));
+    chunks.push(typeof part.body === 'string' ? encoder.encode(part.body) : part.body);
+    chunks.push(encoder.encode('\r\n'));
+  }
+  chunks.push(encoder.encode(`--${boundary}--`));
+  const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return { contentType: `multipart/related; boundary=${boundary}`, bytes };
+}

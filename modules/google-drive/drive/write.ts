@@ -22,8 +22,6 @@
 // supported" error (a created folder/file has no in-place TG mutation path;
 // the API's `files.update`/`files.delete` are a recorded capability gap).
 
-import { Readable } from 'node:stream';
-
 import type { ModuleLog } from 'module-kit';
 import type { GoogleDriveClient } from './drive_client';
 import type {
@@ -40,6 +38,7 @@ import type {
 
 import { singleParentLink, writeParentLinks } from 'movement-engine/public/adapter';
 import { hasFileSource } from 'movement-engine/public/files';
+import { GoogleApiError } from '../google_fetch';
 import { DRIVE_FILE_COPIES_EDGE, DRIVE_FOLDER_EDGE_NAMES } from './schema_catalog';
 import {
   GOOGLE_DRIVE_ADAPTER_TYPE,
@@ -209,7 +208,7 @@ async function copyFile(input: {
   try {
     copy = await client.copyFile({ fileId: sourceId, name, parentId });
   } catch (err) {
-    if (err !== null && typeof err === 'object' && Reflect.get(err, 'code') === 404) {
+    if (err instanceof GoogleApiError && err.status === 404) {
       throw new Error(
         `Google Drive cannot copy ${sourceId}: it was not found, or this connection was not granted it ` +
           '(or the destination folder). Pick the file with the Drive picker, or copy a file this connection created.',
@@ -283,7 +282,7 @@ async function createUpload(input: {
     );
   }
 
-  const resolved = await resolveUploadStream(fileValue, input.readFile);
+  const resolved = await resolveUploadBody(fileValue, input.readFile);
   const name =
     String(write.fields.name ?? '') ||
     (typeof fileValue === 'object' ? fileValue.name : undefined) ||
@@ -292,7 +291,7 @@ async function createUpload(input: {
   const result = await client.uploadFile({
     name,
     parentId,
-    stream: resolved.stream,
+    body: resolved.body,
     mimeType: resolved.contentType,
   });
   log.info(`[GDrive] Uploaded "${name}" → ${result.id}`);
@@ -303,27 +302,23 @@ async function createUpload(input: {
   };
 }
 
-/** Resolve a `file` field value to a readable stream + mime type. Preferred:
- *  the file's bytes (at its url, or redeemed by the host). Fallback: inline
- *  string content composed in the program body. */
-async function resolveUploadStream(
+/** Resolve a `file` field value to the bytes to upload + mime type.
+ *  Preferred: the file's bytes (at its url, or redeemed by the host).
+ *  Fallback: inline string content composed in the program body. */
+async function resolveUploadBody(
   fileValue: FileValue | string,
   readFile: ReadHandedFile,
-): Promise<{ stream: Readable; contentType: string | undefined }> {
+): Promise<{ body: Uint8Array | string; contentType: string | undefined }> {
   if (typeof fileValue === 'string') {
-    return { stream: Readable.from(fileValue), contentType: 'text/plain' };
+    return { body: fileValue, contentType: 'text/plain' };
   }
 
   if (typeof fileValue.url === 'string' || hasFileSource(fileValue)) {
-    const bytes = await readFile(fileValue);
-    return { stream: Readable.from([Buffer.from(bytes)]), contentType: fileValue.contentType ?? undefined };
+    return { body: await readFile(fileValue), contentType: fileValue.contentType ?? undefined };
   }
 
   if (typeof fileValue.content === 'string') {
-    return {
-      stream: Readable.from(fileValue.content),
-      contentType: fileValue.contentType ?? 'text/plain',
-    };
+    return { body: fileValue.content, contentType: fileValue.contentType ?? 'text/plain' };
   }
 
   throw new Error(
