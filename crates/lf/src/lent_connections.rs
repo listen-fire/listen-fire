@@ -30,10 +30,9 @@ pub struct Lending<'a> {
 
 pub fn connecting(lending: Lending<'_>) -> Result<Connecting, Refusal> {
     let addresses = addresses(&lending)?;
-    let config = crate::tls_roots::verifying(roots(&lending)?).map_err(|why| Refusal {
-        code: "TLS_ROOTS_INVALID",
-        message: format!("{}: its TLS client could not be made: {why}", lending.written),
-    })?;
+    // rustls refuses only a store with no root, which `roots` never gives (the web's are bundled, and a
+    // file that holds no certificate is refused there); were it to, it reads as that refusal.
+    let config = crate::tls_roots::verifying(roots(&lending)?).map_err(|_| roots_refused(&lending, "holds no certificate".to_owned()))?;
     Ok(Connecting::To(Connects::new(addresses, Arc::new(config))))
 }
 
@@ -53,6 +52,12 @@ fn addresses(lending: &Lending<'_>) -> Result<Vec<Address>, Refusal> {
         };
         // The parser's own error may quote the value, so it is dropped.
         let url = url::Url::parse(value).map_err(|_| invalid())?;
+        // The reader drops a port equal to a scheme's own (https and 443), so with such a scheme the
+        // port written cannot be told from none.
+        let mut bare = url.clone();
+        if bare.set_port(None).is_ok() && bare.port_or_known_default().is_some() {
+            return Err(invalid());
+        }
         let host = match url.host() {
             Some(url::Host::Domain(name)) if !name.is_empty() => name.to_owned(),
             Some(url::Host::Ipv4(ip)) => ip.to_string(),
@@ -70,12 +75,17 @@ fn roots(lending: &Lending<'_>) -> Result<rustls::RootCertStore, Refusal> {
     let Some(named) = lending.settings.get(TLS_ROOTS_FIELD).filter(|named| !named.is_empty()) else {
         return Ok(crate::tls_roots::web_roots());
     };
-    let refused = |why: String| Refusal { code: "TLS_ROOTS_INVALID", message: format!("{}: lf_tls_roots names {}, which {why}", lending.written, escaped(named)) };
+    let refused = |why: String| roots_refused(lending, why);
     crate::tls_roots::roots_from_pem(&lending.project_root.join(named)).map_err(|fault| match fault {
         crate::tls_roots::RootsFault::Unreadable(e) => refused(format!("cannot be read: {e}")),
         crate::tls_roots::RootsFault::NoCertificate => refused("holds no certificate".to_owned()),
         crate::tls_roots::RootsFault::BadCertificate(e) => refused(format!("holds a certificate that cannot be read: {e}")),
     })
+}
+
+fn roots_refused(lending: &Lending<'_>, why: String) -> Refusal {
+    let named = lending.settings.get(TLS_ROOTS_FIELD).map(String::as_str).unwrap_or_default();
+    Refusal { code: "TLS_ROOTS_INVALID", message: format!("{}: lf_tls_roots names {}, which {why}", lending.written, escaped(named)) }
 }
 
 #[cfg(test)]
@@ -139,7 +149,24 @@ mod tests {
     }
 
     #[test]
+    fn a_url_whose_scheme_has_a_port_of_its_own_is_refused_because_its_reader_drops_that_port() {
+        for value in ["https://u:secret-word@h:443/db", "http://h:80", "ftp://h:21"] {
+            let refused = lent(&[("url", value)]).unwrap_err();
+            assert_eq!(refused.code, "ADDRESS_SETTING_INVALID", "{value}");
+            assert_eq!(
+                refused.message,
+                "limiter=@lf/postgres: the setting \"url\" gives the address it connects to, but its value is not a URL with a host (scheme://host[:port]/…). The value is not shown."
+            );
+            assert!(!refused.message.contains("secret-word") && !refused.message.contains("h:"), "{}", refused.message);
+        }
+        assert_eq!(addresses_of(&lent(&[("url", "postgres://h:5432")]).unwrap()), vec![address("h", 5432)]);
+        assert_eq!(addresses_of(&lent(&[("url", "postgres://h")]).unwrap()), vec![address("h", 5432)]);
+        assert_eq!(addresses_of(&lent(&[("url", "tcp://h:9")]).unwrap()), vec![address("h", 9)]);
+    }
+
+    #[test]
     fn an_address_setting_left_empty_or_absent_lends_no_address() {
+        assert_eq!(addresses_of(&lent(&[("url", "postgres://filled.example.com/db")]).unwrap()), vec![address("filled.example.com", 5432)], "filled in, it lends one");
         assert_eq!(addresses_of(&lent(&[("url", "")]).unwrap()), Vec::new());
         assert_eq!(addresses_of(&lent(&[]).unwrap()), Vec::new());
         assert_eq!(addresses_of(&lent(&[("schema", "postgres://other.example.com/db")]).unwrap()), Vec::new(), "only a setting declared as an address gives one");
