@@ -258,20 +258,45 @@ pub struct Landed {
     /// back over the real value. A refresh whose answer carries one takes it
     /// off ([`Landed::read_again`]).
     unread: RefCell<Vec<String>>,
+    /// The field values its module answered with it, beside its position
+    /// (crate::carried): never saved in a park, dropped by a refresh.
+    carried: RefCell<Option<Rc<crate::carried::Carried>>>,
 }
 
 impl Landed {
     pub fn new(position: Js, edge_properties: Option<Js>, read: Rc<crate::traverse::Read>) -> Landed {
-        Landed { position: std::cell::RefCell::new(position), edge_properties, read, surface: std::cell::RefCell::new(None), waits: RefCell::default(), declared: RefCell::default(), unread: RefCell::default() }
+        Landed {
+            position: std::cell::RefCell::new(position),
+            edge_properties,
+            read,
+            surface: std::cell::RefCell::new(None),
+            waits: RefCell::default(),
+            declared: RefCell::default(),
+            unread: RefCell::default(),
+            carried: RefCell::default(),
+        }
     }
 
-    /// The same record in the same graph, read as this one is (its type and
-    /// what its module could not read), without the walked edge's
-    /// properties or its waits: what a selection or a scoped read binds.
+    /// The same record in the same graph, read as this one is (its type,
+    /// what its module could not read and the values it came with), without
+    /// the walked edge's properties or its waits: what a selection or a
+    /// scoped read binds.
     pub(crate) fn same_record(&self) -> Landed {
         let landed = Landed::new(self.position(), None, self.read.clone()).unread(self.unread_fields());
         landed.declare(self.declared());
+        landed.carry(self.carried.borrow().clone());
         landed
+    }
+
+    /// The values the record came with.
+    pub(crate) fn carry(&self, carried: Option<Rc<crate::carried::Carried>>) {
+        *self.carried.borrow_mut() = carried;
+    }
+
+    /// The value `field` came with, while the run (standing at `now`) has
+    /// changed nothing since the record was listed.
+    pub(crate) fn carried(&self, field: &str, now: u64) -> Option<Js> {
+        self.carried.borrow().as_ref()?.value(field, now)
     }
 
     /// The record with the fields its module said it could not read.
@@ -318,10 +343,11 @@ impl Landed {
     }
 
     /// The position `refresh` moved on: its stamped surface is made again
-    /// at the next read.
+    /// at the next read, and no value it came with answers one.
     pub fn set_position(&self, position: Js) {
         *self.position.borrow_mut() = position;
         *self.surface.borrow_mut() = None;
+        *self.carried.borrow_mut() = None;
     }
 
     /// The position as the read wrapper stamps it for a field read, made

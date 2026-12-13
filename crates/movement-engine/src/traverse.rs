@@ -49,6 +49,7 @@ use serde_json::Value as Json;
 
 use crate::address::Address;
 use crate::bindings::{Binding, Handle, InstanceBinding, Landed, Scope};
+use crate::carried::{Carried, FieldReads};
 use crate::env::{self, Trail};
 use crate::eval::{ErrorClass, EvalError, Evaluated, Prov};
 use crate::executor::join_all;
@@ -65,6 +66,15 @@ use crate::write::spell_name;
 
 /// A path a head walked so far: each hop's alias with its record, and where it landed.
 type PathSoFar = (Vec<(String, Binding)>, Rc<Landed>);
+
+/// What a walk carries along beside its hops: where it counts the pages its
+/// fetches read, and what the program around it reads off the records it
+/// lands on (crate::carried).
+#[derive(Clone, Copy)]
+pub(crate) struct Walking<'w> {
+    pub(crate) pages: &'w Cell<usize>,
+    pub(crate) reads: &'w FieldReads,
+}
 
 /// The scope a path's next hop reads in: the walk's scope with the alias of
 /// every hop the path crossed, each naming that path's own record.
@@ -428,7 +438,7 @@ fn resource_paths(resources: Vec<Js>, alias: Option<&str>) -> Paths {
 pub(crate) type Paths = Vec<(Vec<(String, Binding)>, Binding)>;
 
 /// `EXPRESSION_ROOT_PROBE`: what an expression root reads as in the probe.
-const EXPRESSION_ROOT_PROBE: &str = "__movement_expression_root__";
+pub(crate) const EXPRESSION_ROOT_PROBE: &str = "__movement_expression_root__";
 
 /// What a head probe-parses as (`probeHead`).
 pub(crate) enum Probe {
@@ -645,7 +655,8 @@ impl Run<'_> {
     pub(crate) async fn block(&self, block: &TraversalBlock, binding_name: Option<&str>, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         let entry = self.entry_at(&format!("{path}/block/head")).await?;
         let read = Cell::new(0);
-        let iterations = self.head_iterations_counting(&block.head, scope, &read).await?;
+        let reads = self.changes.body_reads(&block.span, &block.body);
+        let iterations = self.head_iterations_counting(&block.head, scope, Walking { pages: &read, reads: &reads }).await?;
         // Under a recording option only: without one the trace is as it was.
         let pages = Some(read.get()).filter(|pages| *pages > 0 && self.recorder.level().is_some());
         if entry.is_some() {
@@ -717,13 +728,13 @@ impl Run<'_> {
     /// `x = <expression>` binds it (`bindSlotValue`).
     pub(crate) async fn head_iterations(&self, head: &PathHead, scope: &Rc<Scope>) -> Result<Paths, Stop> {
         // Only a node literal's walk comes here, and it belongs to no block.
-        self.head_iterations_counting(head, scope, &Cell::new(0)).await
+        self.head_iterations_counting(head, scope, Walking { pages: &Cell::new(0), reads: &FieldReads::default() }).await
     }
 
-    /// `head_iterations`, adding to `pages` each page its fetches read. The
-    /// count belongs to the caller's one head, never to the run: walks that
-    /// run at the same time each keep their own.
-    pub(crate) async fn head_iterations_counting(&self, head: &PathHead, scope: &Rc<Scope>, pages: &Cell<usize>) -> Result<Paths, Stop> {
+    /// `head_iterations`, adding to `walking.pages` each page its fetches
+    /// read. The count belongs to the caller's one head, never to the run:
+    /// walks that run at the same time each keep their own.
+    pub(crate) async fn head_iterations_counting(&self, head: &PathHead, scope: &Rc<Scope>, walking: Walking<'_>) -> Result<Paths, Stop> {
         let probe_root = match &head.root {
             Some(PathRoot::Name { name }) => spell_name(name),
             Some(PathRoot::Expression { .. }) => EXPRESSION_ROOT_PROBE.into(),
@@ -733,12 +744,12 @@ impl Run<'_> {
         let span = env::js_of_serialized(&head.span);
         let (binding, root) = match &head.root {
             Some(PathRoot::Name { name }) => (scope.resolve(name), spell_name(name)),
-            Some(PathRoot::Expression { expr }) => (Some(self.bind_slot_binding_counting(expr, scope, pages).await?), expr.raw.clone()),
+            Some(PathRoot::Expression { expr }) => (Some(self.bind_slot_binding_counting(expr, scope, walking.pages).await?), expr.raw.clone()),
             None => return Err(Stop::Thrown(Failure::unsupported("rootless block heads (relative traversal)", "root the head at a named binding"))),
         };
         let binding = binding
             .ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this"))))?;
-        self.head_iterations_from(binding, &root, &probe, scope, &span, pages).await
+        self.head_iterations_from(binding, &root, &probe, scope, &span, walking).await
     }
 
     /// `headIterationsFrom`: the head's hops off one root — each of a
@@ -753,7 +764,7 @@ impl Run<'_> {
         probe: &'s Probe,
         scope: &'s Rc<Scope>,
         span: &'s Js,
-        pages: &'s Cell<usize>,
+        walking: Walking<'s>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Paths, Stop>> + 's>> {
         Box::pin(async move {
             let steps = probe.steps();
@@ -763,7 +774,7 @@ impl Run<'_> {
                 Binding::Positions(landings) => {
                     let mut iterations = Vec::new();
                     for landing in landings {
-                        iterations.extend(self.head_iterations_from(landing, root, probe, scope, span, pages).await?);
+                        iterations.extend(self.head_iterations_from(landing, root, probe, scope, span, walking).await?);
                     }
                     Ok(iterations)
                 }
@@ -790,7 +801,7 @@ impl Run<'_> {
                 // `d-[c:company]-> { … }`: the node's arrow plane.
                 node @ Binding::Node(_) => {
                     let Some(steps) = steps else { return Err(over(crate::record::describe(&node))) };
-                    self.walk_node_plane(vec![(Vec::new(), node)], steps, scope, span, pages).await
+                    self.walk_node_plane(vec![(Vec::new(), node)], steps, scope, span, walking).await
                 }
                 // `found = MAP(pieces, …)`: a value holding records, each the
                 // root of the same hops, in the list's order.
@@ -812,7 +823,7 @@ impl Run<'_> {
                                 ),
                             )));
                         };
-                        iterations.extend(self.head_iterations_from(position, root, probe, scope, span, pages).await?);
+                        iterations.extend(self.head_iterations_from(position, root, probe, scope, span, walking).await?);
                     }
                     Ok(iterations)
                 }
@@ -832,7 +843,7 @@ impl Run<'_> {
                         return Ok(vec![(aliases, old)]);
                     }
                     let rest = Probe::Walk(rest.to_vec());
-                    let onward = self.head_iterations_from(old, root, &rest, &path_scope(scope, &aliases), span, pages).await?;
+                    let onward = self.head_iterations_from(old, root, &rest, &path_scope(scope, &aliases), span, walking).await?;
                     Ok(onward
                         .into_iter()
                         .map(|(bindings, landing)| {
@@ -857,7 +868,7 @@ impl Run<'_> {
                 binding @ (Binding::Instance(_) | Binding::Handle(_) | Binding::Event | Binding::Landed(_)) => {
                     let Some(steps) = steps else { return Err(over(crate::record::describe(&binding))) };
                     let start = self.head_start(&binding, root).await.map_err(Stop::Thrown)?;
-                    self.source_head_paths(start, steps, scope, span, pages).await.map_err(Stop::Thrown)
+                    self.source_head_paths(start, steps, scope, span, walking).await.map_err(Stop::Thrown)
                 }
                 other => Err(Stop::Thrown(Failure::unsupported(&format!("block heads rooted at '{root}' (a {} binding)", crate::record::kind_of(&other)), ""))),
             }
@@ -880,8 +891,10 @@ impl Run<'_> {
     /// `walkSourceHeadPaths`: each hop off every path the hop before it
     /// reached, in order (breadth first, as the TypeScript asks), each hop's
     /// alias naming its own level's record on its path.
-    pub(crate) async fn source_head_paths(&self, start: Rc<Landed>, steps: &[TraversalStep], scope: &Rc<Scope>, span: &Js, pages: &Cell<usize>) -> Result<Paths, Failure> {
+    pub(crate) async fn source_head_paths(&self, start: Rc<Landed>, steps: &[TraversalStep], scope: &Rc<Scope>, span: &Js, walking: Walking<'_>) -> Result<Paths, Failure> {
         let read = start.read.clone();
+        let reads = walking.reads.with_steps(steps);
+        let walking = Walking { reads: &reads, ..walking };
         let mut paths: Vec<PathSoFar> = vec![(Vec::new(), start)];
         for step in steps {
             let TraversalStep::Edge(step) = step else {
@@ -893,7 +906,7 @@ impl Run<'_> {
                     &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                 ));
             }
-            paths = self.hop_paths(&paths, step, &read, read.streams, scope, span, pages).await?;
+            paths = self.hop_paths(&paths, step, &read, read.streams, scope, span, walking).await?;
             if paths.is_empty() {
                 return Ok(Vec::new());
             }
@@ -906,23 +919,23 @@ impl Run<'_> {
     /// hop's alias naming each record it keeps. The pushdown is closed over
     /// the walk's scope once for the hop, and again for a path only where the
     /// hop reads a hop that path crossed.
-    async fn hop_paths(&self, paths: &[PathSoFar], step: &EdgeStep, read: &Rc<Read>, paged: bool, scope: &Rc<Scope>, span: &Js, pages: &Cell<usize>) -> Result<Vec<PathSoFar>, Failure> {
+    async fn hop_paths(&self, paths: &[PathSoFar], step: &EdgeStep, read: &Rc<Read>, paged: bool, scope: &Rc<Scope>, span: &Js, walking: Walking<'_>) -> Result<Vec<PathSoFar>, Failure> {
         let mut shared: Option<Vec<(String, Js)>> = None;
         let mut next = Vec::new();
         for (aliases, cursor) in paths {
             let at = path_scope(scope, aliases);
             let pushdown = if reads_aliases(step, aliases) {
-                self.pushdown_args(cursor, step, read, &at, span).await?
+                self.pushdown_args(cursor, step, read, &at, walking.reads, span).await?
             } else if let Some(pushdown) = &shared {
                 pushdown.clone()
             } else {
-                let pushdown = self.pushdown_args(cursor, step, read, &at, span).await?;
+                let pushdown = self.pushdown_args(cursor, step, read, &at, walking.reads, span).await?;
                 shared = Some(pushdown.clone());
                 pushdown
             };
             let stop_at = early_stop(cursor, step, paged).map(StopAt::records);
             let (kept, read_pages) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at }, &at, span).await?;
-            pages.set(pages.get() + read_pages);
+            walking.pages.set(walking.pages.get() + read_pages);
             for landed in self.ordered(kept, step, &at, span).await? {
                 let mut aliases = aliases.clone();
                 if let Some(alias) = &step.alias {
@@ -943,7 +956,7 @@ impl Run<'_> {
         steps: &'s [TraversalStep],
         scope: &'s Rc<Scope>,
         span: &'s Js,
-        pages: &'s Cell<usize>,
+        walking: Walking<'s>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Paths, Stop>> + 's>> {
         Box::pin(async move {
             let Some((first, rest)) = steps.split_first() else { return Ok(paths) };
@@ -957,7 +970,7 @@ impl Run<'_> {
                 let at = path_scope(scope, &aliases);
                 let landings = match &binding {
                     Binding::Landed(landed) => {
-                        let onward = self.source_head_paths(landed.clone(), steps, &at, span, pages).await.map_err(Stop::Thrown)?;
+                        let onward = self.source_head_paths(landed.clone(), steps, &at, span, walking).await.map_err(Stop::Thrown)?;
                         reached.extend(continue_under(aliases, onward));
                         continue;
                     }
@@ -980,7 +993,7 @@ impl Run<'_> {
                         (aliases, landing)
                     })
                     .collect();
-                reached.extend(self.walk_node_plane(next, rest, scope, span, pages).await?);
+                reached.extend(self.walk_node_plane(next, rest, scope, span, walking).await?);
             }
             Ok(reached)
         })
@@ -1079,7 +1092,7 @@ impl Run<'_> {
         let span = env::js_of_serialized(&slot.span);
         let binding = scope.resolve(root).ok_or_else(|| Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this")))?;
         let (start, _) = self.walk_start(root, &binding).await?;
-        let paths = self.source_head_paths(start, steps, scope, &span, pages).await?;
+        let paths = self.source_head_paths(start, steps, scope, &span, Walking { pages, reads: &FieldReads::default() }).await?;
         Ok(paths
             .into_iter()
             .map(|(_, landing)| match landing {
@@ -1135,7 +1148,7 @@ impl Run<'_> {
                 &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
             ));
         }
-        let pushdown = self.pushdown_args(start, step, &read, scope, span).await?;
+        let pushdown = self.pushdown_args(start, step, &read, scope, &FieldReads::default(), span).await?;
         let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::records));
         let (kept, _) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at }, scope, span).await?;
         self.ordered(kept, step, scope, span).await
@@ -1143,8 +1156,9 @@ impl Run<'_> {
 
     /// What one hop's fetch is asked beyond its edge (`hop_pushdown`):
     /// its WHERE closed over the scope, its ORDER BY and LIMIT where they go
-    /// with it.
-    async fn pushdown_args(&self, from: &Landed, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
+    /// with it; then the fields `reads` and its own clauses read off its
+    /// records (crate::carried), none for a hop whose records nothing reads.
+    async fn pushdown_args(&self, from: &Landed, step: &EdgeStep, read: &Read, scope: &Rc<Scope>, reads: &FieldReads, span: &Js) -> Result<Vec<(String, Js)>, Failure> {
         let mut pushdown = order_limit::hop_pushdown(step);
         // A bare name the scope binds is a variable, not the record's field:
         // a list it holds is the engine's to test (`membership_on_fields`).
@@ -1167,7 +1181,12 @@ impl Run<'_> {
         if pushdown.where_.is_some_and(|w| !source_applies_where(from, step, w, &substitutions)) {
             pushdown.withhold_limit();
         }
-        Ok(pushdown.members(&substitutions))
+        let mut members = pushdown.members(&substitutions);
+        let fields = reads.named(step, &|name| scope.resolve(name).is_none());
+        if !fields.is_empty() {
+            members.push(("fields".into(), Js::array(fields.into_iter().map(Js::str).collect())));
+        }
+        Ok(members)
     }
 
     /// One hop's fetch from `start`, through the read wrapper's `getRelated`
@@ -1200,6 +1219,7 @@ impl Run<'_> {
                 if let Some(cursor) = &cursor {
                     page_args.push(("cursor", cursor.clone()));
                 }
+                let listed_at = self.changes.now();
                 let page = self.call_adapter_at(&read.instance, "iterateRelatedPage", start, page_args).await?;
                 asked += 1;
                 let next = get(&page, "nextCursor");
@@ -1216,7 +1236,8 @@ impl Run<'_> {
                 }
                 for item in list_items(&get(&page, "items"))? {
                     answered += 1;
-                    self.keep(&mut kept, (get(&item, "position"), landing), &item, step, read, gate.as_ref(), scope, span).await?;
+                    let answered = Answered { position: get(&item, "position"), item: &item, landing, listed_at };
+                    self.keep(&mut kept, answered, step, read, gate.as_ref(), scope, span).await?;
                 }
                 if next.is_nullish() || stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
                     break;
@@ -1231,10 +1252,11 @@ impl Run<'_> {
             }
             crate::edge_count::enforce(from, step, answered)?;
         } else {
+            let listed_at = self.changes.now();
             let related = self.related_items(start, step, read, args).await?;
             crate::edge_count::enforce(from, step, related.len())?;
             for (position, item) in related {
-                self.keep(&mut kept, (position, landing), &item, step, read, gate.as_ref(), scope, span).await?;
+                self.keep(&mut kept, Answered { position, item: &item, landing, listed_at }, step, read, gate.as_ref(), scope, span).await?;
             }
         }
         Ok((kept, asked))
@@ -1288,12 +1310,13 @@ impl Run<'_> {
     /// `stepExistsCursor` from a record in a graph: the hop's `getRelated`
     /// with its pushdown, every record it answered (the gate and the WHERE
     /// are the caller's).
-    pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, reads: &FieldReads, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
         let (start, read) = (&from.position(), &from.read);
         let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
-        let pushdown = self.pushdown_args(from, step, read, scope, span).await?;
+        let pushdown = self.pushdown_args(from, step, read, scope, reads, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
+        let listed_at = self.changes.now();
         let related = self.related_items(start, step, read, args).await?;
         crate::edge_count::enforce(from, step, related.len())?;
         Ok(related
@@ -1305,6 +1328,7 @@ impl Run<'_> {
                 };
                 let landed = Landed::new(position, edge_properties, read.clone());
                 landed.declare(landing.clone());
+                landed.carry(Carried::of_item(&item, listed_at));
                 Rc::new(landed)
             })
             .collect())
@@ -1332,8 +1356,7 @@ impl Run<'_> {
     async fn keep(
         &self,
         kept: &mut Vec<Rc<Landed>>,
-        (position, landing): (Js, Option<&str>),
-        item: &Js,
+        Answered { position, item, landing, listed_at }: Answered<'_>,
         step: &EdgeStep,
         read: &Rc<Read>,
         gate: Option<&MemberGate>,
@@ -1349,6 +1372,7 @@ impl Run<'_> {
         };
         let landed = Rc::new(Landed::new(position, edge_properties, read.clone()));
         landed.declare(landing.map(str::to_string));
+        landed.carry(Carried::of_item(item, listed_at));
         if let Some(filter) = step.expression_filter.as_deref()
             && !self.hop_keeps(filter, step, landed.clone(), scope, span).await?
         {
@@ -1498,6 +1522,7 @@ impl Run<'_> {
     /// hops its path crossed (`hop_paths`). No hops: the start itself.
     pub(crate) async fn walk_adapter(&self, start: &Rc<Landed>, steps: &[TraversalStep], name: &str, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
         let read = &start.read;
+        let reads = FieldReads::default().with_steps(steps);
         let mut paths: Vec<PathSoFar> = vec![(Vec::new(), start.clone())];
         for step in steps {
             let TraversalStep::Edge(step) = step else {
@@ -1512,7 +1537,7 @@ impl Run<'_> {
                     &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                 ));
             }
-            paths = self.hop_paths(&paths, step, read, false, scope, span, &Cell::new(0)).await?;
+            paths = self.hop_paths(&paths, step, read, false, scope, span, Walking { pages: &Cell::new(0), reads: &reads }).await?;
             if paths.is_empty() {
                 break;
             }
@@ -1604,7 +1629,10 @@ impl Run<'_> {
             Some(read_as) => crate::file::declared_field_type(read.graph.schema.as_ref(), Some(&read_as), field),
             None => typed,
         };
-        let value = self.field_value_at(&read.instance, position, field, declared).await?;
+        let value = match self.carried_value(landed, field, typed) {
+            Some(value) => value,
+            None => self.field_value_at(&read.instance, position, field, declared).await?,
+        };
         let stable = is_stable(&landed.position());
         if value.is_nullish() && !stable {
             self.trace_miss_in(&read.graph.name, &position_data(&landed.position()), field);
@@ -1625,6 +1653,21 @@ impl Run<'_> {
         entries.push(("field", Js::str(field)));
         let origin = self.mint_origin(env::object_of(entries));
         Ok(Evaluated { value, prov: Prov::Built(Trail { origins: vec![origin], direct: Some(origin) }) })
+    }
+
+    /// The value `field` came with on `landed` (crate::carried), where it
+    /// stands for the answer `getFieldValue` would give. Never a file's: the
+    /// host makes a file of `getFieldValue`'s answer on its way back, by
+    /// the type the catalog declares (`typed`) or, where this engine knows
+    /// none, by the type its module describes, which may be a file wherever
+    /// the value is not a scalar.
+    fn carried_value(&self, landed: &Landed, field: &str, typed: Option<&FieldType>) -> Option<Js> {
+        let value = landed.carried(field, self.changes.now())?;
+        let may_be_file = match typed {
+            Some(typed) => crate::file::may_hold_file(typed),
+            None => matches!(value, Js::Object(_) | Js::Array(_)),
+        };
+        (!may_be_file).then_some(value)
     }
 
     /// An adapter method whose argument object leads with `position`, the
@@ -1678,6 +1721,16 @@ impl Run<'_> {
         }
         self.adapter_answer(self.ask(request).await?)
     }
+}
+
+/// One record a fetch answered: its position as restamped, the item it
+/// came in, the type the hop lands on, and where the run stood when the
+/// fetch was sent (crate::carried).
+struct Answered<'i> {
+    position: Js,
+    item: &'i Js,
+    landing: Option<&'i str>,
+    listed_at: u64,
 }
 
 /// The positions a segment has named to its host, by handle number: empty
@@ -1816,7 +1869,7 @@ mod tests {
             let span = Js::Undefined;
             let probe = Probe::Walk(steps.clone());
             let head = Binding::Extracted { emission: root.clone(), root: true, id: Identity::new() };
-            let paths = settled(run.head_iterations_from(head, "x", &probe, &scope, &span, &std::cell::Cell::new(0))).unwrap_or_else(|_| panic!("the block head's walk failed"));
+            let paths = settled(run.head_iterations_from(head, "x", &probe, &scope, &span, super::Walking { pages: &std::cell::Cell::new(0), reads: &crate::carried::FieldReads::default() })).unwrap_or_else(|_| panic!("the block head's walk failed"));
             let landed: Vec<Option<String>> = paths.iter().map(|(_, landing)| value(landing)).collect();
             assert_eq!(landed, vec![Some("B".to_string()), Some("A".to_string())]);
             let walked = settled(run.walk_extract(&root, &steps, "x", &scope, &span)).unwrap_or_else(|_| panic!("the expression's walk failed"));
@@ -1981,6 +2034,65 @@ mod paging_parity {
     /// `source` run to its end: what the segment finished with, the pages
     /// asked of each edge, and the trace's `block` entries.
     fn drive(source: &str, paged: bool, honours: bool) -> (Json, BTreeMap<String, usize>, Vec<Json>) {
+        let driven = drive_module(source, Module { paged, honours, carries: Carries::Nothing });
+        (driven.done, driven.pages, driven.blocks)
+    }
+
+    /// Which of the fields a fetch names the fake module answers with each
+    /// record.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Carries {
+        Nothing,
+        Named,
+        /// The first name only.
+        FirstNamed,
+    }
+
+    /// The fake module: whether it pages, whether it honours a LIMIT sent
+    /// it (`run_as`), and which named fields it sends with each record.
+    #[derive(Clone, Copy)]
+    struct Module {
+        paged: bool,
+        honours: bool,
+        carries: Carries,
+    }
+
+    /// A run driven to its end: what the segment finished with, the pages
+    /// asked of each edge, the trace's `block` entries, the arguments of
+    /// each fetch, and the field of each `getFieldValue`, in order.
+    struct Driven {
+        done: Json,
+        pages: BTreeMap<String, usize>,
+        blocks: Vec<Json>,
+        fetches: Vec<Js>,
+        field_reads: Vec<String>,
+    }
+
+    /// The item the module answers for `position`, with the named fields
+    /// it `carries`.
+    fn item(position: Js, args: &Js, carries: Carries) -> Js {
+        let Js::Array(named) = get(args, "fields") else { return env::object_of(vec![("position", position)]) };
+        let take = match carries {
+            Carries::Nothing => return env::object_of(vec![("position", position)]),
+            Carries::Named => named.items().len(),
+            Carries::FirstNamed => 1,
+        };
+        let data = crate::traverse::position_data(&position);
+        let mut fields = crate::js::JsObject::new();
+        for name in named.items().iter().take(take) {
+            let name = name.to_js_string();
+            let value = match get(&data, &name) {
+                Js::Undefined => Js::Null,
+                value => value,
+            };
+            fields.set(name, value);
+        }
+        env::object_of(vec![("position", position), ("fields", Js::object(fields))])
+    }
+
+    fn drive_module(source: &str, Module { paged, honours, carries }: Module) -> Driven {
+        let fetches: RefCell<Vec<Js>> = RefCell::default();
+        let field_reads: RefCell<Vec<String>> = RefCell::default();
         let input = json!({
             "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
             "now": "2026-12-11T12:00:00.000Z", "event": null, "movementName": "Go", "recordsReturned": true, "args": [],
@@ -2009,8 +2121,13 @@ mod paging_parity {
                 let args = env::decode(&request.args["args"]).unwrap();
                 let field = get(&args, "fieldId").to_js_string();
                 let from = crate::traverse::record_id(&position).to_js_string();
-                let result = match request.args["method"].as_str().unwrap() {
-                    "getRelated" => Js::array(edge(&field, &from).into_iter().map(|p| env::object_of(vec![("position", p)])).collect()),
+                let method = request.args["method"].as_str().unwrap();
+                match method {
+                    "getFieldValue" => field_reads.borrow_mut().push(field.clone()),
+                    _ => fetches.borrow_mut().push(args.clone()),
+                }
+                let result = match method {
+                    "getRelated" => Js::array(edge(&field, &from).into_iter().map(|p| item(p, &args, carries)).collect()),
                     "iterateRelatedPage" if field == "Refused" => return json!({ "error": { "kind": "adapter_error", "message": "credential refused" } }),
                     "iterateRelatedPage" => {
                         let related = edge(&field, &from);
@@ -2026,7 +2143,7 @@ mod paging_parity {
                             items.retain(|p| matches!(get(&crate::traverse::position_data(p), "Keep"), Js::Bool(true)));
                             items.truncate(limit as usize);
                         }
-                        let items = items.into_iter().map(|p| env::object_of(vec![("position", p)])).collect();
+                        let items = items.into_iter().map(|p| item(p, &args, carries)).collect();
                         env::object_of(vec![("items", Js::array(items)), ("nextCursor", next)])
                     }
                     "getFieldValue" => get(&crate::traverse::position_data(&position), &field),
@@ -2050,7 +2167,58 @@ mod paging_parity {
                 }
             }
         };
-        (done, pages.into_inner(), blocks.into_inner())
+        Driven { done, pages: pages.into_inner(), blocks: blocks.into_inner(), fetches: fetches.into_inner(), field_reads: field_reads.into_inner() }
+    }
+
+    /// What a fetch named, in order; None where it named nothing.
+    fn named_in(fetch: &Js) -> Option<Vec<String>> {
+        match get(fetch, "fields") {
+            Js::Array(named) => Some(named.items().iter().map(Js::to_js_string).collect()),
+            _ => None,
+        }
+    }
+
+    /// A walk whose module sends the fields it filters, orders and reads on
+    /// asks for none of them, and answers what asking for each answers.
+    #[test]
+    fn a_walk_whose_module_sends_the_fields_it_reads_asks_for_none() {
+        let walk = "src-[c:Items WHERE c.Keep == true ORDER BY c.N DESC LIMIT 5]->";
+        for paged in [true, false] {
+            let asked = drive_module(&go(walk), Module { paged, honours: false, carries: Carries::Nothing });
+            let sent = drive_module(&go(walk), Module { paged, honours: false, carries: Carries::Named });
+            assert_eq!(sent.done, asked.done, "paged {paged}");
+            assert_eq!(asked.done["result"]["returned"], json!(["l", ["i990", "i980", "i970", "i960", "i950"]]), "paged {paged}: {}", asked.done);
+            assert!(asked.field_reads.len() > 1000, "paged {paged}: a module that ignores the list is asked per record");
+            assert!(sent.field_reads.is_empty(), "paged {paged}: {:?}", sent.field_reads);
+            assert!(sent.fetches.iter().all(|fetch| named_in(fetch) == Some(vec!["Keep".into(), "N".into(), "Id".into()])), "paged {paged}: {:?}", sent.fetches);
+        }
+    }
+
+    /// Only the fields that came are taken; the rest are asked, as before.
+    #[test]
+    fn a_module_that_sends_some_of_the_named_fields_is_asked_for_the_rest() {
+        let walk = "src-[c:Items WHERE c.Keep == true ORDER BY c.N LIMIT 5]->";
+        let asked = drive_module(&go(walk), Module { paged: false, honours: false, carries: Carries::Nothing });
+        let some = drive_module(&go(walk), Module { paged: false, honours: false, carries: Carries::FirstNamed });
+        assert_eq!(some.done, asked.done);
+        assert!(!some.field_reads.is_empty() && some.field_reads.iter().all(|field| field != "Keep"), "{:?}", some.field_reads);
+        assert_eq!(some.field_reads.len(), asked.field_reads.len() - 1000, "one read of Keep per record saved");
+    }
+
+    /// A hop whose records nothing reads names no fields: its request is
+    /// what it was before records came with them.
+    #[test]
+    fn a_hop_whose_records_nothing_reads_names_no_fields() {
+        let walk = "src-[g:Groups]->-[c:Members WHERE c.Keep == true]->";
+        let driven = drive_module(&go(walk), Module { paged: false, honours: false, carries: Carries::Named });
+        let named: Vec<(String, Option<Vec<String>>)> = driven.fetches.iter().map(|fetch| (get(fetch, "fieldId").to_js_string(), named_in(fetch))).collect();
+        assert_eq!(
+            named,
+            [("Groups".into(), None), ("Members".into(), Some(vec!["Keep".into(), "Id".into()])), ("Members".into(), Some(vec!["Keep".into(), "Id".into()]))],
+            "{}",
+            driven.done
+        );
+        assert!(driven.field_reads.is_empty());
     }
 
     fn ids(of: &[usize]) -> Vec<String> {

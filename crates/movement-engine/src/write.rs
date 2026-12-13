@@ -1846,10 +1846,17 @@ impl Run<'_> {
     /// A target adapter's method: the host's for an instance it resolved,
     /// this engine's own for a run-built node's edge.
     pub(crate) async fn store_call(&self, adapter: &TargetAdapter, method: &str, args: Js) -> Result<Js, Failure> {
-        match &adapter.through {
+        let answer = match &adapter.through {
             Through::Host(instance) => self.call_adapter(instance, method, args).await,
             Through::Local(edge) => self.local_call(edge, method, args).await,
+        };
+        // Counted once it has ended, failed or not (a failed write may still
+        // have landed): a fetch sent before then listed values it may have
+        // changed, one sent after lists what it left.
+        if matches!(method, "createRecord" | "updateRecord" | "deleteRecord" | "linkRecords" | "unlinkRecords") {
+            self.changes.made();
         }
+        answer
     }
 
     /// An adapter method with its one argument object, on the eval wire both

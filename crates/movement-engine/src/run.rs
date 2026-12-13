@@ -484,6 +484,9 @@ pub(crate) struct Run<'a> {
     /// The positions registered with the host this segment (crate::host
     /// `call_at`), by handle number.
     pub(crate) positions: RefCell<crate::traverse::PositionTable>,
+    /// What could have changed a record since a fetch listed it, and what
+    /// each block's body reads (crate::carried).
+    pub(crate) changes: crate::carried::Changes,
     /// The extraction sites the writes' provenance cites, by site id, each
     /// summarised once (`ProvenanceSummariser.sites`): the result's
     /// `extractionSites`.
@@ -657,6 +660,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         pending_suspensions: RefCell::new(input.suspend_at.clone()),
         source_reads: RefCell::default(),
         positions: RefCell::default(),
+        changes: Default::default(),
         extraction_sites: RefCell::default(),
         reply_digests: std::cell::Cell::new(0),
         extract_calls: Default::default(),
@@ -3568,6 +3572,55 @@ mod tests {
         assert!(reads[0].args["position"].to_string().contains(r#"["recordType","message"]"#), "{}", reads[0].args["position"]);
     }
 
+    /// A field value a landing came with reads as the same JSON answered
+    /// by `getFieldValue` reads, the call not made; one that may be a file
+    /// (a list or a map, where no type says otherwise) is still asked, as is
+    /// a field that did not come.
+    #[test]
+    fn a_value_a_landing_came_with_reads_as_its_field_read_answers() {
+        let source = "import { email } from adapters\ninbox = email()\nmovement m(msg: <inbox-[:message]->>) {\n  r = msg-[a:attachments]-> {\n    return [a.`name`, a.`size`, a.`gone`, a.`tags`, a.`kind`]\n  }\n  return r\n}";
+        let landing = json!(["o", [["adapterType", "email"], ["recordType", null], ["identity", ["o", [["kind", "unstable"], ["data", ["o", []]]]]]]]);
+        let values = [("name", json!("a.pdf")), ("size", json!(3.5)), ("gone", json!(null)), ("tags", json!(["l", ["x"]])), ("kind", json!("pdf"))];
+        let run = |carried: &'static [&'static str]| {
+            let mut input = segment_input(source, json!(["o", []]), &[]);
+            input["recordsReturned"] = json!(true);
+            let landing = landing.clone();
+            let values = values.clone();
+            drive_input(input, move |request: &PendingRequest| match (request.family, request.method.as_str()) {
+                ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+                ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "email", "methods": ["iterateRelated"] } }),
+                ("control.cancel", _) => json!({ "value": false }),
+                ("trace", "append") => json!({}),
+                ("adapters", "call") if request.args["method"] == json!("iterateRelatedPage") => {
+                    let fields: Vec<Json> = values.iter().filter(|(name, _)| carried.contains(name)).map(|(name, value)| json!([name, value])).collect();
+                    let item = json!(["o", [["position", landing.clone()], ["fields", ["o", fields]]]]);
+                    json!({ "value": { "result": ["o", [["items", ["l", [item]]]]] } })
+                }
+                ("adapters", "call") => {
+                    let Js::Object(args) = env::decode(&request.args["args"]).unwrap() else { panic!("a read") };
+                    let field = args.get("fieldId").unwrap().to_js_string();
+                    json!({ "value": { "result": values.iter().find(|(name, _)| *name == field).unwrap().1 } })
+                }
+                other => panic!("unexpected {other:?}"),
+            })
+        };
+        let reads = |seen: &[PendingRequest]| -> Vec<String> {
+            seen.iter()
+                .filter(|r| r.args.get("method") == Some(&json!("getFieldValue")))
+                .map(|r| match env::decode(&r.args["args"]).unwrap() {
+                    Js::Object(args) => args.get("fieldId").unwrap().to_js_string(),
+                    _ => panic!("a read"),
+                })
+                .collect()
+        };
+        let (asked, asked_seen) = run(&[]);
+        let (sent, sent_seen) = run(&["name", "size", "gone", "tags"]);
+        assert_eq!(asked["result"]["returned"], json!(["l", [["l", ["a.pdf", 3.5, null, ["l", ["x"]], "pdf"]]]]), "{asked}");
+        assert_eq!(sent["result"]["returned"], asked["result"]["returned"], "{sent}");
+        assert_eq!(reads(&asked_seen), ["name", "size", "gone", "tags", "kind"]);
+        assert_eq!(reads(&sent_seen), ["tags", "kind"], "a list may be a file the host makes; `kind` did not come");
+    }
+
     /// A segment past one of its host's limits ends with the limit's code.
     fn limited(body: &str, limits: Json) -> Json {
         let source = format!("import {{ email }} from adapters\ninbox = email()\nmovement m(msg: <inbox-[:message]->>) {{\n{body}\n}}");
@@ -4205,6 +4258,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         pending_suspensions: RefCell::default(),
         source_reads: RefCell::default(),
         positions: RefCell::default(),
+        changes: Default::default(),
         extraction_sites: RefCell::default(),
         reply_digests: std::cell::Cell::new(0),
         extract_calls: Default::default(),

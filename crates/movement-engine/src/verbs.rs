@@ -218,6 +218,9 @@ impl Run<'_> {
         let Some(binding) = scope.resolve(name) else {
             return Err(thrown(Failure::engine("MOVENG_RUNTIME", format!("{at}: '{name}' is not in scope"))));
         };
+        // Every handle to the record, however it reached the run, reads it
+        // afresh from here.
+        self.changes.made();
         match binding {
             Binding::Handle(handle) => {
                 let record = handle.record();

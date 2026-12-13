@@ -382,14 +382,43 @@ pub struct GetRelated {
     pub field_id: String,
     #[serde(default)]
     pub direction: Option<String>,
+    /// The fields the movement reads off the records, each as it would name
+    /// it to `getFieldValue`: a hint a module may answer ([`Related::fields`])
+    /// or ignore.
+    #[serde(default)]
+    pub fields: Vec<String>,
     /// `where`, `orderBy`, `limit`: hints the host applies again.
     #[serde(flatten)]
     pub hints: Obj,
 }
 
+impl GetRelated {
+    /// `position`, answered with the value of each field the request names,
+    /// read off the data it carries as the default
+    /// [`Adapter::get_field_value`] reads it. Only for a module that keeps
+    /// that default: a module whose field reader does more must answer what
+    /// its reader would, or leave the field out to be asked.
+    pub fn related(&self, position: Position) -> Related {
+        let fields = (!self.fields.is_empty()).then(|| self.fields.iter().map(|name| (name.clone(), position.field(name).cloned().unwrap_or(Js::Null))).collect());
+        Related { position, fields }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Related {
     pub position: Position,
+    /// Values of fields the request named, by the names it sent: what
+    /// `getFieldValue` would answer for each (null for an empty field). A
+    /// name left out is asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Obj>,
+}
+
+impl Related {
+    /// A record, with no field values: each field it is read for is asked.
+    pub fn new(position: Position) -> Related {
+        Related { position, fields: None }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -583,6 +612,26 @@ mod tests {
         assert_eq!(json["neverEmpty"], true);
         assert_eq!(json["cardinality"], "one");
         assert!(serde_json::to_value(owner("one")).unwrap().get("neverEmpty").is_none());
+    }
+
+    #[test]
+    fn a_related_record_comes_with_the_named_fields_its_data_holds() {
+        let request = |fields: &[&str]| -> GetRelated {
+            serde_json::from_value(serde_json::json!({
+                "position": { "recordType": null, "identity": { "kind": "unstable", "data": null } },
+                "fieldId": "Channels",
+                "fields": fields,
+                "limit": 5,
+            }))
+            .unwrap()
+        };
+        let channel = || Position::stable("chat", "Channel", "C1", module_wire::obj! { "Name" => Js::str("alerts"), "Topic" => Js::str("pages") });
+        let asked = request(&["Name", "Purpose"]);
+        assert!(asked.hints.get("limit").is_some() && asked.hints.get("fields").is_none(), "the other hints stay hints: {:?}", asked.hints);
+        let json = serde_json::to_value(asked.related(channel())).unwrap();
+        assert_eq!(json["fields"], serde_json::json!({ "Name": "alerts", "Purpose": null }), "a field the data does not hold is empty, as the default reader answers");
+        assert!(serde_json::to_value(request(&[]).related(channel())).unwrap().get("fields").is_none());
+        assert!(serde_json::to_value(Related::new(channel())).unwrap().get("fields").is_none());
     }
 
     #[test]
