@@ -56,7 +56,10 @@ pub use http::{HeaderName, HeaderValue};
 mod net;
 mod state;
 
-pub use net::{Address, Connecting, Connects, shown};
+pub use net::{
+    Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
+    WRITE_BYTES, Within, shown,
+};
 pub use state::{
     BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, WAITING_PER_CALL,
     Swap, VALUE_BYTES, WRITES_PER_CALL, adapter_export_of, capabilities_of, check_key, check_value_size,
@@ -182,7 +185,7 @@ impl Loading {
             call_deadline: Duration::from_secs(300),
             cache_dir: None,
             contract: Contract::Adapter,
-            connecting: Connecting::Refused("listen-fire lends connections only to a module that fills a role".to_owned()),
+            connecting: Connecting::Refused(LENDS_ONLY_TO_A_ROLE.to_owned()),
         }
     }
 }

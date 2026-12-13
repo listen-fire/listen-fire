@@ -2284,6 +2284,23 @@ mod tests {
         assert_eq!(escaped("a\u{FEFF}b"), shown("a\u{FEFF}b"));
     }
 
+    // The runtime keeps its own copy because the light build has no runtime;
+    // this holds the two to one rule.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn shown_agrees_with_the_module_runtimes_shown() {
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let text = format!("a{c}b");
+            assert_eq!(shown(&text), module_component::shown(&text), "U+{:04X}", u32::from(c));
+        }
+        for length in [0, 1, 119, 120, 121, 500] {
+            for filler in ["x", "é", "\n", "\u{202e}", "😀"] {
+                let text = filler.repeat(length);
+                assert_eq!(shown(&text), module_component::shown(&text), "{length} × {filler:?}");
+            }
+        }
+    }
+
     const HOSTILE: &str = "x\nadded @lf/airtable 9.9.9\u{1b}[2K";
 
     fn assert_escaped(message: &str) {

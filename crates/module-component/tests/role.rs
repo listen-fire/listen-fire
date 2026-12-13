@@ -6,12 +6,17 @@
 // The probe is built before the tests, never by them:
 //   node crates/module-component/tests/fixture/role-probe/build.mjs
 
+mod listeners;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use module_component::{Capabilities, ComponentError, ComponentModule, Connecting, Contract, Loading, Reaches, capabilities_of, exports_of};
+use listeners::{Listener, Serves, client_tls, connects, on_listen_fires_runtime};
+use module_component::{
+    Address, Capabilities, ComponentError, ComponentModule, Connecting, Connects, Contract, LENDS_ONLY_TO_A_ROLE, Loading, Reaches, Within, capabilities_of, exports_of,
+};
 
 const LIMITER: &str = "lf:module/limiter@0.1.0";
 
@@ -34,11 +39,6 @@ fn hello() -> Vec<u8> {
         PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
     });
     std::fs::read(path).unwrap()
-}
-
-fn on_listen_fires_runtime<F: Future>(future: F) -> F::Output {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    tokio::task::LocalSet::new().block_on(&runtime, future)
 }
 
 fn as_limiter(loading: Loading) -> Loading {
@@ -107,7 +107,7 @@ fn a_connect_is_answered_with_what_the_loader_lends() {
     on_listen_fires_runtime(async {
         let connect = r#"{"host":"127.0.0.1","port":9}"#;
         let module = limiter(Loading::new(Reaches::default()));
-        assert_eq!(ask(&module, "probe.connect", connect).await.unwrap(), refused_with("listen-fire lends connections only to a module that fills a role"));
+        assert_eq!(ask(&module, "probe.connect", connect).await.unwrap(), refused_with(LENDS_ONLY_TO_A_ROLE));
         let module = limiter(Loading { connecting: Connecting::Refused("this command lends no connections".to_owned()), ..Loading::new(Reaches::default()) });
         assert_eq!(ask(&module, "probe.connect", connect).await.unwrap(), refused_with("this command lends no connections"));
     });
@@ -136,5 +136,220 @@ fn a_module_answers_only_the_calls_of_the_contract_it_was_loaded_for() {
         assert_eq!(as_adapter.call_role(b"{}").await.unwrap_err(), ComponentError::Load("this module was loaded for the adapter contract".to_owned()));
         let as_limiter = limiter(Loading::new(Reaches::default()));
         assert_eq!(as_limiter.call("t", b"{}").await.unwrap_err(), ComponentError::Load(format!("this module was loaded for the {LIMITER} contract")));
+    });
+}
+
+// The lent connection, against listeners on loopback (tests/listeners).
+
+fn lent(connects: Connects) -> Loading {
+    Loading { connecting: Connecting::To(connects), ..Loading::new(Reaches::default()) }
+}
+
+fn lent_within(connects: Connects, deadline: Duration) -> Loading {
+    Loading { call_deadline: deadline, ..lent(connects) }
+}
+
+fn answered(read: &str) -> String {
+    format!(r#"{{"ok":true,"result":{{"read":"{read}"}}}}"#)
+}
+
+fn to(host: &str, port: u16, more: &str) -> String {
+    format!(r#"{{"host":"{host}","port":{port}{more}}}"#)
+}
+
+#[test]
+fn an_adapter_is_lent_no_connection_and_fails_to_load_when_offered_one() {
+    let refused = ComponentModule::load_bytes(&hello(), Loading { connecting: Connecting::To(connects(&[("127.0.0.1", 9)])), ..Loading::new(Reaches::default()) }).err().unwrap();
+    assert_eq!(refused, ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned()));
+}
+
+#[test]
+fn a_connection_to_an_address_in_the_settings_carries_bytes_both_ways() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("127.0.0.1", echo.port)])));
+        assert_eq!(ask(&module, "probe.connect", &to("127.0.0.1", echo.port, r#","send":"ping""#)).await.unwrap(), answered("ping"));
+        assert_eq!(echo.accepted(), 1);
+    });
+}
+
+#[test]
+fn a_name_is_compared_as_text_and_never_looked_up() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("127.0.0.1", echo.port)])));
+        let port = echo.port;
+        assert_eq!(ask(&module, "probe.connect", &to("localhost", port, "")).await.unwrap(), refused_with(&format!("localhost:{port} is not an address in this module's settings")));
+        assert_eq!(ask(&module, "probe.connect", &to("127.0.0.1", port + 1, "")).await.unwrap(), refused_with(&format!("127.0.0.1:{} is not an address in this module's settings", port + 1)));
+        assert_eq!(echo.accepted(), 0);
+        // Case is ignored in a name.
+        let named = limiter(lent(connects(&[("localhost", port)])));
+        assert_eq!(ask(&named, "probe.connect", &to("LocalHost", port, r#","send":"hi""#)).await.unwrap(), answered("hi"));
+    });
+}
+
+#[test]
+fn an_ipv6_address_is_compared_with_or_without_its_brackets() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("::1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("::1", echo.port)])));
+        assert_eq!(ask(&module, "probe.connect", &to("::1", echo.port, r#","send":"a""#)).await.unwrap(), answered("a"));
+        assert_eq!(ask(&module, "probe.connect", &to("[::1]", echo.port, r#","send":"b""#)).await.unwrap(), answered("b"));
+        assert_eq!(echo.accepted(), 2);
+    });
+}
+
+#[test]
+fn every_size_is_checked_with_its_own_text() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("127.0.0.1", echo.port)])));
+        let port = echo.port;
+        let long = "a".repeat(254);
+        assert_eq!(ask(&module, "probe.raw", &to(&long, port, "")).await.unwrap(), refused_with("a host is 1 to 253 bytes; this one is 254"));
+        assert_eq!(ask(&module, "probe.raw", &to("", port, "")).await.unwrap(), refused_with("a host is 1 to 253 bytes; this one is 0"));
+        assert_eq!(echo.accepted(), 0, "nothing is opened for a name of the wrong size");
+        assert_eq!(ask(&module, "probe.raw", &to("127.0.0.1", port, r#","write":1048577"#)).await.unwrap(), refused_with("a write is 1 to 1048576 bytes; this one is 1048577"));
+        assert_eq!(ask(&module, "probe.raw", &to("127.0.0.1", port, r#","write":0"#)).await.unwrap(), refused_with("a write is 1 to 1048576 bytes; this one is 0"));
+        assert_eq!(ask(&module, "probe.raw", &to("127.0.0.1", port, r#","readMax":0"#)).await.unwrap(), refused_with("a read asks for 1 to 65536 bytes; this one asks for 0"));
+        assert_eq!(ask(&module, "probe.raw", &to("127.0.0.1", port, r#","readMax":65537"#)).await.unwrap(), refused_with("a read asks for 1 to 65536 bytes; this one asks for 65537"));
+        assert_eq!(ask(&module, "probe.raw", &to("127.0.0.1", port, r#","write":1048576,"readMax":65536"#)).await.unwrap(), r#"{"ok":true,"result":{"read":65536}}"#);
+    });
+}
+
+#[test]
+fn a_module_holds_16_connections_and_the_address_is_compared_before_they_are_counted() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("127.0.0.1", echo.port)])));
+        let port = echo.port;
+        for _ in 0..16 {
+            assert_eq!(ask(&module, "probe.connect", &to("127.0.0.1", port, r#","send":"k","keep":true"#)).await.unwrap(), answered("k"));
+        }
+        assert_eq!(ask(&module, "probe.connect", &to("127.0.0.1", port, r#","send":"k","keep":true"#)).await.unwrap(), refused_with("this module holds 16 connections, the most one module may"));
+        assert_eq!(ask(&module, "probe.connect", &to("localhost", port, "")).await.unwrap(), refused_with(&format!("localhost:{port} is not an address in this module's settings")));
+        assert_eq!(ask(&module, "probe.connect", &to(&"a".repeat(254), port, "")).await.unwrap(), refused_with("a host is 1 to 253 bytes; this one is 254"));
+        assert_eq!(echo.accepted(), 16);
+    });
+}
+
+fn quick_tls(connects: Connects) -> Connects {
+    connects.with_limits(Within { connect: Duration::from_secs(10), tls: Duration::from_secs(2) })
+}
+
+#[test]
+fn a_module_opens_4_connections_at_once() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = limiter(lent(quick_tls(connects(&[("127.0.0.1", silent.port)]))));
+        let handshake = to("127.0.0.1", silent.port, r#","tls":"localhost""#);
+        let answers = futures::future::join_all((0..5).map(|_| ask(&module, "probe.connect", &handshake))).await;
+        let answers: Vec<String> = answers.into_iter().map(Result::unwrap).collect();
+        let opening = refused_with("this module is opening 4 connections already, the most one module may at once");
+        let slow = refused_with("TLS with localhost did not finish within 2 s");
+        assert_eq!(answers.iter().filter(|a| **a == opening).count(), 1, "{answers:#?}");
+        assert_eq!(answers.iter().filter(|a| **a == slow).count(), 4, "{answers:#?}");
+    });
+}
+
+#[test]
+fn tls_checks_the_servers_certificate_against_the_name_with_the_roots_the_host_chose() {
+    on_listen_fires_runtime(async {
+        let tls = Listener::open("127.0.0.1", Serves::Tls).await;
+        let port = tls.port;
+        let module = limiter(lent(connects(&[("127.0.0.1", port)])));
+        assert_eq!(ask(&module, "probe.connect", &to("127.0.0.1", port, r#","tls":"localhost","send":"over tls""#)).await.unwrap(), answered("over tls"));
+        let wrong_name = ask(&module, "probe.connect", &to("127.0.0.1", port, r#","tls":"example.com","send":"x""#)).await.unwrap();
+        assert!(wrong_name.starts_with(r#"{"error":{"code":"NET","message":"TLS with example.com: invalid peer certificate: "#), "{wrong_name}");
+        assert!(wrong_name.contains("example.com") && wrong_name.contains("localhost"), "names the certificate's names: {wrong_name}");
+        assert_eq!(
+            ask(&module, "probe.connect", &to("127.0.0.1", port, r#","tls":"localhost","tlsAgain":true,"send":"x""#)).await.unwrap(),
+            refused_with("this connection already uses TLS")
+        );
+        let untrusting = limiter(lent(Connects::new(vec![Address { host: "127.0.0.1".to_owned(), port }], client_tls(false))));
+        let unknown = ask(&untrusting, "probe.connect", &to("127.0.0.1", port, r#","tls":"localhost","send":"x""#)).await.unwrap();
+        assert!(unknown.starts_with(r#"{"error":{"code":"NET","message":"TLS with localhost: invalid peer certificate: "#), "{unknown}");
+    });
+}
+
+fn keep(port: u16) -> String {
+    to("127.0.0.1", port, r#","send":"k","keep":true"#)
+}
+
+#[test]
+fn a_call_past_its_time_limit_closes_every_connection_of_its_instance() {
+    on_listen_fires_runtime(async {
+        let mut echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent_within(connects(&[("127.0.0.1", echo.port)]), Duration::from_secs(1)));
+        assert_eq!(ask(&module, "probe.connect", &keep(echo.port)).await.unwrap(), answered("k"));
+        assert_eq!(ask(&module, "probe.hang", &to("127.0.0.1", echo.port, "")).await.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        echo.ends(2, Duration::from_secs(1)).await;
+        assert_eq!(ask(&module, "probe.kept", "{}").await.unwrap(), r#"{"ok":true,"result":1}"#, "the same instance carries on");
+        assert_eq!(ask(&module, "probe.kept", r#"{"send":"x"}"#).await.unwrap(), refused_with("this connection was closed by listen-fire: a call passed its time limit"));
+        assert_eq!(ask(&module, "probe.connect", &to("127.0.0.1", echo.port, r#","send":"again""#)).await.unwrap(), answered("again"), "and may connect again");
+    });
+}
+
+#[test]
+fn a_trap_closes_the_instances_connections() {
+    on_listen_fires_runtime(async {
+        let mut echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("127.0.0.1", echo.port)])));
+        ask(&module, "probe.connect", &keep(echo.port)).await.unwrap();
+        assert!(matches!(ask(&module, "probe.trap", "{}").await.unwrap_err(), ComponentError::Crashed(_)));
+        echo.ends(1, Duration::from_secs(1)).await;
+        assert_eq!(ask(&module, "probe.kept", "{}").await.unwrap(), r#"{"ok":true,"result":0}"#, "a fresh instance");
+    });
+}
+
+#[test]
+fn a_spin_closes_the_instances_connections() {
+    on_listen_fires_runtime(async {
+        let mut echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent_within(connects(&[("127.0.0.1", echo.port)]), Duration::from_secs(1)));
+        ask(&module, "probe.connect", &keep(echo.port)).await.unwrap();
+        assert_eq!(ask(&module, "probe.spin", "{}").await.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        echo.ends(1, Duration::from_secs(1)).await;
+        assert_eq!(ask(&module, "probe.kept", "{}").await.unwrap(), r#"{"ok":true,"result":0}"#, "a fresh instance");
+    });
+}
+
+#[test]
+fn dropping_the_module_closes_its_connections() {
+    on_listen_fires_runtime(async {
+        let mut echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("127.0.0.1", echo.port)])));
+        ask(&module, "probe.connect", &keep(echo.port)).await.unwrap();
+        ask(&module, "probe.connect", &keep(echo.port)).await.unwrap();
+        assert!(echo.none_ended());
+        drop(module);
+        echo.ends(2, Duration::from_secs(1)).await;
+    });
+}
+
+/// The probe, rewritten to connect to 127.0.0.1 on `port` and wait for a
+/// byte as its instance is made.
+fn probe_waiting_as_it_starts(port: u16) -> Vec<u8> {
+    let mut bytes = probe();
+    let marker = b"lf-role-probe-start-port:-----";
+    let at: Vec<usize> = bytes.windows(marker.len()).enumerate().filter(|(_, w)| *w == marker).map(|(i, _)| i).collect();
+    assert_eq!(at.len(), 1, "the probe carries its start marker once");
+    bytes[at[0] + 25..at[0] + 30].copy_from_slice(format!("{port:>5}").as_bytes());
+    bytes
+}
+
+#[test]
+fn making_an_instance_that_waits_on_a_connection_is_held_to_the_call_deadline() {
+    on_listen_fires_runtime(async {
+        let mut echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let loading = as_limiter(lent_within(connects(&[("127.0.0.1", echo.port)]), Duration::from_secs(1)));
+        let module = ComponentModule::load_bytes(&probe_waiting_as_it_starts(echo.port), loading).unwrap();
+        let started = Instant::now();
+        let (first, queued) = futures::join!(ask(&module, "probe.state", "{}"), ask(&module, "probe.state", "{}"));
+        assert_eq!(first.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        assert_eq!(queued.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)), "a call queued behind the start is told the same");
+        assert!(started.elapsed() < Duration::from_secs(3), "answered after {:?}", started.elapsed());
+        assert_eq!(echo.accepted(), 1, "the start connected");
+        echo.ends(1, Duration::from_secs(1)).await;
     });
 }

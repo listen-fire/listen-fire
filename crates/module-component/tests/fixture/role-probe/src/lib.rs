@@ -26,6 +26,28 @@ thread_local! {
     static INSTANCE: RefCell<Instance> = RefCell::default();
 }
 
+/// A test that wants the probe to wait on a connection while its instance is
+/// made writes a port over the dashes in the component's bytes (`tests/role.rs`).
+/// The probe then connects to 127.0.0.1 on that port as it starts, and reads.
+static START_PORT: [u8; 30] = *b"lf-role-probe-start-port:-----";
+
+// Run as the instance is made: wit-component calls the module's
+// `_initialize`, which runs every function listed here.
+#[used]
+#[unsafe(link_section = ".init_array")]
+static START: extern "C" fn() = start;
+
+extern "C" fn start() {
+    // Read as the bytes stand in the file, never as the compiler saw them.
+    let marker = unsafe { std::ptr::read_volatile(&START_PORT) };
+    let Some(port) = std::str::from_utf8(&marker[25..]).ok().and_then(|port| port.trim().parse::<u16>().ok()) else { return };
+    wit_bindgen::block_on(async move {
+        if let Ok(connection) = net::connect("127.0.0.1".to_owned(), port).await {
+            let _ = connection.read(1).await;
+        }
+    });
+}
+
 /// A refusal the module answers, as `{ ok: false, error: { code, message } }`.
 struct Refused {
     code: &'static str,
@@ -95,6 +117,9 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             let connection = connect(params).await?;
             if let Some(server_name) = params["tls"].as_str() {
                 connection.start_tls(server_name.to_owned()).await.map_err(Refused::net)?;
+                if params["tlsAgain"].as_bool() == Some(true) {
+                    connection.start_tls(server_name.to_owned()).await.map_err(Refused::net)?;
+                }
             }
             if let Some(send) = params["send"].as_str() {
                 connection.write(send.as_bytes().to_vec()).await.map_err(Refused::net)?;
@@ -111,7 +136,13 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             }
             Ok(json!({ "read": String::from_utf8_lossy(&read) }))
         }
-        "probe.kept" => Ok(json!(INSTANCE.with_borrow(|instance| instance.kept.len()))),
+        "probe.kept" => {
+            let kept = INSTANCE.with_borrow(|instance| instance.kept.clone());
+            if let (Some(send), Some(first)) = (params["send"].as_str(), kept.first()) {
+                first.write(send.as_bytes().to_vec()).await.map_err(Refused::net)?;
+            }
+            Ok(json!(kept.len()))
+        }
         "probe.raw" => {
             let connection = connect(params).await?;
             if let Some(size) = params["write"].as_u64() {

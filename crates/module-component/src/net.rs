@@ -6,12 +6,31 @@
 //! answers every function with why no connection is opened.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use wasmtime::component::{Accessor, Linker, Resource, ResourceType};
 
 use super::Guest;
 
-pub(crate) const NET: &str = "lf:module/net@0.1.0";
+pub const NET: &str = "lf:module/net@0.1.0";
+pub const CONNECTIONS_PER_MODULE: usize = 16;
+pub const CONNECTING_PER_MODULE: usize = 4;
+pub const CONNECTING_IN_PROCESS: usize = 8;
+pub const CONNECT_WITHIN: Duration = Duration::from_secs(10);
+pub const TLS_WITHIN: Duration = Duration::from_secs(10);
+pub const WRITE_BYTES: usize = 1_048_576;
+pub const READ_BYTES: u32 = 65_536;
+pub const NAME_BYTES: usize = 253;
+
+/// Why a module that does not fill a role is lent no connection.
+pub const LENDS_ONLY_TO_A_ROLE: &str = "listen-fire lends connections only to a module that fills a role";
+
+/// Why the host closed an instance's connections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closed {
+    TimeLimit,
+    Unloaded,
+}
 
 const OPENS_NONE_YET: &str = "this release of the module runtime opens no connections yet";
 
@@ -29,6 +48,26 @@ pub enum Connecting {
 pub struct Connects {
     pub addresses: Vec<Address>,
     pub tls: Arc<tokio_rustls::rustls::ClientConfig>,
+    within: Within,
+}
+
+/// How long a connect and a TLS handshake may take.
+#[derive(Debug, Clone, Copy)]
+pub struct Within {
+    pub connect: Duration,
+    pub tls: Duration,
+}
+
+impl Connects {
+    pub fn new(addresses: Vec<Address>, tls: Arc<tokio_rustls::rustls::ClientConfig>) -> Self {
+        Self { addresses, tls, within: Within { connect: CONNECT_WITHIN, tls: TLS_WITHIN } }
+    }
+
+    /// For tests that would wait out the real limits.
+    #[doc(hidden)]
+    pub fn with_limits(self, within: Within) -> Self {
+        Self { within, ..self }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
