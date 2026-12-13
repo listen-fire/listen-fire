@@ -207,17 +207,20 @@ A state whose keys were all deleted still has a row of counts, and `delete` remo
 
 ```
 $ listen-fire remove @lf/keeper
-deleted the 2 module states kept by @lf/keeper (2 keys)
+deleted 2 states kept by @lf/keeper (2 keys)
 removed @lf/keeper 0.1.0 from lf-modules/ and lf.lock
 ```
 
 - **The state goes first.** If it cannot be deleted, `remove` changes nothing: `lf.lock`, the module's folder and the settings files stay as they were, it exits with a failure, and it says `@lf/keeper's module state could not be deleted ({why}). Nothing was removed.`
 - **A module that declares no state never makes `remove` open the store.** What a module declares is read from its manifest in `lf.lock`.
-- **A store that holds no module state** (a store module, a Postgres database not yet set up for it, a SQLite file nobody wrote) has nothing to delete, and `remove` goes on without a line about state.
+- **A store that holds no module state** (a store module, a Postgres database not yet set up for it) has nothing to delete, and `remove` goes on without a line about state. A SQLite file that does not exist is not made. A SQLite file that exists without the module state tables is opened and the tables are created, then nothing is found to delete.
+- **A listen-fire built without the `wasm` feature** (the light build) has no module runtime and cannot open what another build kept. It refuses to remove a module whose locked manifest declares state, before anything changes: `@lf/keeper's module state could not be deleted (this listen-fire was built without the `wasm` feature, so it has no module runtime and cannot delete the module's state; a listen-fire with the module runtime (the full build) removes it). Nothing was removed.` A module that declares no state is removed as in any build.
 - **A module added again under the same name starts with no state.**
 - **A module that fills a role is lent no state in this release**, so `remove` deletes none for it.
 
-`listen-fire update` leaves the state under its id: `modules state list` still shows it. A new version of a module reads what an older version wrote, so a version that changes the shape of a value has to read the old shape too.
+`listen-fire update` between two versions that both declare state leaves the state under its id: `modules state list` still shows it. A new version of a module reads what an older version wrote, so a version that changes the shape of a value has to read the old shape too.
+
+An `update`, or an `add` of another version of a module already in `lf.lock`, that moves it from a version declaring state to one that does not deletes the state first, by the same delete and with the same rules as `remove`: if it cannot, nothing changes (`@lf/keeper's module state could not be deleted ({why}). Nothing was changed.`, or `… Nothing was added.`), and the module is not opened when the version it leaves declared none. It prints the same line, `deleted 1 state kept by @lf/keeper (1 key)`, before the line saying the module moved. `update --dry-run` deletes nothing.
 
 ## Which host runs it
 

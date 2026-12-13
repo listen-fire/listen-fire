@@ -395,9 +395,9 @@ function look(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire look
 `;
 
-function keeper(version: string): PushedEntry {
+function keeper(version: string, capabilities: string[] = ['state']): PushedEntry {
   const wasm = readFileSync(execFileSync(process.execPath, [KEEPER_BUILD], { encoding: 'utf8' }).trim());
-  return { manifest: { name: '@lf/keeper', version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], capabilities: ['state'] }, wasm };
+  return { manifest: { name: '@lf/keeper', version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], capabilities }, wasm };
 }
 
 /** A project that added the keeper module and ran it once, so one credential holds a state. */
@@ -440,7 +440,7 @@ test('remove deletes the state a module kept, and the module added again starts 
   assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
   const run = await remove(at, '@lf/keeper');
   assert.equal(run.code, 0, run.out);
-  assert.match(run.out, /^deleted the 1 module states kept by @lf\/keeper \(1 keys\)$/m);
+  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 keys\)$/m);
   assert.match(run.out, /^removed @lf\/keeper 0\.1\.0 from lf-modules\/ and lf\.lock$/m);
   assert.match(states(at), /no module state is kept here/);
   await add(at, '@lf/keeper');
@@ -457,6 +457,40 @@ test('update leaves the state a module kept', async () => {
   const run = await update(at);
   assert.equal(run.code, 0, run.out);
   assert.equal(lockedVersion(at.dir, '@lf/keeper'), '0.1.1');
+  assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
+});
+
+test('update to a version that no longer declares state deletes the state first and says so', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  fake.push('listen-fire/modules/keeper', '0.1.1', keeper('0.1.1', []));
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 keys\)$/m);
+  assert.match(run.out, /^@lf\/keeper: 0\.1\.0 to 0\.1\.1$/m);
+  assert.equal(lockedVersion(at.dir, '@lf/keeper'), '0.1.1');
+  assert.match(states(at), /no module state is kept here/);
+});
+
+test('update to a version that no longer declares state, with the store unopenable, moves nothing', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  fake.push('listen-fire/modules/keeper', '0.1.1', keeper('0.1.1', []));
+  breakStore(at);
+  const lockBefore = lockText(at.dir);
+  const run = await update(at);
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, /@lf\/keeper's module state could not be deleted \(.+\)\. Nothing was changed\./);
+  assert.equal(lockText(at.dir), lockBefore);
+});
+
+test('update between two versions that declare state leaves the state and says nothing of it', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  fake.push('listen-fire/modules/keeper', '0.1.1', keeper('0.1.1'));
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.doesNotMatch(run.out, /deleted/);
   assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
 });
 

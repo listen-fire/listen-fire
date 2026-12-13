@@ -10,7 +10,7 @@ use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, Replacing, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
 use crate::module_name::{role_not_supported, Doing, ModuleName};
 use crate::module_source::{pick, range_of, Address, Range};
 use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Purpose, Reading, ReleaseCheck};
@@ -172,6 +172,13 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
             // The module was pinned or its folder broken when first read, so nothing was shown or asked yet.
             (Decision::Add { .. }, Some(_)) if !answered => locked_pass = false,
             (Decision::Add { mut lock }, Some(_)) => {
+                // A version of a module already pinned replaces it: the state goes first, as `update` does it.
+                if let Some(was) = lock.modules.get(&name) {
+                    let forgotten = installed::forget_state_a_replacement_drops(project, Replacing { name: &name, was, becomes: &locked }).map_err(|why| installed::state_not_deleted(&name, &why, "added"))?;
+                    for text in forgotten {
+                        line(out, &text)?;
+                    }
+                }
                 let note = fetch_and_place(project, Fetching { client: &mut client, at: &at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?;
                 lock.modules.insert(name.clone(), locked);
                 if let Err(refusal) = lock.write(&project.root) {
@@ -358,8 +365,9 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
                 let holder = if module.locked.listed { "the modules list's" } else { "the registry's" };
                 said.push(Said::plain(format!("{}: {}, and {holder} newest in {range} is {newest}. Left as it is.", module.name, module.locked.version)))
             }
-            Ok(Updated::Moved { to, locked, note }) => {
+            Ok(Updated::Moved { to, locked, note, forgotten }) => {
                 notes.extend(note);
+                said.extend(forgotten.map(Said::plain));
                 let from = &module.locked.version;
                 if dry_run {
                     said.push(Said::plain(format!("{}: would go from {from} to {to}", module.name)));
@@ -410,8 +418,9 @@ enum Updated {
     /// The newest in the range is older than the version held: the registry or the list withdrew the held one.
     Withdrawn { newest: Version },
     /// `locked` is the entry to keep once the module's folder holds the new version;
-    /// `note` the line saying `.gitignore` was left alone, when it was.
-    Moved { to: String, locked: Locked, note: Option<String> },
+    /// `note` the line saying `.gitignore` was left alone, when it was;
+    /// `forgotten` the line saying the state the old version kept was deleted, when it was.
+    Moved { to: String, locked: Locked, note: Option<String>, forgotten: Option<String> },
 }
 
 struct UpdateOne<'a> {
@@ -479,11 +488,16 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         });
     }
     let updated = locked_from(&entry, Pinning { at, range: locked.range.clone(), listed: locked.listed })?;
+    // The state goes before the other version takes the module's place, so a failure leaves the module as it was.
+    let forgotten = match dry_run {
+        true => None,
+        false => installed::forget_state_a_replacement_drops(project, Replacing { name, was: locked, becomes: &updated }).map_err(|why| installed::state_not_deleted(name, &why, "changed"))?,
+    };
     let note = match dry_run {
         true => None,
         false => fetch_and_place(project, Fetching { client, at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?,
     };
-    Ok(Updated::Moved { to: version, locked: updated, note })
+    Ok(Updated::Moved { to: version, locked: updated, note, forgotten })
 }
 
 struct Listed<'a> {

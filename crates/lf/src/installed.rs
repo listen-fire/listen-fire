@@ -1074,17 +1074,47 @@ fn keeps_state(root: &Path, name: &str) -> Result<bool, Refusal> {
     };
     let module = ModuleName::parse(name)?;
     refuse_links(root, &folder_chain(&module))?;
-    if module.role.is_some() {
+    declares_state(name, locked)
+}
+
+/// What the lock reader has already checked of the manifest decides, so a manifest that is not one is refused rather than read as declaring nothing.
+fn declares_state(name: &str, locked: &Locked) -> Result<bool, Refusal> {
+    if ModuleName::parse(name)?.role.is_some() {
         return Ok(false);
     }
-    let declared = locked.manifest.as_object().map_or(Ok(Vec::new()), capabilities_field).map_err(|why| unreadable(format!("{name}'s manifest: {why}")))?;
-    Ok(declared.contains(&Capability::State))
+    let manifest = ModuleManifest::parse(&locked.manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
+    Ok(match manifest.runs {
+        Runs::Component { capabilities, .. } => capabilities.contains(&Capability::State),
+        Runs::Remote { .. } | Runs::Mcp { .. } => false,
+    })
+}
+
+pub fn state_not_deleted(name: &str, why: &str, left: &str) -> Refusal {
+    Refusal { code: "MODULE_STATE_NOT_DELETED", message: format!("{name}'s module state could not be deleted ({why}). Nothing was {left}.") }
+}
+
+/// A module's entry in the lock is about to be replaced by another version's.
+pub struct Replacing<'a> {
+    pub name: &'a str,
+    pub was: &'a Locked,
+    pub becomes: &'a Locked,
+}
+
+/// A module that stops declaring state has the state it kept deleted before the other version takes its place:
+/// nothing finds it under this name later. A version that keeps declaring it leaves the state to the module.
+/// Err is the reason it could not be deleted; the caller changes nothing then.
+pub fn forget_state_a_replacement_drops(project: &crate::project::Project, replacing: Replacing<'_>) -> Result<Option<String>, String> {
+    let Replacing { name, was, becomes } = replacing;
+    if declares_state(name, was)? && !declares_state(name, becomes)? {
+        return forget_module_state(project, name);
+    }
+    Ok(None)
 }
 
 /// The module's states are deleted from the project's store, and the line saying so is returned. None when
 /// nothing was deleted: a store module keeps no module state, and a database without its tables holds none.
 #[cfg(feature = "wasm")]
-fn forget_module_state(project: &crate::project::Project, name: &str) -> Result<Option<String>, String> {
+pub(crate) fn forget_module_state(project: &crate::project::Project, name: &str) -> Result<Option<String>, String> {
     use crate::backend::StoreSpec;
     let spec = StoreSpec::of_command(None, project, None, &crate::connect::process_env())?;
     let opened = match &spec {
@@ -1093,13 +1123,14 @@ fn forget_module_state(project: &crate::project::Project, name: &str) -> Result<
     };
     let Some(store) = opened else { return Ok(None) };
     let deleted = store.delete_module(name)?;
-    Ok(deleted.anything().then(|| format!("deleted the {} module states kept by {name} ({} keys)", deleted.states, deleted.keys)))
+    let counted = |count: u64, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+    Ok(deleted.anything().then(|| format!("deleted {} kept by {name} ({})", counted(deleted.states, "state", "states"), counted(deleted.keys, "key", "keys"))))
 }
 
-/// A build without WebAssembly support runs no module that keeps state.
+/// A build without the module runtime cannot open what another build kept, so it refuses rather than leave it for a module added later.
 #[cfg(not(feature = "wasm"))]
-fn forget_module_state(_project: &crate::project::Project, _name: &str) -> Result<Option<String>, String> {
-    Ok(None)
+pub(crate) fn forget_module_state(_project: &crate::project::Project, _name: &str) -> Result<Option<String>, String> {
+    Err("this listen-fire was built without the `wasm` feature, so it has no module runtime and cannot delete the module's state; a listen-fire with the module runtime (the full build) removes it".into())
 }
 
 pub struct Removing<'a> {
@@ -1114,7 +1145,7 @@ pub fn remove_command(project: &crate::project::Project, removing: Removing<'_>)
     let mut say = |text: String| writeln!(out, "{text}").map_err(|e| e.to_string());
     // The state goes before the module: a module added again under this name must never find this one's data.
     if keeps_state(&project.root, name)? {
-        if let Some(deleted) = forget_module_state(project, name).map_err(|why| format!("{name}'s module state could not be deleted ({why}). Nothing was removed."))? {
+        if let Some(deleted) = forget_module_state(project, name).map_err(|why| state_not_deleted(name, &why, "removed"))? {
             say(deleted)?;
         }
     }
@@ -1943,6 +1974,56 @@ mod tests {
             "{out}"
         );
         assert!(!root.join("lf-modules/@lf/airtable").exists());
+    }
+
+    fn project_keeping_state() -> (PathBuf, crate::project::Project) {
+        let root = temp_project();
+        crate::init::run(&root, &mut Vec::new()).unwrap();
+        place_airtable(&root);
+        let mut keeper = locked_airtable();
+        keeper.manifest.as_object_mut().unwrap().insert("capabilities".into(), json!(["state"]));
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/airtable".into(), keeper);
+        lock.write(&root).unwrap();
+        let project = crate::project::load_project(&root).unwrap();
+        (root, project)
+    }
+
+    #[cfg(not(feature = "wasm"))]
+    #[test]
+    fn a_build_without_the_module_runtime_refuses_to_remove_a_module_that_declares_state() {
+        let (root, project) = project_keeping_state();
+        let lock_before = std::fs::read(root.join(LOCK_FILE)).unwrap();
+        let err = remove_command(&project, Removing { name: "@lf/airtable", out: &mut Vec::new() }).unwrap_err();
+        assert_eq!(
+            err,
+            "@lf/airtable's module state could not be deleted (this listen-fire was built without the `wasm` feature, so it has no module runtime and cannot delete the module's state; a listen-fire with the module runtime (the full build) removes it). Nothing was removed."
+        );
+        assert_eq!(std::fs::read(root.join(LOCK_FILE)).unwrap(), lock_before);
+        assert!(root.join("lf-modules/@lf/airtable").exists());
+    }
+
+    #[cfg(not(feature = "wasm"))]
+    #[test]
+    fn a_build_without_the_module_runtime_still_removes_a_module_that_declares_no_state() {
+        let root = project_with_airtable();
+        crate::init::run(&root, &mut Vec::new()).unwrap();
+        let project = crate::project::load_project(&root).unwrap();
+        assert_eq!(remove_command(&project, Removing { name: "@lf/airtable", out: &mut Vec::new() }).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_lock_whose_manifest_is_not_an_object_is_refused_before_any_state_is_touched() {
+        let root = temp_project();
+        place_airtable(&root);
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/airtable".into(), locked_airtable());
+        lock.write(&root).unwrap();
+        let mut written: Value = serde_json::from_slice(&std::fs::read(root.join(LOCK_FILE)).unwrap()).unwrap();
+        written["modules"]["@lf/airtable"]["manifest"] = json!([]);
+        std::fs::write(root.join(LOCK_FILE), serde_json::to_vec(&written).unwrap()).unwrap();
+        let refused = keeps_state(&root, "@lf/airtable").unwrap_err();
+        assert!(refused.message.contains("@lf/airtable has a \"manifest\" that is not an object"), "{}", refused.message);
     }
 
     #[test]
