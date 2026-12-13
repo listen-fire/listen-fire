@@ -13,6 +13,7 @@ pub mod extraction;
 pub mod file_values;
 pub mod filter_split;
 pub mod fit;
+pub mod hop_read;
 pub mod flow;
 pub mod imports;
 pub mod lazy_retired;
