@@ -5,7 +5,7 @@
 // the contract judges and compares them by their digits, and a whole number
 // may be above what a JavaScript number holds exactly.
 
-import { MODULE_LOCK_VERSION } from 'engine-contracts';
+import { CORE_SLOTS, MODULE_LOCK_VERSION, type WireCoreSlotShape } from 'engine-contracts';
 
 export type InstalledRefusalCode =
   | 'MODULES_FOLDER_INVALID'
@@ -246,8 +246,51 @@ function fitsIn64Bits(digits: string): boolean {
   return digits.length < LARGEST_WHOLE.length || (digits.length === LARGEST_WHOLE.length && digits <= LARGEST_WHOLE);
 }
 
+export interface ModuleName {
+  role: WireCoreSlotShape | undefined;
+  scope: string;
+  system: string;
+}
+
+const BUILTIN_SCOPE = 'builtin';
+const NAME_PART = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+
+function isRole(word: string): word is WireCoreSlotShape {
+  return CORE_SLOTS.some((slot) => slot === word);
+}
+
+/** `[role=]@scope/name`; the role comes only from the text before `=`. */
+export function parseModuleName(text: string): ModuleName | undefined {
+  const equals = text.indexOf('=');
+  let role: WireCoreSlotShape | undefined;
+  let name = text;
+  if (equals >= 0) {
+    const word = text.slice(0, equals);
+    if (!isRole(word)) return undefined;
+    role = word;
+    name = text.slice(equals + 1);
+  }
+  if (!name.startsWith('@')) return undefined;
+  const slash = name.indexOf('/');
+  if (slash < 0) return undefined;
+  const scope = name.slice(1, slash);
+  const system = name.slice(slash + 1);
+  return NAME_PART.test(scope) && NAME_PART.test(system) ? { role, scope, system } : undefined;
+}
+
+export function writtenName(name: ModuleName): string {
+  const plain = `@${name.scope}/${name.system}`;
+  return name.role === undefined ? plain : `${name.role}=${plain}`;
+}
+
+export function isInstallable(name: ModuleName): boolean {
+  return name.scope !== BUILTIN_SCOPE;
+}
+
+// A plain name only, until the lock reader reads the role form.
 function isModuleName(text: string): boolean {
-  return /^@[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?\/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/.test(text);
+  const parsed = parseModuleName(text);
+  return parsed !== undefined && parsed.role === undefined;
 }
 
 const SEMVER =

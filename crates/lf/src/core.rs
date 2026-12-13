@@ -39,7 +39,7 @@ use crate::project::Project;
 use crate::secrets::{Credentials, install_of};
 
 /// A kind of core service a module can fill (protocol.ts `CORE_SLOTS`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Slot {
     Models,
     Judge,

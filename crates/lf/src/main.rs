@@ -179,6 +179,7 @@ mod lsp;
 mod member_walk;
 mod modules;
 mod module_argument;
+mod module_name;
 mod module_source;
 mod models;
 mod module_hosts;

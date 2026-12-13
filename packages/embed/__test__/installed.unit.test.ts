@@ -13,7 +13,7 @@ import * as componentHost from 'module-kit/component_host';
 
 import { loadInstalledModules } from '..';
 import { verifyInstalled, verifyProject, type ModuleVerdict } from '../installed';
-import { byteOrder, parseJson, sameJson, shown } from '../installed_lock';
+import { byteOrder, isInstallable, parseJson, parseModuleName, sameJson, shown, writtenName } from '../installed_lock';
 
 // Node's own fs/promises cannot be spied on in place, so reads pass through a
 // mock that only counts them.
@@ -34,6 +34,7 @@ interface ModuleLockCase {
 
 interface ModuleLockCases {
   shown: { input: string; output: string }[];
+  names: { input: string; reads: { role: string | null; name: string } | null; installable?: boolean }[];
   cases: ModuleLockCase[];
 }
 
@@ -104,6 +105,18 @@ describe('the shared lock cases', () => {
 
   it.each(CASES.shown)('shown $input', ({ input, output }) => {
     expect(shown(input)).toBe(output);
+  });
+
+  it.each(CASES.names)('name $input', ({ input, reads, installable }) => {
+    const parsed = parseModuleName(input);
+    if (reads === null) {
+      expect(parsed).toBeUndefined();
+      return;
+    }
+    if (parsed === undefined) throw new Error(`${input} was refused`);
+    expect(parsed.role ?? null).toBe(reads.role);
+    expect(writtenName({ ...parsed, role: undefined })).toBe(reads.name);
+    expect(isInstallable(parsed)).toBe(installable);
   });
 });
 

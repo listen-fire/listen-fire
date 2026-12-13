@@ -195,23 +195,12 @@ impl ModuleManifest {
 
 /// `@scope/name`, each part lower case letters, digits, `-`, `_` and `.`,
 /// starting and ending with a letter or a digit: the name becomes a folder.
+/// A written role form (`limiter=@lf/postgres`) is not a plain module name.
 pub fn is_module_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix('@') else {
-        return false;
-    };
-    let Some((scope, short)) = rest.split_once('/') else {
-        return false;
-    };
-    is_name_part(scope) && is_name_part(short)
+    crate::module_name::ModuleName::parse(name).is_ok_and(|parsed| parsed.role.is_none())
 }
 
-/// One part of a module name, the scope or the name after it.
-pub fn is_name_part(part: &str) -> bool {
-    let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    edge(part.chars().next())
-        && edge(part.chars().last())
-        && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
-}
+pub use crate::module_name::is_name_part;
 
 /// One `lf.lock` entry, every field proven what it claims when read (`Lock::read`).
 #[derive(Debug, Clone, PartialEq)]
@@ -2188,6 +2177,22 @@ mod tests {
             let (input, output) = (shown_case["input"].as_str().unwrap(), shown_case["output"].as_str().unwrap());
             if shown(input) != output {
                 differs.push(format!("shown({input:?}): expected {output:?}, found {:?}", shown(input)));
+            }
+        }
+        for case in table["names"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            match (crate::module_name::ModuleName::parse(input), case["reads"].as_object()) {
+                (Ok(name), Some(reads)) => {
+                    if name.role.map(|r| r.name()) != reads["role"].as_str() || name.name() != reads["name"].as_str().unwrap() {
+                        differs.push(format!("names {input:?}: read as {:?} {}", name.role, name.name()));
+                    }
+                    if name.installable().is_ok() != case["installable"].as_bool().unwrap() {
+                        differs.push(format!("names {input:?}: installable differs"));
+                    }
+                }
+                (Err(_), None) => {}
+                (Ok(_), None) => differs.push(format!("names {input:?}: read, expected a refusal")),
+                (Err(why), Some(_)) => differs.push(format!("names {input:?}: refused ({why}), expected a read")),
             }
         }
         let cases = table["cases"].as_array().unwrap();

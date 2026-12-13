@@ -1,0 +1,184 @@
+//! A module's written name, `[role=]@scope/name` (docs/contracts/module-lock.md):
+//! the one reader every command, the lock, the folder walk and the modules list
+//! go through. Shared cases in packages/engine-contracts/conformance/module-lock.json
+//! pin it and its twin in packages/embed/installed_lock.ts.
+
+use crate::core::Slot;
+use crate::installed::{shown, Refusal};
+use crate::module_source::Range;
+
+/// The scope of the parts built into the binary; nothing installed may use it.
+pub const BUILTIN_SCOPE: &str = "builtin";
+
+/// `[role=]@scope/name`. The role comes only from the text before `=`; no name implies one.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ModuleName {
+    pub role: Option<Slot>,
+    pub scope: String,
+    pub system: String,
+}
+
+impl ModuleName {
+    pub fn parse(text: &str) -> Result<ModuleName, Refusal> {
+        Self::read(text).ok_or_else(|| invalid(text))
+    }
+
+    /// A written form followed by an optional `@range`, which starts at the first `@` after the `/`.
+    pub fn with_range(text: &str) -> Result<(ModuleName, Option<&str>), Refusal> {
+        let from = text.find('/').map_or(text.len(), |slash| slash + 1);
+        let (subject, version) = match text[from..].find('@') {
+            Some(at) => (&text[..from + at], Some(&text[from + at + 1..])),
+            None => (text, None),
+        };
+        let name = Self::parse(subject).map_err(|refusal| if version.is_some() { invalid(text) } else { refusal })?;
+        if let Some(version) = version {
+            Range::parse(version).map_err(|message| Refusal { code: "MODULE_VERSION_INVALID", message })?;
+        }
+        Ok((name, version))
+    }
+
+    fn read(text: &str) -> Option<ModuleName> {
+        let (role, name) = match text.split_once('=') {
+            Some((word, name)) => (Some(Slot::of(word)?), name),
+            None => (None, text),
+        };
+        let (scope, system) = name.strip_prefix('@')?.split_once('/')?;
+        (is_name_part(scope) && is_name_part(system)).then(|| ModuleName { role, scope: scope.to_string(), system: system.to_string() })
+    }
+
+    /// `@lf/postgres`
+    pub fn name(&self) -> String {
+        format!("@{}/{}", self.scope, self.system)
+    }
+
+    /// `limiter=@lf/postgres`, or the name when there is no role.
+    pub fn written(&self) -> String {
+        match self.role {
+            Some(role) => format!("{}={}", role.name(), self.name()),
+            None => self.name(),
+        }
+    }
+
+    /// The name a connection to it is kept under: `limiter_postgres`, or `postgres`.
+    pub fn entry_name(&self) -> String {
+        let system: String = self.system.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' { c } else { '_' }).collect();
+        match self.role {
+            Some(role) => format!("{}_{system}", role.name()),
+            None => system,
+        }
+    }
+
+    /// The folder under `lf-modules/` as its scope folder and the folder in it.
+    pub fn folder(&self) -> (String, String) {
+        let scope = format!("@{}", self.scope);
+        match self.role {
+            Some(role) => (format!("{}={scope}", role.name()), self.system.clone()),
+            None => (scope, self.system.clone()),
+        }
+    }
+
+    pub fn is_builtin(&self) -> bool {
+        self.scope == BUILTIN_SCOPE
+    }
+
+    pub fn installable(&self) -> Result<(), Refusal> {
+        if self.is_builtin() {
+            return Err(Refusal {
+                code: "MODULE_NAME_RESERVED",
+                message: format!(
+                    "{} is under @builtin/, which is kept for the parts built into listen-fire. A module that is published, added or installed takes another scope.",
+                    shown(&self.written())
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
+fn invalid(text: &str) -> Refusal {
+    let mut message = format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(text));
+    if text.contains('=') {
+        let roles: Vec<&str> = Slot::ALL.iter().map(|s| s.name()).collect();
+        message.push_str(&format!(" A module that fills a role is written role=@scope/name, with one of the roles {}.", roles.join(", ")));
+    }
+    Refusal { code: "MODULE_NAME_INVALID", message }
+}
+
+/// A top folder of `lf-modules/` that holds modules: `@scope`, or `role=@scope`.
+pub fn is_scope_folder(top: &str) -> bool {
+    let scope = match top.split_once('=') {
+        Some((word, scope)) if Slot::of(word).is_some() => scope,
+        Some(_) => return false,
+        None => top,
+    };
+    scope.strip_prefix('@').is_some_and(is_name_part)
+}
+
+/// One part of a module name, the scope or the name after it.
+pub fn is_name_part(part: &str) -> bool {
+    let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    edge(part.chars().next())
+        && edge(part.chars().last())
+        && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn the_shared_name_cases_hold() {
+        let table: Value = serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/module-lock.json")).unwrap();
+        let mut differs = Vec::new();
+        for case in table["names"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            match (ModuleName::parse(input), case["reads"].as_object()) {
+                (Ok(name), Some(reads)) => {
+                    let role = reads["role"].as_str();
+                    if name.role.map(Slot::name) != role || name.name() != reads["name"].as_str().unwrap() {
+                        differs.push(format!("{input:?}: read as {:?} {}", name.role, name.name()));
+                    }
+                    if name.installable().is_ok() != case["installable"].as_bool().unwrap() {
+                        differs.push(format!("{input:?}: installable differs"));
+                    }
+                }
+                (Err(_), None) => {}
+                (Ok(_), None) => differs.push(format!("{input:?}: read, expected a refusal")),
+                (Err(why), Some(_)) => differs.push(format!("{input:?}: refused ({why}), expected a read")),
+            }
+        }
+        assert!(differs.is_empty(), "{}", differs.join("\n"));
+    }
+
+    #[test]
+    fn a_version_follows_a_written_form() {
+        assert_eq!(ModuleName::with_range("limiter=@lf/postgres@1.2").map(|(m, r)| (m.written(), r)), Ok(("limiter=@lf/postgres".into(), Some("1.2"))));
+        assert_eq!(ModuleName::with_range("@lf/postgres@1.2").map(|(m, r)| (m.written(), r)), Ok(("@lf/postgres".into(), Some("1.2"))));
+        assert_eq!(ModuleName::with_range("limiter=@lf/postgres").map(|(_, r)| r), Ok(None));
+        assert_eq!(ModuleName::with_range("limiter=@lf/postgres@").unwrap_err().code, "MODULE_VERSION_INVALID");
+        assert_eq!(ModuleName::with_range("limiter=@lf/postgres@x").unwrap_err().code, "MODULE_VERSION_INVALID");
+        assert_eq!(ModuleName::with_range("ghcr.io/acme/crm@1.2").unwrap_err().code, "MODULE_NAME_INVALID");
+    }
+
+    #[test]
+    fn the_parts_of_a_name_are_derived_from_the_two() {
+        assert_eq!(ModuleName::parse("limiter=@lf/postgres").unwrap().entry_name(), "limiter_postgres");
+        assert_eq!(ModuleName::parse("@lf/google-sheets").unwrap().entry_name(), "google_sheets");
+        assert_eq!(ModuleName::parse("limiter=@lf/postgres").unwrap().folder(), ("limiter=@lf".into(), "postgres".into()));
+        assert_eq!(ModuleName::parse("@lf/postgres").unwrap().folder(), ("@lf".into(), "postgres".into()));
+        assert!(ModuleName::parse("@builtin/sqlite").unwrap().is_builtin());
+    }
+
+    #[test]
+    fn a_refusal_of_a_written_role_says_how_a_role_is_written() {
+        assert!(ModuleName::parse("vision=@lf/x").unwrap_err().message.contains("A module that fills a role is written role=@scope/name"));
+        assert!(!ModuleName::parse("airtable").unwrap_err().message.contains("fills a role"));
+        assert_eq!(ModuleName::parse("store=@builtin/sqlite").unwrap().installable().unwrap_err().code, "MODULE_NAME_RESERVED");
+    }
+
+    #[test]
+    fn a_top_folder_is_a_scope_folder_when_it_is_a_scope_or_a_role_and_a_scope() {
+        assert!(is_scope_folder("@lf") && is_scope_folder("limiter=@lf") && !is_scope_folder("vision=@lf") && !is_scope_folder(".partial-1") && !is_scope_folder("README"));
+    }
+}
