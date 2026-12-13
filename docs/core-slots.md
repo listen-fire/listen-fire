@@ -7,6 +7,8 @@ core:
   store: "@builtin/postgres"   # a slot omitted keeps its default
 ```
 
+A value under `core:` is the plain name, because the key gives the role. Writing the role there, `store: "store=@builtin/postgres"`, is refused with what to write: `lf.yaml: core.store: write "@builtin/postgres": the key gives the role. (MODULE_NAME_INVALID)`.
+
 ## The slots
 
 | slot | what it decides | default | other modules |
@@ -62,7 +64,8 @@ listen-fire connect store=@builtin/postgres   # elsewhere, role=@scope/name
 - The roles are `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` and `movements`.
 - The parts built into listen-fire have names under `@builtin/`. A module that is added, installed or published takes another scope. listen-fire refuses a name under `@builtin/` there (`MODULE_NAME_RESERVED`).
 - A module that fills a role and an adapter can have the same scope and name: `limiter=@acme/postgres` and `@acme/postgres` can be in one project.
-- A module of your own in the externals folder keeps its plain name, as `models` and `judge_llm` are named above.
+- A module of your own in the externals folder (`kind: core` in its `lf-external.yaml`) keeps its plain name, as `models` and `judge_llm` are named above. Its `name:` is a bare word or a module name, `@scope/name`, and is never under `@builtin/` (`MODULE_NAME_RESERVED`). A `name:` that starts with `@` and is not a module name is `MODULE_NAME_INVALID`.
+- Two modules that would read one secrets entry are refused when the project loads (`MODULE_NAME_TAKEN`). A module of your own named `postgres` and the installed adapter `@lf/postgres` are two such modules, so rename yours.
 - A module can be added under a role, and is stored under its written name. This release cannot run or publish one ([Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
 
 ## Models from another vendor

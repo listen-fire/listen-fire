@@ -24,7 +24,7 @@ You write three files in a folder named `weather`: `package.json`, `component.ts
 }
 ```
 
-- `lf.name` is the name a program connects the module by. Name it under your own scope. `listen-fire modules publish` refuses a name under `@builtin/`, which is kept for the parts built into listen-fire.
+- `lf.name` is the name a program connects the module by. Name it under your own scope. It is the plain name, `@scope/name`, and `lf.role` is where a module says which role it fills. `listen-fire modules publish` refuses a name that holds `=` (`MODULE_NAME_INVALID`), and a name under `@builtin/`, which is kept for the parts built into listen-fire.
 - `lf.component` is the file you build.
 - `lf.reaches` lists the hosts the module may send requests to. listen-fire refuses any other.
 - `lf.kit` says how to start the fake weather service when you test the module, and the token to use with it.
@@ -499,7 +499,7 @@ A module can fill one of the ten roles listen-fire has: `models`, `judge`, `stor
 }
 ```
 
-The module is then written `limiter=@acme/pg-limiter` wherever a module's name is typed or stored: `listen-fire add limiter=@acme/pg-limiter`, a key in `lf.lock`, a folder under `lf-modules/`. A module with no `lf.role` fills no role, and is written `@acme/weather` as before.
+The module is then written `limiter=@acme/pg-limiter` wherever a module's name is typed or stored: `listen-fire add limiter=@acme/pg-limiter`, a key in `lf.lock`, a folder under `lf-modules/`. `lf.name` stays `@acme/pg-limiter`: the role is `lf.role`'s, never part of the name. A module with no `lf.role` fills no role, and is written `@acme/weather`.
 
 This release can add and store a module that fills a role. It cannot run or publish one. [The module lock contract](contracts/module-lock.md#the-module-manifest) says which commands refuse it and how.
 

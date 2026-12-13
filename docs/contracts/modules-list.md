@@ -35,7 +35,7 @@ interface ListEntry {
 }
 ```
 
-- **`name`** is the module's plain name ([Names](module-lock.md#names)), with no role in it.
+- **`name`** is the module's plain name ([Names](module-lock.md#names)), with no role in it. An entry whose `name` is `limiter=@acme/postgres` is refused (`MODULES_LIST_ENTRY_INVALID`): the role goes in `role`, and `name` stays `@acme/postgres`.
 - **`role`** is one of the ten roles, and is absent for an adapter or a plugin.
 - **`name` and `role` joined as the written form must equal what was asked for.** A role is never read from a name. An entry for `limiter=@acme/postgres` says `"role": "limiter"`, and an entry that holds a `role` is not the answer to a plain name. A `role` that is not text is refused.
 - **A name under `@builtin/` is refused before the list is read** (`MODULE_NAME_RESERVED`).
