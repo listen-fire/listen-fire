@@ -17,7 +17,11 @@ use crate::slot_client::SlotClient;
 use crate::slot_server::{Listen, Refusal};
 
 pub async fn serve(module: &CoreModule, credentials: &Credentials, listen: Listen) -> Result<(), String> {
-    let process = module.process.as_ref().ok_or_else(|| format!("{} is not a module listen-fire starts or reaches", module.name))?;
+    let process = match &module.fills {
+        crate::core::Fills::Process(process) => process,
+        crate::core::Fills::BuiltIn => return Err(format!("{} is not a module listen-fire starts or reaches", module.name)),
+        crate::core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+    };
     let client = SlotClient::start("ocr", &module.name, process, &crate::core::settings_of(credentials, module)?)?;
     let ocr = Arc::new(OcrModule::new(Arc::new(client)));
     let listed = ocr.client.call_async("manifest", Obj::new()).await?;

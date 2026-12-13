@@ -77,11 +77,15 @@ impl StoreSpec {
         }
         let module = &project.core.store;
         let settings = core::settings_of(crate::secrets::Secrets::open(project, env)?.credentials(), module)?;
-        if let Some(process) = &module.process {
-            if team.is_some() {
-                return Err(format!("--team names a Postgres store's tenant; {} names its own", module.name));
+        match &module.fills {
+            core::Fills::Process(process) => {
+                if team.is_some() {
+                    return Err(format!("--team names a Postgres store's tenant; {} names its own", module.name));
+                }
+                return Ok(StoreSpec::Module { name: module.name.to_string(), process: process.clone(), settings });
             }
-            return Ok(StoreSpec::Module { name: module.name.to_string(), process: process.clone(), settings });
+            core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+            core::Fills::BuiltIn => {}
         }
         match module.name.as_ref() {
             core::POSTGRES_STORE => StoreSpec::parse(core::required(&settings, module, "url")?, &project.root, team),

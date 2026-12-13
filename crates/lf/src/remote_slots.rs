@@ -34,7 +34,11 @@ pub fn judge() -> Option<Arc<SlotClient>> {
 pub async fn install(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<(), String> {
     let core = &project.core;
     let reach = |kind: &str, module: &crate::core::CoreModule| -> Result<Option<Arc<SlotClient>>, String> {
-        let Some(process) = &module.process else { return Ok(None) };
+        let process = match &module.fills {
+            crate::core::Fills::Process(process) => process,
+            crate::core::Fills::BuiltIn => return Ok(None),
+            crate::core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+        };
         let fields = crate::core::settings_of(credentials, module)?;
         SlotClient::start(kind, &module.name, process, &fields).map(|c| Some(Arc::new(c)))
     };
@@ -58,7 +62,11 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
 /// The files slot's module, when it is not listen-fire's own folder.
 pub fn files(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<SlotClient>, String> {
     let module = &project.core.files;
-    let Some(process) = &module.process else { return Ok(None) };
+    let process = match &module.fills {
+        crate::core::Fills::Process(process) => process,
+        crate::core::Fills::BuiltIn => return Ok(None),
+        crate::core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+    };
     SlotClient::start("files", &module.name, process, &crate::core::settings_of(credentials, module)?).map(Some)
 }
 

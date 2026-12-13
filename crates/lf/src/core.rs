@@ -115,8 +115,23 @@ pub struct CoreModule {
     pub name: Cow<'static, str>,
     pub slot: Slot,
     pub settings: Cow<'static, [Setting]>,
-    /// None: built into listen-fire. Some: a third-party module listen-fire starts.
-    pub process: Option<ProcessModule>,
+    pub fills: Fills,
+}
+
+/// What fills the role: a part built into listen-fire, a project's own module it starts or reaches,
+/// or a module the lock holds under the role (`limiter=@lf/postgres`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fills {
+    BuiltIn,
+    Process(ProcessModule),
+    Installed(InstalledRole),
+}
+
+/// A module the lock holds under a role this release runs (crate::role_contract::RUNS).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledRole {
+    pub module: ModuleName,
+    pub installed: crate::installed::Installed,
 }
 
 /// A core module listen-fire does not build in (an externals folder whose
@@ -135,7 +150,7 @@ pub struct ProcessModule {
 }
 
 const fn built_in(name: &'static str, slot: Slot, settings: &'static [Setting]) -> CoreModule {
-    CoreModule { name: Cow::Borrowed(name), slot, settings: Cow::Borrowed(settings), process: None }
+    CoreModule { name: Cow::Borrowed(name), slot, settings: Cow::Borrowed(settings), fills: Fills::BuiltIn }
 }
 
 pub const ANTHROPIC: &str = "@builtin/anthropic";
@@ -206,12 +221,23 @@ impl CoreModule {
         format!("{} is built into listen-fire and fills the {} role, so it is written {written}: listen-fire {command} {written}", self.name, self.slot.name())
     }
 
-    /// A built in part is written with its role (`store=@builtin/postgres`); a
-    /// project's own module keeps its bare name.
+    /// A built in part is written with its role (`store=@builtin/postgres`), as an installed
+    /// module is (`limiter=@lf/postgres`); a project's own module keeps its bare name.
     pub fn written(&self) -> String {
-        match ModuleName::parse(&self.name) {
-            Ok(name) if self.process.is_none() => ModuleName { role: Some(self.slot), ..name }.written(),
-            Ok(_) | Err(_) => self.name.to_string(),
+        match &self.fills {
+            Fills::BuiltIn => match ModuleName::parse(&self.name) {
+                Ok(name) => ModuleName { role: Some(self.slot), ..name }.written(),
+                Err(_) => self.name.to_string(),
+            },
+            Fills::Process(_) => self.name.to_string(),
+            Fills::Installed(role) => role.module.written(),
+        }
+    }
+
+    pub fn is_built_in(&self) -> bool {
+        match self.fills {
+            Fills::BuiltIn => true,
+            Fills::Process(_) | Fills::Installed(_) => false,
         }
     }
 }
@@ -299,8 +325,8 @@ impl Retired {
 pub struct Choosing<'a> {
     /// The project's own modules: folders under externals/ whose lf-external.yaml says `kind: core`.
     pub project_modules: &'a [CoreModule],
-    /// The modules lf.lock holds.
-    pub installed: &'a [ModuleName],
+    /// The modules lf.lock holds, with where each one's folder is.
+    pub installed: &'a [crate::installed::Installed],
     /// Where `core:` was read, for the refusals.
     pub at: &'a str,
 }
@@ -361,21 +387,25 @@ impl CoreChoice {
                 return Err(format!("{at}: core.{slot_name}: {refusal}"));
             }
             let as_role = parsed.map(|name| ModuleName { role: Some(slot), ..name });
-            let installed_as_role = as_role.as_ref().filter(|name| installed.contains(name));
+            let installed_as_role = as_role.as_ref().and_then(|name| installed.iter().find(|held| held.module == *name));
             if let (Some(old), None) = (retired(module_name), installed_as_role) {
                 return Err(old.in_lf_yaml(at, slot_name));
             }
             let found = builtin(slot, module_name).or_else(|| project_modules.iter().find(|m| m.name == *module_name));
-            let Some(module) = found else {
-                if let Some(name) = installed_as_role {
-                    return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(name, Doing::Run)));
+            let module = match (found, installed_as_role) {
+                (Some(module), _) if module.slot != slot => {
+                    return Err(format!("{at}: core.{slot_name}: {module_name} fills the {} slot, not {slot_name}", module.slot.name()));
                 }
-                return Err(format!("{at}: core.{slot_name}: {}", not_found(Missing { slot, value: module_name, installed_as: as_role.as_ref() })));
+                (Some(module), _) => module.clone(),
+                (None, Some(held)) if crate::role_contract::runs(slot).is_some() => CoreModule {
+                    name: Cow::Owned(held.module.name()),
+                    slot,
+                    settings: Cow::Owned(Vec::new()),
+                    fills: Fills::Installed(InstalledRole { module: held.module.clone(), installed: held.clone() }),
+                },
+                (None, Some(held)) => return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(&held.module, Doing::Run))),
+                (None, None) => return Err(format!("{at}: core.{slot_name}: {}", not_found(Missing { slot, value: module_name, installed_as: as_role.as_ref() }))),
             };
-            if module.slot != slot {
-                return Err(format!("{at}: core.{slot_name}: {module_name} fills the {} slot, not {slot_name}", module.slot.name()));
-            }
-            let module = module.clone();
             match slot {
                 Slot::Models => choice.models = module,
                 Slot::Judge => choice.judge = module,
@@ -485,7 +515,7 @@ pub fn retired_entry(credentials: &[Credential], module: &CoreModule) -> Option<
     if install_of(credentials, &module.written()).is_some() {
         return None;
     }
-    let old = RETIRED.iter().find(|r| module.process.is_none() && r.slot == module.slot && r.name == module.name)?;
+    let old = RETIRED.iter().find(|r| module.is_built_in() && r.slot == module.slot && r.name == module.name)?;
     install_of(credentials, old.old).map(|entry| old.in_secrets_entry(entry))
 }
 
@@ -503,26 +533,33 @@ pub fn required<'a>(settings: &'a BTreeMap<String, String>, module: &CoreModule,
 /// A module's setup, run by `listen-fire connect` once its settings are written: what
 /// it did, line by line.
 pub fn set_up(project: &Project, module: &CoreModule, settings: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
-    if let (Some(process), Slot::Limiter) = (&module.process, module.slot) {
-        crate::limiter_module::ProcessLimiter::start(&module.name, process, settings)?;
-        return Ok(vec![format!("{} answered as a limiter", module.name)]);
-    }
-    if let (Some(process), slot @ (Slot::Models | Slot::Judge | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements)) = (&module.process, module.slot) {
-        let client = crate::slot_client::SlotClient::start(slot.name(), &module.name, process, settings)?;
-        // Read through the client, which refuses one outside the protocol
-        // range listen-fire speaks (crate::slot_client::Reached::manifest).
-        let manifest = client.call_text("manifest", Default::default())?;
-        let answered = manifest.get("slot").and_then(crate::json::Js::as_str);
-        if answered != Some(slot.name()) {
-            return Err(format!("{}'s manifest names the slot {}, not {}", module.name, answered.unwrap_or("(none)"), slot.name()));
+    match (&module.fills, module.slot) {
+        (Fills::Installed(role), _) => Err(role_not_supported(&role.module, Doing::Run).to_string()),
+        (Fills::Process(process), Slot::Limiter) => {
+            crate::limiter_module::ProcessLimiter::start(&module.name, process, settings)?;
+            Ok(vec![format!("{} answered as a limiter", module.name)])
         }
-        return Ok(vec![format!("{} answered as a {} module", module.name, slot.name())]);
+        (Fills::Process(process), slot @ (Slot::Models | Slot::Judge | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements)) => {
+            let client = crate::slot_client::SlotClient::start(slot.name(), &module.name, process, settings)?;
+            // Read through the client, which refuses one outside the protocol
+            // range listen-fire speaks (crate::slot_client::Reached::manifest).
+            let manifest = client.call_text("manifest", Default::default())?;
+            let answered = manifest.get("slot").and_then(crate::json::Js::as_str);
+            if answered != Some(slot.name()) {
+                return Err(format!("{}'s manifest names the slot {}, not {}", module.name, answered.unwrap_or("(none)"), slot.name()));
+            }
+            Ok(vec![format!("{} answered as a {} module", module.name, slot.name())])
+        }
+        (Fills::Process(process), Slot::Store) => {
+            // A store module sets itself up when it is opened.
+            let opened = crate::store_module::ProcessStore::start(&module.name, process, settings).map_err(|e| e.to_string())?;
+            Ok(vec![format!("{} answered as a store (its tenant: {})", module.name, crate::backend::RunHostStore::tenant(&opened))])
+        }
+        (Fills::BuiltIn, _) => set_up_built_in(project, module, settings),
     }
-    if let Some(process) = &module.process {
-        // A store module sets itself up when it is opened.
-        let opened = crate::store_module::ProcessStore::start(&module.name, process, settings).map_err(|e| e.to_string())?;
-        return Ok(vec![format!("{} answered as a store (its tenant: {})", module.name, crate::backend::RunHostStore::tenant(&opened))]);
-    }
+}
+
+fn set_up_built_in(project: &Project, module: &CoreModule, settings: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
     match module.name.as_ref() {
         #[cfg(not(feature = "postgres"))]
         POSTGRES_STORE => Err(NO_POSTGRES.to_string()),
@@ -580,8 +617,31 @@ mod tests {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
     }
 
-    fn choosing<'a>(project_modules: &'a [CoreModule], installed: &'a [ModuleName]) -> Choosing<'a> {
+    fn choosing<'a>(project_modules: &'a [CoreModule], installed: &'a [crate::installed::Installed]) -> Choosing<'a> {
         Choosing { project_modules, installed, at: "lf.yaml" }
+    }
+
+    /// The lock's entries for these written forms; nothing is read from disk.
+    fn locked(written: &[&str]) -> Vec<crate::installed::Installed> {
+        let mut lock = crate::installed::Lock::default();
+        for one in written {
+            let name = parsed(one);
+            let mut manifest = serde_json::json!({"name": name.name(), "version": "1.0.0", "protocol": 2, "runs": "component"});
+            if let Some(role) = name.role {
+                manifest["role"] = serde_json::json!(role.name());
+            }
+            let entry = crate::installed::Locked {
+                version: "1.0.0".into(),
+                range: crate::module_source::Range::parse("1").unwrap(),
+                source: crate::module_source::Address::parse("ghcr.io/acme/m").unwrap(),
+                digest: format!("sha256:{}", "a".repeat(64)),
+                checksum: Some(format!("sha256:{}", "b".repeat(64))),
+                listed: false,
+                manifest,
+            };
+            lock.modules.insert(name.written(), entry);
+        }
+        lock.installed(std::path::Path::new("/p"))
     }
 
     fn parsed(written: &str) -> ModuleName {
@@ -709,7 +769,7 @@ mod tests {
 
     #[test]
     fn a_core_value_holding_a_role_is_refused_because_the_key_gives_the_role() {
-        let installed = [parsed("limiter=@lf/postgres"), parsed("store=@lf/postgres")];
+        let installed = locked(&["limiter=@lf/postgres", "store=@lf/postgres"]);
         for value in ["store=@lf/postgres", "limiter=@lf/postgres"] {
             assert_eq!(
                 CoreChoice::of(&named(&[("limiter", value)]), choosing(&[], &installed)).unwrap_err(),
@@ -724,16 +784,32 @@ mod tests {
     }
 
     #[test]
-    fn a_module_installed_under_the_role_is_found_and_refused_because_it_cannot_run_yet() {
+    fn a_limiter_installed_under_its_role_fills_the_limiter() {
+        let installed = locked(&["limiter=@lf/postgres"]);
+        let limiter = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &installed)).unwrap().limiter;
+        assert_eq!(limiter.written(), "limiter=@lf/postgres");
+        assert_eq!(limiter.slot, Slot::Limiter);
+        assert!(limiter.settings.is_empty());
+        match &limiter.fills {
+            Fills::Installed(role) => {
+                assert_eq!(role.module, parsed("limiter=@lf/postgres"));
+                assert_eq!(role.installed, installed[0], "the choice holds the lock's entry, and so the module's folder");
+            }
+            other => panic!("the limiter is filled by {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_module_installed_under_a_role_this_release_does_not_run_is_found_and_refused() {
         assert_eq!(
-            CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &[parsed("limiter=@lf/postgres")])).unwrap_err(),
-            "lf.yaml: core.limiter: limiter=@lf/postgres fills the limiter role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)"
+            CoreChoice::of(&named(&[("models", "@lf/x")]), choosing(&[], &locked(&["models=@lf/x"]))).unwrap_err(),
+            "lf.yaml: core.models: models=@lf/x fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)"
         );
-        let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &[parsed("@lf/postgres")])).unwrap_err();
+        let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "an adapter is never found by a role: {refused}");
-        let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &[parsed("store=@lf/postgres")])).unwrap_err();
+        let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["store=@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "a module of another role is not found: {refused}");
-        let refused = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &[parsed("models=@lf/anthropic")])).unwrap_err();
+        let refused = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &locked(&["models=@lf/anthropic"]))).unwrap_err();
         assert!(refused.contains("(MODULE_ROLE_NOT_SUPPORTED)"), "a module installed under an old name's role is the module, not the retired part: {refused}");
     }
 
@@ -831,7 +907,7 @@ mod tests {
 
     fn process_module(name: &str, slot: Slot) -> CoreModule {
         let process = ProcessModule { dir: PathBuf::from("/p/externals/x"), command: vec!["./store".into()], env: BTreeMap::new(), url: None, auth_field: None };
-        CoreModule { name: Cow::Owned(name.into()), slot, settings: Cow::Owned(Vec::new()), process: Some(process) }
+        CoreModule { name: Cow::Owned(name.into()), slot, settings: Cow::Owned(Vec::new()), fills: Fills::Process(process) }
     }
 
     #[test]

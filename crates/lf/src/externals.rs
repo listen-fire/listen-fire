@@ -279,7 +279,7 @@ pub fn scan_externals(project: &Project) -> Result<Vec<External>, String> {
     let mut found: Vec<External> = folders.iter().filter(|e| e.manifest.kind != CORE_KIND).cloned().collect();
     let mut entries = EntryNames::default();
     // A built in part with no settings never writes an entry (crate::connect::connect_core).
-    for part in project.core.filled().into_iter().filter(|part| part.process.is_none() && !part.settings.is_empty()) {
+    for part in project.core.filled().into_iter().filter(|part| part.is_built_in() && !part.settings.is_empty()) {
         entries.take(&crate::connect::core_entry_name(part), part.written())?;
     }
     let mut unpointed = Vec::new();
@@ -391,7 +391,7 @@ pub fn core_modules_in(dir: &Path) -> Result<Vec<crate::core::CoreModule>, Strin
         .map(|e| crate::core::CoreModule {
             slot: e.manifest.slot.as_deref().and_then(crate::core::Slot::of).expect("a core manifest's slot is validated"),
             settings: std::borrow::Cow::Owned(e.manifest.settings),
-            process: Some(crate::core::ProcessModule { command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field) }),
+            fills: crate::core::Fills::Process(crate::core::ProcessModule { command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field) }),
             name: std::borrow::Cow::Owned(e.manifest.name),
         })
         .collect())

@@ -112,7 +112,10 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
             (false, false) => "ready with its defaults",
             (false, true) => "not set up",
         };
-        let how = if module.process.is_some() { "installed" } else { "built-in" };
+        let how = match module.fills {
+            crate::core::Fills::BuiltIn => "built-in",
+            crate::core::Fills::Process(_) | crate::core::Fills::Installed(_) => "installed",
+        };
         modules.push(KnownModule {
             line: format!("{written}  {how} {} module; {set_up} (listen-fire connect {written})", module.slot.name()),
             facts: obj! {
@@ -878,7 +881,7 @@ mod tests {
         use crate::core::{builtin, CoreModule, ProcessModule, Slot, POSTGRES_STORE};
         assert_eq!(core_entry_name(builtin(Slot::Store, POSTGRES_STORE).unwrap()), "store_postgres");
         let process = ProcessModule { dir: "/p/externals/acme_vault".into(), command: vec![], env: Default::default(), url: None, auth_field: None };
-        let vault = CoreModule { name: "acme_vault".into(), slot: Slot::Secrets, settings: Vec::new().into(), process: Some(process) };
+        let vault = CoreModule { name: "acme_vault".into(), slot: Slot::Secrets, settings: Vec::new().into(), fills: crate::core::Fills::Process(process) };
         assert_eq!(core_entry_name(&vault), "acme_vault");
     }
 

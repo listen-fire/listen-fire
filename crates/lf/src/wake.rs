@@ -90,7 +90,11 @@ pub fn install(wake: Option<Rc<dyn Wake>>) {
 /// The wake module lf.yaml names, reached with its settings; None when the slot is empty.
 pub fn of_project(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<Rc<dyn Wake>>, String> {
     let Some(module) = &project.core.wake else { return Ok(None) };
-    let Some(process) = &module.process else { return Err(format!("{}: listen-fire builds no wake module in", module.name)) };
+    let process = match &module.fills {
+        crate::core::Fills::Process(process) => process,
+        crate::core::Fills::BuiltIn => return Err(format!("{}: listen-fire builds no wake module in", module.name)),
+        crate::core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+    };
     let wake = ProcessWake::start(&module.name, process, &crate::core::settings_of(credentials, module)?)?;
     Ok(Some(Rc::new(wake)))
 }

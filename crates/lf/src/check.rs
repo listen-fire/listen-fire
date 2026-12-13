@@ -541,7 +541,7 @@ pub fn missing_line(m: &MissingCredential) -> String {
 fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, String> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::open(project, &env)?;
-    let built_in = project.core.filled().into_iter().filter(|part| part.process.is_none());
+    let built_in = project.core.filled().into_iter().filter(|part| part.is_built_in());
     Ok(built_in.filter_map(|part| crate::core::retired_entry(secrets.credentials(), part)).collect())
 }
 

@@ -839,7 +839,11 @@ thread_local! {
 /// The module lf.yaml's `core: { movements: … }` names, reached with its own settings.
 pub fn of_project(project: &Project, env: &[(String, String)]) -> Result<Rc<dyn MovementsStore>, String> {
     let module = &project.core.movements;
-    let Some(process) = &module.process else { return Ok(Rc::new(FolderMovements::at(&project.movements_dir))) };
+    let process = match &module.fills {
+        crate::core::Fills::Process(process) => process,
+        crate::core::Fills::BuiltIn => return Ok(Rc::new(FolderMovements::at(&project.movements_dir))),
+        crate::core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+    };
     let key = (project.root.clone(), module.name.to_string());
     if let Some(started) = STARTED.with(|started| started.borrow().get(&key).cloned()) {
         return Ok(started);

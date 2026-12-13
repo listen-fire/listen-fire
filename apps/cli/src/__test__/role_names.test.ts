@@ -501,3 +501,66 @@ test('publish of a package whose lf.name holds a role says how a role is written
   assert.ok(refused.out.includes('A module that fills a role is written role=@scope/name, with one of the roles models, judge, store, files, limiter, browser, wake, ocr, secrets, movements.'), refused.out);
   assert.deepEqual(fake.requests, []);
 });
+
+const ROLE_PROBE = join(resolve(__dirname, '../../../..'), 'crates/module-component/tests/fixture/role-probe/role-probe.wasm');
+
+test('add refuses a role module whose manifest lies about its file, and writes nothing', async () => {
+  const probe = readFileSync(ROLE_PROBE);
+  const lies: Array<{ written: string; fields: Record<string, unknown>; code: string; says: string }> = [
+    {
+      written: ROLE,
+      fields: { role: 'limiter', capabilities: [] },
+      code: 'MODULE_CAPABILITIES_MISMATCH',
+      says: 'module "limiter=@lf/postgres" declares capabilities [] in its package, but its component imports [connect]',
+    },
+    {
+      written: 'models=@lf/postgres',
+      fields: { role: 'models', capabilities: ['connect'] },
+      code: 'MODULE_CONTRACT_MISMATCH',
+      says: "models=@lf/postgres says it fills the models role, but its file offers the limiter role's contract (lf:module/limiter@0.1.0).",
+    },
+    {
+      written: PLAIN,
+      fields: { capabilities: [] },
+      code: 'MODULE_CONTRACT_MISMATCH',
+      says: "@lf/postgres says it is an adapter or a plugin, but its file offers the limiter role's contract (lf:module/limiter@0.1.0).",
+    },
+  ];
+  for (const lie of lies) {
+    const fake = await registry();
+    fake.push(repositoryOf(lie.written), '1.0.0', { manifest: manifest('1.0.0', lie.fields), wasm: probe });
+    const at = setup(fake);
+    list.follow(lie.written, fake, []);
+    const refused = await run(at, 'add', lie.written, '--yes');
+    assert.notEqual(refused.code, 0, `${lie.written}: ${refused.out}`);
+    assert.ok(refused.out.includes(lie.code), `${lie.written}: ${refused.out}`);
+    assert.ok(refused.out.includes(lie.says), `${lie.written}: ${refused.out}`);
+    nothingAdded(at.dir);
+  }
+});
+
+test('check refuses a role module whose lock and manifest were edited by hand to say it fills no role', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(ROLE), '1.0.0', { manifest: manifest('1.0.0', { role: 'limiter', capabilities: ['connect'] }), wasm: readFileSync(ROLE_PROBE) });
+  const at = setup(fake);
+  const added = await run(at, 'add', ROLE, '--yes');
+  assert.equal(added.code, 0, added.out);
+  assert.equal((await run(at, 'check')).code, 0);
+
+  const lock = lockOf(at.dir);
+  const entry = lock.modules[ROLE] as Record<string, unknown> & { manifest: Record<string, unknown> };
+  delete entry.manifest.role;
+  lock.modules = { [PLAIN]: entry };
+  writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify(lock, null, 2)}\n`);
+  mkdirSync(join(at.dir, 'lf-modules/@lf'), { recursive: true });
+  cpSync(join(at.dir, 'lf-modules/limiter=@lf/postgres'), join(at.dir, 'lf-modules/@lf/postgres'), { recursive: true });
+  rmSync(join(at.dir, 'lf-modules/limiter=@lf'), { recursive: true });
+  const held = JSON.parse(readFileSync(join(at.dir, 'lf-modules/@lf/postgres/lf-module.json'), 'utf8'));
+  delete held.role;
+  writeFileSync(join(at.dir, 'lf-modules/@lf/postgres/lf-module.json'), JSON.stringify(held));
+
+  const checked = await run(at, 'check');
+  assert.equal(checked.code, 1, checked.out);
+  assert.ok(checked.out.includes('MODULE_CONTRACT_MISMATCH'), checked.out);
+  assert.ok(checked.out.includes("@lf/postgres says it is an adapter or a plugin, but its file offers the limiter role's contract (lf:module/limiter@0.1.0)."), checked.out);
+});

@@ -898,6 +898,18 @@ pub fn add_hint(adapter: &str, module: &str) -> String {
     format!("If {} is a module from the registry, run listen-fire add {}.", shown(adapter), shown(module))
 }
 
+/// What `check` asks of one lock entry: its folder matches the lock, this host speaks its protocol, and its file
+/// offers the contract its manifest says (a file the lock pins may still have been edited around by hand).
+fn checked(module: &Installed) -> Result<(), Refusal> {
+    let ready = module.verify()?;
+    module.check_protocol()?;
+    #[cfg(feature = "wasm")]
+    crate::role_contract::file_agrees(&ready.checked.bytes, crate::role_contract::Agreeing { written: &module.module.written(), name: &module.module.name(), role: module.module.role })?;
+    #[cfg(not(feature = "wasm"))]
+    let _ = ready;
+    Ok(())
+}
+
 /// Every lock entry verified, plus a warning for each folder the lock does not name.
 pub fn check_installed(root: &Path) -> Vec<Finding> {
     let error = |refusal| Finding { refusal, severity: Severity::Error };
@@ -905,7 +917,7 @@ pub fn check_installed(root: &Path) -> Vec<Finding> {
         Ok(modules) => modules,
         Err(refusal) => return vec![error(refusal)],
     };
-    let mut findings: Vec<Finding> = modules.iter().filter_map(|m| m.verify().and_then(|_| m.check_protocol()).err()).map(error).collect();
+    let mut findings: Vec<Finding> = modules.iter().filter_map(|m| checked(m).err()).map(error).collect();
     findings.extend(name_clashes(&modules).into_iter().map(error));
     let locked: BTreeSet<&str> = modules.iter().map(|m| m.name.as_str()).collect();
     let on_disk = match folders_on_disk(root) {
@@ -1794,6 +1806,27 @@ mod tests {
         let findings = check_installed(&root);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].refusal, refused);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn check_refuses_a_module_whose_file_offers_another_contract_than_its_manifest_says() {
+        let probe = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/role-probe/role-probe.wasm"))
+            .expect("role-probe is built (node crates/module-component/tests/fixture/role-probe/build.mjs)");
+        let root = temp_project();
+        let manifest = manifest_json();
+        place_module(&root, Placing { name: "@lf/airtable", manifest_text: &serde_json::to_vec_pretty(&manifest).unwrap(), wasm: Some(&probe), edits_gitignore: true }).unwrap();
+        let mut lock = Lock::default();
+        lock.modules.insert("@lf/airtable".into(), Locked { checksum: Some(checksum_of(&probe)), manifest, ..airtable() });
+        lock.write(&root).unwrap();
+        installed_airtable(&root).verify().unwrap();
+        let findings = check_installed(&root);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].refusal.code, "MODULE_CONTRACT_MISMATCH");
+        assert_eq!(
+            findings[0].refusal.message,
+            "@lf/airtable says it is an adapter or a plugin, but its file offers the limiter role's contract (lf:module/limiter@0.1.0). Its package's lf.role says which role a module fills."
+        );
     }
 
     #[test]

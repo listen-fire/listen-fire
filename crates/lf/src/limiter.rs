@@ -364,12 +364,13 @@ pub fn install(limiter: Arc<dyn Limiter>) {
 /// The limiter the project's slot names, opened with its settings.
 pub fn of_project(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Arc<dyn Limiter>, String> {
     let module = &project.core.limiter;
-    match &module.process {
-        Some(process) => {
+    match &module.fills {
+        crate::core::Fills::Process(process) => {
             let settings = crate::core::settings_of(credentials, module)?;
             Ok(Arc::new(crate::limiter_module::ProcessLimiter::reach(&module.name, process, &settings)?))
         }
-        None => Ok(Arc::new(MemoryLimiter::default())),
+        crate::core::Fills::Installed(role) => Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+        crate::core::Fills::BuiltIn => Ok(Arc::new(MemoryLimiter::default())),
     }
 }
 

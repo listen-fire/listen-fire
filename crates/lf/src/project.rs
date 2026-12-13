@@ -380,7 +380,7 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
         true => (Vec::new(), Vec::new()),
         false => (
             crate::externals::core_modules_in(&externals_dir)?,
-            crate::installed::installed_modules(&dir).map_err(|refusal| refusal.to_string())?.into_iter().map(|installed| installed.module).collect(),
+            crate::installed::installed_modules(&dir).map_err(|refusal| refusal.to_string())?,
         ),
     };
     let at = path.display().to_string();
