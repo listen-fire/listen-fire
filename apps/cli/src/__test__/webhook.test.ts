@@ -112,6 +112,27 @@ test('listen-fire serve prints each connection’s URL, runs a signed delivery, 
   }
 });
 
+test('a GET at a webhook door is answered 405 as JSON by the module, and no run starts', async () => {
+  const dir = await webhookProject();
+  const serving = await served(dir);
+  try {
+    const formsUrl = (await serving.waitFor(/^webhook FormsHook: /)).replace(/^webhook FormsHook: /, '');
+    // The same door under the name a GET may use: only webhook-sync forwards one to a module.
+    const door = formsUrl.replace('/hooks/webhook/', '/api/public/webhook-sync/webhook/');
+    assert.notEqual(door, formsUrl);
+    const read = await fetch(door, { headers: { accept: 'application/json' } });
+    assert.equal(read.status, 405, 'a GET reaches the module, which says what the door takes');
+    assert.match(read.headers.get('content-type') ?? '', /^application\/json/);
+    assert.deepEqual(JSON.parse(await read.text()), { error: 'method_not_allowed', message: 'a webhook is a POST' });
+    assert.deepEqual(companies(dir), [], 'nothing refused ran');
+    // The same door still takes a POST.
+    assert.equal((await post(formsUrl, '{"id":"pay_9","amount":1}')).status, 202);
+    assert.deepEqual(companies(dir), ['pay_9 failed: 1']);
+  } finally {
+    await serving.stop();
+  }
+});
+
 test('a webhook delivery fires a listen whose function types its parameter by the payload node; a misfit runs nothing', async () => {
   const dir = await webhookProject();
   // Two listens on one connection, each stating another node: a delivery fits one.
