@@ -50,7 +50,7 @@ pub fn externals_host_url() -> Option<&'static str> {
 }
 
 /// `listen-fire call`, retired with callbacks at 0.13.
-pub const CALL_RETIRED: &str = "listen-fire call is retired in 0.13: a run waits on a form from the @lf/forms adapter, answered by opening or posting to its Url";
+pub const CALL_RETIRED: &str = "listen-fire call is retired in 0.13: a run waits on buttons written on a message, or on a module of your own";
 
 // ── The other ways in: listen-fire cancel, listen-fire run --webhook ─────────────────
 

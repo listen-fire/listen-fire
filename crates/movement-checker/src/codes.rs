@@ -245,8 +245,8 @@ pub const CALL_RETURNS_NOTHING: &str = "MOV_CALL_RETURNS_NOTHING";
 pub const BLOCK_RETURNS_NOTHING: &str = "MOV_BLOCK_RETURNS_NOTHING";
 pub const RESERVED_NAME: &str = "MOV_RESERVED_NAME";
 pub const REBOUND_NAME: &str = "MOV_REBOUND_NAME";
-/// `callback(…)`, retired at 0.13: a form from `@lf/forms`, or buttons on a
-/// message, replaces it.
+/// `callback(…)`, retired at 0.13: buttons on a message, or a module of your
+/// own, replaces it.
 pub const CALLBACK_RETIRED: &str = "MOV_CALLBACK_RETIRED";
 /// Raised by nothing since 0.13 retired `callback(…)`; the name is never reused.
 pub const CALLBACK_NOT_MOVEMENT: &str = "MOV_CALLBACK_NOT_MOVEMENT";

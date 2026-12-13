@@ -1,7 +1,6 @@
 //! What 0.13 retires is refused where it is written, naming what replaces it.
-//! `callback(…)` gives way to a form from the `@lf/forms` adapter and to
-//! buttons written on a message: one MOV_CALLBACK_RETIRED per `callback(…)`,
-//! and the binding keeps its old type, so its `.id`, `.url` and `Called`
+//! `callback(…)` gives way to buttons written on a message: one
+//! MOV_CALLBACK_RETIRED per `callback(…)`, and the binding keeps its old type, so its `.id`, `.url` and `Called`
 //! edge raise nothing more.
 
 use movement_checker::{CheckOptions, check_source};
@@ -9,7 +8,7 @@ use movement_parser::catalog::types::CatalogSnapshot;
 
 const EMPTY: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
 
-const RETIRED: &str = "'callback(…)' is retired in 0.13. For a form a person opens, connect `@lf/forms` and write one: `form = write forms-[:Forms]-> { Title: …, Fields: … }`, send `form.Url`, and `await form-[:Submissions]->`. For buttons, write them on the message (`Buttons: [{ Text: …, Value: … }]`) and `await msg-[:Interactions]->`.";
+const RETIRED: &str = "'callback(…)' is retired in 0.13. For a person to answer, write buttons on the message (`Buttons: [{ Text: …, Value: … }]`) and `await msg-[:Interactions]->`, or use a module of your own.";
 
 /// The handbook section a refusal points to.
 const SEE: &str = " (see handbook: reviews#waiting-on-a-person)";
@@ -27,7 +26,7 @@ fn found(source: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_callback_is_refused_once_naming_the_forms_adapter_and_buttons() {
+fn a_callback_is_refused_once_naming_buttons_on_a_message() {
     let inline = "function ask(t: <text>) {\n  go = callback({ })\n  m = \"${go.id} ${go.url} ${t}\"\n  c = await go-[:Called]->\n  return \"${m} ${c.At}\"\n}\n";
     assert_eq!(found(inline), [format!("MOV_CALLBACK_RETIRED 2:8-2:21 {RETIRED}{SEE}")]);
     let with_values = "function ask() {\n  go = callback((note: <text>) => { })\n  c = await go-[:Called]->\n  return c.note\n}\n";
@@ -46,7 +45,7 @@ fn once_false_adds_its_replacement_and_a_ttl_adds_nothing() {
     assert!(many[0].ends_with(&format!("{RETIRED}{MANY}{SEE}")), "{many:?}");
     let expiring = found(&config("{ ttl: 4h }"));
     assert_eq!(expiring.len(), 1, "{expiring:?}");
-    assert!(expiring[0].ends_with(&format!("{RETIRED}{SEE}")), "a form has no expiry, a timeout is the program's race with sleep: {expiring:?}");
+    assert!(expiring[0].ends_with(&format!("{RETIRED}{SEE}")), "a button has no expiry, a timeout is the program's race with sleep: {expiring:?}");
     let both = found(&config("{ once: false, ttl: 4h }"));
     assert!(both[0].ends_with(&format!("{RETIRED}{MANY}{SEE}")), "{both:?}");
     let once = found(&config("{ once: true }"));

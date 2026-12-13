@@ -1,7 +1,7 @@
 // `listen-fire catalog <address>`: one connection or one place, spelled as a
 // program spells them and read by the parser and the checker. The fake module
-// (address_module) has each kind of edge a walk goes through; `@lf/forms` has
-// the kind known only by what is written to it for real.
+// (address_module) has each kind of edge a walk goes through; `@lf/telegram`
+// has an edge a program only writes, for real.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -139,15 +139,14 @@ test('a type known only by what is written to it shows its description and its f
   );
 });
 
-test('a real module\'s form is described through the edge a program only writes', async () => {
+test('a real module\'s write only edge is described through the address that reaches it', async () => {
   const dir = project();
-  await ok(lfAsync(dir, ['connect', '@lf/forms', '--yes']));
-  const form = described(dir, '@lf/forms-[:Forms]->');
-  assert.match(form, /^Form\nA form at a link, answered once\.$/m);
-  assert.match(form, /^ {2}Title! text: What the form asks, shown above its fields\.$/m);
-  assert.match(form, /^ {2}-\[:Submissions\]-> Submission \[fires\]$/m);
-  assert.match(described(dir, '@lf/forms-[:Forms]->-[:Submissions]->'), /^Submission\n/m);
-  assert.match(refused(dir, '@lf/forms-[:Forms]->-[:Nope]->'), /'Nope' — it has: Submissions$/m);
+  await ok(lfAsync(dir, ['connect', '@lf/telegram', '--yes']));
+  const message = described(dir, '@lf/telegram-[:Linked Users]->-[:Messages]->');
+  assert.match(message, /^Message\n/m);
+  assert.match(message, /^ {2}Text! text: /m);
+  assert.match(message, /^ {2}-\[:Replies\]-> Message \[w u\]: Text!, `Reply Markup`$/m);
+  assert.match(refused(dir, '@lf/telegram-[:Linked Users]->-[:Messages]->-[:Nope]->'), /'Nope' — it has: Attachments, Replies, Sender$/m);
 });
 
 test('a misspelt edge lists the edges there are', () => {

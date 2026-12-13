@@ -1,5 +1,4 @@
-// Callbacks retired at 0.13 (a run waits on a form from the @lf/forms
-// adapter, or on a message's Interactions), and the host machinery went with
+// Callbacks retired at 0.13 (a run waits on a message's Interactions), and the host machinery went with
 // them: `listen-fire call` names its replacement and stops, and a link minted
 // by an earlier release answers that it is gone for good.
 
@@ -13,7 +12,7 @@ test('listen-fire call is retired by name', () => {
   assert.equal(called.code, 2, called.out);
   assert.equal(
     called.out.trim(),
-    'listen-fire call is retired in 0.13: a run waits on a form from the @lf/forms adapter, answered by opening or posting to its Url',
+    'listen-fire call is retired in 0.13: a run waits on buttons written on a message, or on a module of your own',
   );
 });
 
