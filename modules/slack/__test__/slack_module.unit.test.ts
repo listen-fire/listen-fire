@@ -104,12 +104,13 @@ function unnamedChannel(id: string) {
   return { recordId: id, recordType: 'Channel', fields: { id, name: null, Id: id, Name: null }, unknown: ['Name'] };
 }
 
-function load(input: { credential: ModuleCredential; hosted?: SlackHosted; files?: ModuleFiles; fetch?: typeof fetch; log?: ModuleLog }) {
+function load(input: { credential: ModuleCredential; hosted?: SlackHosted; files?: ModuleFiles; fetch?: typeof fetch; log?: ModuleLog; settings?: Record<string, string> }) {
   const definition = input.hosted === undefined ? slackModule : slackModuleWith(input.hosted);
   return adapterInProcess(definition, {
     tenant: 'team-1',
     credential: input.credential,
     ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
+    ...(input.settings !== undefined ? { constructionArgs: input.settings } : {}),
     log: input.log ?? silent,
     files: input.files ?? refusingFiles('no files'),
     kv: refusingKv('no kv'),
@@ -249,12 +250,11 @@ describe('@lf/slack', () => {
   it('a lookup Slack cannot answer is bounded: the delivery goes on with what is known, its failure kept briefly, misses asked once', async () => {
     const faults = new Map<string, 'down' | 'limited' | 'hangs'>([['conversations.info', 'down']]);
     const api = await slackApi({ C1: 'deals' }, faults);
-    const before = { ...process.env };
-    // Read when the token's client is made.
-    process.env.SLACK_LOOKUP_FAILURE_CACHE_MS = '300';
-    process.env.SLACK_LOOKUP_TIMEOUT_MS = '300';
     try {
-      const { adapter } = load({ credential: credential({ accessToken: 'xoxb-outage', baseUrl: api.baseUrl }) });
+      const { adapter } = load({
+        credential: credential({ accessToken: 'xoxb-outage', baseUrl: api.baseUrl }),
+        settings: { lookup_failure_cache_ms: '300', lookup_timeout_ms: '300' },
+      });
       const event = { type: 'message', channel: 'C1', user: 'U1', text: 'hi', ts: '1700000000.000100' };
       const deliver = (message: typeof event = event) => adapter.preprocessInbound?.({ raw: { type: 'event_callback', event: message } });
       const parents = (read: Awaited<ReturnType<typeof deliver>>) => read?.arrivals?.map((a) => ('parents' in a ? a.parents : undefined));
@@ -285,10 +285,8 @@ describe('@lf/slack', () => {
       expect(parents(await deliver({ ...event, channel: 'C3' }))).toEqual([[unnamedChannel('C3')]]);
       expect(Date.now() - hung).toBeLessThan(1500);
     } finally {
-      process.env = before;
       await api.close();
     }
-
   });
 
   it('when Slack cannot say who the app\'s bot user is, a message\'s Mentions App is unknown, never false', async () => {
@@ -395,7 +393,7 @@ describe('@lf/slack', () => {
 
     it('declares no drop_own_messages setting: Sent By This App replaces it', () => {
       const { manifest } = load({ credential: credential({ accessToken: 'xoxb-1' }) });
-      expect(manifest).not.toHaveProperty('settings');
+      expect(manifest.settings?.map((setting) => setting.name)).not.toContain('drop_own_messages');
     });
 
     it('retires drop_own_messages, naming what replaces it', () => {
@@ -410,10 +408,12 @@ describe('@lf/slack', () => {
   });
 
   it('a delivery\'s lookups are bounded by the operator\'s settings, each a default where unset or out of range', async () => {
-    const { slackLookupSettings } = await import('../api_client');
-    expect(slackLookupSettings({})).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
-    expect(slackLookupSettings({ SLACK_LOOKUP_TIMEOUT_MS: '750', SLACK_LOOKUP_RETRIES: '1', SLACK_LOOKUP_FAILURE_CACHE_MS: '0' })).toEqual({ timeoutMs: 750, retries: 1, failureCacheMs: 0 });
-    expect(slackLookupSettings({ SLACK_LOOKUP_TIMEOUT_MS: '0', SLACK_LOOKUP_RETRIES: '-1', SLACK_LOOKUP_FAILURE_CACHE_MS: 'soon' })).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
+    const { lookupSettingsFrom } = await import('../api_client');
+    expect(lookupSettingsFrom({})).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
+    expect(lookupSettingsFrom({ lookup_timeout_ms: '750', lookup_retries: '1', lookup_failure_cache_ms: '0' })).toEqual({ timeoutMs: 750, retries: 1, failureCacheMs: 0 });
+    expect(lookupSettingsFrom({ lookup_timeout_ms: '0', lookup_retries: '-1', lookup_failure_cache_ms: 'soon' })).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
+    // The environment is not read: the old names mean nothing.
+    expect(lookupSettingsFrom({ SLACK_LOOKUP_TIMEOUT_MS: '750' })).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
   });
 
   it('a reaction is one Reactions arrival keyed by its message, about it, carrying only its channel', async () => {

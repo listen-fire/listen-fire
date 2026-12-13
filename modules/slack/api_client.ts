@@ -16,7 +16,7 @@
 // arrival, and a listen whose filter reads it is reported undecided.
 
 import { z } from 'zod';
-import { RetriesExhaustedError, WriteMayHaveAppliedError, WriteNotAppliedError, isPolicyRefusal, retryingFetch, type ModuleLog, type RetryFetchOptions } from 'module-kit';
+import { RetriesExhaustedError, WriteMayHaveAppliedError, WriteNotAppliedError, isPolicyRefusal, retryingFetch, type AdapterModuleDefinition, type ModuleLog, type RetryFetchOptions } from 'module-kit';
 
 const MINUTE = 60_000;
 
@@ -27,14 +27,15 @@ const slackCredsParser = z.object({
   baseUrl: z.string().url().optional(),
 });
 
-/** How a delivery's lookups are bounded: the operator's to set. */
+/** How a delivery's lookups are bounded: the operator's to set at connect. A
+ *  value that is not a whole number in range is the default. */
 export interface SlackLookupSettings {
-  /** `SLACK_LOOKUP_TIMEOUT_MS`: how long one call may take (2000). */
+  /** `lookup_timeout_ms`: how long one call may take (2000). */
   timeoutMs: number;
-  /** `SLACK_LOOKUP_RETRIES`: calls retried after a failure (0). A call Slack
+  /** `lookup_retries`: calls retried after a failure (0). A call Slack
    *  rate-limits is never retried. */
   retries: number;
-  /** `SLACK_LOOKUP_FAILURE_CACHE_MS`: how long a failed lookup answers its failure
+  /** `lookup_failure_cache_ms`: how long a failed lookup answers its failure
    *  before Slack is asked again (5000), so an outage is not asked once per
    *  delivery. */
   failureCacheMs: number;
@@ -42,17 +43,24 @@ export interface SlackLookupSettings {
 
 export const DEFAULT_SLACK_LOOKUP_SETTINGS: SlackLookupSettings = { timeoutMs: 2000, retries: 0, failureCacheMs: 5000 };
 
-/** The operator's bounds, read from the module's environment when a client is made. A value that is not a number in range is the default. */
-export function slackLookupSettings(env: Readonly<Record<string, string | undefined>> = process.env): SlackLookupSettings {
+/** The settings an install may give, all optional. */
+export const SLACK_LOOKUP_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
+  { name: 'lookup_timeout_ms', label: 'Lookup time limit in milliseconds (2000)', optional: true },
+  { name: 'lookup_retries', label: 'Times a failed lookup is asked again (0)', optional: true },
+  { name: 'lookup_failure_cache_ms', label: 'Milliseconds a failed lookup is remembered (5000)', optional: true },
+];
+
+/** The lookup bounds from an install's settings. */
+export function lookupSettingsFrom(settings: Readonly<Record<string, string | undefined>>): SlackLookupSettings {
   const setting = (name: string, fallback: number, least: number) => {
-    const raw = env[name];
+    const raw = settings[name];
     const parsed = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
     return Number.isInteger(parsed) && parsed >= least ? parsed : fallback;
   };
   return {
-    timeoutMs: setting('SLACK_LOOKUP_TIMEOUT_MS', DEFAULT_SLACK_LOOKUP_SETTINGS.timeoutMs, 1),
-    retries: setting('SLACK_LOOKUP_RETRIES', DEFAULT_SLACK_LOOKUP_SETTINGS.retries, 0),
-    failureCacheMs: setting('SLACK_LOOKUP_FAILURE_CACHE_MS', DEFAULT_SLACK_LOOKUP_SETTINGS.failureCacheMs, 0),
+    timeoutMs: setting('lookup_timeout_ms', DEFAULT_SLACK_LOOKUP_SETTINGS.timeoutMs, 1),
+    retries: setting('lookup_retries', DEFAULT_SLACK_LOOKUP_SETTINGS.retries, 0),
+    failureCacheMs: setting('lookup_failure_cache_ms', DEFAULT_SLACK_LOOKUP_SETTINGS.failureCacheMs, 0),
   };
 }
 
@@ -403,9 +411,9 @@ export function createSlackClient(options: SlackClientOptions): SlackAPIClient {
   return new SlackAPIClient(options);
 }
 
-/** One client per token and base URL, over the global fetch unless a host's is given. */
+/** One client per token and base URL, over the global fetch unless a host's is given, with the default lookup bounds. */
 export function getSlackClient(token: string, baseUrl?: string, hostFetch: typeof fetch = fetch): SlackAPIClient {
-  return createSlackClient({ token, ...(baseUrl !== undefined ? { baseUrl } : {}), fetch: hostFetch, lookup: slackLookupSettings() });
+  return createSlackClient({ token, ...(baseUrl !== undefined ? { baseUrl } : {}), fetch: hostFetch });
 }
 
 export { slackCredsParser };

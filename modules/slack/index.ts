@@ -17,7 +17,7 @@ import type { FileRef } from 'movement-engine/public/adapter';
 import { defineModule, type AdapterModuleDefinition, type ModuleContext } from 'module-kit';
 
 import { SlackAdapter, type SlackSources } from './adapter';
-import { createSlackClient, slackCredsParser, slackLookupSettings, type SlackAPIClient } from './api_client';
+import { SLACK_LOOKUP_SETTING_DECLARATIONS, createSlackClient, lookupSettingsFrom, slackCredsParser, type SlackAPIClient } from './api_client';
 import { composeSlackMessage, type SlackComposeChat } from './compose';
 import { SLACK_MANIFEST } from './manifest';
 
@@ -66,7 +66,7 @@ export function slackSourcesFrom(ctx: ModuleContext, hosted: SlackHosted = {}): 
             token: parsed.data.accessToken,
             ...(baseUrl !== undefined ? { baseUrl } : {}),
             fetch: ctx.fetch,
-            lookup: slackLookupSettings(),
+            lookup: lookupSettingsFrom(ctx.config.constructionArgs),
             log: ctx.log,
           })
         : null;
@@ -100,6 +100,8 @@ export function slackModuleWith(hosted: SlackHosted): AdapterModuleDefinition {
     kind: 'adapter',
     name: '@lf/slack',
     manifest: SLACK_MANIFEST,
+    // How a delivery's lookups are bounded; an operator sets them at connect (`--setting`).
+    settings: SLACK_LOOKUP_SETTING_DECLARATIONS,
     // Adapter protocol 2.6: a channel's messages, a message's reactions,
     // presses and replies arrive with the delivery that announced them
     // (`arrivals`), carrying the channel and message above them (`parents`).
