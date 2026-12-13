@@ -203,7 +203,21 @@ deleted the module state 9b1f0c2e-3d4a-4e0b-8c1f-5a6b7c8d9e0f (1 keys)
 
 A state whose keys were all deleted still has a row of counts, and `delete` removes it and says `(0 keys)`. An id with nothing at all under it is refused: `no module state has the id {id}`. `listen-fire credential delete` runs the same delete for its credential's id, unless another entry holds that id. When it cannot, it says which state is left and the `delete` command to run.
 
-Removing or updating a module does not touch its state. `listen-fire remove <module>` and `listen-fire update` leave the state under its id, `modules state list` still shows it, and `modules state delete <id>` removes it. A new version of a module reads what an older version wrote, so a version that changes the shape of a value has to read the old shape too.
+`listen-fire remove <module>` deletes every state kept for that module, under every credential, before it removes the module:
+
+```
+$ listen-fire remove @lf/keeper
+deleted the 2 module states kept by @lf/keeper (2 keys)
+removed @lf/keeper 0.1.0 from lf-modules/ and lf.lock
+```
+
+- **The state goes first.** If it cannot be deleted, `remove` changes nothing: `lf.lock`, the module's folder and the settings files stay as they were, it exits with a failure, and it says `@lf/keeper's module state could not be deleted ({why}). Nothing was removed.`
+- **A module that declares no state never makes `remove` open the store.** What a module declares is read from its manifest in `lf.lock`.
+- **A store that holds no module state** (a store module, a Postgres database not yet set up for it, a SQLite file nobody wrote) has nothing to delete, and `remove` goes on without a line about state.
+- **A module added again under the same name starts with no state.**
+- **A module that fills a role is lent no state in this release**, so `remove` deletes none for it.
+
+`listen-fire update` leaves the state under its id: `modules state list` still shows it. A new version of a module reads what an older version wrote, so a version that changes the shape of a value has to read the old shape too.
 
 ## Which host runs it
 
