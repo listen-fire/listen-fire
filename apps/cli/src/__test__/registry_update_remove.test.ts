@@ -3,6 +3,7 @@
 // then moves the registry on and updates or removes.
 
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 
-import { lf as lfNow } from './example';
+import { lf as lfNow, lfCommand } from './example';
 import { startFakeModulesList, type FakeModulesList } from './fake_modules_list';
 import { startFakeRegistry, type FakeRegistry, type PushedEntry } from './fake_registry';
 import { lf } from './interactive';
@@ -374,4 +375,124 @@ test('update refuses an lf.lock that is a link, and writes nothing through it', 
   assert.ok(run.out.includes('(LOCK_UNREADABLE)'), run.out);
   assert.equal(readFileSync(elsewhere, 'utf8'), before);
   assert.equal(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/lf-module.json'), 'utf8').includes('0.14.0'), true);
+});
+
+// A module that keeps state: module-kit's keeper component, added from the registry and run through a credential.
+const KEEPER_BUILD = join(REPO, 'packages/module-kit/__test__/fixtures/keeper/build.mjs');
+
+const RUNS_KEEPER = `import { \`@lf/keeper\` as keeper } from adapters
+import { k1 } from credentials
+
+far = connect keeper using k1
+
+function look(run: <manual-[:Invocations]->>) {
+  l1 = far-[r2:Notes]-> {
+    return r2
+  }
+  return count(l1)
+}
+
+listen to manual-[:Invocations]-> fire look
+`;
+
+function keeper(version: string): PushedEntry {
+  const wasm = readFileSync(execFileSync(process.execPath, [KEEPER_BUILD], { encoding: 'utf8' }).trim());
+  return { manifest: { name: '@lf/keeper', version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], capabilities: ['state'] }, wasm };
+}
+
+/** A project that added the keeper module and ran it once, so one credential holds a state. */
+async function keeping(fake: FakeRegistry): Promise<Project> {
+  fake.push('listen-fire/modules/keeper', '0.1.0', keeper('0.1.0'));
+  const at = project(fake);
+  list.follow('@lf/keeper', fake, []);
+  await add(at, '@lf/keeper');
+  mkdirSync(join(at.dir, '.lf'), { recursive: true });
+  writeFileSync(join(at.dir, '.lf/secrets.yaml'), '', { mode: 0o600 });
+  const credential = await lf(at.dir, ['credential', 'add', '--module', 'keeper', 'k1'], { answers: ['secret-token'], env: at.env }).done;
+  assert.equal(credential.code, 0, credential.out);
+  writeFileSync(join(at.dir, 'movements/main.mvt'), RUNS_KEEPER);
+  runKeeper(at);
+  return at;
+}
+
+function runKeeper(at: Project): void {
+  const ran = spawnSync(...lfCommand(['run', 'look']), { cwd: at.dir, env: { ...process.env, ...at.env, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
+  assert.equal(ran.status, 0, `${ran.stdout}${ran.stderr}`);
+}
+
+function states(at: Project): string {
+  const listed = spawnSync(...lfCommand(['modules', 'state', 'list']), { cwd: at.dir, env: { ...process.env, ...at.env, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
+  assert.equal(listed.status, 0, `${listed.stdout}${listed.stderr}`);
+  return listed.stdout.trim();
+}
+
+/** Makes the project's state file unopenable: a folder where the SQLite file would be. */
+function breakStore(at: Project): void {
+  rmSync(join(at.dir, '.lf/state.db'), { force: true });
+  rmSync(join(at.dir, '.lf/state.db-wal'), { force: true });
+  rmSync(join(at.dir, '.lf/state.db-shm'), { force: true });
+  mkdirSync(join(at.dir, '.lf/state.db'));
+}
+
+test('remove deletes the state a module kept, and the module added again starts empty', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
+  const run = await remove(at, '@lf/keeper');
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^deleted the 1 module states kept by @lf\/keeper \(1 keys\)$/m);
+  assert.match(run.out, /^removed @lf\/keeper 0\.1\.0 from lf-modules\/ and lf\.lock$/m);
+  assert.match(states(at), /no module state is kept here/);
+  await add(at, '@lf/keeper');
+  runKeeper(at);
+  assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
+  const entries = spawnSync(...lfCommand(['modules', 'state', 'list', 'k1']), { cwd: at.dir, env: { ...process.env, ...at.env, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
+  assert.match(entries.stdout.trim(), /^@lf\/keeper {2}reads {2}1$/, 'a state that began empty counts one read, not two');
+});
+
+test('update leaves the state a module kept', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  fake.push('listen-fire/modules/keeper', '0.1.1', keeper('0.1.1'));
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.equal(lockedVersion(at.dir, '@lf/keeper'), '0.1.1');
+  assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
+});
+
+test('remove of a module that declares no state never opens the store', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  fake.push(REPOSITORY, '0.14.0', component('0.14.0'));
+  await add(at, '@lf/airtable');
+  breakStore(at);
+  const run = await remove(at, '@lf/airtable');
+  assert.equal(run.code, 0, run.out);
+  assert.doesNotMatch(run.out, /module state/);
+  assert.equal(existsSync(join(at.dir, 'lf-modules/@lf/airtable')), false);
+});
+
+test('remove of a module that keeps state, with the store unopenable, removes nothing', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  breakStore(at);
+  const lockBefore = lockText(at.dir);
+  const wasmBefore = readFileSync(join(at.dir, 'lf-modules/@lf/keeper/module.wasm'));
+  const run = await remove(at, '@lf/keeper');
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, /@lf\/keeper's module state could not be deleted \(.+\)\. Nothing was removed\./);
+  assert.equal(lockText(at.dir), lockBefore);
+  assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/keeper/module.wasm')), wasmBefore);
+});
+
+test('remove of a module that keeps state, before it ever ran, says nothing of state', async () => {
+  const fake = await registry();
+  fake.push('listen-fire/modules/keeper', '0.1.0', keeper('0.1.0'));
+  const at = project(fake);
+  list.follow('@lf/keeper', fake, []);
+  await add(at, '@lf/keeper');
+  const run = await remove(at, '@lf/keeper');
+  assert.equal(run.code, 0, run.out);
+  assert.doesNotMatch(run.out, /deleted/);
+  assert.equal(existsSync(join(at.dir, '.lf/state.db')), false, 'no state file is made to delete from');
 });

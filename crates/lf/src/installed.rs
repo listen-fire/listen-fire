@@ -1065,6 +1065,43 @@ pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     Ok(removed)
 }
 
+/// Whether the locked module declares that it keeps state. A module that fills a role is lent none, and a
+/// module the lock cannot remove is refused here, before anything of it is deleted.
+fn keeps_state(root: &Path, name: &str) -> Result<bool, Refusal> {
+    let lock = Lock::read(root)?.unwrap_or_default();
+    let Some(locked) = lock.modules.get(name) else {
+        return Err(not_in_lock(name, &lock));
+    };
+    let module = ModuleName::parse(name)?;
+    refuse_links(root, &folder_chain(&module))?;
+    if module.role.is_some() {
+        return Ok(false);
+    }
+    let declared = locked.manifest.as_object().map_or(Ok(Vec::new()), capabilities_field).map_err(|why| unreadable(format!("{name}'s manifest: {why}")))?;
+    Ok(declared.contains(&Capability::State))
+}
+
+/// The module's states are deleted from the project's store, and the line saying so is returned. None when
+/// nothing was deleted: a store module keeps no module state, and a database without its tables holds none.
+#[cfg(feature = "wasm")]
+fn forget_module_state(project: &crate::project::Project, name: &str) -> Result<Option<String>, String> {
+    use crate::backend::StoreSpec;
+    let spec = StoreSpec::of_command(None, project, None, &crate::connect::process_env())?;
+    let opened = match &spec {
+        StoreSpec::Module { .. } => None,
+        StoreSpec::Sqlite(_) | StoreSpec::Postgres { .. } => crate::module_state::ModuleStateStore::open_to_delete(&spec)?,
+    };
+    let Some(store) = opened else { return Ok(None) };
+    let deleted = store.delete_module(name)?;
+    Ok(deleted.anything().then(|| format!("deleted the {} module states kept by {name} ({} keys)", deleted.states, deleted.keys)))
+}
+
+/// A build without WebAssembly support runs no module that keeps state.
+#[cfg(not(feature = "wasm"))]
+fn forget_module_state(_project: &crate::project::Project, _name: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 pub struct Removing<'a> {
     pub name: &'a str,
     pub out: &'a mut dyn std::io::Write,
@@ -1074,8 +1111,14 @@ pub struct Removing<'a> {
 /// A settings file that still names the module is said so, since it now runs another file.
 pub fn remove_command(project: &crate::project::Project, removing: Removing<'_>) -> Result<i32, String> {
     let Removing { name, out } = removing;
-    let removed = remove_module(&project.root, name)?;
     let mut say = |text: String| writeln!(out, "{text}").map_err(|e| e.to_string());
+    // The state goes before the module: a module added again under this name must never find this one's data.
+    if keeps_state(&project.root, name)? {
+        if let Some(deleted) = forget_module_state(project, name).map_err(|why| format!("{name}'s module state could not be deleted ({why}). Nothing was removed."))? {
+            say(deleted)?;
+        }
+    }
+    let removed = remove_module(&project.root, name)?;
     say(format!("removed {name} {} from {MODULES_DIR}/ and {LOCK_FILE}", removed.version))?;
     // The module is gone by now, so not knowing what used it is said rather than failing the command.
     let externals = match crate::externals::scan_externals(project) {

@@ -89,6 +89,7 @@ trait Rows {
     fn states(&self) -> Result<Vec<StateSummary>, String>;
     fn entries_of(&self, state_id: &str) -> Result<Vec<(String, StateEntry)>, String>;
     fn delete_state(&self, state_id: &str) -> Result<Deleted, String>;
+    fn delete_module(&self, module: &str) -> Result<Deleted, String>;
 }
 
 /// What deleting a state id removed: its keys, and its usage rows (one per
@@ -222,6 +223,11 @@ impl ModuleStateStore {
     /// Deletes the state in every module of this store's tenant.
     pub fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
         self.within(Mode::Write, |rows| rows.delete_state(state_id))
+    }
+
+    /// Deletes every state the module keeps, under every state id, in this store's tenant.
+    pub fn delete_module(&self, module: &str) -> Result<Deleted, String> {
+        self.within(Mode::Write, |rows| rows.delete_module(module))
     }
 
     fn within<T>(&self, mode: Mode, work: impl FnOnce(&dyn Rows) -> Result<T, String>) -> Result<T, String> {
@@ -534,6 +540,9 @@ impl Rows for NoRows {
     fn delete_state(&self, _: &str) -> Result<Deleted, String> {
         Ok(Deleted { keys: 0, states: 0 })
     }
+    fn delete_module(&self, _: &str) -> Result<Deleted, String> {
+        Ok(Deleted { keys: 0, states: 0 })
+    }
 }
 
 const NOTHING_TO_WRITE: &str = "this state file was opened to read only";
@@ -686,6 +695,13 @@ impl Rows for SqliteRows<'_> {
         // taking the two in the other order could deadlock with a writer.
         let states = self.db.execute("delete from module_state_usage where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
         let keys = self.db.execute("delete from module_state where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_failed)?;
+        Ok(Deleted { keys: keys as u64, states: states as u64 })
+    }
+
+    fn delete_module(&self, module: &str) -> Result<Deleted, String> {
+        // The usage rows first, for the reason `delete_state` gives.
+        let states = self.db.execute("delete from module_state_usage where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_failed)?;
+        let keys = self.db.execute("delete from module_state where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_failed)?;
         Ok(Deleted { keys: keys as u64, states: states as u64 })
     }
 }
@@ -844,6 +860,12 @@ mod pg {
             // The usage row first, as a writer takes it: the other order could deadlock with one.
             let states = self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
             let keys = self.execute("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
+            Ok(Deleted { keys, states })
+        }
+
+        fn delete_module(&self, module: &str) -> Result<Deleted, String> {
+            let states = self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])?;
+            let keys = self.execute("delete from lf.module_state where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])?;
             Ok(Deleted { keys, states })
         }
     }
@@ -1034,6 +1056,24 @@ mod tests {
         store.delete(&emptied, "k").unwrap();
         assert_eq!(store.delete_state(&emptied.state_id).unwrap(), Deleted { keys: 0, states: 1 });
         assert!(!store.delete_state(&emptied.state_id).unwrap().anything());
+
+        // Deleting a module's states reaches every state id it holds and no other module's.
+        let (kept, mine) = (at(&crate::store::uuid(), "@acme/kept"), at(&crate::store::uuid(), "@acme/mine"));
+        let mine_too = at(&crate::store::uuid(), "@acme/mine");
+        let mine_emptied = at(&crate::store::uuid(), "@acme/mine");
+        store.set(&kept, "k", "1").unwrap();
+        store.set(&mine, "a", "1").unwrap();
+        store.set(&mine, "b", "2").unwrap();
+        store.set(&mine_too, "a", "3").unwrap();
+        store.set(&mine_emptied, "a", "4").unwrap();
+        store.delete(&mine_emptied, "a").unwrap();
+        assert_eq!(store.delete_module("@acme/mine").unwrap(), Deleted { keys: 3, states: 3 });
+        assert_eq!(store.get(&mine, "a").unwrap(), None);
+        assert_eq!(store.get(&mine_too, "a").unwrap(), None);
+        assert!(store.states().unwrap().iter().all(|s| s.module != "@acme/mine"));
+        assert_eq!(store.get(&kept, "k").unwrap().as_deref(), Some("1"));
+        assert!(!store.delete_module("@acme/mine").unwrap().anything());
+        assert!(!store.delete_module("@acme/never-kept").unwrap().anything());
     }
 
     #[test]
@@ -1087,6 +1127,7 @@ mod tests {
         assert_eq!(store.delete(&a, "never").unwrap_err(), refused);
         assert_eq!(store.compare_and_set(&a, module_component::Swap { key: "k", expected: Some("1"), value: "3" }).unwrap_err(), refused);
         assert_eq!(store.delete_state(&a.state_id).unwrap_err(), refused);
+        assert_eq!(store.delete_module("@acme/keeper").unwrap_err(), refused);
         assert_eq!(store.get(&a, "k").unwrap().as_deref(), Some("1"));
     }
 
@@ -1324,6 +1365,22 @@ mod tests {
             assert_eq!(y.get(&a, "k1").unwrap().as_deref(), Some("2"));
             assert_eq!(y.get(&a, "k2").unwrap().as_deref(), Some("3"));
             assert_eq!(y.states().unwrap(), [StateSummary { state_id: a.state_id.clone(), module: a.module.clone(), keys: 2, bytes: 6 }]);
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn deleting_a_module_in_postgres_leaves_another_tenants_state_of_the_module_alone() {
+        let url = postgres_url();
+        with_tenants(&url, 2, |tenants| {
+            let (x, y) = (postgres_store(&url, &tenants[0], Limits::default()), postgres_store(&url, &tenants[1], Limits::default()));
+            let a = at(&crate::store::uuid(), "@acme/shared");
+            x.set(&a, "k1", "1").unwrap();
+            y.set(&a, "k1", "2").unwrap();
+            assert_eq!(x.delete_module("@acme/shared").unwrap(), Deleted { keys: 1, states: 1 });
+            assert!(x.states().unwrap().is_empty());
+            assert_eq!(y.get(&a, "k1").unwrap().as_deref(), Some("2"));
         });
     }
 
