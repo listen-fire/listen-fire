@@ -1,0 +1,190 @@
+{
+  "entryPoints": [
+    {
+      "typeId": "email:message",
+      "displayName": "Email",
+      "collectionName": "Emails",
+      "writable": false,
+      "readable": false,
+      "listenable": true,
+      "bounded": false,
+      "boundedBy": [
+        "Key"
+      ],
+      "addressed": true,
+      "delivery": "connection",
+      "capability": {
+        "filter": "native",
+        "supportsLimit": false
+      }
+    },
+    {
+      "typeId": "email:attachment",
+      "displayName": "Attachment",
+      "writable": false,
+      "readable": false
+    }
+  ],
+  "email": {
+    "typeId": "email:message",
+    "displayName": "Email",
+    "description": "A single inbound email message — what a listen delivers, whole: read `e.`Subject``, `e.`From``, `e.`Body`` straight off the event.",
+    "fields": [
+      {
+        "fieldId": "messageId",
+        "displayName": "Message Id",
+        "kind": "string",
+        "writable": false,
+        "required": true,
+        "description": "RFC 5322 Message-Id (or an inbound-adapter id when absent)."
+      },
+      {
+        "fieldId": "Key",
+        "displayName": "Key",
+        "kind": "owned",
+        "owned": {
+          "name": "InboxKey",
+          "allowPattern": "^[a-z0-9.!#$%&'*+/=?^_`{|}~-]*$"
+        },
+        "writable": false,
+        "required": true,
+        "capability": {
+          "filterOperators": [
+            "eq",
+            "in"
+          ]
+        },
+        "description": "The plus-suffix of the address the message was sent to (`inbox+deals@…` is `deals`), lowercased: a listen takes the keys it names (`e.Key == \"deals\"`). Mail sent to the box itself has the empty key (`e.Key == \"\"`)."
+      },
+      {
+        "fieldId": "subject",
+        "displayName": "Subject",
+        "kind": "string",
+        "writable": false,
+        "required": false,
+        "description": "The subject line."
+      },
+      {
+        "fieldId": "sender",
+        "displayName": "From",
+        "kind": "string",
+        "writable": false,
+        "required": false,
+        "description": "The \"From\" header value."
+      },
+      {
+        "fieldId": "recipient",
+        "displayName": "To",
+        "kind": "string",
+        "writable": false,
+        "required": false,
+        "description": "The primary recipient the message was routed on. Usually NOT helpful: for forwarded mail it shows the internal address the user forwarded it to (e.g. their Listen-Fire forwarding address), not the true recipient. Prefer `From` for who the message is about."
+      },
+      {
+        "fieldId": "bodyHtml",
+        "displayName": "HTML Body",
+        "kind": "string",
+        "writable": false,
+        "required": false,
+        "description": "The HTML body, when present."
+      },
+      {
+        "fieldId": "bodyText",
+        "displayName": "Plain Body",
+        "kind": "string",
+        "writable": false,
+        "required": false,
+        "description": "The plain-text body, when present."
+      },
+      {
+        "fieldId": "forwardedThrough",
+        "displayName": "Forwarded Through",
+        "kind": "string",
+        "cardinality": "many",
+        "writable": false,
+        "required": false,
+        "description": "The inboxes that forwarded the message on, from its forwarding headers (`X-Forwarded-For`, `Delivered-To` and the like), lower case. Empty when none did; the address it was finally sent to is not one."
+      },
+      {
+        "fieldId": "content",
+        "displayName": "Body",
+        "kind": "string",
+        "writable": false,
+        "required": false,
+        "description": "The normalised body — plain text, derived from HTML when only HTML arrived, or when the plain part is itself markup. Use this for \"the body\" regardless of format."
+      }
+    ],
+    "references": [
+      {
+        "fieldId": "attachments",
+        "targetTypeId": "email:attachment",
+        "cardinality": "many",
+        "direction": "outgoing",
+        "name": "Attachments",
+        "writable": false,
+        "sequenced": "document",
+        "description": "Files attached to the email (zero or more)."
+      }
+    ]
+  },
+  "attachment": {
+    "typeId": "email:attachment",
+    "displayName": "Attachment",
+    "fields": [
+      {
+        "fieldId": "name",
+        "displayName": "Name",
+        "kind": "string",
+        "writable": false,
+        "required": true
+      },
+      {
+        "fieldId": "contentType",
+        "displayName": "Content Type",
+        "kind": "string",
+        "writable": false,
+        "required": true
+      },
+      {
+        "fieldId": "size",
+        "displayName": "Size",
+        "kind": "number",
+        "writable": false,
+        "required": false
+      },
+      {
+        "fieldId": "url",
+        "displayName": "URL",
+        "kind": "string",
+        "writable": false,
+        "required": false
+      },
+      {
+        "fieldId": "data",
+        "displayName": "File",
+        "kind": "file",
+        "writable": false,
+        "required": false
+      }
+    ],
+    "references": []
+  },
+  "root": {
+    "typeId": "meta",
+    "displayName": "Email",
+    "description": "An email connection. Nothing here can be listed — an inbox is not enumerable — so the one way in is an email ARRIVING, which a listen delivers whole.",
+    "fields": [],
+    "references": [
+      {
+        "fieldId": "email:message",
+        "targetTypeId": "email:message",
+        "cardinality": "many",
+        "direction": "outgoing",
+        "name": "Emails",
+        "listenable": true,
+        "readable": false,
+        "description": "Each email arriving, under the key it was sent to — what a listen delivers, whole."
+      }
+    ]
+  }
+}

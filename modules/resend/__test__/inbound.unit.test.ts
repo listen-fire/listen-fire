@@ -1,0 +1,158 @@
+// Resend's check of a request at the module's door: a Svix signed
+// notification, its secret the connection's, then the message fetched from
+// Resend's API with the credential's key.
+
+import type { CredentialFields, ModuleCredential } from 'module-kit';
+import type { InboundCheckInput } from 'movement-engine/public/adapter';
+import { arrivalTriggerOf } from 'movement-engine/public/inbound';
+
+import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit';
+
+import { resendModule } from '../index';
+import { svixSignature } from '../svix';
+
+const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+
+const MESSAGE = { id: 'em_1', from: 'Ada <ada@example.com>', to: ['in+k@lf.test'], subject: 'Hello', text: 'Hi', message_id: '<m-1@example.com>' };
+
+function load(fields: CredentialFields = {}, message: Record<string, unknown> = MESSAGE) {
+  const calls: string[] = [];
+  const fetch: typeof globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).includes('/attachments')) return new Response(JSON.stringify({ data: [], has_more: false }));
+    return new Response(JSON.stringify(message));
+  };
+  const credential: ModuleCredential = { name: 'resend', fields: async () => fields, update: async () => {} };
+  const loaded = adapterInProcess(resendModule, {
+    tenant: 'team-1',
+    credential,
+    fetch,
+    log: silent,
+    files: refusingFiles('no files'),
+    kv: refusingKv('no kv'),
+    validateResults: true,
+  });
+  return { adapter: loaded.adapter, calls };
+}
+
+function request(input: { body: string; headers?: Record<string, string>; secret?: string; method?: string }): InboundCheckInput {
+  return {
+    request: {
+      method: input.method ?? 'POST',
+      path: '/api/public/webhook-sync/resend/mail',
+      query: '',
+      headers: input.headers ?? {},
+      body: Buffer.from(input.body, 'utf-8').toString('base64'),
+    },
+    ...(input.secret !== undefined ? { secret: input.secret } : {}),
+  };
+}
+
+const SECRET = `whsec_${Buffer.from('resend-secret').toString('base64')}`;
+
+function delivery(body: string, secret = SECRET): Record<string, string> {
+  const id = 'msg_1';
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  return { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${svixSignature({ secret, id, timestamp, body })}` };
+}
+
+const RECEIVED = JSON.stringify({ type: 'email.received', data: { email_id: 'em_1', from: 'Ada <ada@example.com>', to: ['in+k@lf.test'] } });
+
+describe('@lf/resend checks its own inbound', () => {
+  it('accepts a notification signed with the secret, fetching the message, as one email arriving on Emails under its plus-suffix', async () => {
+    const { adapter, calls } = load({ apiKey: 're_1' });
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    expect(answer.outcome).toBe('accepted');
+    if (answer.outcome !== 'accepted') return;
+    expect(answer.events).toEqual([]);
+    expect(answer.arrivals).toHaveLength(1);
+    expect(answer.arrivals?.[0]).toMatchObject({ edge: 'Emails', identity: '<m-1@example.com>', landing: { recordType: 'Email', fields: { subject: 'Hello', bodyText: 'Hi', content: 'Hi', Key: 'k' } } });
+    expect(answer.arrivals?.[0]).not.toHaveProperty('key');
+    expect(calls[0]).toBe('https://api.resend.com/emails/receiving/em_1');
+  });
+
+  it("the door names an email's sender on its arrival, and claims nothing", async () => {
+    const { adapter } = load({ apiKey: 're_1' });
+    const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+    const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+    if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+    const sent = arrivalTriggerOf({ pipelineInputId: 'inbox:triage', adapterType: 'resend', arrival, now: new Date() });
+    expect(sent.arrival).not.toHaveProperty('actor');
+    expect(arrival.landing.fields['sender']).toBe('Ada <ada@example.com>');
+    // Hosts no longer ask a module who acted (adapter protocol 2.10).
+    expect('extractActor' in adapter).toBe(false);
+    expect('getActorCandidates' in adapter).toBe(false);
+  });
+
+  it('a message says which inboxes forwarded it, from the headers Resend fetches: none when no header names one', async () => {
+    const landed = async (message: Record<string, unknown>) => {
+      const { adapter } = load({ apiKey: 're_1' }, message);
+      const answer = await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }));
+      const arrival = answer.outcome === 'accepted' ? answer.arrivals?.[0] : undefined;
+      if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
+      return arrival.landing.fields;
+    };
+    expect((await landed(MESSAGE))['forwardedThrough']).toEqual([]);
+    const forwarded = await landed({ ...MESSAGE, headers: { 'X-Forwarded-For': 'Dealflow@Portfolio.example', 'Delivered-To': 'in+k@lf.test' } });
+    expect(forwarded['forwardedThrough']).toEqual(['dealflow@portfolio.example']);
+    expect(forwarded['sender']).toBe('Ada <ada@example.com>');
+  });
+
+  it('describes Forwarded Through as a list of text', async () => {
+    const { adapter } = load();
+    const email = await adapter.describe('Email');
+    expect(email?.fields.find((field) => field.displayName === 'Forwarded Through')).toMatchObject({ fieldId: 'forwardedThrough', kind: 'string', cardinality: 'many', writable: false });
+  });
+
+  it('refuses a notification with a bad or missing signature (406, never retried), and any when no secret is set (401)', async () => {
+    const { adapter, calls } = load({ apiKey: 're_1' });
+    const forged = delivery(RECEIVED, `whsec_${Buffer.from('other').toString('base64')}`);
+    expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: forged, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
+    expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: { 'svix-id': 'msg_1' }, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
+    expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED) }))).toEqual({ outcome: 'refused', status: 401 });
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a Mailgun form post: the door checks only its own scheme', async () => {
+    const { adapter, calls } = load({ apiKey: 're_1' });
+    const form = new URLSearchParams({ sender: 'ada@example.com', recipient: 'in+k@lf.test', subject: 'Hello', timestamp: '1760000000', token: 't', signature: 's' }).toString();
+    expect(await adapter.checkInbound!(request({ body: form, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
+    expect(calls).toEqual([]);
+  });
+
+  it('accepts a notification stale or unsigned when the host replays its own capture of it, and only then', async () => {
+    const { adapter, calls } = load({ apiKey: 're_1' });
+    const stale = { 'svix-id': 'msg_1', 'svix-timestamp': String(Math.floor(Date.now() / 1000) - 86_400), 'svix-signature': 'v1,not-the-signature' };
+    const replayed = await adapter.checkInbound!({ ...request({ body: RECEIVED, headers: stale }), replayed: true });
+    expect(replayed).toMatchObject({ outcome: 'accepted', arrivals: [{ edge: 'Emails', identity: '<m-1@example.com>' }] });
+    // The message is still fetched afresh: replay skips the check, not the lookup.
+    expect(calls[0]).toBe('https://api.resend.com/emails/receiving/em_1');
+    expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: stale, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
+    expect(await adapter.checkInbound!({ ...request({ body: RECEIVED, headers: { ...stale, replayed: 'true' }, secret: SECRET }), replayed: false })).toEqual({ outcome: 'refused', status: 406 });
+  });
+
+  it('acknowledges an event that is not mail arriving, running nothing', async () => {
+    const { adapter, calls } = load({ apiKey: 're_1' });
+    const body = JSON.stringify({ type: 'email.delivered', data: {} });
+    expect(await adapter.checkInbound!(request({ body, headers: delivery(body), secret: SECRET }))).toEqual({ outcome: 'accepted', events: [] });
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses mail arriving with no email id (406)', async () => {
+    const { adapter, calls } = load({ apiKey: 're_1' });
+    const body = JSON.stringify({ type: 'email.received', data: {} });
+    expect(await adapter.checkInbound!(request({ body, headers: delivery(body), secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
+    expect(calls).toEqual([]);
+  });
+
+  it('fails a verified notification it cannot fetch for want of a key, so the host answers 500 and Resend retries', async () => {
+    const { adapter, calls } = load({});
+    await expect(adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED), secret: SECRET }))).rejects.toThrow(/no Resend API key/);
+    expect(calls).toEqual([]);
+  });
+
+  it('takes no GET', async () => {
+    const { adapter } = load();
+    expect(await adapter.checkInbound!(request({ body: '', method: 'GET', secret: SECRET }))).toEqual({ outcome: 'refused', status: 405 });
+  });
+});
