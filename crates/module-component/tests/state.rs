@@ -172,10 +172,10 @@ fn two_calls_at_once_each_reach_only_their_own_state() {
         let (one, two) = (caller("one"), caller("two"));
         assert_eq!(one.await.unwrap().unwrap(), r#"ok|ok:"value of one""#);
         assert_eq!(two.await.unwrap().unwrap(), r#"ok|ok:"value of two""#);
-        assert_eq!(
-            store.held(),
-            vec![("one".into(), "k".into(), r#""value of one""#.into()), ("two".into(), "k".into(), r#""value of two""#.into())]
-        );
+        // Which of two calls at once writes first is not fixed, so the order they were kept in is not compared.
+        let mut held = store.held();
+        held.sort();
+        assert_eq!(held, vec![("one".into(), "k".into(), r#""value of one""#.into()), ("two".into(), "k".into(), r#""value of two""#.into())]);
     });
 }
 
