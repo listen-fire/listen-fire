@@ -109,7 +109,7 @@ import {
   type SlackUserRecord,
 } from './read_graph';
 import { SLACK_ADAPTER_TYPE } from './types';
-import { uniformWalk } from 'module-kit/adapter/hop';
+import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
 
 /**
  * What the adapter reaches Slack and the host through. The host decides
@@ -172,6 +172,9 @@ export const SLACK_REACTION_EDGE_NAMES = {
 /** Safety bound on cursor pagination of `conversations.list` — 50 pages ×
  *  1000 = up to 50k channels before we stop and log the truncation. */
 const MAX_CONVERSATION_PAGES = 50;
+
+/** A field's value, held on the position or still to ask Slack for. */
+type FieldReading = { value: unknown } | { ask: () => Promise<unknown> };
 
 /** The shape of `conversations.list` this adapter depends on — the channels
  *  page plus the cursor that drives pagination (`response_metadata.next_cursor`). */
@@ -1045,7 +1048,40 @@ export class SlackAdapter extends BaseAdapter {
         `SlackAdapter.getFieldValue received a position from a different adapter ('${input.position.adapterType}').`,
       );
     }
+    const reading = await this.fieldReading(input);
+    return 'ask' in reading ? reading.ask() : reading.value;
+  }
 
+  /**
+   * What a record's list answer carries for each field the request names: the
+   * value `getFieldValue` would answer, for every field read off data the
+   * position holds. A field whose reader asks Slack is left out, and so is one
+   * the reader refuses (a name the program reads only on another branch): the
+   * engine asks, and the refusal, if the read is real, is `getFieldValue`'s.
+   */
+  private async relatedWithHeldFields(input: GetRelatedInput, related: RelatedResult[]): Promise<RelatedResult[]> {
+    const asked = input.fields;
+    if (asked === undefined || asked.length === 0) return related;
+    const answered: RelatedResult[] = [];
+    for (const item of related) {
+      const held: Record<string, HeldValue> = {};
+      for (const fieldId of asked) {
+        held[fieldId] = await this.fieldReading({ position: item.position, fieldId }).then(
+          (reading) => ('ask' in reading ? undefined : { value: reading.value }),
+          () => undefined,
+        );
+      }
+      answered.push({ ...item, ...relatedWithFields(item.position, { asked, held: (fieldId) => held[fieldId] }) });
+    }
+    return answered;
+  }
+
+  /**
+   * A field's value: the one `getFieldValue` answers, held (read off the
+   * position's own data) or still to ask Slack for. One reader serves both
+   * `getFieldValue` and the list answer, so the two cannot differ.
+   */
+  private async fieldReading(input: GetFieldValueInput): Promise<FieldReading> {
     const payload = positionData(input.position);
     // A TYPED position needs exactly its own type described — whichever branch
     // wins reads a field of it.
@@ -1089,9 +1125,9 @@ export class SlackAdapter extends BaseAdapter {
       // `msg-[:Files]->.\`File\`` evaluates so file bytes reach extraction /
       // carry-forward.
       if (fileFieldId === 'data') {
-        return this.slackFileRef(payload as SlackFileRecord | null);
+        return { ask: async () => this.slackFileRef(payload as SlackFileRecord | null) };
       }
-      return readSlackFileField(payload as SlackFileRecord | null, fileFieldId);
+      return { value: readSlackFileField(payload as SlackFileRecord | null, fileFieldId) };
     }
 
     // Channel / user positions (the read graph) — stamped with the natural
@@ -1101,14 +1137,14 @@ export class SlackAdapter extends BaseAdapter {
         naturalName(resolver.naturalTypeName(SLACK_CHANNEL_TYPE_ID)),
         naturalName(input.fieldId),
       );
-      return readChannelField(payload as SlackChannelRecord | null, fieldId);
+      return { value: readChannelField(payload as SlackChannelRecord | null, fieldId) };
     }
     if (this.isRecordOfType(input.position.recordType, SLACK_USER_TYPE_ID, resolver)) {
       const fieldId = resolver.fieldId(
         naturalName(resolver.naturalTypeName(SLACK_USER_TYPE_ID)),
         naturalName(input.fieldId),
       );
-      return readUserField(payload as SlackUserRecord | null, fieldId);
+      return { value: readUserField(payload as SlackUserRecord | null, fieldId) };
     }
 
     // A slack:reaction position. `data` is the inner `reaction_added` event —
@@ -1123,17 +1159,17 @@ export class SlackAdapter extends BaseAdapter {
       const reaction = (payload ?? {}) as SlackReactionData;
       switch (fieldId) {
         case 'emoji':
-          return reaction.reaction ?? null;
+          return { value: reaction.reaction ?? null };
         case 'channel':
-          return reaction.item?.channel ?? null;
+          return { value: reaction.item?.channel ?? null };
         case 'reactor':
-          return reaction.user ?? null;
+          return { value: reaction.user ?? null };
         case SLACK_MESSAGE_FIELDS.userEmail:
-          return reaction.user === undefined ? null : ((await this.userEmail(reaction.user))?.email ?? null);
+          return { ask: async () => (reaction.user === undefined ? null : ((await this.userEmail(reaction.user))?.email ?? null)) };
         case SLACK_MESSAGE_FIELDS.sentByThisApp:
-          return this.sentByThisApp(reaction);
+          return { ask: async () => this.sentByThisApp(reaction) };
         default:
-          return null;
+          return { value: null };
       }
     }
 
@@ -1148,13 +1184,15 @@ export class SlackAdapter extends BaseAdapter {
       const press = (payload ?? {}) as Partial<SlackInteractionData>;
       switch (fieldId) {
         case SLACK_INTERACTION_FIELDS.id:
-          return press.id ?? null;
+          return { value: press.id ?? null };
         case SLACK_INTERACTION_FIELDS.at:
-          return isoInstantFromSlackTs(press.at ?? undefined);
-        case SLACK_INTERACTION_FIELDS.pressedByEmail:
-          return press.user?.id === undefined ? null : ((await this.userEmail(press.user.id))?.email ?? null);
+          return { value: isoInstantFromSlackTs(press.at ?? undefined) };
+        case SLACK_INTERACTION_FIELDS.pressedByEmail: {
+          const userId = press.user?.id;
+          return { ask: async () => (userId === undefined ? null : ((await this.userEmail(userId))?.email ?? null)) };
+        }
         default:
-          return null;
+          return { value: null };
       }
     }
     if (this.isRecordOfType(input.position.recordType, SLACK_ACTION_TYPE_ID, resolver)) {
@@ -1165,11 +1203,11 @@ export class SlackAdapter extends BaseAdapter {
       const action = (payload ?? {}) as Partial<SlackActionData>;
       switch (fieldId) {
         case SLACK_ACTION_FIELDS.value:
-          return action.value ?? null;
+          return { value: action.value ?? null };
         case SLACK_ACTION_FIELDS.text:
-          return action.text ?? null;
+          return { value: action.text ?? null };
         default:
-          return null;
+          return { value: null };
       }
     }
 
@@ -1185,27 +1223,27 @@ export class SlackAdapter extends BaseAdapter {
     switch (fieldId) {
       case SLACK_MESSAGE_FIELDS.id: {
         const recordId = positionRecordId(input.position);
-        if (recordId !== undefined && recordId.includes(':')) return recordId;
-        return data.channel !== undefined && data.ts !== undefined ? slackMessageKey(data.channel, data.ts) : null;
+        if (recordId !== undefined && recordId.includes(':')) return { value: recordId };
+        return { value: data.channel !== undefined && data.ts !== undefined ? slackMessageKey(data.channel, data.ts) : null };
       }
       case SLACK_MESSAGE_FIELDS.topic:
-        return slackTopicOfBlocks(data.blocks);
+        return { value: slackTopicOfBlocks(data.blocks) };
       case SLACK_MESSAGE_FIELDS.mentionsApp:
-        return slackMentionsApp(data, await this.botUserId());
+        return { ask: async () => slackMentionsApp(data, await this.botUserId()) };
       case SLACK_MESSAGE_FIELDS.text:
-        return data.text ?? null;
+        return { value: data.text ?? null };
       case SLACK_MESSAGE_FIELDS.user:
-        return data.user ?? null;
+        return { value: data.user ?? null };
       case SLACK_MESSAGE_FIELDS.userEmail:
-        return data.user === undefined ? null : ((await this.userEmail(data.user))?.email ?? null);
+        return { ask: async () => (data.user === undefined ? null : ((await this.userEmail(data.user))?.email ?? null)) };
       case SLACK_MESSAGE_FIELDS.sentByThisApp:
-        return this.sentByThisApp(data);
+        return { ask: async () => this.sentByThisApp(data) };
       case SLACK_MESSAGE_FIELDS.channel:
-        return data.channel ?? null;
+        return { value: data.channel ?? null };
       case SLACK_MESSAGE_FIELDS.timestamp:
-        return isoInstantFromSlackTs(data.ts);
+        return { value: isoInstantFromSlackTs(data.ts) };
       default:
-        return null;
+        return { value: null };
     }
   }
 
@@ -1221,6 +1259,10 @@ export class SlackAdapter extends BaseAdapter {
   // position the composition materialiser starts from.
 
   async getRelated(input: GetRelatedInput): Promise<RelatedResult[]> {
+    return this.relatedWithHeldFields(input, await this.relatedRecords(input));
+  }
+
+  private async relatedRecords(input: GetRelatedInput): Promise<RelatedResult[]> {
     if (input.direction !== 'outgoing') {
       throw new Error(
         `SlackAdapter.getRelated only supports outgoing direction (incoming traversal isn't supported by Slack's webhook contract).`,

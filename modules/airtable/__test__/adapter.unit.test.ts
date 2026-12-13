@@ -835,6 +835,35 @@ describe('AirtableAdapter.getRelated', () => {
   });
 });
 
+describe('AirtableAdapter.getRelated with fields named', () => {
+  it('sends each named field with each record, the value getFieldValue answers, null for an empty one', async () => {
+    const { adapter } = makeAdapter({
+      records: [
+        { id: 'recAlice', fields: { 'Full Name': 'Alice' } },
+        { id: 'recBob', fields: {} },
+      ],
+    });
+    const position = makeStablePosition({ adapterType: 'airtable', recordType: DEALS_TYPE, recordId: 'recDeal1', data: { Owner: ['recAlice', 'recBob'] } });
+    const results = await adapter.getRelated({ position, fieldId: 'Owner', direction: 'outgoing', fields: ['Full Name', 'Id', 'Nickname'] });
+    expect(results).toHaveLength(2);
+    for (const result of results) {
+      expect(Object.keys(result.fields ?? {}).sort()).toEqual(['Full Name', 'Id', 'Nickname']);
+      for (const [fieldId, value] of Object.entries(result.fields ?? {})) {
+        await expect(adapter.getFieldValue({ position: result.position, fieldId })).resolves.toEqual(value);
+      }
+    }
+    expect(results.map((r) => r.fields?.['Full Name'])).toEqual(['Alice', null]);
+    expect(results.map((r) => r.fields?.Id)).toEqual(['recAlice', 'recBob']);
+  });
+
+  it('sends none when the request names none', async () => {
+    const { adapter } = makeAdapter({ records: [{ id: 'recAlice', fields: { 'Full Name': 'Alice' } }] });
+    const position = makeStablePosition({ adapterType: 'airtable', recordType: DEALS_TYPE, recordId: 'recDeal1', data: { Owner: ['recAlice'] } });
+    const results = await adapter.getRelated({ position, fieldId: 'Owner', direction: 'outgoing' });
+    expect(results[0]).not.toHaveProperty('fields');
+  });
+});
+
 // The event node and the row are DIFFERENT NODES. This adapter used to seed the
 // row AS the event, which is why a movement could declare `<at-[:`Deals`]->>` and
 // have nothing check it. The `record` edge is what un-conflates them.

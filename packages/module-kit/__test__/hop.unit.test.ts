@@ -6,7 +6,7 @@
 // disagree about what an edge promises — and, worse, sixteen places to edit
 // when the lookahead is scaled back to a stub.
 
-import { uniformWalk, hydrateTargets } from '../adapter/hop';
+import { uniformWalk, hydrateTargets, relatedWithFields } from '../adapter/hop';
 import { stubTargetOf, type DescribedTargetNode, type EdgeTargetNode } from 'engine-contracts';
 
 /** Narrow to a described target, failing loudly if it turned out to be a stub.
@@ -197,5 +197,37 @@ describe('uniformWalk', () => {
     // the lookahead is simply absent, which is the honest report.
     expect(hop!.targetPositions?.ghost?.recordType).toBe('demo:ghost');
     expect(hop!.targetNodes).toBeUndefined();
+  });
+});
+
+describe('relatedWithFields: a record answered with the values the request named', () => {
+  const position = makeUnstablePosition({ adapterType: 'demo', recordType: 'Thing', data: { Name: 'alerts', Topic: null } });
+  const held = (data: Record<string, unknown>) => (fieldId: string) => (fieldId in data ? { value: data[fieldId] } : undefined);
+
+  it('carries each asked field the module holds', () => {
+    expect(relatedWithFields(position, { asked: ['Name', 'Topic'], held: held({ Name: 'alerts', Topic: 'pages' }) })).toEqual({
+      position,
+      fields: { Name: 'alerts', Topic: 'pages' },
+    });
+  });
+
+  it('leaves out an asked field the module does not hold, so the engine asks for it', () => {
+    expect(relatedWithFields(position, { asked: ['Name', 'Email'], held: held({ Name: 'alerts' }) })).toEqual({ position, fields: { Name: 'alerts' } });
+  });
+
+  it('adds no member when nothing was asked, and never consults the module', () => {
+    const consulted = jest.fn();
+    expect(relatedWithFields(position, { asked: undefined, held: consulted })).toEqual({ position });
+    expect(relatedWithFields(position, { asked: [], held: consulted })).toEqual({ position });
+    expect(consulted).not.toHaveBeenCalled();
+    expect(relatedWithFields(position, { asked: undefined, held: consulted })).not.toHaveProperty('fields');
+  });
+
+  it('answers null for an empty held field, which says the field is empty', () => {
+    expect(relatedWithFields(position, { asked: ['Topic'], held: held({ Topic: null }) })).toEqual({ position, fields: { Topic: null } });
+  });
+
+  it('adds no member when the module holds none of what was asked', () => {
+    expect(relatedWithFields(position, { asked: ['Email'], held: held({}) })).toEqual({ position });
   });
 });
