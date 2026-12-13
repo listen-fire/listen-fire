@@ -39,7 +39,7 @@ export function exampleText(example: FrontExample): string {
   return example.file;
 }
 
-const PRELUDE = `inbox = connect \`@lf/email\`
+const PRELUDE = `inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 chat  = connect \`@lf/slack\` using team_chat
 `;

@@ -8,7 +8,7 @@ import type { HandbookSection } from 'engine-contracts';
 
 const INTAKE = `
 import { \`@lf/jev\` as jev } from plugins
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Sort Inbound\`(m: <inbox-[:Emails]->>) {

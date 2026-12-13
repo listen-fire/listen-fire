@@ -364,7 +364,7 @@ To clear it, keep the function taking what the waiting runs will hand it until t
       construct: 'a function writes a message, waits on a reply raced against a sleep, then writes with a value read before the wait',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme_main
 team  = connect \`@lf/slack\` using team_workspace
 
@@ -392,7 +392,7 @@ listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Ask
       construct: 'a function waits on a reply raced against a sleep, then fires the next function with a record and the answer',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme_main
 team  = connect \`@lf/slack\` using team_workspace
 
@@ -422,7 +422,7 @@ listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Ask
       construct: 'write an ask along a Check family edge, deliver its Url, and await its Response inside a race arm; the timeout is a null test on the slot',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 team  = connect \`@lf/slack\` using team_workspace
 crm   = connect \`@lf/attio\` using acme_main
 asks  = connect \`@lf/ask\`

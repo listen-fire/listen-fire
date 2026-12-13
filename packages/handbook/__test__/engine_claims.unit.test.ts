@@ -44,7 +44,7 @@ describe('the handbook\'s engine claims — lockstep with the Rust engine', () =
   });
 
   it('the captured fixture covers every adapter the chapters construct', () => {
-    for (const adapter of ['email', 'attio', 'slack', 'manual', 'cron']) {
+    for (const adapter of ['resend', 'attio', 'slack', 'manual', 'cron']) {
       expect(CAPTURED_ADAPTERS).toContain(adapter);
     }
   });

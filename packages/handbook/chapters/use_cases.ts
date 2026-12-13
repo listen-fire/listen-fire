@@ -71,7 +71,7 @@ Everything after the extraction is the ordinary shape: each founder written alon
       status: 'runs',
       probe: `
 import { vcUrlRetrieval } from plugins
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 node Company: "each company this message is about — the one being pitched for investment, not competitors or customers named in passing" {

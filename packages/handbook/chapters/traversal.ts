@@ -202,7 +202,7 @@ listen to manual-[:Invocations]-> fire \`Recent\`
       construct: 'a block returning a record — the returned handles counted and walked after it',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 team  = connect \`@lf/slack\` using team_workspace
 
@@ -228,7 +228,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'the record-order rules — only for a lookup, Text.join over an ordered relationship, LIMIT on a sequenced one',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 team  = connect \`@lf/slack\` using team_workspace
 
@@ -249,7 +249,7 @@ function \`Digest\`(m: <inbox-[:Emails]->>) {
       construct: 'a block returning a value — every iteration collected as a list',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 team  = connect \`@lf/slack\` using team_workspace
 
 function \`Name Them\`(m: <inbox-[:Emails]->>) {

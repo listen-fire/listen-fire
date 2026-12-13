@@ -12,9 +12,9 @@
         "capturedAt": "2026-11-13",
         "via": "lf catalog over a project connecting the real @lf/slack module against fake-channels: the whole slack entry (the fake's workspace names its channels); 0.16: the claim fields User Email, Sent By This App and Pressed By Email; 2026-12-13: expectedRecords on Channels and Users, written in by hand as the projection carries the module's entry points"
       },
-      "email, cron, manual": {
+      "resend, cron, manual": {
         "capturedAt": "2026-10-31",
-        "via": "lf catalog over a project connecting the real @lf/email module, with the cron and manual units (0.13: each listens on its edge, Emails, Ticks and Invocations; their settings vocabulary and event positions are gone); the platform capture's fields the local projection lacks are kept"
+        "via": "lf catalog over a project connecting the real @lf/email module, with the cron and manual units (0.13: each listens on its edge, Emails, Ticks and Invocations; their settings vocabulary and event positions are gone); the platform capture's fields the local projection lacks are kept; 2026-12-13: the email entry renamed resend when @lf/email split into @lf/resend and @lf/mailgun, whose Email, Emails and Attachments are the same (modules/resend/__test__/description.fixture.json), its InboxKey owned by resend, and its connection takes a credential (constructionArgs), as lf catalog over a project connecting @lf/resend says"
       },
       "attio": {
         "capturedAt": "2026-11-01",
@@ -35,8 +35,14 @@
     }
   },
   "specs": {
-    "email": {
-      "constructionArgs": [],
+    "resend": {
+      "constructionArgs": [
+        {
+          "name": "credentials",
+          "kind": "credential",
+          "required": true
+        }
+      ],
       "canFire": true,
       "listenSettingsBecome": {
         "path": [
@@ -449,7 +455,7 @@
     }
   },
   "schemas": {
-    "email": {
+    "resend": {
       "positions": {
         "Email": {
           "properties": {
@@ -463,7 +469,7 @@
             "Key": {
               "kind": "owned",
               "name": "InboxKey",
-              "owner": "email",
+              "owner": "resend",
               "allowPattern": "^[a-z0-9.!#$%&'*+/=?^_`{|}~-]*$"
             }
           },

@@ -284,7 +284,7 @@ listen to manual-[:Invocations]-> fire \`Close\`
       construct: 'bare-handle link statements between written handles',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -298,7 +298,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'match statements (find by identity, guarded), then link',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -315,7 +315,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'match then guarded link, with unique by',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -332,7 +332,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: "a WHERE on a match target's hop, narrowing which existing records may be matched",
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -350,7 +350,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'named match with a guard, FUZZY and two OR-ed identity clauses',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -370,7 +370,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'tuple-path multi-parent writes',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -387,7 +387,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: "the '?:' set-if-empty field marker",
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -403,7 +403,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: "the '+:' / '+?:' append field markers (multi-value merge)",
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -451,7 +451,7 @@ listen to manual-[:Invocations]-> fire \`Enrich\`
       construct: 'unlink statements between written handles',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -465,7 +465,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'delete statements over written handles',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {

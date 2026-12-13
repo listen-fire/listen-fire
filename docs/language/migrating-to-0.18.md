@@ -97,6 +97,72 @@ The module no longer uses `@slack/web-api`; every call is a form POST through th
 - The calls for a delivery's lookups keep their rules: a time limit, no retries unless `lookup_retries` says so (a retry follows any status other than 200 or 429, as before), a rate limit fails at once, and a failure is remembered for `lookup_failure_cache_ms`.
 - The text of an error that is not Slack's own may differ from the library's.
 
+## Email is one module per provider
+
+0.18 removes the `@lf/email` module. Mail received through Resend comes from `@lf/resend`, and mail received through Mailgun from `@lf/mailgun`.
+
+### What a program writes now
+
+A program connects the module of its provider. Nothing else in it changes:
+
+- The `Emails` edge, and a listen's `WHERE e.Key == "…"`, keep their meaning.
+- The `Email` record keeps its fields: `Message Id`, `Key`, `Subject`, `From`, `To`, `HTML Body`, `Plain Body`, `Body` and `Forwarded Through`.
+- The `Attachments` edge and the `Attachment` record keep their names and fields.
+
+Before:
+
+```
+inbox = connect `@lf/email`
+```
+
+After, for mail received through Resend:
+
+```
+inbox = connect `@lf/resend` using mail
+```
+
+After, for mail received through Mailgun:
+
+```
+inbox = connect `@lf/mailgun`
+```
+
+`mail` is the name of the Resend credential. Resend's webhook carries only a message's id, so the module fetches each message with the credential's API key. Mailgun posts the whole message, so receiving needs no credential.
+
+A program that still names `@lf/email` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the change above.
+
+### Connecting the module again
+
+The project's `email` connection and its credential do not carry over. For Resend:
+
+```
+listen-fire add @lf/resend
+listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
+listen-fire credential add --module resend mail
+```
+
+The credential asks for `apiKey`, a Resend API key, and `baseUrl`, left empty for Resend's own API.
+
+For Mailgun:
+
+```
+listen-fire add @lf/mailgun
+listen-fire connect @lf/mailgun --webhook-secret <your HTTP webhook signing key>
+listen-fire credential add --module mailgun mail
+```
+
+The Mailgun credential is for attachments. It asks for `apiKey` and `sendingDomain`, the domain the mail is received on. Leave both empty when the program reads no attachments, and skip the last command.
+
+Then point the provider at the new connection: the webhook in Resend, or the route in Mailgun, sends to the address `listen-fire serve` prints for it.
+
+A project that received mail from both providers at one door now has two connections, each with its own door and secret. Each module refuses a request signed by the other provider.
+
+### What else changes
+
+- Neither module reads the process environment. A deployment that set `INBOUND_EMAIL_ADDRESS`, `RESEND_API_KEY`, `MAILGUN_API_KEY`, `MAILGUN_SENDING_DOMAIN` or `OUTBOUND_EMAIL_FROM` for email puts the keys in the connection's credential and its webhook secret instead.
+- The code that sent mail is removed. No program could call it.
+- Runs and deliveries kept under `email` are not moved. An attachment that a kept run holds is not fetched by the new module. Mail that arrives after the change is not affected.
+
 ## Telegram without linked identities
 
 0.18 removes the linked identities from the Telegram module. A direct message is now written to a chat id.

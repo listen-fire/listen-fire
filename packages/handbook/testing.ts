@@ -17,7 +17,7 @@
 //
 // The modules built in this repository are captured from themselves instead:
 // `lf catalog` over a project connecting the real module, against its fake
-// where it has one (github, slack, telegram, whatsapp, system, email,
+// where it has one (github, slack, telegram, whatsapp, system, resend,
 // cron, manual, and attio's changes). The fixture's `capturedFrom.supplements`
 // records each, and what of the platform capture an entry keeps.
 //
@@ -71,6 +71,7 @@ const CREDENTIAL_ADAPTERS: Record<string, string> = {
   acme_slack: 'slack',
   team_chat: 'slack',
   team_mail: 'gmail',
+  mail: 'resend',
   team_workspace: 'slack',
   team_telegram: 'telegram',
   team_whatsapp: 'whatsapp',
@@ -85,7 +86,7 @@ const CREDENTIAL_ADAPTERS: Record<string, string> = {
  * and come from no package.
  */
 const CAPTURED_PACKAGES: Record<string, string> = {
-  email: '@lf/email',
+  resend: '@lf/resend',
   attio: '@lf/attio',
   slack: '@lf/slack',
   ask: '@lf/ask',

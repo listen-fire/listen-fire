@@ -359,7 +359,7 @@ listen as "Open issues by author and repo" to cron-[k:Ticks WHERE k.Schedule == 
       status: 'runs',
       probe: `
 import { \`@lf/pdf\` as pdf } from plugins
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Attachment Report\`(m: <inbox-[:Emails]->>) {
@@ -382,7 +382,7 @@ function \`Attachment Report\`(m: <inbox-[:Emails]->>) {
       construct: 'all over closures, run at once (independent writes, concurrent, no binding)',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -409,7 +409,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       status: 'runs',
       probe: `
 import { vcUrlRetrieval } from plugins
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 node Company: "each company this message is about" {

@@ -10,7 +10,7 @@ Use \`listen\` to say when an automation runs. Everything that starts a run — 
 ### listen
 
 \`\`\`
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> fire Intake {
@@ -115,13 +115,13 @@ A claim can be missing (a bot, a member with no address), so test it for null be
 
 ### inbound-mail
 
-\`\`connect \`@lf/email\` \`\` is inbound mail. Which carrier delivers it is a setting of the deployment, not a choice an automation makes.`,
+\`\`connect \`@lf/resend\` \`\` is inbound mail received through Resend. \`\`connect \`@lf/mailgun\` \`\` gives the same \`Emails\` edge for mail received through Mailgun.`,
   engineClaims: [
     {
       construct: 'fire Name { … } on a listen: the function it declares runs once per arrival, the last hop\'s alias typed by what lands',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 listen as "Deal intake" to inbox-[e:Emails WHERE e.Key == "deals"]-> fire Intake {
@@ -175,7 +175,7 @@ listen to slack-[ch:Channels WHERE ch.Name == "dealflow"]->-[m:Messages WHERE Te
       construct: 'listen as "…" — two aliased lanes on one channel firing one movement',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {

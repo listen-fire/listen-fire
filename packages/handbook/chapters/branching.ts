@@ -179,7 +179,7 @@ function \`Announce\`(evt: <crm-[:CompanyChange]->>) {
       construct: 'standalone fail() statement (a guard that fails the run)',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -194,7 +194,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: "'else if' chains",
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {

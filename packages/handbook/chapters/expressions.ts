@@ -288,7 +288,7 @@ pieces = Text.chunks(text ?? "", { size: 40000, overlap: 2000 })
       construct: 'a file-scope table of dict-literal rows, map + Text.join inside the function body, List.keyBy as a lookup',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 roster = [
@@ -338,7 +338,7 @@ listen to manual-[:Invocations]-> fire \`Roster\`
       construct: 'exists() tests, including hop WHERE filters',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -352,7 +352,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: '?? and the built-in function helpers',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -367,7 +367,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'integration-provided functions as write-field values',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 chat  = connect \`@lf/slack\` using acme_slack
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -384,7 +384,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       status: 'pending',
       flag: "non-built-in function calls",
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
   announcement = SLACK_MESSAGE("Announce this email", m.Subject)
@@ -396,7 +396,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'namespace functions (Currency, Date, Text, Number), Number.parse, DateTime.parse and @current_date',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -422,7 +422,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'Date.today(zone) + DateTime.at(date, time, zone) — a zone-anchored window',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -442,7 +442,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       status: 'runs',
       probe: `
 import { \`@lf/pdf\` as pdf } from plugins
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -460,7 +460,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: 'ambient values (@current_date)',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -511,7 +511,7 @@ function \`Cut A Document\`(go: <manual-[:Invocation]->>) {
       construct: 'closures — expression bodies, a closure bound to a name and called, calls nested in expressions with short-circuiting',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Summarise\`(m: <inbox-[:Emails]->>) {
@@ -536,7 +536,7 @@ function \`Summarise\`(m: <inbox-[:Emails]->>) {
       construct: 'map and filter with a settings record — onError, concurrency, initialConcurrency',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Tidy\`(m: <inbox-[:Emails]->>) {
@@ -553,7 +553,7 @@ function \`Tidy\`(m: <inbox-[:Emails]->>) {
       construct: 'dict literals — spread of a dict and of a record, later keys winning, read with a dot',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 node Company: "each company named in this message" {
@@ -588,7 +588,7 @@ function \`Merge\`(m: <inbox-[:Emails]->>) {
       construct: 'list literals — spread of a list, spread of a walk read for a field, tuple indexing and tuples read as a list of a union',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Gather\`(m: <inbox-[:Emails]->>, n: <number>) {

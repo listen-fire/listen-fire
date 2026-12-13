@@ -20,7 +20,7 @@ export const builtins: Chapter = {
       construct: 'text and number helpers (Text.trim/lower/upper/length/split/concat, Number.abs/round/floor/ceil/parse/toText, List.compact, == null)',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -41,7 +41,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
       construct: '?? and exists (including a walk WHERE form)',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -189,7 +189,7 @@ listen to manual-[:Invocations]-> fire \`Cut A Document\`
       construct: 'namespace members: Currency.*, Date.*, DateTime.at/toIso, Text.regexExtract/slug, Url.host, Number.format',
       status: 'runs',
       probe: `
-inbox = connect \`@lf/email\`
+inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {

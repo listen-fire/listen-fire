@@ -1558,13 +1558,12 @@ that needs a handshake answered (Meta's verification `GET`), is checked by the
 module itself. The manifest says so, and lists `checkInbound`:
 
 ```json
-"inbound": { "providerKey": "email", "scheme": "module" }
+"inbound": { "providerKey": "mailgun", "scheme": "module" }
 ```
 
 - No `signatureHeaders` and no `intercepts`. `secretIssuedBy` and
   `captureHeaders` are as above: a replayed request carries only the headers
-  `captureHeaders` names (`@lf/email` names `svix-id`, which tells Resend from
-  Mailgun), never its signature.
+  `captureHeaders` names, never its signature.
 - The door takes `POST` and `GET` for it (only `POST` for a declared scheme).
 - The host hands each request to `checkInbound`, as it arrived, and sends what
   the module answers. It verifies nothing itself, and does not call
@@ -1574,7 +1573,7 @@ module itself. The manifest says so, and lists `checkInbound`:
 {
   "request": {
     "method": "POST",
-    "path": "/api/public/webhook-sync/email/mail",
+    "path": "/api/public/webhook-sync/mailgun/mail",
     "query": "",
     "headers": { "content-type": "application/x-www-form-urlencoded" },
     "body": "c2VuZGVyPWFkYSU0MGV4YW1wbGUuY29tJi4uLg=="
@@ -2054,7 +2053,7 @@ A file ref anywhere else is data to Listen-Fire, whatever keys it carries.
 
   ```json
   { "__brand": "FileRef", "name": "deck.pdf", "contentType": "application/pdf",
-    "source": { "ownerAdapterType": "email", "handle": "…" },
+    "source": { "ownerAdapterType": "mailgun", "handle": "…" },
     "url": "https://listen-fire.example/api/files/blob/abc123" }
   ```
 

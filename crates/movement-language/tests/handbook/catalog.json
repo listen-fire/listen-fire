@@ -1,9 +1,15 @@
 {
   "contractVersion": 3,
   "adapters": {
-    "email": {
+    "resend": {
       "canFire": true,
-      "constructionArgs": [],
+      "constructionArgs": [
+        {
+          "name": "credentials",
+          "kind": "credential",
+          "required": true
+        }
+      ],
       "listenSettingsBecome": {
         "path": [
           "Emails"
@@ -22,9 +28,9 @@
           }
         }
       },
-      "package": "@lf/email",
+      "package": "@lf/resend",
       "schemas": {
-        "": {
+        "mail": {
           "positions": {
             "Email": {
               "properties": {
@@ -38,7 +44,7 @@
                 "Key": {
                   "kind": "owned",
                   "name": "InboxKey",
-                  "owner": "email",
+                  "owner": "resend",
                   "allowPattern": "^[a-z0-9.!#$%&'*+/=?^_`{|}~-]*$"
                 }
               },
@@ -8649,6 +8655,11 @@
     "team_mail": {
       "adapters": [
         "gmail"
+      ]
+    },
+    "mail": {
+      "adapters": [
+        "resend"
       ]
     },
     "team_workspace": {

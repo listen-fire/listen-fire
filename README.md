@@ -161,7 +161,8 @@ The ready-made modules in this repository today, each a starting point rather th
 | module | system |
 |---|---|
 | `slack` | Slack |
-| `email` | inbound and outbound email |
+| `resend` | inbound email received through Resend |
+| `mailgun` | inbound email received through Mailgun |
 | `gmail` | one Gmail mailbox, read and written as itself |
 | `whatsapp` | WhatsApp, via the Meta Cloud API |
 | `telegram` | Telegram, via the Bot API |

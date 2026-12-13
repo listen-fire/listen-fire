@@ -14,7 +14,7 @@ import { fetchUrl } from plugins              # functions the platform ships, ca
 import { \`Log Lead\`, Lead } from "lib/intake"  # exported declarations, by file path
 import { \`Files Out\` as send } from "lib/out"  # rename on import with: as
 
-inbox = connect \`@lf/email\`                          # a system by its name; no credential
+inbox = connect \`@lf/resend\` using mail              # a system by its name
 crm   = connect \`@lf/attio\` using acme_main          # with a stored connection, by its saved name
 crm   = connect \`@lf/attio\` using acme_main { dryRun: true }   # dryRun is universal
 
