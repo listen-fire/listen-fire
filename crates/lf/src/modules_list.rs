@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::http_out::{sent, Failure, Outgoing};
 use crate::installed::{shown, Refusal};
+use crate::module_name::ModuleName;
 use crate::module_source::{fits, is_digest, is_this_machine, Address, Range};
 
 /// Where the list is read unless `LF_MODULES_LIST` says otherwise.
@@ -74,6 +75,7 @@ fn checked_base(text: &str) -> Result<String, Refusal> {
 /// What the list says about one module: the fields the program reads. Every other field is ignored.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Listing {
+    /// The written form the entry was read for.
     pub name: String,
     pub address: Address,
     pub hosts: Vec<String>,
@@ -109,15 +111,21 @@ impl Purpose<'_> {
 
 /// Where an entry was read, and why.
 struct EntryAt<'a> {
-    name: &'a str,
+    name: &'a ModuleName,
     url: &'a str,
     purpose: Purpose<'a>,
+}
+
+impl EntryAt<'_> {
+    fn written(&self) -> String {
+        self.name.written()
+    }
 }
 
 impl Listing {
     /// The entry the list answered for `at.name`.
     fn parse(at: EntryAt<'_>, body: &[u8]) -> Result<Listing, Refusal> {
-        let asked = at.name;
+        let asked = at.name.written();
         let invalid = |why: String| entry_invalid(&at, why);
         let value: Value = serde_json::from_slice(body).map_err(|_| invalid("it is not JSON".to_string()))?;
         let Value::Object(fields) = value else {
@@ -129,8 +137,20 @@ impl Listing {
             Some(_) => Err(invalid(format!("its \"{field}\" is not text"))),
         };
         let name = text("name")?;
-        if name != asked {
-            return Err(invalid(format!("its \"name\" is {}, not {asked}", shown(&name))));
+        let role = match fields.get("role") {
+            None => None,
+            Some(Value::String(role)) => Some(role.clone()),
+            Some(_) => return Err(invalid("its \"role\" is not text".to_string())),
+        };
+        let written = match &role {
+            Some(role) => format!("{role}={name}"),
+            None => name.clone(),
+        };
+        if written != asked {
+            return Err(invalid(match (&role, at.name.role) {
+                (None, None) => format!("its \"name\" is {}, not {asked}", shown(&name)),
+                _ => format!("its \"name\" and \"role\" are {}, not {asked}", shown(&written)),
+            }));
         }
         let address = text("address")?;
         let address = Address::parse(&address).map_err(|_| invalid(format!("its \"address\" is \"{}\", which is not a registry address", shown(&address))))?;
@@ -157,7 +177,7 @@ impl Listing {
             })
             .collect::<Result<Vec<ListedVersion>, Refusal>>()?;
         versions.sort_by(|a, b| a.version.cmp(&b.version));
-        Ok(Listing { name, address, hosts, versions })
+        Ok(Listing { name: written, address, hosts, versions })
     }
 
     /// The newest listed version `range` holds, as `pick` chooses among a registry's tags.
@@ -226,22 +246,22 @@ pub fn release_is_listed(name: &str, check: ReleaseCheck<'_>) -> Result<(), Refu
 fn entry_invalid(at: &EntryAt<'_>, why: String) -> Refusal {
     Refusal {
         code: "MODULES_LIST_ENTRY_INVALID",
-        message: format!("The modules list's entry for {} at {} cannot be used: {why}. {}", at.name, shown(at.url), at.purpose.outcome(at.name)),
+        message: format!("The modules list's entry for {} at {} cannot be used: {why}. {}", at.written(), shown(at.url), at.purpose.outcome(&at.written())),
     }
 }
 
 fn unreachable(at: &EntryAt<'_>, why: String) -> Refusal {
     let after = match at.purpose {
         Purpose::Adding => "Nothing was added. To add a module without the list, give its address: listen-fire add <registry>/<path>.".to_string(),
-        purpose @ Purpose::Updating { .. } => format!("{} Try again later.", purpose.outcome(at.name)),
+        purpose @ Purpose::Updating { .. } => format!("{} Try again later.", purpose.outcome(&at.written())),
     };
     Refusal { code: "MODULES_LIST_UNREACHABLE", message: format!("The modules list could not be read at {}: {why}. {after}", shown(at.url)) }
 }
 
 /// What to read from the list, and why.
 pub struct Reading<'a> {
-    /// A module name, already checked.
-    pub name: &'a str,
+    /// A module's written name, already checked.
+    pub name: &'a ModuleName,
     pub base: &'a str,
     pub purpose: Purpose<'a>,
 }
@@ -250,7 +270,7 @@ pub struct Reading<'a> {
 /// list never leads the program to another host.
 pub async fn listing(reading: Reading<'_>) -> Result<Listing, Refusal> {
     let Reading { name, base, purpose } = reading;
-    let url = format!("{base}/{name}.json");
+    let url = format!("{base}/{}.json", name.written());
     let at = EntryAt { name, url: &url, purpose };
     let asking = sent(Outgoing { method: "GET", url: &url, headers: &[], body: Vec::new(), most_answer_bytes: MOST_ENTRY_BYTES });
     let answer = match tokio::time::timeout(WITHIN, asking).await {
@@ -275,7 +295,8 @@ struct Answered<'a> {
 
 fn answered(at: &EntryAt<'_>, answer: Answered<'_>) -> Refusal {
     let Answered { status, location } = answer;
-    let EntryAt { name, url, purpose } = at;
+    let EntryAt { url, purpose, .. } = at;
+    let name = at.written();
     match status {
         404 => Refusal {
             code: "MODULE_NOT_LISTED",
@@ -313,8 +334,16 @@ mod tests {
 
     const URL: &str = "https://x.example/list/@acme/weather.json";
 
+    fn weather_name() -> ModuleName {
+        ModuleName::parse("@acme/weather").unwrap()
+    }
+
     fn parsed(body: &str) -> Result<Listing, Refusal> {
-        Listing::parse(EntryAt { name: "@acme/weather", url: URL, purpose: Purpose::Adding }, body.as_bytes())
+        Listing::parse(EntryAt { name: &weather_name(), url: URL, purpose: Purpose::Adding }, body.as_bytes())
+    }
+
+    fn parsed_as(name: &str, body: &str) -> Result<Listing, Refusal> {
+        Listing::parse(EntryAt { name: &ModuleName::parse(name).unwrap(), url: URL, purpose: Purpose::Adding }, body.as_bytes())
     }
 
     fn digest(hex: char) -> String {
@@ -466,10 +495,10 @@ mod tests {
 
     #[test]
     fn an_entry_read_for_an_update_says_the_module_was_not_updated() {
-        let at = EntryAt { name: "@acme/weather", url: URL, purpose: Purpose::Updating { held: "1.0.0" } };
+        let at = EntryAt { name: &weather_name(), url: URL, purpose: Purpose::Updating { held: "1.0.0" } };
         let refused = Listing::parse(at, b"[]").unwrap_err();
         assert_eq!(refused.message, format!("The modules list's entry for @acme/weather at {URL} cannot be used: it is not a JSON object. @acme/weather was not updated. The project keeps running 1.0.0."));
-        let at = EntryAt { name: "@acme/weather", url: URL, purpose: Purpose::Updating { held: "1.0.0" } };
+        let at = EntryAt { name: &weather_name(), url: URL, purpose: Purpose::Updating { held: "1.0.0" } };
         assert_eq!(
             answered(&at, Answered { status: 404, location: None }).message,
             format!("@acme/weather is no longer in the modules list ({URL}). It was not updated. The project keeps running 1.0.0. To keep that version, do nothing. To stop using it, run listen-fire remove @acme/weather.")
@@ -525,7 +554,7 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_not_the_entry_says_what_happened() {
-        let said = |status: u16, location: Option<&str>, purpose| answered(&EntryAt { name: "@acme/weather", url: URL, purpose }, Answered { status, location });
+        let said = |status: u16, location: Option<&str>, purpose| answered(&EntryAt { name: &weather_name(), url: URL, purpose }, Answered { status, location });
         let elsewhere = said(302, None, Purpose::Adding);
         assert_eq!(elsewhere.code, "MODULES_LIST_UNREACHABLE");
         assert_eq!(
@@ -538,5 +567,23 @@ mod tests {
         let broken = said(500, None, Purpose::Updating { held: "1.2.0" });
         assert_eq!(broken.code, "MODULES_LIST_UNREACHABLE");
         assert_eq!(broken.message, format!("The modules list could not be read at {URL}: it answered HTTP 500. @acme/weather was not updated. The project keeps running 1.2.0. Try again later."));
+    }
+
+    #[test]
+    fn an_entry_for_a_role_module_says_the_role_and_the_two_joined_are_the_name_asked() {
+        let entry = |role: &str| format!(r#"{{"name": "@lf/postgres", {role}"address": "ghcr.io/acme/pg", "hosts": [], "versions": {{}}}}"#);
+        let listing = parsed_as("limiter=@lf/postgres", &entry(r#""role": "limiter", "#)).unwrap();
+        assert_eq!(listing.name, "limiter=@lf/postgres");
+        let refused = parsed_as("limiter=@lf/postgres", &entry("")).unwrap_err();
+        assert_eq!(refused.code, "MODULES_LIST_ENTRY_INVALID");
+        assert!(refused.message.contains("cannot be used: its \"name\" and \"role\" are @lf/postgres, not limiter=@lf/postgres."), "{}", refused.message);
+        let refused = parsed_as("@lf/postgres", &entry(r#""role": "limiter", "#)).unwrap_err();
+        assert!(refused.message.contains("its \"name\" and \"role\" are limiter=@lf/postgres, not @lf/postgres."), "{}", refused.message);
+        let refused = parsed_as("limiter=@lf/postgres", &entry(r#""role": "store", "#)).unwrap_err();
+        assert!(refused.message.contains("are store=@lf/postgres, not limiter=@lf/postgres."), "{}", refused.message);
+        let refused = parsed_as("limiter=@lf/postgres", &entry(r#""role": 3, "#)).unwrap_err();
+        assert!(refused.message.contains("its \"role\" is not text"), "{}", refused.message);
+        let refused = parsed_as("limiter=@lf/postgres", &entry(r#""role": "vision", "#)).unwrap_err();
+        assert!(refused.message.contains("are vision=@lf/postgres, not limiter=@lf/postgres."), "{}", refused.message);
     }
 }

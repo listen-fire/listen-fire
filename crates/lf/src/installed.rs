@@ -151,16 +151,25 @@ fn holds_only_whole_numbers(value: &Value) -> bool {
 
 impl ModuleManifest {
     pub fn parse(raw: &Value) -> Result<ModuleManifest, String> {
+        let manifest = Self::parse_unvetted(raw)?;
+        if let Ok(name) = ModuleName::parse(&manifest.name) {
+            name.installable().map_err(|refusal| refusal.message)?;
+        }
+        Ok(manifest)
+    }
+
+    /// Whether the name may be published, added or installed is left to the caller: a registry entry
+    /// is read before `check_entry` judges it, so that the refusal says `MODULE_NAME_RESERVED`.
+    pub(crate) fn parse_unvetted(raw: &Value) -> Result<ModuleManifest, String> {
         let raw = raw.as_object().ok_or("the manifest must be a JSON object")?;
         // Unknown fields too: a second reader that held such a number could read another value than this one.
         if let Some(key) = raw.iter().find_map(|(key, value)| (!holds_only_whole_numbers(value)).then_some(key)) {
             return Err(format!("the manifest's \"{}\" holds a number that is not a whole number", shown(key)));
         }
         let name = string_field(raw, "name")?;
-        let parsed = ModuleName::parse(&name).ok().filter(|parsed| parsed.role.is_none()).ok_or_else(|| {
+        ModuleName::parse(&name).ok().filter(|parsed| parsed.role.is_none()).ok_or_else(|| {
             format!("the manifest's \"name\" is \"{}\", which is not a module name (@scope/name, in lower case letters, digits, \"-\", \"_\" and \".\")", shown(&name))
         })?;
-        parsed.installable().map_err(|refusal| refusal.message)?;
         let role = match raw.get("role") {
             None => None,
             Some(Value::String(word)) => Some(Slot::of(word).ok_or_else(|| {
@@ -366,6 +375,7 @@ impl Locked {
 pub struct ReadLock {
     pub lock: Lock,
     text: String,
+    format: u64,
 }
 
 impl ReadLock {
@@ -373,6 +383,14 @@ impl ReadLock {
     /// a checkout on Windows may hold `\r\n`.
     pub fn is_canonical(&self) -> bool {
         self.text.replace("\r\n", "\n") == self.lock.to_text()
+    }
+
+    /// Whether the file is what this program would write for it but for the format number it holds.
+    /// `install --frozen` accepts that and leaves the file alone; only a command that writes moves it to the newest format.
+    pub fn is_canonical_in_its_format(&self) -> bool {
+        let written = self.lock.to_text();
+        let in_its_format = written.replacen(&format!("\"lockVersion\": {LOCK_VERSION}"), &format!("\"lockVersion\": {}", self.format), 1);
+        self.text.replace("\r\n", "\n") == in_its_format
     }
 }
 
@@ -399,11 +417,15 @@ impl Lock {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(unreadable(e)),
         };
-        let lock = Lock::parse(&text)?;
-        Ok(Some(ReadLock { lock, text }))
+        let (lock, format) = Lock::parse_with_format(&text)?;
+        Ok(Some(ReadLock { lock, text, format }))
     }
 
     fn parse(text: &str) -> Result<Lock, Refusal> {
+        Ok(Lock::parse_with_format(text)?.0)
+    }
+
+    fn parse_with_format(text: &str) -> Result<(Lock, u64), Refusal> {
         let raw: Value = serde_json::from_str(text).map_err(|e| unreadable(format!("it is not JSON ({e})")))?;
         let top = raw
             .as_object()
@@ -434,7 +456,7 @@ impl Lock {
             parsed.installable().map_err(|refusal| unreadable(refusal.message.trim_end_matches('.')))?;
             modules.insert(name.clone(), Locked::parse(name, entry)?);
         }
-        Ok(Lock { modules })
+        Ok((Lock { modules }, format))
     }
 
     /// Keys sort because serde_json's maps do (its `preserve_order` is off).
@@ -1013,10 +1035,28 @@ fn remove_module_folder(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A module asked for by a written form the lock does not hold. A lock key that is the same name
+/// under another role is named, since a person who left the role off, or put the wrong one, meant it.
+pub fn not_in_lock(name: &str, lock: &Lock) -> Refusal {
+    let asked = ModuleName::parse(name).ok();
+    let others: Vec<&str> = lock
+        .modules
+        .keys()
+        .map(String::as_str)
+        .filter(|key| asked.as_ref().is_some_and(|asked| *key != name && ModuleName::parse(key).is_ok_and(|held| held.name() == asked.name())))
+        .collect();
+    let held = match others.as_slice() {
+        [] => String::new(),
+        [one] => format!(" ({one} is)"),
+        many => format!(" ({} are)", many.join(", ")),
+    };
+    Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{} is not in {LOCK_FILE}{held}.", shown(name)) }
+}
+
 pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     let mut lock = Lock::read(root)?.unwrap_or_default();
     let Some(removed) = lock.modules.remove(name) else {
-        return Err(Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{name} is not in {LOCK_FILE}.") });
+        return Err(not_in_lock(name, &lock));
     };
     let module = ModuleName::parse(name)?;
     refuse_links(root, &folder_chain(&module))?;
@@ -1436,6 +1476,38 @@ mod tests {
         assert_eq!(read.lock, lock);
         assert!(read.is_canonical());
         assert_eq!(read.lock.modules["limiter=@lf/postgres"].manifest["role"], "limiter");
+    }
+
+    #[test]
+    fn a_name_that_is_in_the_lock_only_under_another_role_is_said_so() {
+        let mut lock = Lock::parse(&lock_with(LOCKED_ROLE)).unwrap();
+        assert_eq!(not_in_lock("@lf/postgres", &lock).message, "@lf/postgres is not in lf.lock (limiter=@lf/postgres is).");
+        assert_eq!(not_in_lock("postgres", &lock).message, "postgres is not in lf.lock.");
+        assert_eq!(not_in_lock("store=@lf/postgres", &lock).message, "store=@lf/postgres is not in lf.lock (limiter=@lf/postgres is).");
+        let mut plain = lock.modules["limiter=@lf/postgres"].clone();
+        plain.manifest.as_object_mut().unwrap().remove("role");
+        lock.modules.insert("@lf/postgres".into(), plain);
+        assert_eq!(not_in_lock("store=@lf/postgres", &lock).message, "store=@lf/postgres is not in lf.lock (@lf/postgres, limiter=@lf/postgres are).");
+        assert_eq!(not_in_lock("@lf/other", &lock).message, "@lf/other is not in lf.lock.");
+        let root = temp_project();
+        lock.write(&root).unwrap();
+        let refused = remove_module(&root, "store=@lf/postgres").unwrap_err();
+        assert_eq!(refused.code, "MODULE_NOT_IN_LOCK");
+        assert_eq!(refused.message, "store=@lf/postgres is not in lf.lock (@lf/postgres, limiter=@lf/postgres are).");
+    }
+
+    #[test]
+    fn a_format_1_lock_differing_only_in_its_number_is_canonical_in_its_format() {
+        let root = temp_project();
+        let format_1 = two_modules().to_text().replace("\"lockVersion\": 2", "\"lockVersion\": 1");
+        std::fs::write(root.join(LOCK_FILE), &format_1).unwrap();
+        let read = Lock::read_with_text(&root).unwrap().unwrap();
+        assert!(!read.is_canonical() && read.is_canonical_in_its_format());
+        std::fs::write(root.join(LOCK_FILE), format_1.replace("\"range\": \"0.14\"", "\"range\":   \"0.14\"")).unwrap();
+        assert!(!Lock::read_with_text(&root).unwrap().unwrap().is_canonical_in_its_format());
+        std::fs::write(root.join(LOCK_FILE), two_modules().to_text()).unwrap();
+        let read = Lock::read_with_text(&root).unwrap().unwrap();
+        assert!(read.is_canonical() && read.is_canonical_in_its_format());
     }
 
     #[test]

@@ -82,7 +82,8 @@ export async function startFakeModulesList(): Promise<FakeModulesList> {
       holding.listed[version] = digest;
     },
     follow(name, registry, hosts) {
-      held.set(name, { kind: 'follows', entry: entryFor(registry, name, hosts), registry, repository: repositoryOf(name) });
+      const { role, plain } = splitWritten(name);
+      held.set(name, { kind: 'follows', entry: entryFor(registry, plain, hosts, { role }), registry, repository: repositoryOf(name) });
     },
     remove(name) {
       held.delete(name);
@@ -99,9 +100,21 @@ export async function startFakeModulesList(): Promise<FakeModulesList> {
   };
 }
 
-const repositoryOf = (name: string): string => `listen-fire/modules/${name.split('/')[1] ?? ''}`;
+/** `limiter=@lf/postgres` is the role `limiter` and the name `@lf/postgres`; a name alone has no role. */
+function splitWritten(written: string): { role: string | undefined; plain: string } {
+  const at = written.indexOf('=');
+  return at < 0 ? { role: undefined, plain: written } : { role: written.slice(0, at), plain: written.slice(at + 1) };
+}
 
-/** The entry the list would hold for `name` published to the fake registry under `listen-fire/modules/`, without its versions. */
-export function entryFor(registry: FakeRegistry, name: string, hosts: string[]): object {
-  return { name, address: `${registry.address}/${repositoryOf(name)}`, hosts };
+/** Where `written` is published in the fake registry: a role module under its own repository, so it never shares one with the adapter of its name. */
+export const repositoryOf = (written: string): string => {
+  const { role, plain } = splitWritten(written);
+  return `listen-fire/modules/${role === undefined ? '' : `${role}-`}${plain.split('/')[1] ?? ''}`;
+};
+
+/** The entry the list would hold for `name` published to the fake registry under `listen-fire/modules/`, without its versions; `role` is for a module that fills one. */
+export function entryFor(registry: FakeRegistry, name: string, hosts: string[], options: { role?: string } = {}): object {
+  const { role } = options;
+  const written = role === undefined ? name : `${role}=${name}`;
+  return { name, ...(role === undefined ? {} : { role }), address: `${registry.address}/${repositoryOf(written)}`, hosts };
 }

@@ -1,0 +1,257 @@
+// A module that fills a role, written `role=@scope/name`, through `add`, `install`,
+// `update` and `remove`: the real binary against a container registry and a modules
+// list in memory. The `.wasm` is a few bytes: nothing loads it here, because a module
+// that fills a role is never connected or run in this release.
+
+import assert from 'node:assert/strict';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+
+import { lf as lfNow } from './example';
+import { repositoryOf, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
+import { startFakeRegistry, type FakeRegistry } from './fake_registry';
+import { lf } from './interactive';
+
+const ROLE = 'limiter=@lf/postgres';
+const PLAIN = '@lf/postgres';
+const WASM = Buffer.from('\0asm a module that fills a role');
+
+function manifest(version: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return { name: PLAIN, version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], ...fields };
+}
+
+const roleModule = (version: string) => ({ manifest: manifest(version, { role: 'limiter' }), wasm: WASM });
+const adapter = (version: string) => ({ manifest: manifest(version), wasm: WASM });
+
+const opened: FakeRegistry[] = [];
+let list: FakeModulesList;
+before(async () => {
+  list = await startFakeModulesList();
+});
+after(async () => {
+  await Promise.all([...opened.map((r) => r.close()), list.close()]);
+});
+
+async function registry(): Promise<FakeRegistry> {
+  const started = await startFakeRegistry();
+  opened.push(started);
+  return started;
+}
+
+interface Setup {
+  dir: string;
+  env: Record<string, string>;
+  fake: FakeRegistry;
+}
+
+function setup(fake: FakeRegistry): Setup {
+  const parent = mkdtempSync(join(tmpdir(), 'lf-role-names-'));
+  assert.equal(lfNow(parent, 'init', 'proj').code, 0);
+  for (const name of [ROLE, PLAIN, '@acme/limiter_postgres']) list.follow(name, fake, []);
+  return { dir: join(parent, 'proj'), fake, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
+}
+
+function run(at: Setup, ...args: string[]): Promise<{ code: number; out: string }> {
+  return lf(at.dir, args, { env: at.env }).done;
+}
+
+function lockOf(dir: string): { lockVersion: number; modules: Record<string, Record<string, unknown>> } {
+  return JSON.parse(readFileSync(join(dir, 'lf.lock'), 'utf8'));
+}
+
+function nothingAdded(dir: string): void {
+  assert.equal(existsSync(join(dir, 'lf-modules')), false, 'no lf-modules/');
+  assert.equal(existsSync(join(dir, 'lf.lock')), false, 'no lf.lock');
+}
+
+/** A project holding the role module at 1.2.0 and the adapter of the same name at 1.0.0, added by name. */
+async function both(): Promise<Setup> {
+  const fake = await registry();
+  fake.push(repositoryOf(ROLE), '1.2.0', roleModule('1.2.0'));
+  fake.push(repositoryOf(PLAIN), '1.0.0', adapter('1.0.0'));
+  const at = setup(fake);
+  assert.equal((await run(at, 'add', ROLE, '--yes')).code, 0);
+  assert.equal((await run(at, 'add', PLAIN, '--yes')).code, 0);
+  return at;
+}
+
+/** A checkout of `from`: what version control holds, with no lf-modules/. */
+function checkout(from: Setup): Setup {
+  const dir = join(mkdtempSync(join(tmpdir(), 'lf-role-names-checkout-')), 'proj');
+  mkdirSync(dir, { recursive: true });
+  for (const name of ['lf.yaml', 'lf.lock', 'movements']) cpSync(join(from.dir, name), join(dir, name), { recursive: true });
+  return { ...from, dir };
+}
+
+test('add of a written role form takes the version after it, pins the form, and says it cannot run yet', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(ROLE), '1.2.0', roleModule('1.2.0'));
+  fake.push(repositoryOf(ROLE), '1.3.0', roleModule('1.3.0'));
+  const at = setup(fake);
+  const added = await run(at, 'add', `${ROLE}@1.2`, '--yes');
+  assert.equal(added.code, 0, added.out);
+  assert.match(added.out, /^limiter=@lf\/postgres 1\.2\.0, from /m);
+  assert.match(added.out, /^It fills the limiter role\.$/m);
+  const lines = added.out.trim().split('\n');
+  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet.');
+  assert.ok(!added.out.includes('next: listen-fire connect'), added.out);
+  const lock = lockOf(at.dir);
+  assert.equal(lock.lockVersion, 2);
+  assert.deepEqual(Object.keys(lock.modules), [ROLE]);
+  assert.equal(lock.modules[ROLE]?.version, '1.2.0');
+  assert.equal(lock.modules[ROLE]?.range, '1.2');
+  assert.equal(existsSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json')), true);
+  const again = await run(at, 'install', '--frozen');
+  assert.equal(again.code, 0, again.out);
+  assert.match(again.out, /^limiter=@lf\/postgres 1\.2\.0: already installed$/m);
+});
+
+test('the adapter of the same name sits in one project beside the role module', async () => {
+  const at = await both();
+  assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), [PLAIN, ROLE]);
+  assert.equal(existsSync(join(at.dir, 'lf-modules/@lf/postgres/lf-module.json')), true);
+  assert.equal(existsSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json')), true);
+  assert.equal((await run(at, 'check')).code, 0);
+});
+
+test('a module whose connection name is the role module\'s is refused', async () => {
+  const at = await both();
+  at.fake.push(repositoryOf('@acme/limiter_postgres'), '1.0.0', { manifest: manifest('1.0.0', { name: '@acme/limiter_postgres' }), wasm: WASM });
+  const refused = await run(at, 'add', '@acme/limiter_postgres', '--yes');
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.out, /"limiter_postgres"/);
+  assert.match(refused.out, /MODULE_NAME_TAKEN/);
+  assert.deepEqual(Object.keys(lockOf(at.dir).modules).sort(), [PLAIN, ROLE]);
+});
+
+test('a list entry and a registry manifest must both say the role asked for', async () => {
+  const fake = await registry();
+  const at = setup(fake);
+  list.put(ROLE, { name: PLAIN, address: `${fake.address}/${repositoryOf(ROLE)}`, hosts: [], versions: {} });
+  const noRoleInList = await run(at, 'add', ROLE, '--yes');
+  assert.notEqual(noRoleInList.code, 0);
+  assert.match(noRoleInList.out, /MODULES_LIST_ENTRY_INVALID/);
+  assert.match(noRoleInList.out, /its "name" and "role" are @lf\/postgres, not limiter=@lf\/postgres/);
+  nothingAdded(at.dir);
+  list.follow(ROLE, fake, []);
+  fake.push(repositoryOf(ROLE), '1.0.0', adapter('1.0.0'));
+  const noRoleInRegistry = await run(at, 'add', ROLE, '--yes');
+  assert.notEqual(noRoleInRegistry.code, 0);
+  assert.match(noRoleInRegistry.out, /MODULE_NAME_MISMATCH/);
+  assert.match(noRoleInRegistry.out, /holds @lf\/postgres, not limiter=@lf\/postgres\./);
+  nothingAdded(at.dir);
+});
+
+test('nothing under @builtin/ is added, by name or by address', async () => {
+  const fake = await registry();
+  const at = setup(fake);
+  fake.push('acme/builtin-x', '1.0.0', { manifest: manifest('1.0.0', { name: '@builtin/x' }), wasm: WASM });
+  const byAddress = await run(at, 'add', `${fake.address}/acme/builtin-x`, '--yes');
+  assert.notEqual(byAddress.code, 0);
+  assert.match(byAddress.out, /MODULE_NAME_RESERVED/);
+  nothingAdded(at.dir);
+  for (const asked of ['limiter=@builtin/memory', '@builtin/memory']) {
+    const refused = await run(at, 'add', asked, '--yes');
+    assert.notEqual(refused.code, 0, asked);
+    assert.match(refused.out, /MODULE_NAME_RESERVED/, asked);
+    nothingAdded(at.dir);
+  }
+});
+
+test('install brings both modules back, and a second install finds them there', async () => {
+  const at = await both();
+  const clean = checkout(at);
+  const first = await run(clean, 'install');
+  assert.equal(first.code, 0, first.out);
+  assert.match(first.out, /^limiter=@lf\/postgres 1\.2\.0: installed$/m);
+  assert.match(first.out, /^@lf\/postgres 1\.0\.0: installed$/m);
+  assert.equal(existsSync(join(clean.dir, 'lf-modules/limiter=@lf/postgres/module.wasm')), true);
+  assert.equal(existsSync(join(clean.dir, 'lf-modules/@lf/postgres/module.wasm')), true);
+  const second = await run(clean, 'install');
+  assert.equal(second.code, 0, second.out);
+  assert.match(second.out, /^limiter=@lf\/postgres 1\.2\.0: already installed$/m);
+  assert.match(second.out, /^@lf\/postgres 1\.0\.0: already installed$/m);
+});
+
+test('update of a written role form moves it when the list holds a newer version', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(ROLE), '1.2.0', roleModule('1.2.0'));
+  const at = setup(fake);
+  assert.equal((await run(at, 'add', ROLE, '--yes')).code, 0);
+  fake.push(repositoryOf(ROLE), '1.3.0', roleModule('1.3.0'));
+  const updated = await run(at, 'update', ROLE);
+  assert.equal(updated.code, 0, updated.out);
+  assert.match(updated.out, /^limiter=@lf\/postgres: 1\.2\.0 to 1\.3\.0$/m);
+  assert.equal(lockOf(at.dir).modules[ROLE]?.version, '1.3.0');
+  const held = JSON.parse(readFileSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json'), 'utf8'));
+  assert.equal(held.version, '1.3.0');
+  const plain = await run(at, 'update', PLAIN);
+  assert.notEqual(plain.code, 0);
+  assert.match(plain.out, /@lf\/postgres is not in lf\.lock \(limiter=@lf\/postgres is\)\./);
+});
+
+test('remove takes a written form: the plain name leaves the role module, and the role form leaves the adapter', async () => {
+  const at = await both();
+  const bare = await run(at, 'remove', 'postgres');
+  assert.notEqual(bare.code, 0);
+  assert.match(bare.out, /postgres is not in lf\.lock\./);
+  const adapterOut = await run(at, 'remove', PLAIN);
+  assert.equal(adapterOut.code, 0, adapterOut.out);
+  assert.deepEqual(Object.keys(lockOf(at.dir).modules), [ROLE]);
+  assert.equal(existsSync(join(at.dir, 'lf-modules/@lf')), false);
+  assert.equal(existsSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json')), true);
+  const only = await run(at, 'remove', PLAIN);
+  assert.notEqual(only.code, 0);
+  assert.match(only.out, /@lf\/postgres is not in lf\.lock \(limiter=@lf\/postgres is\)\./);
+  assert.match(only.out, /MODULE_NOT_IN_LOCK/);
+  const roleOut = await run(at, 'remove', ROLE);
+  assert.equal(roleOut.code, 0, roleOut.out);
+  assert.deepEqual(Object.keys(lockOf(at.dir).modules), []);
+  assert.equal(existsSync(join(at.dir, 'lf-modules/limiter=@lf')), false);
+});
+
+test('check passes in a project whose lock holds only a role module that nothing names', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(ROLE), '1.2.0', roleModule('1.2.0'));
+  const at = setup(fake);
+  assert.equal((await run(at, 'add', ROLE, '--yes')).code, 0);
+  const checked = await run(at, 'check');
+  assert.equal(checked.code, 0, checked.out);
+});
+
+test('install --frozen accepts a format 1 lock and leaves it byte for byte; install writes format 2', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(PLAIN), '1.0.0', adapter('1.0.0'));
+  const at = setup(fake);
+  assert.equal((await run(at, 'add', PLAIN, '--yes')).code, 0);
+  const text = readFileSync(join(at.dir, 'lf.lock'), 'utf8');
+  assert.match(text, /"lockVersion": 2/);
+  const format1 = text.replace('"lockVersion": 2', '"lockVersion": 1');
+  const clean = checkout(at);
+  writeFileSync(join(clean.dir, 'lf.lock'), format1);
+  const frozen = await run(clean, 'install', '--frozen');
+  assert.equal(frozen.code, 0, frozen.out);
+  assert.match(frozen.out, /^@lf\/postgres 1\.0\.0: installed$/m);
+  assert.equal(readFileSync(join(clean.dir, 'lf.lock'), 'utf8'), format1);
+  const plain = await run(clean, 'install');
+  assert.equal(plain.code, 0, plain.out);
+  assert.equal(readFileSync(join(clean.dir, 'lf.lock'), 'utf8'), text);
+  assert.equal(lockOf(clean.dir).lockVersion, 2);
+});
+
+test('install --frozen still refuses a format 1 lock that differs in anything but its number', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(PLAIN), '1.0.0', adapter('1.0.0'));
+  const at = setup(fake);
+  assert.equal((await run(at, 'add', PLAIN, '--yes')).code, 0);
+  const clean = checkout(at);
+  const wide = JSON.stringify(JSON.parse(readFileSync(join(clean.dir, 'lf.lock'), 'utf8').replace('"lockVersion": 2', '"lockVersion": 1')), null, 4);
+  writeFileSync(join(clean.dir, 'lf.lock'), `${wide}\n`);
+  const frozen = await run(clean, 'install', '--frozen');
+  assert.notEqual(frozen.code, 0);
+  assert.match(frozen.out, /LOCK_WOULD_CHANGE/);
+  assert.equal(readFileSync(join(clean.dir, 'lf.lock'), 'utf8'), `${wide}\n`);
+  assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});

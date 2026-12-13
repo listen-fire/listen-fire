@@ -14,15 +14,16 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::http_out::{base64, hex, random_bytes, send, Answer, Outgoing};
-use crate::installed::{is_module_name, is_name_part, short, ModuleManifest, Refusal, Runs, shown};
+use crate::installed::{is_name_part, short, ModuleManifest, Refusal, Runs, shown};
+use crate::module_name::ModuleName;
 use crate::module_source::{digest_hex, is_this_machine, Address, Range};
 #[cfg(test)]
 use crate::module_source::{pick, range_of};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Wanted {
-    /// A module name, looked up in the modules list.
-    Named { name: String },
+    /// A module's written name, looked up in the modules list.
+    Named { name: ModuleName },
     At { address: Address },
 }
 
@@ -33,35 +34,31 @@ pub struct Asked {
 }
 
 impl Asked {
-    /// `@lf/airtable@0.14`, `ghcr.io/acme/crm@1.2`, `127.0.0.1:5000/acme/crm`.
+    /// `@lf/airtable@0.14`, `limiter=@lf/postgres@1.2`, `ghcr.io/acme/crm@1.2`, `127.0.0.1:5000/acme/crm`.
     pub fn parse(text: &str) -> Result<Asked, Refusal> {
-        let invalid = || Refusal {
-            code: "MODULE_NAME_INVALID",
-            message: format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(text)),
+        let range_in = |version: Option<&str>| {
+            version.map(|v| Range::parse(v).map_err(|message| Refusal { code: "MODULE_VERSION_INVALID", message })).transpose()
         };
-        // A leading `@` belongs to the scope, so the version starts at a later one.
+        if text.starts_with('@') || text.contains('=') {
+            let (name, version) = ModuleName::with_range(text)?;
+            name.installable()?;
+            return Ok(Asked { wanted: Wanted::Named { name }, range: range_in(version)? });
+        }
+        // An address's version starts at the first `@` after its first character.
         let (subject, version) = match text.char_indices().skip(1).find(|(_, c)| *c == '@') {
             Some((at, _)) => (&text[..at], Some(&text[at + 1..])),
             None => (text, None),
         };
-        let range = version
-            .map(|v| Range::parse(v).map_err(|message| Refusal { code: "MODULE_VERSION_INVALID", message }))
-            .transpose()?;
-        let wanted = if subject.starts_with('@') {
-            if !is_module_name(subject) {
-                return Err(invalid());
-            }
-            Wanted::Named { name: subject.to_string() }
-        } else if is_name_part(subject) {
+        let range = range_in(version)?;
+        if is_name_part(subject) {
             // `add airtable`: most likely `@lf/airtable` was meant.
             return Err(Refusal {
                 code: "REGISTRY_ADDRESS_INVALID",
                 message: format!("\"{subject}\" is not a module name or a registry address. A module is named @scope/name, such as @lf/{subject}, or by its address, such as ghcr.io/acme/crm."),
             });
-        } else {
-            Wanted::At { address: Address::parse(subject).map_err(|message| Refusal { code: "REGISTRY_ADDRESS_INVALID", message })? }
-        };
-        Ok(Asked { wanted, range })
+        }
+        let address = Address::parse(subject).map_err(|message| Refusal { code: "REGISTRY_ADDRESS_INVALID", message })?;
+        Ok(Asked { wanted: Wanted::At { address }, range })
     }
 }
 
@@ -161,7 +158,7 @@ impl Entry {
             .ok_or_else(|| format!("it carries no module manifest (the annotation {MODULE_ANNOTATION})"))?
             .to_string();
         let manifest_json: Value = serde_json::from_str(&manifest_text).map_err(|_| format!("its module manifest (the annotation {MODULE_ANNOTATION}) is not JSON"))?;
-        let manifest = ModuleManifest::parse(&manifest_json).map_err(|why| format!("its module manifest is not valid: {why}"))?;
+        let manifest = ModuleManifest::parse_unvetted(&manifest_json).map_err(|why| format!("its module manifest is not valid: {why}"))?;
         let config_type = raw.get("config").and_then(|config| config.get("mediaType")).and_then(Value::as_str).unwrap_or_default();
         let layers = match raw.get("layers") {
             None => &[][..],
@@ -961,15 +958,34 @@ mod tests {
         assert_eq!(asked.wanted, Wanted::At { address: Address { registry: "127.0.0.1:5000".into(), repository: "acme/crm".into() } });
         assert!(asked.range.is_none());
         let asked = Asked::parse("@lf/airtable@0.14").unwrap();
-        assert_eq!(asked.wanted, Wanted::Named { name: "@lf/airtable".into() });
+        assert_eq!(asked.wanted, Wanted::Named { name: ModuleName::parse("@lf/airtable").unwrap() });
         assert_eq!(asked.range.as_ref().map(Range::text), Some("0.14"));
         assert_eq!(Asked::parse("@lf/airtable").unwrap().range, None);
     }
 
     #[test]
+    fn a_written_role_form_is_a_name_with_its_version_and_never_an_address() {
+        let asked = Asked::parse("limiter=@lf/postgres@1.2").unwrap();
+        assert_eq!(asked.wanted, Wanted::Named { name: ModuleName::parse("limiter=@lf/postgres").unwrap() });
+        assert_eq!(asked.range.as_ref().map(Range::text), Some("1.2"));
+        let asked = Asked::parse("@lf/postgres@1.2").unwrap();
+        assert_eq!(asked.wanted, Wanted::Named { name: ModuleName::parse("@lf/postgres").unwrap() });
+        assert!(matches!(Asked::parse("ghcr.io/acme/crm@1.2").unwrap().wanted, Wanted::At { .. }));
+        for text in ["limiter=@builtin/memory", "@builtin/memory", "@builtin/memory@1"] {
+            assert_eq!(Asked::parse(text).unwrap_err().code, "MODULE_NAME_RESERVED", "{text}");
+        }
+        let refused = Asked::parse("limiter=ghcr.io/acme/x").unwrap_err();
+        assert_eq!(refused.code, "MODULE_NAME_INVALID");
+        assert!(refused.message.contains("A module that fills a role is written role=@scope/name"), "{}", refused.message);
+        for text in ["limiter=@lf/postgres@", "limiter=@lf/postgres@x"] {
+            assert_eq!(Asked::parse(text).unwrap_err().code, "MODULE_VERSION_INVALID", "{text}");
+        }
+    }
+
+    #[test]
     fn a_name_of_any_scope_is_looked_up() {
         for (text, name) in [("@acme/crm@1", "@acme/crm"), ("@lf/airtable", "@lf/airtable"), ("@a.b/c_d-e", "@a.b/c_d-e")] {
-            assert_eq!(Asked::parse(text).unwrap().wanted, Wanted::Named { name: name.into() }, "{text}");
+            assert_eq!(Asked::parse(text).unwrap().wanted, Wanted::Named { name: ModuleName::parse(name).unwrap() }, "{text}");
         }
     }
 

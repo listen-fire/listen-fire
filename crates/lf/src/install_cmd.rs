@@ -10,7 +10,8 @@ use semver::Version;
 
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
-use crate::installed::{self, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
+use crate::module_name::ModuleName;
 use crate::module_source::{pick, range_of, Address, Range};
 use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Purpose, Reading, ReleaseCheck};
 use crate::project::Project;
@@ -76,13 +77,13 @@ fn host_check(manifest: &ModuleManifest, check: HostCheck<'_>) -> Result<(), Ref
     };
     let after = match purpose {
         Purpose::Adding => "Nothing was added. Add a version that fits, or ask the module's author to get the entry changed.".to_string(),
-        Purpose::Updating { .. } => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.name)),
+        Purpose::Updating { .. } => format!("{} Ask the module's author to get the entry changed.", purpose.outcome(&manifest.written())),
     };
     Err(Refusal {
         code: "MODULE_HOST_NOT_LISTED",
         message: format!(
             "{} {} may send requests to hosts its entry in the modules list does not allow: {}. {allowed} {after}",
-            manifest.name,
+            manifest.written(),
             manifest.version,
             hosts(outside)
         ),
@@ -130,7 +131,7 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
         host_check(&entry.manifest, HostCheck { listing, purpose: Purpose::Adding })?;
     }
     let locked = locked_from(&entry, Pinning { at: &at, range: asked.range.clone().unwrap_or_else(|| range_of(&picked)), listed: listed_version.is_some() })?;
-    let name = entry.manifest.name.clone();
+    let name = entry.manifest.written();
     let external_name = external_name_of(&name);
     let settings = match settings_file_for(project, ModuleNames { name: &name, external_name: &external_name })? {
         SettingsFile::Conflicts(refusal) => return Err(refusal.into()),
@@ -179,9 +180,10 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
                     return Err(refusal.into());
                 }
                 line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
-                match settings {
-                    Some(folder) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
-                    None => line(out, &format!("next: listen-fire connect {name}")),
+                match (entry.manifest.role, settings) {
+                    (Some(role), _) => line(out, &role_not_supported(&name, RoleUse { role: role.name(), verb: "run" })),
+                    (None, Some(folder)) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
+                    (None, None) => line(out, &format!("next: listen-fire connect {name}")),
                 }?;
                 say_notes(out, note)?;
                 return Ok(0);
@@ -257,8 +259,10 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         return Err(lock_missing(project).into());
     };
     let canonical = read.is_canonical();
+    // A format 1 lock that differs from what would be written only in its number is installed as it says, and left as it is.
+    let as_read = read.is_canonical_in_its_format();
     let lock = read.lock;
-    if frozen && !canonical {
+    if frozen && !as_read {
         return Err(Refusal {
             code: "LOCK_WOULD_CHANGE",
             message: format!("{LOCK_FILE} would change: it is not in the form this listen-fire writes. install --frozen changes nothing. Run listen-fire install, check the change, and commit {LOCK_FILE}."),
@@ -293,7 +297,7 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
         for name in remove_unlocked(&project.root, &keep)? {
             line(out, &format!("removed {MODULES_DIR}/{}", shown(&name)))?;
         }
-        if !canonical {
+        if !canonical && !frozen {
             lock.write(&project.root)?;
         }
         Ok::<(), String>(())
@@ -302,6 +306,17 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
     say_notes(out, notes)?;
     installed?;
     Ok(0)
+}
+
+/// What a module that fills a role is told when asked to do `verb` (`run`, `publish`): this release has no role contract yet.
+pub(crate) struct RoleUse<'a> {
+    pub role: &'a str,
+    pub verb: &'a str,
+}
+
+pub(crate) fn role_not_supported(written: &str, using: RoleUse<'_>) -> String {
+    let RoleUse { role, verb } = using;
+    format!("{written} fills the {role} role. This release of listen-fire cannot {verb} a module that fills a role yet.")
 }
 
 /// Each line saying `.gitignore` was left alone, once: every module placed in one command meets the same file.
@@ -322,13 +337,13 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
     let Updating { only, dry_run, out } = updating;
     let Some(mut lock) = Lock::read(&project.root)? else {
         return Err(match only {
-            Some(name) => not_in_lock(name),
+            Some(name) => not_in_lock(name, &Lock::default()),
             None => lock_missing(project),
         }
         .into());
     };
     if let Some(name) = only.filter(|name| !lock.modules.contains_key(*name)) {
-        return Err(not_in_lock(name).into());
+        return Err(not_in_lock(name, &lock).into());
     }
     let pinned: Vec<Installed> = lock.installed(&project.root).into_iter().filter(|module| only.is_none_or(|name| module.name == name)).collect();
     let mut client = Client::new();
@@ -391,10 +406,6 @@ fn lock_missing(project: &Project) -> Refusal {
     Refusal { code: "LOCK_MISSING", message: format!("there is no {LOCK_FILE} in {}. Add a module first: listen-fire add <module>", project.root.display()) }
 }
 
-fn not_in_lock(name: &str) -> Refusal {
-    Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{} is not in {LOCK_FILE}.", shown(name)) }
-}
-
 enum Updated {
     /// The newest in the range is the version held.
     Newest,
@@ -419,7 +430,7 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
     let purpose = Purpose::Updating { held: &locked.version };
     // A module added by name moves only to versions its list records, from the address the lock holds.
     let listed = match locked.listed {
-        true => Some(listed_in_range(name, Listed { at, range, purpose }).await?),
+        true => Some(listed_in_range(&module.module, Listed { at, range, purpose }).await?),
         false => None,
     };
     let picked = match &listed {
@@ -484,9 +495,10 @@ struct Listed<'a> {
 }
 
 /// The entry `update` reads for a module added by name, and the newest version it lists in the lock's range.
-async fn listed_in_range(name: &str, wanted: Listed<'_>) -> Result<(Listing, ListedVersion), Refusal> {
+async fn listed_in_range(module: &ModuleName, wanted: Listed<'_>) -> Result<(Listing, ListedVersion), Refusal> {
     let Listed { at, range, purpose } = wanted;
-    let listing = listing(Reading { name, base: &list_base()?, purpose }).await?;
+    let name = module.written();
+    let listing = listing(Reading { name: module, base: &list_base()?, purpose }).await?;
     if &listing.address != at {
         return Err(Refusal {
             code: "MODULE_SOURCE_DIFFERS",
@@ -564,13 +576,16 @@ fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
         Found::Listed(listing) => format!("{} is in the modules list, published at {at}.", listing.name),
         Found::Given(_) => "You gave its address, so it is not from the modules list.".to_string(),
     };
-    vec![
-        format!("{} {}, from {at}", manifest.name, manifest.version),
+    let fills = manifest.role.map(|role| format!("It fills the {} role.", role.name()));
+    let mut lines = vec![format!("{} {}, from {at}", manifest.written(), manifest.version)];
+    lines.extend(fills);
+    lines.extend([
         how,
         "It runs inside listen-fire as a WebAssembly module.".to_string(),
         hosts,
         "It may also send requests to any address you give it when you connect it.".to_string(),
-    ]
+    ]);
+    lines
 }
 
 struct Searched<'a> {
@@ -606,8 +621,13 @@ pub(crate) struct EntryCheck<'a> {
 /// What `add` and `update` refuse in an entry, all before its file is fetched.
 pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Refusal> {
     let manifest = &entry.manifest;
-    if let Some(name) = check.name.filter(|name| *name != manifest.name) {
-        return Err(Refusal { code: "MODULE_NAME_MISMATCH", message: format!("{} holds {}, not {name}.", check.at, manifest.name) });
+    let written = manifest.written();
+    // The registry reads an entry without judging its scope, so that the refusal is this one.
+    if let Ok(held) = ModuleName::parse(&written) {
+        held.installable()?;
+    }
+    if let Some(name) = check.name.filter(|name| *name != written) {
+        return Err(Refusal { code: "MODULE_NAME_MISMATCH", message: format!("{} holds {written}, not {name}.", check.at) });
     }
     if manifest.version != check.version {
         return Err(Refusal {
@@ -617,7 +637,7 @@ pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Re
     }
     let not_installable = |kind: &str| Refusal {
         code: "MODULE_KIND_NOT_INSTALLABLE",
-        message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", manifest.name, manifest.version),
+        message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", manifest.written(), manifest.version),
     };
     match manifest.runs {
         Runs::Component { .. } => {}
@@ -674,13 +694,13 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
     let wasm = match &entry.component {
         Some(digest) => Some(client.file(Reference { at, reference: digest }).await.map_err(|failure| match failure {
             FetchFailure::Refused(refusal) => refusal,
-            FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name: &manifest.name, version: &manifest.version, named_by }),
+            FetchFailure::Mismatch(mismatch) => checksum_refusal(&mismatch, ChecksumAbout { name: &manifest.written(), version: &manifest.version, named_by }),
         })?),
         None => None,
     };
     #[cfg(feature = "wasm")]
     if let (Some(bytes), Runs::Component { capabilities, .. }) = (&wasm, &manifest.runs) {
-        agrees_with_component(&manifest.name, capabilities, bytes)?;
+        agrees_with_component(&manifest.written(), capabilities, bytes)?;
     }
     let note = place_module(&project.root, Placing { name: &manifest.written(), manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
     // The module is whole by now; a leftover partial folder is only clutter, so failing to sweep it must not fail the add.
@@ -862,6 +882,48 @@ mod tests {
         assert_eq!(added_by_name(&lock("ghcr.io/acme/crm", false), &address()), None);
         assert_eq!(added_by_name(&lock("ghcr.io/acme/other", true), &address()), None);
         assert_eq!(added_by_name(&Lock::default(), &address()), None);
+    }
+
+    fn manifest_of(fields: serde_json::Value) -> ModuleManifest {
+        ModuleManifest::parse_unvetted(&fields).unwrap()
+    }
+
+    fn entry_of(manifest: ModuleManifest) -> Entry {
+        Entry { digest: format!("sha256:{}", "a".repeat(64)), manifest, manifest_text: String::new(), component: None }
+    }
+
+    #[test]
+    fn an_entry_is_compared_with_the_written_form_asked_for() {
+        let pg = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "role": "limiter", "version": "1.0.0", "protocol": 2, "runs": "component"})));
+        let check = |name| check_entry(&pg, EntryCheck { at: &address(), name: Some(name), version: "1.0.0" });
+        assert_eq!(check("limiter=@lf/postgres"), Ok(()));
+        let refused = check("@lf/postgres").unwrap_err();
+        assert_eq!((refused.code, refused.message.as_str()), ("MODULE_NAME_MISMATCH", "ghcr.io/acme/crm holds limiter=@lf/postgres, not @lf/postgres."));
+        let refused = check("store=@lf/postgres").unwrap_err();
+        assert_eq!(refused.message, "ghcr.io/acme/crm holds limiter=@lf/postgres, not store=@lf/postgres.");
+        let plain = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "version": "1.0.0", "protocol": 2, "runs": "component"})));
+        let refused = check_entry(&plain, EntryCheck { at: &address(), name: Some("limiter=@lf/postgres"), version: "1.0.0" }).unwrap_err();
+        assert_eq!(refused.message, "ghcr.io/acme/crm holds @lf/postgres, not limiter=@lf/postgres.");
+    }
+
+    #[test]
+    fn an_entry_under_builtin_is_refused_whichever_way_it_was_asked_for() {
+        let builtin = entry_of(manifest_of(serde_json::json!({"name": "@builtin/x", "version": "1.0.0", "protocol": 2, "runs": "component"})));
+        for name in [None, Some("@builtin/x")] {
+            let refused = check_entry(&builtin, EntryCheck { at: &address(), name, version: "1.0.0" }).unwrap_err();
+            assert_eq!(refused.code, "MODULE_NAME_RESERVED", "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_role_module_is_told_to_be_unrunnable_and_has_the_role_in_what_a_person_reads() {
+        let pg = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "role": "limiter", "version": "1.0.0", "protocol": 2, "runs": "component"})));
+        let lines = reach_lines(&pg, &Found::Given(address()));
+        assert_eq!(lines[0], "limiter=@lf/postgres 1.0.0, from ghcr.io/acme/crm");
+        assert_eq!(lines[1], "It fills the limiter role.");
+        let plain = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "version": "1.0.0", "protocol": 2, "runs": "component"})));
+        assert_eq!(reach_lines(&plain, &Found::Given(address()))[0], "@lf/postgres 1.0.0, from ghcr.io/acme/crm");
+        assert!(!reach_lines(&plain, &Found::Given(address())).iter().any(|text| text.contains("fills the")));
     }
 
     #[test]

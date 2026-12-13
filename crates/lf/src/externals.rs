@@ -277,6 +277,10 @@ pub fn scan_externals(project: &Project) -> Result<Vec<External>, String> {
     let mut found = settings_files(project)?;
     let mut unpointed = Vec::new();
     for installed in installed_modules(&project.root)? {
+        // A module that fills a role is never an adapter or a plugin: no connection is made for it here.
+        if installed.module.role.is_some() {
+            continue;
+        }
         let names = ModuleNames { name: &installed.name, external_name: &installed.external_name };
         match settings_file_among(&found, names) {
             SettingsFile::Conflicts(refusal) => return Err(refusal.into()),
@@ -394,6 +398,16 @@ fn scan_folders(externals_dir: &Path) -> Result<Vec<External>, String> {
 fn validate(manifest: &ExternalManifest) -> Result<(), String> {
     if manifest.name.is_empty() {
         return Err("name: Too small: expected string to have >=1 characters".into());
+    }
+    if manifest.name.contains('=') {
+        return Err(format!("name: \"{}\" holds \"=\", which only a module that fills a role is written with", crate::installed::shown(&manifest.name)));
+    }
+    if crate::module_name::ModuleName::parse(&manifest.name).is_ok_and(|name| name.is_builtin()) {
+        return Err("name: @builtin/ is kept for the parts built into listen-fire".into());
+    }
+    let component = manifest.component.as_deref().and_then(|component| crate::module_name::ModuleName::parse(component).ok());
+    if let Some((component, role)) = component.and_then(|component| component.role.map(|role| (component, role))) {
+        return Err(format!("component: {} fills the {} role; a settings file under externals/ runs an adapter or a plugin", component.written(), role.name()));
     }
     if !["adapter", "plugin", CORE_KIND].contains(&manifest.kind.as_str()) {
         return Err(format!("kind: expected \"adapter\", \"plugin\" or \"core\", got \"{}\"", manifest.kind));
@@ -1735,6 +1749,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_settings_file_is_not_a_module_that_fills_a_role() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        assert_eq!(
+            refusal("name: pg\ncomponent: \"limiter=@lf/postgres\"\n"),
+            "component: limiter=@lf/postgres fills the limiter role; a settings file under externals/ runs an adapter or a plugin"
+        );
+        assert_eq!(refusal("name: \"limiter=@lf/pg\"\ncomponent: \"@lf/pg\"\n"), "name: \"limiter=@lf/pg\" holds \"=\", which only a module that fills a role is written with");
+        assert_eq!(refusal("name: \"@builtin/pg\"\ncomponent: \"@lf/pg\"\n"), "name: @builtin/ is kept for the parts built into listen-fire");
+        assert!(validate(&serde_yaml::from_str("name: pg\ncomponent: \"@lf/pg\"\n").unwrap()).is_ok());
+    }
+
+    #[test]
     fn a_component_whose_limits_count_each_request_is_refused_by_name() {
         let limits = crate::limiter::module_limits_of(&Js::parse(br#"{"hostLimits":true}"#).unwrap()).unwrap();
         assert!(limits.per_request);
@@ -1936,6 +1962,38 @@ pub(crate) mod tests {
             let found = scan_externals(&test_project(&root)).unwrap();
             assert_eq!(found.iter().map(|e| e.manifest.name.as_str()).collect::<Vec<_>>(), ["acme"]);
             assert!(found[0].installed.is_none());
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[test]
+        fn a_module_that_fills_a_role_is_no_external_beside_the_adapter_of_its_name() {
+            let root = temp_root();
+            let mut lock = Lock::default();
+            let mut texts = Vec::new();
+            for (key, role) in [("@lf/postgres", None), ("limiter=@lf/postgres", Some("limiter"))] {
+                let mut manifest = serde_json::json!({"name": "@lf/postgres", "version": "1.0.0", "protocol": 2, "protocolMinor": 0, "runs": "component"});
+                if let Some(role) = role {
+                    manifest["role"] = role.into();
+                }
+                let locked = Locked {
+                    version: "1.0.0".into(),
+                    range: crate::module_source::Range::parse("1").unwrap(),
+                    source: crate::module_source::Address::parse("ghcr.io/listen-fire/modules/postgres").unwrap(),
+                    digest: format!("sha256:{}", "a".repeat(64)),
+                    checksum: Some(format!("sha256:{}", crate::http_out::hex(&Sha256::digest(b"wasm")))),
+                    listed: false,
+                    manifest,
+                };
+                texts.push((key, serde_json::to_vec(&locked.manifest).unwrap()));
+                lock.modules.insert(key.into(), locked);
+            }
+            lock.write(&root).unwrap();
+            for (key, text) in &texts {
+                place_module(&root, Placing { name: key, manifest_text: text, wasm: Some(b"wasm"), edits_gitignore: true }).unwrap();
+            }
+            let found = scan_externals(&test_project(&root)).unwrap();
+            assert_eq!(found.iter().map(|e| e.manifest.name.as_str()).collect::<Vec<_>>(), ["postgres"]);
+            assert_eq!(found[0].installed.as_ref().map(|i| i.name.as_str()), Some("@lf/postgres"));
             std::fs::remove_dir_all(&root).ok();
         }
 
