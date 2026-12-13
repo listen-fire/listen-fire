@@ -15,11 +15,11 @@
 //
 // C8 / M6 / M7
 
+import { z } from 'zod';
 import type { ModuleLog } from 'module-kit';
-import type { getSlackClient } from './api_client';
+import type { SlackAPIClient } from './api_client';
 
-
-type SlackClient = ReturnType<typeof getSlackClient>;
+type SlackClient = SlackAPIClient;
 
 /** A channel member and the names a mention token may match against. */
 export interface RosterMember {
@@ -103,21 +103,29 @@ export function normalizeMrkdwn(text: string): string {
     .replace(/^#{1,6}[ \t]+/gm, ''); // strip markdown headings
 }
 
+/** The fields of a `users.list` member the roster reads. */
+const rosterUser = z.object({
+  id: z.string(),
+  deleted: z.boolean().optional(),
+  is_bot: z.boolean().optional(),
+  name: z.unknown(),
+  real_name: z.unknown(),
+  profile: z.object({ display_name: z.unknown() }).optional(),
+});
+
 async function fetchChannelRoster(client: SlackClient, channelId: string, log: ModuleLog): Promise<RosterMember[]> {
   try {
     const [users, channelMembers] = await Promise.all([
       client.api.users.list({}),
       client.api.conversations.members({ channel: channelId }),
     ]);
-    const memberIds = new Set<string>((channelMembers.members ?? []) as string[]);
-    return (users.members ?? [])
-      .filter((u) => !u.deleted && !u.is_bot && typeof u.id === 'string' && memberIds.has(u.id))
-      .map((u) => ({
-        id: u.id as string,
-        names: [u.name, u.real_name, u.profile?.display_name].filter(
-          (n): n is string => typeof n === 'string' && n.length > 0,
-        ),
-      }));
+    const memberIds = new Set((channelMembers.members ?? []).filter((id): id is string => typeof id === 'string'));
+    return (users.members ?? []).flatMap((raw) => {
+      const user = rosterUser.safeParse(raw);
+      if (!user.success || user.data.deleted || user.data.is_bot || !memberIds.has(user.data.id)) return [];
+      const { id, name, real_name, profile } = user.data;
+      return [{ id, names: [name, real_name, profile?.display_name].filter((n): n is string => typeof n === 'string' && n.length > 0) }];
+    });
   } catch (error) {
     log.warn('[SlackAdapter] failed to fetch channel roster for mention resolution', { error });
     return [];

@@ -17,7 +17,7 @@ import type { FileRef } from 'movement-engine/public/adapter';
 import { defineModule, type AdapterModuleDefinition, type ModuleContext } from 'module-kit';
 
 import { SlackAdapter, type SlackSources } from './adapter';
-import { getSlackClient, slackCredsParser, type SlackAPIClient } from './api_client';
+import { createSlackClient, slackCredsParser, slackLookupSettings, type SlackAPIClient } from './api_client';
 import { composeSlackMessage, type SlackComposeChat } from './compose';
 import { SLACK_MANIFEST } from './manifest';
 
@@ -60,7 +60,16 @@ export function slackSourcesFrom(ctx: ModuleContext, hosted: SlackHosted = {}): 
       }
       if (last !== undefined && last.fields === fields) return last.client;
       const parsed = slackCredsParser.safeParse(fields);
-      const client = parsed.success ? getSlackClient(parsed.data.accessToken, ctx.config.baseUrlOverride ?? parsed.data.baseUrl) : null;
+      const baseUrl = ctx.config.baseUrlOverride ?? (parsed.success ? parsed.data.baseUrl : undefined);
+      const client = parsed.success
+        ? createSlackClient({
+            token: parsed.data.accessToken,
+            ...(baseUrl !== undefined ? { baseUrl } : {}),
+            fetch: ctx.fetch,
+            lookup: slackLookupSettings(),
+            log: ctx.log,
+          })
+        : null;
       last = { fields, client };
       return client;
     },

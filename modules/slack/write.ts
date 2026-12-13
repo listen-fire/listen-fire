@@ -13,27 +13,14 @@
 // way (verified against the Slack API docs, design resolution 6).
 
 import type { ModuleLog } from 'module-kit';
-import type { getSlackClient } from './api_client';
+import { SlackApiError, type SlackAPIClient } from './api_client';
 import type { FileRef, WriteResult } from 'movement-engine/public/adapter';
 
 import { SLACK_ADAPTER_TYPE } from './types';
 import { finalizeMessageText } from './mentions';
 import { SLACK_MAX_TOPIC_LENGTH, SLACK_TOPIC_BLOCK_PREFIX, slackMessageKey, slackTopicBlockId } from './inbound';
 
-type SlackClient = ReturnType<typeof getSlackClient>;
-
-/**
- * `chat.postMessage`'s own `blocks` element type (`ChatPostMessageArguments`
- * isn't a plain interface — it's `TokenOverridable & (ChannelAndText |
- * ChannelAndBlocks | …) & …`, so its `blocks` isn't indexable directly; reach
- * the ONE union member that declares it). We deliberately do not import Block
- * Kit's own typed shape (`@slack/types`' `KnownBlock` etc.) any further than
- * this — Blocks is verbatim passthrough, only validated as "a list of
- * objects" at the adapter boundary (`asBlocksValue`); this alias just
- * satisfies the SDK's call signature at the one place the value crosses it.
- */
-type PostMessageBlock =
-  import('@slack/web-api/dist/types/request/chat').ChannelAndBlocks['blocks'][number];
+type SlackClient = SlackAPIClient;
 
 /** Where a message write lands — derived from the parent link, never fields. */
 export type SlackWriteAnchor =
@@ -293,15 +280,14 @@ function emojiName(raw: unknown): string | undefined {
   return name.length > 0 ? name : undefined;
 }
 
-/** Slack's own error code off a `@slack/web-api` platform rejection. */
+/** Slack's own error code off a refusal by Slack. */
 function slackErrorCode(err: unknown): string | undefined {
-  return (err as { data?: { error?: string } } | undefined)?.data?.error;
+  return err instanceof SlackApiError ? err.data?.error : undefined;
 }
 
 /**
  * `chat.postMessage`, enriched on failure: Slack's `invalid_blocks`-class
- * errors carry the specific complaint in `response_metadata.messages` (not
- * typed on `@slack/web-api`'s `WebAPICallResult`, but present on the wire) —
+ * errors carry the specific complaint in `response_metadata.messages` —
  * this is the agreed cost of verbatim, check-time-untyped blocks: no static
  * guarantee, but a loud, specific run error instead of a silent post.
  */
@@ -315,16 +301,12 @@ async function postMessage(input: {
   const { client, channelId, threadTs, text, blocks } = input;
   const thread = threadTs !== undefined ? { thread_ts: threadTs } : {};
   try {
-    // Two literal shapes, not one conditionally-spread object: the SDK types
-    // `blocks` as REQUIRED on the blocks variant (`text` optional there) and
-    // `text` as required on the text-only variant — an object built with an
-    // always-present-but-sometimes-undefined `blocks` key satisfies neither.
     if (blocks !== undefined) {
       return await client.api.chat.postMessage({
         channel: channelId,
         ...thread,
         ...(text !== undefined ? { text } : {}),
-        blocks: blocks as PostMessageBlock[],
+        blocks,
         unfurl_links: false,
         unfurl_media: false,
       });
@@ -348,8 +330,7 @@ async function postMessage(input: {
 }
 
 function enrichPostMessageError(err: unknown): Error {
-  const data = (err as { data?: { error?: string; response_metadata?: { messages?: unknown } } } | undefined)
-    ?.data;
+  const data = err instanceof SlackApiError ? err.data : undefined;
   const messages = data?.response_metadata?.messages;
   if (!Array.isArray(messages) || messages.length === 0) {
     return err instanceof Error ? err : new Error(String(err));

@@ -1761,7 +1761,7 @@ export class SlackAdapter extends BaseAdapter {
   private async channelMembers(channelId: string): Promise<RelatedResult[]> {
     const client = await this.requireSlackApiClient('getRelated(members)');
     const memberIds = new Set(
-      ((await client.api.conversations.members({ channel: channelId })).members ?? []),
+      ((await client.api.conversations.members({ channel: channelId })).members ?? []).filter((id): id is string => typeof id === 'string'),
     );
     if (memberIds.size === 0) return [];
     // One users.list (client-cached) enriches every member; ids the roster

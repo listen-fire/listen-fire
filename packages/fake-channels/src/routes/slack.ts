@@ -4,13 +4,13 @@ import type { EntityStore } from '../store';
 
 const SVC = 'slack';
 
-// Real `@slack/web-api` WebClient JSON.stringifys every non-string param
-// before POSTing as application/x-www-form-urlencoded (see `serializeApiCallData`
-// in node_modules/@slack/web-api/dist/WebClient.js) — so on a genuine call
-// `blocks` ALWAYS arrives here as a JSON-encoded string, never a live array.
-// Parse it back before validating so the array/object-shape check reflects a
-// real malformed payload, not an artifact of the wire format. A caller that
-// posts JSON directly (application/json, `blocks` already an array) is left
+// The Slack module's client (like the library it replaced) JSON.stringifys
+// every non-string param before POSTing it as application/x-www-form-urlencoded
+// (`formBody` in modules/slack/api_client.ts), so on a genuine call `blocks`
+// ALWAYS arrives here as a JSON-encoded string, never a live array. Parse it
+// back before validating so the array/object-shape check reflects a real
+// malformed payload, not an artifact of the wire format. A caller that posts
+// JSON directly (application/json, `blocks` already an array) is left
 // untouched.
 function parseBlocksParam(raw: unknown): { blocks: unknown[] | null; invalid: boolean } {
   if (raw === undefined) return { blocks: null, invalid: false };

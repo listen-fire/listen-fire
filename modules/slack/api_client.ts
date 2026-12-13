@@ -1,20 +1,22 @@
-// The Slack Web API client: `@slack/web-api`'s WebClient pointed at the
-// install's base URL (Slack, or the dev loop's fake), with a short cache on
-// the reads a busy workspace repeats (the user and channel lookups every
-// inbound message makes). One client per token and base URL per process.
+// The Slack Web API client: plain POSTs of form bodies over the host's fetch,
+// pointed at the install's base URL (Slack, or the dev loop's fake), with a
+// short cache on the reads a busy workspace repeats (the user and channel
+// lookups every inbound message makes). The cache is kept per token and base
+// URL for the life of the process.
 //
-// A delivery's lookups (a channel's name, the app's bot user) go through a
-// second, bounded client: Slack wants an answer to a delivery within three
-// seconds, so a lookup that cannot answer quickly gives up rather than holding
-// the delivery for the default client's half hour of retries. The delivery is
+// Two clients share one connection's cache of that name. The ordinary one
+// waits what Slack's `Retry-After` asks and asks again through the kit's
+// retry. The bounded one serves a delivery's lookups (a channel's name, the
+// app's bot user): Slack wants an answer to a delivery within three seconds,
+// so a lookup that cannot answer quickly gives up rather than holding the
+// delivery. It has a time limit, retries only as many times as the operator
+// says, never waits on a rate limit (it fails at once), and keeps a failure
+// for a while so an outage is not asked once per delivery. The delivery is
 // still taken: the field the lookup would have read is named unknown on the
 // arrival, and a listen whose filter reads it is reported undecided.
-//
-// The platform's installer and its v3 output agent use the same client
-// (lf-platform's apps/api adapters/slack/webApi re-exports it).
 
 import { z } from 'zod';
-import { LogLevel, WebAPICallResult, WebClient } from '@slack/web-api';
+import { RetriesExhaustedError, WriteMayHaveAppliedError, WriteNotAppliedError, isPolicyRefusal, retryingFetch, type ModuleLog, type RetryFetchOptions } from 'module-kit';
 
 const MINUTE = 60_000;
 
@@ -25,21 +27,22 @@ const slackCredsParser = z.object({
   baseUrl: z.string().url().optional(),
 });
 
-/** How a delivery's lookups are bounded: the operator's to set, read from
- *  the module's environment when its client is made. A value that is not a
- *  number in range is the default. */
+/** How a delivery's lookups are bounded: the operator's to set. */
 export interface SlackLookupSettings {
   /** `SLACK_LOOKUP_TIMEOUT_MS`: how long one call may take (2000). */
   timeoutMs: number;
   /** `SLACK_LOOKUP_RETRIES`: calls retried after a failure (0). A call Slack
    *  rate-limits is never retried. */
   retries: number;
-  /** `SLACK_LOOKUP_FAILURE_CACHE_MS`: how long a failed lookup answers its
-   *  failure before Slack is asked again (5000), so an outage is not asked
-   *  once per delivery. */
+  /** `SLACK_LOOKUP_FAILURE_CACHE_MS`: how long a failed lookup answers its failure
+   *  before Slack is asked again (5000), so an outage is not asked once per
+   *  delivery. */
   failureCacheMs: number;
 }
 
+export const DEFAULT_SLACK_LOOKUP_SETTINGS: SlackLookupSettings = { timeoutMs: 2000, retries: 0, failureCacheMs: 5000 };
+
+/** The operator's bounds, read from the module's environment when a client is made. A value that is not a number in range is the default. */
 export function slackLookupSettings(env: Readonly<Record<string, string | undefined>> = process.env): SlackLookupSettings {
   const setting = (name: string, fallback: number, least: number) => {
     const raw = env[name];
@@ -47,101 +50,362 @@ export function slackLookupSettings(env: Readonly<Record<string, string | undefi
     return Number.isInteger(parsed) && parsed >= least ? parsed : fallback;
   };
   return {
-    timeoutMs: setting('SLACK_LOOKUP_TIMEOUT_MS', 2000, 1),
-    retries: setting('SLACK_LOOKUP_RETRIES', 0, 0),
-    failureCacheMs: setting('SLACK_LOOKUP_FAILURE_CACHE_MS', 5000, 0),
+    timeoutMs: setting('SLACK_LOOKUP_TIMEOUT_MS', DEFAULT_SLACK_LOOKUP_SETTINGS.timeoutMs, 1),
+    retries: setting('SLACK_LOOKUP_RETRIES', DEFAULT_SLACK_LOOKUP_SETTINGS.retries, 0),
+    failureCacheMs: setting('SLACK_LOOKUP_FAILURE_CACHE_MS', DEFAULT_SLACK_LOOKUP_SETTINGS.failureCacheMs, 0),
   };
 }
 
-class WebClientWithCache extends WebClient {
-  // A call's answer, settled or in flight: callers asking while one is in
-  // flight share it.
-  private cache: Record<string, Promise<WebAPICallResult>> = {};
-  private readonly failureTtl: number;
-  private ttlMap: Record<string, number> = {
-    'users.list': 1 * MINUTE,
-    'conversations.info': 1 * MINUTE,
-    'conversations.members': 1 * MINUTE,
-    // Sender-email resolution (`users.info`) runs on every inbound message the
-    // shared movements bot processes; profiles/emails are stable, so a 5-minute
-    // cache collapses repeated lookups of the same user to one call per window.
-    'users.info': 5 * MINUTE,
-    // The app's bot user, whom a message `Mentions App` names: read for
-    // every inbound message, fixed for the life of the token.
-    'auth.test': 60 * MINUTE,
-  };
+/** What a failed call throws. `code` says which way it failed; Slack's own
+ *  error code is `data.error` for a refusal by Slack (`ok: false`). */
+export class SlackApiError extends Error {
+  readonly code: 'slack_webapi_platform_error' | 'slack_webapi_http_error' | 'slack_webapi_rate_limited_error' | 'slack_webapi_request_error';
+  /** The whole answer, for a refusal by Slack. */
+  readonly data?: SlackFailure;
+  readonly statusCode?: number;
+  /** Seconds Slack asked to wait, for a rate limit. */
+  readonly retryAfter?: number;
 
-  constructor(token: string, options: ConstructorParameters<typeof WebClient>[1] & { failureTtl?: number }) {
-    const { failureTtl = 0, ...client } = options ?? {};
-    super(token, client);
-    this.failureTtl = failureTtl;
+  private constructor(code: SlackApiError['code'], message: string, extra: { data?: SlackFailure; statusCode?: number; retryAfter?: number; cause?: unknown } = {}) {
+    super(message, extra.cause === undefined ? undefined : { cause: extra.cause });
+    this.name = 'SlackApiError';
+    this.code = code;
+    if (extra.data !== undefined) this.data = extra.data;
+    if (extra.statusCode !== undefined) this.statusCode = extra.statusCode;
+    if (extra.retryAfter !== undefined) this.retryAfter = extra.retryAfter;
   }
 
-  async apiCall(...args: Parameters<WebClient['apiCall']>): Promise<WebAPICallResult> {
-    const [method] = args;
-    const ttl = this.ttlMap[method];
-    if (!ttl) return super.apiCall(...args);
-    const key = JSON.stringify(args);
-    const cached = this.cache[key];
+  static platform(data: SlackFailure): SlackApiError {
+    return new SlackApiError('slack_webapi_platform_error', `An API error occurred: ${data.error}`, { data });
+  }
+  static http(statusCode: number): SlackApiError {
+    return new SlackApiError('slack_webapi_http_error', `An HTTP protocol error occurred: statusCode = ${statusCode}`, { statusCode });
+  }
+  static rateLimited(retryAfter: number): SlackApiError {
+    return new SlackApiError('slack_webapi_rate_limited_error', `A rate-limit has been reached, you may retry this request in ${retryAfter} seconds`, { retryAfter });
+  }
+  static request(what: string, cause?: unknown): SlackApiError {
+    return new SlackApiError('slack_webapi_request_error', `A request error occurred: ${what}`, { cause });
+  }
+  static noRetryHeader(url: string, header: string | null): SlackApiError {
+    return new SlackApiError('slack_webapi_http_error', `Retry header did not contain a valid timeout (url: ${url}, retry-after header: ${header})`, { statusCode: 429 });
+  }
+}
+
+/** Slack's refusal: an answer with `ok` false or missing. */
+export interface SlackFailure {
+  ok: false;
+  error?: string;
+  response_metadata?: { messages?: string[]; [field: string]: unknown };
+  [field: string]: unknown;
+}
+
+/** Slack's answer to a call that worked: the fields this module reads. */
+export interface SlackAnswer {
+  ok: true;
+  error?: string;
+  response_metadata?: { next_cursor?: string; messages?: string[]; [field: string]: unknown };
+  /** `auth.test`: the app's bot user and bot. */
+  user_id?: string;
+  bot_id?: string;
+  /** `users.list` answers user records, `conversations.members` user ids. */
+  members?: unknown[];
+  channels?: unknown[];
+  messages?: unknown[];
+  channel?: { is_member?: boolean; [field: string]: unknown };
+  user?: { profile?: { email?: unknown; [field: string]: unknown }; [field: string]: unknown };
+  file?: { url_private_download?: string; url_private?: string; [field: string]: unknown };
+  /** `chat.postMessage`. */
+  ts?: string;
+  /** `files.getUploadURLExternal`. */
+  upload_url?: string;
+  file_id?: string;
+}
+
+/** A call's parameters: sent as a form, any value that is not text, a number
+ *  or a boolean sent as JSON. `undefined` and `null` are left out. */
+export type SlackParams = Readonly<Record<string, unknown>>;
+
+/** What a delivery's lookups are bounded by, and where the clock for waits comes from. */
+export interface SlackClientOptions {
+  token: string;
+  /** Slack's API (`https://slack.com/api/`), or a fake's. */
+  baseUrl?: string;
+  /** The host's fetch: every request goes through it. */
+  fetch: typeof fetch;
+  lookup?: SlackLookupSettings;
+  /** The kit's retry knobs for the ordinary client; the bounded client waits with `sleep` too. */
+  retry?: Pick<RetryFetchOptions, 'sleep' | 'attempts' | 'budgetMs' | 'random' | 'now'>;
+  /** Told of each wait before a retry of the ordinary client. */
+  log?: ModuleLog;
+}
+
+const DEFAULT_BASE_URL = 'https://slack.com/api/';
+
+/** The methods that only read, although every Slack call is a POST: the kit
+ *  sends a read again after a failure, and a write only when Slack refused it. */
+const READS = [
+  'auth.test',
+  'users.list',
+  'users.info',
+  'conversations.list',
+  'conversations.info',
+  'conversations.members',
+  'conversations.history',
+  'conversations.replies',
+  'files.info',
+  'files.getUploadURLExternal',
+].map((method) => ({ method: 'POST', path: method }));
+
+/** How long each read is kept; a method not named is never cached. */
+const TTL_MS: Readonly<Record<string, number>> = {
+  'users.list': 1 * MINUTE,
+  'conversations.info': 1 * MINUTE,
+  'conversations.members': 1 * MINUTE,
+  // Sender-email resolution (`users.info`) runs on every inbound message the
+  // shared movements bot processes; profiles/emails are stable, so a 5-minute
+  // cache collapses repeated lookups of the same user to one call per window.
+  'users.info': 5 * MINUTE,
+  // The app's bot user, whom a message `Mentions App` names: read for
+  // every inbound message, fixed for the life of the token.
+  'auth.test': 60 * MINUTE,
+};
+
+/** A call's answer, settled or in flight: callers asking while one is in
+ *  flight share it. Kept for the life of the process, one per token, base URL
+ *  and kind of client. */
+type CallCache = Map<string, Promise<SlackAnswer>>;
+
+const caches = new Map<string, CallCache>();
+
+function cacheFor(kind: 'ordinary' | 'bounded', token: string, baseUrl: string): CallCache {
+  const key = `${kind}:${token}:${baseUrl}`;
+  const found = caches.get(key);
+  if (found !== undefined) return found;
+  const made: CallCache = new Map();
+  caches.set(key, made);
+  return made;
+}
+
+/** The body Slack's form takes: each parameter as `key=value`, text escaped as
+ *  a URL component, anything that is not text, a number or a boolean as JSON. */
+function formBody(params: SlackParams): string {
+  const pairs: string[] = [];
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    const text =
+      typeof value === 'string' ? value
+      : typeof value === 'number' ? (Number.isFinite(value) ? String(value) : '')
+      : typeof value === 'boolean' ? String(value)
+      : JSON.stringify(value);
+    pairs.push(`${encodeURIComponent(key)}=${encodeURIComponent(text)}`);
+  }
+  return pairs.join('&');
+}
+
+/** `Retry-After` as whole seconds, or nothing when Slack sent none that is a number. */
+function retryAfterSeconds(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const seconds = Number.parseInt(header, 10);
+  return Number.isNaN(seconds) ? undefined : seconds;
+}
+
+const sleepFor = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** One client's calls. The methods are Slack's own names, nested as its
+ *  documentation does (`api.conversations.info(...)`); each takes the
+ *  method's parameters and answers Slack's reply or throws a `SlackApiError`. */
+export class SlackWebApi {
+  readonly token: string;
+  private readonly url: string;
+  private readonly cache: CallCache;
+  private readonly failureTtlMs: number;
+  private readonly send: (url: string, init: RequestInit) => Promise<Response>;
+  private readonly bounds?: { timeoutMs: number; retries: number };
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(options: { token: string; baseUrl: string; fetch: typeof fetch; cache: CallCache; failureTtlMs: number; bounds?: { timeoutMs: number; retries: number }; retry?: SlackClientOptions['retry']; log?: ModuleLog }) {
+    this.token = options.token;
+    this.url = options.baseUrl.endsWith('/') ? options.baseUrl : `${options.baseUrl}/`;
+    this.cache = options.cache;
+    this.failureTtlMs = options.failureTtlMs;
+    if (options.bounds !== undefined) this.bounds = options.bounds;
+    this.sleep = options.retry?.sleep ?? sleepFor;
+    // The bounded client sends each request once itself; the kit's retry is the ordinary client's.
+    this.send =
+      options.bounds !== undefined
+        ? options.fetch
+        : retryingFetch(options.fetch, {
+            ...options.retry,
+            declared: { onlyReads: READS },
+            onRetry: (retry) => options.log?.warn(`[SlackAdapter] Slack call failed (${retry.because}); asking again in ${retry.waitMs}ms (attempt ${retry.attempt} of ${retry.of})`),
+          });
+  }
+
+  readonly auth = { test: () => this.call('auth.test') };
+  readonly users = {
+    list: (params: SlackParams) => this.call('users.list', params),
+    info: (params: SlackParams) => this.call('users.info', params),
+  };
+  readonly conversations = {
+    list: (params: SlackParams) => this.call('conversations.list', params),
+    info: (params: SlackParams) => this.call('conversations.info', params),
+    members: (params: SlackParams) => this.call('conversations.members', params),
+    history: (params: SlackParams) => this.call('conversations.history', params),
+    replies: (params: SlackParams) => this.call('conversations.replies', params),
+    join: (params: SlackParams) => this.call('conversations.join', params),
+  };
+  readonly chat = { postMessage: (params: SlackParams) => this.call('chat.postMessage', params) };
+  readonly reactions = { add: (params: SlackParams) => this.call('reactions.add', params) };
+  readonly files = {
+    info: (params: SlackParams) => this.call('files.info', params),
+    getUploadURLExternal: (params: SlackParams) => this.call('files.getUploadURLExternal', params),
+    completeUploadExternal: (params: SlackParams) => this.call('files.completeUploadExternal', params),
+  };
+
+  /** A Web API method by its name. */
+  call(method: string, params: SlackParams = {}): Promise<SlackAnswer> {
+    const ttl = TTL_MS[method];
+    if (ttl === undefined) return this.request(method, params);
+    const key = JSON.stringify([method, params]);
+    const cached = this.cache.get(key);
     if (cached !== undefined) return cached;
 
-    const answer = super.apiCall(...args);
-    this.cache[key] = answer;
+    const answer = this.request(method, params);
+    this.cache.set(key, answer);
     // Unref'd: an eviction timer must not keep a host process alive.
     const evictAfter = (ms: number) => {
       setTimeout(() => {
-        if (this.cache[key] === answer) delete this.cache[key];
+        if (this.cache.get(key) === answer) this.cache.delete(key);
       }, ms).unref();
     };
     answer.then(
       () => evictAfter(ttl),
-      () => evictAfter(this.failureTtl),
+      () => evictAfter(this.failureTtlMs),
     );
     return answer;
   }
+
+  private async request(method: string, params: SlackParams): Promise<SlackAnswer> {
+    if (this.bounds === undefined) return this.attempt(method, params);
+    const { timeoutMs, retries } = this.bounds;
+    for (let tried = 0; ; tried++) {
+      try {
+        return await this.withinTime(timeoutMs, (signal) => this.attempt(method, params, signal));
+      } catch (error) {
+        // Slack answering no, or telling the app to wait, is not a failure to ask again.
+        const asksAgain = error instanceof SlackApiError && error.code !== 'slack_webapi_platform_error' && error.code !== 'slack_webapi_rate_limited_error';
+        if (!asksAgain || tried >= retries) throw error;
+        await this.sleep(1000 * 2 ** tried);
+      }
+    }
+  }
+
+  /** `run`, given up on after `ms`: the request is aborted, and the wait ends even if the host's fetch ignores the abort. */
+  private async withinTime<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(SlackApiError.request(`timeout of ${ms}ms exceeded`));
+      }, ms);
+    });
+    const running = run(controller.signal);
+    // The call this race gives up on may still fail later; nobody is waiting on it then.
+    running.catch(() => undefined);
+    try {
+      return await Promise.race([running, timedOut]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async attempt(method: string, params: SlackParams, signal?: AbortSignal): Promise<SlackAnswer> {
+    const url = `${this.url}${method}`;
+    let response: Response;
+    try {
+      response = await this.send(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json, text/plain, */*',
+        },
+        body: formBody(params),
+        ...(signal !== undefined ? { signal } : {}),
+      });
+    } catch (error) {
+      // The kit's own verdicts (a retry that ran out, a write that may have been applied, a refusal by the host) are the caller's to read.
+      if (
+        error instanceof SlackApiError ||
+        error instanceof RetriesExhaustedError ||
+        error instanceof WriteMayHaveAppliedError ||
+        error instanceof WriteNotAppliedError ||
+        isPolicyRefusal(error)
+      ) {
+        throw error;
+      }
+      throw SlackApiError.request(error instanceof Error ? error.message : String(error), error);
+    }
+    if (response.status === 429) {
+      const header = response.headers.get('retry-after');
+      await response.body?.cancel().catch(() => undefined);
+      const seconds = retryAfterSeconds(header);
+      throw seconds === undefined ? SlackApiError.noRetryHeader(url, header) : SlackApiError.rateLimited(seconds);
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      throw SlackApiError.http(response.status);
+    }
+    const text = await response.text();
+    const data = parseAnswer(text);
+    if (data.ok !== true) throw SlackApiError.platform(data);
+    return data;
+  }
 }
 
-class SlackAPIClient {
-  api: WebClient;
+/** Slack's answer: JSON, or text that is not JSON and is then the error. */
+function parseAnswer(text: string): SlackAnswer | SlackFailure {
+  let parsed: SlackAnswer | SlackFailure | null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: text };
+  }
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : { ok: false, error: text };
+}
+
+/** A connection's two clients over one host fetch. */
+export class SlackAPIClient {
+  /** For everything a run reads and writes. */
+  readonly api: SlackWebApi;
   /** For a delivery's lookups: bounded by the operator's settings, and a
    *  rate-limited call fails at once. */
-  lookups: WebClient;
+  readonly lookups: SlackWebApi;
 
-  constructor({ token, baseUrl, lookup = slackLookupSettings() }: { token: string; baseUrl?: string; lookup?: SlackLookupSettings }) {
-    this.api = new WebClientWithCache(token, { slackApiUrl: baseUrl });
-    this.lookups = new WebClientWithCache(token, {
-      slackApiUrl: baseUrl,
-      timeout: lookup.timeoutMs,
-      retryConfig: { retries: lookup.retries },
-      rejectRateLimitedCalls: true,
-      // A failed lookup is the module's to say, on the host's log.
-      logLevel: LogLevel.ERROR,
-      failureTtl: lookup.failureCacheMs,
+  constructor({ token, baseUrl = DEFAULT_BASE_URL, fetch: hostFetch, lookup = DEFAULT_SLACK_LOOKUP_SETTINGS, retry, log }: SlackClientOptions) {
+    this.api = new SlackWebApi({ token, baseUrl, fetch: hostFetch, cache: cacheFor('ordinary', token, baseUrl), failureTtlMs: 0, retry, log });
+    this.lookups = new SlackWebApi({
+      token,
+      baseUrl,
+      fetch: hostFetch,
+      cache: cacheFor('bounded', token, baseUrl),
+      failureTtlMs: lookup.failureCacheMs,
+      bounds: { timeoutMs: lookup.timeoutMs, retries: lookup.retries },
+      retry,
     });
-  }
-
-  async fetch(url: string | URL, init?: RequestInit) {
-    const response = await fetch(url, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${this.api.token}`,
-        ...init?.headers,
-      },
-    });
-
-    return response;
   }
 }
 
-const webClientsByAccessToken: Record<string, SlackAPIClient> = {};
+/** A connection's clients, over the host's fetch. */
+export function createSlackClient(options: SlackClientOptions): SlackAPIClient {
+  return new SlackAPIClient(options);
+}
 
-const getSlackClient = (token: string, baseUrl?: string): SlackAPIClient => {
-  const cacheKey = baseUrl ? `${token}:${baseUrl}` : token;
-  if (!webClientsByAccessToken[cacheKey]) {
-    webClientsByAccessToken[cacheKey] = new SlackAPIClient({ token, baseUrl });
-  }
+/** One client per token and base URL, over the global fetch unless a host's is given. */
+export function getSlackClient(token: string, baseUrl?: string, hostFetch: typeof fetch = fetch): SlackAPIClient {
+  return createSlackClient({ token, ...(baseUrl !== undefined ? { baseUrl } : {}), fetch: hostFetch, lookup: slackLookupSettings() });
+}
 
-  return webClientsByAccessToken[cacheKey];
-};
-
-export { SlackAPIClient, getSlackClient, slackCredsParser };
+export { slackCredsParser };
