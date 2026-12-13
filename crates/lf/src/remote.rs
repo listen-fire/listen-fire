@@ -97,9 +97,8 @@ const RESOURCES_REFERENCE_FIELD_ID: &str = "_resources";
 const CEILING_ENV: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
 const DEFAULT_CEILING: u64 = 2000;
 
-/// The most calls to modules one run makes, as a run is held to it and as the
-/// check tells the catalog.
-pub fn call_ceiling() -> u64 {
+/// The most calls to modules one run makes.
+fn call_ceiling() -> u64 {
     ceiling_from(std::env::var(CEILING_ENV).ok().as_deref())
 }
 

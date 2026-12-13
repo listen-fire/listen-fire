@@ -190,8 +190,4 @@ impl TypeEnv for ScopeEnv<'_> {
             _ => None,
         }
     }
-
-    fn module_call_limit(&self) -> Option<u64> {
-        self.catalog?.run_limits.as_ref()?.module_calls
-    }
 }

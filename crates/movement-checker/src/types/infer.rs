@@ -105,12 +105,6 @@ pub trait TypeEnv {
     fn binding_of(&self, _name: &str) -> Option<crate::scope::SymbolId> {
         None
     }
-    /// The most calls to modules the host gives a run, as its catalog says
-    /// (`runLimits.moduleCalls`): what says where a walk the engine filters
-    /// would stop. `None` where the host says nothing.
-    fn module_call_limit(&self) -> Option<u64> {
-        None
-    }
 }
 
 /// An environment with nothing in it.

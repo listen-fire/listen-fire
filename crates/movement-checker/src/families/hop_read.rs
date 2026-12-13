@@ -1,23 +1,25 @@
 //! What one hop of a walk reads, worked out from the catalog: who filters
-//! it, who limits it, whether the engine may stop reading early, how many
-//! records the edge is expected to hold and where the run's limit on calls
-//! to modules stops it. One record per hop, so a later reader (a count of
-//! matches, the cost in requests, a report of every walk) is one more field
-//! on it rather than one more warning. Its one reader today is the warning
-//! on a walk from a system's root whose WHERE runs here
+//! it, who limits it, whether the engine may stop reading early and how many
+//! records the edge is expected to hold. One record per hop, so a later
+//! reader (a count of matches, the cost in requests, a report of every walk)
+//! is one more field on it rather than one more warning. Its one reader today
+//! is the warning on a walk from a system's root whose WHERE runs here
 //! (`MOV_HOP_FILTER_ENGINE`, `filter_here_message`).
-
-use std::collections::BTreeSet;
 
 use movement_parser::catalog::types::{Direction, EdgeCapability, FieldType, PositionSchema, PushMode, Scalar};
 use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, OrderDirection};
 
-use crate::diagnostic::Severity;
-use crate::families::values::sub_expressions;
 use crate::families::walks::{OLD_EDGE, Sent, edge_capability_for, field_tests, is_pure_predicate, membership_on_fields, source_applies_where};
 use crate::types::field::collection_element_of;
 use crate::types::infer::Typing;
 use crate::types::position::Position;
+
+/// Reading a collection this size whole on every run is many requests and a
+/// long wait, so a walk that does is warned; below it, the read is cheap
+/// enough to say nothing. A rough size is all a module states: Slack's
+/// channels (about 1,000) fall below, Affinity's organizations (about
+/// 100,000) above.
+pub const LARGE_COLLECTION: u64 = 10_000;
 
 /// Who applies a hop's WHERE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +50,6 @@ pub struct HopRead {
     /// the catalog says: whether the module hands over pages is not in it.
     pub may_stop_early: bool,
     pub expected_records: Option<u64>,
-    /// Records read before the run's limit on calls to modules is spent.
-    pub stop_size: Option<u64>,
 }
 
 /// The record for the hop `step` off `from`, landing on `target`.
@@ -61,7 +61,6 @@ pub fn hop_read(typing: &Typing, from: &Position, step: &EdgeStep, target: Optio
         None => FilteredBy::Nothing,
         Some(filter) => hop.filtered_by(filter, capability.as_ref(), target),
     };
-    let fields = filter.map_or(0, |filter| record_fields_read(typing, filter, step));
     HopRead {
         filtered_by,
         limited_by: limited_by(step, filtered_by),
@@ -70,52 +69,26 @@ pub fn hop_read(typing: &Typing, from: &Position, step: &EdgeStep, target: Optio
             Position::Meta { instance } => instance.schema.collections.get(&step.edge_type_id).and_then(|c| c.expected_records),
             _ => None,
         },
-        stop_size: typing.env.module_call_limit().and_then(|limit| limit.checked_div(u64::try_from(fields).ok()?)).map(two_figures),
     }
 }
 
-/// How many distinct fields of the hop's own record `filter` reads,
-/// anywhere in it: the engine reads each once per record it tests
-/// (movement-engine traverse.rs `decides`), and each read is a call to the
-/// module. A name the hop's scope holds is the program's value, not a field;
-/// a walk or a test of another walk inside the filter reads other records.
-pub fn record_fields_read(typing: &Typing, filter: &Expression, step: &EdgeStep) -> usize {
-    let hop = Hop { typing, step };
-    let mut fields = BTreeSet::new();
-    hop.collect_fields(filter, &mut fields);
-    fields.len()
-}
-
 /// The warning on a hop from a system's root whose WHERE runs here: what it
-/// reads, when a run fails, and what its LIMIT does. `limit` is the hop's
-/// LIMIT.
-pub fn filter_here_message(edge: &str, read: &HopRead, limit: Option<f64>) -> (String, Severity) {
-    let size = read.expected_records.map(|n| format!(" (about {} records)", grouped(n))).unwrap_or_default();
-    let mut sentences = vec![format!("Every run reads all of '{edge}'{size} to apply this WHERE.")];
-    let severity = match (read.expected_records, read.stop_size) {
-        (None, Some(stop)) => {
-            sentences.push(format!("Runs fail past about {} records.", grouped(stop)));
-            Severity::Warning
-        }
-        (None, None) => Severity::Warning,
-        (Some(count), Some(stop)) if count.saturating_mul(2) <= stop => Severity::Info,
-        (Some(count), Some(stop)) if count <= stop => {
-            sentences.push(format!("Runs fail past about {} records.", grouped(stop)));
-            Severity::Warning
-        }
-        (Some(_), Some(stop)) => {
-            sentences.push(format!("Runs fail past about {} records, so this one will.", grouped(stop)));
-            Severity::Warning
-        }
-        (Some(_), None) => Severity::Info,
+/// reads and what its LIMIT does. `None` where the collection states a size
+/// below `LARGE_COLLECTION`. `limit` is the hop's LIMIT.
+pub fn filter_here_message(edge: &str, read: &HopRead, limit: Option<f64>) -> Option<String> {
+    let size = match read.expected_records {
+        Some(n) if n < LARGE_COLLECTION => return None,
+        Some(n) => format!(" (about {} records)", grouped(n)),
+        None => String::new(),
     };
+    let mut sentences = vec![format!("Every run reads all of '{edge}'{size} to apply this WHERE.")];
     if read.limited_by == LimitedBy::Here {
         sentences.push(match limit.filter(|_| read.may_stop_early) {
             Some(n) => format!("Reading stops at {} matches if the module reads in pages.", movement_parser::util::js::number_to_string(n)),
             None => "The LIMIT applies afterwards.".to_string(),
         });
     }
-    (sentences.join(" "), severity)
+    Some(sentences.join(" "))
 }
 
 /// The hop a record is worked out for, and the typing that knows its scope.
@@ -168,23 +141,6 @@ impl Hop<'_, '_> {
     /// (`membership_on_fields`).
     fn holds_name(&self, name: &str) -> bool {
         self.step.alias.as_deref() != Some(name) && (self.typing.scalar_type(name).is_some() || self.typing.env.name_in_scope(name))
-    }
-
-    fn collect_fields<'e>(&self, e: &'e Expression, fields: &mut BTreeSet<&'e str>) {
-        match e {
-            Expression::Property { property_type_id: name, field_only } | Expression::EdgeProperty { property_type_id: name, field_only } => {
-                if *field_only || !self.holds_name(name) {
-                    fields.insert(name.as_str());
-                }
-            }
-            Expression::Traverse { alias_root: Some(root), steps, expression, .. } if steps.is_empty() && self.step.alias.as_deref() == Some(root.as_str()) => {
-                if let Expression::Property { property_type_id: name, .. } | Expression::EdgeProperty { property_type_id: name, .. } = expression.as_ref() {
-                    fields.insert(name.as_str());
-                }
-            }
-            Expression::Traverse { .. } | Expression::Exists { .. } | Expression::ResourceTraverse { .. } => {}
-            other => sub_expressions(other).into_iter().for_each(|part| self.collect_fields(part, fields)),
-        }
     }
 }
 
@@ -250,16 +206,6 @@ fn declares_count(from: &Position, step: &EdgeStep) -> bool {
     edge.holds.is_some() && one_landing
 }
 
-/// Rounded down to two significant figures: a stop size is an estimate,
-/// and 660 reads as one where 666 reads as a measurement.
-fn two_figures(n: u64) -> u64 {
-    let mut scale = 1;
-    while n / scale >= 100 {
-        scale *= 10;
-    }
-    n / scale * scale
-}
-
 /// `8400` as `8,400`.
 fn grouped(n: u64) -> String {
     let digits = n.to_string();
@@ -275,11 +221,10 @@ fn grouped(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{grouped, two_figures};
+    use super::grouped;
 
     #[test]
-    fn a_stop_size_keeps_two_figures_and_prints_with_separators() {
-        assert_eq!([2000, 666, 95, 0, 1].map(two_figures), [2000, 660, 95, 0, 1]);
+    fn a_count_prints_with_separators() {
         assert_eq!([0, 40, 999, 1000, 8400, 1234567].map(grouped), ["0", "40", "999", "1,000", "8,400", "1,234,567"]);
     }
 }

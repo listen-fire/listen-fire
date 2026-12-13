@@ -189,10 +189,6 @@ impl TypeEnv for EnvAt<'_> {
     fn binding_of(&self, name: &str) -> Option<SymbolId> {
         self.analysis.bound_above(self.at, name)
     }
-
-    fn module_call_limit(&self) -> Option<u64> {
-        self.scope.module_call_limit()
-    }
 }
 
 impl Analysis {

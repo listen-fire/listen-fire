@@ -1294,9 +1294,9 @@ pub(crate) fn edge_capability_for(from: &Position, edge: &str) -> Option<EdgeCap
 
 /// A fetched hop from a system's root whose WHERE the edge leaves to
 /// listen-fire, by declaring it `bounded` or by declaring nothing: every
-/// run reads the whole collection and tests every record itself, one call to
-/// the module per field the WHERE reads, so the warning says what is read
-/// and when a run fails. A `native` edge keeps its own
+/// run reads the whole collection and tests every record itself, so the
+/// warning says what is read, unless the module states the collection is
+/// small. A `native` edge keeps its own
 /// refusals and `MOV_HOP_FILTER_RESIDUAL` (`gate_filter`); an edge off a
 /// record reads one record's worth and stays silent.
 fn report_filter_here(typing: &mut Typing, from: &Position, step: &EdgeStep, target: Option<&PositionSchema>) {
@@ -1313,8 +1313,9 @@ fn report_filter_here(typing: &mut Typing, from: &Position, step: &EdgeStep, tar
         return;
     }
     let limit = step.cardinality.as_ref().and_then(|c| c.limit).map(|n| n.0);
-    let (message, severity) = filter_here_message(&step.edge_type_id, &read, limit);
-    typing.report_with(codes::HOP_FILTER_ENGINE, message, severity);
+    if let Some(message) = filter_here_message(&step.edge_type_id, &read, limit) {
+        typing.report_with(codes::HOP_FILTER_ENGINE, message, Severity::Warning);
+    }
 }
 
 fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, step: &EdgeStep, target: Option<&PositionSchema>) {

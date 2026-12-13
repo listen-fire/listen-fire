@@ -629,39 +629,22 @@ fn an_instance_schema_without_refusals_serialises_as_before() {
     assert!(serde_json::to_value(schema).unwrap().get("refusals").is_none());
 }
 
-fn catalog_text(extra: Value, collection: Value) -> Result<CatalogSnapshot, String> {
+fn catalog_with_collection(collection: Value) -> Result<CatalogSnapshot, String> {
     let schema = json!({ "positions": { "Row": { "properties": {}, "edges": {} } }, "collections": { "Rows": collection }, "writableRoots": {} });
-    let mut snapshot = json!({ "adapters": { "a": { "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
-    if let Value::Object(members) = extra {
-        for (key, value) in members {
-            snapshot[key] = value;
-        }
-    }
+    let snapshot = json!({ "adapters": { "a": { "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
     CatalogSnapshot::load(&snapshot.to_string())
 }
 
 #[test]
-fn a_snapshot_carries_the_run_limit_and_a_collection_its_count() {
-    let catalog = catalog_text(json!({ "runLimits": { "moduleCalls": 2000 } }), json!({ "target": "Row", "expectedRecords": 40 })).unwrap();
-    assert_eq!(catalog.run_limits.as_ref().and_then(|limits| limits.module_calls), Some(2000));
-    assert_eq!(catalog.adapters["a"].schemas[""].collections["Rows"].expected_records, Some(40));
+fn a_collection_carries_its_expected_count_or_none() {
+    let counted = catalog_with_collection(json!({ "target": "Row", "expectedRecords": 40 })).unwrap();
+    assert_eq!(counted.adapters["a"].schemas[""].collections["Rows"].expected_records, Some(40));
+    let uncounted = catalog_with_collection(json!({ "target": "Row" })).unwrap();
+    assert_eq!(uncounted.adapters["a"].schemas[""].collections["Rows"].expected_records, None);
 }
 
 #[test]
-fn a_snapshot_without_either_reads_both_as_absent() {
-    let catalog = catalog_text(json!({}), json!({ "target": "Row" })).unwrap();
-    assert!(catalog.run_limits.is_none());
-    assert_eq!(catalog.adapters["a"].schemas[""].collections["Rows"].expected_records, None);
-}
-
-#[test]
-fn a_negative_or_fractional_count_or_limit_is_refused_at_load() {
-    assert!(catalog_text(json!({}), json!({ "target": "Row", "expectedRecords": -1 })).is_err());
-    assert!(catalog_text(json!({}), json!({ "target": "Row", "expectedRecords": 1.5 })).is_err());
-    assert!(catalog_text(json!({ "runLimits": { "moduleCalls": -5 } }), json!({ "target": "Row" })).is_err());
-}
-
-#[test]
-fn an_unknown_run_limit_is_refused_at_load() {
-    assert!(catalog_text(json!({ "runLimits": { "other": 1 } }), json!({ "target": "Row" })).is_err());
+fn a_negative_or_fractional_count_is_refused_at_load() {
+    assert!(catalog_with_collection(json!({ "target": "Row", "expectedRecords": -1 })).is_err());
+    assert!(catalog_with_collection(json!({ "target": "Row", "expectedRecords": 1.5 })).is_err());
 }

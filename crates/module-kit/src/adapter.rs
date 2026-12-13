@@ -148,9 +148,9 @@ pub struct EntryPoint {
 }
 
 impl EntryPoint {
-    /// About how many records the collection holds in the connected account.
-    /// State it only where the system gives it cheaply: the checker uses it
-    /// to say how much a walk over the collection reads.
+    /// About how many records the collection holds in a connected account,
+    /// as a rough order of magnitude. The checker warns on a walk that reads
+    /// all of a collection of 10,000 or more, or of one that states none.
     pub fn expected_records(mut self, records: u64) -> EntryPoint {
         self.rest.insert("expectedRecords".into(), Js::Num(records.into()));
         self

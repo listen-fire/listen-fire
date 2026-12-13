@@ -1106,8 +1106,9 @@ export interface CollectionSchema extends EdgeListening {
   /** What the module says of what lands here, where the type has no position
    *  to say it on (one known only by what is written to it). */
   description?: string;
-  /** About how many records the collection holds in the connected account.
-   *  The checker reads it to say how much a walk over it reads. */
+  /** About how many records the collection holds in a connected account,
+   *  as a rough order of magnitude. The checker warns on a walk that reads
+   *  all of a collection of 10,000 or more, or of one that states none. */
   expectedRecords?: number;
 }
 

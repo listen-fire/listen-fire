@@ -1,10 +1,10 @@
 //! A walk from a system's root whose WHERE listen-fire runs itself, seen
 //! through `listen-fire`: a crate module declares two root collections that
-//! filter nothing, `Vendors` (which says no count) and `Small` (about 40
-//! records), and holds as many vendors as the test says. `check` says what a
-//! walk over each reads and where the run's limit on calls to modules stops
-//! it, and `run` stops there: the limit is the child process's own
-//! `REMOTE_ADAPTER_MAX_CALLS_PER_RUN`, never this test process's.
+//! filter nothing, `Vendors` (which states no size) and `Small` (about 40
+//! records), and holds as many vendors as the test says. `check` warns on the
+//! walk over `Vendors` and says nothing of the one over `Small`. `run` stops
+//! at the run's limit on calls to modules: the limit is the child process's
+//! own `REMOTE_ADAPTER_MAX_CALLS_PER_RUN`, never this test process's.
 //!
 //! The module may send the fields a walk names with each vendor: then the
 //! walk's WHERE reads them with no call per vendor.
@@ -236,26 +236,16 @@ impl Drop for Project {
 }
 
 #[test]
-fn check_says_what_a_walk_reads_and_where_the_run_stops() {
+fn check_warns_a_walk_over_a_collection_of_no_stated_size_and_not_a_small_one() {
     let project = Project::new(serve(Shop::default()), "check", &both_walks(), None);
 
-    // No count: the sentence names the size at which the default limit of 2,000 calls stops the run.
     let vendors = project.warning_of("Vendors");
     assert!(vendors.contains(" warning MOV_HOP_FILTER_ENGINE "), "{vendors}");
-    assert!(vendors.contains("reads all of 'Vendors'"), "{vendors}");
-    assert!(vendors.contains("Runs fail past about 2,000 records"), "{vendors}");
+    assert!(vendors.contains("Every run reads all of 'Vendors' to apply this WHERE."), "{vendors}");
+    assert!(!vendors.contains("Runs fail"), "{vendors}");
 
-    // A stated count well under the stop size is information.
-    let small = project.warning_of("Small");
-    assert!(small.contains(" info MOV_HOP_FILTER_ENGINE "), "{small}");
-    assert!(small.contains("(about 40 records)"), "{small}");
-}
-
-#[test]
-fn check_reads_the_limit_the_child_is_given() {
-    let project = Project::new(serve(Shop::default()), "limit", &both_walks(), Some("100"));
-    let vendors = project.warning_of("Vendors");
-    assert!(vendors.contains("Runs fail past about 100 records"), "{vendors}");
+    let (_, out) = project.lf(&["check"]);
+    assert!(!out.contains("reads all of 'Small'"), "{out}");
 }
 
 #[test]
