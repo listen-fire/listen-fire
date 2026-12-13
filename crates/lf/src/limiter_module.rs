@@ -15,10 +15,11 @@ use crate::store::iso_at;
 
 pub struct ModuleLimiter {
     client: SlotClient,
-    /// `limiter.open`'s answer, asked before the first call: a session
+    /// Set once `limiter.open` has been answered, asked before the first call: a session
     /// reaches the module as it opens and starts its process with the
-    /// externals', rather than waiting on it first.
-    opened: std::sync::OnceLock<Result<(), String>>,
+    /// externals', rather than waiting on it first. A failed open is not kept: the
+    /// next call asks again.
+    opened: std::sync::OnceLock<()>,
 }
 
 impl ModuleLimiter {
@@ -27,7 +28,11 @@ impl ModuleLimiter {
     /// module that never answers must not stop the run for ever. An installed limiter's calls are
     /// held to the same deadline by the thread that keeps it (crate::kept_module).
     pub fn process_client(name: &str, process: &crate::core::ProcessModule, settings: &std::collections::BTreeMap<String, String>) -> Result<SlotClient, String> {
-        Ok(SlotClient::start("limiter", name, process, settings)?.answering_within(crate::role_contract::LIMITER.call_deadline))
+        Ok(ModuleLimiter::limiting(SlotClient::start("limiter", name, process, settings)?, crate::role_contract::LIMITER.call_deadline))
+    }
+
+    fn limiting(client: SlotClient, within: std::time::Duration) -> SlotClient {
+        client.answering_within(within)
     }
 
     /// The module, opened at once (`listen-fire connect` checks it answers).
@@ -43,7 +48,12 @@ impl ModuleLimiter {
     }
 
     fn open(&self) -> Result<(), String> {
-        self.opened.get_or_init(|| self.client.call_text("limiter.open", obj! { "settings" => Js::from(self.client.settings()) }).map(drop)).clone()
+        if self.opened.get().is_some() {
+            return Ok(());
+        }
+        self.client.call_text("limiter.open", obj! { "settings" => Js::from(self.client.settings()) })?;
+        let _ = self.opened.set(());
+        Ok(())
     }
 
     fn call(&self, method: &str, params: Obj) -> Result<Js, String> {
@@ -130,5 +140,94 @@ fn grant_of(answer: &Js) -> Option<Grant> {
         Some(Js::Bool(true)) => Some(Grant::Granted { permit: answer.get("permit")?.as_str()?.to_string() }),
         Some(Js::Bool(false)) => Some(Grant::Refused { retry_at_ms: crate::units::ms_of(answer.get("retryAt")?.as_str()?)? }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::ProcessModule;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// A limiter module at a url: each request's method is recorded, and `answer` says what comes
+    /// back (`None` leaves the request unanswered for a while).
+    fn limiter_serving(answer: impl Fn(&str) -> Option<Result<Js, String>> + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (recorded, answer) = (asked.clone(), Arc::new(answer));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (recorded, answer) = (recorded.clone(), answer.clone());
+                std::thread::spawn(move || {
+                    let mut received = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let body = loop {
+                        let n = stream.read(&mut chunk).unwrap_or(0);
+                        received.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&received).to_string();
+                        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                            let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                            if rest.len() >= length {
+                                break rest[..length].to_string();
+                            }
+                        }
+                        if n == 0 {
+                            return;
+                        }
+                    };
+                    let request = Js::parse(body.as_bytes()).unwrap();
+                    let method = request.get("method").and_then(Js::as_str).unwrap_or("").to_string();
+                    let outcome = if method == "manifest" {
+                        Some(Ok(crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"])))
+                    } else {
+                        recorded.lock().unwrap().push(method.clone());
+                        answer(&method)
+                    };
+                    let envelope = match outcome {
+                        Some(Ok(result)) => obj! { "ok" => Js::Bool(true), "result" => result },
+                        Some(Err(message)) => obj! { "ok" => Js::Bool(false), "error" => Js::from(obj! { "code" => Js::str("module_error"), "message" => Js::str(&message) }) },
+                        None => {
+                            std::thread::sleep(Duration::from_secs(3));
+                            return;
+                        }
+                    };
+                    let answer = Js::from(envelope).to_json();
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len());
+                });
+            }
+        });
+        (url, asked)
+    }
+
+    fn client_at(url: String, within: Duration) -> SlotClient {
+        let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
+        ModuleLimiter::limiting(SlotClient::start("limiter", "acme_limits", &process, &Default::default()).unwrap(), within)
+    }
+
+    fn grant() -> Js {
+        Js::from(obj! { "granted" => Js::Bool(true), "permit" => Js::str("p1") })
+    }
+
+    #[test]
+    fn an_open_that_failed_is_asked_again_by_the_next_call() {
+        let opens = Arc::new(Mutex::new(0));
+        let counted = opens.clone();
+        let (url, _) = limiter_serving(move |method| match method {
+            "limiter.open" => {
+                let mut opens = counted.lock().unwrap();
+                *opens += 1;
+                Some(if *opens == 1 { Err("not ready".into()) } else { Ok(Js::from(Obj::new())) })
+            }
+            _ => Some(Ok(grant())),
+        });
+        let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
+        let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+        assert!(limiter.acquire(&request).unwrap_err().contains("not ready"));
+        assert_eq!(limiter.acquire(&request), Ok(Grant::Granted { permit: "p1".into() }));
+        assert_eq!(*opens.lock().unwrap(), 2);
     }
 }
