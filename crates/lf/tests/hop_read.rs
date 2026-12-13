@@ -182,8 +182,8 @@ fn check_says_what_a_walk_reads_and_where_the_run_stops() {
     // No count: the sentence names the size at which the default limit of 2,000 calls stops the run.
     let vendors = project.warning_of("Vendors");
     assert!(vendors.contains(" warning MOV_HOP_FILTER_ENGINE "), "{vendors}");
-    assert!(vendors.contains("The system behind `w` does not answer this WHERE"), "{vendors}");
-    assert!(vendors.contains("holds about 2,000 records"), "{vendors}");
+    assert!(vendors.contains("reads all of 'Vendors'"), "{vendors}");
+    assert!(vendors.contains("holds more than about 2,000 records"), "{vendors}");
 
     // A stated count well under the stop size is information.
     let small = project.warning_of("Small");
@@ -195,7 +195,7 @@ fn check_says_what_a_walk_reads_and_where_the_run_stops() {
 fn check_reads_the_limit_the_child_is_given() {
     let project = Project::new(serve(Shop::default()), "limit", &both_walks(), Some("100"));
     let vendors = project.warning_of("Vendors");
-    assert!(vendors.contains("holds about 100 records"), "{vendors}");
+    assert!(vendors.contains("holds more than about 100 records"), "{vendors}");
 }
 
 #[test]

@@ -29,7 +29,7 @@ named in [`RELEASING.md`](RELEASING.md).
   `listen-fire check` prints:
 
   ```
-  warning MOV_HOP_FILTER_ENGINE: The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here. The run stops once 'Vendors' holds about 2,000 records.
+  warning MOV_HOP_FILTER_ENGINE: The module does not apply this WHERE, so every run reads all of 'Vendors'. A run fails once 'Vendors' holds more than about 2,000 records.
   ```
 
 ### Added

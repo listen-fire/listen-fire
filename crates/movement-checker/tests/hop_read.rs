@@ -89,7 +89,7 @@ fn told(message: &str) -> Vec<(&'static str, String)> {
 fn a_collection_that_states_no_count_is_told_where_the_run_stops() {
     assert_eq!(
         filter_here("  xs = ops-[v:Vendors WHERE v.Vendor == \"x\"]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here. The run stops once 'Vendors' holds about 2,000 records.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Vendors'. A run fails once 'Vendors' holds more than about 2,000 records.")
     );
 }
 
@@ -97,7 +97,7 @@ fn a_collection_that_states_no_count_is_told_where_the_run_stops() {
 fn a_catalog_with_no_limit_is_told_only_what_is_read() {
     assert_eq!(
         filter_here("  xs = ops-[v:Vendors WHERE v.Vendor == \"x\"]->\n", NO_LIMIT),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Vendors'.")
     );
 }
 
@@ -105,7 +105,7 @@ fn a_catalog_with_no_limit_is_told_only_what_is_read() {
 fn a_collection_well_under_the_stop_size_is_an_info_line() {
     assert_eq!(
         filter_here("  xs = ops-[v:Small WHERE v.Vendor == \"x\"]->\n", LIMIT_2000),
-        told("The system behind `ops` does not answer this WHERE, so every run reads all of 'Small' (about 40 records) and tests each record here.")
+        told("The module does not apply this WHERE, so every run reads all of 'Small' (about 40 records).")
     );
 }
 
@@ -113,7 +113,7 @@ fn a_collection_well_under_the_stop_size_is_an_info_line() {
 fn a_collection_over_half_the_stop_size_is_close() {
     assert_eq!(
         filter_here("  xs = ops-[v:Busy WHERE v.Vendor == \"x\"]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Busy' (about 1,500 records) and tests each record here. That is close to the 2,000 records at which the run stops.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Busy' (about 1,500 records). A run fails once 'Busy' holds more than about 2,000 records.")
     );
 }
 
@@ -121,7 +121,7 @@ fn a_collection_over_half_the_stop_size_is_close() {
 fn a_collection_past_the_stop_size_fails_the_run() {
     assert_eq!(
         filter_here("  xs = ops-[v:Huge WHERE v.Vendor == \"x\"]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Huge' (about 8,400 records) and tests each record here. The run stops at about 2,000 records, so this run will fail.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Huge' (about 8,400 records). A run fails past about 2,000 records, so this run will fail.")
     );
 }
 
@@ -129,7 +129,7 @@ fn a_collection_past_the_stop_size_fails_the_run() {
 fn a_known_count_with_no_limit_is_an_info_line() {
     assert_eq!(
         filter_here("  xs = ops-[v:Huge WHERE v.Vendor == \"x\"]->\n", NO_LIMIT),
-        told("The system behind `ops` does not answer this WHERE, so every run reads all of 'Huge' (about 8,400 records) and tests each record here.")
+        told("The module does not apply this WHERE, so every run reads all of 'Huge' (about 8,400 records).")
     );
 }
 
@@ -137,7 +137,7 @@ fn a_known_count_with_no_limit_is_an_info_line() {
 fn a_field_read_twice_is_one_call_per_record() {
     assert_eq!(
         filter_here("  xs = ops-[v:Vendors WHERE v.Spend != null && v.Spend > 0]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here. The run stops once 'Vendors' holds about 2,000 records.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Vendors'. A run fails once 'Vendors' holds more than about 2,000 records.")
     );
 }
 
@@ -145,7 +145,7 @@ fn a_field_read_twice_is_one_call_per_record() {
 fn two_fields_halve_the_stop_size() {
     assert_eq!(
         filter_here("  xs = ops-[v:Vendors WHERE v.Vendor == \"x\" && v.Spend > 0]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here. The run stops once 'Vendors' holds about 1,000 records.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Vendors'. A run fails once 'Vendors' holds more than about 1,000 records.")
     );
 }
 
@@ -153,7 +153,7 @@ fn two_fields_halve_the_stop_size() {
 fn a_field_read_inside_a_call_counts() {
     assert_eq!(
         filter_here("  xs = ops-[v:Vendors WHERE Text.lower(v.Vendor) == \"x\"]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here. The run stops once 'Vendors' holds about 2,000 records.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Vendors'. A run fails once 'Vendors' holds more than about 2,000 records.")
     );
 }
 
@@ -161,7 +161,7 @@ fn a_field_read_inside_a_call_counts() {
 fn a_filter_that_reads_no_field_has_no_stop_size() {
     assert_eq!(
         filter_here("  xs = ops-[v:Vendors WHERE q == \"x\"]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Vendors'.")
     );
 }
 
@@ -170,7 +170,7 @@ fn a_limit_of_one_call_over_an_empty_collection_does_not_panic() {
     let found = filtered_here(diagnostics("  xs = ops-[v:Empty WHERE v.Vendor == \"x\"]->\n", r#","runLimits":{"moduleCalls":1}"#));
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].0, "info");
-    assert!(found[0].1.starts_with("The system behind `ops` does not answer this WHERE, so every run reads all of 'Empty'"), "{found:?}");
+    assert!(found[0].1.starts_with("The module does not apply this WHERE, so every run reads all of 'Empty'"), "{found:?}");
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_collection_that_declares_the_where_bounded_reads_alike() {
     assert!(found.iter().all(|d| !d.message.contains("runs here, not at the source")), "{found:?}");
     assert_eq!(
         filtered_here(found),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Declared' and tests each record here. The run stops once 'Declared' holds about 2,000 records.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Declared'. A run fails once 'Declared' holds more than about 2,000 records.")
     );
 }
 
@@ -207,7 +207,7 @@ fn a_listen_s_hop_is_fetched_by_nothing_and_not_warned() {
 fn a_limit_after_an_order_the_engine_sorts_does_not_shorten_the_read() {
     assert_eq!(
         filter_here("  xs = ops-[v:Vendors WHERE v.Vendor == \"x\" ORDER BY v.Vendor LIMIT 5]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Vendors' and tests each record here. The run stops once 'Vendors' holds about 2,000 records. The LIMIT does not shorten the read.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Vendors'. A run fails once 'Vendors' holds more than about 2,000 records. The LIMIT is applied after everything is read.")
     );
 }
 
@@ -215,7 +215,7 @@ fn a_limit_after_an_order_the_engine_sorts_does_not_shorten_the_read() {
 fn a_limit_in_the_order_the_module_hands_over_may_shorten_the_read() {
     assert_eq!(
         filter_here("  xs = ops-[r:Ranked WHERE r.Vendor == \"x\" ORDER BY r.Rank LIMIT 5]->\n", LIMIT_2000),
-        warned("The system behind `ops` does not answer this WHERE, so every run reads all of 'Ranked' and tests each record here. The run stops once 'Ranked' holds about 2,000 records. The LIMIT shortens the read only if the module hands over its records a page at a time and 5 matches turn up early.")
+        warned("The module does not apply this WHERE, so every run reads all of 'Ranked'. A run fails once 'Ranked' holds more than about 2,000 records. If the module reads in pages, reading stops once 5 records match.")
     );
 }
 

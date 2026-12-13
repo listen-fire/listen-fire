@@ -1293,15 +1293,14 @@ pub(crate) fn edge_capability_for(from: &Position, edge: &str) -> Option<EdgeCap
 
 /// A fetched hop from a system's root whose WHERE the edge leaves to
 /// listen-fire, by declaring it `bounded` or by declaring nothing: every
-/// run reads the whole collection and tests each record here, one call to
-/// the module per field the WHERE reads, so the warning says how much that
-/// is and where the run's limit stops it. A `native` edge keeps its own
+/// run reads the whole collection and tests every record itself, one call to
+/// the module per field the WHERE reads, so the warning says what is read
+/// and when a run fails. A `native` edge keeps its own
 /// refusals and `MOV_HOP_FILTER_RESIDUAL` (`gate_filter`); an edge off a
 /// record reads one record's worth and stays silent.
 fn report_filter_here(typing: &mut Typing, from: &Position, step: &EdgeStep, target: Option<&PositionSchema>) {
     use crate::families::hop_read::{FilteredBy, filter_here_message, hop_read};
-    let Position::Meta { instance } = from else { return };
-    if step.expression_filter.is_none() {
+    if !matches!(from, Position::Meta { .. }) || step.expression_filter.is_none() {
         return;
     }
     let leaves_it_here = edge_capability_for(from, &step.edge_type_id).is_none_or(|c| c.filter == Some(PushMode::Bounded));
@@ -1313,7 +1312,7 @@ fn report_filter_here(typing: &mut Typing, from: &Position, step: &EdgeStep, tar
         return;
     }
     let limit = step.cardinality.as_ref().and_then(|c| c.limit).map(|n| n.0);
-    let (message, severity) = filter_here_message(&instance.name, &step.edge_type_id, &read, limit);
+    let (message, severity) = filter_here_message(&step.edge_type_id, &read, limit);
     typing.report_with(codes::HOP_FILTER_ENGINE, message, severity);
 }
 

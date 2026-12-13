@@ -87,35 +87,32 @@ pub fn record_fields_read(typing: &Typing, filter: &Expression, step: &EdgeStep)
 }
 
 /// The warning on a hop from a system's root whose WHERE runs here: what it
-/// reads, where the run stops, and what its LIMIT does. `connection` is the
-/// connection as the program names it; `limit` is the hop's LIMIT.
-pub fn filter_here_message(connection: &str, edge: &str, read: &HopRead, limit: Option<f64>) -> (String, Severity) {
+/// reads, when a run fails, and what its LIMIT does. `limit` is the hop's
+/// LIMIT.
+pub fn filter_here_message(edge: &str, read: &HopRead, limit: Option<f64>) -> (String, Severity) {
     let size = read.expected_records.map(|n| format!(" (about {} records)", grouped(n))).unwrap_or_default();
-    let mut sentences = vec![format!("The system behind `{connection}` does not answer this WHERE, so every run reads all of '{edge}'{size} and tests each record here.")];
+    let mut sentences = vec![format!("The module does not apply this WHERE, so every run reads all of '{edge}'{size}.")];
     let severity = match (read.expected_records, read.stop_size) {
         (None, Some(stop)) => {
-            sentences.push(format!("The run stops once '{edge}' holds about {} records.", grouped(stop)));
+            sentences.push(format!("A run fails once '{edge}' holds more than about {} records.", grouped(stop)));
             Severity::Warning
         }
         (None, None) => Severity::Warning,
         (Some(count), Some(stop)) if count.saturating_mul(2) <= stop => Severity::Info,
         (Some(count), Some(stop)) if count <= stop => {
-            sentences.push(format!("That is close to the {} records at which the run stops.", grouped(stop)));
+            sentences.push(format!("A run fails once '{edge}' holds more than about {} records.", grouped(stop)));
             Severity::Warning
         }
         (Some(_), Some(stop)) => {
-            sentences.push(format!("The run stops at about {} records, so this run will fail.", grouped(stop)));
+            sentences.push(format!("A run fails past about {} records, so this run will fail.", grouped(stop)));
             Severity::Warning
         }
         (Some(_), None) => Severity::Info,
     };
     if read.limited_by == LimitedBy::Here {
         sentences.push(match limit.filter(|_| read.may_stop_early) {
-            Some(n) => format!(
-                "The LIMIT shortens the read only if the module hands over its records a page at a time and {} matches turn up early.",
-                movement_parser::util::js::number_to_string(n)
-            ),
-            None => "The LIMIT does not shorten the read.".to_string(),
+            Some(n) => format!("If the module reads in pages, reading stops once {} records match.", movement_parser::util::js::number_to_string(n)),
+            None => "The LIMIT is applied after everything is read.".to_string(),
         });
     }
     (sentences.join(" "), severity)
