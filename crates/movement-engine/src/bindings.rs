@@ -259,7 +259,8 @@ pub struct Landed {
     /// off ([`Landed::read_again`]).
     unread: RefCell<Vec<String>>,
     /// The field values its module answered with it, beside its position
-    /// (crate::carried): never saved in a park, dropped by a refresh.
+    /// (crate::carried): never saved in a park, dropped by a refresh, and
+    /// shared with its copies, which a write through any of them voids.
     carried: RefCell<Option<Rc<crate::carried::Carried>>>,
 }
 
@@ -293,10 +294,18 @@ impl Landed {
         *self.carried.borrow_mut() = carried;
     }
 
-    /// The value `field` came with, while the run (standing at `now`) has
-    /// changed nothing since the record was listed.
-    pub(crate) fn carried(&self, field: &str, now: u64) -> Option<Js> {
-        self.carried.borrow().as_ref()?.value(field, now)
+    /// The value `field` came with, until the program writes through this
+    /// handle or a copy of it.
+    pub(crate) fn carried(&self, field: &str) -> Option<Js> {
+        self.carried.borrow().as_ref()?.value(field)
+    }
+
+    /// A write through this handle, made or attempted: neither it nor a copy
+    /// of it answers a read from the values the record came with again.
+    pub(crate) fn void_carried(&self) {
+        if let Some(carried) = self.carried.borrow().as_ref() {
+            carried.void();
+        }
     }
 
     /// The record with the fields its module said it could not read.

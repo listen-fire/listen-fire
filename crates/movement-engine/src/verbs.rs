@@ -218,9 +218,6 @@ impl Run<'_> {
         let Some(binding) = scope.resolve(name) else {
             return Err(thrown(Failure::engine("MOVENG_RUNTIME", format!("{at}: '{name}' is not in scope"))));
         };
-        // Every handle to the record, however it reached the run, reads it
-        // afresh from here.
-        self.changes.made();
         match binding {
             Binding::Handle(handle) => {
                 let record = handle.record();
@@ -503,6 +500,9 @@ impl Run<'_> {
             ("mutationContext", self.mutation_context.borrow().clone()),
         ]);
         let lock = unique::record_lock_name(&adapter.adapter_type, &external_id);
+        if let Some(Binding::Landed(landed)) = &binding {
+            landed.void_carried();
+        }
         self.with_locks(vec![crate::flow::LockRequest::exclusive(lock)], async { self.store_call(adapter, "deleteRecord", args).await.map_err(thrown) }).await?;
         let mut record = JsObject::new();
         record.set("kind".into(), Js::str("delete"));

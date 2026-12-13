@@ -484,9 +484,8 @@ pub(crate) struct Run<'a> {
     /// The positions registered with the host this segment (crate::host
     /// `call_at`), by handle number.
     pub(crate) positions: RefCell<crate::traverse::PositionTable>,
-    /// What could have changed a record since a fetch listed it, and what
-    /// each block's body reads (crate::carried).
-    pub(crate) changes: crate::carried::Changes,
+    /// What each block's body reads (crate::carried).
+    pub(crate) body_reads: crate::carried::BodyReads,
     /// The extraction sites the writes' provenance cites, by site id, each
     /// summarised once (`ProvenanceSummariser.sites`): the result's
     /// `extractionSites`.
@@ -660,7 +659,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         pending_suspensions: RefCell::new(input.suspend_at.clone()),
         source_reads: RefCell::default(),
         positions: RefCell::default(),
-        changes: Default::default(),
+        body_reads: Default::default(),
         extraction_sites: RefCell::default(),
         reply_digests: std::cell::Cell::new(0),
         extract_calls: Default::default(),
@@ -3621,6 +3620,31 @@ mod tests {
         assert_eq!(reads(&sent_seen), ["tags", "kind"], "a list may be a file the host makes; `kind` did not come");
     }
 
+    /// A refresh replaces the position data a value came with, so a read
+    /// after it is asked for; one before it is not.
+    #[test]
+    fn after_a_refresh_a_field_that_came_with_the_record_is_asked_for() {
+        let source = "import { email } from adapters\ninbox = email()\nmovement m(msg: <inbox-[:message]->>) {\n  r = msg-[a:attachments]-> {\n    before = a.`name`\n    refresh a\n    return [before, a.`name`]\n  }\n  return r\n}";
+        let landing = json!(["o", [["adapterType", "email"], ["recordType", "attachment"], ["identity", ["o", [["kind", "stable"], ["recordId", "a1"], ["data", ["o", []]]]]]]]);
+        let mut input = segment_input(source, json!(["o", []]), &[]);
+        input["recordsReturned"] = json!(true);
+        let (done, seen) = drive_input(input, move |request: &PendingRequest| match (request.family, request.method.as_str()) {
+            ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+            ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "email", "methods": ["iterateRelated"] } }),
+            ("control.cancel", _) => json!({ "value": false }),
+            ("trace", "append") => json!({}),
+            ("adapters", "call") if request.args["method"] == json!("iterateRelatedPage") => {
+                let item = json!(["o", [["position", landing.clone()], ["fields", ["o", [["name", "came.pdf"]]]]]]);
+                json!({ "value": { "result": ["o", [["items", ["l", [item]]]]] } })
+            }
+            ("adapters", "call") if request.args["method"] == json!("getFieldValue") => json!({ "value": { "result": "asked.pdf" } }),
+            other => panic!("unexpected {other:?}"),
+        });
+        assert_eq!(done["result"]["returned"], json!(["l", [["l", ["came.pdf", "asked.pdf"]]]]), "{done}");
+        let reads = seen.iter().filter(|r| r.args.get("method") == Some(&json!("getFieldValue"))).count();
+        assert_eq!(reads, 1, "only the read after the refresh is asked for");
+    }
+
     /// A segment past one of its host's limits ends with the limit's code.
     fn limited(body: &str, limits: Json) -> Json {
         let source = format!("import {{ email }} from adapters\ninbox = email()\nmovement m(msg: <inbox-[:message]->>) {{\n{body}\n}}");
@@ -4258,7 +4282,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         pending_suspensions: RefCell::default(),
         source_reads: RefCell::default(),
         positions: RefCell::default(),
-        changes: Default::default(),
+        body_reads: Default::default(),
         extraction_sites: RefCell::default(),
         reply_digests: std::cell::Cell::new(0),
         extract_calls: Default::default(),

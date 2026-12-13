@@ -11,9 +11,17 @@
 //! record. A name that is not a field costs nothing (the module ignores it);
 //! a field missed costs the one call it always did.
 //!
-//! A carried value answers only while nothing in the run could have changed
-//! the record since it was listed: every record write and every refresh in
-//! the run drops every value carried before it ([`Changes`]).
+//! A carried value belongs to the record handle it came with and lives as
+//! long as the position data it came with: a refresh replaces that data and
+//! drops it, and a write through the handle (an update or a delete of the
+//! record) drops it from every copy of the handle ([`Carried::void`]). A
+//! write to another record, a create or a write to another system drops
+//! nothing. That is sound because a module is told to send with a record only
+//! what it would answer from the data that travelled with the record: for
+//! such a module a field read is answered from that record's position data
+//! whatever else the run writes, so the carried value and the call agree
+//! until the position data is replaced. The engine trusts what a module
+//! sends.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -185,56 +193,48 @@ fn first_member(read: &Expression) -> Option<&str> {
     }
 }
 
-/// The run's record of what could have changed a record since it was
-/// listed, and what each block's body reads (found once per block).
+/// What each block's body reads, found once per block.
 #[derive(Default)]
-pub(crate) struct Changes {
-    /// Record writes and refreshes made so far.
-    made: Cell<u64>,
-    bodies: RefCell<HashMap<(usize, usize, usize, usize), Rc<FieldReads>>>,
-}
+pub(crate) struct BodyReads(RefCell<HashMap<(usize, usize, usize, usize), Rc<FieldReads>>>);
 
-impl Changes {
-    /// Where the run stands: what a fetch sent now is listed after.
-    pub(crate) fn now(&self) -> u64 {
-        self.made.get()
-    }
-
-    /// A record write or a refresh, made or attempted: no value carried
-    /// before it answers a read again.
-    pub(crate) fn made(&self) {
-        self.made.set(self.made.get() + 1);
-    }
-
+impl BodyReads {
     /// What the body of the block written at `span` reads.
-    pub(crate) fn body_reads(&self, span: &Span, body: &[Statement]) -> Rc<FieldReads> {
+    pub(crate) fn of(&self, span: &Span, body: &[Statement]) -> Rc<FieldReads> {
         let key = (span.start.line, span.start.col, span.end.line, span.end.col);
-        self.bodies.borrow_mut().entry(key).or_insert_with(|| Rc::new(FieldReads::of_body(body))).clone()
+        self.0.borrow_mut().entry(key).or_insert_with(|| Rc::new(FieldReads::of_body(body))).clone()
     }
 }
 
-/// The values a record came with, and where the run stood when the fetch
-/// that listed it was sent.
+/// The values a record came with, shared by every copy of its handle.
 #[derive(Debug)]
 pub(crate) struct Carried {
     values: Js,
-    listed_at: u64,
+    voided: Cell<bool>,
 }
 
 impl Carried {
     /// What an answered item carries: its `fields`, when they are an object.
-    pub(crate) fn of_item(item: &Js, listed_at: u64) -> Option<Rc<Carried>> {
+    pub(crate) fn of_item(item: &Js) -> Option<Rc<Carried>> {
         match crate::unique::get(item, "fields") {
-            values @ Js::Object(_) => Some(Rc::new(Carried { values, listed_at })),
+            values @ Js::Object(_) => Some(Rc::new(Carried { values, voided: Cell::new(false) })),
             _ => None,
         }
     }
 
-    /// The value carried for `field`, while the run has changed nothing since
-    /// the record was listed. A key present with null is an empty field.
-    pub(crate) fn value(&self, field: &str, now: u64) -> Option<Js> {
+    /// The value carried for `field`, until the program writes through the
+    /// record's handle. A key present with null is an empty field.
+    pub(crate) fn value(&self, field: &str) -> Option<Js> {
         let Js::Object(values) = &self.values else { return None };
-        (self.listed_at == now).then(|| values.get(field).cloned()).flatten()
+        if self.voided.get() {
+            return None;
+        }
+        values.get(field).cloned()
+    }
+
+    /// A write through the record's handle, made or attempted: no copy of
+    /// the handle answers a read with these values again.
+    pub(crate) fn void(&self) {
+        self.voided.set(true);
     }
 }
 
@@ -280,16 +280,19 @@ mod tests {
     }
 
     #[test]
-    fn a_carried_value_answers_until_the_run_changes_something() {
+    fn a_carried_value_answers_until_the_program_writes_through_its_handle() {
         let mut values = crate::js::JsObject::new();
         values.set("Name".into(), Js::str("alerts"));
         values.set("Topic".into(), Js::Null);
         let mut item = crate::js::JsObject::new();
         item.set("fields".into(), Js::object(values));
-        let carried = Carried::of_item(&Js::object(item), 3).expect("an item with fields carries them");
-        assert!(matches!(carried.value("Name", 3), Some(Js::String(_))));
-        assert!(matches!(carried.value("Topic", 3), Some(Js::Null)), "a present null is an empty field");
-        assert!(carried.value("Purpose", 3).is_none(), "an absent key is asked for");
-        assert!(carried.value("Name", 4).is_none(), "a change since the listing drops it");
+        let carried = Carried::of_item(&Js::object(item)).expect("an item with fields carries them");
+        let copy = carried.clone();
+        assert!(matches!(carried.value("Name"), Some(Js::String(_))));
+        assert!(matches!(carried.value("Topic"), Some(Js::Null)), "a present null is an empty field");
+        assert!(carried.value("Purpose").is_none(), "an absent key is asked for");
+        copy.void();
+        assert!(carried.value("Name").is_none(), "a write through any copy of the handle drops it");
+        assert!(carried.value("Topic").is_none());
     }
 }

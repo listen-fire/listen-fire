@@ -655,7 +655,7 @@ impl Run<'_> {
     pub(crate) async fn block(&self, block: &TraversalBlock, binding_name: Option<&str>, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         let entry = self.entry_at(&format!("{path}/block/head")).await?;
         let read = Cell::new(0);
-        let reads = self.changes.body_reads(&block.span, &block.body);
+        let reads = self.body_reads.of(&block.span, &block.body);
         let iterations = self.head_iterations_counting(&block.head, scope, Walking { pages: &read, reads: &reads }).await?;
         // Under a recording option only: without one the trace is as it was.
         let pages = Some(read.get()).filter(|pages| *pages > 0 && self.recorder.level().is_some());
@@ -1219,7 +1219,6 @@ impl Run<'_> {
                 if let Some(cursor) = &cursor {
                     page_args.push(("cursor", cursor.clone()));
                 }
-                let listed_at = self.changes.now();
                 let page = self.call_adapter_at(&read.instance, "iterateRelatedPage", start, page_args).await?;
                 asked += 1;
                 let next = get(&page, "nextCursor");
@@ -1236,7 +1235,7 @@ impl Run<'_> {
                 }
                 for item in list_items(&get(&page, "items"))? {
                     answered += 1;
-                    let answered = Answered { position: get(&item, "position"), item: &item, landing, listed_at };
+                    let answered = Answered { position: get(&item, "position"), item: &item, landing };
                     self.keep(&mut kept, answered, step, read, gate.as_ref(), scope, span).await?;
                 }
                 if next.is_nullish() || stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
@@ -1252,11 +1251,10 @@ impl Run<'_> {
             }
             crate::edge_count::enforce(from, step, answered)?;
         } else {
-            let listed_at = self.changes.now();
             let related = self.related_items(start, step, read, args).await?;
             crate::edge_count::enforce(from, step, related.len())?;
             for (position, item) in related {
-                self.keep(&mut kept, Answered { position, item: &item, landing, listed_at }, step, read, gate.as_ref(), scope, span).await?;
+                self.keep(&mut kept, Answered { position, item: &item, landing }, step, read, gate.as_ref(), scope, span).await?;
             }
         }
         Ok((kept, asked))
@@ -1316,7 +1314,6 @@ impl Run<'_> {
         let pushdown = self.pushdown_args(from, step, read, scope, reads, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
-        let listed_at = self.changes.now();
         let related = self.related_items(start, step, read, args).await?;
         crate::edge_count::enforce(from, step, related.len())?;
         Ok(related
@@ -1328,7 +1325,7 @@ impl Run<'_> {
                 };
                 let landed = Landed::new(position, edge_properties, read.clone());
                 landed.declare(landing.clone());
-                landed.carry(Carried::of_item(&item, listed_at));
+                landed.carry(Carried::of_item(&item));
                 Rc::new(landed)
             })
             .collect())
@@ -1356,7 +1353,7 @@ impl Run<'_> {
     async fn keep(
         &self,
         kept: &mut Vec<Rc<Landed>>,
-        Answered { position, item, landing, listed_at }: Answered<'_>,
+        Answered { position, item, landing }: Answered<'_>,
         step: &EdgeStep,
         read: &Rc<Read>,
         gate: Option<&MemberGate>,
@@ -1372,7 +1369,7 @@ impl Run<'_> {
         };
         let landed = Rc::new(Landed::new(position, edge_properties, read.clone()));
         landed.declare(landing.map(str::to_string));
-        landed.carry(Carried::of_item(item, listed_at));
+        landed.carry(Carried::of_item(item));
         if let Some(filter) = step.expression_filter.as_deref()
             && !self.hop_keeps(filter, step, landed.clone(), scope, span).await?
         {
@@ -1662,7 +1659,7 @@ impl Run<'_> {
     /// none, by the type its module describes, which may be a file wherever
     /// the value is not a scalar.
     fn carried_value(&self, landed: &Landed, field: &str, typed: Option<&FieldType>) -> Option<Js> {
-        let value = landed.carried(field, self.changes.now())?;
+        let value = landed.carried(field)?;
         let may_be_file = match typed {
             Some(typed) => crate::file::may_hold_file(typed),
             None => matches!(value, Js::Object(_) | Js::Array(_)),
@@ -1724,13 +1721,12 @@ impl Run<'_> {
 }
 
 /// One record a fetch answered: its position as restamped, the item it
-/// came in, the type the hop lands on, and where the run stood when the
-/// fetch was sent (crate::carried).
+/// came in (with the values it carries, crate::carried), and the type the
+/// hop lands on.
 struct Answered<'i> {
     position: Js,
     item: &'i Js,
     landing: Option<&'i str>,
-    listed_at: u64,
 }
 
 /// The positions a segment has named to its host, by handle number: empty

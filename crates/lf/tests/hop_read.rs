@@ -330,6 +330,38 @@ fn a_program_answers_alike_whether_the_module_sends_the_fields_or_is_asked() {
     assert!(none.is_empty(), "{none:?}");
 }
 
+/// A walk of 300 vendors whose block reads a field each vendor came with and
+/// then writes, under a limit on calls that the writes and the one list call
+/// fit in with no room for a read of each vendor after the first: the run
+/// completes only if no later vendor's read becomes a call.
+fn reads_then_writes_each(name: &str, block: &str, ceiling: &'static str) -> Shop {
+    let shop = Shop::default();
+    let walk = function(&format!("  w-[v:Vendors]-> {{\n{block}  }}\n"));
+    let project = Project::new(serve(shop.clone()), name, &walk, Some(ceiling));
+    shop.vendors.store(300, Ordering::SeqCst);
+    shop.sends.store(ALL, Ordering::SeqCst);
+    let run = project.run(name);
+    assert_eq!(run["status"], "completed", "{run}");
+    assert_eq!(shop.fetches.load(Ordering::SeqCst), 1, "one list call");
+    assert!(shop.asked.lock().unwrap().is_empty(), "no field read: {:?}", shop.asked.lock().unwrap());
+    shop
+}
+
+#[test]
+fn a_write_to_one_record_leaves_the_fields_other_records_came_with() {
+    // An update is one call: 300 of them and the list call fit in 450.
+    reads_then_writes_each("each-update", "    name = v.Name\n    write v { Name: \"${name}!\" }\n", "450");
+}
+
+#[test]
+fn a_create_leaves_the_fields_the_walked_records_came_with() {
+    // A create of a Note is two calls: 300 of them and the list call fit in 750.
+    let shop = reads_then_writes_each("each-create", "    write w-[:Note]-> { Title: v.Name }\n", "750");
+    let notes = shop.notes.lock().unwrap().clone();
+    assert_eq!(notes.len(), 300, "one note a vendor");
+    assert!(notes[299].contains(r#""Title":"v299""#), "{:?}", notes[299]);
+}
+
 #[test]
 fn after_the_program_writes_to_a_record_its_fields_are_asked_for() {
     let shop = Shop::default();
