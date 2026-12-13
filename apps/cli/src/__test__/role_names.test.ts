@@ -1,7 +1,8 @@
 // A module that fills a role, written `role=@scope/name`, through `add`, `install`,
 // `update` and `remove`: the real binary against a container registry and a modules
 // list in memory. The `.wasm` is a few bytes, not a component: a limiter module is
-// loaded only by connect and a run (role_module.test.ts), and connect refuses this one.
+// loaded only by connect, modules show and a run (role_module.test.ts), and each refuses this one.
+// What a command says of a role this release does not run is shown with a models module.
 
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -16,6 +17,8 @@ import { lf } from './interactive';
 
 const ROLE = 'limiter=@lf/postgres';
 const PLAIN = '@lf/postgres';
+/** A role this release does not run. */
+const MODELS = 'models=@lf/postgres';
 const WASM = Buffer.from('\0asm a module that fills a role');
 
 function manifest(version: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
@@ -49,7 +52,7 @@ interface Setup {
 function setup(fake: FakeRegistry): Setup {
   const parent = mkdtempSync(join(tmpdir(), 'lf-role-names-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
-  for (const name of [ROLE, PLAIN, '@acme/limiter_postgres']) list.follow(name, fake, []);
+  for (const name of [ROLE, PLAIN, MODELS, '@acme/limiter_postgres']) list.follow(name, fake, []);
   return { dir: join(parent, 'proj'), fake, env: { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(parent, 'cache') } };
 }
 
@@ -77,6 +80,15 @@ async function both(): Promise<Setup> {
   return at;
 }
 
+/** A project holding the models module at 1.0.0, added by name. */
+async function models(): Promise<Setup> {
+  const fake = await registry();
+  fake.push(repositoryOf(MODELS), '1.0.0', { manifest: manifest('1.0.0', { role: 'models' }), wasm: WASM });
+  const at = setup(fake);
+  assert.equal((await run(at, 'add', MODELS, '--yes')).code, 0);
+  return at;
+}
+
 /** A checkout of `from`: what version control holds, with no lf-modules/. */
 function checkout(from: Setup): Setup {
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-role-names-checkout-')), 'proj');
@@ -85,7 +97,7 @@ function checkout(from: Setup): Setup {
   return { ...from, dir };
 }
 
-test('add of a written role form takes the version after it, pins the form, and says add does not work with it yet', async () => {
+test('add of a written role form takes the version after it, pins the form, and says to connect it next', async () => {
   const fake = await registry();
   fake.push(repositoryOf(ROLE), '1.2.0', roleModule('1.2.0'));
   fake.push(repositoryOf(ROLE), '1.3.0', roleModule('1.3.0'));
@@ -95,8 +107,8 @@ test('add of a written role form takes the version after it, pins the form, and 
   assert.match(added.out, /^limiter=@lf\/postgres 1\.2\.0, from /m);
   assert.match(added.out, /^It fills the limiter role\.$/m);
   const lines = added.out.trim().split('\n');
-  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet.');
-  assert.ok(!added.out.includes('next: listen-fire connect'), added.out);
+  assert.equal(lines.at(-1), 'next: listen-fire connect limiter=@lf/postgres');
+  assert.ok(!added.out.includes('does not work with') && !added.out.includes('MODULE_ROLE_NOT_SUPPORTED'), added.out);
   const lock = lockOf(at.dir);
   assert.equal(lock.lockVersion, 2);
   assert.deepEqual(Object.keys(lock.modules), [ROLE]);
@@ -108,7 +120,7 @@ test('add of a written role form takes the version after it, pins the form, and 
   assert.match(again.out, /^limiter=@lf\/postgres 1\.2\.0: already installed$/m);
 });
 
-test('add of a role module prints the .gitignore note before the line saying add does not work with it yet', async () => {
+test('add of a role module prints the .gitignore note before the line saying to connect it next', async () => {
   const fake = await registry();
   fake.push(repositoryOf(ROLE), '1.2.0', roleModule('1.2.0'));
   const at = setup(fake);
@@ -120,7 +132,17 @@ test('add of a role module prints the .gitignore note before the line saying add
   assert.equal(added.code, 0, added.out);
   const lines = added.out.trim().split('\n');
   assert.match(added.out, /^\.gitignore was not changed \(it is a link\)\./m);
-  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet.');
+  assert.equal(lines.at(-1), 'next: listen-fire connect limiter=@lf/postgres');
+});
+
+test('add of a module whose role this release does not run says so last, and not to connect it', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(MODELS), '1.0.0', { manifest: manifest('1.0.0', { role: 'models' }), wasm: WASM });
+  const at = setup(fake);
+  const added = await run(at, 'add', MODELS, '--yes');
+  assert.equal(added.code, 0, added.out);
+  assert.equal(added.out.trim().split('\n').at(-1), 'models=@lf/postgres fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role.');
+  assert.ok(!added.out.includes('next: listen-fire connect'), added.out);
 });
 
 test('the adapter of the same name sits in one project beside the role module', async () => {
@@ -338,13 +360,12 @@ test('publish of a module that fills a role refuses a file that offers the adapt
   assert.deepEqual(fake.requests, []);
 });
 
-test('publish of a module that fills a role says publish does not work with it yet, and sends nothing', async () => {
+test('publish of a module whose role this release does not run says which roles it publishes, and sends nothing', async () => {
   const fake = await registry();
-  const folder = folderOf({ lf: { name: PLAIN, role: 'limiter' }, file: WASM });
+  const folder = folderOf({ lf: { name: PLAIN, role: 'models' }, file: WASM });
   const refused = await publishing(folder, fake);
   assert.notEqual(refused.code, 0);
-  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This command does not work with a module that fills a role yet\./);
-  assert.match(refused.out, /MODULE_ROLE_NOT_SUPPORTED/);
+  assert.ok(refused.out.includes('models=@lf/postgres fills the models role. This release of listen-fire can publish an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)'), refused.out);
   assert.deepEqual(fake.requests, []);
 });
 
@@ -378,6 +399,7 @@ test('modules test of a folder that fills a role says the command does not work 
 });
 
 const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet.';
+const MODELS_NOT_RUN = 'models=@lf/postgres fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role.';
 
 test('connect of a locked limiter module loads its file, refusing one that does not compile, and of one that is not locked says how to add it, fetching nothing', async () => {
   const at = await both();
@@ -409,34 +431,43 @@ test('connect with no module lists the locked role module beside the adapter of 
   assert.equal(json.find((m) => m.name === ROLE)?.role, 'limiter');
 });
 
-test('credential add of a role module says the command does not work with it yet', async () => {
+test('credential add of a role module says it takes no user credential, or that this release does not run its role', async () => {
   const at = await both();
   const added = await run(at, 'credential', 'add', '--module', ROLE, 'k1');
   assert.notEqual(added.code, 0, added.out);
-  assert.ok(added.out.includes(CANNOT_RUN), added.out);
+  assert.ok(added.out.includes('limiter=@lf/postgres fills the limiter role and takes no user credential: listen-fire connect limiter=@lf/postgres sets it up'), added.out);
+  const notRun = await run(await models(), 'credential', 'add', '--module', MODELS, 'k1');
+  assert.notEqual(notRun.code, 0, notRun.out);
+  assert.ok(notRun.out.includes(MODELS_NOT_RUN), notRun.out);
   const absent = await run(setup(await registry()), 'credential', 'add', '--module', ROLE, 'k1');
   assert.ok(absent.out.includes('limiter=@lf/postgres is not installed here: listen-fire add limiter=@lf/postgres'), absent.out);
 });
 
-test('modules show of a locked role module prints what the lock holds and starts nothing', async () => {
-  const at = await both();
-  const json = await run(at, 'modules', 'show', ROLE, '--json');
+test('modules show of a locked module whose role this release does not run prints what the lock holds and starts nothing', async () => {
+  const at = await models();
+  const json = await run(at, 'modules', 'show', MODELS, '--json');
   assert.equal(json.code, 0, json.out);
   const shown = JSON.parse(json.out);
-  assert.equal(shown.module, ROLE);
-  assert.equal(shown.role, 'limiter');
-  assert.equal(shown.version, '1.2.0');
+  assert.equal(shown.module, MODELS);
+  assert.equal(shown.role, 'models');
+  assert.equal(shown.version, '1.0.0');
   assert.equal(shown.runs, false);
   assert.deepEqual(shown.reaches, []);
   assert.ok(String(shown.source).includes(at.fake.address), json.out);
 
-  const text = await run(at, 'modules', 'show', ROLE);
+  const text = await run(at, 'modules', 'show', MODELS);
   assert.equal(text.code, 0, text.out);
-  assert.match(text.out, /^limiter=@lf\/postgres \(limiter role module\)$/m);
-  assert.match(text.out, /^version 1\.2\.0, from /m);
-  assert.ok(text.out.includes(CANNOT_RUN), text.out);
+  assert.match(text.out, /^models=@lf\/postgres \(models role module\)$/m);
+  assert.match(text.out, /^version 1\.0\.0, from /m);
+  assert.ok(text.out.includes(MODELS_NOT_RUN), text.out);
   assert.ok(!existsSync(join(at.dir, '.lf/externals')), 'no module was started, so no state folder was made');
+});
 
+test('modules show of a locked limiter starts it for its manifest, so a file that does not compile is refused', async () => {
+  const at = await both();
+  const text = await run(at, 'modules', 'show', ROLE);
+  assert.notEqual(text.code, 0, text.out);
+  assert.match(text.out, /^listen-fire: the limiter module limiter=@lf\/postgres: compiling the component/m);
   const plain = await run(at, 'modules', 'show', PLAIN, '--json');
   assert.equal(JSON.parse(plain.out).role, undefined, 'the adapter of the same name is still its own');
 });
@@ -481,15 +512,16 @@ const CANNOT_RUN_CODED = `${CANNOT_RUN} (MODULE_ROLE_NOT_SUPPORTED)`;
 
 test('a command that refuses a module that fills a role prints the refusal with its code; show keeps the bare note', async () => {
   const at = await both();
-  const credential = await run(at, 'credential', 'add', '--module', ROLE, 'k1');
-  assert.ok(credential.out.includes(CANNOT_RUN_CODED), credential.out);
   const tested = await run(at, 'modules', 'test', ROLE);
   assert.notEqual(tested.code, 0, tested.out);
   assert.ok(tested.out.includes(CANNOT_RUN_CODED), tested.out);
   assert.ok(!tested.out.includes('starts with @'), tested.out);
-  const shown = await run(at, 'modules', 'show', ROLE);
+  const notRun = await models();
+  const credential = await run(notRun, 'credential', 'add', '--module', MODELS, 'k1');
+  assert.ok(credential.out.includes(`${MODELS_NOT_RUN} (MODULE_ROLE_NOT_SUPPORTED)`), credential.out);
+  const shown = await run(notRun, 'modules', 'show', MODELS);
   assert.equal(shown.code, 0, shown.out);
-  assert.ok(shown.out.includes(CANNOT_RUN) && !shown.out.includes('MODULE_ROLE_NOT_SUPPORTED'), shown.out);
+  assert.ok(shown.out.includes(MODELS_NOT_RUN) && !shown.out.includes('MODULE_ROLE_NOT_SUPPORTED'), shown.out);
 });
 
 test('publish of a package whose lf.name holds a role says how a role is written, and sends nothing', async () => {

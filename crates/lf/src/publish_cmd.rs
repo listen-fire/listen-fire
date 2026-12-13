@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use module_component::{ComponentModule, Loading, Reaches};
+use module_component::{ComponentModule, Connecting, Contract, Loading, Reaches};
 use serde_json::{json, Map, Value};
 
 use crate::capabilities::{declared_names, Capability};
@@ -47,7 +47,16 @@ impl ModuleFolder {
 pub struct Stated {
     pub protocol: u64,
     pub protocol_minor: u64,
-    pub adapter_type: String,
+    pub named: Named,
+}
+
+/// How the module named itself in its manifest answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Named {
+    /// An adapter or a plugin: the type its programs connect it as, compared with the package's name by `name_agrees`.
+    AdapterType(String),
+    /// A module that fills a role: its role and name were compared with the package's as its answer was read.
+    RoleAndName,
 }
 
 fn refusal(code: &'static str, message: String) -> Refusal {
@@ -84,14 +93,27 @@ impl Stated {
                 return Err(refusal("PUBLISH_COMPONENT_REFUSED", "its manifest's adapterType is not text".to_string()));
             }
         };
-        Ok(Stated { protocol, protocol_minor, adapter_type })
+        Ok(Stated { protocol, protocol_minor, named: Named::AdapterType(adapter_type) })
+    }
+
+    /// A module that fills a role answers as every installed one does (crate::slot_client::role_answer, the one
+    /// place such an answer is read): its slot must be the package's `lf.role` and its name the package's `lf.name`.
+    pub fn of_role_answer(answer: &Js, role: crate::slot_client::RoleAnswer<'_>) -> Result<Stated, Refusal> {
+        let _ = role; // TEMPORARY: fail first
+        let protocol = whole_number(answer, "protocolVersion")?.ok_or_else(|| missing_from_manifest("protocolVersion"))?;
+        let protocol_minor = whole_number(answer, "protocolMinor")?.unwrap_or(0);
+        Ok(Stated { protocol, protocol_minor, named: Named::RoleAndName })
     }
 }
 
 /// The module's adapter type is the name its programs connect it by, or every install fails at its first start.
 pub fn name_agrees(module: &ModuleFolder, stated: &Stated) -> Result<(), Refusal> {
     let external = external_name_of(&module.name);
-    if stated.adapter_type == external {
+    let adapter_type = match &stated.named {
+        Named::AdapterType(adapter_type) => adapter_type,
+        Named::RoleAndName => return Ok(()),
+    };
+    if *adapter_type == external {
         return Ok(());
     }
     Err(refusal(
@@ -101,7 +123,7 @@ pub fn name_agrees(module: &ModuleFolder, stated: &Stated) -> Result<(), Refusal
             in_folder(&module.folder),
             shown(&module.name),
             shown(&external),
-            shown(&stated.adapter_type)
+            shown(adapter_type)
         ),
     ))
 }
@@ -189,6 +211,30 @@ async fn manifest_answer_within(starting: Starting<'_>, limit: Duration) -> Resu
     let answer = answered.answer.map_err(fault_of)?;
     standing_of(&answer, module)?;
     Ok(answer)
+}
+
+/// `starting_loading`, for the contract of the role `slot`, lending no connection.
+fn role_loading(slot: Slot, limit: Duration) -> Loading {
+    Loading {
+        contract: Contract::Role { export: slot.export() },
+        connecting: Connecting::Refused(crate::kept_module::LENDS_NO_CONNECTIONS.to_owned()),
+        ..starting_loading(limit)
+    }
+}
+
+/// A module that fills a role, loaded for its role's contract and lent no connection, asked its manifest
+/// as an installed one is asked (a slot request through its `handle`). Its answer is checked by
+/// `Stated::of_role_answer`. Needs a tokio `LocalSet`, as `manifest_answer_of` does.
+async fn role_manifest_answer_within(starting: Starting<'_>, slot: Slot, limit: Duration) -> Result<Js, ManifestFault> {
+    let Starting { module, bytes } = starting;
+    let component = ComponentModule::load_bytes(bytes, role_loading(slot, limit)).map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
+    let asked = crate::slot_client::request_body("manifest", crate::json::Obj::new(), &crate::json::Obj::new());
+    let answer = within(limit, component.call_role(asked.as_bytes())).await?.map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
+    crate::slot_client::answered(&module.written(), &answer).map_err(|error| match error.code.as_str() {
+        // listen-fire's own sentence, which quotes the module only through `shown`.
+        "transport" => ManifestFault::Ours(escaped(&error.message)),
+        code => ManifestFault::ModuleSaid(shown(&format!("{code}: {}", error.message))),
+    })
 }
 
 /// The most of a package.json that publish reads: the file is written by whoever opened the pull
@@ -576,17 +622,26 @@ async fn ready(folder: &Path, to: Option<&str>) -> Result<Ready, Refusal> {
     let wasm = read_module_file(&module)?;
     let written = module.written();
     crate::role_contract::component_agrees(&wasm, crate::role_contract::Declaring { written: &written, role: module.role, declared: &module.capabilities })?;
-    if module.role.is_some() {
-        return Err(role_not_supported(&ModuleName::parse(&written)?, Doing::Publish));
-    }
     let file = file_shown(&module);
     let not_started = |why: &str| refusal("PUBLISH_COMPONENT_REFUSED", format!("{file} did not start, so it was not published: {}.", why.strip_suffix('.').unwrap_or(why)));
+    let starting = Starting { module: &module, bytes: &wasm };
     // Returned at once: a module that ran out of time is still running, until the process ends.
-    let answer = manifest_answer_of(Starting { module: &module, bytes: &wasm }).await.map_err(|fault| match fault {
+    let started = |fault| match fault {
         ManifestFault::ModuleSaid(text) | ManifestFault::Ours(text) => not_started(&text),
-    })?;
-    let stated = Stated::of_answer(&answer).map_err(|refused| not_started(&refused.message))?;
-    name_agrees(&module, &stated)?;
+    };
+    let stated = match module.role {
+        None => {
+            let answer = manifest_answer_of(starting).await.map_err(started)?;
+            let stated = Stated::of_answer(&answer).map_err(|refused| not_started(&refused.message))?;
+            name_agrees(&module, &stated)?;
+            stated
+        }
+        Some(slot) if crate::role_contract::runs(slot).is_some() => {
+            let answer = role_manifest_answer_within(starting, slot, MANIFEST_CALL_LIMIT).await.map_err(started)?;
+            Stated::of_role_answer(&answer, crate::slot_client::RoleAnswer { written: &written, name: &module.name, slot })?
+        }
+        Some(_) => return Err(role_not_supported(&ModuleName::parse(&written)?, Doing::Publish)),
+    };
     let manifest = manifest_text(ManifestParts { module: &module, stated: &stated })?;
     let built = build_entry(EntryParts { manifest_text: &manifest, wasm: &wasm, source_url: module.source_url.as_deref() });
     Ok(Ready { module, at, wasm, stated, built })
@@ -604,8 +659,14 @@ impl Ready {
             hosts => format!("It may send requests to: {}", hosts.join(", ")),
         };
         line(out, &format!("{} {}, to {}", self.module.name, self.module.version, self.at))?;
+        if let Some(role) = self.module.role {
+            line(out, &format!("It fills the {} role.", role.name()))?;
+        }
         line(out, &format!("It runs inside listen-fire as a WebAssembly module. It needs adapter protocol {}.{}.", self.stated.protocol, self.stated.protocol_minor))?;
         line(out, &reaches)?;
+        if self.module.capabilities.contains(&Capability::Connect) {
+            line(out, "It may open connections, only to addresses its operator gives in its settings.")?;
+        }
         line(out, &format!("Its file is {} MB, checksum sha256:{}.", megabytes(self.size()), short(&self.built.checksum)))
     }
 
@@ -701,7 +762,7 @@ mod tests {
     fn airtable() -> ModuleFolder {
         ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), role: None, version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], capabilities: vec![], source_url: None }
     }
-    fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, adapter_type: "airtable".into() } }
+    fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, named: Named::AdapterType("airtable".into()) } }
 
     /// A temporary folder that is removed when the test ends.
     struct Folder(PathBuf);
@@ -727,7 +788,7 @@ mod tests {
     fn what_a_module_states_is_read_from_its_manifest_answer() {
         let answer = Js::parse(br#"{"protocolVersion":2,"protocolMinor":6,"adapterType":"airtable","methods":[]}"#).unwrap();
         let stated = Stated::of_answer(&answer).unwrap();
-        assert_eq!((stated.protocol, stated.protocol_minor, stated.adapter_type.as_str()), (2, 6, "airtable"));
+        assert_eq!((stated.protocol, stated.protocol_minor, stated.named), (2, 6, Named::AdapterType("airtable".into())));
     }
 
     #[test]
@@ -862,8 +923,62 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let answer = tokio::task::LocalSet::new().block_on(&runtime, manifest_answer_of(Starting { module: &module, bytes: &bytes })).unwrap();
         let stated = Stated::of_answer(&answer).unwrap();
-        assert_eq!((stated.protocol, stated.adapter_type.as_str()), (2, "pipedrive"));
+        assert_eq!((stated.protocol, stated.named.clone()), (2, Named::AdapterType("pipedrive".into())));
         assert!(name_agrees(&module, &stated).is_ok());
+    }
+
+    /// The role probe (crates/module-component/tests/fixture/role-probe), a limiter named @acme/probe, as a folder publish could read.
+    fn probe() -> (ModuleFolder, Vec<u8>) {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/role-probe");
+        let wasm = folder.join("role-probe.wasm");
+        let bytes = std::fs::read(&wasm).unwrap_or_else(|e| panic!("{} is not built (node crates/module-component/tests/fixture/role-probe/build.mjs): {e}", wasm.display()));
+        let module = ModuleFolder {
+            folder,
+            name: "@acme/probe".into(),
+            role: Some(Slot::Limiter),
+            version: semver::Version::new(1, 0, 0),
+            wasm,
+            reaches: vec![],
+            capabilities: vec![Capability::Connect],
+            source_url: None,
+        };
+        (module, bytes)
+    }
+
+    fn with(answer: &Js, key: &str, value: &str) -> Js {
+        let mut edited: Value = serde_json::from_str(&answer.to_json()).unwrap();
+        edited[key] = Value::String(value.into());
+        Js::parse(edited.to_string().as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_role_module_states_its_protocol_once_its_answer_names_the_packages_role_and_name() {
+        let (module, bytes) = probe();
+        let answer = block_on(role_manifest_answer_within(Starting { module: &module, bytes: &bytes }, Slot::Limiter, MANIFEST_CALL_LIMIT)).unwrap();
+        let written = module.written();
+        let role = crate::slot_client::RoleAnswer { written: &written, name: &module.name, slot: Slot::Limiter };
+        let stated = Stated::of_role_answer(&answer, role).unwrap();
+        assert_eq!((stated.protocol, stated.protocol_minor, stated.named.clone()), (2, 0, Named::RoleAndName));
+        assert!(name_agrees(&module, &stated).is_ok());
+
+        let models = Stated::of_role_answer(&with(&answer, "slot", "models"), role).unwrap_err();
+        assert_eq!(models.code, "PUBLISH_COMPONENT_REFUSED");
+        assert_eq!(models.message, "limiter=@acme/probe's manifest names the slot models, not limiter");
+        let other = Stated::of_role_answer(&with(&answer, "name", "@acme/other"), role).unwrap_err();
+        assert_eq!(other.code, "PUBLISH_COMPONENT_REFUSED");
+        assert_eq!(other.message, "limiter=@acme/probe's manifest names the module @acme/other, not @acme/probe");
+    }
+
+    #[test]
+    fn a_role_modules_manifest_read_lends_it_no_connection() {
+        let (module, bytes) = probe();
+        // The probe connects while its manifest is read when its settings say so; publish sends none, so it is asked by hand.
+        let component = ComponentModule::load_bytes(&bytes, role_loading(Slot::Limiter, MANIFEST_CALL_LIMIT)).unwrap();
+        let settings: crate::json::Obj = [("manifest_connects".to_string(), Js::str("127.0.0.1:9"))].into_iter().collect();
+        let asked = crate::slot_client::request_body("manifest", crate::json::Obj::new(), &settings);
+        let answer = block_on(component.call_role(asked.as_bytes())).unwrap();
+        let refused = crate::slot_client::answered(&module.written(), &answer).unwrap_err();
+        assert!(refused.message.contains("this command lends no connections"), "{refused:?}");
     }
 
     /// The clock starts paused, so a limit of zero has run out the moment its timer is set; the

@@ -982,6 +982,19 @@ mod tests {
     }
 
     #[test]
+    fn a_module_that_declares_connect_says_it_may_open_connections_before_it_is_added() {
+        const CONNECTIONS: &str = "It may open connections, only to addresses you give it in its settings.";
+        let connects = entry_of(manifest_of(
+            serde_json::json!({"name": "@lf/postgres", "role": "limiter", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["connect"]}),
+        ));
+        let lines = reach_lines(&connects, &Found::Given(address()));
+        assert_eq!(lines[1], "It fills the limiter role.");
+        assert_eq!(lines.iter().filter(|text| text.as_str() == CONNECTIONS).count(), 1, "{lines:#?}");
+        let quiet = entry_of(manifest_of(serde_json::json!({"name": "@lf/postgres", "role": "limiter", "version": "1.0.0", "protocol": 2, "runs": "component"})));
+        assert!(!reach_lines(&quiet, &Found::Given(address())).iter().any(|text| text == CONNECTIONS));
+    }
+
+    #[test]
     fn a_manifest_version_that_is_not_the_tag_is_escaped() {
         let manifest = ModuleManifest::parse(&serde_json::json!({"name": "@acme/crm", "version": "x\nadded @lf/airtable 9.9.9", "protocol": 2, "runs": "component"})).unwrap();
         let entry = Entry { digest: "sha256:aa".into(), manifest, manifest_text: String::new(), component: None };

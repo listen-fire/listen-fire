@@ -7,12 +7,14 @@
 // connect there. It is built before the tests, never by them.
 
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { RpcLimiter } from 'movement-engine/services/limiter/rpc_limiter';
 
+import { startFakeRegistry, type FakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 import { lfBinary } from './lf_bin';
 import { roleModuleProject, type RoleModuleProject } from './role_module';
@@ -22,8 +24,9 @@ const WRITTEN = 'limiter=@acme/probe';
 const MANIFEST = { name: '@acme/probe', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], role: 'limiter', capabilities: ['connect'] };
 
 const opened: RoleModuleProject[] = [];
+const registries: FakeRegistry[] = [];
 after(async () => {
-  await Promise.all(opened.map((p) => p.close()));
+  await Promise.all([...opened.map((p) => p.close()), ...registries.map((r) => r.close())]);
 });
 
 async function probeProject(settings?: Record<string, string>, added = true): Promise<RoleModuleProject> {
@@ -237,4 +240,128 @@ test('connect asks for an address setting as a secret and never shows its value,
   assert.equal(yes.code, 0, yes.out);
   assert.ok(!yes.out.includes('made-up-password') && !yes.out.includes('probe-user'), yes.out);
   assert.match(readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8'), /^ {2}target: tcp:\/\/probe-user:made-up-password@127\.0\.0\.1:9$/m, 'the value is kept');
+});
+
+test('modules show of an installed limiter says the role it fills, where it connects and whether it is set up, never a setting\'s value', async () => {
+  const echo = await echoing();
+  try {
+    const at = await probeProject();
+    const before = await at.run('modules', 'show', WRITTEN);
+    assert.equal(before.code, 0, before.out);
+    assert.match(before.out, /^fills the limiter role$/m);
+    assert.match(before.out, /^connects to: the addresses in its setting target$/m);
+    assert.match(before.out, /^set up: no: listen-fire connect limiter=@acme\/probe$/m);
+    assert.ok(!before.out.includes('This release of listen-fire') && !before.out.includes('does not work with'), before.out);
+
+    const value = 'tcp://probe-user:made-up-password@127.0.0.1:9';
+    const connected = await at.run('connect', WRITTEN, '--yes', '--setting', `target=${value}`);
+    assert.equal(connected.code, 0, connected.out);
+    const after = await at.run('modules', 'show', WRITTEN);
+    assert.equal(after.code, 0, after.out);
+    assert.match(after.out, /^set up: yes \(limiter_probe\)$/m);
+    for (const secret of [value, 'made-up-password', 'probe-user']) assert.ok(!after.out.includes(secret), after.out);
+
+    const json = await at.run('modules', 'show', WRITTEN, '--json');
+    assert.equal(json.code, 0, json.out);
+    const shown = JSON.parse(json.out);
+    assert.equal(shown.role, 'limiter');
+    assert.equal(shown.connects, true);
+    assert.deepEqual(shown.addressSettings, ['target']);
+    assert.equal(shown.setUp, true);
+    assert.ok(!json.out.includes('made-up-password'), json.out);
+
+    // The probe connects to the listener while its manifest is read: show must lend it nothing.
+    appendFileSync(join(at.dir, '.lf/secrets.yaml'), `  manifest_connects: 127.0.0.1:${echo.port}\n`);
+    const lent = await at.run('modules', 'show', WRITTEN);
+    assert.equal(lent.code, 1, lent.out);
+    assert.ok(lent.out.includes('this command lends no connections'), lent.out);
+    assert.equal(echo.accepted(), 0, 'show opened no connection');
+  } finally {
+    await echo.close();
+  }
+});
+
+test('credential add of an installed limiter says it takes no user credential and connect sets it up', async () => {
+  const at = await probeProject();
+  const added = await at.run('credential', 'add', '--module', WRITTEN, 'k1');
+  assert.equal(added.code, 1, added.out);
+  assert.ok(added.out.includes('limiter=@acme/probe fills the limiter role and takes no user credential: listen-fire connect limiter=@acme/probe sets it up'), added.out);
+  assert.ok(!added.out.includes('MODULE_ROLE_NOT_SUPPORTED'), added.out);
+});
+
+// Long and unlike anything else printed, so finding it in the output can only be a leak.
+const PUSH_TOKEN = 'role-probe-push-token-3f9a1c';
+
+/** A folder `modules publish` reads, holding the probe as its component, its package's lf object holding `fields`. */
+function probeFolder(fields: Record<string, unknown>): string {
+  const folder = mkdtempSync(join(tmpdir(), 'lf-role-probe-folder-'));
+  copyFileSync(PROBE, join(folder, 'role-probe.wasm'));
+  writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: 'probe', version: '1.0.0', lf: { component: 'role-probe.wasm', ...fields } }));
+  return folder;
+}
+
+async function publishingProbe(fields: Record<string, unknown>): Promise<{ code: number; out: string; registry: FakeRegistry }> {
+  const registry = await startFakeRegistry({ pushPassword: PUSH_TOKEN });
+  registries.push(registry);
+  const folder = probeFolder(fields);
+  const port = registry.address.split(':')[1] ?? '';
+  const env = { LF_CACHE_DIR: mkdtempSync(join(tmpdir(), 'lf-role-probe-cache-')), [`LF_REGISTRY_TOKEN_127_0_0_1___${port}`]: PUSH_TOKEN };
+  const published = await lf(folder, ['modules', 'publish', folder, '--to', `${registry.address}/acme/probe`], { env }).done;
+  return { ...published, registry };
+}
+
+/** The module manifest the registry holds at `tag` of acme/probe, read with a token of its own. */
+async function pushedManifest(registry: FakeRegistry, tag: string): Promise<string> {
+  const repository = 'acme/probe';
+  const tokenAnswer = await fetch(`http://${registry.address}/token?service=${registry.address}&scope=${encodeURIComponent(`repository:${repository}:pull`)}`);
+  const body: unknown = await tokenAnswer.json();
+  if (typeof body !== 'object' || body === null || !('token' in body) || typeof body.token !== 'string') throw new Error('no token');
+  const headers = { authorization: `Bearer ${body.token}`, accept: 'application/vnd.oci.image.manifest.v1+json' };
+  const held: unknown = await (await fetch(`http://${registry.address}/v2/${repository}/manifests/${tag}`, { headers })).json();
+  if (typeof held !== 'object' || held === null || !('annotations' in held)) throw new Error('no annotations');
+  const { annotations } = held;
+  if (typeof annotations !== 'object' || annotations === null || !('io.github.listen-fire.module' in annotations)) throw new Error('no module manifest');
+  const annotation = annotations['io.github.listen-fire.module'];
+  if (typeof annotation !== 'string') throw new Error('the module manifest is not text');
+  return annotation;
+}
+
+test('modules publish of a limiter says it fills the role and may open connections, and pushes its role and capability', async () => {
+  const published = await publishingProbe({ name: '@acme/probe', role: 'limiter', capabilities: ['connect'] });
+  assert.equal(published.code, 0, published.out);
+  assert.match(published.out, /^It fills the limiter role\.$/m);
+  assert.match(published.out, /^It may open connections, only to addresses its operator gives in its settings\.$/m);
+  assert.ok(!published.out.includes(PUSH_TOKEN), published.out);
+  const manifest = await pushedManifest(published.registry, '1.0.0');
+  assert.ok(manifest.includes('"role":"limiter"'), manifest);
+  assert.ok(manifest.includes('"capabilities":["connect"]'), manifest);
+});
+
+test('modules publish of the limiter probe refuses a package that says another role, no capability or no role, and pushes nothing', async () => {
+  for (const [lfFields, code] of [
+    [{ name: '@acme/probe', role: 'models', capabilities: ['connect'] }, 'MODULE_CONTRACT_MISMATCH'],
+    [{ name: '@acme/probe', role: 'limiter', capabilities: [] }, 'MODULE_CAPABILITIES_MISMATCH'],
+    [{ name: '@acme/probe', capabilities: ['connect'] }, 'MODULE_CONTRACT_MISMATCH'],
+  ] as const) {
+    const refused = await publishingProbe(lfFields);
+    assert.equal(refused.code, 1, `${JSON.stringify(lfFields)}: ${refused.out}`);
+    assert.ok(refused.out.includes(code), `${JSON.stringify(lfFields)}: ${refused.out}`);
+    assert.deepEqual(refused.registry.requests, [], JSON.stringify(lfFields));
+  }
+});
+
+test('modules publish of the limiter probe under another name is refused by the name its manifest gives, and pushes nothing', async () => {
+  const refused = await publishingProbe({ name: '@acme/other', role: 'limiter', capabilities: ['connect'] });
+  assert.equal(refused.code, 1, refused.out);
+  assert.ok(refused.out.includes("limiter=@acme/other's manifest names the module @acme/probe, not @acme/other"), refused.out);
+  assert.deepEqual(refused.registry.requests, []);
+});
+
+test('add of a limiter says it may open connections, and its last line is the connect that sets it up', async () => {
+  const at = await probeProject(undefined, false);
+  const added = await at.run('add', WRITTEN, '--yes');
+  assert.equal(added.code, 0, added.out);
+  assert.match(added.out, /^It fills the limiter role\.$/m);
+  assert.match(added.out, /^It may open connections, only to addresses you give it in its settings\.$/m);
+  assert.equal(added.out.trim().split('\n').at(-1), 'next: listen-fire connect limiter=@acme/probe');
 });

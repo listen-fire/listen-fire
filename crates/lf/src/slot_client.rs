@@ -200,35 +200,51 @@ struct RoleStanding {
     fields: BTreeMap<String, String>,
 }
 
+/// What a module that fills a role must say of itself in its manifest answer: the role and the name
+/// it was installed or is published under.
+#[cfg(feature = "wasm")]
+#[derive(Clone, Copy)]
+pub struct RoleAnswer<'a> {
+    pub written: &'a str,
+    /// Without its role (`@lf/postgres`).
+    pub name: &'a str,
+    pub slot: crate::core::Slot,
+}
+
+/// The checks every manifest answer of a module that fills a role meets, in the one place it is
+/// read, by every command that reads one: an object, under the protocol listen-fire speaks, naming
+/// the role and the name, declaring settings listen-fire can keep. Its settings, once they pass.
+#[cfg(feature = "wasm")]
+pub fn role_answer(role: RoleAnswer<'_>, manifest: &Js) -> Result<Vec<crate::core::Setting>, SlotError> {
+    let RoleAnswer { written, name, slot } = role;
+    let refused = |message: String| SlotError { code: MANIFEST_REFUSED_CODE.into(), message, data: None };
+    let other = match manifest {
+        Js::Obj(_) => None,
+        Js::Null => Some("null"),
+        Js::Bool(_) => Some("true or false"),
+        Js::Num(_) => Some("a number"),
+        Js::Str(_) => Some("a text"),
+        Js::Arr(_) => Some("a list"),
+    };
+    if let Some(other) = other {
+        return Err(refused(format!("{written}'s manifest answer is {other}, not an object")));
+    }
+    let speaker = crate::protocol::Speaker { name: written, slot: Some(slot.name()), package: None };
+    crate::protocol::protocol_standing(manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
+    let said = |key: &str| manifest.get(key).and_then(Js::as_str).map(crate::installed::shown).unwrap_or_else(|| "(none)".to_string());
+    if manifest.get("slot").and_then(Js::as_str) != Some(slot.name()) {
+        return Err(refused(format!("{written}'s manifest names the slot {}, not {}", said("slot"), slot.name())));
+    }
+    if manifest.get("name").and_then(Js::as_str) != Some(name) {
+        return Err(refused(format!("{written}'s manifest names the module {}, not {name}", said("name"))));
+    }
+    crate::core::settings_declared(written, manifest).map_err(refused)
+}
+
 #[cfg(feature = "wasm")]
 impl RoleStanding {
-    /// The checks every manifest answer of a module that fills a role meets, in the one place it
-    /// is read: an object, under the protocol listen-fire speaks, naming the role and the name it
-    /// was installed under, declaring settings listen-fire can keep. Its settings, once they pass.
     fn accept(&self, manifest: &Js) -> Result<Vec<crate::core::Setting>, SlotError> {
-        let written = &self.written;
-        let refused = |message: String| SlotError { code: MANIFEST_REFUSED_CODE.into(), message, data: None };
-        let other = match manifest {
-            Js::Obj(_) => None,
-            Js::Null => Some("null"),
-            Js::Bool(_) => Some("true or false"),
-            Js::Num(_) => Some("a number"),
-            Js::Str(_) => Some("a text"),
-            Js::Arr(_) => Some("a list"),
-        };
-        if let Some(other) = other {
-            return Err(refused(format!("{written}'s manifest answer is {other}, not an object")));
-        }
-        let speaker = crate::protocol::Speaker { name: written, slot: Some(self.slot.name()), package: None };
-        crate::protocol::protocol_standing(manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
-        let said = |key: &str| manifest.get(key).and_then(Js::as_str).map(crate::installed::shown).unwrap_or_else(|| "(none)".to_string());
-        if manifest.get("slot").and_then(Js::as_str) != Some(self.slot.name()) {
-            return Err(refused(format!("{written}'s manifest names the slot {}, not {}", said("slot"), self.slot.name())));
-        }
-        if manifest.get("name").and_then(Js::as_str) != Some(self.name.as_str()) {
-            return Err(refused(format!("{written}'s manifest names the module {}, not {}", said("name"), self.name)));
-        }
-        crate::core::settings_declared(written, manifest).map_err(refused)
+        role_answer(RoleAnswer { written: &self.written, name: &self.name, slot: self.slot }, manifest)
     }
 
     /// What the module is lent once its settings are known: nothing, or the addresses they give.
@@ -588,7 +604,7 @@ pub struct KeptReaching<'a> {
 /// serving runners of several releases (a platform's store) answers each by
 /// its line. A request without it did not state its sender's release: a runner
 /// before 0.15.2, or a host or module that does not set it.
-fn request_body(method: &str, params: Obj, settings: &Obj) -> String {
+pub(crate) fn request_body(method: &str, params: Obj, settings: &Obj) -> String {
     Js::from(obj! {
         "protocolVersion" => Js::str(PROTOCOL_VERSION),
         "method" => Js::str(method),
@@ -626,7 +642,7 @@ async fn post(label: &str, base_url: &str, bearer: Option<&str>, auth: Option<&O
 }
 
 /// The protocol's envelope: the result, or the module's own error.
-fn answered(label: &str, body: &[u8]) -> Result<Js, SlotError> {
+pub(crate) fn answered(label: &str, body: &[u8]) -> Result<Js, SlotError> {
     let envelope = Js::parse(body).map_err(|e| SlotError::transport(format!("its answer is not JSON: {e}")))?;
     match envelope.get("ok") {
         Some(Js::Bool(true)) => Ok(envelope.get("result").cloned().unwrap_or(Js::Null)),
