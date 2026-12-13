@@ -57,7 +57,7 @@ in the body, not the path.
 - `inbound` (optional) is `{ "url": … }`: where the install's inbound
   requests reach a module that takes any, its door at the host (under
   `listen-fire`'s `publicUrl`, else the listener serving the call). A module
-  that hands out links to itself (a form's page) builds them from it. It is
+  that hands out links to itself (a page it serves) builds them from it. It is
   absent when the module takes no inbound requests or nothing serves its
   door. module-kit gives it as `ctx.config.inboundUrl`.
 - `hostRelease` (on a slot request only, from 2.8) is the release of the
@@ -496,10 +496,10 @@ reads every declaration from it, the listen declarations included.
     one type. A `literalsFrom` that breaks either rule, or whose `from` does
     not parse, is refused when `listen-fire` describes your adapter.
   - `answerShapeFrom` (optional) — the field of the write the edge hangs off
-    that names a node the program declares. For example, a form's
-    `Submissions` with `"answerShapeFrom": "Fields"` lets a program write
+    that names a node the program declares. For example, a question's
+    `Answers` with `"answerShapeFrom": "Fields"` lets a program write
     `Fields: Refund` (after `node Refund { Approve: <boolean> }`), and each
-    submission then has `Approve`, typed boolean, beside the landing's own
+    answer then has `Approve`, typed boolean, beside the landing's own
     fields. The field must be a single writable `json` field of the type the
     reference is on: your `createRecord` receives the node's fields there,
     `{ "fields": { "Approve": "boolean" } }`, each a field type as this page

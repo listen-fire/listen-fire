@@ -1,7 +1,7 @@
 //! What 0.13 retires is refused where it is written, naming what replaces it.
 //! `callback(…)` gives way to buttons written on a message: one
-//! MOV_CALLBACK_RETIRED per `callback(…)`, and the binding keeps its old type, so its `.id`, `.url` and `Called`
-//! edge raise nothing more.
+//! MOV_CALLBACK_RETIRED per `callback(…)`, and the binding keeps its old type,
+//! so its `.id`, `.url` and `Called` edge raise nothing more.
 
 use movement_checker::{CheckOptions, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;

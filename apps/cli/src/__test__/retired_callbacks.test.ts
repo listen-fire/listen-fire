@@ -1,6 +1,7 @@
-// Callbacks retired at 0.13 (a run waits on a message's Interactions), and the host machinery went with
-// them: `listen-fire call` names its replacement and stops, and a link minted
-// by an earlier release answers that it is gone for good.
+// Callbacks retired at 0.13 (a run waits on a message's Interactions), and the
+// host machinery went with them: `listen-fire call` names its replacement and
+// stops, and a link minted by an earlier release answers that it is gone for
+// good.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
