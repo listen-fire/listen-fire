@@ -89,8 +89,14 @@ pub enum Identity {
         data: Option<Js>,
     },
     Unstable {
+        /// The system's root position (a walk from the connection) carries none.
+        #[serde(default = "no_data")]
         data: Js,
     },
+}
+
+fn no_data() -> Js {
+    Js::Null
 }
 
 impl Position {
