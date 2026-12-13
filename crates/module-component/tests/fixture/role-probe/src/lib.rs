@@ -105,6 +105,15 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
     let params = &request["params"];
     let settings = &request["settings"];
     match request["method"].as_str().unwrap_or_default() {
+        // A setting `manifest_connects: <host>:<port>` makes the manifest read connect there first, and
+        // answer the host's refusal if it is refused, so a test sees whether a command lends while it reads.
+        "manifest" if settings["manifest_connects"].is_string() => {
+            let at = settings["manifest_connects"].as_str().unwrap_or_default();
+            let (host, port) = at.rsplit_once(':').ok_or_else(|| Refused::bad("manifest_connects is not <host>:<port>"))?;
+            let port = port.parse::<u16>().map_err(|_| Refused::bad("manifest_connects's port is not a port"))?;
+            net::connect(host.to_owned(), port).await.map_err(Refused::net)?;
+            Err(Refused::bad("the probe connected while its manifest was read"))
+        }
         "manifest" => Ok(json!({
             "protocolVersion": settings.get("protocol").cloned().unwrap_or(json!(2)),
             "protocolMinor": 0,
