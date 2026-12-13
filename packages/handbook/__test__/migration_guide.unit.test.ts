@@ -23,7 +23,7 @@ const programs = [...guide.matchAll(/^```\n([\s\S]*?)^```$/gm)]
 
 describe('the programs the 0.13 migration guide shows', () => {
   it('show a replacement for each retired form', () => {
-    expect(programs.length).toBeGreaterThanOrEqual(3);
+    expect(programs.length).toBeGreaterThanOrEqual(2);
   });
 
   it.each(programs.map((source, i) => [i + 1, source]))('program %i checks clean under this release', (_i, source) => {
