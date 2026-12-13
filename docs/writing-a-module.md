@@ -24,7 +24,7 @@ You write three files in a folder named `weather`: `package.json`, `component.ts
 }
 ```
 
-- `lf.name` is the name a program connects the module by. Name it under your own scope: `@lf/` is for the modules listen-fire publishes.
+- `lf.name` is the name a program connects the module by. Name it under your own scope. `listen-fire modules publish` refuses a name under `@builtin/`, which is kept for the parts built into listen-fire.
 - `lf.component` is the file you build.
 - `lf.reaches` lists the hosts the module may send requests to. listen-fire refuses any other.
 - `lf.kit` says how to start the fake weather service when you test the module, and the token to use with it.
@@ -482,5 +482,25 @@ If you publish a different file under a version that is already listed, `add` an
 ### If the list is down
 
 A project that has your module keeps working whatever happens to the list. `install`, `check` and `run` read `lf.lock` and `lf-modules/`, never the list. If the list cannot be reached, or your file is removed, only two things stop: `add` of the name, and `update` of the module. Each says why. Adding by address still works.
+
+## A module that fills a role
+
+A module can fill one of the ten roles listen-fire has: `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` or `movements`. Say which in `package.json`:
+
+```json
+{
+  "name": "@acme/pg-limiter",
+  "version": "0.1.0",
+  "lf": {
+    "name": "@acme/pg-limiter",
+    "role": "limiter",
+    "component": "dist/pg_limiter.wasm"
+  }
+}
+```
+
+The module is then written `limiter=@acme/pg-limiter` wherever a module's name is typed or stored: `listen-fire add limiter=@acme/pg-limiter`, a key in `lf.lock`, a folder under `lf-modules/`. A module with no `lf.role` fills no role, and is written `@acme/weather` as before.
+
+This release names and stores such a module but cannot run or publish it yet. `add`, `install`, `update` and `remove` take it. `connect`, `modules test` and `modules publish` refuse it with `MODULE_ROLE_NOT_SUPPORTED`, and `@listen-fire/embed` refuses to start it.
 
 [The adapter protocol](contracts/adapter-protocol.md) has everything else a module can do, such as writing records and listening for changes. [The module lock contract](contracts/module-lock.md) has what publish writes to the registry, and [the modules list contract](contracts/modules-list.md) has the file you add to the list.

@@ -2,7 +2,7 @@
 
 Part of [the adapter protocol](adapter-protocol.md), version 2 (an addition within it; no version of its own).
 
-A judge module settles the identity question an engine's rules cannot settle alone: which of a write's search candidates the asserted record is. listen-fire ships `@lf/judge`, which declines every question (an ambiguous match creates a new record). `@listen-fire/judge-llm` (modules/judge-llm) is the model-backed judge served as a module: it asks its model call of the host's models door (`LF_HOST_URL`, which listen-fire hands the slots' modules it starts), so it runs on whatever fills the host's models slot. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport), installed with `slot: judge` and named in `core: { judge: … }`.
+A judge module settles the identity question an engine's rules cannot settle alone: which of a write's search candidates the asserted record is. listen-fire ships `judge=@builtin/none`, which declines every question (an ambiguous match creates a new record). `@listen-fire/judge-llm` (modules/judge-llm) is the model-backed judge served as a module: it asks its model call of the host's models door (`LF_HOST_URL`, which listen-fire hands the slots' modules it starts), so it runs on whatever fills the host's models slot. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport), installed with `slot: judge` and named in `core: { judge: … }`.
 
 ## Methods
 

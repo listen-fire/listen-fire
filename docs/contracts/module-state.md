@@ -109,9 +109,9 @@ Every refusal reaches the module as an error whose message is this text, with `{
 | one module's share would be too large | `{module} would hold {bytes} bytes of this tenant's module state; one module may hold 67108864` |
 | the tenant's total would be too large | `this tenant's module state would hold {bytes} bytes; it may hold 268435456` |
 
-A project whose store cannot keep module state still runs. A store module is one such store, and a Postgres database that has not been set up with the current `@lf/postgres-store` is another. A module that asks for state in such a project gets `this command keeps no module state`.
+A project whose store cannot keep module state still runs. A store module is one such store, and a Postgres database that has not been set up with the current built in Postgres store is another. A module that asks for state in such a project gets `this command keeps no module state`.
 
-- **Commands that open the state store to write:** `run`, `resume`, `runs rerun`, `listens` when it replays, `drain` and `serve`. When the store cannot keep state, each prints one line to stderr: `listen-fire: module state is not kept: {why}`. `{why}` is `the store module "{name}" keeps no module state`, or, for a Postgres database without the tables, ``this database's lf schema has no module state tables: set the store up with `listen-fire connect @lf/postgres-store` (it creates and migrates the schema)``.
+- **Commands that open the state store to write:** `run`, `resume`, `runs rerun`, `listens` when it replays, `drain` and `serve`. When the store cannot keep state, each prints one line to stderr: `listen-fire: module state is not kept: {why}`. `{why}` is `the store module "{name}" keeps no module state`, or, for a Postgres database without the tables, ``this database's lf schema has no module state tables: set the store up with `listen-fire connect store=@builtin/postgres` (it creates and migrates the schema)``.
 - **Commands that open it to read:** `check`, which prints `listen-fire: module state is not read: {why}` in the same case, and `modules state list`, which fails with `{why}`.
 - **Commands that open it to delete:** `modules state delete`, `credential update` and `credential delete`.
 - **Every other command that calls a module opens no state store**, `connect` and `catalog` among them. A module's state call there gets the same text, `this command keeps no module state`.
@@ -157,7 +157,7 @@ State lives in the project's database, in two tables, the same in both databases
 
 | | SQLite | Postgres |
 |---|---|---|
-| Where | `.lf/state.db` by default, or the file named by the `path` setting of `@lf/sqlite-store` | schema `lf`, set up by migration 20 |
+| Where | `.lf/state.db` by default, or the file named by the `path` setting of `store=@builtin/sqlite` | schema `lf`, set up by migration 20 |
 | Keys and values | `module_state` | `lf.module_state` |
 | Counts for each state | `module_state_usage` | `lf.module_state_usage` |
 

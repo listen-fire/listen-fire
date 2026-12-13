@@ -8,7 +8,7 @@ A secrets module is where listen-fire's credentials are kept. listen-fire asks i
 - holds a credential under a lease while a refresh spends its token
 - changes whole entries for `listen-fire connect`, `listen-fire credential add|update|delete` and a webhook's registration
 
-The default, `@lf/file-secrets`, is the secrets file (plain or SOPS) and its lock file, in process. A module of your own fills the slot when many workers share one vault: a token one worker refreshes is kept for all, and two workers refresh it once.
+The default, `secrets=@builtin/file`, is the secrets file (plain or SOPS) and its lock file, in process. A module of your own fills the slot when many workers share one vault: a token one worker refreshes is kept for all, and two workers refresh it once.
 
 **A module only stores.** Refreshing a token, signing in against a provider and every other decision stay in listen-fire.
 

@@ -8,7 +8,7 @@ A movements module is where the project's movement files live. listen-fire asks 
 - reads one by its path
 - writes one back by version, for `listen-fire upgrade` and `listen-fire init`
 
-The default, `@lf/folder-movements`, is the movements folder `lf.yaml` names, in process. A module of your own fills the slot when the files are kept somewhere else, such as a platform's per-tenant store.
+The default, `movements=@builtin/folder`, is the movements folder `lf.yaml` names, in process. A module of your own fills the slot when the files are kept somewhere else, such as a platform's per-tenant store.
 
 **A module only stores.** Parsing, checking and running a movement stay in listen-fire. `lf.yaml` and the externals folder stay local files: `lf.yaml` is what names the slots.
 
@@ -59,7 +59,7 @@ The store slot's envelope ([store-slot.md](store-slot.md#the-envelope)): adapter
 - A request with no cursor answers the current cursor and no events. A cursor the module never gave answers `{ resync: true }`.
 - Answering early with `events: []` is allowed. A module behind a platform whose request timeout is shorter than 30 s must do so before that limit.
 - A module that cannot hold may answer every watch at once with no events; listen-fire then waits `LF_MOVEMENTS_REFRESH_MS` (below) before asking again.
-- `@lf/folder-movements` answers from the OS file watcher in about 130 ms (it waits 100 ms for a burst of writes to end). A watch with no cursor walks the folder first and answers the cursor after it. An editor that saves by writing a temp file and renaming it over the file is one `changed`, not a removal.
+- `movements=@builtin/folder` answers from the OS file watcher in about 130 ms (it waits 100 ms for a burst of writes to end). A watch with no cursor walks the folder first and answers the cursor after it. An editor that saves by writing a temp file and renaming it over the file is one `changed`, not a removal.
 
 ### Paths
 

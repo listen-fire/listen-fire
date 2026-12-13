@@ -10,7 +10,7 @@ This page is the format of an entry, and what the program does with one. It carr
 
 ## An entry
 
-An entry is a file at `list/@<scope>/<name>.json` in the list's repository. The path is the module's name with `.json` after it, and it must equal the entry's `name`.
+An entry is a file at `list/@<scope>/<name>.json` in the list's repository. The path is the module's written name with `.json` after it ([Names](module-lock.md#names)). For a module that fills a role the role leads the path: `list/limiter=@acme/postgres.json`. The path joined from the entry's `name` and `role` must equal the path asked for.
 
 ```json
 {
@@ -26,7 +26,8 @@ An entry is a file at `list/@<scope>/<name>.json` in the list's repository. The 
 
 ```ts
 interface ListEntry {
-  name: string;                       // "@acme/weather": the name the module gives itself
+  name: string;                       // "@acme/weather": the plain name the module gives itself
+  role?: string;                      // "limiter": present for a module that fills a role
   address: string;                    // a registry address, as `listen-fire add` takes one
   hosts: string[];                    // every host the module may send requests to
   source?: string;                    // a link to the module's source: for people, never read by the program
@@ -34,7 +35,10 @@ interface ListEntry {
 }
 ```
 
-- **`name`** is the module's name ([Names](module-lock.md#names)). It must equal the name that was asked for.
+- **`name`** is the module's plain name ([Names](module-lock.md#names)), with no role in it.
+- **`role`** is one of the ten roles, and is absent for an adapter or a plugin.
+- **`name` and `role` joined as the written form must equal what was asked for.** A role is never read from a name. An entry for `limiter=@acme/postgres` says `"role": "limiter"`, and an entry that holds a `role` is not the answer to a plain name. A `role` that is not text is refused.
+- **A name under `@builtin/` is refused before the list is read** (`MODULE_NAME_RESERVED`).
 - **`address`** is a registry address by the rules of [Names](module-lock.md#names). The program fetches the module from there and from nowhere else.
 - **`hosts`** lists each host the module may send requests to, written as the module's `reaches` writes it. It may be empty.
 - **`versions`** holds every released version the list offers, each with the checksum of its release.
@@ -46,14 +50,14 @@ interface ListEntry {
 ## Where the list is read
 
 - **The setting** is the environment variable `LF_MODULES_LIST`. Its value is the address of a copy of the list's `list` folder. Unset, or set to the empty string, it is `https://raw.githubusercontent.com/listen-fire/modules/main/list`. Trailing `/` characters are dropped.
-- **An entry's address** is `<base>/<name>.json`, with the name as typed: `<base>/@acme/weather.json`.
+- **An entry's address** is `<base>/<written>.json`, with the written name as typed: `<base>/@acme/weather.json`, or `<base>/limiter=@acme/postgres.json` for a module that fills a role.
 - **The base is an `https` address**, or an `http` address whose host is `localhost`, `127.0.0.1` or `[::1]`. It holds no user name, password, query or fragment, and no control character or space. A value that is anything else, or is not text, is `MODULES_LIST_ADDRESS_INVALID`.
 - **One request is made:** a GET with no header, so no token is sent. A redirect is not followed. The program waits 30 seconds at most. The body of the answer is at most 64 KiB.
 - **The answer is read as follows.**
   - Status 200: the body is the entry.
   - Status 404: the module is not in the list (`MODULE_NOT_LISTED`).
   - A redirect, any other status, no answer, or no answer in 30 seconds: the list cannot be read (`MODULES_LIST_UNREACHABLE`).
-  - Status 200 with a body of more than 64 KiB, a body that is not JSON, one that is not an object, a field that is missing or of the wrong kind, a `name` that is not the name asked for, an `address` that is not a registry address, or a `versions` that is not as above: the entry cannot be used (`MODULES_LIST_ENTRY_INVALID`).
+  - Status 200 with a body of more than 64 KiB, a body that is not JSON, one that is not an object, a field that is missing or of the wrong kind, a `name` and `role` that do not join to the name asked for, an `address` that is not a registry address, or a `versions` that is not as above: the entry cannot be used (`MODULES_LIST_ENTRY_INVALID`).
   - An answer with any other status is read by its status, whatever the length of its body.
 - **Text from the list is escaped before a person sees it,** by the rule in [module-lock.md](module-lock.md#the-lock-file), and so is the value of the setting.
 
@@ -133,3 +137,4 @@ Other codes can stop the same commands, and the list does not own them. The modu
 ## Changes
 
 - **The release that ships the modules list:** first version. `add` of a name reads an entry. `modules publish` always takes `--to`, because the program no longer maps any name to an address.
+- **listen-fire 0.18:** an entry may hold `role`, and a module that fills a role has its entry at `list/<role>=@<scope>/<name>.json`. `name` and `role` joined must be the written name asked for. `add` refuses a name under `@builtin/` before it reads the list.

@@ -1272,7 +1272,7 @@ a subscription kept in the credential's own fields), of holders by instance.
   that has stopped) is held by nobody known. A host that wants it adopts it,
   asking with `current`. One that does not removes it on its first pass, as a
   lone host always has.
-- **A store only one runner sees** (`@lf/file-secrets`), **a read-only module**
+- **A store only one runner sees** (`secrets=@builtin/file`), **a read-only module**
   and **a credential `LF_SECRET__…` lies over** keep no entries. A runner there
   has only its own view, and behaves as a lone host. A store that is a file may
   still be read by two processes on one machine: they do not follow this rule.

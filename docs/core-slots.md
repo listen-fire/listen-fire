@@ -4,22 +4,22 @@ A new project keeps its runs in a SQLite file, sends `extract(…)` to Anthropic
 
 ```yaml
 core:
-  store: "@lf/postgres-store"   # a slot omitted keeps its default
+  store: "@builtin/postgres"   # a slot omitted keeps its default
 ```
 
 ## The slots
 
 | slot | what it decides | default | other modules |
 |---|---|---|---|
-| `store` | where your runs are kept, with the runs that are waiting and the work queued for workers | `@lf/sqlite-store`, in `.lf/state.db` | `@lf/postgres-store` |
-| `models` | which AI models answer `extract(…)` | `@lf/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
-| `files` | where the files a run stores are kept | `@lf/local-files`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
-| `judge` | whether a record you write is one that is already there, when the rules can't tell | `@lf/judge`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model |
-| `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@lf/memory-limiter`, counting inside one listen-fire process | `@listen-fire/postgres-limiter`: one count for all your workers |
+| `store` | where your runs are kept, with the runs that are waiting and the work queued for workers | `@builtin/sqlite`, in `.lf/state.db` | `@builtin/postgres` |
+| `models` | which AI models answer `extract(…)` | `@builtin/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
+| `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
+| `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model |
+| `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `@listen-fire/postgres-limiter`: one count for all your workers |
 | `ocr` | the text of a scanned PDF or an image, for `extract(…)`, `File.read` and a plugin's `ctx.ocr` ([ocr-slot.md](contracts/ocr-slot.md)) | empty: a file with no text can't be read, and the error says the slot is empty | `@listen-fire/document-ai` (Google Document AI), or `@listen-fire/models` on Gemini |
 | `wake` | starting a worker as soon as work is due ([wake-slot.md](contracts/wake-slot.md)) | empty: work waits for the next scheduled `listen-fire drain` | `@listen-fire/wake-cloud-tasks`, which starts a Cloud Run job through Google Cloud Tasks ([its README](../modules/wake-cloud-tasks/README.md)) |
-| `secrets` | where credentials are kept: the ones your programs use, each module's install, and each slot module's settings | `@lf/file-secrets`: the secrets file, plain or SOPS, and its lock file | a vault module, such as the platform's credential store or a cloud secret manager |
-| `movements` | where your program files are read from | `@lf/folder-movements`: the movements folder `lf.yaml` names | the platform's store, one for each tenant |
+| `secrets` | where credentials are kept: the ones your programs use, each module's install, and each slot module's settings | `@builtin/file`: the secrets file, plain or SOPS, and its lock file | a vault module, such as the platform's credential store or a cloud secret manager |
+| `movements` | where your program files are read from | `@builtin/folder`: the movements folder `lf.yaml` names | the platform's store, one for each tenant |
 | `browser` | a real web page a module can drive, such as a deck behind a sign-in or a viewer that draws with script ([browser-slot.md](contracts/browser-slot.md)) | empty: a module that asks for a page is refused | `@lf/chromium`, in the platform's api image |
 
 ## Changing a slot
@@ -28,16 +28,16 @@ core:
 2. Run `listen-fire connect <module>`. It asks for the module's settings, keeps them in your secrets file, and runs the module's setup. The Postgres store, for example, creates and migrates its own `lf` schema.
 
 ```
-listen-fire connect                        # lists the modules listen-fire knows, and which are set up
-listen-fire connect @lf/anthropic          # asks for api_key, and base_url for another Messages API endpoint
-listen-fire connect @lf/postgres-store     # asks for url (postgres://…?sslmode=verify-full), creates the schema
+listen-fire connect                              # lists the modules listen-fire knows, and which are set up
+listen-fire connect models=@builtin/anthropic   # asks for api_key, and base_url for another Messages API endpoint
+listen-fire connect store=@builtin/postgres   # asks for url (postgres://…?sslmode=verify-full), creates the schema
 ```
 
-The settings are kept under an entry named after the module without its scope: `@lf/postgres-store` is `postgres_store`. In containers and CI, set them as environment variables instead of keeping a file:
+The settings are kept under an entry named after the role and the module without its scope: `store=@builtin/postgres` is `store_postgres`. In containers and CI, set them as environment variables instead of keeping a file:
 
 ```
-LF_SECRET__POSTGRES_STORE__EXTERNAL=@lf/postgres-store
-LF_SECRET__POSTGRES_STORE__URL=postgres://…?sslmode=verify-full
+LF_SECRET__STORE_POSTGRES__MODULE=store=@builtin/postgres
+LF_SECRET__STORE_POSTGRES__URL=postgres://…?sslmode=verify-full
 ```
 
 `listen-fire --store <state.db | postgres://…>` uses another store for one command.
@@ -46,13 +46,32 @@ Each slot takes only a module made for it. `listen-fire check` and `listen-fire 
 
 You can write a module for any slot. Its `lf-external.yaml` says `kind: core`, and listen-fire starts it from its `command` or reaches it at its `url`. [The contracts](contracts/README.md) give each slot's wire, such as [the store's](contracts/store-slot.md), [the files slot's](contracts/files-slot.md) and [the wake's](contracts/wake-slot.md).
 
+## Names
+
+A slot's role is the key under `core:`. Everywhere else a module is written with its role in front, joined by `=`:
+
+```yaml
+core:
+  store: "@builtin/postgres"      # under core:, the key is the role
+```
+
+```
+listen-fire connect store=@builtin/postgres   # elsewhere, role=@scope/name
+```
+
+- The roles are `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` and `movements`.
+- The parts built into listen-fire have names under `@builtin/`. A module that is added, installed or published takes another scope. listen-fire refuses a name under `@builtin/` there (`MODULE_NAME_RESERVED`).
+- Two parts can share a system name when they fill different roles, so the role is part of the name: `limiter=@acme/postgres` and the adapter `@acme/postgres` can be in one project.
+- A module of your own in the externals folder keeps its plain name, as `models` and `judge_llm` are named above.
+- A module can be added under a role, and is stored under its written name. This release cannot run or publish one yet ([Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
+
 ## Models from another vendor
 
 `@listen-fire/models` sends your model calls to Gemini (with a Gemini API key, or through Google Cloud), OpenAI, Claude on Anthropic's API, or Claude on Vertex, so you need no Anthropic key ([its README](../modules/models/README.md)). Install it as `externals/models`, name it with `core: { models: models }`, and run `listen-fire connect models`, which asks for `vendor` and its credentials.
 
 - Your programs keep their model names (`sonnet`, `claude-opus-5`), and the module sends each one to a model of its vendor. Every name goes to one model, `model` (by default `gemini-3.8-flash` or `gpt-5-mini`), unless `model_map` sends it elsewhere.
 - Each answer is priced, so `maxRunCostUsd` counts these calls too. listen-fire refuses a call whose prompt alone costs more than the run has left.
-- The judge needs no Anthropic key either. `@lf/judge` asks no model. `@listen-fire/judge-llm` (installed as `externals/judge_llm`, named with `core: { judge: judge_llm }`) sends its questions to whatever fills `models`.
+- The judge needs no Anthropic key either. `@builtin/none` asks no model. `@listen-fire/judge-llm` (installed as `externals/judge_llm`, named with `core: { judge: judge_llm }`) sends its questions to whatever fills `models`.
 
 ## The limiter
 
@@ -68,8 +87,8 @@ Every call to a module and every model request waits until the limiter lets it t
   ```
 
 - When a provider's answer carries `retryAfter` (in seconds), every call with that credential waits that long.
-- `@lf/anthropic` sends at most 8 requests at once for each credential. A request keeps its place through its retries.
-- `@lf/memory-limiter` counts inside one listen-fire process, so two workers draining one store each keep their own count. `@listen-fire/postgres-limiter` keeps one count in Postgres for all of them ([deploy/lf](../deploy/lf/README.md) installs it as `postgres_limiter`). A module of your own speaks [the limiter's wire](contracts/limiter-slot.md).
+- `@builtin/anthropic` sends at most 8 requests at once for each credential. A request keeps its place through its retries.
+- `@builtin/memory` counts inside one listen-fire process, so two workers draining one store each keep their own count. `@listen-fire/postgres-limiter` keeps one count in Postgres for all of them ([deploy/lf](../deploy/lf/README.md) installs it as `postgres_limiter`). A module of your own speaks [the limiter's wire](contracts/limiter-slot.md).
 - A limiter changes how long a call waits, never what a program does.
 
 ## OCR
@@ -107,7 +126,7 @@ core:
 
 Every credential listen-fire reads, refreshes or saves goes through the secrets slot. A module of your own speaks [the secrets wire and passes its cases](contracts/secrets-slot.md).
 
-- `@lf/file-secrets` keeps them in the secrets file: `LF_SECRETS_FILE` if you set it, else `.lf/secrets.yaml`, else `~/.config/lf/secrets.yaml`. A SOPS file is read with `sops -d`. A refreshed token is written back into the file, with its comments kept. Two listen-fire processes take turns through the file's lock file.
+- `@builtin/file` keeps them in the secrets file: `LF_SECRETS_FILE` if you set it, else `.lf/secrets.yaml`, else `~/.config/lf/secrets.yaml`. A SOPS file is read with `sops -d`. A refreshed token is written back into the file, with its comments kept. Two listen-fire processes take turns through the file's lock file.
 - A module in the slot keeps them instead. listen-fire lists what it holds, reads an entry, writes it back by version, and holds a lease on it while a refresh uses its token. Two listen-fire processes on one module refresh a token only once between them.
 - `LF_SECRET__<CREDENTIAL>__<FIELD>` overrides one field of what any module holds.
 - You can make a whole entry from the environment, and say what it is for as the file does:
@@ -130,7 +149,7 @@ Every credential listen-fire reads, refreshes or saves goes through the secrets 
 
 Every program file listen-fire reads comes through the movements slot. `lf.yaml` and the externals folder are always read from disk. A module of your own speaks [the movements wire and passes its cases](contracts/movements-slot.md).
 
-- `@lf/folder-movements` reads the movements folder `lf.yaml` names: every `.mvt` file under it, each folder's entries in sorted order, folders depth first.
+- `@builtin/folder` reads the movements folder `lf.yaml` names: every `.mvt` file under it, each folder's entries in sorted order, folders depth first.
 - A module in the slot gives the files by their path under that folder (`orders/sync.mvt`). listen-fire lists them, sorts the list into the same order as the folder walk, and reads each one. No folder needs to exist on disk, and messages still name each file as if it were in one.
 - listen-fire reads the files when a command opens your project. It doesn't read a file again when it already has that version, so one command reads each file once.
 - `listen-fire serve` and `listen-fire drain` follow the module's `movements.watch` events and read only what changed. The folder module uses the operating system's file watcher. A module that doesn't answer `watch` is refused, and the error names it. `LF_MOVEMENTS_REFRESH_MS` (default 5000) is the pause after a module that answers at once with no events.

@@ -2,7 +2,7 @@
 
 Part of [the adapter protocol](adapter-protocol.md), version 2 (an addition within it; no version of its own).
 
-A models module answers a host's model calls: the extraction keyword's (`extract` and `extractOne` with a declared node; the `ai(…)` function is removed in 0.17), a plugin's, and a module's own through the host's models door. listen-fire ships one, `@lf/anthropic` (the default), with the price table beside it. `@listen-fire/models` (modules/models) answers them on Gemini, OpenAI, Anthropic or Vertex. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
+A models module answers a host's model calls: the extraction keyword's (`extract` and `extractOne` with a declared node; the `ai(…)` function is removed in 0.17), a plugin's, and a module's own through the host's models door. listen-fire ships one, `models=@builtin/anthropic` (the default), with the price table beside it. `@listen-fire/models` (modules/models) answers them on Gemini, OpenAI, Anthropic or Vertex. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
 
 ## Methods
 
@@ -25,10 +25,10 @@ One request, one answer: no streaming.
 
 ## Conformance
 
-`modelsSlotCases` and `commonSlotCases('models', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: among them, a call that spent tokens reports a cost unless its model is published free, and `models.prices`, when listed, prices `sonnet`. `apps/cli/src/__test__/slot_conformance.test.ts` runs them against `listen-fire --contract-models` (`@lf/anthropic` before a fake Messages API, its `api_key` and `base_url` in the request's `settings`); `modules/models` runs them against itself before fake Gemini and OpenAI APIs.
+`modelsSlotCases` and `commonSlotCases('models', …)` (`@listen-fire/module-runtime/module-wire`, re-exported by `movement-engine/public/module-wire`) run against any server: among them, a call that spent tokens reports a cost unless its model is published free, and `models.prices`, when listed, prices `sonnet`. `apps/cli/src/__test__/slot_conformance.test.ts` runs them against `listen-fire --contract-models` (the built in Anthropic client before a fake Messages API, its `api_key` and `base_url` in the request's `settings`); `modules/models` runs them against itself before fake Gemini and OpenAI APIs.
 
 ## Changes
 
 - **2026-10-19** (within adapter protocol 2): the models slot's methods, and modules filling it over the transport.
 - **2026-10-19** (within adapter protocol 2): `models.call`'s answer carries `usage`, required; the models door's answer may carry it too.
-- **2026-10-20** (within adapter protocol 2): `models.prices`, optional, publishes a module's prices; listen-fire asks it of a module whose manifest lists it, and refuses up front a call whose prompt alone costs more than the run has left. A priced call must report a non-zero cost: listen-fire refuses an answer that spent tokens at no cost unless the model is published free. `models.call`'s `effort` may be `xhigh`. listen-fire's `@lf/anthropic` publishes its table.
+- **2026-10-20** (within adapter protocol 2): `models.prices`, optional, publishes a module's prices; listen-fire asks it of a module whose manifest lists it, and refuses up front a call whose prompt alone costs more than the run has left. A priced call must report a non-zero cost: listen-fire refuses an answer that spent tokens at no cost unless the model is published free. `models.call`'s `effort` may be `xhigh`. listen-fire's built in Anthropic client publishes its table.

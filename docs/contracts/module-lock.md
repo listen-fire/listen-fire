@@ -5,7 +5,8 @@ Version: 2
 A project can pin the modules it runs against. `listen-fire add` fetches a module from a container registry into the project's `lf-modules/` folder and records what it fetched in `lf.lock`. The lock file says which module, which version and which bytes. The folder holds them. A host reads both with no network.
 
 - **The version is an integer**, stated at the top of this document and held by `MODULE_LOCK_VERSION`. It is written as `lockVersion` in `lf.lock`.
-- **Refusal:** a reader handed another `lockVersion` refuses the lock file by name. It never reads it as though it were version 1.
+- **A reader reads formats 1 and 2. A writer writes format 2.** A format 1 lock holds no module that fills a role (see Names).
+- **Refusal:** a reader handed any other `lockVersion` refuses the lock file by name (`LOCK_FORMAT_UNKNOWN`: it reads formats 1 and 2). It never reads it as though it were format 1 or 2.
 - **Who reads this:** `listen-fire` (every command that starts a module, and `check`) and `@listen-fire/embed` (`loadInstalledModules`). A reader handed the `lf-modules` folder reads `lf.lock` from the folder's parent. Any other host that runs a project's installed modules follows this document.
 - **What is not here:** how a module is built, and how a host starts a module. The module's protocol is [adapter-protocol.md](adapter-protocol.md). What `listen-fire modules publish` writes is under [A registry entry](#a-registry-entry).
 
@@ -16,6 +17,7 @@ Every module has a manifest. It is JSON. It is held in the registry entry (below
 ```ts
 interface ModuleManifest {
   name: string;            // "@lf/airtable": see Names
+  role?: string;           // "limiter": the role the module fills; absent for an adapter or a plugin
   version: string;         // "0.14.0"
   protocol?: number;       // the adapter protocol's integer version; required for runs "component" and "remote"
   protocolMinor?: number;  // absent reads as 0
@@ -39,7 +41,11 @@ interface ModuleManifest {
   - It is optional. Absent reads as an empty list.
   - Each entry is a lower case host name: the letters `a` to `z`, digits, `-` and `.`. Each label between dots is 1 to 63 characters and neither starts nor ends with `-`. The whole name is at most 253 characters.
   - A reader refuses a manifest whose `reaches` is not a list of such names.
-- **A reader refuses a manifest** whose `name` is not a module name (see Names), whose `version` is not text, whose `protocol` or `protocolMinor` is not a whole number, whose `protocol` is absent for `component` or `remote`, or whose `url` is absent or not text for `remote` or `mcp`.
+- **`role`** is one of `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` or `movements`. A module that fills a role has `name` as its plain name, and is written `role=name` ([Names](#names)).
+  - A reader refuses a `role` that is not text, and a word that is not a role: `the manifest's "role" is "x", which is not a role (models, judge, store, files, limiter, browser, wake, ocr, secrets, movements)`.
+  - A module that fills a role offers that role's contract, not the adapter contract. `add` and `modules publish` refuse a module whose manifest names a role while its file offers the adapter contract (`MODULE_CONTRACT_MISMATCH`).
+  - This release names and stores such a module but cannot run or publish it. `connect`, `modules test` and `modules publish` refuse it with `MODULE_ROLE_NOT_SUPPORTED`, and `@listen-fire/embed` refuses to start it.
+- **A reader refuses a manifest** whose `name` is not a module name (see Names), whose `role` is not a role, whose `version` is not text, whose `protocol` or `protocolMinor` is not a whole number, whose `protocol` is absent for `component` or `remote`, or whose `url` is absent or not text for `remote` or `mcp`.
 - **A reader ignores fields it does not know,** except that their numbers must be whole numbers (Numbers, below).
 - **Numbers:** every number in `lf.lock` and in a module manifest is a whole number, whether or not the field is known. It is digits only, with no sign, no fraction and no exponent, no leading zero except `0` itself, and at most 18446744073709551615. A field that needs a fraction is written as text. This binds every future manifest field.
   - The rules for the text itself come before these (The text must be JSON this contract reads, below).
@@ -82,8 +88,16 @@ A reader does not require the sorted keys or the missing spaces: it reads keys i
 
 ## Names
 
-- **A module's name is `@scope/name`.** Each of the scope and the name uses the letters `a` to `z`, the digits `0` to `9`, `-`, `_` and `.`, and starts and ends with a letter or a digit.
-- **A name is found in the modules list.** `add @scope/name` reads the module's entry in [the modules list](modules-list.md), which says the registry address to fetch from. No name maps to an address by a rule of its own, `@lf/` names included.
+- **A module is written `[role=]@scope/name`.**
+  - The scope and the name are each one or more of the letters `a` to `z`, the digits `0` to `9`, `-`, `_` and `.`, and start and end with a letter or a digit.
+  - The role is one of the ten words `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` and `movements`, in lower case.
+  - A name with no role is an adapter or a plugin: `@lf/airtable`. A name with a role is a module that fills that role: `limiter=@acme/postgres`.
+  - A role is read only from the text before the `=`, or from a manifest's `role`. No name implies one.
+  - A command also takes a range after the name, from the first `@` after the `/`: `limiter=@acme/postgres@1.2`.
+- **The written form is the module's name everywhere.** It is the key in `lf.lock`, the module's folder, the argument of `add`, `remove` and `update`, and the name in a modules list entry. The manifest holds `name` and `role` apart, and the two joined are the written form.
+- **The scope `@builtin` is kept for the parts built into listen-fire.** A reader refuses a lock key or a manifest under `@builtin/`. A command refuses to add, install or publish one, and `add` refuses a registry entry whose manifest names one (`MODULE_NAME_RESERVED`): `store=@builtin/sqlite is under @builtin/, which is kept for the parts built into listen-fire. A module that is published, added or installed takes another scope.` Only the scope `builtin` is kept: `@builtinx/y` is an ordinary name.
+- **A name is not special because of its scope.** A name starting `@lf/` grants nothing. A module added by its address may call itself any name except one under `@builtin/`; the output says it is not from the modules list.
+- **A name is found in the modules list.** `add @scope/name` and `add role=@scope/name` read the module's entry in [the modules list](modules-list.md), which says the registry address to fetch from. No name maps to an address by a rule of its own.
 - **The lock file records the address actually used**, so nothing looks a name up again after the module is added. `install`, `check` and `run` never read the list.
 - **A registry address is `<registry>/<repository>`.**
   - The registry is a lower case DNS name or an IPv4 address, or exactly `[::1]`, each with an optional `:<port>`. It holds a dot or a port, or is `localhost` or `[::1]`.
@@ -92,8 +106,8 @@ A reader does not require the sorted keys or the missing spaces: it reads keys i
   - The registry's labels have no length limit, and the whole name has none either.
   - The repository is one or more parts joined by `/`. Each part is the letters `a` to `z`, the digits `0` to `9`, `.`, `_` and `-`, and starts and ends with a letter or a digit.
   - A registry is spoken to over plain HTTP only when it is `localhost`, `127.0.0.1` or `[::1]`. Every other registry is spoken to over HTTPS.
-- **A name asked for is the name the module gives itself.** `add` of a name refuses a module whose manifest holds another name (`MODULE_NAME_MISMATCH`). A module added by its address may call itself any name, including one under `@lf/`; the output says it is not from the modules list.
-- **A module already pinned is never replaced by one of the same name from another source.** `add` refuses it (`MODULE_SOURCE_DIFFERS`), and says to run `remove` first. `install` and `update` fetch only from the entry's own source.
+- **A name asked for is the name the module gives itself.** `add` of a name refuses a module whose manifest gives another name or another role (`MODULE_NAME_MISMATCH`).
+- **A module already pinned is never replaced by one of the same written name from another source.** `add` refuses it (`MODULE_SOURCE_DIFFERS`), and says to run `remove` first. `install` and `update` fetch only from the entry's own source.
 - **A module added by name is not replaced by adding its address.** `add <address>` refuses a module whose lock entry has `listed: true` from that address (`MODULE_ADDED_BY_NAME`), and says to run `remove` first.
 
 ## The lock file
@@ -102,8 +116,8 @@ A reader does not require the sorted keys or the missing spaces: it reads keys i
 
 ```ts
 interface ModuleLock {
-  lockVersion: 1;
-  modules: { [name: string]: LockedModule };
+  lockVersion: 1 | 2;      // a writer writes 2
+  modules: { [written: string]: LockedModule };  // keyed by the written name (see Names)
 }
 
 interface LockedModule {
@@ -119,7 +133,7 @@ interface LockedModule {
 
 ```json
 {
-  "lockVersion": 1,
+  "lockVersion": 2,
   "modules": {
     "@lf/airtable": {
       "checksum": "sha256:<hex of the .wasm>",
@@ -144,19 +158,19 @@ interface LockedModule {
 ```
 
 - **A lock entry is valid only when:**
-  - its key is a module name;
+  - its key is a written module name (see Names), and holds a role only in format 2;
   - its `version` is a semantic version (semver.org 2.0.0), and its `source` is a registry address;
   - its `digest`, and its `checksum` when present, are `sha256:` followed by 64 lower case hex characters;
   - its `listed`, when present, is `true` or `false`;
   - its `range` is a range (below) that contains `version`;
-  - its `manifest` is a module manifest whose `name` is the entry's key and whose `version` is the entry's `version`;
+  - its `manifest` is a module manifest whose `name` and `role`, joined as the written form, are the entry's key, and whose `version` is the entry's `version`;
   - it has a `checksum` when its manifest says `runs: component`.
 - **A reader refuses a lock file that is not valid,** by naming the entry and the field (`LOCK_UNREADABLE`). That covers a file that cannot be read, is not JSON, or is not an object. Every command that reads the lock checks every entry, so `check` and `install` agree on what a valid lock is. A lock entry for a module that `runs: remote` or `runs: mcp` is valid. A command that would use it refuses it with `MODULE_KIND_NOT_INSTALLABLE`.
-- **The order of the reader's checks** is: the bytes are text that is JSON this contract reads (below), and an object (`LOCK_UNREADABLE`); `lockVersion` is a whole number (`LOCK_UNREADABLE`; one above 18446744073709551615 is not whole); `lockVersion` is 1 (`LOCK_FORMAT_UNKNOWN`); only then every other rule. A later format may allow what this one refuses, so nothing but `lockVersion` is judged before the format is known. A lock with `lockVersion` 2 and a number that is not whole elsewhere is `LOCK_FORMAT_UNKNOWN`.
+- **The order of the reader's checks** is: the bytes are text that is JSON this contract reads (below), and an object (`LOCK_UNREADABLE`); `lockVersion` is a whole number (`LOCK_UNREADABLE`; one above 18446744073709551615 is not whole); `lockVersion` is 1 or 2 (`LOCK_FORMAT_UNKNOWN`); only then every other rule. A later format may allow what these refuse, so nothing but `lockVersion` is judged before the format is known. A lock with `lockVersion` 3 and a number that is not whole elsewhere is `LOCK_FORMAT_UNKNOWN`.
   - After the format is known: no top level field is unknown (`LOCK_FIELD_UNKNOWN`); `modules` is an object; then each entry in turn. The first refusal is the answer, and it refuses the whole lock.
   - Fields and entries are checked in byte order of their names' UTF-8 text, whatever order the file holds them in. The first unknown field named is the first in that order. Entries are taken in that order too.
   - An entry is checked in this order:
-    1. Its key is a module name.
+    1. Its key is a written module name. In format 1, a key that holds a role is refused: `"{key}" fills a role, which lock format 1 cannot hold`. A key under `@builtin/` is refused.
     2. It is an object.
     3. None of its fields is unknown (`LOCK_FIELD_UNKNOWN`, naming `modules.<name>.<field>`).
     4. `version`, then `source`, then `digest`, then `checksum`, then `listed`.
@@ -167,15 +181,16 @@ interface LockedModule {
   - `manifest` is checked in this order:
     1. It is an object.
     2. No number anywhere inside it is other than whole, in a field the reader knows or not.
-    3. `name` is text, and a module name.
-    4. `version` is text.
-    5. `protocol`, when present, is a whole number.
-    6. `protocolMinor`, when present, is a whole number.
-    7. `runs` is text, and one of the three kinds.
-    8. `url`, for `remote` and `mcp`, is present and text.
-    9. `reaches`, for `component` and `remote`, is a list of host names.
-    10. `protocol` is present, for `component` and `remote`.
-    11. `name` is the entry's key, then `version` is the entry's `version`.
+    3. `name` is text, and a plain module name (no role in it). A name under `@builtin/` is refused.
+    4. `role`, when present, is text and one of the ten roles.
+    5. `version` is text.
+    6. `protocol`, when present, is a whole number.
+    7. `protocolMinor`, when present, is a whole number.
+    8. `runs` is text, and one of the three kinds.
+    9. `url`, for `remote` and `mcp`, is present and text.
+    10. `reaches`, for `component` and `remote`, is a list of host names.
+    11. `protocol` is present, for `component` and `remote`.
+    12. `name` and `role` joined as the written form are the entry's key (a key with a role needs a manifest `role`, and a manifest `role` needs a key with it), then `version` is the entry's `version`.
   - A number that is not whole is refused in an unknown top level field or an unknown field of an entry as that unknown field (`LOCK_FIELD_UNKNOWN`), because the field itself is refused.
   - So `"x": 2.5` at the top level is `LOCK_FIELD_UNKNOWN`. In an entry it is `LOCK_FIELD_UNKNOWN`. As `manifest.x` it is `LOCK_UNREADABLE`. As `manifest.protocolMinor` it is `LOCK_UNREADABLE`.
 - **The text must be JSON this contract reads.** This is judged on the whole text, every part of it, before anything else. Each of these five faults refuses it:
@@ -190,7 +205,7 @@ interface LockedModule {
   - For `lf-module.json` the refusal is `MODULE_MANIFEST_MISMATCH`.
 - **Every other rule is about the values that count.** When a key appears twice in one object, the last one counts, and only it is judged: `"zq": 2.5, "zq": 1` holds the whole number 1. A number that is not too large, such as `1e-400` (which a 64 bit float holds as 0), is judged by the rules for numbers: it is not whole.
 - **`lf.lock` is never read through a link, and only as a regular file** (A link is never followed, under The installed folder).
-- **The written form** is this, byte for byte. Another writer that produces these bytes is accepted by `install --frozen`.
+- **The written form** is this, byte for byte, with `lockVersion` 2. Another writer that produces these bytes is accepted by `install --frozen`.
   - Keys are sorted at every level, inside `manifest` too, in byte order of their UTF-8 text. An array keeps its order.
   - Each member and each array element is on its own line, indented two spaces for each level of depth. There is one space after a `:`, none before it. There is no trailing space and no tab.
   - An empty object is `{}` and an empty array is `[]`.
@@ -198,6 +213,7 @@ interface LockedModule {
   - A number is written in decimal digits.
   - The text ends with one `\n` after the closing `}`.
   - A file that differs only by `\r\n` line endings counts as the same text. `install --frozen` refuses a lock file whose text differs in any other way (`LOCK_WOULD_CHANGE`). `install` without `--frozen` rewrites it.
+  - One difference is accepted. A lock of format 1 whose text is what would be written except for its format number is installed from by `install --frozen`, and left as it is. Any command that writes the lock writes format 2.
 - **A field a reader does not know is refused, never dropped.** At the top level or in a module's entry, a reader refuses the lock file by naming the field (`LOCK_FIELD_UNKNOWN`): a rewrite would otherwise lose it. So a new field there ships with a new `lockVersion`.
 - **Fields inside `manifest` are kept whole.** A reader ignores those it does not know, except that their numbers must be whole numbers, and a rewrite keeps them.
 - **`digest`** lets an install fetch exactly what was locked, even if a tag has since moved.
@@ -226,9 +242,13 @@ lf-modules/
     airtable/
       lf-module.json     the annotation's text, byte for byte
       module.wasm        a component only
+  limiter=@acme/
+    postgres/
+      lf-module.json
+      module.wasm
 ```
 
-- **A module's folder** is `lf-modules/<scope>/<name>/`, as `node_modules` scopes packages.
+- **A module's folder** is `lf-modules/<scope>/<name>/`, as `node_modules` scopes packages. For a module that fills a role the role leads the scope folder: `lf-modules/limiter=@acme/postgres/`. So the adapter `@acme/postgres` and `limiter=@acme/postgres` have two folders.
 - **A folder without `lf-module.json` is not installed.** It is the same as a missing one.
 - **A `.partial-*` folder is never an installed module.** The installer writes a module beside its final place as `lf-modules/.partial-<random>/` and renames it into place. A reader ignores every `.partial-*` folder. `add`, `install` and `update` remove every `.partial-*` entry directly inside `lf-modules/` after they write a module.
 - **A link is never followed.** `lf.lock` is real, or absent. A reader and a writer refuse a link at `lf.lock` (`LOCK_UNREADABLE`), and a writer writes nothing.
@@ -239,7 +259,7 @@ lf-modules/
   - `check` reports a link at `lf-modules` itself, and a link on the path of a module the lock names.
   - A link at a scope folder or module folder the lock does not name is skipped. It is never followed and never removed.
   - A link directly inside `lf-modules/` named `.partial-*` is removed as the link, never through it.
-- **Under `lf-modules/`, only a real folder named `@<scope>` that holds real folders counts.** Each of those folders is a module folder. Anything else, a file or a link or a folder whose name does not start with `@`, is ignored and never removed. The one exception is a `.partial-*` entry directly inside `lf-modules/`, below. `check` warns of a module folder the lock does not name (`MODULE_NOT_LOCKED`), and `install` removes it, and its scope folder when that is left empty.
+- **Under `lf-modules/`, only a real folder named `@<scope>` or `<role>=@<scope>` that holds real folders counts.** Each of those folders is a module folder. Anything else, a file or a link or a folder whose name starts with neither, is ignored and never removed. The one exception is a `.partial-*` entry directly inside `lf-modules/`, below. `check` warns of a module folder the lock does not name (`MODULE_NOT_LOCKED`), and `install` removes it, and its scope folder when that is left empty.
 - **`add`, `install` (not `--frozen`) and `update` list `lf-modules/` in the project's `.gitignore` when they write a module's folder.** If `.gitignore` is a link, or cannot be read as text, they leave it unchanged and print a line saying so. `install --frozen` changes neither `lf.lock` nor `.gitignore`. It does write `lf-modules/`.
 - **The order of writes:** `add`, `install` and `update` write a module's folder first and `lf.lock` second. `remove` writes `lf.lock` first and deletes the folder second.
   - An interrupted `add`, `install` or `update` can leave a folder that holds other than what the lock pins: a version the lock does not yet name, or a folder for a module it does not name.
@@ -296,10 +316,11 @@ A host loads the bytes it hashed. It never reads `module.wasm` a second time to 
 
 `check` and `run` trust a folder that matches the lock. They read no list and ask no registry.
 
-Two lock entries that would be connected under one name are an error `check` reports (`MODULE_NAME_TAKEN`). A module is connected under the part of its name after the last `/`, with every character that is not a letter, a digit or `_` written as `_`. `@lf/google-drive` is connected as `google_drive`. `add` refuses a module that would take a name another has. A host that connects modules by their full package name does not apply this rule. `@listen-fire/embed` is one.
+Two lock entries that would be connected under one name are an error `check` reports (`MODULE_NAME_TAKEN`). A module is connected under the part of its name after the last `/`, with every character that is not a lower case letter, a digit or `_` written as `_`. `@lf/google-drive` is connected as `google_drive`. A module that fills a role has its role and `_` in front: `limiter=@acme/postgres` is connected as `limiter_postgres`, so it does not share a name with the adapter `@acme/postgres` (`postgres`). `add` refuses a module that would take a name another has. A host that connects modules by their full package name does not apply this rule. `@listen-fire/embed` is one.
 
 A module's allowed hosts are its manifest's `reaches`, plus whatever the host's own user configuration adds, as for a bundled component.
 
 ## Changes
 
 - **Version 1:** first version, in the release that ships `listen-fire add`. A name is found in [the modules list](modules-list.md), and a lock entry may carry `listed`. A registry entry may carry the annotation `org.opencontainers.image.source`. A writer's config blob and JSON texts follow [What a writer writes](#what-a-writer-writes).
+- **Version 2 (listen-fire 0.18):** a module that fills a role is written `role=@scope/name`. A manifest may hold `role`. A lock key is the written form, and the folder of a module that fills a role is `lf-modules/<role>=@<scope>/<name>/`. The scope `@builtin` is refused in a lock key and in a manifest, and when a module is added or published. A reader reads formats 1 and 2, and a writer writes 2. A format 1 lock holds no role key. `install --frozen` installs from a lock of format 1 that differs from the written form only in its format number, and does not rewrite it. A release before 0.18 refuses a lock of format 2 (`LOCK_FORMAT_UNKNOWN`).

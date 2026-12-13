@@ -37,9 +37,9 @@ Separate from the bounds above: what keeps a host's calls to modules and models 
 
 - A module declares its provider's limits in its manifest (`limits`: at most `calls` per `per`, at most `concurrent` at once, counted per credential, module, install or team). See [the adapter protocol](adapter-protocol.md#kinds-settings-spend-and-the-hosts-models).
 - An answer's `retryAfter` (seconds) holds every later call made as that credential (or install) until then.
-- The host keeps them through its limiter slot, not the engine ([the limiter slot's wire](limiter-slot.md)). listen-fire's default, `@lf/memory-limiter`, counts in one process; a shared limiter is a module filling the slot.
+- The host keeps them through its limiter slot, not the engine ([the limiter slot's wire](limiter-slot.md)). listen-fire's default, `limiter=@builtin/memory`, counts in one process; a shared limiter is a module filling the slot.
 - A refused call waits in the host's process, holding its segment's place. The segment's wall clock still runs, so a long wait can end the segment with `MOVENG_LIMIT_WALL_CLOCK`.
-- Model requests: `@lf/anthropic` allows 8 in flight at once per process, on listen-fire and on the platform alike.
+- Model requests: The built in Anthropic client allows 8 in flight at once per process, on listen-fire and on the platform alike.
 
 ## How each is kept
 

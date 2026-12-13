@@ -119,7 +119,7 @@ A step in an address can have a `WHERE` that compares with literal values. If yo
 
 `listen-fire connect <module> --yes` asks nothing, so it works in scripts and CI. Give each answer as a flag: `--setting <name>=<value>`, `--client-id`, `--client-secret`, `--redirect-port`, `--server-secret` or `--webhook-secret`. If you leave out the webhook secret, one is generated. If any other answer is missing, the command names the flag it needs and writes nothing. `modules show` prints the whole command under `set up`.
 
-`extract(…)` and `extractOne(…)` call AI models. `listen-fire connect @lf/anthropic` stores your Anthropic API key.
+`extract(…)` and `extractOne(…)` call AI models. `listen-fire connect models=@builtin/anthropic` stores your Anthropic API key.
 
 To point a module at a fake or a proxy instead of the real provider, add `--base-url <url>`, and `--oauth-authorize-url` and `--oauth-token-url` for its sign in. [`examples/lf-attio`](../examples/lf-attio) walks through Attio end to end, against real Attio or a fake one.
 
@@ -194,7 +194,7 @@ A module runs on your machine with your permissions: it can read and write what 
 
 - listen-fire starts a module when a run or a check needs it, and stops it after `moduleIdleTimeout` seconds unused (in `lf.yaml`, default 300).
 - One call to a module may take `callTimeout` seconds (default 600).
-- The `@lf/*` modules share one Node process, and so does any module whose `lf-external.yaml` says `trusted: true`. Every other module gets a process of its own.
+- A module shares one Node process with others when it comes from the release's own folder, or when its `lf-external.yaml` says `trusted: true`. Its name decides nothing. Every other module gets a process of its own.
 - `runtime: node 24` in `lf-external.yaml` says what the module runs on. `listen-fire check` tells you if this machine lacks it or has an older version.
 - In a module's `env:` values, `{lf}` is replaced with the module's own folder, `.lf/externals/<name>/`, for its state and logs.
 
