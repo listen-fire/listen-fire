@@ -367,7 +367,7 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
 
 /// A module of the bundle, not installed here, as an external in a folder of its own to be started from.
 fn scratch_external(reference: &str) -> Result<(External, std::path::PathBuf), String> {
-    let name: String = reference.rsplit('/').next().unwrap_or(reference).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let name = crate::connect::external_name_of(reference);
     let dir = std::env::temp_dir().join(format!("lf-modules-show-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let manifest: ExternalManifest = serde_yaml::from_str(&format!("name: {name}\nmodule: {}\n", serde_json::Value::String(reference.into()))).map_err(|e| e.to_string())?;
@@ -462,7 +462,7 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
     let needs = module.settings.iter().filter(|s| !s.optional).map(|s| format!("--setting {}=<value>", s.name)).collect();
     Summary {
         reference: reference.to_string(),
-        connect_name: format!("#{}", external_name(reference)),
+        connect_name: format!("#{}", crate::connect::external_name_of(reference)),
         origin: Origin::NotInstalled,
         description: None,
         kind: format!("{} slot", module.slot.name()),
@@ -676,7 +676,7 @@ impl Summary {
     fn module_name(&self) -> String {
         match &self.origin {
             Origin::Installed(name) => name.clone(),
-            Origin::NotInstalled | Origin::Folder { .. } => external_name(&self.reference),
+            Origin::NotInstalled | Origin::Folder { .. } => crate::connect::external_name_of(&self.reference),
         }
     }
 
@@ -841,10 +841,6 @@ pub(crate) fn first_sentence(text: &str) -> String {
     text.split_once(". ").map_or(text, |(first, _)| first).trim_end_matches('.').to_string()
 }
 
-/// What an uninstalled `@lf/<folder>` would be called as an external.
-fn external_name(reference: &str) -> String {
-    reference.rsplit('/').next().unwrap_or(reference).chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
-}
 
 #[cfg(all(test, feature = "kit"))]
 mod tests {
