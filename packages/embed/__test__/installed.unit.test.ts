@@ -116,6 +116,7 @@ describe('the shared lock cases', () => {
     if (parsed === undefined) throw new Error(`${input} was refused`);
     expect(parsed.role ?? null).toBe(reads.role);
     expect(writtenName({ ...parsed, role: undefined })).toBe(reads.name);
+    expect(writtenName(parsed)).toBe(input);
     expect(isInstallable(parsed)).toBe(installable);
   });
 });

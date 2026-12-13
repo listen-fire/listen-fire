@@ -46,12 +46,10 @@ impl ModuleName {
         (is_name_part(scope) && is_name_part(system)).then(|| ModuleName { role, scope: scope.to_string(), system: system.to_string() })
     }
 
-    /// `@lf/postgres`
     pub fn name(&self) -> String {
         format!("@{}/{}", self.scope, self.system)
     }
 
-    /// `limiter=@lf/postgres`, or the name when there is no role.
     pub fn written(&self) -> String {
         match self.role {
             Some(role) => format!("{}={}", role.name(), self.name()),
@@ -59,7 +57,8 @@ impl ModuleName {
         }
     }
 
-    /// The name a connection to it is kept under: `limiter_postgres`, or `postgres`.
+    /// The role leads so that the adapter `@lf/postgres` and `limiter=@lf/postgres`
+    /// can sit in one project without their connections sharing an entry.
     pub fn entry_name(&self) -> String {
         let system: String = self.system.chars().map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' { c } else { '_' }).collect();
         match self.role {
@@ -68,7 +67,8 @@ impl ModuleName {
         }
     }
 
-    /// The folder under `lf-modules/` as its scope folder and the folder in it.
+    /// The role sits on the scope folder, so the folder walk keeps reading two
+    /// levels and a role module never shares a folder with the adapter of its name.
     pub fn folder(&self) -> (String, String) {
         let scope = format!("@{}", self.scope);
         match self.role {
@@ -165,6 +165,8 @@ mod tests {
     fn the_parts_of_a_name_are_derived_from_the_two() {
         assert_eq!(ModuleName::parse("limiter=@lf/postgres").unwrap().entry_name(), "limiter_postgres");
         assert_eq!(ModuleName::parse("@lf/google-sheets").unwrap().entry_name(), "google_sheets");
+        assert_eq!(ModuleName::parse("limiter=@lf/my-pg").unwrap().entry_name(), "limiter_my_pg");
+        assert_eq!(ModuleName::parse("movements=@acme/git.v2").unwrap().entry_name(), "movements_git_v2");
         assert_eq!(ModuleName::parse("limiter=@lf/postgres").unwrap().folder(), ("limiter=@lf".into(), "postgres".into()));
         assert_eq!(ModuleName::parse("@lf/postgres").unwrap().folder(), ("@lf".into(), "postgres".into()));
         assert!(ModuleName::parse("@builtin/sqlite").unwrap().is_builtin());
