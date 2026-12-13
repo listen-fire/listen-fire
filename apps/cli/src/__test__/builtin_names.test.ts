@@ -313,6 +313,36 @@ test('a module whose entry name is a filled built in part’s is refused when th
   );
 });
 
+test('check counts a secrets entry under an old built in name as an error, as run refuses it', async () => {
+  const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  store: "@builtin/postgres"\n');
+  const env = { LF_SECRET__POSTGRES_STORE__EXTERNAL: '@lf/postgres-store', LF_SECRET__POSTGRES_STORE__URL: 'postgres://127.0.0.1:1/lf' };
+  const checked = await lf(dir, ['check'], { env }).done;
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.ok(
+    checked.out
+      .split('\n')
+      .includes(
+        'the secrets entry "postgres_store" names @lf/postgres-store, the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: change the entry\'s external: to store=@builtin/postgres (in the environment, LF_SECRET__POSTGRES_STORE__EXTERNAL=store=@builtin/postgres). (BUILTIN_NAME_RETIRED)',
+      ),
+    checked.out,
+  );
+  assert.match(checked.out, /^1 file\(s\), 1 error\(s\)$/m);
+
+  const models = project();
+  writeFileSync(join(models, 'movements/named.mvt'), EXTRACTING);
+  appendFileSync(join(models, '.lf/secrets.yaml'), '\nanthropic:\n  module: "@lf/anthropic"\n  api_key: k\n');
+  const refused = await lf(models, ['check']).done;
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.ok(refused.out.includes('the secrets entry "anthropic" names @lf/anthropic, the name of the built in models part before listen-fire 0.18.'), refused.out);
+  assert.ok(refused.out.includes("change the entry's module: to models=@builtin/anthropic"), refused.out);
+
+  const absent = project();
+  appendFileSync(join(absent, 'lf.yaml'), 'core:\n  store: "@builtin/postgres"\n');
+  const passes = await lf(absent, ['check']).done;
+  assert.equal(passes.code, 0, `a secrets entry that is simply absent is not an error of check: ${passes.out}`);
+});
+
 test('a built in name asked for under another role names the role its part fills, and no folder', async () => {
   const dir = project();
   const refused = await lf(dir, ['connect', 'store=@builtin/memory', '--yes']).done;

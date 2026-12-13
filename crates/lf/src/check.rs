@@ -535,6 +535,16 @@ pub fn missing_line(m: &MissingCredential) -> String {
     format!("{}:{}:{} error MISSING_CREDENTIAL {}", m.file.display(), m.line, m.column, m.message)
 }
 
+/// The settings of each built in part the project fills, read as a run reads them: an entry a run
+/// refuses is an error of the check. An entry that is absent is not, as it is not a run's until a
+/// part needs a setting.
+fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, String> {
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    let secrets = Secrets::open(project, &env)?;
+    let built_in = project.core.filled().into_iter().filter(|part| part.process.is_none());
+    Ok(built_in.filter_map(|part| crate::core::retired_entry(secrets.credentials(), part)).collect())
+}
+
 /// A problem with the installed modules, as `check` words it.
 fn installed_line(f: &Finding) -> String {
     let warning = match f.severity {
@@ -554,7 +564,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
     if json {
         if installed_errors > 0 {
-            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed, waiting: &[] }), 1);
+            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed, parts: &[], waiting: &[] }), 1);
         }
     } else {
         for f in &installed {
@@ -563,6 +573,12 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         if installed_errors > 0 {
             writeln!(out, "{installed_errors} error(s) in {}/", MODULES_DIR).map_err(|e| e.to_string())?;
             return Ok(1);
+        }
+    }
+    let parts = parts_refused(project)?;
+    if !json {
+        for refusal in &parts {
+            writeln!(out, "{refusal}").map_err(|e| e.to_string())?;
         }
     }
     // The modules a check asks (`describe`, `listEntryPoints`) may read their state, never write it.
@@ -579,18 +595,18 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     let checking = match open_checking(project).await? {
         Opened::MissingCredentials(missing) => {
             if json {
-                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, waiting: &[] }), 1);
+                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, waiting: &[] }), 1);
             }
             for m in &missing {
                 writeln!(out, "{}", missing_line(m)).map_err(|e| e.to_string())?;
             }
-            writeln!(out, "{} error(s)", missing.len()).map_err(|e| e.to_string())?;
+            writeln!(out, "{} error(s)", missing.len() + parts.len()).map_err(|e| e.to_string())?;
             return Ok(1);
         }
         Opened::Ready(checking) => checking,
     };
     let catalog = CatalogSnapshot::load(&read_json_text(&checking.catalog.to_json())).map_err(|e| format!("the catalog does not load: {e}"))?;
-    let mut errors = 0;
+    let mut errors = parts.len();
     let mut checked = Vec::new();
     for file in &checking.files {
         let diagnostics = check_file(file, &catalog)?;
@@ -609,7 +625,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     let waiting = report.warnings;
     let code = if errors > 0 { 1 } else { 0 };
     if json {
-        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed, waiting: &waiting }), code);
+        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed, parts: &parts, waiting: &waiting }), code);
     }
     for w in &waiting {
         writeln!(out, "{}", diagnostic_line(&w.path, &w.diagnostic)).map_err(|e| e.to_string())?;

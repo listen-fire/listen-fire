@@ -264,20 +264,23 @@ impl Retired {
         )
     }
 
-    fn in_secrets_entry(&self, entry: &Credential) -> String {
+    fn in_secrets_entry(&self, entry: &Credential) -> crate::installed::Refusal {
         let field = match entry.binding {
             Binding::Legacy => "external",
             Binding::Install | Binding::Credential(_) => "module",
         };
         let written = self.written();
-        format!(
-            "the secrets entry \"{}\" names {}, the name of the built in {} part before listen-fire 0.18. It is now {written}: change the entry's {field}: to {written} (in the environment, LF_SECRET__{}__{}={written}). (BUILTIN_NAME_RETIRED)",
-            entry.name,
-            self.old,
-            self.slot.name(),
-            entry.name.to_uppercase(),
-            field.to_uppercase()
-        )
+        crate::installed::Refusal {
+            code: "BUILTIN_NAME_RETIRED",
+            message: format!(
+                "the secrets entry \"{}\" names {}, the name of the built in {} part before listen-fire 0.18. It is now {written}: change the entry's {field}: to {written} (in the environment, LF_SECRET__{}__{}={written}).",
+                entry.name,
+                self.old,
+                self.slot.name(),
+                entry.name.to_uppercase(),
+                field.to_uppercase()
+            ),
+        }
     }
 }
 
@@ -459,11 +462,20 @@ pub fn settings_of(credentials: &[Credential], module: &CoreModule) -> Result<BT
     if let Some(install) = install_of(credentials, &module.written()) {
         return Ok(install.fields.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect());
     }
-    let old = RETIRED.iter().find(|r| module.process.is_none() && r.slot == module.slot && r.name == module.name);
-    match old.and_then(|old| Some((old, install_of(credentials, old.old)?))) {
-        Some((old, entry)) => Err(old.in_secrets_entry(entry)),
+    match retired_entry(credentials, module) {
+        Some(refusal) => Err(refusal.to_string()),
         None => Ok(BTreeMap::new()),
     }
+}
+
+/// The refusal `settings_of` meets when the part has no entry under its written form but one
+/// under its name before 0.18; `check` reads it so that it fails where a run would.
+pub fn retired_entry(credentials: &[Credential], module: &CoreModule) -> Option<crate::installed::Refusal> {
+    if install_of(credentials, &module.written()).is_some() {
+        return None;
+    }
+    let old = RETIRED.iter().find(|r| module.process.is_none() && r.slot == module.slot && r.name == module.name)?;
+    install_of(credentials, old.old).map(|entry| old.in_secrets_entry(entry))
 }
 
 /// A required setting, or what to run to give it one.
