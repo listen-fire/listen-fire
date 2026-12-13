@@ -7,7 +7,8 @@
 //!
 //! Only the externals the movements import are started, all at once when a
 //! project opens (crate::module_hosts keeps them up while used and stops
-//! them idle, unless a worker keeps them up); a trusted module shares one
+//! them idle, unless a worker keeps them up); a module from the release's own
+//! folder, or one whose install says `trusted: true`, shares one
 //! serve-module process with the others.
 
 use std::collections::BTreeMap;
@@ -140,8 +141,8 @@ pub struct ExternalManifest {
     /// external runs on serve-module's (MODULE_RUNTIME) unless it says.
     pub runtime: Option<String>,
     /// A `module` external its installer trusts: it may share the one
-    /// Node host with the first-party (`@lf/*`) modules. Anything not
-    /// trusted gets a process of its own.
+    /// Node host with the release's own modules. Anything not trusted and
+    /// not from the release's folder gets a process of its own.
     #[serde(default)]
     pub trusted: bool,
 }
@@ -157,9 +158,9 @@ impl ExternalManifest {
         serde_yaml::from_value(serde_yaml::Value::Mapping(fields)).expect("a name and a component are a whole settings file")
     }
 
-    /// First-party, or marked trusted in its install.
-    pub fn is_trusted(&self) -> bool {
-        self.trusted || self.module_name().is_some_and(|m| m.starts_with("@lf/"))
+    /// Marked trusted in its install; a name grants nothing.
+    pub fn marked_trusted(&self) -> bool {
+        self.trusted
     }
 
     /// The module it runs, served (`module`) or as a component (`component`).
@@ -1212,9 +1213,10 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
         let command = external.manifest.command.as_deref().unwrap_or_default();
         return Ok(Reach::Process(ModuleProcess::isolated(name, launch(command, &external.dir, [host_env, own_env.into_iter().collect()].concat())?)));
     };
-    let module = bundled_module(&project.root, module).unwrap_or_else(|| module.clone());
+    let from = served_from(&project.root, module);
+    let module = from.text().to_string();
     let serve = serve_module_command(project, name)?;
-    let shareable = external.manifest.is_trusted()
+    let shareable = shares_host(&external.manifest, &from)
         && crate::module_hosts::is_mount_path(name)
         && own_env.keys().all(|k| crate::module_hosts::PER_MODULE_ENV.contains(&k.as_str()));
     if shareable {
@@ -1473,7 +1475,46 @@ pub const KIT_PROJECT_ENV: &str = "LF_KIT_PROJECT";
 /// kit's own project and `module` that module, else the built-in module's
 /// folder (`release_module`).
 pub fn bundled_module(project_root: &Path, module: &str) -> Option<String> {
-    kit_module_folder(project_root, module).or_else(|| release_module(module))
+    match served_from(project_root, module) {
+        ServedFrom::Release(folder) | ServedFrom::KitFolder(folder) => Some(folder),
+        ServedFrom::AsWritten(_) => None,
+    }
+}
+
+/// Where a served module's code comes from.
+#[derive(Debug, PartialEq)]
+pub enum ServedFrom {
+    /// The release's own folder of built-in modules.
+    Release(String),
+    /// The folder `modules test` was given, in the kit's own project.
+    KitFolder(String),
+    /// The text as written, for serve-module to resolve (a project's own node_modules, a path).
+    AsWritten(String),
+}
+
+impl ServedFrom {
+    /// What serve-module is given.
+    pub fn text(&self) -> &str {
+        match self {
+            ServedFrom::Release(text) | ServedFrom::KitFolder(text) | ServedFrom::AsWritten(text) => text,
+        }
+    }
+}
+
+pub fn served_from(project_root: &Path, module: &str) -> ServedFrom {
+    if let Some(folder) = kit_module_folder(project_root, module) {
+        return ServedFrom::KitFolder(folder);
+    }
+    match release_module(module) {
+        Some(folder) => ServedFrom::Release(folder),
+        None => ServedFrom::AsWritten(module.to_string()),
+    }
+}
+
+/// Whether a served module may share the one Node host: the release's own
+/// folder put it there, or its install is marked trusted. Its name decides nothing.
+fn shares_host(manifest: &ExternalManifest, from: &ServedFrom) -> bool {
+    manifest.marked_trusted() || matches!(from, ServedFrom::Release(_))
 }
 
 /// The folder of the module `modules test` or `modules show` is reading, for a command in the
@@ -1865,11 +1906,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn trust_is_first_party_or_the_installs_word() {
-        assert!(installed("attio", Declared { kind: "adapter", module: Some("@lf/attio") }).manifest.is_trusted());
-        assert!(!installed("words", Declared { kind: "plugin", module: Some("./words.ts") }).manifest.is_trusted());
-        let marked: ExternalManifest = serde_yaml::from_str("name: words\nkind: plugin\nmodule: ./words.ts\ntrusted: true\n").unwrap();
-        assert!(marked.is_trusted());
+    fn a_module_shares_the_host_when_it_comes_from_the_release_or_its_install_says_so() {
+        let attio = installed("attio", Declared { kind: "adapter", module: Some("@lf/attio") }).manifest;
+        let custom = installed("custom", Declared { kind: "adapter", module: Some("@lf/custom") }).manifest;
+        let words = installed("words", Declared { kind: "plugin", module: Some("./words.ts") }).manifest;
+        let marked: ExternalManifest = serde_yaml::from_str("name: custom\nkind: adapter\nmodule: \"@lf/custom\"\ntrusted: true\n").unwrap();
+        assert!(shares_host(&attio, &ServedFrom::Release("/release/attio".to_string())));
+        assert!(!shares_host(&custom, &ServedFrom::AsWritten("@lf/custom".to_string())));
+        assert!(shares_host(&marked, &ServedFrom::AsWritten("@lf/custom".to_string())));
+        assert!(!shares_host(&attio, &ServedFrom::KitFolder("/kit/x".to_string())));
+        assert!(!shares_host(&words, &ServedFrom::AsWritten("./words.ts".to_string())));
+        assert!(!words.marked_trusted() && marked.marked_trusted());
     }
 
     #[test]

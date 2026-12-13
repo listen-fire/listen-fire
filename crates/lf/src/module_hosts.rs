@@ -2,8 +2,8 @@
 //! module's process starts the first time a run or a check needs it, stays
 //! up while it is used, and stops after an idle period, or as soon as no
 //! file set holds it any more (`Hold`: no movement imports it); one that
-//! crashed starts again on its next use. Trusted modules (first-party `@lf/*`, or
-//! `trusted: true` in their install) share one Node host, each under its own
+//! crashed starts again on its next use. Modules from the release's own folder, or with
+//! `trusted: true` in their install, share one Node host, each under its own
 //! path; any other module gets a process of its own, never shared.
 //!
 //! A host is started from a `Launch` and answers with its address; how that
