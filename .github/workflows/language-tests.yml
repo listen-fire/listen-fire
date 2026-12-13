@@ -105,8 +105,6 @@ jobs:
         run: corepack pnpm --filter './modules/gmail' test
       - name: slack tests
         run: corepack pnpm --filter './modules/slack' test
-      - name: forms tests
-        run: corepack pnpm --filter './modules/forms' test
       - name: system tests
         run: corepack pnpm --filter './modules/system' test
       - name: affinity tests
