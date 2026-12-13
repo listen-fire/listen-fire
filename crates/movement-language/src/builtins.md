@@ -97,7 +97,7 @@ line = domain != null ? "${domain}" : ""
 `a ?? b` → `a` when it has a value, else `b`, as in TypeScript (an empty text is a value). Present whenever one side is unconditionally present (a literal, or anything already known to be there); `a ?? b ?? c` takes the first with a value. It stops at the first side that has one, so a later side that calls a model, reads a file or fails the run does nothing when an earlier one is present. It is typed as either side: `n ?? "n/a"` is a number or a text. Beside `||` or `&&` it needs parentheses, as in TypeScript: `(a ?? b) || c`.
 
 ```
-Name: msg-[:Sender]->.Name ?? msg-[:Sender]->.Email ?? "unknown"
+Name: msg.`Sender Username` ?? msg.`Sender First Name` ?? "unknown"
 ```
 
 ### unary minus
@@ -186,7 +186,7 @@ line = Text.concat(msg.From, " — ", msg.Subject)
 
 ### Text.join
 
-`Text.join(list, separator)` → `text`, always present — joins a list of text, an absent member skipped. A list of other values is written as text first: `Text.join(map(xs, (x) => Number.toText(x)), ", ")`. The separator is text written in place (`", "`), never a name or a template. Needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or sort it (`Text.sort`; a relationship the source keeps in order needs neither); refused otherwise naming the fix. Over a bound block it joins what the iterations returned. It is how a list is written into text: interpolation refuses a list (`"Tags: ${tags}"`), and takes its join, `"Tags: ${Text.join(tags, ", ")}"`. A walk read for a field is a list too, one value for each record it lands on, written in place or through a name bound to the walk or to the read: ordered, it is joined; where the edge holds one record (a message's sender), read the field off that one, `"${only(msg-[:Sender]->)?.Name}"`, which fails the run where there are more.
+`Text.join(list, separator)` → `text`, always present — joins a list of text, an absent member skipped. A list of other values is written as text first: `Text.join(map(xs, (x) => Number.toText(x)), ", ")`. The separator is text written in place (`", "`), never a name or a template. Needs an ordered sequence: a walk answers a set, in no order, so put an `ORDER BY` on the hop or sort it (`Text.sort`; a relationship the source keeps in order needs neither); refused otherwise naming the fix. Over a bound block it joins what the iterations returned. It is how a list is written into text: interpolation refuses a list (`"Tags: ${tags}"`), and takes its join, `"Tags: ${Text.join(tags, ", ")}"`. A walk read for a field is a list too, one value for each record it lands on, written in place or through a name bound to the walk or to the read: ordered, it is joined; where the edge holds one record (a task's owner), read the field off that one, `"${only(task-[:Owner]->)?.Name}"`, which fails the run where there are more.
 
 ```
 roster = Text.join(Text.sort(co-[t:Team]->.Name), ", ")

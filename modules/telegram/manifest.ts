@@ -43,8 +43,8 @@ export const TELEGRAM_MANIFEST: AdapterManifest = {
   supportedTriggers: ['webhook'],
   // `createRecord` sends the unified message along an edge — a DM (the
   // connection's `Messages`, naming `Chat Id`) or a threaded reply (a
-  // message's `Replies`) — a real write (so Telegram is writable). `updateRecord` / `deleteRecord` are NOT
-  // listed: the overrides throw (v1 only sends), so they aren't genuine
+  // message's `Replies`) — a real write (so Telegram is writable).
+  // `updateRecord` / `deleteRecord` are NOT listed: the overrides throw (v1 only sends), so they aren't genuine
   // implementations. `preprocessInbound` reports the inbound message as an
   // arrival on `Messages`, landing a STABLE position (what lets a reply write
   // anchor off the listen's parameter).

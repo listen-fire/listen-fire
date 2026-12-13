@@ -89,7 +89,7 @@ Once the system answers again, \`listen-fire listens replay <file>:<movement> --
 A module publishes who acted as a **claim**: a field of what landed whose type carries a brand, \`text & Brand<"claim:email/address">\`. A module publishes a claim only when it vouches for it.
 
 - Slack: \`User Email\` on a message and a reaction, \`Pressed By Email\` on a press.
-- Telegram: \`Sender Email\`. WhatsApp: \`Sender Phone\` (\`+447700900123\`). Granola: \`Note Owner Email\`. Attio: \`Changed By\`, a workspace member's id.
+- WhatsApp: \`Sender Phone\` (\`+447700900123\`). Granola: \`Note Owner Email\`. Attio: \`Changed By\`, a workspace member's id.
 - Email publishes none. Its \`From\` is plain text anyone can forge.
 
 What a claim means to the team is a **host function**'s answer. A host offers functions as a plugin package, imported like any plugin, and a listen's filter may call one that is pure. This example uses one host's package, the platform's \`@lf-platform/team\`:

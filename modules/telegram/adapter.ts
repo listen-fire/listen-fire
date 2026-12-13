@@ -213,7 +213,7 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
               '  [ { text: "Open the report", url: "https://example.com/report" } ],\n' +
               '] }',
           },
-          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: true, required: false, description: 'The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == "42"`). On a write to the connection\'s `Messages`: the chat to send to, required (a private chat\'s id is the person\'s user id). A reply takes its chat from the message it answers and refuses this field.' },
+          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: true, required: false, description: 'The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == "42"`). A message sent from the root (`write tg-[:Messages]->`) needs it: the module refuses the write without it. A private chat\'s id is the person\'s user id. A reply takes its chat from the message it answers, and the module refuses a reply that names one.' },
           { fieldId: 'chat_type', displayName: 'Chat Type', kind: 'string', writable: false, required: false, description: 'private / group / supergroup / channel.' },
           { fieldId: 'sender_id', displayName: 'Sender Id', kind: 'string', writable: false, required: false, description: 'The numeric id of the user who sent the message.' },
           { fieldId: 'sender_username', displayName: 'Sender Username', kind: 'string', writable: false, required: false, description: 'The @username of the sender, when set.' },
@@ -469,15 +469,15 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
     if (!parent) {
       if (typeof chatId !== 'string' || chatId.trim().length === 0) {
         throw new Error(
-          'TelegramAdapter.createRecord: a direct message needs the chat to send to — ' +
-            '`write tg-[:Messages]-> { `Chat Id`: "42", Text: "…" }`.',
+          'TelegramAdapter.createRecord: a message sent from the root needs a `Chat Id`, ' +
+            'for example `write tg-[:Messages]-> { `Chat Id`: "42", Text: "…" }`.',
         );
       }
       return { kind: 'dm', chatId: chatId.trim() };
     }
     if (typeof chatId === 'string' && chatId.length > 0) {
       throw new Error(
-        'TelegramAdapter.createRecord: a reply takes its chat from the message it answers — leave `Chat Id` out.',
+        'TelegramAdapter.createRecord: a reply takes its chat from the message it answers, so it must not name a `Chat Id`.',
       );
     }
     const parentTypeId = await this.resolveTypeRef(parent.recordType);

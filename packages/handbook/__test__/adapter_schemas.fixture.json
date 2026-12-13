@@ -2926,7 +2926,7 @@
             "Message Id": "The Telegram message id, within its chat.",
             "Text": "The message text. On an inbound message: the received text (or the media caption; empty for caption-less media). On a send: the message body — required.",
             "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Open the report\", url: \"https://example.com/report\" } ],\n] }",
-            "Chat Id": "The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`). On a write to the connection's `Messages`: the chat to send to, required (a private chat's id is the person's user id). A reply takes its chat from the message it answers and refuses this field.",
+            "Chat Id": "The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`). A message sent from the root (`write tg-[:Messages]->`) needs it: the module refuses the write without it. A private chat's id is the person's user id. A reply takes its chat from the message it answers, and the module refuses a reply that names one.",
             "Chat Type": "private / group / supergroup / channel.",
             "Sender Id": "The numeric id of the user who sent the message.",
             "Sender Username": "The @username of the sender, when set.",
@@ -3014,7 +3014,7 @@
           "fieldDocs": {
             "Text": "The message text. On an inbound message: the received text (or the media caption; empty for caption-less media). On a send: the message body — required.",
             "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Open the report\", url: \"https://example.com/report\" } ],\n] }",
-            "Chat Id": "The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`). On a write to the connection's `Messages`: the chat to send to, required (a private chat's id is the person's user id). A reply takes its chat from the message it answers and refuses this field."
+            "Chat Id": "The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`). A message sent from the root (`write tg-[:Messages]->`) needs it: the module refuses the write without it. A private chat's id is the person's user id. A reply takes its chat from the message it answers, and the module refuses a reply that names one."
           }
         }
       },

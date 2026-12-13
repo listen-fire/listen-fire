@@ -114,9 +114,9 @@ describe('@lf/telegram', () => {
 
   it('a direct message with no chat id is refused, and so is a reply that names one, before anything is sent', async () => {
     const { adapter, calls } = load({ credential: credential({ botToken: 'T' }) });
-    await expect(dm(adapter, { Text: 'hi' })).rejects.toThrow(/needs the chat to send to/);
-    await expect(dm(adapter, { Text: 'hi', 'Chat Id': '  ' })).rejects.toThrow(/needs the chat to send to/);
-    await expect(reply(adapter, { Text: 'yes', 'Chat Id': '888' })).rejects.toThrow(/takes its chat from the message it answers/);
+    await expect(dm(adapter, { Text: 'hi' })).rejects.toThrow(/sent from the root needs a `Chat Id`/);
+    await expect(dm(adapter, { Text: 'hi', 'Chat Id': '  ' })).rejects.toThrow(/sent from the root needs a `Chat Id`/);
+    await expect(reply(adapter, { Text: 'yes', 'Chat Id': '888' })).rejects.toThrow(/must not name a `Chat Id`/);
     expect(calls).toEqual([]);
   });
 

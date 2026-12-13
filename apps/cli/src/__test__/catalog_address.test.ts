@@ -142,11 +142,11 @@ test('a type known only by what is written to it shows its description and its f
 test('a real module\'s write only edge is described through the address that reaches it', async () => {
   const dir = project();
   await ok(lfAsync(dir, ['connect', '@lf/telegram', '--yes']));
-  const message = described(dir, '@lf/telegram-[:Linked Users]->-[:Messages]->');
+  const message = described(dir, '@lf/telegram-[:Messages]->');
   assert.match(message, /^Message\n/m);
   assert.match(message, /^ {2}Text! text: /m);
-  assert.match(message, /^ {2}-\[:Replies\]-> Message \[w u\]: Text!, `Reply Markup`$/m);
-  assert.match(refused(dir, '@lf/telegram-[:Linked Users]->-[:Messages]->-[:Nope]->'), /'Nope' — it has: Attachments, Replies, Sender$/m);
+  assert.match(message, /^ {2}-\[:Replies\]-> Message \[w u\]: Text!, `Reply Markup`, `Chat Id`$/m);
+  assert.match(refused(dir, '@lf/telegram-[:Messages]->-[:Nope]->'), /'Nope' — it has: Attachments, Replies$/m);
 });
 
 test('a misspelt edge lists the edges there are', () => {
