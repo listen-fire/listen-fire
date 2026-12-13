@@ -115,20 +115,20 @@ pub enum Doing {
 }
 
 /// A module that fills a role this release has no contract for (crate::role_contract::RUNS) is stored and named but not run or published.
+/// One whose role does run is refused only by the commands that do not take a module that fills a role yet: saying this release
+/// cannot run it would be false.
 pub fn role_not_supported(module: &ModuleName, doing: Doing) -> Refusal {
     let verb = match doing {
         Doing::Run => "run",
         Doing::Publish => "publish",
     };
     let role = module.role.map_or_else(|| "a role".to_string(), |role| format!("the {} role", role.name()));
-    Refusal {
-        code: "MODULE_ROLE_NOT_SUPPORTED",
-        message: format!(
-            "{} fills {role}. This release of listen-fire can {verb} an installed module that fills a role only in {}.",
-            shown(&module.written()),
-            crate::role_contract::runs_in_words()
-        ),
-    }
+    let fills = format!("{} fills {role}.", shown(&module.written()));
+    let message = match module.role.and_then(crate::role_contract::runs) {
+        Some(_) => format!("{fills} This command does not work with a module that fills a role yet."),
+        None => format!("{fills} This release of listen-fire can {verb} an installed module that fills a role only in {}.", crate::role_contract::runs_in_words()),
+    };
+    Refusal { code: "MODULE_ROLE_NOT_SUPPORTED", message }
 }
 
 pub fn invalid(text: &str) -> Refusal {
@@ -222,6 +222,21 @@ mod tests {
     fn the_reserved_scope_is_found_in_any_letter_case_and_nowhere_else() {
         assert!(begins_in_builtin_scope("@builtin/x") && begins_in_builtin_scope("@BUILTIN/x") && begins_in_builtin_scope("@Builtin") && begins_in_builtin_scope("@builtinx/y"));
         assert!(!begins_in_builtin_scope("builtin/x") && !begins_in_builtin_scope("@built") && !begins_in_builtin_scope("@lf/builtin") && !begins_in_builtin_scope("@é"));
+    }
+
+    #[test]
+    fn a_role_this_release_runs_is_refused_only_as_a_command_that_does_not_take_it_yet() {
+        let refused = role_not_supported(&ModuleName::parse("limiter=@x/y").unwrap(), Doing::Run);
+        assert_eq!(refused.code, "MODULE_ROLE_NOT_SUPPORTED");
+        assert_eq!(refused.message, "limiter=@x/y fills the limiter role. This command does not work with a module that fills a role yet.");
+        assert_eq!(role_not_supported(&ModuleName::parse("limiter=@x/y").unwrap(), Doing::Publish).message, refused.message);
+    }
+
+    #[test]
+    fn a_role_this_release_does_not_run_is_refused_naming_the_roles_it_runs() {
+        let refused = role_not_supported(&ModuleName::parse("models=@lf/anthropic").unwrap(), Doing::Run);
+        assert_eq!(refused.code, "MODULE_ROLE_NOT_SUPPORTED");
+        assert_eq!(refused.message, "models=@lf/anthropic fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role.");
     }
 
     #[test]
