@@ -22,6 +22,14 @@ pub struct ModuleLimiter {
 }
 
 impl ModuleLimiter {
+    /// The client of a limiter run as a process, each call held to the limiter role's deadline
+    /// (crate::role_contract::LIMITER): its caller's thread stands still until the answer, so a
+    /// module that never answers must not stop the run for ever. An installed limiter's calls are
+    /// held to the same deadline by the thread that keeps it (crate::kept_module).
+    pub fn process_client(name: &str, process: &crate::core::ProcessModule, settings: &std::collections::BTreeMap<String, String>) -> Result<SlotClient, String> {
+        Ok(SlotClient::start("limiter", name, process, settings)?.answering_within(crate::role_contract::LIMITER.call_deadline))
+    }
+
     /// The module, opened at once (`listen-fire connect` checks it answers).
     pub fn start(client: SlotClient) -> Result<ModuleLimiter, String> {
         let limiter = ModuleLimiter::reach(client);

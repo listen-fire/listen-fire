@@ -579,7 +579,7 @@ pub fn set_up(project: &Project, module: &CoreModule, settings: &BTreeMap<String
             Err(role_not_supported(&role.module, Doing::Run).to_string())
         }
         (Fills::Process(process), Slot::Limiter) => {
-            crate::limiter_module::ModuleLimiter::start(crate::slot_client::SlotClient::start("limiter", &module.name, process, settings)?)?;
+            crate::limiter_module::ModuleLimiter::start(crate::limiter_module::ModuleLimiter::process_client(&module.name, process, settings)?)?;
             Ok(vec![format!("{} answered as a limiter", module.name)])
         }
         (Fills::Process(process), slot @ (Slot::Models | Slot::Judge | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements)) => {

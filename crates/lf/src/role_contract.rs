@@ -15,8 +15,11 @@ pub struct RoleContract {
     pub call_deadline: Duration,
 }
 
+/// The limiter role's contract, which a limiter run as a process is held to as well.
+pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30) };
+
 /// The roles whose installed modules this release runs.
-pub const RUNS: &[RoleContract] = &[RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30) }];
+pub const RUNS: &[RoleContract] = &[LIMITER];
 
 /// The adapter contract, with and without module state. Named here as well as in the module runtime
 /// because the light build, which has no runtime, still says which contract a module offers.

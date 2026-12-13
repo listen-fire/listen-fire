@@ -368,7 +368,7 @@ pub fn of_project(project: &crate::project::Project, credentials: &crate::secret
     match &module.fills {
         crate::core::Fills::Process(process) => {
             let settings = crate::core::settings_of(credentials, module)?;
-            Ok(Arc::new(ModuleLimiter::reach(crate::slot_client::SlotClient::start("limiter", &module.name, process, &settings)?)))
+            Ok(Arc::new(ModuleLimiter::reach(ModuleLimiter::process_client(&module.name, process, &settings)?)))
         }
         // Compiled now, so a file that does not load fails the command's open; its instance starts at the first call.
         crate::core::Fills::Installed(role) => {
