@@ -453,11 +453,11 @@ test('upgrade rewrites `listen to cron { schedule, timezone }` and `listen to ma
   );
 });
 
-test('upgrade rewrites an email listen by its plus-suffix lowercased, one with no key to the box itself, and holds the pin on a key no address carries', async () => {
+test('upgrade rewrites a Mailgun email listen by its plus-suffix lowercased, one with no key to the box itself, and holds the pin on a key no address carries', async () => {
   const intake = (listen: string) =>
-    ['import { email } from adapters', '', 'inbox = connect email', '', 'function deal(m: <inbox-[:Email]->>) {', '  return m.Subject', '}', listen, ''].join('\n');
+    ['import { `@lf/mailgun` as email } from adapters', '', 'inbox = connect email', '', 'function deal(m: <inbox-[:Email]->>) {', '  return m.Subject', '}', listen, ''].join('\n');
   const { dir, file } = only012('intake', intake('listen to inbox { key: "deals" } fire deal'));
-  await ok(lfAsked(dir, ['connect', '@lf/email', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
+  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
   const becomes = (where: string) => intake(`listen to inbox-[e:Emails WHERE ${where}]-> fire deal`).replace('<inbox-[:Email]->>', '<inbox-[:Emails]->>');
   upgradesTo(dir, file, becomes('e.Key == "deals"'));
   // 0.12 compared a key without case, and a key holds what a plus-suffix can.
@@ -635,7 +635,8 @@ const PROGRAM_FENCE = /^```\n((?:import \{|\w+ = connect )[\s\S]*?)^```$/gm;
 const CONNECTIONS: Record<string, Record<string, string>> = {
   cron: { cron: '' },
   manual: { manual: '' },
-  '@lf/email': { inbox: 'import { `@lf/email` as email } from adapters\n\ninbox = connect email\n' },
+  // The 0.13 guide's email section: @lf/email's successors give the same Emails edge.
+  '@lf/email': { inbox: 'inbox = connect `@lf/mailgun`\n' },
   '@lf/webhook': {
     hooks: 'import { `@lf/webhook` as webhook } from adapters\nimport { hook_key } from credentials\n\nhooks = connect webhook using hook_key\n\nnode Payment {\n  id: <text>\n  amount: <number>\n}\n',
   },
@@ -737,7 +738,7 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
   assert.equal(seeded.status, 200, await seeded.text());
 
   const { dir } = await gmailProject(fake as Parameters<typeof gmailProject>[0], 'gmail', 'mail_key');
-  await ok(lfAsked(dir, ['connect', '@lf/email', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
+  await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', 'mailgun-signing-key'], { answers: [''] }));
   await ok(lfAsked(dir, ['connect', '@lf/webhook', '--yes'], { answers: [] }));
   await ok(lfAsked(dir, ['credential', 'add', '--module', 'webhook', 'hook_key'], { answers: ['none', '', '', '', ''] }));
   for (const [module, key] of [

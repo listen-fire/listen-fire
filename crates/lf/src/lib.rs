@@ -33,18 +33,18 @@
 //!     }
 //! }
 //!
-//! let catalog = Catalog::from_json(r#"{"adapters":{"email":{"constructionArgs":[],"canFire":true,
+//! let catalog = Catalog::from_json(r#"{"adapters":{"mail":{"constructionArgs":[],"canFire":true,
 //!   "schemas":{"":{"positions":{"message":{"properties":{"subject":"text"},"edges":{}}},
 //!   "collections":{"message":{"target":"message","readable":false,"listenable":true,"delivery":"connection"}}}}}},"credentials":{},"plugins":{}}"#).unwrap();
-//! let source = "import { email } from adapters\n\
-//!               inbox = connect email\n\
+//! let source = "import { mail } from adapters\n\
+//!               inbox = connect mail\n\
 //!               function seen(msg: <inbox-[:message]->>) {\n  s = msg.`subject`\n}\n\
 //!               listen to inbox-[:message]-> fire seen\n";
 //! assert!(embed::check(source, &catalog, embed::LANGUAGE_VERSION).iter().all(|p| p.severity != Severity::Error));
 //!
 //! // What arrived on the listen's edge.
 //! let landing = Landing::new("message", Data::map([("subject", Data::text("Hello"))])).id("m1");
-//! let arrival = Arrival::new("email", "message", landing);
+//! let arrival = Arrival::new("mail", "message", landing);
 //! let input = RunInput::new(source, arrival, "2026-10-17T12:00:00.000Z").function("seen").catalog(catalog);
 //! let mut inbox = Inbox;
 //! let mut hosts = Hosts::new().adapters(&mut inbox);

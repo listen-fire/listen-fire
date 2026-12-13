@@ -36,7 +36,7 @@ function installed(dir: string): string[] {
   return readdirSync(join(dir, 'externals')).sort();
 }
 
-const BUNDLED = ['affinity', 'airtable', 'attio', 'dealroom', 'dropbox', 'email', 'evertrace', 'github', 'gmail', 'google-drive', 'granola', 'jev', 'mcp', 'pdf', 'slack', 'stripe', 'system', 'telegram', 'web', 'webhook', 'whatsapp'];
+const BUNDLED = ['affinity', 'airtable', 'attio', 'dealroom', 'dropbox', 'evertrace', 'github', 'gmail', 'google-drive', 'granola', 'jev', 'mailgun', 'mcp', 'pdf', 'resend', 'slack', 'stripe', 'system', 'telegram', 'web', 'webhook', 'whatsapp'];
 
 // ── the list ─────────────────────────────────────────────────────────────────
 
@@ -138,7 +138,7 @@ test('listen-fire modules show says what a module writes, and that a module with
 // arrival with no key, `parents`, `about`, `occurredAt`, `notFor`,
 // `takenApplied`) states minor 6, so a host that speaks less refuses it by
 // name rather than judging its listens without them.
-const SPEAKS_2_6 = ['affinity', 'attio', 'dealroom', 'email', 'evertrace', 'github', 'gmail', 'granola', 'slack', 'stripe', 'system', 'telegram', 'webhook', 'whatsapp'];
+const SPEAKS_2_6 = ['affinity', 'attio', 'dealroom', 'evertrace', 'github', 'gmail', 'granola', 'mailgun', 'resend', 'slack', 'stripe', 'system', 'telegram', 'webhook', 'whatsapp'];
 
 test('listen-fire modules show --json states the protocol minor each bundled module needs: 6 where its arrivals carry what 2.6 added', () => {
   const dir = freshProject();
