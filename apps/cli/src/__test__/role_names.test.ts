@@ -492,3 +492,12 @@ test('a command that refuses a module that fills a role prints the refusal with 
   assert.equal(shown.code, 0, shown.out);
   assert.ok(shown.out.includes(CANNOT_RUN) && !shown.out.includes('MODULE_ROLE_NOT_SUPPORTED'), shown.out);
 });
+
+test('publish of a package whose lf.name holds a role says how a role is written, and sends nothing', async () => {
+  const fake = await registry();
+  const refused = await publishing(folderOf({ lf: { name: 'store=@lf/x' }, file: WASM }), fake);
+  assert.notEqual(refused.code, 0);
+  assert.ok(refused.out.includes('"store=@lf/x" is not a module name.'), refused.out);
+  assert.ok(refused.out.includes('A module that fills a role is written role=@scope/name, with one of the roles models, judge, store, files, limiter, browser, wake, ocr, secrets, movements.'), refused.out);
+  assert.deepEqual(fake.requests, []);
+});

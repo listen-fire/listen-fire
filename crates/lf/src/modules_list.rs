@@ -137,6 +137,9 @@ impl Listing {
             Some(_) => Err(invalid(format!("its \"{field}\" is not text"))),
         };
         let name = text("name")?;
+        if ModuleName::parse(&name).is_ok_and(|parsed| parsed.role.is_some()) {
+            return Err(invalid(format!("its \"name\" is {}, which holds a role; \"name\" is the plain name, and \"role\" is a field of its own", shown(&name))));
+        }
         let role = match fields.get("role") {
             None => None,
             Some(Value::String(role)) => Some(role.clone()),
@@ -585,5 +588,17 @@ mod tests {
         assert!(refused.message.contains("its \"role\" is not text"), "{}", refused.message);
         let refused = parsed_as("limiter=@lf/postgres", &entry(r#""role": "vision", "#)).unwrap_err();
         assert!(refused.message.contains("are vision=@lf/postgres, not limiter=@lf/postgres."), "{}", refused.message);
+    }
+
+    #[test]
+    fn an_entry_whose_name_holds_a_role_is_refused_since_the_role_is_its_own_field() {
+        let body = r#"{"name": "limiter=@lf/postgres", "address": "ghcr.io/acme/pg", "hosts": [], "versions": {}}"#;
+        let refused = parsed_as("limiter=@lf/postgres", body).unwrap_err();
+        assert_eq!(refused.code, "MODULES_LIST_ENTRY_INVALID");
+        assert!(
+            refused.message.contains("cannot be used: its \"name\" is limiter=@lf/postgres, which holds a role; \"name\" is the plain name, and \"role\" is a field of its own."),
+            "{}",
+            refused.message
+        );
     }
 }

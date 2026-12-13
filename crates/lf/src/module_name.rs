@@ -115,7 +115,7 @@ pub fn role_not_supported(module: &ModuleName, doing: Doing) -> Refusal {
     }
 }
 
-fn invalid(text: &str) -> Refusal {
+pub fn invalid(text: &str) -> Refusal {
     let mut message = format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(text));
     if text.contains('=') {
         let roles: Vec<&str> = Slot::ALL.iter().map(|s| s.name()).collect();

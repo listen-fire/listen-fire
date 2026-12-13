@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::capabilities::{declared_names, Capability};
 use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
-use crate::installed::{escaped, is_module_name, short, shown, ModuleManifest, Refusal};
+use crate::installed::{escaped, short, shown, ModuleManifest, Refusal};
 use crate::core::Slot;
 use crate::json::Js;
 use crate::module_name::{role_not_supported, Doing, ModuleName};
@@ -300,12 +300,8 @@ pub fn read_named_folder(folder: &Path) -> Result<NamedFolder, Refusal> {
             format!("{}/package.json has no lf.name. Add the name programs connect the module by, such as \"lf\": {{ \"name\": \"@lf/airtable\" }}.", in_folder(folder)),
         )
     })?;
-    if !is_module_name(name) {
-        return Err(refusal(
-            "MODULE_NAME_INVALID",
-            format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(name)),
-        ));
-    }
+    // lf.name is the plain name; a role is lf.role's.
+    let parsed = ModuleName::parse(name).ok().filter(|parsed| parsed.role.is_none()).ok_or_else(|| crate::module_name::invalid(name))?;
     let role = match package.get("lf").and_then(Value::as_object).and_then(|lf| lf.get("role")) {
         None => None,
         Some(Value::String(word)) => Some(Slot::of(word).ok_or_else(|| {
@@ -314,7 +310,7 @@ pub fn read_named_folder(folder: &Path) -> Result<NamedFolder, Refusal> {
         })?),
         Some(_) => return Err(not_valid(name, "lf.role must be a role name")),
     };
-    ModuleName { role, ..ModuleName::parse(name)? }.installable()?;
+    ModuleName { role, ..parsed }.installable()?;
     let name = name.to_string();
     Ok(NamedFolder { package, name, role })
 }
@@ -1012,6 +1008,13 @@ mod tests {
         }
         let invalid = made(Made { package: Some(&named("0.14.0", r#"{"name":"Airtable","component":"dist/m.wasm"}"#)), file: Some(8) });
         assert_eq!(read_module_folder(&invalid).unwrap_err().message, "\"Airtable\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".");
+        let with_role = made(Made { package: Some(&named("0.14.0", r#"{"name":"store=@lf/x","component":"dist/m.wasm"}"#)), file: Some(8) });
+        let refused = read_module_folder(&with_role).unwrap_err();
+        assert_eq!(refused.code, "MODULE_NAME_INVALID");
+        assert_eq!(
+            refused.message,
+            "\"store=@lf/x\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\". A module that fills a role is written role=@scope/name, with one of the roles models, judge, store, files, limiter, browser, wake, ocr, secrets, movements."
+        );
     }
 
     #[test]
