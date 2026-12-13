@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Fixed
+
+- A run whose limiter is a process module could wait for ever while it started, when an external's start called the limiter (`listen-fire drain --until-idle` never ended). It no longer does: two reads of a module's manifest at the same moment each ask the module, and neither waits on the other.
+
 ## [0.17.2] - 2026-12-12
 
 A patch of the 0.17 key with one fix: `listen-fire` no longer writes a file outside its file store's folder when a module names the file with `..` or a path. **Which pins it reads:** `0.17.x`, as 0.17.1 did. It drops no pins, and no program that checked clean on 0.17.1 is refused.

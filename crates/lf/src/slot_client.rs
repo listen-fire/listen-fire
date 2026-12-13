@@ -122,7 +122,11 @@ struct Standing {
     slot: String,
     dir: PathBuf,
     manifest_body: String,
-    manifest: tokio::sync::OnceCell<Js>,
+    /// Kept by whichever read is accepted first. Two reads at once each ask the module, rather
+    /// than one waiting on the other: the other may be a future on a thread that is itself
+    /// waiting on this one (a session's open reads it while an external's start, on the same
+    /// thread, waits on the slot's calling thread), and would never finish.
+    manifest: std::sync::OnceLock<Js>,
 }
 
 impl Reached {
@@ -130,14 +134,14 @@ impl Reached {
     /// listen-fire speaks is refused by name (`core module "<name>" (<slot> slot) …`).
     pub async fn manifest(&self) -> Result<Js, SlotError> {
         let standing = &self.standing;
-        let read = standing.manifest.get_or_try_init(|| async {
-            let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), standing.manifest_body.clone()).await?;
-            let package = crate::protocol::Package::in_dir(&standing.dir);
-            let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
-            crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
-            Ok::<Js, SlotError>(manifest)
-        });
-        read.await.cloned()
+        if let Some(manifest) = standing.manifest.get() {
+            return Ok(manifest.clone());
+        }
+        let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), standing.manifest_body.clone()).await?;
+        let package = crate::protocol::Package::in_dir(&standing.dir);
+        let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
+        crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
+        Ok(standing.manifest.get_or_init(|| manifest).clone())
     }
 
     /// `manifest`, its failure as one message.
@@ -234,7 +238,7 @@ impl SlotClient {
             slot: kind.to_string(),
             dir: process.dir.clone(),
             manifest_body: request_body("manifest", Obj::new(), &declared),
-            manifest: tokio::sync::OnceCell::new(),
+            manifest: std::sync::OnceLock::new(),
         };
         let reached = Reached { label: label.clone(), target, auth, standing: Arc::new(standing) };
         if let Target::Process { process, .. } = &reached.target {
