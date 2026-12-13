@@ -110,7 +110,9 @@ const ENTRY_WITHIN: Duration = Duration::from_secs(120);
 /// Long enough for the largest module file over a slow connection.
 const FILE_WITHIN: Duration = Duration::from_secs(900);
 
-/// One module version as its registry entry holds it.
+/// One module version as its registry entry holds it. The manifest is read unvetted
+/// (`ModuleManifest::parse_unvetted`), so nothing about its name is checked until
+/// `check_entry` runs: every reader must go through it before placing or locking anything.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     /// `sha256:<hex>` of the image manifest's bytes.

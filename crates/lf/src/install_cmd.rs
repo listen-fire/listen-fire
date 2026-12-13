@@ -181,11 +181,20 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
                 }
                 line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
                 match (entry.manifest.role, settings) {
-                    (Some(role), _) => line(out, &role_not_supported(&name, RoleUse { role: role.name(), verb: "run" })),
-                    (None, Some(folder)) => line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire")),
-                    (None, None) => line(out, &format!("next: listen-fire connect {name}")),
-                }?;
-                say_notes(out, note)?;
+                    // The last line is the one a person must not miss: the notes come before it.
+                    (Some(role), _) => {
+                        say_notes(out, note)?;
+                        line(out, &role_not_supported(&name, RoleUse { role: role.name(), verb: "run" }))?;
+                    }
+                    (None, Some(folder)) => {
+                        line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire"))?;
+                        say_notes(out, note)?;
+                    }
+                    (None, None) => {
+                        line(out, &format!("next: listen-fire connect {name}"))?;
+                        say_notes(out, note)?;
+                    }
+                }
                 return Ok(0);
             }
         }
@@ -623,9 +632,7 @@ pub(crate) fn check_entry(entry: &Entry, check: EntryCheck<'_>) -> Result<(), Re
     let manifest = &entry.manifest;
     let written = manifest.written();
     // The registry reads an entry without judging its scope, so that the refusal is this one.
-    if let Ok(held) = ModuleName::parse(&written) {
-        held.installable()?;
-    }
+    ModuleName::parse(&written)?.installable()?;
     if let Some(name) = check.name.filter(|name| *name != written) {
         return Err(Refusal { code: "MODULE_NAME_MISMATCH", message: format!("{} holds {written}, not {name}.", check.at) });
     }

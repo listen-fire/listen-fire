@@ -4,7 +4,7 @@
 // that fills a role is never connected or run in this release.
 
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -106,6 +106,21 @@ test('add of a written role form takes the version after it, pins the form, and 
   const again = await run(at, 'install', '--frozen');
   assert.equal(again.code, 0, again.out);
   assert.match(again.out, /^limiter=@lf\/postgres 1\.2\.0: already installed$/m);
+});
+
+test('add of a role module prints the .gitignore note before the line saying it cannot run yet', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(ROLE), '1.2.0', roleModule('1.2.0'));
+  const at = setup(fake);
+  const target = join(mkdtempSync(join(tmpdir(), 'lf-role-names-outside-')), 'ignore');
+  writeFileSync(target, 'the person\'s own file');
+  rmSync(join(at.dir, '.gitignore'), { force: true });
+  symlinkSync(target, join(at.dir, '.gitignore'));
+  const added = await run(at, 'add', ROLE, '--yes');
+  assert.equal(added.code, 0, added.out);
+  const lines = added.out.trim().split('\n');
+  assert.match(added.out, /^\.gitignore was not changed \(it is a link\)\./m);
+  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet.');
 });
 
 test('the adapter of the same name sits in one project beside the role module', async () => {
@@ -254,4 +269,44 @@ test('install --frozen still refuses a format 1 lock that differs in anything bu
   assert.match(frozen.out, /LOCK_WOULD_CHANGE/);
   assert.equal(readFileSync(join(clean.dir, 'lf.lock'), 'utf8'), `${wide}\n`);
   assert.equal(existsSync(join(clean.dir, 'lf-modules')), false);
+});
+
+test('update of one written form leaves the module of the same name in the other form as it was', async () => {
+  const at = await both();
+  at.fake.push(repositoryOf(ROLE), '1.3.0', roleModule('1.3.0'));
+  at.fake.push(repositoryOf(PLAIN), '1.1.0', adapter('1.1.0'));
+  const adapterBefore = readFileSync(join(at.dir, 'lf-modules/@lf/postgres/lf-module.json'), 'utf8');
+  const lockBefore = lockOf(at.dir).modules[PLAIN];
+  const updated = await run(at, 'update', ROLE);
+  assert.equal(updated.code, 0, updated.out);
+  assert.equal(lockOf(at.dir).modules[ROLE]?.version, '1.3.0');
+  assert.deepEqual(lockOf(at.dir).modules[PLAIN], lockBefore);
+  assert.equal(readFileSync(join(at.dir, 'lf-modules/@lf/postgres/lf-module.json'), 'utf8'), adapterBefore);
+  const roleAfter = readFileSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json'), 'utf8');
+  const lockRole = lockOf(at.dir).modules[ROLE];
+  const plain = await run(at, 'update', PLAIN);
+  assert.equal(plain.code, 0, plain.out);
+  assert.equal(lockOf(at.dir).modules[PLAIN]?.version, '1.1.0');
+  assert.deepEqual(lockOf(at.dir).modules[ROLE], lockRole);
+  assert.equal(readFileSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json'), 'utf8'), roleAfter);
+});
+
+test('remove of one written form leaves the module of the same name in the other form as it was', async () => {
+  const at = await both();
+  const roleFolder = readFileSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json'), 'utf8');
+  const roleLock = lockOf(at.dir).modules[ROLE];
+  const removed = await run(at, 'remove', PLAIN);
+  assert.equal(removed.code, 0, removed.out);
+  assert.deepEqual(Object.keys(lockOf(at.dir).modules), [ROLE]);
+  assert.deepEqual(lockOf(at.dir).modules[ROLE], roleLock);
+  assert.equal(readFileSync(join(at.dir, 'lf-modules/limiter=@lf/postgres/lf-module.json'), 'utf8'), roleFolder);
+  const second = await both();
+  const adapterFolder = readFileSync(join(second.dir, 'lf-modules/@lf/postgres/lf-module.json'), 'utf8');
+  const adapterLock = lockOf(second.dir).modules[PLAIN];
+  const roleRemoved = await run(second, 'remove', ROLE);
+  assert.equal(roleRemoved.code, 0, roleRemoved.out);
+  assert.deepEqual(Object.keys(lockOf(second.dir).modules), [PLAIN]);
+  assert.deepEqual(lockOf(second.dir).modules[PLAIN], adapterLock);
+  assert.equal(readFileSync(join(second.dir, 'lf-modules/@lf/postgres/lf-module.json'), 'utf8'), adapterFolder);
+  assert.equal(existsSync(join(second.dir, 'lf-modules/limiter=@lf')), false);
 });
