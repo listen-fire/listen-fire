@@ -95,7 +95,7 @@ test('add of a written role form takes the version after it, pins the form, and 
   assert.match(added.out, /^limiter=@lf\/postgres 1\.2\.0, from /m);
   assert.match(added.out, /^It fills the limiter role\.$/m);
   const lines = added.out.trim().split('\n');
-  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet.');
+  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This release of listen-fire can run an installed module that fills a role only in the limiter role.');
   assert.ok(!added.out.includes('next: listen-fire connect'), added.out);
   const lock = lockOf(at.dir);
   assert.equal(lock.lockVersion, 2);
@@ -120,7 +120,7 @@ test('add of a role module prints the .gitignore note before the line saying it 
   assert.equal(added.code, 0, added.out);
   const lines = added.out.trim().split('\n');
   assert.match(added.out, /^\.gitignore was not changed \(it is a link\)\./m);
-  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet.');
+  assert.equal(lines.at(-1), 'limiter=@lf/postgres fills the limiter role. This release of listen-fire can run an installed module that fills a role only in the limiter role.');
 });
 
 test('the adapter of the same name sits in one project beside the role module', async () => {
@@ -343,7 +343,7 @@ test('publish of a module that fills a role says this release cannot publish it,
   const folder = folderOf({ lf: { name: PLAIN, role: 'limiter' }, file: WASM });
   const refused = await publishing(folder, fake);
   assert.notEqual(refused.code, 0);
-  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This release of listen-fire cannot publish a module that fills a role yet\./);
+  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This release of listen-fire can publish an installed module that fills a role only in the limiter role\./);
   assert.match(refused.out, /MODULE_ROLE_NOT_SUPPORTED/);
   assert.deepEqual(fake.requests, []);
 });
@@ -374,10 +374,10 @@ test('modules test of a folder that fills a role says this release cannot run it
   const folder = folderOf({ lf: { name: PLAIN, role: 'limiter' }, file: WASM });
   const refused = lfNow(folder, 'modules', 'test', folder);
   assert.notEqual(refused.code, 0);
-  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This release of listen-fire cannot run a module that fills a role yet\./);
+  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This release of listen-fire can run an installed module that fills a role only in the limiter role\./);
 });
 
-const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet.';
+const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This release of listen-fire can run an installed module that fills a role only in the limiter role.';
 
 test('connect of a locked role module says this release cannot run it, and of one that is not locked says how to add it, fetching nothing', async () => {
   const at = await both();

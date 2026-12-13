@@ -118,12 +118,12 @@ mod tests {
     fn a_module_that_fills_a_role_is_refused_with_its_code() {
         assert_eq!(
             kit_error("limiter=@lf/postgres"),
-            "limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)"
+            "limiter=@lf/postgres fills the limiter role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)"
         );
         let dir = folder_with(Some(&format!("{{ \"lf\": {{ \"name\": \"@lf/postgres\", \"role\": \"limiter\", {KIT} }} }}")));
         assert_eq!(
             kit_error(&dir.display().to_string()),
-            "limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)"
+            "limiter=@lf/postgres fills the limiter role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)"
         );
     }
 

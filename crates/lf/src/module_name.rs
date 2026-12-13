@@ -114,7 +114,7 @@ pub enum Doing {
     Publish,
 }
 
-/// This release has no role contract yet, so a module that fills a role is stored and named but not run or published.
+/// A module that fills a role this release has no contract for (crate::role_contract::RUNS) is stored and named but not run or published.
 pub fn role_not_supported(module: &ModuleName, doing: Doing) -> Refusal {
     let verb = match doing {
         Doing::Run => "run",
@@ -123,7 +123,11 @@ pub fn role_not_supported(module: &ModuleName, doing: Doing) -> Refusal {
     let role = module.role.map_or_else(|| "a role".to_string(), |role| format!("the {} role", role.name()));
     Refusal {
         code: "MODULE_ROLE_NOT_SUPPORTED",
-        message: format!("{} fills {role}. This release of listen-fire cannot {verb} a module that fills a role yet.", shown(&module.written())),
+        message: format!(
+            "{} fills {role}. This release of listen-fire can {verb} an installed module that fills a role only in {}.",
+            shown(&module.written()),
+            crate::role_contract::runs_in_words()
+        ),
     }
 }
 

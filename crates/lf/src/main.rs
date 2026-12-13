@@ -209,6 +209,7 @@ mod remote;
 mod listen_replay;
 mod listens_cmd;
 mod resolve;
+mod role_contract;
 mod routing;
 mod run_host;
 mod run_show;

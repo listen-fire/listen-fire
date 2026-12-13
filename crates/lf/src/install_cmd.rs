@@ -728,23 +728,21 @@ pub(crate) struct Agreeing<'a> {
 }
 
 /// What the manifest says the module is and keeps must be what its file offers and imports, before the file is placed:
-/// a module that fills a role does not offer the adapter contract, and the capabilities it declares are the ones it imports.
-/// Bytes that do not read as a component are placed as they are: loading refuses them, and compares again.
+/// the contract its file offers is its role's, or the adapter contract when it fills none, and the capabilities it declares
+/// are the ones it imports. Bytes that do not read as a component are placed as they are: loading refuses them, and compares again.
 #[cfg(feature = "wasm")]
 pub(crate) fn agrees_with_component(bytes: &[u8], agreeing: Agreeing<'_>) -> Result<(), Refusal> {
     let Agreeing { written, role, declared } = agreeing;
-    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
-    if let Some(role) = role {
-        if let Ok(Some(export)) = module_component::adapter_export_of(bytes, cache.as_deref()) {
-            return Err(Refusal {
-                code: "MODULE_CONTRACT_MISMATCH",
-                message: format!(
-                    "{written} says it fills the {} role, but its file offers the adapter contract ({export}). A module that fills a role offers that role's contract instead.",
-                    role.name()
-                ),
-            });
-        }
+    let name = ModuleName::parse(written).map(|module| module.name()).unwrap_or_else(|_| written.to_string());
+    crate::role_contract::file_agrees(bytes, crate::role_contract::Agreeing { written, name: &name, role })?;
+    // Said before the imports are compared: an adapter that imports the connection is refused for declaring it either way.
+    if role.is_none() && declared.contains(&crate::capabilities::Capability::Connect) {
+        return Err(Refusal {
+            code: "MODULE_CAPABILITY_NOT_LENT",
+            message: format!("{written} declares the capability connect, which listen-fire lends only to a module that fills a role."),
+        });
     }
+    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
     let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
         return Ok(());
     };
@@ -804,6 +802,41 @@ mod tests {
         );
         assert!(agrees_with_component(&hello_fixture(), Agreeing { written: "@lf/postgres", role: None, declared: &[] }).is_ok());
         assert!(agrees_with_component(b"\0asm not a component", Agreeing { written: "limiter=@lf/postgres", role: Some(crate::core::Slot::Limiter), declared: &[] }).is_ok());
+    }
+
+    #[cfg(feature = "wasm")]
+    fn role_probe() -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/role-probe/role-probe.wasm");
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node crates/module-component/tests/fixture/role-probe/build.mjs): {e}", path.display()))
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_limiter_module_agrees_when_its_manifest_says_the_role_its_file_offers_and_the_connection_it_imports() {
+        use crate::capabilities::Capability;
+        use crate::core::Slot;
+        let probe = role_probe();
+        assert_eq!(agrees_with_component(&probe, Agreeing { written: "limiter=@lf/probe", role: Some(Slot::Limiter), declared: &[Capability::Connect] }), Ok(()));
+        let undeclared = agrees_with_component(&probe, Agreeing { written: "limiter=@lf/probe", role: Some(Slot::Limiter), declared: &[] }).unwrap_err();
+        assert_eq!(undeclared.code, "MODULE_CAPABILITIES_MISMATCH");
+        assert!(undeclared.message.contains("declares capabilities [] in its package, but its component imports [connect]"), "{}", undeclared.message);
+        let other_role = agrees_with_component(&probe, Agreeing { written: "models=@lf/probe", role: Some(Slot::Models), declared: &[Capability::Connect] }).unwrap_err();
+        assert_eq!(other_role.code, "MODULE_CONTRACT_MISMATCH");
+        assert_eq!(other_role.message, "models=@lf/probe says it fills the models role, but its file offers the limiter role's contract (lf:module/limiter@0.1.0).");
+        let no_role = agrees_with_component(&probe, Agreeing { written: "@lf/probe", role: None, declared: &[Capability::Connect] }).unwrap_err();
+        assert_eq!(no_role.code, "MODULE_CONTRACT_MISMATCH");
+        assert_eq!(
+            no_role.message,
+            "@lf/probe says it is an adapter or a plugin, but its file offers the limiter role's contract (lf:module/limiter@0.1.0). Its package's lf.role says which role a module fills."
+        );
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn an_adapter_that_declares_connect_is_refused_because_only_a_role_module_is_lent_connections() {
+        let refused = agrees_with_component(&hello_fixture(), Agreeing { written: "@lf/hello", role: None, declared: &[crate::capabilities::Capability::Connect] }).unwrap_err();
+        assert_eq!(refused.code, "MODULE_CAPABILITY_NOT_LENT");
+        assert_eq!(refused.message, "@lf/hello declares the capability connect, which listen-fire lends only to a module that fills a role.");
     }
 
     #[test]

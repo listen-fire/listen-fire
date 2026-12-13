@@ -1,0 +1,221 @@
+//! Which contract a module's file offers, read from the interfaces it exports, and the roles whose
+//! installed modules this release runs. A module that fills a role exports one interface named for
+//! its role (`lf:module/limiter@0.1.0`); an adapter or a plugin exports the adapter contract. The
+//! export is compared whole, so a role is never worked out by reading part of a name.
+
+use std::time::Duration;
+
+use crate::core::Slot;
+use crate::installed::{shown, Refusal};
+
+pub const ROLE_INTERFACE_VERSION: &str = "0.1.0";
+
+pub struct RoleContract {
+    pub slot: Slot,
+    pub call_deadline: Duration,
+}
+
+/// The roles whose installed modules this release runs.
+pub const RUNS: &[RoleContract] = &[RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30) }];
+
+/// The adapter contract, with and without module state. Named here as well as in the module runtime
+/// because the light build, which has no runtime, still says which contract a module offers.
+const ADAPTER_EXPORTS: [&str; 2] = ["lf:module/adapter@0.1.0", "lf:module/scoped-adapter@0.1.0"];
+
+impl Slot {
+    /// The interface a module that fills this role exports.
+    pub fn export(self) -> String {
+        format!("lf:module/{}@{ROLE_INTERFACE_VERSION}", self.name())
+    }
+}
+
+pub fn runs(slot: Slot) -> Option<&'static RoleContract> {
+    RUNS.iter().find(|contract| contract.slot == slot)
+}
+
+/// The roles `RUNS` holds, as a sentence ends: `the limiter role`, `the limiter and models roles`.
+pub fn runs_in_words() -> String {
+    let names: Vec<&str> = RUNS.iter().map(|contract| contract.slot.name()).collect();
+    match names.split_last() {
+        None => "no role".to_string(),
+        Some((only, [])) => format!("the {only} role"),
+        Some((last, rest)) => format!("the {} and {last} roles", rest.join(", ")),
+    }
+}
+
+/// The contract a file's exports offer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Offered {
+    Adapter(String),
+    Role { slot: Slot, export: String },
+    /// No export is a contract listen-fire knows: bytes the kit built before roles existed, or another version.
+    Nothing,
+    /// More than one export is a contract.
+    Several(Vec<String>),
+}
+
+pub fn offered(exports: &[String]) -> Offered {
+    let mut found: Vec<Offered> = Vec::new();
+    for export in exports {
+        if ADAPTER_EXPORTS.contains(&export.as_str()) {
+            found.push(Offered::Adapter(export.clone()));
+        } else if let Some(slot) = Slot::ALL.into_iter().find(|slot| slot.export() == *export) {
+            found.push(Offered::Role { slot, export: export.clone() });
+        }
+    }
+    match found.len() {
+        0 => Offered::Nothing,
+        1 => found.remove(0),
+        _ => Offered::Several(
+            found
+                .into_iter()
+                .map(|one| match one {
+                    Offered::Adapter(export) | Offered::Role { export, .. } => export,
+                    Offered::Nothing | Offered::Several(_) => unreachable!("only adapters and roles are found"),
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// What a manifest says of a module, to be compared with the contract its file offers.
+pub struct Agreeing<'a> {
+    /// The written form (`limiter=@lf/postgres`).
+    pub written: &'a str,
+    /// The name without its role (`@lf/postgres`).
+    pub name: &'a str,
+    pub role: Option<Slot>,
+}
+
+pub fn agrees(agreeing: Agreeing<'_>, offered: &Offered) -> Result<(), Refusal> {
+    let Agreeing { written, name, role } = agreeing;
+    let mismatch = |message: String| Err(Refusal { code: "MODULE_CONTRACT_MISMATCH", message });
+    match (role, offered) {
+        (_, Offered::Several(exports)) => {
+            let exports: Vec<String> = exports.iter().map(|export| shown(export)).collect();
+            mismatch(format!("{written}'s file offers more than one contract ({}); a module offers one.", exports.join(", ")))
+        }
+        (None, Offered::Adapter(_) | Offered::Nothing) => Ok(()),
+        (None, Offered::Role { slot, export }) => mismatch(format!(
+            "{name} says it is an adapter or a plugin, but its file offers the {} role's contract ({}). Its package's lf.role says which role a module fills.",
+            slot.name(),
+            shown(export)
+        )),
+        (Some(role), Offered::Role { slot, .. }) if *slot == role => Ok(()),
+        (Some(role), Offered::Role { slot, export }) => {
+            mismatch(format!("{written} says it fills the {} role, but its file offers the {} role's contract ({}).", role.name(), slot.name(), shown(export)))
+        }
+        (Some(role), Offered::Adapter(export)) => mismatch(format!(
+            "{written} says it fills the {} role, but its file offers the adapter contract ({}). A module that fills a role offers that role's contract instead.",
+            role.name(),
+            shown(export)
+        )),
+        (Some(role), Offered::Nothing) => {
+            mismatch(format!("{written} says it fills the {} role, but its file offers no role's contract: it does not export {}.", role.name(), role.export()))
+        }
+    }
+}
+
+/// The contract a file offers, judged against its manifest. Bytes that do not read as a component
+/// agree: loading refuses them, and compares again.
+#[cfg(feature = "wasm")]
+pub fn file_agrees(bytes: &[u8], agreeing: Agreeing<'_>) -> Result<(), Refusal> {
+    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
+    match module_component::exports_of(bytes, cache.as_deref()) {
+        Ok(exports) => agrees(agreeing, &offered(&exports)),
+        Err(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module_name::{role_not_supported, Doing, ModuleName};
+
+    fn parsed(written: &str) -> ModuleName {
+        ModuleName::parse(written).unwrap()
+    }
+
+    fn exports(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    const LIMITER: Agreeing<'static> = Agreeing { written: "limiter=@lf/postgres", name: "@lf/postgres", role: Some(Slot::Limiter) };
+    const PLAIN: Agreeing<'static> = Agreeing { written: "@lf/postgres", name: "@lf/postgres", role: None };
+
+    #[test]
+    fn a_roles_export_is_named_for_the_role_and_the_interface_version() {
+        assert_eq!(Slot::Limiter.export(), "lf:module/limiter@0.1.0");
+        assert_eq!(Slot::Models.export(), "lf:module/models@0.1.0");
+    }
+
+    #[test]
+    fn a_file_offers_the_contract_it_exports_compared_whole() {
+        assert!(matches!(offered(&exports(&["lf:module/limiter@0.1.0", "wasi:cli/run@0.2.0"])), Offered::Role { slot: Slot::Limiter, .. }));
+        assert!(matches!(offered(&exports(&["lf:module/adapter@0.1.0"])), Offered::Adapter(_)));
+        assert!(matches!(offered(&exports(&["lf:module/scoped-adapter@0.1.0"])), Offered::Adapter(_)));
+        assert!(matches!(offered(&exports(&["lf:module/limiter@0.2.0"])), Offered::Nothing), "another version is not this contract");
+        assert!(matches!(offered(&exports(&["lf:module/limiter"])), Offered::Nothing));
+        assert!(matches!(offered(&exports(&[])), Offered::Nothing));
+        assert_eq!(
+            offered(&exports(&["lf:module/limiter@0.1.0", "lf:module/adapter@0.1.0"])),
+            Offered::Several(exports(&["lf:module/limiter@0.1.0", "lf:module/adapter@0.1.0"]))
+        );
+    }
+
+    #[test]
+    fn a_role_module_agrees_only_with_its_own_roles_contract() {
+        let limiter = Offered::Role { slot: Slot::Limiter, export: "lf:module/limiter@0.1.0".into() };
+        let models = Offered::Role { slot: Slot::Models, export: "lf:module/models@0.1.0".into() };
+        assert_eq!(agrees(LIMITER, &limiter), Ok(()));
+        let refused = agrees(LIMITER, &models).unwrap_err();
+        assert_eq!(refused.code, "MODULE_CONTRACT_MISMATCH");
+        assert_eq!(refused.message, "limiter=@lf/postgres says it fills the limiter role, but its file offers the models role's contract (lf:module/models@0.1.0).");
+        assert_eq!(
+            agrees(LIMITER, &Offered::Nothing).unwrap_err().message,
+            "limiter=@lf/postgres says it fills the limiter role, but its file offers no role's contract: it does not export lf:module/limiter@0.1.0."
+        );
+        assert_eq!(
+            agrees(LIMITER, &Offered::Adapter("lf:module/adapter@0.1.0".into())).unwrap_err().message,
+            "limiter=@lf/postgres says it fills the limiter role, but its file offers the adapter contract (lf:module/adapter@0.1.0). A module that fills a role offers that role's contract instead."
+        );
+    }
+
+    #[test]
+    fn a_plain_module_agrees_with_the_adapter_contract_or_none_and_not_with_a_roles() {
+        assert_eq!(agrees(PLAIN, &Offered::Adapter("lf:module/adapter@0.1.0".into())), Ok(()));
+        assert_eq!(agrees(PLAIN, &Offered::Nothing), Ok(()), "bytes the kit built before roles existed");
+        let refused = agrees(PLAIN, &Offered::Role { slot: Slot::Limiter, export: "lf:module/limiter@0.1.0".into() }).unwrap_err();
+        assert_eq!(refused.code, "MODULE_CONTRACT_MISMATCH");
+        assert_eq!(
+            refused.message,
+            "@lf/postgres says it is an adapter or a plugin, but its file offers the limiter role's contract (lf:module/limiter@0.1.0). Its package's lf.role says which role a module fills."
+        );
+    }
+
+    #[test]
+    fn a_file_offering_more_than_one_contract_agrees_with_no_manifest() {
+        let several = Offered::Several(exports(&["lf:module/limiter@0.1.0", "lf:module/adapter@0.1.0"]));
+        for agreeing in [LIMITER, PLAIN] {
+            let written = agreeing.written;
+            let refused = agrees(agreeing, &several).unwrap_err();
+            assert_eq!(refused.code, "MODULE_CONTRACT_MISMATCH");
+            assert_eq!(refused.message, format!("{written}'s file offers more than one contract (lf:module/limiter@0.1.0, lf:module/adapter@0.1.0); a module offers one."));
+        }
+    }
+
+    #[test]
+    fn this_release_runs_installed_modules_only_in_the_limiter_role() {
+        assert_eq!(runs(Slot::Limiter).map(|c| c.call_deadline), Some(Duration::from_secs(30)));
+        assert!(runs(Slot::Models).is_none());
+        assert_eq!(runs_in_words(), "the limiter role");
+        assert_eq!(
+            role_not_supported(&parsed("models=@lf/anthropic"), Doing::Run).message,
+            "models=@lf/anthropic fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role."
+        );
+        assert_eq!(
+            role_not_supported(&parsed("store=@lf/pg"), Doing::Publish).message,
+            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter role."
+        );
+    }
+}

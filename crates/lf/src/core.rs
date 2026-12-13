@@ -727,7 +727,7 @@ mod tests {
     fn a_module_installed_under_the_role_is_found_and_refused_because_it_cannot_run_yet() {
         assert_eq!(
             CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &[parsed("limiter=@lf/postgres")])).unwrap_err(),
-            "lf.yaml: core.limiter: limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)"
+            "lf.yaml: core.limiter: limiter=@lf/postgres fills the limiter role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)"
         );
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &[parsed("@lf/postgres")])).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "an adapter is never found by a role: {refused}");
