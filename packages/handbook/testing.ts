@@ -17,7 +17,7 @@
 //
 // The modules built in this repository are captured from themselves instead:
 // `lf catalog` over a project connecting the real module, against its fake
-// where it has one (github, slack, telegram, whatsapp, system, forms, email,
+// where it has one (github, slack, telegram, whatsapp, system, email,
 // cron, manual, and attio's changes). The fixture's `capturedFrom.supplements`
 // records each, and what of the platform capture an entry keeps.
 //
@@ -93,7 +93,6 @@ const CAPTURED_PACKAGES: Record<string, string> = {
   whatsapp: '@lf/whatsapp',
   system: '@lf/system',
   github: '@lf/github',
-  forms: '@lf/forms',
   gmail: '@lf/gmail',
   airtable: '@lf/airtable',
 };

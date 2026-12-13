@@ -4,9 +4,8 @@
 // contract as every hand-written chapter (consumer-neutral prose, no internal
 // vocabulary, every runnable example backed by a checked probe).
 //
-// Acting on a message is taught as a `url` button that opens a form from the
-// `@lf/forms` adapter, awaited on its Submissions: `callback(…)` retired at
-// 0.13, and a `callback_data` tap has nothing to hand its payload to until
+// A button is taught as a `url` button that opens a link: `callback(…)` retired
+// at 0.13, and a `callback_data` tap has nothing to hand its payload to until
 // Telegram reports its taps as Interactions, in Slack's shape.
 
 import type { AdapterManifest } from 'movement-engine/public/adapter';
@@ -66,78 +65,46 @@ write person-[:Messages]-> {
 
 \`inline_keyboard\` is a list of ROWS and each row is a list of buttons, so two buttons in one row sit side by side and two rows of one stack vertically. A keyboard rides along with whatever else the message carries; nothing on a Telegram send excludes it.
 
-### a-tap-that-acts
+### a-button-that-opens-a-link
 
-This is usually the reason to reach for a keyboard. A button either opens a link (\`url\`) or hands a payload back to the bot (\`callback_data\`). For a button that settles something, write a form from the \`@lf/forms\` adapter and put its \`Url\` on a \`url\` button: the tap opens the form, and the run waits on what is submitted.
+A button either opens a link (\`url\`) or hands a payload back to the bot (\`callback_data\`). A tap on a \`callback_data\` button reaches no run, so the button that does something is a \`url\` button: the tap opens the link.
 
 \`\`\`
-node Decision {
-  Send: <boolean>
-}
-
-form = write forms-[:Forms]-> { Title: "Send the update?", Fields: Decision }
-
 write msg-[:Replies]-> {
-  Text: "Send the update? \${form.Url}"
+  Text: "The report is ready."
   \`Reply Markup\`: {
-    inline_keyboard: [ [ { text: "Answer", url: "\${form.Url}" } ] ]
+    inline_keyboard: [ [ { text: "Open the report", url: "https://example.com/report" } ] ]
   }
 }
-
-r = race(
-  () => {
-    answer = await form-[:Submissions]->
-    return answer.Send
-  },
-  () => { await sleep(1d) },
-)
 \`\`\`
 
-Put the bare \`Url\` in the message text as well, so the question is still answerable wherever the buttons are not. A form also collects what a button cannot carry, a picked date or a typed answer, since Telegram captures nothing at tap time. If nobody answers within a day, \`r[0]\` is null.
+Put the bare link in the message text as well, so it is still there wherever the buttons are not.
 
 ### Common mistakes
 
 - **A flat list of buttons.** \`inline_keyboard\` is rows, so every button belongs inside a row list — a flat list is a Telegram error, not a single row.
-- **A button with no link in it.** The keyboard looks right and a tap does nothing. A \`url\` button opening the form's \`Url\` is the whole mechanism.
+- **A button with no link in it.** The keyboard looks right and a tap does nothing. A \`url\` button needs the link it opens.
 - **Attaching a file to a send.** There is no field for one — put a link in the \`Text\`.
-- **Expecting a keyboard to capture a date or free text.** Telegram buttons carry only what you wired in. Collect anything the person has to fill in on the form.
+- **Expecting a keyboard to capture a date or free text.** Telegram buttons carry only what you wired in. Collect anything the person has to fill in on a page of your own, behind a \`url\` button.
 - **Expecting a bad keyboard to fail at save time.** Its contents are passed through untouched; Telegram is the one that validates them, at run time.
 - **Promising every message in a group.** What the bot sees depends on privacy mode and on being addressed, and on the shared bot the sender must have linked first.`,
   engineClaims: [
     {
-      construct: 'a Telegram url button that opens a form from @lf/forms, the run waiting on its submission inside a race with a sleep',
+      construct: 'a Telegram url button that opens a link, written on a reply',
       status: 'runs',
       probe: `
 tg = connect \`@lf/telegram\` using team_telegram
-forms = connect \`@lf/forms\`
 
-node Decision {
-  Send: <boolean>
-}
-
-function confirm_send(msg: <tg-[:Messages]->>) {
-  form = write forms-[:Forms]-> { Title: "Send the update?", Fields: Decision }
-
+function send_report(msg: <tg-[:Messages]->>) {
   write msg-[:Replies]-> {
-    Text: "Send the update? \${form.Url}"
+    Text: "The report is ready."
     \`Reply Markup\`: {
-      inline_keyboard: [ [ { text: "Answer", url: "\${form.Url}" } ] ]
+      inline_keyboard: [ [ { text: "Open the report", url: "https://example.com/report" } ] ]
     }
   }
-
-  r = race(
-    () => {
-      answer = await form-[:Submissions]->
-      return answer.Send
-    },
-    () => { await sleep(1d) },
-  )
-  if (r[0] == true) {
-    write msg-[:Replies]-> { Text: "Sending now." }
-  }
 }
 
-listen to tg-[:Messages]-> fire confirm_send
+listen to tg-[:Messages]-> fire send_report
 `,
     },
   ],

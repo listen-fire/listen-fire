@@ -4,10 +4,9 @@
 // contract as every hand-written chapter (consumer-neutral prose, no internal
 // vocabulary, every runnable example backed by a checked probe).
 //
-// Acting on a message is taught as a url button (`cta_url`) that opens a form
-// from the `@lf/forms` adapter, awaited on its Submissions: `callback(…)`
-// retired at 0.13, and a reply button's tap reaches no run until WhatsApp
-// reports its taps as Interactions, in Slack's shape. The platform fact that
+// A button that does something is taught as a url button (`cta_url`) that opens
+// a link: `callback(…)` retired at 0.13, and a reply button's tap reaches no run
+// until WhatsApp reports its taps as Interactions, in Slack's shape. The platform fact that
 // shapes the rest of the chapter — WhatsApp cannot edit a sent message and
 // has no toast — is taught plainly: the ack an answer gets IS a reply.
 
@@ -71,85 +70,51 @@ write msg-[:Replies]-> {
 
 Up to three reply buttons, each titled in 20 characters or fewer.
 
-### a-tap-that-acts
+### a-button-that-opens-a-link
 
-A reply button's tap reaches no run yet. For a button that settles something, write a form from the \`@lf/forms\` adapter and send its \`Url\` on a url button (\`cta_url\`): the tap opens the form, and the run waits on what is submitted.
+A reply button's tap reaches no run yet. A button that does something is a url button (\`cta_url\`): the tap opens the link.
 
 \`\`\`
-node Decision {
-  Send: <boolean>
-}
-
-form = write forms-[:Forms]-> { Title: "Send the update?", Fields: Decision }
-
 write msg-[:Replies]-> {
   Interactive: {
     type: "cta_url",
-    body: { text: "Send the update?" },
-    action: { name: "cta_url", parameters: { display_text: "Answer", url: "\${form.Url}" } }
+    body: { text: "The report is ready." },
+    action: { name: "cta_url", parameters: { display_text: "Open the report", url: "https://example.com/report" } }
   }
 }
-
-r = race(
-  () => {
-    answer = await form-[:Submissions]->
-    return answer.Send
-  },
-  () => { await sleep(1d) },
-)
 \`\`\`
-
-A form also collects what a button cannot carry, a picked date or a typed answer, since WhatsApp captures nothing at tap time. If nobody answers within a day, \`r[0]\` is null.
 
 ### the-only-feedback-is-a-reply
 
-WhatsApp cannot edit a message it already sent, and there is nothing like a toast either — so the whole of an answer's acknowledgement is a reply, quoting the message the button was on. The button stays exactly as it was sent, and a second submission of an answered form is turned away by the form itself. Design around that — say what happened in words, not in a message that changes shape.
+WhatsApp cannot edit a message it already sent, and there is nothing like a toast either — so the whole of an answer's acknowledgement is a reply, quoting the message the button was on. The button stays exactly as it was sent. Design around that — say what happened in words, not in a message that changes shape.
 
 ### Common mistakes
 
 - **Setting both \`Body\` and \`Interactive\`.** They're mutually exclusive — put the words inside \`interactive.body.text\`.
 - **More than three reply buttons, or a title over 20 characters.** Both are WhatsApp errors at send time.
-- **Expecting a button to capture typed text or a picked date.** WhatsApp buttons carry only what you wired in. Collect it on the form.
+- **Expecting a button to capture typed text or a picked date.** WhatsApp buttons carry only what you wired in. Collect it on a page of your own, behind a url button.
 - **Expecting the message to change, or a toast to appear.** Neither happens — the ack IS the reply that comes back.
 - **Reading \`File\` off a message.** It only ever goes out; what arrived is on \`Attachments\`.
 - **Binding the typing write.** It creates nothing, so there is nothing to name.
 - **Sending to someone who hasn't messaged the number recently.** Free-form sends — Interactive included — only reach people inside the 24-hour service window.`,
   engineClaims: [
     {
-      construct: 'a WhatsApp url button (cta_url) that opens a form from @lf/forms, the run waiting on its submission inside a race with a sleep',
+      construct: 'a WhatsApp url button (cta_url) that opens a link, written on a reply',
       status: 'runs',
       probe: `
 wa = connect \`@lf/whatsapp\` using team_whatsapp
-forms = connect \`@lf/forms\`
 
-node Decision {
-  Send: <boolean>
-}
-
-function confirm_send(msg: <wa-[:Messages]->>) {
-  form = write forms-[:Forms]-> { Title: "Send the update?", Fields: Decision }
-
+function send_report(msg: <wa-[:Messages]->>) {
   write msg-[:Replies]-> {
     Interactive: {
       type: "cta_url",
-      body: { text: "Send the update?" },
-      action: { name: "cta_url", parameters: { display_text: "Answer", url: "\${form.Url}" } }
+      body: { text: "The report is ready." },
+      action: { name: "cta_url", parameters: { display_text: "Open the report", url: "https://example.com/report" } }
     }
-  }
-
-  r = race(
-    () => {
-      answer = await form-[:Submissions]->
-      return answer.Send
-    },
-    () => { await sleep(1d) },
-  )
-  if (r[0] == true) {
-    write msg-[:Replies]-> { Body: "Sending now." }
   }
 }
 
-listen to wa-[:Messages]-> fire confirm_send
+listen to wa-[:Messages]-> fire send_report
 `,
     },
   ],

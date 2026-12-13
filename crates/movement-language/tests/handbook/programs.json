@@ -451,18 +451,8 @@
   },
   {
     "chapter": "reviews",
-    "construct": "a host link: a form from @lf/forms, its Url sent, its typed submission raced against a sleep",
-    "source": "\nteam  = connect `@lf/slack` using team_workspace\nforms = connect `@lf/forms`\n\nnode Decision {\n  Pursue: <boolean>\n  Note: <text | null>\n}\n\nfunction `Decide By Link`(go: <manual-[:Invocation]->>) {\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n\n  form = write forms-[:Forms]-> { Title: \"Pursue this company?\", Fields: Decision }\n  write dealflow-[:Messages]-> { Message: \"Pursue it? Answer here: ${form.Url}\" }\n\n  r = race(\n    () => {\n      answer = await form-[:Submissions]->\n      if (answer.Pursue) {\n        write dealflow-[:Messages]-> { Message: \"Pursuing. ${answer.Note ?? \"\"}\" }\n      }\n      return answer.Pursue\n    },\n    () => { await sleep(2d) },\n  )\n  if (r[0] == null) { fail(\"nobody answered the form in two days\") }\n}\n\nlisten to manual-[:Invocations]-> fire `Decide By Link`\n"
-  },
-  {
-    "chapter": "reviews",
-    "construct": "a form whose answer is typed by a node, its fields read after the await",
-    "source": "\nteam  = connect `@lf/slack` using team_workspace\ncrm   = connect `@lf/attio` using acme_main\nforms = connect `@lf/forms`\n\nnode Booking {\n  Day: <date>\n}\n\nfunction `Book The Follow Up`(go: <manual-[:Invocation]->>) {\n  company = write crm-[:Companies]-> {\n    unique by (FUZZY Name)\n    Name: go.Text\n  }\n\n  form = write forms-[:Forms]-> { Title: \"Pick a day for ${company.Name}\", Fields: Booking }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  write dealflow-[:Messages]-> { Message: \"Pick a day: ${form.Url}\" }\n\n  booking = await form-[:Submissions]->\n  write company-[:Notes]-> {\n    Title:   \"Follow-up booked\"\n    Content: \"Booked for ${booking.Day}.\"\n  }\n}\n\nlisten to manual-[:Invocations]-> fire `Book The Follow Up`\n"
-  },
-  {
-    "chapter": "reviews",
-    "construct": "a named function called with the answer a form returned",
-    "source": "\ncrm   = connect `@lf/attio` using acme_main\nforms = connect `@lf/forms`\n\nnode Booking {\n  Day: <date>\n}\n\nfunction `Book`(c: <crm-[:Companies]->>, day: <date>) {\n  write c-[:Notes]-> { Title: \"Booked\", Content: \"Booked for ${day}.\" }\n}\n\nfunction `Offer`(go: <manual-[:Invocation]->>) {\n  company = write crm-[:Companies]-> { unique by (FUZZY Name), Name: go.Text }\n  form = write forms-[:Forms]-> { Title: \"Pick a day for ${company.Name}\", Fields: Booking }\n  write company-[:Notes]-> { Title: \"Pick a day\", Content: \"${form.Url}\" }\n  booking = await form-[:Submissions]->\n  `Book`(company, booking.Day)\n}\n\nlisten to manual-[:Invocations]-> fire `Offer`\n"
+    "construct": "a named function called with the value of the button a person pressed",
+    "source": "\nteam = connect `@lf/slack` using team_workspace\ncrm  = connect `@lf/attio` using acme_main\n\nfunction `Book`(c: <crm-[:Companies]->>, day: <text>) {\n  write c-[:Notes]-> { Title: \"Booked\", Content: \"Booked for ${day}.\" }\n}\n\nfunction `Offer`(go: <manual-[:Invocation]->>) {\n  company = write crm-[:Companies]-> { unique by (FUZZY Name), Name: go.Text }\n  dealflow = only(team-[ch:Channels WHERE ch.Name == \"dealflow\"]->)\n  if (dealflow == null) { fail(\"no #dealflow channel\") }\n  msg = write dealflow-[:Messages]-> {\n    Message: \"Pick a day for ${company.Name}\"\n    Buttons: [{ Text: \"Monday\", Value: \"monday\" }, { Text: \"Tuesday\", Value: \"tuesday\" }]\n  }\n  press = await msg-[:Interactions]->\n  `Book`(company, only(press-[:Actions]->)?.Value ?? \"monday\")\n}\n\nlisten to manual-[:Invocations]-> fire `Offer`\n"
   },
   {
     "chapter": "patterns",

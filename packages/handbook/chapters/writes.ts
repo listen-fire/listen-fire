@@ -171,7 +171,7 @@ msg = write deals-[:Messages]-> {
 }
 \`\`\`
 
-The run waits for the press on \`msg-[:Interactions]->\` (reviews chapter, \`buttons\`). A link a person opens to answer is a record you write too: a form from \`@lf/forms\`, whose \`Url\` you put in the message (reviews chapter, \`host-links\`).
+The run waits for the press on \`msg-[:Interactions]->\` (reviews chapter, \`buttons\`).
 
 ### multi-parent-writes
 

@@ -1,4 +1,4 @@
-// The compiled artifact. `@lf/forms` is a SOURCE package — `main`/`types` point
+// The compiled artifact. `@lf/system` is a SOURCE package — `main`/`types` point
 // at `index.ts`, which every source-consuming tool here (tsc, ts-node, ts-jest)
 // resolves directly, so there is exactly one copy of the truth while you work.
 //

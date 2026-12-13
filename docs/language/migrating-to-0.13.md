@@ -143,6 +143,8 @@ write ops-[:Messages]-> { Message: "Pick a day: ${booked.url}" }
 
 After, the link is a form from `@lf/forms`. Its fields are a `node` you declare, and the answer arrives on the form's `Submissions`, typed by that node.
 
+The `@lf/forms` module was removed in 0.18. The example below is how 0.13 did it.
+
 ```
 team  = connect `@lf/slack` using team_workspace
 forms = connect `@lf/forms`

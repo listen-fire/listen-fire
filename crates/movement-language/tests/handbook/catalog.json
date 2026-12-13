@@ -6314,7 +6314,7 @@
                 "Id": "Names an arriving message across chats: `<Chat Id>:<Message Id>`, since Telegram numbers a message within its chat. The same on every redelivery.",
                 "Message Id": "The Telegram message id, within its chat.",
                 "Text": "The message text. On an inbound message: the received text (or the media caption; empty for caption-less media). On a send: the message body — required.",
-                "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). To make a tap DO something, write a form from the `@lf/forms` adapter (`form = write forms-[:Forms]-> { Title: …, Fields: … }`), put its `form.Url` on a `url` button, and `await form-[:Submissions]->`: the form also asks for anything a person has to fill in, which Telegram does not capture at tap time. A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Answer\", url: \"${form.Url}\" } ],\n] }",
+                "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Open the report\", url: \"https://example.com/report\" } ],\n] }",
                 "Chat Id": "The id of the chat the message belongs to — the value to send a reply back to, and what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`).",
                 "Chat Type": "private / group / supergroup / channel.",
                 "Sender Id": "The numeric id of the user who sent the message.",
@@ -6448,7 +6448,7 @@
               ],
               "fieldDocs": {
                 "Text": "The message text. On an inbound message: the received text (or the media caption; empty for caption-less media). On a send: the message body — required.",
-                "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). To make a tap DO something, write a form from the `@lf/forms` adapter (`form = write forms-[:Forms]-> { Title: …, Fields: … }`), put its `form.Url` on a `url` button, and `await form-[:Submissions]->`: the form also asks for anything a person has to fill in, which Telegram does not capture at tap time. A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Answer\", url: \"${form.Url}\" } ],\n] }"
+                "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Open the report\", url: \"https://example.com/report\" } ],\n] }"
               }
             }
           },
@@ -6568,7 +6568,7 @@
                 "To": "Inbound: the team's own WhatsApp business number (the message's recipient). On a send: the other party's phone number, derived from the message the write is anchored on (an inbound parent's From, a sent parent's To) — read-only either way.",
                 "Body": "The message text. Empty for media-only messages. At least one of Body / File on a send (the Body captions the file).",
                 "File": "A file to send (image / PDF / audio / video, routed by content type). At least one of Body / File. Send-side only: a received message's media is on its Attachments edge — read `msg-[:Attachments]->.File`.",
-                "Interactive": "WhatsApp's `interactive` object, exactly as the Cloud API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed object surfaces as a loud WhatsApp error at run time, not at save time). Sending this REPLACES a plain-text send: the interactive type carries its own `body.text`, so the message's words go inside `interactive.body.text`, never in `Body` on the same send. Reply buttons: up to 3, each `{ type: \"reply\", reply: { id, title } }` (`title` capped at 20 characters); a reply button's tap reaches no run. To make a tap DO something, write a form from the `@lf/forms` adapter (`form = write forms-[:Forms]-> { Title: …, Fields: … }`), send its `form.Url` on a url button (`type: \"cta_url\"`), and `await form-[:Submissions]->`: the form also asks for anything a person has to fill in, which WhatsApp does not capture at tap time. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ type: \"cta_url\",\n  body: { text: \"Ship the release?\" },\n  action: { name: \"cta_url\", parameters: { display_text: \"Answer\", url: \"${form.Url}\" } } }",
+                "Interactive": "WhatsApp's `interactive` object, exactly as the Cloud API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed object surfaces as a loud WhatsApp error at run time, not at save time). Sending this REPLACES a plain-text send: the interactive type carries its own `body.text`, so the message's words go inside `interactive.body.text`, never in `Body` on the same send. Reply buttons: up to 3, each `{ type: \"reply\", reply: { id, title } }` (`title` capped at 20 characters); a reply button's tap reaches no run. A link goes on a url button (`type: \"cta_url\"`). Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ type: \"cta_url\",\n  body: { text: \"Ship the release?\" },\n  action: { name: \"cta_url\", parameters: { display_text: \"Open the report\", url: \"https://example.com/report\" } } }",
                 "WhatsApp Id": "The sender's WhatsApp account id.",
                 "Profile Name": "The sender's WhatsApp profile display name.",
                 "Timestamp": "When the message was received (ISO-8601), when known."
@@ -6765,7 +6765,7 @@
               "fieldDocs": {
                 "Body": "The message text. Empty for media-only messages. At least one of Body / File on a send (the Body captions the file).",
                 "File": "A file to send (image / PDF / audio / video, routed by content type). At least one of Body / File. Send-side only: a received message's media is on its Attachments edge — read `msg-[:Attachments]->.File`.",
-                "Interactive": "WhatsApp's `interactive` object, exactly as the Cloud API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed object surfaces as a loud WhatsApp error at run time, not at save time). Sending this REPLACES a plain-text send: the interactive type carries its own `body.text`, so the message's words go inside `interactive.body.text`, never in `Body` on the same send. Reply buttons: up to 3, each `{ type: \"reply\", reply: { id, title } }` (`title` capped at 20 characters); a reply button's tap reaches no run. To make a tap DO something, write a form from the `@lf/forms` adapter (`form = write forms-[:Forms]-> { Title: …, Fields: … }`), send its `form.Url` on a url button (`type: \"cta_url\"`), and `await form-[:Submissions]->`: the form also asks for anything a person has to fill in, which WhatsApp does not capture at tap time. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ type: \"cta_url\",\n  body: { text: \"Ship the release?\" },\n  action: { name: \"cta_url\", parameters: { display_text: \"Answer\", url: \"${form.Url}\" } } }"
+                "Interactive": "WhatsApp's `interactive` object, exactly as the Cloud API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed object surfaces as a loud WhatsApp error at run time, not at save time). Sending this REPLACES a plain-text send: the interactive type carries its own `body.text`, so the message's words go inside `interactive.body.text`, never in `Body` on the same send. Reply buttons: up to 3, each `{ type: \"reply\", reply: { id, title } }` (`title` capped at 20 characters); a reply button's tap reaches no run. A link goes on a url button (`type: \"cta_url\"`). Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ type: \"cta_url\",\n  body: { text: \"Ship the release?\" },\n  action: { name: \"cta_url\", parameters: { display_text: \"Open the report\", url: \"https://example.com/report\" } } }"
               }
             },
             "Reaction": {
@@ -7447,68 +7447,6 @@
                 "Name"
               ],
               "uniquenessAuthorable": false
-            }
-          },
-          "supportsInPlaceUpdate": true
-        }
-      }
-    },
-    "forms": {
-      "canFire": true,
-      "constructionArgs": [],
-      "description": "A form at a link, answered once. A write makes it; the node the write names in Fields says what it asks, and its answer lands on the form’s Submissions, typed by that node.",
-      "schemaShape": "introspected",
-      "package": "@lf/forms",
-      "schemas": {
-        "": {
-          "positions": {
-            "Submission": {
-              "properties": {
-                "Id": "text"
-              },
-              "edges": {},
-              "description": "An answer to a form: the fields of the node the form asked for, and its Id.",
-              "fieldDocs": {
-                "Id": "The answer’s id: a form takes one, so its form’s."
-              }
-            }
-          },
-          "collections": {
-            "Forms": {
-              "target": "Form"
-            }
-          },
-          "writableRoots": {
-            "Form": {
-              "fields": {
-                "Title": "text",
-                "Fields": "json"
-              },
-              "resultShape": {
-                "externalId": "text",
-                "url": "text",
-                "Url": "text",
-                "Title": "text",
-                "Fields": "json"
-              },
-              "edges": {
-                "Submissions": {
-                  "target": "Submission",
-                  "readable": false,
-                  "listenable": true,
-                  "identity": "Id",
-                  "answerShapeFrom": "Fields",
-                  "description": "The form’s one answer, with the fields of the node the write named."
-                }
-              },
-              "requiredFields": [
-                "Title",
-                "Fields"
-              ],
-              "fieldDocs": {
-                "Title": "What the form asks, shown above its fields.",
-                "Fields": "The node the form asks for (`Fields: Refund`): its fields are the form’s, and its submissions have them."
-              }
             }
           },
           "supportsInPlaceUpdate": true

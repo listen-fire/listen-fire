@@ -8,7 +8,6 @@ import { AFFINITY_MANIFEST } from '../../../modules/affinity/manifest';
 import { AIRTABLE_MANIFEST } from '../../../modules/airtable/manifest';
 import { DEALROOM_MANIFEST } from '../../../modules/dealroom/manifest';
 import { EVERTRACE_MANIFEST } from '../../../modules/evertrace/manifest';
-import { FORMS_MANIFEST } from '../../../modules/forms/manifest';
 import { GITHUB_MANIFEST } from '../../../modules/github/manifest';
 import { GMAIL_MANIFEST } from '../../../modules/gmail/manifest';
 import { MCP_MANIFEST } from '../../../modules/mcp/manifest';
@@ -24,7 +23,6 @@ export const MODULES: Record<string, AdapterManifest> = {
   airtable: AIRTABLE_MANIFEST,
   dealroom: DEALROOM_MANIFEST,
   evertrace: EVERTRACE_MANIFEST,
-  forms: FORMS_MANIFEST,
   github: GITHUB_MANIFEST,
   gmail: GMAIL_MANIFEST,
   mcp: MCP_MANIFEST,

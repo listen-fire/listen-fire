@@ -204,7 +204,6 @@ r = race(
 if (r[0] == "pursue") { … }
 if (r[0] == null && r[1] == null) { … }        # nobody answered: the safe default path
 
-form = write forms-[:Forms]-> { Title: "Approve?", Fields: Refund }   # form.Url; its Submissions answer, typed by Refund
 q = write asks-[:Check]-> { Prompt: "Pursue this?" }                 # q.Url; its Response answers, Answer a boolean
 both = all(f, g)                                                     # all at once, one slot per function
 await until(() => { refresh co; return co.Stage == "Won" }, { every: 1h })   # re-check a condition on a cadence

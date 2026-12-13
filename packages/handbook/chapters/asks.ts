@@ -5,7 +5,7 @@ export const asks: Chapter = {
   title: 'Reviews — waiting on a person or a system',
   content: `## Reviews — waiting on a person or a system
 
-A run can wait for something outside it: a press on a button, a form someone fills in, a reply in a thread, a question answered. Each answer **arrives on an edge** of a record the run holds — a message's \`Interactions\`, a form's \`Submissions\`, a thread's \`Replies\`. Write the record, then \`await\` that edge: the run parks, holding nothing open, and resumes where it left off with the answer bound and every other binding it had — minutes or days later.
+A run can wait for something outside it: a press on a button, a reply in a thread, a question answered. Each answer **arrives on an edge** of a record the run holds — a message's \`Interactions\`, a thread's \`Replies\`. Write the record, then \`await\` that edge: the run parks, holding nothing open, and resumes where it left off with the answer bound and every other binding it had — minutes or days later.
 
 Reach for one only when a *judgement* is genuinely needed. A value you can compute, extract, or default with a \`?:\` set-if-empty field is not one.
 
@@ -38,7 +38,7 @@ if (r[0] == null) {
 - The wait opens just before the write runs, so an answer that comes while the write is still finishing counts.
 - **Give every wait a timeout.** Put it in a \`race\` with a \`sleep\`, as here. An answer that never comes otherwise leaves the run parked for good.
 - What \`await\` binds is always there, so nothing after it needs a \`== null\` test (a record deleted while the run waits: \`deleted-records\`).
-- Only an edge whose system announces what arrives on it can be awaited: a message's \`Interactions\` and \`Replies\`, a form's \`Submissions\`, a question's \`Response\`. Each system's chapter says which of its edges announce. Awaiting any other edge is refused when you save, with the read or the \`await until\` to write instead.
+- Only an edge whose system announces what arrives on it can be awaited: a message's \`Interactions\` and \`Replies\`, a question's \`Response\`. Each system's chapter says which of its edges announce. Awaiting any other edge is refused when you save, with the read or the \`await until\` to write instead.
 
 ### await-and-await-new
 
@@ -46,7 +46,7 @@ if (r[0] == null) {
 - \`await new x-[:Replies]->\` takes only the first to arrive after \`x\` entered the run: when it was written (just before the write), read, or handed in as a parameter.
 - The record that started the run, and each record its arrival brought with it (a change brings its deal), entered at delivery. So a change of that deal in the same delivery counts; the change that started the run never does.
 - A record the run walks to that the arrival did not bring (the deal's company) enters at the walk: only what arrives after that counts.
-- On an edge that only announces — a press, a form's answer — the two are the same: nothing is there before it arrives.
+- On an edge that only announces — a press, a question's answer — the two are the same: nothing is there before it arrives.
 - On an edge whose system keeps no order, plain \`await\` is refused when you save, because there is no "first already there": write \`await new\`.
 - A \`WHERE\` on the hop says which arrival counts.
 - Two plain \`await\`s on the same record's edge share one wait, and both bind the same first match.
@@ -97,45 +97,11 @@ if (r[0] == "approve") { … }
 
 ### host-links
 
-A link a person opens to answer is a form from \`@lf/forms\`. Reach for one when the person is outside every system the automation uses, or when the answer has several typed fields. Its fields are a \`node\` you declare, and the answer is typed by it.
-
-\`\`\`
-forms = connect \`@lf/forms\`
-
-node Refund {
-  Approve: <boolean>
-  Note: <text | null>
-}
-
-function \`Refund Check\`(go: <manual-[:Invocation]->>) {
-  form = write forms-[:Forms]-> { Title: "Approve the refund for \${go.Text}?", Fields: Refund }
-  write ops-[:Messages]-> { Message: "Approve or decline: \${form.Url}" }
-
-  r = race(
-    () => {
-      answer = await form-[:Submissions]->
-      if (answer.Approve) {
-        write ops-[:Messages]-> { Message: "Refund approved. \${answer.Note ?? ""}" }
-      }
-      return answer.Approve
-    },
-    () => { await sleep(2d) },
-  )
-  if (r[0] == null) { fail("nobody answered the refund form in two days") }
-}
-\`\`\`
-
-- \`form.Url\` is the link. Send it wherever the person will see it: a channel, an email, a text message.
-- The link is served at the host's public address (under \`listen-fire\`, \`lf.yaml\`'s \`publicUrl\`). A browser gets the form; a program fetching it as JSON gets the fields it must send.
-- \`answer.Approve\` is a boolean and \`answer.Note\` is text or null, because \`Fields\` named \`Refund\`. Reading a field the node does not declare is refused when you save.
-- \`Fields\` names a declared \`node\`: a record built in place is refused.
-- The node may not declare a field every answer already has, such as \`Id\`: that is refused when you save.
-- A form takes one answer; a different second one is turned away. It never expires, so the race's \`sleep\` is its deadline.
-- A form is written, never listed: only the run that wrote it holds the link.
+A link a person opens to answer, with typed fields, is a page served by a module of your own: write a module that serves it (docs/writing-a-module.md).
 
 ### questions
 
-A question gives what buttons and a form do not: a page that renders the right control for whoever opens it, and an entry in that person's queue of things to decide. Connect its package, \`@lf/ask\`, and write one along a **family** edge, which is the kind of question and fixes the type of the answer.
+A question gives what buttons do not: a page that renders the right control for whoever opens it, and an entry in that person's queue of things to decide. Connect its package, \`@lf/ask\`, and write one along a **family** edge, which is the kind of question and fixes the type of the answer.
 
 Every family takes \`Prompt\` (the question) and an optional \`Detail\` (a longer explanation shown under it), plus the parameters below.
 
@@ -199,7 +165,7 @@ The answer names the record; the lookup after it keys on that name.
 
 A record deleted while a run waits on it leaves the wait waiting; race every wait on a person or a system with a \`sleep\`.
 
-When the record a wait hangs off is deleted — the message, the form, the question — nothing more arrives on it, and many systems cannot say it went. So the wait never ends: what follows the \`await\` never runs, and the run stays parked.
+When the record a wait hangs off is deleted — the message, the question — nothing more arrives on it, and many systems cannot say it went. So the wait never ends: what follows the \`await\` never runs, and the run stays parked.
 
 - In a \`race\` arm, the arm never settles, so the \`sleep\` beside it takes the race.
 - In an \`all\` arm or a \`map\` member, the \`all\` or the \`map\` never finishes.
@@ -253,7 +219,7 @@ if (r[0] == null) {
 
   \`(…) => { … }\` is a **closure**: a body written where it stands and run later, holding everything in scope at the point you wrote it. The run resumes the moment the closure returns true. \`refresh\` re-reads a handle so each check sees the record as it is now; a condition that needs no refresh can be a plain boolean expression instead. A condition takes no parameters and may only read — a write or an \`await\` inside one is refused, as is a cadence under a minute.
 
-- Which of the two you write is the edge's to decide, and you are told when you save. Where the system announces what lands — a press, a reply, a form's answer — \`await\` the edge: the run sleeps and is woken the moment it arrives. Where nothing announces it, \`until\` with an \`every:\` is the form, because someone has to say how often to look.
+- Which of the two you write is the edge's to decide, and you are told when you save. Where the system announces what lands — a press, a reply, a question's answer — \`await\` the edge: the run sleeps and is woken the moment it arrives. Where nothing announces it, \`until\` with an \`every:\` is the form, because someone has to say how often to look.
 
 ### several-at-once
 
@@ -322,7 +288,7 @@ if (r[0] == true) { … }
 
 ### how-long-a-wait-lives
 
-What a person can act on lives as long as its system keeps it: a message's buttons, a form's link. The run waits only while it is parked on them: once its race settles or the run ends, a later press or answer wakes nothing, though a form answered then still records its answer. Something that must react at any time, forever, is a listen (\`buttons\`).
+What a person can act on lives as long as its system keeps it: a message's buttons, a question's link. The run waits only while it is parked on them: once its race settles or the run ends, a later press or answer wakes nothing, though a form answered then still records its answer. Something that must react at any time, forever, is a listen (\`buttons\`).
 
 ### a-waiting-run-is-checked-when-it-resumes
 
@@ -965,94 +931,26 @@ listen to manual-[:Invocations]-> fire \`Pick The Company\`
 `,
     },
     {
-      construct: 'a host link: a form from @lf/forms, its Url sent, its typed submission raced against a sleep',
+      construct: 'a named function called with the value of the button a person pressed',
       status: 'runs',
       probe: `
-team  = connect \`@lf/slack\` using team_workspace
-forms = connect \`@lf/forms\`
+team = connect \`@lf/slack\` using team_workspace
+crm  = connect \`@lf/attio\` using acme_main
 
-node Decision {
-  Pursue: <boolean>
-  Note: <text | null>
-}
-
-function \`Decide By Link\`(go: <manual-[:Invocation]->>) {
-  dealflow = only(team-[ch:Channels WHERE ch.Name == "dealflow"]->)
-  if (dealflow == null) { fail("no #dealflow channel") }
-
-  form = write forms-[:Forms]-> { Title: "Pursue this company?", Fields: Decision }
-  write dealflow-[:Messages]-> { Message: "Pursue it? Answer here: \${form.Url}" }
-
-  r = race(
-    () => {
-      answer = await form-[:Submissions]->
-      if (answer.Pursue) {
-        write dealflow-[:Messages]-> { Message: "Pursuing. \${answer.Note ?? ""}" }
-      }
-      return answer.Pursue
-    },
-    () => { await sleep(2d) },
-  )
-  if (r[0] == null) { fail("nobody answered the form in two days") }
-}
-
-listen to manual-[:Invocations]-> fire \`Decide By Link\`
-`,
-    },
-    {
-      construct: 'a form whose answer is typed by a node, its fields read after the await',
-      status: 'runs',
-      probe: `
-team  = connect \`@lf/slack\` using team_workspace
-crm   = connect \`@lf/attio\` using acme_main
-forms = connect \`@lf/forms\`
-
-node Booking {
-  Day: <date>
-}
-
-function \`Book The Follow Up\`(go: <manual-[:Invocation]->>) {
-  company = write crm-[:Companies]-> {
-    unique by (FUZZY Name)
-    Name: go.Text
-  }
-
-  form = write forms-[:Forms]-> { Title: "Pick a day for \${company.Name}", Fields: Booking }
-  dealflow = only(team-[ch:Channels WHERE ch.Name == "dealflow"]->)
-  if (dealflow == null) { fail("no #dealflow channel") }
-  write dealflow-[:Messages]-> { Message: "Pick a day: \${form.Url}" }
-
-  booking = await form-[:Submissions]->
-  write company-[:Notes]-> {
-    Title:   "Follow-up booked"
-    Content: "Booked for \${booking.Day}."
-  }
-}
-
-listen to manual-[:Invocations]-> fire \`Book The Follow Up\`
-`,
-    },
-    {
-      construct: 'a named function called with the answer a form returned',
-      status: 'runs',
-      probe: `
-crm   = connect \`@lf/attio\` using acme_main
-forms = connect \`@lf/forms\`
-
-node Booking {
-  Day: <date>
-}
-
-function \`Book\`(c: <crm-[:Companies]->>, day: <date>) {
+function \`Book\`(c: <crm-[:Companies]->>, day: <text>) {
   write c-[:Notes]-> { Title: "Booked", Content: "Booked for \${day}." }
 }
 
 function \`Offer\`(go: <manual-[:Invocation]->>) {
   company = write crm-[:Companies]-> { unique by (FUZZY Name), Name: go.Text }
-  form = write forms-[:Forms]-> { Title: "Pick a day for \${company.Name}", Fields: Booking }
-  write company-[:Notes]-> { Title: "Pick a day", Content: "\${form.Url}" }
-  booking = await form-[:Submissions]->
-  \`Book\`(company, booking.Day)
+  dealflow = only(team-[ch:Channels WHERE ch.Name == "dealflow"]->)
+  if (dealflow == null) { fail("no #dealflow channel") }
+  msg = write dealflow-[:Messages]-> {
+    Message: "Pick a day for \${company.Name}"
+    Buttons: [{ Text: "Monday", Value: "monday" }, { Text: "Tuesday", Value: "tuesday" }]
+  }
+  press = await msg-[:Interactions]->
+  \`Book\`(company, only(press-[:Actions]->)?.Value ?? "monday")
 }
 
 listen to manual-[:Invocations]-> fire \`Offer\`

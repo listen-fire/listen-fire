@@ -94,19 +94,9 @@ export const CONTROL_FORMS: readonly ControlForm[] = [
     anchor: 'front#runs',
   },
   {
-    name: 'form',
-    signature: 'form = write forms-[:Forms]-> { Title: text, Fields: <Node> } → { Url }; await form-[:Submissions]-> → one answer typed by the node',
-    purpose: 'get typed answers from a person at a link, and wait for what they submit',
-    example: {
-      program:
-        'forms = connect `@lf/forms`\nnode Decision {\n  Pursue: <boolean>\n}\nfunction `Ask`(m: <inbox-[:Emails]->>) {\n  form = write forms-[:Forms]-> { Title: "Pursue ${m.Subject}?", Fields: Decision }\n  ops = only(chat-[c:Channels WHERE c.Name == "ops"]->)\n  if (ops == null) { fail("no #ops channel") }\n  write ops-[:Messages]-> { Message: "Answer at ${form.Url}" }\n  r = race(\n    () => {\n      answer = await form-[:Submissions]->\n      return answer.Pursue\n    },\n    () => { await sleep(2d) },\n  )\n  if (r[0] == true) { write crm-[:Companies]-> { unique by (Name), Name: m.Subject } }\n}',
-    },
-    anchor: 'reviews#host-links',
-  },
-  {
     name: 'await',
     signature: 'x = await rec-[:Edge]-> (one already there, or the first to arrive)  |  x = await new rec-[:Edge]-> (only one arriving from now)',
-    purpose: 'wait for one record on an edge its system announces: a press on a button, a reply in a thread, a form\'s answer',
+    purpose: 'wait for one record on an edge its system announces: a press on a button, a reply in a thread, a question\'s answer',
     example: {
       body: 'ops = only(chat-[c:Channels WHERE c.Name == "ops"]->)\nif (ops == null) { fail("no #ops channel") }\nmsg = write ops-[:Messages]-> { Message: "Who can take ${m.Subject}?" }\nr = race(\n  () => {\n    reply = await msg-[:Replies]->\n    return reply.Message\n  },\n  () => { await sleep(1d) },\n)\ntaker = r[0] ?? "nobody"',
     },

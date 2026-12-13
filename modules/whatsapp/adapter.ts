@@ -310,15 +310,12 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
               '`body.text`, so the message\'s words go inside `interactive.body.text`, ' +
               'never in `Body` on the same send. Reply buttons: up to 3, each ' +
               '`{ type: "reply", reply: { id, title } }` (`title` capped at 20 characters); ' +
-              'a reply button\'s tap reaches no run. To make a tap DO something, write a ' +
-              'form from the `@lf/forms` adapter (`form = write forms-[:Forms]-> { Title: …, ' +
-              'Fields: … }`), send its `form.Url` on a url button (`type: "cta_url"`), and ' +
-              '`await form-[:Submissions]->`: the form also asks for anything a person has to ' +
-              'fill in, which WhatsApp does not capture at tap time. Build strings with ' +
+              'a reply button\'s tap reaches no run. A link goes ' +
+              'on a url button (`type: "cta_url"`). Build strings with ' +
               '"${…}" interpolation (never `+`, which is numeric addition). Example:\n' +
               '{ type: "cta_url",\n' +
               '  body: { text: "Ship the release?" },\n' +
-              '  action: { name: "cta_url", parameters: { display_text: "Answer", url: "${form.Url}" } } }',
+              '  action: { name: "cta_url", parameters: { display_text: "Open the report", url: "https://example.com/report" } } }',
           },
           { fieldId: 'waId', displayName: 'WhatsApp Id', kind: 'string', writable: false, required: false, description: 'The sender\'s WhatsApp account id.' },
           { fieldId: 'profileName', displayName: 'Profile Name', kind: 'string', writable: false, required: false, description: 'The sender\'s WhatsApp profile display name.' },
