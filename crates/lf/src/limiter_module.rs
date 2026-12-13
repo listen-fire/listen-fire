@@ -31,8 +31,10 @@ impl ModuleLimiter {
         Ok(ModuleLimiter::limiting(SlotClient::start("limiter", name, process, settings)?, crate::role_contract::LIMITER.call_deadline))
     }
 
+    /// `limiter.release` is asked even while the module is being left alone after a silence: a
+    /// permit not released stays held until it lapses (limiter::HOLD_MS), filling its bucket.
     fn limiting(client: SlotClient, within: std::time::Duration) -> SlotClient {
-        client.answering_within(within)
+        client.answering_within(within).always_asking(&["limiter.release"])
     }
 
     /// The module, opened at once (`listen-fire connect` checks it answers).
@@ -229,5 +231,19 @@ mod tests {
         assert!(limiter.acquire(&request).unwrap_err().contains("not ready"));
         assert_eq!(limiter.acquire(&request), Ok(Grant::Granted { permit: "p1".into() }));
         assert_eq!(*opens.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_release_is_sent_after_a_call_went_unanswered_and_another_method_is_not() {
+        let (url, asked) = limiter_serving(|method| match method {
+            "limiter.acquire" => None,
+            _ => Some(Ok(Js::from(Obj::new()))),
+        });
+        let limiter = ModuleLimiter::reach(client_at(url, Duration::from_millis(300)));
+        let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+        assert!(limiter.acquire(&request).unwrap_err().contains("did not answer within"));
+        assert!(limiter.throttle("k", 0).unwrap_err().contains("so it was not asked"));
+        assert_eq!(limiter.release("p1"), Ok(()));
+        assert_eq!(*asked.lock().unwrap(), ["limiter.open", "limiter.acquire", "limiter.release"]);
     }
 }
