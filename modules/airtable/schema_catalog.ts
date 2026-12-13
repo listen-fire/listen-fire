@@ -482,6 +482,11 @@ function refuseReservedReferenceNames(tableName: string, references: readonly Sc
   );
 }
 
+/** A workspace's bases and a base's tables number in the tens, so a hundred
+ *  is a safe rough size. A table's rows vary too much from table to table to
+ *  state one. */
+const AIRTABLE_FEW = 100;
+
 /**
  * The root's `Bases`: every base the connection can see, each a member
  * narrowed by `Name` or `Id` (`at-[b:Bases WHERE b.Name == "Finance"]->`).
@@ -496,6 +501,7 @@ export function basesEntryPoint(): SchemaEntryPoint {
     // You traverse a base; you never create one from a movement.
     writable: false,
     readable: true,
+    expectedRecords: AIRTABLE_FEW,
     membersChange: { relistEverySeconds: AIRTABLE_BASES_RELIST_SECONDS },
   };
 }
@@ -513,6 +519,7 @@ export function tablesEntryPoint(): SchemaEntryPoint {
     collectionName: AIRTABLE_TABLES_EDGE,
     writable: false,
     readable: true,
+    expectedRecords: AIRTABLE_FEW,
     ...TABLES_LISTENING,
     delivery: 'connection',
   };
