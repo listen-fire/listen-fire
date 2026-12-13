@@ -69,7 +69,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_argument_that_starts_with_at_is_a_name_and_any_other_is_a_folder() {
+    fn an_argument_the_name_parser_reads_is_a_name_and_any_other_is_a_folder() {
         assert_eq!(given("@lf/airtable"), Given::Name("@lf/airtable"));
         assert_eq!(given("@acme/weather"), Given::Name("@acme/weather"));
         assert_eq!(given("./weather"), Given::Folder(Path::new("./weather")));

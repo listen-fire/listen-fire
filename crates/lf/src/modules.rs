@@ -335,6 +335,7 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
         Some(external) => (external.clone(), None),
         None => {
             if crate::externals::bundled_module(&project.root, reference).is_none() {
+                crate::connect::named_module_part(project, reference, "modules show")?;
                 return Err(format!("no module \"{reference}\" is installed here or bundled with this listen-fire; listen-fire modules lists them"));
             }
             let (external, scratch) = scratch_external(reference)?;
@@ -578,7 +579,7 @@ fn needs_of(running: &RunningExternal) -> Vec<String> {
 /// What `modules show <argument>` was given.
 #[derive(Debug, PartialEq)]
 pub enum Showing<'a> {
-    /// Starts with `@`, or is a written role form (`limiter=@lf/postgres`): a module's name.
+    /// What the module name parser reads: `@scope/name`, or a written role form (`limiter=@lf/postgres`).
     Name(&'a str),
     /// Holds a path separator, is `.` or `..`, or is absolute: a module's folder, whatever a project holds.
     Path(&'a std::path::Path),
@@ -589,7 +590,7 @@ pub enum Showing<'a> {
 
 pub fn showing(argument: &str) -> Showing<'_> {
     let path = std::path::Path::new(argument);
-    if argument.starts_with('@') || crate::module_name::ModuleName::parse(argument).is_ok() {
+    if crate::module_name::ModuleName::parse(argument).is_ok() {
         Showing::Name(argument)
     } else if path.is_absolute() || argument.contains(std::path::is_separator) || argument == "." || argument == ".." {
         Showing::Path(path)
@@ -882,13 +883,13 @@ mod tests {
 
     #[test]
     fn show_reads_an_at_name_as_a_name_a_path_as_a_folder_and_a_bare_word_as_either() {
-        for name in ["@acme/weather", "@lf/airtable", "@a"] {
+        for name in ["@acme/weather", "@lf/airtable"] {
             assert_eq!(showing(name), Showing::Name(name));
         }
         for path in ["./weather", "../weather", "modules/weather", "weather/", "/work/weather", "/work/@acme/weather", ".", ".."] {
             assert_eq!(showing(path), Showing::Path(Path::new(path)));
         }
-        for word in ["weather", "airtable", "kit-fixture", ".hidden"] {
+        for word in ["weather", "airtable", "kit-fixture", ".hidden", "@a"] {
             assert_eq!(showing(word), Showing::Word(word));
         }
     }

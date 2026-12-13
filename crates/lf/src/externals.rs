@@ -1550,8 +1550,14 @@ impl KitTold {
 /// bundle, or None when this install has no such module (the name then goes
 /// to serve-module as written, so a project's own node_modules still works).
 pub fn release_module(module: &str) -> Option<String> {
-    let name = module.strip_prefix("@lf/")?;
-    let folder = bundled_modules_root()?.join(name);
+    release_module_in(&bundled_modules_root()?, module)
+}
+
+/// Only one name part may follow `@lf/`: this answer decides that a module shares the Node host, so
+/// `..`, `.` or a nested path must never reach a folder outside the bundle.
+fn release_module_in(root: &Path, module: &str) -> Option<String> {
+    let name = module.strip_prefix("@lf/").filter(|name| crate::module_name::is_name_part(name))?;
+    let folder = root.join(name);
     folder.is_dir().then(|| folder.display().to_string())
 }
 
@@ -1917,6 +1923,31 @@ pub(crate) mod tests {
         assert!(!shares_host(&attio, &ServedFrom::KitFolder("/kit/x".to_string())));
         assert!(!shares_host(&words, &ServedFrom::AsWritten("./words.ts".to_string())));
         assert!(!words.marked_trusted() && marked.marked_trusted());
+    }
+
+    #[test]
+    fn only_a_single_name_part_after_the_scope_is_a_folder_of_the_release() {
+        let base = std::env::temp_dir().join(format!("lf-release-module-{}", uuid::Uuid::new_v4()));
+        let root = base.join("modules");
+        for folder in [root.join("attio"), root.join("a/b"), base.join("x")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        assert_eq!(release_module_in(&root, "@lf/attio"), Some(root.join("attio").display().to_string()));
+        for written in ["@lf/../x", "@lf/a/b", "@lf/.", "@lf/", "@lf/..", "@lf/attio/.."] {
+            assert_eq!(release_module_in(&root, written), None, "{written}");
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_module_written_with_dots_after_the_scope_is_served_as_written_and_never_shares_the_host() {
+        let attio = installed("attio", Declared { kind: "adapter", module: Some("@lf/attio") }).manifest;
+        let project_root = std::env::temp_dir();
+        for written in ["@lf/..", "@lf/.", "@lf/../x"] {
+            let from = served_from(&project_root, written);
+            assert_eq!(from, ServedFrom::AsWritten(written.to_string()));
+            assert!(!shares_host(&attio, &from), "{written}");
+        }
     }
 
     #[test]

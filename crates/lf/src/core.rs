@@ -351,7 +351,7 @@ impl CoreChoice {
                 if let Some(name) = installed_as_role {
                     return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(name, Doing::Run)));
                 }
-                return Err(format!("{at}: core.{slot_name}: {}", not_found(slot, module_name, as_role.as_ref())));
+                return Err(format!("{at}: core.{slot_name}: {}", not_found(Missing { slot, value: module_name, installed_as: as_role.as_ref() })));
             };
             if module.slot != slot {
                 return Err(format!("{at}: core.{slot_name}: {module_name} fills the {} slot, not {slot_name}", module.slot.name()));
@@ -374,9 +374,17 @@ impl CoreChoice {
     }
 }
 
-/// What a name asked for under `slot` is told when nothing of that name fills it. `installed_as` is the
-/// written form the lock was searched for, when the name is a module name.
-pub fn not_found(slot: Slot, value: &str, installed_as: Option<&ModuleName>) -> String {
+/// A name asked for under a role that nothing of that name fills.
+pub struct Missing<'a> {
+    pub slot: Slot,
+    pub value: &'a str,
+    /// The written form the lock was searched for, when the name is a module name.
+    pub installed_as: Option<&'a ModuleName>,
+}
+
+/// What a name asked for under a role is told when nothing of that name fills it.
+pub fn not_found(missing: Missing<'_>) -> String {
+    let Missing { slot, value, installed_as } = missing;
     match slot {
         Slot::Browser => format!(
             "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no browser in, so the slot takes a browser module (a process or a remote url) or stays empty"
@@ -598,11 +606,11 @@ mod tests {
     #[test]
     fn a_part_that_is_not_found_under_its_role_says_where_it_looked() {
         assert_eq!(
-            not_found(Slot::Store, "@builtin/nothing", None),
+            not_found(Missing { slot: Slot::Store, value: "@builtin/nothing", installed_as: None }),
             "\"@builtin/nothing\" is not built in (the built in store parts: @builtin/sqlite, @builtin/postgres), and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: @builtin/nothing`"
         );
         let installed = ModuleName::parse("store=@lf/pg").unwrap();
-        assert!(not_found(Slot::Store, "@lf/pg", Some(&installed)).contains("), not installed as store=@lf/pg, and not a folder"));
+        assert!(not_found(Missing { slot: Slot::Store, value: "@lf/pg", installed_as: Some(&installed) }).contains("), not installed as store=@lf/pg, and not a folder"));
     }
 
     #[test]

@@ -223,3 +223,40 @@ test('modules show of a built in part is its summary under the written form', as
   assert.match(shown.out, /^models=@builtin\/anthropic \(models slot\)$/m);
   assert.match(shown.out, /setting: api_key \(secret\)/);
 });
+
+const POSTGRES_NEEDS_ROLE = (command: string) =>
+  `@builtin/postgres is built into listen-fire and fills the store role, so it is written store=@builtin/postgres: listen-fire ${command} store=@builtin/postgres`;
+const POSTGRES_RETIRED = (command: string) =>
+  `@lf/postgres-store was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: listen-fire ${command} store=@builtin/postgres (BUILTIN_NAME_RETIRED)`;
+
+test('credential add of a built in part without its role, or by its old name, is told the same as connect', async () => {
+  const dir = project();
+  const bare = await lf(dir, ['credential', 'add', '--module', '@builtin/postgres', 'k1']).done;
+  assert.notEqual(bare.code, 0, bare.out);
+  assert.ok(bare.out.includes(POSTGRES_NEEDS_ROLE('connect')), bare.out);
+
+  const old = await lf(dir, ['credential', 'add', '--module', '@lf/postgres-store', 'k1']).done;
+  assert.notEqual(old.code, 0, old.out);
+  assert.ok(old.out.includes(POSTGRES_RETIRED('connect')), old.out);
+});
+
+test('an installed adapter that is really named like an old built in part is not refused as one', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'externals/anthropic'));
+  writeFileSync(join(dir, 'externals/anthropic/lf-external.yaml'), 'name: "@lf/anthropic"\nkind: adapter\ncommand: [node, serve.mjs]\n');
+  const added = await lf(dir, ['credential', 'add', '--module', '@lf/anthropic', 'k1']).done;
+  assert.ok(!added.out.includes('BUILTIN_NAME_RETIRED'), added.out);
+  const shown = await lf(dir, ['modules', 'show', '@lf/anthropic']).done;
+  assert.ok(!shown.out.includes('BUILTIN_NAME_RETIRED'), shown.out);
+});
+
+test('modules show of a built in part without its role, or by its old name, says how the part is written now', async () => {
+  const dir = project();
+  const bare = await lf(dir, ['modules', 'show', '@builtin/postgres']).done;
+  assert.notEqual(bare.code, 0, bare.out);
+  assert.ok(bare.out.includes(POSTGRES_NEEDS_ROLE('modules show')), bare.out);
+
+  const old = await lf(dir, ['modules', 'show', '@lf/postgres-store']).done;
+  assert.notEqual(old.code, 0, old.out);
+  assert.ok(old.out.includes(POSTGRES_RETIRED('modules show')), old.out);
+});

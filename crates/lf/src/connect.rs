@@ -125,8 +125,7 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
             },
         });
     }
-    for held in crate::installed::installed_modules(&project.root)?.iter().filter(|held| held.module.role.is_some()) {
-        let role = held.module.role.map_or("", |role| role.name());
+    for (held, role) in crate::installed::installed_modules(&project.root)?.iter().filter_map(|held| Some((held, held.module.role?.name()))) {
         modules.push(KnownModule {
             line: format!("{}  installed {role} module; this release of listen-fire cannot run it yet", held.name),
             facts: obj! { "name" => Js::str(&held.name), "kind" => Js::str("role module"), "role" => Js::str(role), "state" => Js::str("installed") },
@@ -367,7 +366,7 @@ impl<'p> Interview<'p> {
 
 pub async fn connect_module(project: &Project, reference: &str, prompter: &mut Prompter, options: &ConnectOptions<'_>) -> Result<(), EntryError> {
     let mut interview = Interview::new(prompter, options.yes);
-    if let Some(module) = named_module_part(project, reference)? {
+    if let Some(module) = named_module_part(project, reference, "connect")? {
         return connect_core(project, &module, &mut interview, options).await;
     }
     if let Some(module) = crate::externals::core_modules_in(&project.externals_dir)?.into_iter().find(|m| m.name == reference) {
@@ -401,20 +400,21 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
 /// The part a written name asks for, when it asks for one: a built in part by `role=@builtin/name`.
 /// A name that fills a role but is no built in part, a built in part named without its role, and a
 /// built in part's name from before 0.18 are told what they are called now, never connected.
-fn named_module_part(project: &Project, reference: &str) -> Result<Option<crate::core::CoreModule>, String> {
+/// `command` is the command the refusal tells the person to run with the written name.
+pub(crate) fn named_module_part(project: &Project, reference: &str, command: &str) -> Result<Option<crate::core::CoreModule>, String> {
     use crate::module_name::ModuleName;
     if let Ok(name) = ModuleName::parse(reference) {
         match (name.role, name.is_builtin()) {
             (Some(role), true) => {
                 return match crate::core::builtin(role, &name.name()) {
                     Some(part) => Ok(Some(part.clone())),
-                    None => Err(crate::core::not_found(role, &name.name(), None)),
+                    None => Err(crate::core::not_found(crate::core::Missing { slot: role, value: &name.name(), installed_as: None })),
                 };
             }
             (Some(_), false) => return Err(not_a_part(project, &name)?),
             (None, true) => {
                 return Err(match crate::core::builtin_in_any_role(&name.name()) {
-                    Some(part) => part.needs_role("connect"),
+                    Some(part) => part.needs_role(command),
                     None => format!("{} is not built into listen-fire (the built in parts: {})", name.name(), built_in_written().join(", ")),
                 });
             }
@@ -422,7 +422,7 @@ fn named_module_part(project: &Project, reference: &str) -> Result<Option<crate:
         }
     }
     match crate::core::retired(reference) {
-        Some(old) if find_external(project, reference)?.is_none() => Err(old.in_command("connect")),
+        Some(old) if find_external(project, reference)?.is_none() => Err(old.in_command(command)),
         Some(_) | None => Ok(None),
     }
 }

@@ -72,11 +72,13 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
         let written = name.written();
         return Err(match crate::core::builtin_written(&written) {
             Some(_) => format!("{written} is built into listen-fire and takes no user credential: listen-fire connect {written} sets it up"),
-            None if name.is_builtin() => crate::core::not_found(role, &name.name(), None),
+            None if name.is_builtin() => crate::core::not_found(crate::core::Missing { slot: role, value: &name.name(), installed_as: None }),
             None => crate::connect::not_a_part(project, &name)?,
         }
         .into());
     }
+    // A built in part takes no user credential; its next step is `connect`, which tells what the name was or is.
+    crate::connect::named_module_part(project, input.module, "connect")?;
     let secrets = Secrets::open(project, &process_env())?;
     let credentials = secrets.credentials();
     let Some(external) = find_external(project, input.module)? else {
