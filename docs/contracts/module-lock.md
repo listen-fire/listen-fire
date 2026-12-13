@@ -1,6 +1,6 @@
 # The module lock file and the installed folder
 
-Version: 1
+Version: 2
 
 A project can pin the modules it runs against. `listen-fire add` fetches a module from a container registry into the project's `lf-modules/` folder and records what it fetched in `lf.lock`. The lock file says which module, which version and which bytes. The folder holds them. A host reads both with no network.
 

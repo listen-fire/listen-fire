@@ -354,9 +354,9 @@
       "expect": {"modules": {"@acme/crm": "ready"}, "reaches": {"@acme/crm": ["api.example.com"]}}
     },
     {
-      "case": "lockVersion 2 is a format this reader does not know",
+      "case": "lockVersion 3 is a format this reader does not know",
       "files": {
-        "lf.lock": {"json": {"lockVersion": 2, "modules": {}}}
+        "lf.lock": {"json": {"lockVersion": 3, "modules": {}}}
       },
       "expect": {"lock": "LOCK_FORMAT_UNKNOWN"}
     },
@@ -515,23 +515,23 @@
       "expect": {"lock": "LOCK_UNREADABLE", "naming": "zq"}
     },
     {
-      "case": "lockVersion 2 is judged before an unknown top field",
+      "case": "lockVersion 3 is judged before an unknown top field",
       "files": {
-        "lf.lock": {"json": {"lockVersion": 2, "modules": {}, "zz": true}}
+        "lf.lock": {"json": {"lockVersion": 3, "modules": {}, "zz": true}}
       },
       "expect": {"lock": "LOCK_FORMAT_UNKNOWN"}
     },
     {
-      "case": "lockVersion 2 is judged before a number that is not whole in an unknown manifest field",
+      "case": "lockVersion 3 is judged before a number that is not whole in an unknown manifest field",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 3,\n  \"modules\": {\n    \"@acme/crm\": {\n      \"checksum\": \"sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4\",\n      \"digest\": \"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"manifest\": {\n        \"name\": \"@acme/crm\",\n        \"protocol\": 2,\n        \"reaches\": [\n          \"api.example.com\"\n        ],\n        \"runs\": \"component\",\n        \"version\": \"0.14.1\",\n        \"zq\": 2.5\n      },\n      \"range\": \"0.14\",\n      \"source\": \"ghcr.io/acme/crm\",\n      \"version\": \"0.14.1\"\n    }\n  }\n}\n"}
       },
       "expect": {"lock": "LOCK_FORMAT_UNKNOWN"}
     },
     {
-      "case": "lockVersion 2 is judged before modules that is not an object",
+      "case": "lockVersion 3 is judged before modules that is not an object",
       "files": {
-        "lf.lock": {"json": {"lockVersion": 2, "modules": []}}
+        "lf.lock": {"json": {"lockVersion": 3, "modules": []}}
       },
       "expect": {"lock": "LOCK_FORMAT_UNKNOWN"}
     },
@@ -1472,9 +1472,9 @@
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
-      "case": "1e400 in an unknown top field makes a lock not JSON this contract reads, before lockVersion 2 is judged",
+      "case": "1e400 in an unknown top field makes a lock not JSON this contract reads, before lockVersion 3 is judged",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {},\n  \"zz\": 1e400\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 3,\n  \"modules\": {},\n  \"zz\": 1e400\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
@@ -1493,9 +1493,9 @@
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
     {
-      "case": "a whole number of 400 digits in an unknown top field makes a lock not JSON this contract reads, before lockVersion 2 is judged",
+      "case": "a whole number of 400 digits in an unknown top field makes a lock not JSON this contract reads, before lockVersion 3 is judged",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {},\n  \"zz\": 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 3,\n  \"modules\": {},\n  \"zz\": 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n}\n"}
       },
       "expect": {"lock": "LOCK_UNREADABLE"}
     },
@@ -1521,9 +1521,9 @@
       "expect": {"lock": "LOCK_FIELD_UNKNOWN", "naming": "zz"}
     },
     {
-      "case": "1e-400 in an unknown top field is judged after lockVersion 2",
+      "case": "1e-400 in an unknown top field is judged after lockVersion 3",
       "files": {
-        "lf.lock": {"text": "{\n  \"lockVersion\": 2,\n  \"modules\": {},\n  \"zz\": 1e-400\n}\n"}
+        "lf.lock": {"text": "{\n  \"lockVersion\": 3,\n  \"modules\": {},\n  \"zz\": 1e-400\n}\n"}
       },
       "expect": {"lock": "LOCK_FORMAT_UNKNOWN"}
     },
@@ -1656,6 +1656,100 @@
         "lf-modules/@acme/crm/module.wasm": {"text": "the bytes of @acme/crm's component"}
       },
       "expect": {"modules": {"@acme/crm": "MODULE_MANIFEST_MISMATCH"}}
+    },
+    {
+      "case": "a format 2 lock keys a module that fills a role by its written name, in the folder of that name: ready",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"limiter=@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/limiter=@lf/postgres/lf-module.json": {"json": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}},
+        "lf-modules/limiter=@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"limiter=@lf/postgres": "ready"}}
+    },
+    {
+      "case": "a module that fills a role and the adapter of the same name sit in one lock: both ready",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}, "limiter=@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/postgres/lf-module.json": {"json": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"},
+        "lf-modules/limiter=@lf/postgres/lf-module.json": {"json": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}},
+        "lf-modules/limiter=@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/postgres": "ready", "limiter=@lf/postgres": "ready"}}
+    },
+    {
+      "case": "a format 1 lock of plain names is still read: ready",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/postgres/lf-module.json": {"json": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/postgres": "ready"}}
+    },
+    {
+      "case": "a format 1 lock holding a written role key is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"limiter=@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/limiter=@lf/postgres/lf-module.json": {"json": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}},
+        "lf-modules/limiter=@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "limiter=@lf/postgres"}
+    },
+    {
+      "case": "a written role key whose manifest has no role is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"limiter=@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "limiter=@lf/postgres"}
+    },
+    {
+      "case": "a plain key whose manifest has a role is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@lf/postgres"}
+    },
+    {
+      "case": "a manifest role that is not a role word is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"vision=@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "vision", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE"}
+    },
+    {
+      "case": "a manifest role vision under a plain key is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "vision", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "role"}
+    },
+    {
+      "case": "a manifest role that is a number is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": 3, "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "role"}
+    },
+    {
+      "case": "a lock key under @builtin/ is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@builtin/sqlite": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@builtin/sqlite", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@builtin/sqlite"}
+    },
+    {
+      "case": "a written role key under @builtin/ with a matching manifest is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"store=@builtin/sqlite": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@builtin/sqlite", "protocol": 2, "reaches": [], "role": "store", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "store=@builtin/sqlite"}
+    },
+    {
+      "case": "a lock key with a word before = that is not a role is not a module name",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"vision=@lf/x": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/x", "protocol": 2, "reaches": [], "role": "vision", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "vision=@lf/x"}
     }
   ]
 }

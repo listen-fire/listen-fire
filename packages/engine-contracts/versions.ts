@@ -50,8 +50,9 @@ export const SUPPORTED_HOST_FAMILIES_VERSIONS: ReadonlySet<number> = new Set([3]
  *  adds the `fired` kind. */
 export const RUN_TRACE_VERSION = 2;
 
-/** The lock file and installed folder (docs/contracts/module-lock.md), as `lockVersion` in `lf.lock`. */
-export const MODULE_LOCK_VERSION = 1;
+/** The lock file and installed folder (docs/contracts/module-lock.md), as `lockVersion` in `lf.lock`.
+ *  Version 2 keys a module that fills a role by its written name; a reader still reads version 1. */
+export const MODULE_LOCK_VERSION = 2;
 
 /** What a system caller verifier sees and answers (docs/contracts/system-caller.md):
  *  the in-process interface a host's system endpoints authenticate through. */
@@ -85,7 +86,7 @@ export const CONTRACTS = {
   // The run's trace, as a host that asks for step recording reads it.
   'run-trace': { current: RUN_TRACE_VERSION, supported: [RUN_TRACE_VERSION], deprecated: [] },
   // What `listen-fire add` pins and installs, as any host that runs a project's modules reads it.
-  'module-lock': { current: MODULE_LOCK_VERSION, supported: [MODULE_LOCK_VERSION], deprecated: [] },
+  'module-lock': { current: MODULE_LOCK_VERSION, supported: [1, MODULE_LOCK_VERSION], deprecated: [] },
   // The shape of what the check settled, for a surface that draws a movement's story (docs/contracts/story-analysis.md).
   'story-analysis': {
     current: STORY_ANALYSIS_VERSION,

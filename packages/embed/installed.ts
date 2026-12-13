@@ -22,6 +22,7 @@ import {
   NotJson,
   errorCode,
   lockUnreadable,
+  moduleFolder,
   parseJson,
   readLock,
   sameJson,
@@ -120,7 +121,7 @@ interface Place {
 
 async function verifyModule(locked: LockedModule, paths: { modulesFolder: string }): Promise<VerifiedModule> {
   const { name, version, manifest } = locked;
-  const [scope, bare] = name.split('/');
+  const [scope, bare] = moduleFolder(locked.module);
   // The folder is the caller's text and is shown escaped; the rest of each path
   // is a module name, which admits no character the escape rule writes.
   const at = (...parts: string[]) => ({ path: join(paths.modulesFolder, ...parts), shown: [shown(paths.modulesFolder), ...parts].join('/') });

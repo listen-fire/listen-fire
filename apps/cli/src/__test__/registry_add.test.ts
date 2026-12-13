@@ -104,7 +104,7 @@ test('add fetches the newest version and pins it', async () => {
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(readFileSync(join(at.dir, 'lf-modules/@lf/airtable/module.wasm')), WASM);
   const lock = lockOf(at.dir);
-  assert.equal(lock.lockVersion, 1);
+  assert.equal(lock.lockVersion, 2);
   const pinned = lock.modules['@lf/airtable'];
   assert.ok(pinned !== undefined, JSON.stringify(lock));
   assert.equal(pinned.version, '0.14.1');

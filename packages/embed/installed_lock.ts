@@ -56,7 +56,11 @@ type ManifestByKind =
   | { runs: 'mcp'; manifest: ManifestRead & { protocol?: string } };
 
 interface LockedFields {
+  /** The lock key: the written form, `limiter=@lf/postgres` or `@lf/airtable`. */
   name: string;
+  /** Read from the manifest's `role`, which the key agrees with; undefined for an adapter or a plugin. */
+  role: WireCoreSlotShape | undefined;
+  module: ModuleName;
   version: string;
   source: string;
   digest: string;
@@ -287,10 +291,14 @@ export function isInstallable(name: ModuleName): boolean {
   return name.scope !== BUILTIN_SCOPE;
 }
 
-// A plain name only, until the lock reader reads the role form.
-function isModuleName(text: string): boolean {
-  const parsed = parseModuleName(text);
-  return parsed !== undefined && parsed.role === undefined;
+/** The folder under `lf-modules/`: the role sits on the scope folder. */
+export function moduleFolder(name: ModuleName): [scope: string, folder: string] {
+  const scope = `@${name.scope}`;
+  return [name.role === undefined ? scope : `${name.role}=${scope}`, name.system];
+}
+
+function reserved(written: string): string {
+  return `${shown(written)} is under @builtin/, which is kept for the parts built into listen-fire. A module that is published, added or installed takes another scope`;
 }
 
 const SEMVER =
@@ -425,22 +433,27 @@ export function readLock(bytes: Uint8Array): Lock {
   if (root.kind !== 'object') throw lockUnreadable('it is not a JSON object');
   const lockVersion = root.fields.get('lockVersion');
   if (lockVersion?.kind !== 'number' || !isWholeNumber(lockVersion.text)) throw lockUnreadable('it has no whole number "lockVersion"');
-  if (lockVersion.text !== String(MODULE_LOCK_VERSION)) {
+  if (lockVersion.text !== '1' && lockVersion.text !== String(MODULE_LOCK_VERSION)) {
     throw new InstalledModuleRefused({
       code: 'LOCK_FORMAT_UNKNOWN',
-      text: `lf.lock is lock format ${lockVersion.text}, which @listen-fire/embed cannot read (it reads format ${MODULE_LOCK_VERSION}). Upgrade @listen-fire/embed.`,
+      text: `lf.lock is lock format ${lockVersion.text}, which @listen-fire/embed cannot read (it reads formats 1 and 2). Upgrade @listen-fire/embed.`,
     });
   }
+  const holdsRoles = lockVersion.text !== '1';
   for (const [field] of sortedFields(root.fields)) {
     if (!TOP_FIELDS.has(field)) throw fieldUnknown(shown(field));
   }
   const modules = root.fields.get('modules');
   if (modules?.kind !== 'object') throw lockUnreadable('it has no "modules" object');
-  return { modules: sortedFields(modules.fields).map(([name, entry]) => readEntry(name, entry)) };
+  return { modules: sortedFields(modules.fields).map(([name, entry]) => readEntry({ name, entry, holdsRoles })) };
 }
 
-function readEntry(name: string, entry: JsonValue): LockedModule {
-  if (!isModuleName(name)) throw lockUnreadable(`"${shown(name)}" is not a module name`);
+function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }): LockedModule {
+  const { name, entry } = read;
+  const module = parseModuleName(name);
+  if (module === undefined) throw lockUnreadable(`"${shown(name)}" is not a module name`);
+  if (module.role !== undefined && !read.holdsRoles) throw lockUnreadable(`"${name}" fills a role, which lock format 1 cannot hold`);
+  if (!isInstallable(module)) throw lockUnreadable(reserved(name));
   if (entry.kind !== 'object') throw lockUnreadable(`${name} is not an object`);
   for (const [field] of sortedFields(entry.fields)) {
     if (!ENTRY_FIELDS.has(field)) throw fieldUnknown(`modules.${name}.${shown(field)}`);
@@ -479,19 +492,19 @@ function readEntry(name: string, entry: JsonValue): LockedModule {
   const manifestValue = entry.fields.get('manifest');
   if (manifestValue === undefined) throw lockUnreadable(`${name} has no "manifest"`);
   if (manifestValue.kind !== 'object') throw lockUnreadable(`${name} has a "manifest" that is not an object`);
-  const read = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue });
-  const fields = { name, version, source, digest, range: rangeText, listed };
+  const manifest = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue });
+  const fields = { name, role: module.role, module, version, source, digest, range: rangeText, listed };
   const kept = checksum === undefined ? {} : { checksum };
-  switch (read.runs) {
+  switch (manifest.runs) {
     case 'component':
       if (checksum === undefined) throw lockUnreadable(`${name} runs as a component but has no "checksum"`);
-      return { ...fields, runs: 'component', checksum, manifest: read.manifest };
+      return { ...fields, runs: 'component', checksum, manifest: manifest.manifest };
     case 'remote':
-      return { ...fields, runs: 'remote', ...kept, manifest: read.manifest };
+      return { ...fields, runs: 'remote', ...kept, manifest: manifest.manifest };
     case 'mcp':
-      return { ...fields, runs: 'mcp', ...kept, manifest: read.manifest };
+      return { ...fields, runs: 'mcp', ...kept, manifest: manifest.manifest };
     default:
-      return unreachable(read);
+      return unreachable(manifest);
   }
 }
 
@@ -515,9 +528,13 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
     return value.text;
   };
   const manifestName = text('name');
-  if (!isModuleName(manifestName)) {
+  const parsedName = parseModuleName(manifestName);
+  if (parsedName === undefined || parsedName.role !== undefined) {
     throw notManifest(`the manifest's "name" is "${shown(manifestName)}", which is not a module name (@scope/name, in lower case letters, digits, "-", "_" and ".")`);
   }
+  if (!isInstallable(parsedName)) throw notManifest(reserved(manifestName));
+  const role = readRole(fields.get('role'), notManifest);
+  const written = writtenName({ ...parsedName, role });
   const manifestVersion = text('version');
   const protocol = whole('protocol');
   const protocolMinor = whole('protocolMinor') ?? '0';
@@ -536,9 +553,16 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
     if (protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
     locked = { runs, manifest: { ...read, protocol, reaches } };
   }
-  if (manifestName !== name) throw lockUnreadable(`the manifest for ${name} names ${manifestName}`);
+  if (written !== name) throw lockUnreadable(`the manifest for ${name} names ${written}`);
   if (manifestVersion !== version) throw lockUnreadable(`the manifest for ${name} says version ${shown(manifestVersion)}, not ${version}`);
   return locked;
+}
+
+function readRole(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): WireCoreSlotShape | undefined {
+  if (value === undefined) return undefined;
+  if (value.kind !== 'string') throw notManifest(`the manifest's "role" must be a string`);
+  if (!isRole(value.value)) throw notManifest(`the manifest's "role" is "${shown(value.value)}", which is not a role (${CORE_SLOTS.join(', ')})`);
+  return value.value;
 }
 
 function readReaches(value: JsonValue | undefined, notManifest: (why: string) => InstalledModuleRefused): string[] {

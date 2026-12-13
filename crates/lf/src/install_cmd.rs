@@ -682,7 +682,7 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
     if let (Some(bytes), Runs::Component { capabilities, .. }) = (&wasm, &manifest.runs) {
         agrees_with_component(&manifest.name, capabilities, bytes)?;
     }
-    let note = place_module(&project.root, Placing { name: &manifest.name, manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
+    let note = place_module(&project.root, Placing { name: &manifest.written(), manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
     // The module is whole by now; a leftover partial folder is only clutter, so failing to sweep it must not fail the add.
     let _ = remove_partials(&project.root);
     Ok(note)

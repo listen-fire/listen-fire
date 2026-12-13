@@ -104,14 +104,11 @@ fn invalid(text: &str) -> Refusal {
     Refusal { code: "MODULE_NAME_INVALID", message }
 }
 
-/// A top folder of `lf-modules/` that holds modules: `@scope`, or `role=@scope`.
+/// A top folder of `lf-modules/` that holds modules: `@…`, or `role=@…`. The scope's
+/// own text is not judged, so a folder no lock could name is still walked, and warned
+/// about or removed, rather than left unseen.
 pub fn is_scope_folder(top: &str) -> bool {
-    let scope = match top.split_once('=') {
-        Some((word, scope)) if Slot::of(word).is_some() => scope,
-        Some(_) => return false,
-        None => top,
-    };
-    scope.strip_prefix('@').is_some_and(is_name_part)
+    top.starts_with('@') || top.split_once('=').is_some_and(|(word, scope)| Slot::of(word).is_some() && scope.starts_with('@'))
 }
 
 /// One part of a module name, the scope or the name after it.

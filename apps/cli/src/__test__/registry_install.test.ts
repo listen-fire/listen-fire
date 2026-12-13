@@ -245,7 +245,7 @@ test('install refuses an unknown lock format', async () => {
   const parent = mkdtempSync(join(tmpdir(), 'lf-registry-install-'));
   assert.equal(lfNow(parent, 'init', 'proj').code, 0);
   const dir = join(parent, 'proj');
-  writeFileSync(join(dir, 'lf.lock'), '{"lockVersion": 2, "modules": {}}\n');
+  writeFileSync(join(dir, 'lf.lock'), '{"lockVersion": 3, "modules": {}}\n');
   const run = await install({ dir, fake, env: {} });
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /LOCK_FORMAT_UNKNOWN/);

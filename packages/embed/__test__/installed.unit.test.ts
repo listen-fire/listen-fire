@@ -8,7 +8,7 @@ import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 
-import { MODULE_LOCK_VERSION, PROTOCOL_MINOR } from 'engine-contracts';
+import { PROTOCOL_MINOR } from 'engine-contracts';
 import * as componentHost from 'module-kit/component_host';
 
 import { loadInstalledModules } from '..';
@@ -176,10 +176,10 @@ describe('verifyInstalled', () => {
   });
 
   it('a lock from a newer listen-fire says to upgrade @listen-fire/embed', async () => {
-    const newer = project({ lock: { lockVersion: 2, modules: {} } });
+    const newer = project({ lock: { lockVersion: 3, modules: {} } });
     await expect(verifyInstalled(join(newer, 'lf-modules'))).rejects.toMatchObject({
       code: 'LOCK_FORMAT_UNKNOWN',
-      message: `lf.lock is lock format 2, which @listen-fire/embed cannot read (it reads format ${MODULE_LOCK_VERSION}). Upgrade @listen-fire/embed. (LOCK_FORMAT_UNKNOWN)`,
+      message: 'lf.lock is lock format 3, which @listen-fire/embed cannot read (it reads formats 1 and 2). Upgrade @listen-fire/embed. (LOCK_FORMAT_UNKNOWN)',
     });
     const signed = project({ lock: { ...READY_LOCK, modules: { '@lf/hello': { ...HELLO_ENTRY, signature: 'x' } } } });
     await expect(verifyInstalled(join(signed, 'lf-modules'))).rejects.toMatchObject({

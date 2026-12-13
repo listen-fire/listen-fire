@@ -9,6 +9,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::capabilities::{declared_names, Capability};
+use crate::core::Slot;
+use crate::module_name::{is_scope_folder, ModuleName};
 use crate::http_out::hex;
 use crate::module_source::{is_digest, Address, Range};
 use crate::protocol::SPEAKS_MINOR;
@@ -18,7 +20,8 @@ pub const LOCK_PARTIAL_FILE: &str = "lf.lock.partial";
 pub const MODULES_DIR: &str = "lf-modules";
 pub const MANIFEST_FILE: &str = "lf-module.json";
 pub const COMPONENT_FILE: &str = "module.wasm";
-pub const LOCK_VERSION: u64 = 1;
+/// What a writer writes. A reader also reads format 1, which holds no key in the written role form.
+pub const LOCK_VERSION: u64 = 2;
 /// The adapter protocol's major this program speaks; a module needing another is refused before its file is fetched.
 pub const SPEAKS_MAJOR: u64 = 2;
 
@@ -74,6 +77,8 @@ impl From<Refusal> for String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleManifest {
     pub name: String,
+    /// Absent for an adapter or a plugin.
+    pub role: Option<Slot>,
     pub version: String,
     pub protocol: Option<u64>,
     pub protocol_minor: u64,
@@ -152,9 +157,18 @@ impl ModuleManifest {
             return Err(format!("the manifest's \"{}\" holds a number that is not a whole number", shown(key)));
         }
         let name = string_field(raw, "name")?;
-        if !is_module_name(&name) {
-            return Err(format!("the manifest's \"name\" is \"{}\", which is not a module name (@scope/name, in lower case letters, digits, \"-\", \"_\" and \".\")", shown(&name)));
-        }
+        let parsed = ModuleName::parse(&name).ok().filter(|parsed| parsed.role.is_none()).ok_or_else(|| {
+            format!("the manifest's \"name\" is \"{}\", which is not a module name (@scope/name, in lower case letters, digits, \"-\", \"_\" and \".\")", shown(&name))
+        })?;
+        parsed.installable().map_err(|refusal| refusal.message)?;
+        let role = match raw.get("role") {
+            None => None,
+            Some(Value::String(word)) => Some(Slot::of(word).ok_or_else(|| {
+                let roles: Vec<&str> = Slot::ALL.iter().map(|slot| slot.name()).collect();
+                format!("the manifest's \"role\" is \"{}\", which is not a role ({})", shown(word), roles.join(", "))
+            })?),
+            Some(_) => return Err("the manifest's \"role\" must be a string".into()),
+        };
         let version = string_field(raw, "version")?;
         let protocol = match raw.get("protocol") {
             None => None,
@@ -189,7 +203,15 @@ impl ModuleManifest {
             }
             _ => {}
         }
-        Ok(ModuleManifest { name, version, protocol, protocol_minor, runs })
+        Ok(ModuleManifest { name, role, version, protocol, protocol_minor, runs })
+    }
+
+    /// The lock key and the folder name: the role is never read back out of `name`.
+    pub fn written(&self) -> String {
+        match self.role {
+            Some(role) => format!("{}={}", role.name(), self.name),
+            None => self.name.clone(),
+        }
     }
 }
 
@@ -307,8 +329,8 @@ impl Locked {
             None => return Err(unreadable(format!("{name} has no \"manifest\""))),
         };
         let parsed = ModuleManifest::parse(&manifest).map_err(|why| unreadable(format!("the manifest for {name} is not a module manifest: {why}")))?;
-        if parsed.name != name {
-            return Err(unreadable(format!("the manifest for {name} names {}", parsed.name)));
+        if parsed.written() != name {
+            return Err(unreadable(format!("the manifest for {name} names {}", parsed.written())));
         }
         if parsed.version != version {
             return Err(unreadable(format!("the manifest for {name} says version {}, not {version}", shown(&parsed.version))));
@@ -390,12 +412,10 @@ impl Lock {
             .get("lockVersion")
             .and_then(Value::as_u64)
             .ok_or_else(|| unreadable("it has no whole number \"lockVersion\""))?;
-        if format != LOCK_VERSION {
+        if !matches!(format, 1 | LOCK_VERSION) {
             return Err(Refusal {
                 code: "LOCK_FORMAT_UNKNOWN",
-                message: format!(
-                    "{LOCK_FILE} is lock format {format}, which this listen-fire cannot read (it reads format {LOCK_VERSION}). Upgrade listen-fire."
-                ),
+                message: format!("{LOCK_FILE} is lock format {format}, which this listen-fire cannot read (it reads formats 1 and 2). Upgrade listen-fire."),
             });
         }
         if let Some(key) = top.keys().find(|key| !LOCK_FIELDS.contains(&key.as_str())) {
@@ -407,9 +427,11 @@ impl Lock {
             .ok_or_else(|| unreadable("it has no \"modules\" object"))?;
         let mut modules = BTreeMap::new();
         for (name, entry) in entries {
-            if !is_module_name(name) {
-                return Err(unreadable(format!("\"{}\" is not a module name", shown(name))));
+            let parsed = ModuleName::parse(name).map_err(|_| unreadable(format!("\"{}\" is not a module name", shown(name))))?;
+            if parsed.role.is_some() && format == 1 {
+                return Err(unreadable(format!("\"{name}\" fills a role, which lock format 1 cannot hold")));
             }
+            parsed.installable().map_err(|refusal| unreadable(refusal.message.trim_end_matches('.')))?;
             modules.insert(name.clone(), Locked::parse(name, entry)?);
         }
         Ok(Lock { modules })
@@ -465,7 +487,9 @@ impl Lock {
 /// One lock entry and where its folder is, before anything is checked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Installed {
+    /// The lock key: the written form.
     pub name: String,
+    pub module: ModuleName,
     pub external_name: String,
     pub dir: PathBuf,
     pub locked: Locked,
@@ -502,8 +526,9 @@ impl fmt::Debug for Ready {
     }
 }
 
-fn module_dir(root: &Path, name: &str) -> PathBuf {
-    root.join(MODULES_DIR).join(name)
+fn module_dir(root: &Path, module: &ModuleName) -> PathBuf {
+    let (scope, folder) = module.folder();
+    root.join(MODULES_DIR).join(scope).join(folder)
 }
 
 /// One per lock entry, not verified; empty when the project has no lock.
@@ -516,12 +541,17 @@ impl Lock {
     pub fn installed(&self, root: &Path) -> Vec<Installed> {
         self.modules
             .iter()
-            .map(|(name, locked)| Installed {
-                external_name: crate::connect::external_name_of(name),
-                dir: module_dir(root, name),
-                name: name.clone(),
-                locked: locked.clone(),
-                root: root.to_path_buf(),
+            .map(|(name, locked)| {
+                // `Lock::parse` refuses a key that does not parse, and a command inserts only a manifest's written form.
+                let module = ModuleName::parse(name).expect("a lock key is a module name");
+                Installed {
+                    external_name: module.entry_name(),
+                    dir: module_dir(root, &module),
+                    name: name.clone(),
+                    module,
+                    locked: locked.clone(),
+                    root: root.to_path_buf(),
+                }
             })
             .collect()
     }
@@ -539,9 +569,9 @@ fn linked(path: &str) -> Refusal {
 }
 
 /// What a module's folder is reached through, relative to the project, outermost first.
-fn folder_chain(name: &str) -> Vec<String> {
-    let scope = name.split_once('/').map_or(name, |(scope, _)| scope);
-    vec![MODULES_DIR.to_string(), format!("{MODULES_DIR}/{scope}"), format!("{MODULES_DIR}/{name}")]
+fn folder_chain(module: &ModuleName) -> Vec<String> {
+    let (scope, folder) = module.folder();
+    vec![MODULES_DIR.to_string(), format!("{MODULES_DIR}/{scope}"), format!("{MODULES_DIR}/{scope}/{folder}")]
 }
 
 /// What a path on the way to a module's files must be before a reader opens it.
@@ -630,7 +660,7 @@ impl Installed {
             ),
         };
         let manifest_shown = format!("{MODULES_DIR}/{}/{MANIFEST_FILE}", self.name);
-        let mut through: Vec<_> = folder_chain(&self.name).into_iter().map(|path| (path, MustBe::Folder)).collect();
+        let mut through: Vec<_> = folder_chain(&self.module).into_iter().map(|path| (path, MustBe::Folder)).collect();
         through.push((manifest_shown.clone(), MustBe::File));
         refuse_links_and_kinds(&self.root, &through)?;
         let manifest_path = self.dir.join(MANIFEST_FILE);
@@ -702,8 +732,8 @@ fn is_partial(name: &str) -> bool {
     name.starts_with(".partial-")
 }
 
-/// The `<scope>/<name>` of every folder under `lf-modules/`, `.partial-*`
-/// ignored. A symbolic link is never a module folder, and `lf-modules` itself
+/// The `<scope folder>/<name>` of every folder under `lf-modules/`, a top folder that
+/// `is_scope_folder` does not take ignored. A symbolic link is never a module folder, and `lf-modules` itself
 /// being one is refused, so nothing that walks this list can reach outside the
 /// project through one.
 fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
@@ -711,7 +741,7 @@ fn folders_on_disk(root: &Path) -> Result<Vec<String>, Refusal> {
     let base = root.join(MODULES_DIR);
     let mut found = Vec::new();
     for scope in real_folders(&base, &format!("{MODULES_DIR}/"))? {
-        if is_partial(&scope) || !scope.starts_with('@') {
+        if !is_scope_folder(&scope) {
             continue;
         }
         for short in real_folders(&base.join(&scope), &format!("{MODULES_DIR}/{}/", shown(&scope)))? {
@@ -897,16 +927,8 @@ fn io_error<'a>(what: &'a str, path: &'a Path) -> impl Fn(std::io::Error) -> Str
 /// swaps it in, so a reader never sees half a module. Gives the line to print
 /// when `.gitignore` was left alone (`init::ensure_ignored`).
 pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<Option<String>, Refusal> {
-    if !is_module_name(placing.name) {
-        return Err(Refusal {
-            code: "MODULE_NAME_INVALID",
-            message: format!(
-                "\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".",
-                placing.name
-            ),
-        });
-    }
-    refuse_links(root, &folder_chain(placing.name))?;
+    let module = ModuleName::parse(placing.name)?;
+    refuse_links(root, &folder_chain(&module))?;
     let not_written = |error: String| Refusal {
         code: "MODULE_NOT_WRITTEN",
         message: format!("{} could not be written to {MODULES_DIR}/: {error}.", placing.name),
@@ -921,7 +943,7 @@ pub fn place_module(root: &Path, placing: Placing<'_>) -> Result<Option<String>,
             let file = partial.join(COMPONENT_FILE);
             std::fs::write(&file, wasm).map_err(io_error("write", &file))?;
         }
-        let target = module_dir(root, placing.name);
+        let target = module_dir(root, &module);
         if let Some(scope) = target.parent() {
             std::fs::create_dir_all(scope).map_err(io_error("create", scope))?;
         }
@@ -972,16 +994,15 @@ pub fn remove_unlocked(root: &Path, keep: &BTreeSet<String>) -> Result<Vec<Strin
         if keep.contains(&name) {
             continue;
         }
-        remove_module_folder(root, &name).map_err(|e| not_removed(&format!("{MODULES_DIR}/{}", shown(&name)), e))?;
+        remove_module_folder(&root.join(MODULES_DIR).join(&name)).map_err(|e| not_removed(&format!("{MODULES_DIR}/{}", shown(&name)), e))?;
         removed.push(name);
     }
     Ok(removed)
 }
 
 /// Removes a module's folder, and its scope folder when that is left empty.
-fn remove_module_folder(root: &Path, name: &str) -> std::io::Result<()> {
-    let dir = module_dir(root, name);
-    match std::fs::remove_dir_all(&dir) {
+fn remove_module_folder(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
@@ -998,11 +1019,12 @@ pub fn remove_module(root: &Path, name: &str) -> Result<Locked, Refusal> {
     let Some(removed) = lock.modules.remove(name) else {
         return Err(Refusal { code: "MODULE_NOT_IN_LOCK", message: format!("{name} is not in {LOCK_FILE}.") });
     };
-    refuse_links(root, &folder_chain(name))?;
+    let module = ModuleName::parse(name)?;
+    refuse_links(root, &folder_chain(&module))?;
     // The lock goes first: a crash after it leaves an unlocked folder, which
     // `check` warns about and `install` removes.
     lock.write(root)?;
-    remove_module_folder(root, name).map_err(|e| Refusal { code: "MODULE_NOT_REMOVED", message: format!("{name} could not be removed: {e}.") })?;
+    remove_module_folder(&module_dir(root, &module)).map_err(|e| Refusal { code: "MODULE_NOT_REMOVED", message: format!("{name} could not be removed: {e}.") })?;
     Ok(removed)
 }
 
@@ -1096,7 +1118,7 @@ mod tests {
     #[test]
     fn the_lock_file_is_written_sorted_with_its_format_number() {
         let expected = r#"{
-  "lockVersion": 1,
+  "lockVersion": 2,
   "modules": {
     "@lf/airtable": {
       "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -1186,14 +1208,12 @@ mod tests {
     #[test]
     fn an_unknown_lock_format_is_refused_by_name() {
         let root = temp_project();
-        std::fs::write(root.join(LOCK_FILE), r#"{"lockVersion": 2, "modules": {}}"#).unwrap();
+        std::fs::write(root.join(LOCK_FILE), r#"{"lockVersion": 3, "modules": {}}"#).unwrap();
         let r = refused(&root);
         assert_eq!(r.code, "LOCK_FORMAT_UNKNOWN");
-        assert!(r.message.contains("lock format 2"), "{}", r.message);
-        assert!(r.message.contains("reads format 1"), "{}", r.message);
         assert_eq!(
             r.to_string(),
-            "lf.lock is lock format 2, which this listen-fire cannot read (it reads format 1). Upgrade listen-fire. (LOCK_FORMAT_UNKNOWN)"
+            "lf.lock is lock format 3, which this listen-fire cannot read (it reads formats 1 and 2). Upgrade listen-fire. (LOCK_FORMAT_UNKNOWN)"
         );
     }
 
@@ -1331,6 +1351,115 @@ mod tests {
         std::fs::write(root.join(LOCK_FILE), compact.to_string()).unwrap();
         assert_eq!(Lock::read(&root).unwrap(), Some(lock));
         assert!(!Lock::read_with_text(&root).unwrap().unwrap().is_canonical());
+    }
+
+    const LOCKED_ROLE: &str = r#""limiter=@lf/postgres": {
+        "checksum": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "manifest": {"name": "@lf/postgres", "protocol": 2, "role": "limiter", "runs": "component", "version": "1.2.0"},
+        "range": "1.2", "source": "ghcr.io/listen-fire/modules/postgres-limiter", "version": "1.2.0"
+    }"#;
+
+    /// A format 2 lock text holding `entries`, the members of its `modules`.
+    fn lock_with(entries: &str) -> String {
+        lock_of_format(2, entries)
+    }
+
+    fn lock_of_format(format: u64, entries: &str) -> String {
+        format!(r#"{{"lockVersion": {format}, "modules": {{{entries}}}}}"#)
+    }
+
+    /// A temporary project with an empty file at each of `paths`.
+    fn root_with(paths: &[&str]) -> PathBuf {
+        let root = temp_project();
+        for path in paths {
+            let at = root.join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, "").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_lock_is_written_in_format_2_and_keys_a_role_module_by_its_written_name() {
+        let lock = Lock::parse(&lock_with(LOCKED_ROLE)).unwrap();
+        assert!(lock.to_text().contains("\"lockVersion\": 2"));
+        assert!(lock.modules.contains_key("limiter=@lf/postgres"));
+        let installed = lock.installed(Path::new("/p"));
+        assert_eq!(installed[0].module.written(), "limiter=@lf/postgres");
+        assert_eq!(installed[0].external_name, "limiter_postgres");
+        assert_eq!(installed[0].dir, Path::new("/p/lf-modules/limiter=@lf/postgres"));
+    }
+
+    #[test]
+    fn a_format_1_lock_reads_and_its_next_write_is_format_2() {
+        let root = temp_project();
+        let format_1 = two_modules().to_text().replace("\"lockVersion\": 2", "\"lockVersion\": 1");
+        std::fs::write(root.join(LOCK_FILE), format_1).unwrap();
+        let read = Lock::read_with_text(&root).unwrap().unwrap();
+        assert_eq!(read.lock, two_modules());
+        assert!(!read.is_canonical());
+    }
+
+    #[test]
+    fn a_format_1_lock_cannot_hold_a_role_key() {
+        let refused = Lock::parse(&lock_of_format(1, LOCKED_ROLE)).unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert!(refused.message.contains("\"limiter=@lf/postgres\" fills a role, which lock format 1 cannot hold"), "{}", refused.message);
+    }
+
+    #[test]
+    fn a_lock_key_and_its_manifest_agree_on_the_role() {
+        let no_role = LOCKED_ROLE.replace(r#""role": "limiter", "#, "");
+        assert_eq!(Lock::parse(&lock_with(&no_role)).unwrap_err().code, "LOCK_UNREADABLE");
+        let plain_key = LOCKED_ROLE.replace("\"limiter=@lf/postgres\"", "\"@lf/postgres\"");
+        assert_eq!(Lock::parse(&lock_with(&plain_key)).unwrap_err().code, "LOCK_UNREADABLE");
+        for role in ["\"vision\"", "3"] {
+            let other = LOCKED_ROLE.replace("\"limiter\",", &format!("{role},"));
+            assert_eq!(Lock::parse(&lock_with(&other)).unwrap_err().code, "LOCK_UNREADABLE", "{role}");
+        }
+    }
+
+    #[test]
+    fn a_lock_key_under_builtin_is_unreadable_and_named() {
+        let builtin = LOCKED_ROLE.replace("limiter=@lf/postgres", "store=@builtin/sqlite").replace("@lf/postgres", "@builtin/sqlite").replace("\"limiter\"", "\"store\"");
+        let refused = Lock::parse(&lock_with(&builtin)).unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert!(refused.message.contains("store=@builtin/sqlite"), "{}", refused.message);
+        let refused = Lock::parse(&lock_with(&LOCKED_ROLE.replace("limiter=@lf/postgres", "vision=@lf/x"))).unwrap_err();
+        assert!(refused.message.contains("\"vision=@lf/x\" is not a module name"), "{}", refused.message);
+    }
+
+    #[test]
+    fn the_folder_walk_keeps_a_role_scope_folder_and_nothing_else_new() {
+        let root = root_with(&["lf-modules/limiter=@lf/postgres/x", "lf-modules/vision=@lf/x/y", "lf-modules/README/z"]);
+        assert_eq!(folders_on_disk(&root).unwrap(), vec!["limiter=@lf/postgres"]);
+        assert_eq!(remove_unlocked(&root, &BTreeSet::from(["limiter=@lf/postgres".to_string()])).unwrap(), Vec::<String>::new());
+        assert!(root.join("lf-modules/limiter=@lf/postgres/x").exists());
+        assert_eq!(remove_unlocked(&root, &BTreeSet::new()).unwrap(), vec!["limiter=@lf/postgres".to_string()]);
+        assert!(!root.join("lf-modules/limiter=@lf").exists());
+        assert!(root.join("lf-modules/vision=@lf/x/y").exists());
+        assert!(root.join("lf-modules/README/z").exists());
+    }
+
+    #[test]
+    fn the_entry_name_of_a_written_form_leads_with_its_role() {
+        assert_eq!(crate::connect::external_name_of("limiter=@lf/postgres"), "limiter_postgres");
+        assert_eq!(crate::connect::external_name_of("./mods/crm/"), "crm");
+        assert_eq!(crate::connect::external_name_of("@lf/google-sheets"), "google_sheets");
+    }
+
+    #[test]
+    fn a_manifest_names_the_role_it_fills() {
+        let manifest = ModuleManifest::parse(&json!({"name": "@lf/postgres", "role": "limiter", "version": "1.2.0", "protocol": 2, "runs": "component"})).unwrap();
+        assert_eq!(manifest.role, Some(crate::core::Slot::Limiter));
+        assert_eq!(manifest.written(), "limiter=@lf/postgres");
+        assert_eq!(ModuleManifest::parse(&component(json!({}))).unwrap().role, None);
+        let err = ModuleManifest::parse(&component(json!({"role": "vision"}))).unwrap_err();
+        assert_eq!(err, "the manifest's \"role\" is \"vision\", which is not a role (models, judge, store, files, limiter, browser, wake, ocr, secrets, movements)");
+        assert!(ModuleManifest::parse(&component(json!({"role": 3}))).is_err());
+        let err = ModuleManifest::parse(&component(json!({"name": "@builtin/x"}))).unwrap_err();
+        assert_eq!(err, "@builtin/x is under @builtin/, which is kept for the parts built into listen-fire. A module that is published, added or installed takes another scope.");
     }
 
     #[test]

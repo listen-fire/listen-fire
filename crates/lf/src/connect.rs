@@ -772,9 +772,13 @@ fn yaml_scalar(text: &str) -> String {
     if plain && reads_back { text.to_string() } else { serde_json::Value::String(text.into()).to_string() }
 }
 
-/// The external's name for a module reference: the package's own name
-/// without its scope (`@acme/hubspot` → `hubspot`), or a URL's last part.
+/// The external's name for a module reference: a module name's entry name
+/// (`@acme/hubspot` → `hubspot`, `limiter=@lf/postgres` → `limiter_postgres`),
+/// or the last part of a path or a URL.
 pub(crate) fn external_name_of(reference: &str) -> String {
+    if let Ok(module) = crate::module_name::ModuleName::parse(reference) {
+        return module.entry_name();
+    }
     let last = reference.split('/').rfind(|part| !part.is_empty()).unwrap_or(reference);
     last.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
 }

@@ -112,7 +112,7 @@ test('a stray folder is a warning and check still passes', () => {
 
 test('an unknown lock format is refused by name', () => {
   const dir = newProject();
-  writeLock(dir, {}, 2);
+  writeLock(dir, {}, 3);
   const run = lf(dir, 'check');
   assert.equal(run.code, 1, run.out);
   assert.match(run.out, /^lf\.lock: .*\(LOCK_FORMAT_UNKNOWN\)$/m);
