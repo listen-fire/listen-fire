@@ -284,6 +284,62 @@ test('modules show and modules test of an old built in name that is not installe
   assert.ok(!tested.out.includes('declares no test kit facts'), tested.out);
 });
 
+test('modules test of an old built in name never says the name is retired, since it takes no installed adapter by name', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'externals/anthropic'));
+  writeFileSync(join(dir, 'externals/anthropic/lf-external.yaml'), 'name: "@lf/anthropic"\nkind: adapter\ncommand: [node, serve.mjs]\n');
+  const shown = await lf(dir, ['modules', 'show', '@lf/anthropic']).done;
+  assert.ok(!shown.out.includes('BUILTIN_NAME_RETIRED'), `an installed adapter of that name is shown: ${shown.out}`);
+  const tested = await lf(dir, ['modules', 'test', '@lf/anthropic']).done;
+  assert.notEqual(tested.code, 0, tested.out);
+  assert.ok(
+    tested.out.includes(
+      '@lf/anthropic was the name of the built in models part before listen-fire 0.18, which is now models=@builtin/anthropic; a built in part has no test kit facts to run. modules test does not test an adapter installed in a project by its name: to test one, give its folder. (BUILTIN_NAME_RETIRED)',
+    ),
+    tested.out,
+  );
+  assert.ok(!tested.out.includes('It is now models=@builtin/anthropic: listen-fire modules show'), tested.out);
+});
+
+test('modules test of a built in part says it is built in and has no test kit facts, naming it as written', async () => {
+  const dir = project();
+  for (const written of ['store=@builtin/sqlite', '@builtin/sqlite']) {
+    const tested = await lf(dir, ['modules', 'test', written]).done;
+    assert.notEqual(tested.code, 0, `${written}: ${tested.out}`);
+    assert.ok(
+      tested.out.includes(`${written} is built into listen-fire and has no test kit facts to run. modules test takes a module that comes with this listen-fire, or a module's folder.`),
+      `${written}: ${tested.out}`,
+    );
+    assert.ok(!tested.out.includes('starts with @'), `${written}: ${tested.out}`);
+  }
+});
+
+test('a settings file whose name: or module: has white space at either end is refused, and one under @builtin/ is no way around it', async () => {
+  const cases: Array<[string, string, string]> = [
+    ['name: " @builtin/sqlite"\nkind: core\nslot: store\ncommand: [node, s.js]\n', 'name', '" @builtin/sqlite" is not a module name.'],
+    ['name: bx\nmodule: " @builtin/sqlite"\n', 'module', '" @builtin/sqlite" is not a module name.'],
+    ['name: bx\nmodule: "@lf/airtable "\n', 'module', '"@lf/airtable " is not a module name.'],
+    ['name: "acme "\ncommand: [node, s.js]\n', 'name', '"acme " has white space at its start or end'],
+  ];
+  for (const [yaml, field, text] of cases) {
+    const dir = project();
+    mkdirSync(join(dir, 'externals/x'));
+    writeFileSync(join(dir, 'externals/x/lf-external.yaml'), yaml);
+    const checked = await lf(dir, ['check']).done;
+    assert.notEqual(checked.code, 0, `${yaml}: ${checked.out}`);
+    assert.ok(checked.out.includes(`${field}: ${text}`), `${yaml}: ${checked.out}`);
+  }
+});
+
+test('a settings file whose component: is under @builtin/ is refused as the name: and module: are', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'externals/bx'));
+  writeFileSync(join(dir, 'externals/bx/lf-external.yaml'), 'name: bx\ncomponent: "@builtin/sqlite"\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.ok(checked.out.includes('component: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)'), checked.out);
+});
+
 test('a settings file whose module: is under @builtin/ is refused, and the package never runs', async () => {
   const dir = project();
   mkdirSync(join(dir, 'externals/bx'));
@@ -343,6 +399,8 @@ test('check counts a secrets entry under an old built in name as an error, as ru
     checked.out,
   );
   assert.match(checked.out, /^1 file\(s\), 1 error\(s\)$/m);
+  assert.equal(checked.out.split('names @lf/postgres-store').length - 1, 1, `the refusal is printed once: ${checked.out}`);
+  assert.ok(!checked.out.includes('waiting runs were not compared'), checked.out);
 
   const models = project();
   writeFileSync(join(models, 'movements/named.mvt'), EXTRACTING);

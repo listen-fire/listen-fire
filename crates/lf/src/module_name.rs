@@ -95,6 +95,18 @@ impl ModuleName {
     }
 }
 
+/// Text meant as a module's written name: it starts with `@` or holds `=`. One place decides, so a
+/// mistyped name is refused as one rather than read as an address or a url.
+pub fn is_meant_as_a_name(text: &str) -> bool {
+    text.starts_with('@') || text.contains('=')
+}
+
+/// Text that begins as the reserved scope in any letter case, so a near miss is held to the name
+/// grammar instead of passing for something else.
+pub fn begins_in_builtin_scope(text: &str) -> bool {
+    text.strip_prefix('@').and_then(|rest| rest.get(..BUILTIN_SCOPE.len())).is_some_and(|scope| scope.eq_ignore_ascii_case(BUILTIN_SCOPE))
+}
+
 /// What a module that fills a role is being asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Doing {
@@ -194,6 +206,18 @@ mod tests {
         assert!(ModuleName::parse("vision=@lf/x").unwrap_err().message.contains("A module that fills a role is written role=@scope/name"));
         assert!(!ModuleName::parse("airtable").unwrap_err().message.contains("fills a role"));
         assert_eq!(ModuleName::parse("store=@builtin/sqlite").unwrap().installable().unwrap_err().code, "MODULE_NAME_RESERVED");
+    }
+
+    #[test]
+    fn text_is_meant_as_a_name_when_it_starts_with_an_at_sign_or_holds_an_equals_sign() {
+        assert!(is_meant_as_a_name("@lf/x") && is_meant_as_a_name("store=x") && is_meant_as_a_name("@"));
+        assert!(!is_meant_as_a_name("ghcr.io/acme/crm") && !is_meant_as_a_name("airtable") && !is_meant_as_a_name("＠lf/x"));
+    }
+
+    #[test]
+    fn the_reserved_scope_is_found_in_any_letter_case_and_nowhere_else() {
+        assert!(begins_in_builtin_scope("@builtin/x") && begins_in_builtin_scope("@BUILTIN/x") && begins_in_builtin_scope("@Builtin") && begins_in_builtin_scope("@builtinx/y"));
+        assert!(!begins_in_builtin_scope("builtin/x") && !begins_in_builtin_scope("@built") && !begins_in_builtin_scope("@lf/builtin") && !begins_in_builtin_scope("@é"));
     }
 
     #[test]

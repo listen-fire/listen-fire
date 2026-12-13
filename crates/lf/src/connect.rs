@@ -433,7 +433,7 @@ pub(crate) fn named_module_part(project: &Project, reference: &str, command: &st
 /// A reference written as a module's name (it starts with `@` or holds `=`) that the name parser
 /// cannot read is a mistyped name, never a remote module to be asked a url for.
 fn read_as_a_name(reference: &str) -> Result<(), String> {
-    if reference.starts_with('@') || reference.contains('=') {
+    if crate::module_name::is_meant_as_a_name(reference) {
         crate::module_name::ModuleName::parse(reference).map_err(|refusal| refusal.to_string())?;
     }
     Ok(())

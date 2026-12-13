@@ -254,6 +254,17 @@ impl Retired {
         )
     }
 
+    /// `modules test` has no project, so it cannot tell a retired name from an adapter installed under it:
+    /// it says what the name was, and that it takes an adapter by its folder only.
+    pub fn in_kit(&self) -> String {
+        format!(
+            "{} was the name of the built in {} part before listen-fire 0.18, which is now {}; a built in part has no test kit facts to run. modules test does not test an adapter installed in a project by its name: to test one, give its folder. (BUILTIN_NAME_RETIRED)",
+            self.old,
+            self.slot.name(),
+            self.written()
+        )
+    }
+
     fn in_lf_yaml(&self, at: &str, key: &str) -> String {
         format!(
             "{at}: core.{key}: \"{}\" was the name of the built in {role} part before listen-fire 0.18. It is now {}: write core: {{ {role}: \"{}\" }}. (BUILTIN_NAME_RETIRED)",

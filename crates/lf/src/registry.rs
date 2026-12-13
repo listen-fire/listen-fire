@@ -39,7 +39,7 @@ impl Asked {
         let range_in = |version: Option<&str>| {
             version.map(|v| Range::parse(v).map_err(|message| Refusal { code: "MODULE_VERSION_INVALID", message })).transpose()
         };
-        if text.starts_with('@') || text.contains('=') {
+        if crate::module_name::is_meant_as_a_name(text) {
             let (name, version) = ModuleName::with_range(text)?;
             name.installable()?;
             return Ok(Asked { wanted: Wanted::Named { name }, range: range_in(version)? });

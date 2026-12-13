@@ -619,7 +619,8 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         checked.push((file.path.clone(), diagnostics));
     }
     let report = crate::waiting_report::report(project, &store, &checking.files, &checking.catalog);
-    if let Some(why) = &report.stopped {
+    // The store's spec failed on a part's refusal this check already counted as an error, so the note would print it twice.
+    if let Some(why) = report.stopped.as_ref().filter(|why| !parts.iter().any(|part| why.contains(&part.message))) {
         eprintln!("waiting runs were not compared: {why}");
     }
     let waiting = report.warnings;

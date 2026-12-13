@@ -430,8 +430,6 @@ fn scan_folders(externals_dir: &Path) -> Result<Vec<External>, String> {
     Ok(found)
 }
 
-const BUILTIN_AT: &str = "@builtin";
-
 /// `field`'s value read as a module name, refused when it does not read as one or names a part built into listen-fire.
 fn not_builtin(field: &str, value: &str) -> Result<(), String> {
     let name = crate::module_name::ModuleName::parse(value).map_err(|refusal| format!("{field}: {refusal}"))?;
@@ -442,9 +440,24 @@ fn not_builtin(field: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A name or module with white space at either end is refused, so a leading space cannot hide the reserved scope from the tests that follow.
+fn no_white_space_at_the_edges(field: &str, value: &str) -> Result<(), String> {
+    if value.trim() == value {
+        return Ok(());
+    }
+    if value.trim().starts_with('@') {
+        return Err(format!("{field}: {}", crate::module_name::invalid(value)));
+    }
+    Err(format!("{field}: \"{}\" has white space at its start or end", crate::installed::shown(value)))
+}
+
 fn validate(manifest: &ExternalManifest) -> Result<(), String> {
     if manifest.name.is_empty() {
         return Err("name: Too small: expected string to have >=1 characters".into());
+    }
+    no_white_space_at_the_edges("name", &manifest.name)?;
+    if let Some(module) = manifest.module.as_deref() {
+        no_white_space_at_the_edges("module", module)?;
     }
     if manifest.name.contains('=') {
         return Err(format!("name: \"{}\" holds \"=\", which only a module that fills a role is written with", crate::installed::shown(&manifest.name)));
@@ -454,8 +467,10 @@ fn validate(manifest: &ExternalManifest) -> Result<(), String> {
     if manifest.name.starts_with('@') {
         not_builtin("name", &manifest.name)?;
     }
-    if let Some(module) = manifest.module.as_deref().filter(|module| module.get(..BUILTIN_AT.len()).is_some_and(|at| at.eq_ignore_ascii_case(BUILTIN_AT))) {
-        not_builtin("module", module)?;
+    for (field, value) in [("module", &manifest.module), ("component", &manifest.component)] {
+        if let Some(value) = value.as_deref().filter(|value| crate::module_name::begins_in_builtin_scope(value)) {
+            not_builtin(field, value)?;
+        }
     }
     let component = manifest.component.as_deref().and_then(|component| crate::module_name::ModuleName::parse(component).ok());
     if let Some((component, role)) = component.and_then(|component| component.role.map(|role| (component, role))) {
@@ -1865,6 +1880,22 @@ pub(crate) mod tests {
         assert_eq!(refusal("name: \"@builtin/pg\"\ncomponent: \"@lf/pg\"\n"), "name: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)");
         assert!(validate(&serde_yaml::from_str("name: bx\nmodule: \"@builtinx/sqlite\"\n").unwrap()).is_ok());
         assert!(validate(&serde_yaml::from_str("name: words\nmodule: ./words.ts\n").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_settings_file_name_or_module_with_white_space_at_an_end_is_refused_and_says_so() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        assert!(refusal("name: \" @builtin/sqlite\"\nkind: core\nslot: store\ncommand: [node, s.js]\n").starts_with("name: \" @builtin/sqlite\" is not a module name."));
+        assert!(refusal("name: bx\nmodule: \" @builtin/sqlite\"\n").ends_with("(MODULE_NAME_INVALID)"));
+        assert_eq!(refusal("name: \"acme \"\ncommand: [node, s.js]\n"), "name: \"acme \" has white space at its start or end");
+        assert_eq!(refusal("name: bx\nmodule: \"./words.ts\\n\"\n"), "module: \"./words.ts\\u{a}\" has white space at its start or end");
+    }
+
+    #[test]
+    fn a_settings_file_component_under_builtin_is_reserved_as_name_and_module_are() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        assert_eq!(refusal("name: bx\ncomponent: \"@builtin/sqlite\"\n"), "component: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)");
+        assert!(validate(&serde_yaml::from_str("name: bx\ncomponent: \"@builtinx/sqlite\"\n").unwrap()).is_ok());
     }
 
     #[test]

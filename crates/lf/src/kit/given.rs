@@ -30,14 +30,18 @@ pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
 }
 
 /// Asked before the release's folder is looked at. The kit tests by name only the release's own
-/// modules, so a name a built in part had before 0.18 is never one of them, and a module that fills a
-/// role cannot run in this release. The command named is the one that reads the part.
+/// modules, so a built in part is never one of them, a name a built in part had before 0.18 is not
+/// taken as the release's package of that name, and a module that fills a role cannot run in this release.
 fn refused_by_name(name: &str) -> Result<(), String> {
     if let Some(old) = crate::core::retired(name) {
-        return Err(old.in_command("modules show"));
+        return Err(old.in_kit());
     }
     match ModuleName::parse(name) {
-        Ok(written) if written.role.is_some() && !written.is_builtin() => Err(role_not_supported(&written, Doing::Run).to_string()),
+        Ok(written) if written.is_builtin() => Err(format!(
+            "{} is built into listen-fire and has no test kit facts to run. modules test takes a module that comes with this listen-fire, or a module's folder.",
+            escaped(name)
+        )),
+        Ok(written) if written.role.is_some() => Err(role_not_supported(&written, Doing::Run).to_string()),
         Ok(_) | Err(_) => Ok(()),
     }
 }
@@ -93,11 +97,21 @@ mod tests {
     }
 
     #[test]
-    fn an_old_built_in_name_is_refused_with_the_new_one_before_the_release_folder_is_read() {
+    fn an_old_built_in_name_is_refused_with_the_new_one_and_no_claim_about_an_installed_adapter_before_the_release_folder_is_read() {
         assert_eq!(
             kit_error("@lf/anthropic"),
-            "@lf/anthropic was the name of the built in models part before listen-fire 0.18. It is now models=@builtin/anthropic: listen-fire modules show models=@builtin/anthropic (BUILTIN_NAME_RETIRED)"
+            "@lf/anthropic was the name of the built in models part before listen-fire 0.18, which is now models=@builtin/anthropic; a built in part has no test kit facts to run. modules test does not test an adapter installed in a project by its name: to test one, give its folder. (BUILTIN_NAME_RETIRED)"
         );
+    }
+
+    #[test]
+    fn a_built_in_part_is_refused_as_built_in_and_named_as_written() {
+        for written in ["store=@builtin/sqlite", "@builtin/sqlite"] {
+            assert_eq!(
+                kit_error(written),
+                format!("{written} is built into listen-fire and has no test kit facts to run. modules test takes a module that comes with this listen-fire, or a module's folder.")
+            );
+        }
     }
 
     #[test]
