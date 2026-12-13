@@ -449,7 +449,7 @@ async fn lookup(host: String, port: u16, permit: SemaphorePermit<'static>) -> Re
     std::thread::Builder::new()
         .name("lf-net-lookup".into())
         .spawn(move || {
-            let addresses = (host.as_str(), port).to_socket_addrs().map(Iterator::collect).map_err(|e| e.to_string());
+            let addresses = resolve(&host, port).map_err(|e| e.to_string());
             // When the connect was let go, the permit goes back here.
             let _ = found.send((addresses, permit));
         })
@@ -457,6 +457,15 @@ async fn lookup(host: String, port: u16, permit: SemaphorePermit<'static>) -> Re
     let (addresses, permit) = answer.await.map_err(|_| "the lookup stopped".to_owned())?;
     Ok((addresses?, permit))
 }
+
+/// The system's resolver. The tests put one in its place that can be held.
+#[cfg(not(test))]
+fn resolve(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    (host, port).to_socket_addrs().map(Iterator::collect)
+}
+
+#[cfg(test)]
+use tests::resolve;
 
 /// The checks of `connect`, in order: the host's size; what the module is
 /// lent; the address, compared as text; the connections open; the connects
@@ -621,8 +630,93 @@ pub(crate) fn link(linker: &mut Linker<Guest>) -> wasmtime::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Address, Connects, shown, unbracketed};
-    use std::sync::Arc;
+    use super::{Address, Connecting, Connects, Table, Within, connect, shown, unbracketed};
+    use std::net::{SocketAddr, ToSocketAddrs};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// A name whose lookup stands still until the test lets it go.
+    const STILL: &str = "stands.still.test";
+
+    /// Lookups of `STILL` under way, and whether they may end.
+    static HELD: Mutex<(usize, bool)> = Mutex::new((0, false));
+    static LET_GO: Condvar = Condvar::new();
+
+    pub(super) fn resolve(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        if host != STILL {
+            return (host, port).to_socket_addrs().map(Iterator::collect);
+        }
+        let mut held = HELD.lock().unwrap();
+        held.0 += 1;
+        held = LET_GO.wait_while(held, |held| !held.1).unwrap();
+        held.0 -= 1;
+        Err(std::io::Error::other("the test let the lookup go"))
+    }
+
+    fn held() -> usize {
+        HELD.lock().unwrap().0
+    }
+
+    fn let_go() {
+        HELD.lock().unwrap().1 = true;
+        LET_GO.notify_all();
+    }
+
+    async fn until(what: &str, done: impl Fn() -> bool) {
+        let waiting = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap_or_else(|_| panic!("{what} within 5 s"));
+    }
+
+    fn no_roots() -> Arc<tokio_rustls::rustls::ClientConfig> {
+        let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+        let tls = tokio_rustls::rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(tokio_rustls::rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        Arc::new(tls)
+    }
+
+    #[test]
+    fn lookups_the_system_holds_up_hold_up_no_other_connect_and_a_ninth_is_refused() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let addresses = vec![Address { host: STILL.into(), port }, Address { host: "127.0.0.1".into(), port }];
+            let instance = |connect: Duration| Table::new(Arc::new(Connecting::To(Connects::new(addresses.clone(), no_roots()).with_limits(Within { connect, tls: connect }))));
+            // Two instances, four connects each, to a name whose lookup stands still.
+            let (first, second) = (instance(Duration::from_secs(1)), instance(Duration::from_secs(1)));
+            let looking: Vec<_> = [&first, &second].into_iter().flat_map(|table| (0..4).map(|_| tokio::spawn(connect(table.clone(), STILL.into(), port)))).collect();
+            until("8 lookups under way", || held() == 8).await;
+            // While those 8 connects are under way they hold the process's cap:
+            // a connect to an address waits.
+            let other = instance(Duration::from_secs(5));
+            let plain = tokio::spawn(connect(other.clone(), "127.0.0.1".into(), port));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!plain.is_finished(), "a connect began while 8 were under way");
+            for looked in looking {
+                assert_eq!(looked.await.unwrap(), Err(format!("{STILL}:{port} did not accept a connection within 1 s")));
+            }
+            // Let go at their time limit, they hold up no one, though the
+            // system still holds their lookups.
+            let opened = tokio::time::timeout(Duration::from_secs(2), plain).await.expect("the connect to an address waited on lookups that were let go");
+            assert_eq!(opened.unwrap(), Ok(0));
+            assert_eq!(held(), 8);
+            let started = Instant::now();
+            assert_eq!(
+                connect(other.clone(), STILL.into(), port).await,
+                Err(format!("{STILL}:{port}: listen-fire is looking up 8 names already, the most it does at once"))
+            );
+            assert!(started.elapsed() < Duration::from_millis(500), "refused after {:?}", started.elapsed());
+            let_go();
+            until("the held lookups end", || held() == 0).await;
+        });
+    }
 
     #[test]
     fn shown_escapes_control_and_invisible_characters_and_cuts_at_120() {

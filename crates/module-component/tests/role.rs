@@ -13,6 +13,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use futures::FutureExt;
 use listeners::{Listener, Serves, client_tls, connects, on_listen_fires_runtime};
 use module_component::{
     Address, Capabilities, ComponentError, ComponentModule, Connecting, Connects, Contract, LENDS_ONLY_TO_A_ROLE, Loading, Reaches, Within, capabilities_of, exports_of,
@@ -269,6 +270,32 @@ fn a_module_opens_4_connections_at_once() {
 }
 
 #[test]
+fn one_read_and_one_write_at_a_time_and_tls_only_while_neither_is_under_way() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let module = limiter(lent(connects(&[("127.0.0.1", echo.port)])));
+        let both = |first: &str, then: &str| to("127.0.0.1", echo.port, &format!(r#","first":"{first}","then":"{then}""#));
+        assert_eq!(ask(&module, "probe.both", &both("read", "read")).await.unwrap(), refused_with("a read is already waiting on this connection"));
+        assert_eq!(ask(&module, "probe.both", &both("write", "write")).await.unwrap(), refused_with("a write is already under way on this connection"));
+        assert_eq!(
+            ask(&module, "probe.both", &both("read", "tls")).await.unwrap(),
+            refused_with("TLS can start only while no read or write is under way on this connection")
+        );
+    });
+}
+
+#[test]
+fn a_connect_the_peer_refuses_is_answered_with_the_systems_error() {
+    on_listen_fires_runtime(async {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let module = limiter(lent(connects(&[("127.0.0.1", port)])));
+        let refused = ask(&module, "probe.connect", &to("127.0.0.1", port, "")).await.unwrap();
+        let prefix = format!(r#"{{"error":{{"code":"NET","message":"127.0.0.1:{port}: Connection refused"#);
+        assert!(refused.starts_with(&prefix), "{refused}");
+    });
+}
+
+#[test]
 fn tls_checks_the_servers_certificate_against_the_name_with_the_roots_the_host_chose() {
     on_listen_fires_runtime(async {
         let tls = Listener::open("127.0.0.1", Serves::Tls).await;
@@ -367,5 +394,21 @@ fn making_an_instance_that_waits_on_a_connection_is_held_to_the_call_deadline() 
         assert!(started.elapsed() < Duration::from_secs(3), "answered after {:?}", started.elapsed());
         assert_eq!(echo.accepted(), 1, "the start connected");
         echo.ends(1, Duration::from_secs(1)).await;
+    });
+}
+
+#[test]
+fn a_module_dropped_with_a_call_queued_starts_no_instance() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let loading = as_limiter(lent_within(connects(&[("127.0.0.1", echo.port)]), Duration::from_secs(5)));
+        let module = ComponentModule::load_bytes(&probe_waiting_as_it_starts(echo.port), loading).unwrap();
+        // A call borrows its module, so a module is dropped only after its
+        // caller let the call go: here, as soon as the call was queued.
+        let state = r#"{"protocolVersion":2,"method":"probe.state","params":{},"settings":{}}"#;
+        assert!(module.call_role(state.as_bytes()).now_or_never().is_none(), "the call waits for an instance");
+        drop(module);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(echo.accepted(), 0, "an instance started after its module was dropped");
     });
 }

@@ -87,6 +87,20 @@ async fn connect(params: &Value) -> Result<net::Connection, Refused> {
     net::connect(text(params, "host")?.to_owned(), port(params)?).await.map_err(Refused::net)
 }
 
+/// What `then` answers, `first` polled before it every time, so `first`'s host
+/// call is under way when `then`'s is made.
+async fn while_waiting<T>(first: impl Future<Output = ()>, then: impl Future<Output = T>) -> T {
+    let (mut first, mut then) = (std::pin::pin!(first), std::pin::pin!(then));
+    let mut first_done = false;
+    std::future::poll_fn(|cx| {
+        if !first_done {
+            first_done = first.as_mut().poll(cx).is_ready();
+        }
+        then.as_mut().poll(cx)
+    })
+    .await
+}
+
 async fn answer(request: &Value) -> Result<Value, Refused> {
     let params = &request["params"];
     let settings = &request["settings"];
@@ -164,6 +178,35 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
                 None => 0,
             };
             Ok(json!({ "read": read }))
+        }
+        // `first` ("read" or "write") is left waiting on the host while `then`
+        // ("read", "write" or "tls") is asked on the same connection.
+        "probe.both" => {
+            let connection = connect(params).await?;
+            let first = async {
+                match params["first"].as_str() {
+                    // Writes until one waits: the peer echoes, and the probe never reads.
+                    Some("write") => {
+                        for _ in 0..256 {
+                            if connection.write(vec![b'x'; 1_048_576]).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = connection.read(1).await;
+                    }
+                }
+            };
+            let then = async {
+                match params["then"].as_str() {
+                    Some("write") => connection.write(b"x".to_vec()).await,
+                    Some("tls") => connection.start_tls("localhost".to_owned()).await,
+                    _ => connection.read(1).await.map(drop),
+                }
+            };
+            while_waiting(first, then).await.map_err(Refused::net)?;
+            Ok(Value::Null)
         }
         "probe.trap" => panic!("the probe was asked to trap"),
         "probe.spin" => loop {
