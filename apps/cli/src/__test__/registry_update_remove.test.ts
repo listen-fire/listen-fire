@@ -395,9 +395,17 @@ function look(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire look
 `;
 
-function keeper(version: string, capabilities: string[] = ['state']): PushedEntry {
+function keeper(version: string): PushedEntry {
   const wasm = readFileSync(execFileSync(process.execPath, [KEEPER_BUILD], { encoding: 'utf8' }).trim());
-  return { manifest: { name: '@lf/keeper', version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], capabilities }, wasm };
+  return { manifest: { name: '@lf/keeper', version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], capabilities: ['state'] }, wasm };
+}
+
+// A version of the keeper that no longer declares state: another component, since a manifest must declare what its component imports.
+const HASHER_BUILD = join(REPO, 'packages/module-kit/__test__/fixtures/hasher/build.mjs');
+
+function keeperWithoutState(version: string): PushedEntry {
+  const built: { path: string } = JSON.parse(execFileSync(process.execPath, [HASHER_BUILD], { encoding: 'utf8' }).trim());
+  return { manifest: { name: '@lf/keeper', version, protocol: 2, protocolMinor: 0, runs: 'component', reaches: [] }, wasm: readFileSync(built.path) };
 }
 
 /** A project that added the keeper module and ran it once, so one credential holds a state. */
@@ -440,7 +448,7 @@ test('remove deletes the state a module kept, and the module added again starts 
   assert.match(states(at), /@lf\/keeper {2}k1 {2}1 keys/);
   const run = await remove(at, '@lf/keeper');
   assert.equal(run.code, 0, run.out);
-  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 keys\)$/m);
+  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 key\)$/m);
   assert.match(run.out, /^removed @lf\/keeper 0\.1\.0 from lf-modules\/ and lf\.lock$/m);
   assert.match(states(at), /no module state is kept here/);
   await add(at, '@lf/keeper');
@@ -463,10 +471,10 @@ test('update leaves the state a module kept', async () => {
 test('update to a version that no longer declares state deletes the state first and says so', async () => {
   const fake = await registry();
   const at = await keeping(fake);
-  fake.push('listen-fire/modules/keeper', '0.1.1', keeper('0.1.1', []));
+  fake.push('listen-fire/modules/keeper', '0.1.1', keeperWithoutState('0.1.1'));
   const run = await update(at);
   assert.equal(run.code, 0, run.out);
-  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 keys\)$/m);
+  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 key\)$/m);
   assert.match(run.out, /^@lf\/keeper: 0\.1\.0 to 0\.1\.1$/m);
   assert.equal(lockedVersion(at.dir, '@lf/keeper'), '0.1.1');
   assert.match(states(at), /no module state is kept here/);
@@ -475,13 +483,24 @@ test('update to a version that no longer declares state deletes the state first 
 test('update to a version that no longer declares state, with the store unopenable, moves nothing', async () => {
   const fake = await registry();
   const at = await keeping(fake);
-  fake.push('listen-fire/modules/keeper', '0.1.1', keeper('0.1.1', []));
+  fake.push('listen-fire/modules/keeper', '0.1.1', keeperWithoutState('0.1.1'));
   breakStore(at);
   const lockBefore = lockText(at.dir);
   const run = await update(at);
   assert.notEqual(run.code, 0, run.out);
   assert.match(run.out, /@lf\/keeper's module state could not be deleted \(.+\)\. Nothing was changed\./);
   assert.equal(lockText(at.dir), lockBefore);
+});
+
+test('add of a version that no longer declares state, over the pinned one, deletes the state first and says so', async () => {
+  const fake = await registry();
+  const at = await keeping(fake);
+  fake.push('listen-fire/modules/keeper', '0.1.1', keeperWithoutState('0.1.1'));
+  const run = await lf(at.dir, ['add', '@lf/keeper@0.1.1', '--yes'], { env: at.env }).done;
+  assert.equal(run.code, 0, run.out);
+  assert.match(run.out, /^deleted 1 state kept by @lf\/keeper \(1 key\)$/m);
+  assert.equal(lockedVersion(at.dir, '@lf/keeper'), '0.1.1');
+  assert.match(states(at), /no module state is kept here/);
 });
 
 test('update between two versions that declare state leaves the state and says nothing of it', async () => {
