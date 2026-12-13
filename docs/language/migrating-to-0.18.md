@@ -60,3 +60,39 @@ What changes for Drive:
 ### Testing against a fake
 
 A base URL that sends the module to a fake now names one root for Drive and for Sheets. The fake in `packages/fake-channels` serves both from its root.
+
+## Slack's lookup settings and exports
+
+0.18 moves three environment variables of the Slack module into module settings, and removes two exports. No movement program changes.
+
+### The settings
+
+A delivery from Slack may need two lookups it does not carry: the channel's name and the app's bot user. Three settings bound those lookups. They were environment variables. Now they are settings an operator gives when connecting the module, and the module reads no environment variable:
+
+| before | now | default |
+|---|---|---|
+| `SLACK_LOOKUP_TIMEOUT_MS` | `lookup_timeout_ms` | 2000 |
+| `SLACK_LOOKUP_RETRIES` | `lookup_retries` | 0 |
+| `SLACK_LOOKUP_FAILURE_CACHE_MS` | `lookup_failure_cache_ms` | 5000 |
+
+The meaning is the same. A value that is not a whole number in range is the default. To set one:
+
+```
+listen-fire connect @lf/slack --setting lookup_timeout_ms=3000
+```
+
+Give one `--setting <name>=<value>` for each. A variable left in the environment is ignored, with no message, so a host that relied on one runs with the default until the setting is given.
+
+### The exports
+
+A program that embeds listen-fire and imports `getSlackClient` or `slackLookupSettings` from `@listen-fire/slack` no longer finds them. Build a client with `createSlackClient({ token, baseUrl, fetch, lookup })`, which sends every request through the `fetch` it is given. `lookupSettingsFrom(settings)` turns an install's settings into the `lookup` value. The client's calls keep their names, nested as Slack documents them (`client.api.conversations.info({ channel })`). A failed call throws a `SlackApiError`; Slack's own error code is `error.data.error`, as before.
+
+### Retries
+
+The module no longer uses `@slack/web-api`; every call is a form POST through the host's fetch. What changes for a host:
+
+- A read is tried up to 4 times in all, and all the waiting adds up to at most 20 seconds. The library tried up to 10 times over about half an hour.
+- A 429 waits the `Retry-After` Slack states, if it fits in what is left of the 20 seconds, and fails the call at once if it does not.
+- A write (a message, a reaction, joining a channel, finishing an upload) is sent again only after a 429 or when the connection was never made. A write that failed any other way says it may have been applied.
+- The calls for a delivery's lookups keep their rules: a time limit, no retries unless `lookup_retries` says so, a rate limit fails at once, and a failure is remembered for `lookup_failure_cache_ms`.
+- The text of an error that is not Slack's own may differ from the library's.
