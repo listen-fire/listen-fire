@@ -128,9 +128,14 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
             },
         });
     }
-    for (held, role) in crate::installed::installed_modules(&project.root)?.iter().filter_map(|held| Some((held, held.module.role?.name()))) {
+    for (held, role) in crate::installed::installed_modules(&project.root)?.iter().filter_map(|held| Some((held, held.module.role?))) {
+        let can = match crate::role_contract::runs(role) {
+            Some(_) => format!("{} (listen-fire connect {})", if install_of(&credentials, &held.name).is_some() { "set up" } else { "not set up" }, held.name),
+            None => "this release of listen-fire cannot run it yet".to_string(),
+        };
+        let role = role.name();
         modules.push(KnownModule {
-            line: format!("{}  installed {role} module; this release of listen-fire cannot run it yet", held.name),
+            line: format!("{}  installed {role} module; {can}", held.name),
             facts: obj! { "name" => Js::str(&held.name), "kind" => Js::str("role module"), "role" => Js::str(role), "state" => Js::str("installed") },
         });
     }
@@ -403,8 +408,8 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
     }
 }
 
-/// The part a written name asks for, when it asks for one: a built in part by `role=@builtin/name`.
-/// A name that fills a role but is no built in part, a built in part named without its role, and a
+/// The part a written name asks for, when it asks for one: a built in part by `role=@builtin/name`, or a module the lock
+/// holds under a role this release runs. Any other name that fills a role, a built in part named without its role, and a
 /// built in part's name from before 0.18 are told what they are called now, never connected.
 /// `command` is the command the refusal tells the person to run with the written name.
 pub(crate) fn named_module_part(project: &Project, reference: &str, command: &str) -> Result<Option<crate::core::CoreModule>, String> {
@@ -417,7 +422,12 @@ pub(crate) fn named_module_part(project: &Project, reference: &str, command: &st
                     None => Err(crate::core::not_found(crate::core::Missing { slot: role, value: &name.name(), installed_as: None })),
                 };
             }
-            (Some(_), false) => return Err(not_a_part(project, &name)?),
+            (Some(role), false) => {
+                return match crate::installed::installed_modules(&project.root)?.iter().find(|held| held.module == name) {
+                    Some(held) if crate::role_contract::runs(role).is_some() => Ok(Some(crate::core::CoreModule::installed(held, role))),
+                    Some(_) | None => Err(not_a_part(project, &name)?),
+                };
+            }
             (None, true) => {
                 return Err(match crate::core::builtin_in_any_role(&name.name()) {
                     Some(part) => part.needs_role(command),
@@ -737,9 +747,14 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(other) = credentials.iter().find(|c| c.name == install_name && c.external != written) {
         return Err(format!("the secrets entry \"{install_name}\" belongs to {}; rename it, then run listen-fire connect {written} again", other.external).into());
     }
-    options.given.unknown_settings(&written, module.settings.iter().map(|s| s.name.as_ref()))?;
+    // An installed module declares its settings in its manifest answer, asked with what its entry holds now.
+    let declared = match &module.fills {
+        crate::core::Fills::Installed(role) => std::borrow::Cow::Owned(crate::core::declared_settings(role, &settings)?),
+        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => module.settings.clone(),
+    };
+    options.given.unknown_settings(&written, declared.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
-    for setting in module.settings.iter() {
+    for setting in declared.iter() {
         let label = if setting.label.is_empty() { &setting.name } else { &setting.label };
         let now = existing.and_then(|e| e.fields.get(setting.name.as_ref())).filter(|v| !v.is_empty()).cloned();
         let question = Question {

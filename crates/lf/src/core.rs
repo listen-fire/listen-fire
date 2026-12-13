@@ -134,6 +134,48 @@ pub struct InstalledRole {
     pub installed: crate::installed::Installed,
 }
 
+impl CoreModule {
+    /// The module the lock holds as `held`, filling `slot`. Its settings are the module's to declare, in its manifest answer
+    /// (`declared_settings`).
+    pub fn installed(held: &crate::installed::Installed, slot: Slot) -> CoreModule {
+        CoreModule {
+            name: Cow::Owned(held.module.name()),
+            slot,
+            settings: Cow::Owned(Vec::new()),
+            fills: Fills::Installed(InstalledRole { module: held.module.clone(), installed: held.clone() }),
+        }
+    }
+}
+
+/// An installed module that fills a role, reached over its role's slot methods: compiled and kept for the process.
+pub fn reach_installed(role: &InstalledRole, settings: &BTreeMap<String, String>) -> Result<crate::slot_client::SlotClient, String> {
+    #[cfg(feature = "wasm")]
+    return crate::kept_module::reach(role, settings);
+    #[cfg(not(feature = "wasm"))]
+    {
+        let _ = settings;
+        Err(format!("{} is an installed module, and this build of listen-fire has no WebAssembly support (install the full listen-fire)", role.module.written()))
+    }
+}
+
+/// The settings an installed module that fills a role declares, as its manifest answers them: what `connect` asks for.
+pub fn declared_settings(role: &InstalledRole, settings: &BTreeMap<String, String>) -> Result<Vec<Setting>, String> {
+    let written = role.module.written();
+    let manifest = reach_installed(role, settings)?.call_text("manifest", Default::default())?;
+    let Some(declared) = manifest.get("settings") else { return Ok(Vec::new()) };
+    let declared: Vec<Setting> = serde_json::from_str(&declared.to_json()).map_err(|e| format!("{written}'s manifest declares settings that cannot be read: {}", crate::installed::shown(&e.to_string())))?;
+    declared
+        .into_iter()
+        .map(|setting| {
+            let plain = !setting.name.is_empty() && setting.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !plain {
+                return Err(format!("{written}'s manifest declares a setting named \"{}\", which is not a setting name (letters, digits and \"_\")", crate::installed::shown(&setting.name)));
+            }
+            Ok(Setting { label: Cow::Owned(crate::installed::shown(&setting.label)), ..setting })
+        })
+        .collect()
+}
+
 /// A core module listen-fire does not build in (an externals folder whose
 /// lf-external.yaml says `kind: core`): started in its folder from its
 /// `command`, or reached at its `url` (a remote module), and spoken to over
@@ -397,12 +439,7 @@ impl CoreChoice {
                     return Err(format!("{at}: core.{slot_name}: {module_name} fills the {} slot, not {slot_name}", module.slot.name()));
                 }
                 (Some(module), _) => module.clone(),
-                (None, Some(held)) if crate::role_contract::runs(slot).is_some() => CoreModule {
-                    name: Cow::Owned(held.module.name()),
-                    slot,
-                    settings: Cow::Owned(Vec::new()),
-                    fills: Fills::Installed(InstalledRole { module: held.module.clone(), installed: held.clone() }),
-                },
+                (None, Some(held)) if crate::role_contract::runs(slot).is_some() => CoreModule::installed(held, slot),
                 (None, Some(held)) => return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(&held.module, Doing::Run))),
                 (None, None) => return Err(format!("{at}: core.{slot_name}: {}", not_found(Missing { slot, value: module_name, installed_as: as_role.as_ref() }))),
             };
@@ -534,9 +571,15 @@ pub fn required<'a>(settings: &'a BTreeMap<String, String>, module: &CoreModule,
 /// it did, line by line.
 pub fn set_up(project: &Project, module: &CoreModule, settings: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
     match (&module.fills, module.slot) {
-        (Fills::Installed(role), _) => Err(role_not_supported(&role.module, Doing::Run).to_string()),
+        (Fills::Installed(role), Slot::Limiter) => {
+            crate::limiter_module::ModuleLimiter::start(reach_installed(role, settings)?)?;
+            Ok(vec![format!("{} answered as a limiter", module.written())])
+        }
+        (Fills::Installed(role), Slot::Models | Slot::Judge | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements) => {
+            Err(role_not_supported(&role.module, Doing::Run).to_string())
+        }
         (Fills::Process(process), Slot::Limiter) => {
-            crate::limiter_module::ProcessLimiter::start(&module.name, process, settings)?;
+            crate::limiter_module::ModuleLimiter::start(crate::slot_client::SlotClient::start("limiter", &module.name, process, settings)?)?;
             Ok(vec![format!("{} answered as a limiter", module.name)])
         }
         (Fills::Process(process), slot @ (Slot::Models | Slot::Judge | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements)) => {

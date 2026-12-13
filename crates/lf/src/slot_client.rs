@@ -15,6 +15,11 @@
 //! token to require (`MODULE_TOKEN`), and read off the `listening …` line it
 //! prints.
 //!
+//! Or it is a module that fills the role installed in the project, compiled
+//! and kept on a thread of its own for the process (crate::kept_module): the
+//! same requests go to it as calls of its `handle`, and its answers are read
+//! by the same envelope rules.
+//!
 //! Its manifest is read once, before any other method it is asked, and
 //! checked against the adapter protocol range listen-fire speaks
 //! (crate::protocol::protocol_standing): a module outside it is refused by
@@ -105,6 +110,44 @@ pub fn slot_processes() -> Vec<SlotProcess> {
     SLOT_PROCESSES.with(|all| all.borrow().clone())
 }
 
+/// A kept module reached from this thread, held weakly: it is unloaded when its slot lets it go,
+/// not kept on by being listed here.
+#[cfg(feature = "wasm")]
+struct KeptEntry {
+    kind: String,
+    label: String,
+    kept: std::sync::Weak<crate::kept_module::KeptModule>,
+    standing: Arc<Standing>,
+}
+
+#[cfg(feature = "wasm")]
+thread_local! {
+    static KEPT: std::cell::RefCell<Vec<KeptEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(feature = "wasm")]
+fn kept_on(entry: KeptEntry) {
+    KEPT.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|known| known.kept.strong_count() > 0);
+        all.push(entry);
+    });
+}
+
+/// The kept modules reached from this thread that are still kept (crate::kept_module).
+#[cfg(feature = "wasm")]
+pub fn kept_on_this_thread() -> Vec<crate::kept_module::KeptSlot> {
+    KEPT.with(|all| {
+        all.borrow()
+            .iter()
+            .filter_map(|entry| {
+                let reached = Reached { label: entry.label.clone(), target: Target::Kept(entry.kept.upgrade()?), auth: None, standing: entry.standing.clone() };
+                Some(crate::kept_module::KeptSlot { kind: entry.kind.clone(), reached })
+            })
+            .collect()
+    })
+}
+
 /// A slot module as its client reaches it: where, under what auth, and its
 /// manifest, read once and checked against the protocol range listen-fire speaks.
 #[derive(Clone)]
@@ -120,7 +163,8 @@ pub struct Reached {
 struct Standing {
     name: String,
     slot: String,
-    dir: PathBuf,
+    /// Where a process module's `package.json` names it; a kept module has none.
+    dir: Option<PathBuf>,
     manifest_body: String,
     manifest: tokio::sync::OnceCell<Js>,
 }
@@ -132,7 +176,7 @@ impl Reached {
         let standing = &self.standing;
         let read = standing.manifest.get_or_try_init(|| async {
             let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), standing.manifest_body.clone()).await?;
-            let package = crate::protocol::Package::in_dir(&standing.dir);
+            let package = standing.dir.as_deref().and_then(crate::protocol::Package::in_dir);
             let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
             crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
             Ok::<Js, SlotError>(manifest)
@@ -165,6 +209,14 @@ impl Reached {
     }
 }
 
+/// A module as its client reaches it, and the settings every request carries.
+struct Calling<'a> {
+    /// What its calling thread is named by.
+    name: &'a str,
+    reached: Reached,
+    settings: Obj,
+}
+
 pub struct SlotClient {
     /// The module, as messages name it ("the store module acme_store").
     pub label: String,
@@ -184,15 +236,26 @@ pub struct SlotClient {
 enum Target {
     Url { base_url: String, bearer: Option<String> },
     Process { process: ModuleProcess, token: String },
+    #[cfg(feature = "wasm")]
+    Kept(Arc<crate::kept_module::KeptModule>),
+}
+
+/// The address of a module reached over HTTP, and the secret it requires.
+enum Address<'t> {
+    Leased(Lease, Option<&'t str>),
+    #[cfg(feature = "wasm")]
+    Kept(&'t crate::kept_module::KeptModule),
 }
 
 impl Target {
     /// The module's address for one call (a process started first if it is
-    /// not running), and what the call carries to it.
-    async fn lease(&self) -> Result<(Lease, Option<&str>), SlotError> {
+    /// not running), and what the call carries to it; a kept module has none.
+    async fn lease(&self) -> Result<Address<'_>, SlotError> {
         match self {
-            Target::Url { base_url, bearer } => Ok((Lease::remote(base_url), bearer.as_deref())),
-            Target::Process { process, token } => Ok((process.lease().await.map_err(SlotError::transport)?, Some(token.as_str()))),
+            Target::Url { base_url, bearer } => Ok(Address::Leased(Lease::remote(base_url), bearer.as_deref())),
+            Target::Process { process, token } => Ok(Address::Leased(process.lease().await.map_err(SlotError::transport)?, Some(token.as_str()))),
+            #[cfg(feature = "wasm")]
+            Target::Kept(kept) => Ok(Address::Kept(kept)),
         }
     }
 }
@@ -232,7 +295,7 @@ impl SlotClient {
         let standing = Standing {
             name: name.to_string(),
             slot: kind.to_string(),
-            dir: process.dir.clone(),
+            dir: Some(process.dir.clone()),
             manifest_body: request_body("manifest", Obj::new(), &declared),
             manifest: tokio::sync::OnceCell::new(),
         };
@@ -240,6 +303,31 @@ impl SlotClient {
         if let Target::Process { process, .. } = &reached.target {
             started_on_this_thread(SlotProcess { kind: kind.to_string(), process: process.clone(), reached: reached.clone() });
         }
+        SlotClient::calling(Calling { name, reached, settings: declared })
+    }
+
+    /// An installed module that fills the role `kind`, kept for the process, under its install's
+    /// `fields` (its settings: a kept module is proved to listen-fire by being loaded, so none is
+    /// held back).
+    #[cfg(feature = "wasm")]
+    pub fn kept(kind: &str, written: &str, kept: Arc<crate::kept_module::KeptModule>, fields: &BTreeMap<String, String>) -> Result<SlotClient, String> {
+        let declared: Obj = fields.iter().map(|(k, v)| (k.clone(), Js::str(v))).collect();
+        let standing = Arc::new(Standing {
+            name: written.to_string(),
+            slot: kind.to_string(),
+            dir: None,
+            manifest_body: request_body("manifest", Obj::new(), &declared),
+            manifest: tokio::sync::OnceCell::new(),
+        });
+        kept_on(KeptEntry { kind: kind.to_string(), label: kept.label.clone(), kept: Arc::downgrade(&kept), standing: standing.clone() });
+        let reached = Reached { label: kept.label.clone(), target: Target::Kept(kept), auth: None, standing };
+        SlotClient::calling(Calling { name: written, reached, settings: declared })
+    }
+
+    /// The client of `reached`, its calls made on a thread of its own.
+    fn calling(calling: Calling<'_>) -> Result<SlotClient, String> {
+        let Calling { name, reached, settings: declared } = calling;
+        let label = reached.label.clone();
         let (jobs, received) = mpsc::channel::<Job>();
         let worker_reached = reached.clone();
         let worker = std::thread::Builder::new()
@@ -281,8 +369,11 @@ impl SlotClient {
     /// (`Authorization: Bearer …`). For a module listen-fire hands on to others (the
     /// browser slot's), which listen-fire cannot start again on their behalf.
     pub async fn hold(&self) -> Result<(Lease, Option<String>), String> {
-        let (lease, bearer) = self.reached.target.lease().await.map_err(|e| self.text("start", e))?;
-        Ok((lease, bearer.map(str::to_string)))
+        match self.reached.target.lease().await.map_err(|e| self.text("start", e))? {
+            Address::Leased(lease, bearer) => Ok((lease, bearer.map(str::to_string))),
+            #[cfg(feature = "wasm")]
+            Address::Kept(_) => Err(format!("{} is not a process", self.label)),
+        }
     }
 
     /// The settings the install gives the module's declared settings.
@@ -375,8 +466,19 @@ fn request_body(method: &str, params: Obj, settings: &Obj) -> String {
 }
 
 async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, body: String) -> Result<Js, SlotError> {
-    let (lease, bearer) = target.lease().await?;
-    post(label, &lease.address, bearer, auth, body).await
+    match target.lease().await? {
+        Address::Leased(lease, bearer) => post(label, &lease.address, bearer, auth, body).await,
+        // What the module chose to say reaches a message only as `shown` gives it.
+        #[cfg(feature = "wasm")]
+        Address::Kept(kept) => {
+            let answer = kept.call(body).await.map_err(|error| SlotError::transport(crate::installed::shown(&error.to_string())))?;
+            answered(label, answer.as_bytes()).map_err(|error| SlotError {
+                code: crate::installed::shown(&error.code),
+                message: crate::installed::shown(&error.message),
+                data: error.data,
+            })
+        }
+    }
 }
 
 async fn post(label: &str, base_url: &str, bearer: Option<&str>, auth: Option<&OutgoingAuth>, body: String) -> Result<Js, SlotError> {
@@ -385,7 +487,12 @@ async fn post(label: &str, base_url: &str, bearer: Option<&str>, auth: Option<&O
     if !(200..300).contains(&answer.status) {
         return Err(SlotError::transport(format!("answered HTTP {}", answer.status)));
     }
-    let envelope = Js::parse(&answer.body).map_err(|e| SlotError::transport(format!("its answer is not JSON: {e}")))?;
+    answered(label, &answer.body)
+}
+
+/// The protocol's envelope: the result, or the module's own error.
+fn answered(label: &str, body: &[u8]) -> Result<Js, SlotError> {
+    let envelope = Js::parse(body).map_err(|e| SlotError::transport(format!("its answer is not JSON: {e}")))?;
     match envelope.get("ok") {
         Some(Js::Bool(true)) => Ok(envelope.get("result").cloned().unwrap_or(Js::Null)),
         Some(Js::Bool(false)) => {
@@ -397,7 +504,7 @@ async fn post(label: &str, base_url: &str, bearer: Option<&str>, auth: Option<&O
                 data: error.and_then(|e| e.get("data")).cloned(),
             })
         }
-        _ => Err(SlotError::transport(format!("{label} answered {}, not the protocol's envelope", envelope.to_json()))),
+        _ => Err(SlotError::transport(format!("{label} answered {}, not the protocol's envelope", crate::installed::shown(&envelope.to_json())))),
     }
 }
 

@@ -1,7 +1,7 @@
 // A module that fills a role, written `role=@scope/name`, through `add`, `install`,
 // `update` and `remove`: the real binary against a container registry and a modules
-// list in memory. The `.wasm` is a few bytes: nothing loads it here, because a module
-// that fills a role is never connected or run in this release.
+// list in memory. The `.wasm` is a few bytes, not a component: a limiter module is
+// loaded only by connect and a run (role_module.test.ts), and connect refuses this one.
 
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -379,13 +379,14 @@ test('modules test of a folder that fills a role says the command does not work 
 
 const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet.';
 
-test('connect of a locked role module says the command does not work with it yet, and of one that is not locked says how to add it, fetching nothing', async () => {
+test('connect of a locked limiter module loads its file, refusing one that does not compile, and of one that is not locked says how to add it, fetching nothing', async () => {
   const at = await both();
   const fetched = at.fake.requests.length;
   const externals = existsSync(join(at.dir, 'externals')) ? readdirSync(join(at.dir, 'externals')) : [];
   const locked = await run(at, 'connect', ROLE);
   assert.notEqual(locked.code, 0, locked.out);
-  assert.ok(locked.out.includes(CANNOT_RUN), locked.out);
+  assert.match(locked.out, /^listen-fire: the limiter module limiter=@lf\/postgres: compiling the component/m);
+  assert.ok(!existsSync(join(at.dir, '.lf/secrets.yaml')) || !readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8').includes('limiter_postgres'), 'no settings were written');
 
   const bare = setup(await registry());
   const absent = await run(bare, 'connect', ROLE);
@@ -401,7 +402,7 @@ test('connect with no module lists the locked role module beside the adapter of 
   const at = await both();
   const listed = await run(at, 'connect');
   assert.equal(listed.code, 0, listed.out);
-  assert.match(listed.out, /^limiter=@lf\/postgres {2}installed limiter module; this release of listen-fire cannot run it yet$/m);
+  assert.match(listed.out, /^limiter=@lf\/postgres {2}installed limiter module; not set up \(listen-fire connect limiter=@lf\/postgres\)$/m);
   assert.match(listed.out, /^postgres {2}installed \(component @lf\/postgres 1\.0\.0/m);
   assert.match(listed.out, /^store=@builtin\/postgres {2}built-in store module; not set up \(listen-fire connect store=@builtin\/postgres\)$/m);
   const json = JSON.parse((await run(at, 'modules', '--json')).out).modules as Array<{ name: string; role?: string }>;
@@ -480,8 +481,6 @@ const CANNOT_RUN_CODED = `${CANNOT_RUN} (MODULE_ROLE_NOT_SUPPORTED)`;
 
 test('a command that refuses a module that fills a role prints the refusal with its code; show keeps the bare note', async () => {
   const at = await both();
-  const connected = await run(at, 'connect', ROLE);
-  assert.ok(connected.out.includes(CANNOT_RUN_CODED), connected.out);
   const credential = await run(at, 'credential', 'add', '--module', ROLE, 'k1');
   assert.ok(credential.out.includes(CANNOT_RUN_CODED), credential.out);
   const tested = await run(at, 'modules', 'test', ROLE);

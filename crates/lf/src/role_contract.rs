@@ -127,6 +127,37 @@ pub fn file_agrees(bytes: &[u8], agreeing: Agreeing<'_>) -> Result<(), Refusal> 
     }
 }
 
+/// What a manifest says of a module, to be compared with its file.
+#[cfg(feature = "wasm")]
+pub struct Declaring<'a> {
+    /// The module's written form, which the refusals name.
+    pub written: &'a str,
+    pub role: Option<Slot>,
+    pub declared: &'a [crate::capabilities::Capability],
+}
+
+/// What the manifest says the module is and keeps must be what its file offers and imports, before the file is placed:
+/// the contract its file offers is its role's, or the adapter contract when it fills none, and the capabilities it declares
+/// are the ones it imports. Bytes that do not read as a component are placed as they are: loading refuses them, and compares again.
+#[cfg(feature = "wasm")]
+pub fn component_agrees(bytes: &[u8], declaring: Declaring<'_>) -> Result<(), Refusal> {
+    let Declaring { written, role, declared } = declaring;
+    let name = crate::module_name::ModuleName::parse(written).map(|module| module.name()).unwrap_or_else(|_| written.to_string());
+    file_agrees(bytes, Agreeing { written, name: &name, role })?;
+    // Said before the imports are compared: an adapter that imports the connection is refused for declaring it either way.
+    if role.is_none() && declared.contains(&crate::capabilities::Capability::Connect) {
+        return Err(Refusal {
+            code: "MODULE_CAPABILITY_NOT_LENT",
+            message: format!("{written} declares the capability connect, which listen-fire lends only to a module that fills a role."),
+        });
+    }
+    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
+    let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
+        return Ok(());
+    };
+    crate::capabilities::compare(crate::capabilities::Comparing { module: written, declared, imported }).map_err(|message| Refusal { code: "MODULE_CAPABILITIES_MISMATCH", message })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

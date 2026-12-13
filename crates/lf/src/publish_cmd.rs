@@ -575,7 +575,7 @@ async fn ready(folder: &Path, to: Option<&str>) -> Result<Ready, Refusal> {
     let at = destination(Destination { name: &module.name, folder, to })?;
     let wasm = read_module_file(&module)?;
     let written = module.written();
-    crate::install_cmd::agrees_with_component(&wasm, crate::install_cmd::Agreeing { written: &written, role: module.role, declared: &module.capabilities })?;
+    crate::role_contract::component_agrees(&wasm, crate::role_contract::Declaring { written: &written, role: module.role, declared: &module.capabilities })?;
     if module.role.is_some() {
         return Err(role_not_supported(&ModuleName::parse(&written)?, Doing::Publish));
     }

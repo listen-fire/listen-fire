@@ -101,6 +101,8 @@ mod lfjson;
 mod log;
 #[cfg(feature = "anthropic")]
 mod json_repair;
+#[cfg(feature = "wasm")]
+mod kept_module;
 mod limiter;
 mod limiter_module;
 mod limits_door;

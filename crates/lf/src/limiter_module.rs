@@ -3,18 +3,17 @@
 //! methods (docs/contracts/limiter-slot.md) carried as adapter protocol 2
 //! calls (crate::slot_client), opened by `limiter.open` with the module's
 //! settings. A limiter shared by many hosts (Redis, a database) is such a
-//! module; listen-fire's in-process waiting (crate::limiter::acquire) is unchanged by it.
+//! module, run as a process or installed and kept in this one
+//! (crate::kept_module); listen-fire's in-process waiting
+//! (crate::limiter::acquire) is unchanged by it.
 
-use std::collections::BTreeMap;
-
-use crate::core::ProcessModule;
 use crate::json::{Js, Obj};
 use crate::limiter::{Acquire, Bucket, Grant, Limiter};
 use crate::obj;
 use crate::slot_client::SlotClient;
 use crate::store::iso_at;
 
-pub struct ProcessLimiter {
+pub struct ModuleLimiter {
     client: SlotClient,
     /// `limiter.open`'s answer, asked before the first call: a session
     /// reaches the module as it opens and starts its process with the
@@ -22,17 +21,17 @@ pub struct ProcessLimiter {
     opened: std::sync::OnceLock<Result<(), String>>,
 }
 
-impl ProcessLimiter {
+impl ModuleLimiter {
     /// The module, opened at once (`listen-fire connect` checks it answers).
-    pub fn start(name: &str, process: &ProcessModule, settings: &BTreeMap<String, String>) -> Result<ProcessLimiter, String> {
-        let limiter = ProcessLimiter::reach(name, process, settings)?;
+    pub fn start(client: SlotClient) -> Result<ModuleLimiter, String> {
+        let limiter = ModuleLimiter::reach(client);
         limiter.open()?;
         Ok(limiter)
     }
 
     /// The module, opened by its first call.
-    pub fn reach(name: &str, process: &ProcessModule, settings: &BTreeMap<String, String>) -> Result<ProcessLimiter, String> {
-        Ok(ProcessLimiter { client: SlotClient::start("limiter", name, process, settings)?, opened: std::sync::OnceLock::new() })
+    pub fn reach(client: SlotClient) -> ModuleLimiter {
+        ModuleLimiter { client, opened: std::sync::OnceLock::new() }
     }
 
     fn open(&self) -> Result<(), String> {
@@ -45,7 +44,7 @@ impl ProcessLimiter {
     }
 }
 
-impl Limiter for ProcessLimiter {
+impl Limiter for ModuleLimiter {
     fn acquire(&self, request: &Acquire) -> Result<Grant, String> {
         let answer = self.call("limiter.acquire", acquire_params(request))?;
         grant_of(&answer).ok_or_else(|| format!("{}: limiter.acquire answered {}, not a grant", self.client.label, answer.to_json()))

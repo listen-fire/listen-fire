@@ -11,7 +11,7 @@
 //! again), so a limiter shared by many hosts is just another module filling
 //! the slot. Every request carries the limits it is under, so no limiter
 //! reads a manifest. listen-fire's built-in, `limiter=@builtin/memory`, keeps them in
-//! process (MemoryLimiter); a process module is crate::limiter_module.
+//! process (MemoryLimiter); a module, run as a process or installed, is crate::limiter_module.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
@@ -20,6 +20,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::json::Js;
+use crate::limiter_module::ModuleLimiter;
 
 /// What a declared limit is counted per (protocol.ts `LIMIT_SCOPES`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,9 +368,13 @@ pub fn of_project(project: &crate::project::Project, credentials: &crate::secret
     match &module.fills {
         crate::core::Fills::Process(process) => {
             let settings = crate::core::settings_of(credentials, module)?;
-            Ok(Arc::new(crate::limiter_module::ProcessLimiter::reach(&module.name, process, &settings)?))
+            Ok(Arc::new(ModuleLimiter::reach(crate::slot_client::SlotClient::start("limiter", &module.name, process, &settings)?)))
         }
-        crate::core::Fills::Installed(role) => Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+        // Compiled now, so a file that does not load fails the command's open; its instance starts at the first call.
+        crate::core::Fills::Installed(role) => {
+            let settings = crate::core::settings_of(credentials, module)?;
+            Ok(Arc::new(ModuleLimiter::reach(crate::core::reach_installed(role, &settings)?)))
+        }
         crate::core::Fills::BuiltIn => Ok(Arc::new(MemoryLimiter::default())),
     }
 }
