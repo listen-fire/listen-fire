@@ -396,6 +396,18 @@ fn scan_folders(externals_dir: &Path) -> Result<Vec<External>, String> {
     Ok(found)
 }
 
+const BUILTIN_AT: &str = "@builtin";
+
+/// `field`'s value read as a module name, refused when it does not read as one or names a part built into listen-fire.
+fn not_builtin(field: &str, value: &str) -> Result<(), String> {
+    let name = crate::module_name::ModuleName::parse(value).map_err(|refusal| format!("{field}: {refusal}"))?;
+    if name.is_builtin() {
+        let refusal = Refusal { code: "MODULE_NAME_RESERVED", message: "@builtin/ is kept for the parts built into listen-fire".into() };
+        return Err(format!("{field}: {refusal}"));
+    }
+    Ok(())
+}
+
 fn validate(manifest: &ExternalManifest) -> Result<(), String> {
     if manifest.name.is_empty() {
         return Err("name: Too small: expected string to have >=1 characters".into());
@@ -403,8 +415,13 @@ fn validate(manifest: &ExternalManifest) -> Result<(), String> {
     if manifest.name.contains('=') {
         return Err(format!("name: \"{}\" holds \"=\", which only a module that fills a role is written with", crate::installed::shown(&manifest.name)));
     }
-    if crate::module_name::ModuleName::parse(&manifest.name).is_ok_and(|name| name.is_builtin()) {
-        return Err("name: @builtin/ is kept for the parts built into listen-fire".into());
+    // A name that reads as a scope is held to the module name grammar, so nothing near
+    // `@builtin/` passes for a built in part; a full width `＠` stays a bare name.
+    if manifest.name.starts_with('@') {
+        not_builtin("name", &manifest.name)?;
+    }
+    if let Some(module) = manifest.module.as_deref().filter(|module| module.get(..BUILTIN_AT.len()).is_some_and(|at| at.eq_ignore_ascii_case(BUILTIN_AT))) {
+        not_builtin("module", module)?;
     }
     let component = manifest.component.as_deref().and_then(|component| crate::module_name::ModuleName::parse(component).ok());
     if let Some((component, role)) = component.and_then(|component| component.role.map(|role| (component, role))) {
@@ -1803,8 +1820,36 @@ pub(crate) mod tests {
             "component: limiter=@lf/postgres fills the limiter role; a settings file under externals/ runs an adapter or a plugin"
         );
         assert_eq!(refusal("name: \"limiter=@lf/pg\"\ncomponent: \"@lf/pg\"\n"), "name: \"limiter=@lf/pg\" holds \"=\", which only a module that fills a role is written with");
-        assert_eq!(refusal("name: \"@builtin/pg\"\ncomponent: \"@lf/pg\"\n"), "name: @builtin/ is kept for the parts built into listen-fire");
+        assert_eq!(refusal("name: \"@builtin/pg\"\ncomponent: \"@lf/pg\"\n"), "name: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)");
         assert!(validate(&serde_yaml::from_str("name: pg\ncomponent: \"@lf/pg\"\n").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_settings_file_runs_no_package_under_builtin() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        assert_eq!(refusal("name: bx\nmodule: \"@builtin/sqlite\"\n"), "module: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)");
+        assert_eq!(refusal("name: \"@builtin/pg\"\ncomponent: \"@lf/pg\"\n"), "name: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)");
+        assert!(validate(&serde_yaml::from_str("name: bx\nmodule: \"@builtinx/sqlite\"\n").unwrap()).is_ok());
+        assert!(validate(&serde_yaml::from_str("name: words\nmodule: ./words.ts\n").unwrap()).is_ok());
+    }
+
+    #[test]
+    fn a_settings_file_name_that_starts_with_an_at_sign_is_a_module_name() {
+        let refusal = |yaml: &str| validate(&serde_yaml::from_str(yaml).unwrap()).err().unwrap();
+        let core = |name: &str| format!("name: {}\nkind: core\nslot: store\ncommand: [node, s.js]\n", serde_json::Value::String(name.into()));
+        for name in ["@builtin/Postgres", "@builtin/postgres ", "@builtin/sqlite/", "@builtin//sqlite"] {
+            let refused = refusal(&core(name));
+            assert!(refused.starts_with(&format!("name: \"{name}\" is not a module name.")), "{name}: {refused}");
+            assert!(refused.ends_with("(MODULE_NAME_INVALID)"), "{name}: {refused}");
+        }
+        for module in ["@BUILTIN/sqlite", "@Builtin/sqlite", "@builtin/sqlite/"] {
+            let refused = refusal(&format!("name: bx\nmodule: \"{module}\"\n"));
+            assert!(refused.starts_with(&format!("module: \"{module}\" is not a module name.")), "{module}: {refused}");
+            assert!(refused.ends_with("(MODULE_NAME_INVALID)"), "{module}: {refused}");
+        }
+        assert!(validate(&serde_yaml::from_str(&core("＠builtin/sqlite")).unwrap()).is_ok(), "a full width at sign is a bare name");
+        assert!(validate(&serde_yaml::from_str(&core("acme_store")).unwrap()).is_ok());
+        assert!(validate(&serde_yaml::from_str("name: \"@lf/anthropic\"\nkind: adapter\ncommand: [node, serve.mjs]\n").unwrap()).is_ok());
     }
 
     #[test]

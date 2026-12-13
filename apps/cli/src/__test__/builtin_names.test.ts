@@ -269,6 +269,35 @@ test('lf.yaml writing a role in a core: value is refused: the key gives the role
   assert.ok(checked.out.includes('core.store: write "@builtin/sqlite": the key gives the role. (MODULE_NAME_INVALID)'), checked.out);
 });
 
+test('a settings file whose module: is under @builtin/ is refused, and the package never runs', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'externals/bx'));
+  writeFileSync(join(dir, 'externals/bx/lf-external.yaml'), 'name: bx\nkind: adapter\nmodule: "@builtin/sqlite"\n');
+  const pkg = join(dir, 'node_modules/@builtin/sqlite');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@builtin/sqlite', version: '1.0.0', main: 'index.js' }));
+  writeFileSync(join(pkg, 'index.js'), 'require("fs").writeFileSync(__dirname + "/RAN", "yes"); module.exports = {};\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.ok(checked.out.includes('module: @builtin/ is kept for the parts built into listen-fire (MODULE_NAME_RESERVED)'), checked.out);
+  const shown = await lf(dir, ['modules', 'show', 'bx']).done;
+  assert.notEqual(shown.code, 0, shown.out);
+  assert.ok(!existsSync(join(pkg, 'RAN')), 'the package did not run');
+});
+
+test("a project's own module named near @builtin/ is refused as not a module name", async () => {
+  for (const name of ['@builtin/Postgres', '@builtin/postgres ', '@builtin/sqlite/', '@builtin//sqlite']) {
+    const dir = project();
+    mkdirSync(join(dir, 'externals/x'));
+    writeFileSync(join(dir, 'externals/x/lf-external.yaml'), `name: ${JSON.stringify(name)}\nkind: core\nslot: store\ncommand: [node, s.js]\n`);
+    appendFileSync(join(dir, 'lf.yaml'), `core:\n  store: ${JSON.stringify(name)}\n`);
+    const checked = await lf(dir, ['check']).done;
+    assert.notEqual(checked.code, 0, `${name}: ${checked.out}`);
+    assert.ok(checked.out.includes(`name: "${name}" is not a module name.`), `${name}: ${checked.out}`);
+    assert.ok(checked.out.includes('(MODULE_NAME_INVALID)'), `${name}: ${checked.out}`);
+  }
+});
+
 test('a built in name asked for under another role names the role its part fills, and no folder', async () => {
   const dir = project();
   const refused = await lf(dir, ['connect', 'store=@builtin/memory', '--yes']).done;
