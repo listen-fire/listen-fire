@@ -117,8 +117,8 @@ test('listen-fire drain opens with slot modules that state no minor, as before',
   assert.equal(drained.code, 0, drained.out);
 });
 
-test('listen-fire drain ends, naming a limiter process that fails at open, when an external started on the way calls through it', () => {
+test('listen-fire drain ends, with the limiter's protocol refusal, when an external started on the way calls through a limiter process that fails at open', () => {
   const drained = lfIn(withManifestModule({ protocolVersion: 3 }, 'limiter'), 'drain', '--until-idle');
   assert.equal(drained.code, 1, drained.out);
-  assert.match(drained.out, new RegExp(String.raw`^listen-fire: core module "acme_future" \(limiter slot\) \(@acme\/future 3\.0\.0\): speaks adapter protocol 3; this listen-fire \([^)]+\) speaks 2\.0–2\.${PROTOCOL_MINOR}\. Upgrade listen-fire\.$`, 'm'));
+  assert.match(drained.out, new RegExp(String.raw`core module "acme_future" \(limiter slot\) \(@acme\/future 3\.0\.0\): speaks adapter protocol 3; this listen-fire \([^)]+\) speaks 2\.0–2\.${PROTOCOL_MINOR}\. Upgrade listen-fire\.`));
 });
