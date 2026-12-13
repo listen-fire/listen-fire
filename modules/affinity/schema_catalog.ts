@@ -826,8 +826,9 @@ export async function listEntryPoints(input: {
       // { listName: … }`).
       writable: false,
       readable: true,
-      // A list is a pipeline or a watch list people keep by hand.
-      expectedRecords: 1_000,
+      // No size is stated: a pipeline kept by hand holds hundreds, a sourcing
+      // list tens of thousands, and stating the small one would silence the
+      // check's warning on the large one.
       scope: 'inherits-parent-config',
       labelTemplate: perListTypeName(list.name),
     });
