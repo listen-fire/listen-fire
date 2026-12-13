@@ -206,18 +206,29 @@ struct Loaded {
     capabilities: Capabilities,
     contract: Contract,
     connecting: Arc<Connecting>,
-    /// The connection table of every instance still alive, so dropping the
-    /// module closes their connections even when no instance's loop runs again.
-    tables: Mutex<Vec<Weak<net::Table>>>,
+    tables: Mutex<Tables>,
+}
+
+/// The connection table of every instance still alive, so dropping the
+/// module closes their connections even when no instance's loop runs again;
+/// and whether it was dropped, so no instance starts after.
+#[derive(Default)]
+struct Tables {
+    alive: Vec<Weak<net::Table>>,
+    dropped: bool,
 }
 
 impl Loaded {
-    fn table(&self) -> Arc<net::Table> {
-        let table = net::Table::new(self.connecting.clone());
+    /// A new instance's table; none once the module was dropped.
+    fn table(&self) -> Option<Arc<net::Table>> {
         let mut tables = self.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        tables.retain(|table| table.strong_count() > 0);
-        tables.push(Arc::downgrade(&table));
-        table
+        if tables.dropped {
+            return None;
+        }
+        let table = net::Table::new(self.connecting.clone());
+        tables.alive.retain(|table| table.strong_count() > 0);
+        tables.alive.push(Arc::downgrade(&table));
+        Some(table)
     }
 }
 
@@ -478,8 +489,12 @@ impl ComponentModule {
 
 impl Drop for ComponentModule {
     fn drop(&mut self) {
-        let tables = std::mem::take(&mut *self.loaded.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        for table in tables.iter().filter_map(Weak::upgrade) {
+        let alive = {
+            let mut tables = self.loaded.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            tables.dropped = true;
+            std::mem::take(&mut tables.alive)
+        };
+        for table in alive.iter().filter_map(Weak::upgrade) {
             table.close(Closed::Unloaded);
         }
     }
@@ -532,7 +547,9 @@ impl<F: Future> Future for Marking<F> {
 /// sender is gone.
 async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let Some(first) = queue.recv().await else { return };
-    let table = loaded.table();
+    let Some(table) = loaded.table() else {
+        return refuse_all(first, queue, ComponentError::Crashed("the module was dropped before its instance started".to_owned())).await;
+    };
     // A start that waits on a host call is not stopped by the epoch check,
     // which counts only a guest that keeps the thread.
     let started = tokio::time::timeout(loaded.deadline, instantiate(&loaded, table.clone())).await.unwrap_or(Err(ComponentError::TimedOut(loaded.deadline)));
@@ -540,12 +557,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         Ok(started) => started,
         Err(error) => {
             table.close(Closed::Unloaded);
-            let _ = first.answer.send(Err(error.clone()));
-            queue.close();
-            while let Some(job) = queue.recv().await {
-                let _ = job.answer.send(Err(error.clone()));
-            }
-            return;
+            return refuse_all(first, queue, error).await;
         }
     };
     // The answers owed, kept outside the instance's run so a failing run
@@ -647,6 +659,15 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     table.close(Closed::Unloaded);
     for (_, owed) in owed.borrow_mut().drain() {
         let _ = owed.send(Err(why.clone()));
+    }
+}
+
+/// Answers `first` and every call queued behind it with `error`; no instance serves them.
+async fn refuse_all(first: Job, mut queue: mpsc::UnboundedReceiver<Job>, error: ComponentError) {
+    let _ = first.answer.send(Err(error.clone()));
+    queue.close();
+    while let Some(job) = queue.recv().await {
+        let _ = job.answer.send(Err(error.clone()));
     }
 }
 
