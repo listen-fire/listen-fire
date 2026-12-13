@@ -1564,7 +1564,7 @@ module itself. The manifest says so, and lists `checkInbound`:
 - No `signatureHeaders` and no `intercepts`. `secretIssuedBy` and
   `captureHeaders` are as above: a replayed request carries only the headers
   `captureHeaders` names (`@lf/email` names `svix-id`, which tells Resend from
-  Mailgun; `@lf/forms` names `content-type`), never its signature.
+  Mailgun), never its signature.
 - The door takes `POST` and `GET` for it (only `POST` for a declared scheme).
 - The host hands each request to `checkInbound`, as it arrived, and sends what
   the module answers. It verifies nothing itself, and does not call

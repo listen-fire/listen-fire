@@ -902,7 +902,7 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
   - **`park.waits`:** new, optional: `mark`, `open`, `arrivals` and `note`. An await on an adapter's edge reads the wait its record opened when it entered the run, not the adapter's `resolveAwait`. `open` takes `gone: true` in place of a key for a record already gone, and the record's `recordId`; `arrivals` answers no `gone` (a deleted record leaves its wait waiting, [stranded-waits.md](stranded-waits.md)).
   - **`park.sink.commitAwaitPark`** takes `waitId` in place of `adapterType` and `correlationKey` for an await on an adapter's edge, and **`park.wake`** takes `waitId`; neither takes a key any more.
   - **`adapters.call`** may call `awaitKeys` (adapter protocol 2.5); the engine no longer calls `resolveAwait` or `wakeKeys`.
-  - **`park.callbacks`** is gone, with `fireCallbackBody` and the run input's `fire`: `callback(…)` retired at 0.13 (a form from `@lf/forms`, or buttons on a message, replaces it). The engine refuses a `callback(…)` that reaches it as one the checker should have caught.
+  - **`park.callbacks`** is gone, with `fireCallbackBody` and the run input's `fire`: `callback(…)` retired at 0.13 (a form from `@lf/forms`, a module removed in 0.18, or buttons on a message, replaces it). The engine refuses a `callback(…)` that reaches it as one the checker should have caught.
   - The run's input takes **`triggerMark`** (the Rust engine's): the arrival log's mark where the delivery that started the run was kept.
   - A version 1 host is refused at `segment.open` (`segment.open carries host families version 1, which this host does not serve (supported: 2)`).
 
