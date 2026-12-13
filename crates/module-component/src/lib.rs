@@ -458,6 +458,11 @@ impl ComponentModule {
         self.loaded.capabilities
     }
 
+    /// Every interface the component exports, by its whole name, as `exports_of` reads them.
+    pub fn exports(&self) -> Vec<String> {
+        self.loaded.component.component_type().exports(&self.loaded.engine).map(|(name, _)| name.to_owned()).collect()
+    }
+
     /// Whether the module could itself reach `uri` through `wasi:http`: an
     /// http or https URL to a host it may reach. A URL the module hands its
     /// host to fetch (a file's) is fetched only when this holds, so the host

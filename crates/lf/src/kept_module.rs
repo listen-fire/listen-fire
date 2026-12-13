@@ -75,9 +75,12 @@ fn failed_inside() -> String {
 }
 
 impl KeptModule {
-    /// Compiles on the module's own thread and answers once it is compiled, or why not.
+    /// Compiles on the module's own thread and answers once it is compiled and its file offers its role's
+    /// contract and imports what its manifest declares (crate::role_contract), or why not. The one compile
+    /// serves both.
     pub fn start(keeping: Keeping<'_>) -> Result<Arc<KeptModule>, String> {
         let Keeping { written, ready, contract, connecting, cache_dir } = keeping;
+        let crate::installed::Ready { checked, capabilities, .. } = ready;
         let label = format!("the {} module {written}", contract.slot.name());
         let loading = Loading {
             reaches: Reaches::default(),
@@ -87,20 +90,22 @@ impl KeptModule {
             contract: Contract::Role { export: contract.slot.export() },
             connecting,
         };
-        let bytes = ready.checked.bytes;
+        let bytes = checked.bytes;
         let (jobs, queue) = mpsc::unbounded_channel();
         let (compiled, answered) = waiting::channel();
+        let declaring = Declared { written: written.to_owned(), role: contract.slot, declared: capabilities };
         let thread = std::thread::Builder::new()
             .name(format!("listen-fire {written}"))
-            .spawn(move || keep(Kept { bytes, loading, queue, compiled }))
+            .spawn(move || keep(Kept { bytes, loading, declaring, queue, compiled }))
             .map_err(|e| format!("{label}: no thread to keep it on: {e}"))?;
         let why = match answered.recv() {
             Ok(Ok(())) => return Ok(Arc::new(KeptModule { label, jobs: Some(jobs), thread: Some(thread) })),
-            Ok(Err(error)) => shown(&error.to_string()),
-            Err(_) => "its thread ended before it compiled".to_owned(),
+            Ok(Err(Unkept::Refused(refusal))) => refusal.to_string(),
+            Ok(Err(Unkept::Failed(error))) => format!("{label}: {}", shown(&error.to_string())),
+            Err(_) => format!("{label}: its thread ended before it compiled"),
         };
         let _ = thread.join();
-        Err(format!("{label}: {why}"))
+        Err(why)
     }
 
     /// For a caller that must wait on its own thread. The answer comes back over a channel of the
@@ -153,28 +158,47 @@ impl Drop for KeptModule {
 struct Kept {
     bytes: Vec<u8>,
     loading: Loading,
+    declaring: Declared,
     queue: mpsc::UnboundedReceiver<Work>,
-    compiled: waiting::Sender<Result<(), ComponentError>>,
+    compiled: waiting::Sender<Result<(), Unkept>>,
+}
+
+/// What the module's manifest says it is and imports, compared with the compiled file.
+struct Declared {
+    written: String,
+    role: crate::core::Slot,
+    declared: Vec<crate::capabilities::Capability>,
+}
+
+/// Why a module is not kept: its file did not compile or load, or it is not what its manifest says.
+enum Unkept {
+    Failed(ComponentError),
+    Refused(crate::installed::Refusal),
 }
 
 /// The keeping thread: compile, say so, then serve the queue until it closes. Each job runs as a
 /// task of its own, so calls overlap on the module's one instance as they do on a process.
 fn keep(kept: Kept) {
-    let Kept { bytes, loading, mut queue, compiled } = kept;
+    let Kept { bytes, loading, declaring, mut queue, compiled } = kept;
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(e) => {
-            let _ = compiled.send(Err(ComponentError::Load(format!("starting its runtime: {e}"))));
+            let _ = compiled.send(Err(Unkept::Failed(ComponentError::Load(format!("starting its runtime: {e}")))));
             return;
         }
     };
     let mut module = match ComponentModule::load_bytes(&bytes, loading) {
         Ok(module) => Rc::new(module),
         Err(error) => {
-            let _ = compiled.send(Err(error));
+            let _ = compiled.send(Err(Unkept::Failed(error)));
             return;
         }
     };
+    let Declared { written, role, declared } = &declaring;
+    if let Err(refusal) = crate::role_contract::compiled_agrees(crate::role_contract::Declaring { written, role: Some(*role), declared }, &module) {
+        let _ = compiled.send(Err(Unkept::Refused(refusal)));
+        return;
+    }
     drop(bytes);
     if compiled.send(Ok(())).is_err() {
         return;
@@ -229,7 +253,6 @@ pub fn reach(role: &InstalledRole, reaching: Reaching<'_>) -> Result<SlotClient,
     let contract = crate::role_contract::runs(slot).ok_or_else(not_run)?;
     let ready = role.installed.verify()?;
     role.installed.check_protocol()?;
-    crate::role_contract::component_agrees(&ready.checked.bytes, crate::role_contract::Declaring { written: &written, role: Some(slot), declared: &ready.capabilities })?;
     let kept = KeptModule::start(Keeping {
         written: &written,
         ready,
@@ -269,7 +292,7 @@ mod tests {
         crate::installed::Ready {
             wasm: PathBuf::from("role-probe.wasm"),
             reaches: Vec::new(),
-            capabilities: Vec::new(),
+            capabilities: vec![crate::capabilities::Capability::Connect],
             checked: crate::installed::Checked { bytes, checksum: String::new() },
         }
     }
@@ -452,8 +475,10 @@ mod tests {
         let (port, accepted) = echoing();
         let client = client_of(kept(), &fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), lends());
         assert_eq!(client.call_text("probe.connect", connect_to(port)).unwrap().to_json(), r#"{"read":"ping"}"#);
-        let other = client.call_text("probe.connect", connect_to(port + 1)).unwrap_err();
-        assert!(other.ends_with(&format!("127.0.0.1:{} is not an address in this module's settings", port + 1)), "{other}");
+        // Another port than the listener's, whatever port it was given.
+        let other = port ^ 1;
+        let refused = client.call_text("probe.connect", connect_to(other)).unwrap_err();
+        assert!(refused.ends_with(&format!("127.0.0.1:{other} is not an address in this module's settings")), "{refused}");
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -503,6 +528,21 @@ mod tests {
         let client = client_of(kept(), &BTreeMap::new(), Lends::Nothing);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         assert_eq!(runtime.block_on(client.hold()).err().unwrap(), "the limiter module limiter=@acme/probe is not a process");
+    }
+
+    #[test]
+    fn a_file_is_compared_with_what_its_manifest_declares_as_it_is_compiled_to_be_kept() {
+        let refused = KeptModule::start(Keeping {
+            written: "limiter=@acme/probe",
+            ready: crate::installed::Ready { capabilities: Vec::new(), ..ready(probe()) },
+            contract: runs(Slot::Limiter).unwrap(),
+            connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
+            cache_dir: None,
+        })
+        .err()
+        .expect("a file that imports what its manifest does not declare is refused");
+        assert!(refused.starts_with("module \"limiter=@acme/probe\" declares capabilities [] in its package, but its component imports [connect]"), "{refused}");
+        assert!(refused.ends_with("(MODULE_CAPABILITIES_MISMATCH)"), "{refused}");
     }
 
     #[test]

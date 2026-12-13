@@ -132,6 +132,7 @@ pub fn file_agrees(bytes: &[u8], agreeing: Agreeing<'_>) -> Result<(), Refusal> 
 
 /// What a manifest says of a module, to be compared with its file.
 #[cfg(feature = "wasm")]
+#[derive(Clone, Copy)]
 pub struct Declaring<'a> {
     /// The module's written form, which the refusals name.
     pub written: &'a str,
@@ -144,9 +145,29 @@ pub struct Declaring<'a> {
 /// are the ones it imports. Bytes that do not read as a component are placed as they are: loading refuses them, and compares again.
 #[cfg(feature = "wasm")]
 pub fn component_agrees(bytes: &[u8], declaring: Declaring<'_>) -> Result<(), Refusal> {
+    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
+    offers_agree(declaring, module_component::exports_of(bytes, cache.as_deref()).ok().as_deref())?;
+    let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
+        return Ok(());
+    };
+    imports_agree(declaring, imported)
+}
+
+/// `component_agrees`, for a component already compiled (crate::kept_module): what it exports and imports.
+#[cfg(feature = "wasm")]
+pub fn compiled_agrees(declaring: Declaring<'_>, compiled: &module_component::ComponentModule) -> Result<(), Refusal> {
+    offers_agree(declaring, Some(&compiled.exports()))?;
+    imports_agree(declaring, compiled.capabilities())
+}
+
+/// The contract the file offers (`exports`; None when they could not be read), and connect declared only by a role module.
+#[cfg(feature = "wasm")]
+fn offers_agree(declaring: Declaring<'_>, exports: Option<&[String]>) -> Result<(), Refusal> {
     let Declaring { written, role, declared } = declaring;
     let name = crate::module_name::ModuleName::parse(written).map(|module| module.name()).unwrap_or_else(|_| written.to_string());
-    file_agrees(bytes, Agreeing { written, name: &name, role })?;
+    if let Some(exports) = exports {
+        agrees(Agreeing { written, name: &name, role }, &offered(exports))?;
+    }
     // Said before the imports are compared: an adapter that imports the connection is refused for declaring it either way.
     if role.is_none() && declared.contains(&crate::capabilities::Capability::Connect) {
         return Err(Refusal {
@@ -154,10 +175,12 @@ pub fn component_agrees(bytes: &[u8], declaring: Declaring<'_>) -> Result<(), Re
             message: format!("{written} declares the capability connect, which listen-fire lends only to a module that fills a role."),
         });
     }
-    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
-    let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
-        return Ok(());
-    };
+    Ok(())
+}
+
+#[cfg(feature = "wasm")]
+fn imports_agree(declaring: Declaring<'_>, imported: module_component::Capabilities) -> Result<(), Refusal> {
+    let Declaring { written, declared, .. } = declaring;
     crate::capabilities::compare(crate::capabilities::Comparing { module: written, declared, imported }).map_err(|message| Refusal { code: "MODULE_CAPABILITIES_MISMATCH", message })
 }
 
