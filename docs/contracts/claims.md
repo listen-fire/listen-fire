@@ -33,7 +33,6 @@ A module publishes a claim only for a value its source vouches for, and leaves t
 |---|---|---|---|
 | Slack | `User Email` | Message, Reaction | `claim:email/address` |
 | Slack | `Pressed By Email` | Interaction (a press) | `claim:email/address` |
-| Telegram | `Sender Email` | Message | `claim:email/address` |
 | WhatsApp | `Sender Phone` | Message, Reaction, Location | `claim:phone/e164` |
 | Granola | `Note Owner Email` | Note | `claim:email/address` (never null) |
 | Attio | `Changed By` | each object's change type | `claim:attio/user_id` (workspace members only) |

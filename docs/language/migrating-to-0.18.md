@@ -96,3 +96,41 @@ The module no longer uses `@slack/web-api`; every call is a form POST through th
 - A write (a message, a reaction, joining a channel, finishing an upload) is sent again only after a 429 or when the connection was never made. A write that failed any other way says it may have been applied.
 - The calls for a delivery's lookups keep their rules: a time limit, no retries unless `lookup_retries` says so, a rate limit fails at once, and a failure is remembered for `lookup_failure_cache_ms`.
 - The text of an error that is not Slack's own may differ from the library's.
+
+## Telegram without linked identities
+
+0.18 removes the linked identities from the Telegram module. A direct message is now written to a chat id.
+
+### What is removed
+
+- The `Linked User` type and the `Linked Users` collection.
+- A message's `Sender` edge, which led to its Linked User.
+- A message's `Sender Email` field, the address the sender had linked.
+- Writing a message along a Linked User's `Messages` edge.
+
+A message keeps `Sender Id`, `Sender Username` and `Sender First Name`. A program that names a removed type, edge or field fails `listen-fire check` with the ordinary error for a name the module does not have. There is no special message for it.
+
+Why: the linking handshake and the table it filled belong to the hosted platform, and every host in this repository refused the door that reads the table. A host that keeps such a table can offer it in a module of its own.
+
+### What a program writes now
+
+A direct message names its chat in `Chat Id`, written on the connection's own `Messages` edge. A private chat's id is the person's Telegram user id.
+
+Before:
+
+```
+person = only(tg-[u:`Linked Users` WHERE u.Email == "ops@example.com"]->)
+write person-[:Messages]-> { Text: "The nightly run finished clean." }
+```
+
+After:
+
+```
+write tg-[:Messages]-> { `Chat Id`: "42", Text: "The nightly run finished clean." }
+```
+
+A message that arrived shows the chat id in its `Chat Id`. Telegram delivers to a private chat only once that person has started the bot, and refuses the message otherwise.
+
+A reply is written as before, `write m-[:Replies]-> { Text: "…" }`, and takes its chat from the message. A reply that names a `Chat Id` is refused.
+
+A program that read `Sender Email`, or passed it to a team check, needs another way to say who the sender is. Compare `Sender Id` with the ids you expect, or look the person up in a store of your own.
