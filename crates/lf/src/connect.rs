@@ -444,7 +444,7 @@ fn read_as_a_name(reference: &str) -> Result<(), String> {
 pub(crate) fn not_a_part(project: &Project, name: &crate::module_name::ModuleName) -> Result<String, String> {
     let locked = crate::installed::installed_modules(&project.root)?.iter().any(|held| held.module == *name);
     Ok(if locked {
-        crate::module_name::role_not_supported(name, crate::module_name::Doing::Run).message
+        crate::module_name::role_not_supported(name, crate::module_name::Doing::Run).to_string()
     } else {
         format!("{} is not installed here: listen-fire add {}", name.written(), name.written())
     })

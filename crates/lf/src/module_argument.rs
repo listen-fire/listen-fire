@@ -52,7 +52,7 @@ mod folder {
         let NamedFolder { package, name, role } = read_named_folder(folder).map_err(|refusal| refusal.message)?;
         if role.is_some() {
             let written = crate::module_name::ModuleName { role, ..crate::module_name::ModuleName::parse(&name).map_err(|refusal| refusal.message)? };
-            return Err(crate::module_name::role_not_supported(&written, crate::module_name::Doing::Run).message);
+            return Err(crate::module_name::role_not_supported(&written, crate::module_name::Doing::Run).to_string());
         }
         let declared = package.get("lf").and_then(|lf| lf.get("component")).and_then(Value::as_str).map(str::to_string);
         if let Some(component) = &declared {

@@ -269,6 +269,21 @@ test('lf.yaml writing a role in a core: value is refused: the key gives the role
   assert.ok(checked.out.includes('core.store: write "@builtin/sqlite": the key gives the role. (MODULE_NAME_INVALID)'), checked.out);
 });
 
+test('modules show and modules test of an old built in name that is not installed say its new name, and read no release folder', async () => {
+  const dir = project();
+  const shown = await lf(dir, ['modules', 'show', '@lf/anthropic']).done;
+  assert.notEqual(shown.code, 0, shown.out);
+  assert.ok(
+    shown.out.includes('@lf/anthropic was the name of the built in models part before listen-fire 0.18. It is now models=@builtin/anthropic: listen-fire modules show models=@builtin/anthropic (BUILTIN_NAME_RETIRED)'),
+    shown.out,
+  );
+  assert.ok(!shown.out.includes('serve-module'), shown.out);
+  const tested = await lf(dir, ['modules', 'test', '@lf/anthropic']).done;
+  assert.notEqual(tested.code, 0, tested.out);
+  assert.ok(tested.out.includes('(BUILTIN_NAME_RETIRED)'), tested.out);
+  assert.ok(!tested.out.includes('declares no test kit facts'), tested.out);
+});
+
 test('a settings file whose module: is under @builtin/ is refused, and the package never runs', async () => {
   const dir = project();
   mkdirSync(join(dir, 'externals/bx'));

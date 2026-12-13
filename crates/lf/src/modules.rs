@@ -334,8 +334,13 @@ async fn summarize(project: &Project, reference: &str) -> Result<Summary, String
     let (external, scratch) = match &installed {
         Some(external) => (external.clone(), None),
         None => {
-            if crate::externals::bundled_module(&project.root, reference).is_none() {
+            // Asked before the release's folder is looked at: a name a built in part had before 0.18
+            // must never be read as the release's package of that name. The kit's own module is the
+            // folder it was given, whatever its name.
+            if crate::externals::kit_module_folder(&project.root, reference).is_none() {
                 crate::connect::named_module_part(project, reference, "modules show")?;
+            }
+            if crate::externals::bundled_module(&project.root, reference).is_none() {
                 return Err(format!("no module \"{reference}\" is installed here or bundled with this listen-fire; listen-fire modules lists them"));
             }
             let (external, scratch) = scratch_external(reference)?;

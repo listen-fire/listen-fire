@@ -475,3 +475,20 @@ test("a settings file adapter taking a role module's entry name is refused when 
     checked.out,
   );
 });
+
+const CANNOT_RUN_CODED = `${CANNOT_RUN} (MODULE_ROLE_NOT_SUPPORTED)`;
+
+test('a command that refuses a module that fills a role prints the refusal with its code; show keeps the bare note', async () => {
+  const at = await both();
+  const connected = await run(at, 'connect', ROLE);
+  assert.ok(connected.out.includes(CANNOT_RUN_CODED), connected.out);
+  const credential = await run(at, 'credential', 'add', '--module', ROLE, 'k1');
+  assert.ok(credential.out.includes(CANNOT_RUN_CODED), credential.out);
+  const tested = await run(at, 'modules', 'test', ROLE);
+  assert.notEqual(tested.code, 0, tested.out);
+  assert.ok(tested.out.includes(CANNOT_RUN_CODED), tested.out);
+  assert.ok(!tested.out.includes('starts with @'), tested.out);
+  const shown = await run(at, 'modules', 'show', ROLE);
+  assert.equal(shown.code, 0, shown.out);
+  assert.ok(shown.out.includes(CANNOT_RUN) && !shown.out.includes('MODULE_ROLE_NOT_SUPPORTED'), shown.out);
+});

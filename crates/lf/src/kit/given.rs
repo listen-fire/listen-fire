@@ -8,12 +8,14 @@ use super::facts::{facts_in, facts_of, Declared, Facts};
 use super::Stop;
 use crate::installed::escaped;
 use crate::module_argument::{given, module_in_folder, unresolved, FolderModule, Given};
+use crate::module_name::{role_not_supported, Doing, ModuleName};
 
 /// The module's facts. An argument the kit cannot test is a wrong use of it, so its refusal is the kit's own error;
 /// facts that are not valid are the module's failure, as they are for a module tested by name.
 pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
     match given(argument) {
         Given::Name(name) => {
+            refused_by_name(name).map_err(Stop::Kit)?;
             let folder = crate::externals::release_module(name).ok_or_else(|| Stop::Kit(no_such_module(name)))?;
             // The commands the kit runs work in a project of their own, so they are told the folder whole.
             let whole = std::path::absolute(&folder).map_err(|e| Stop::Kit(unresolved(Path::new(&folder), &e)))?;
@@ -24,6 +26,19 @@ pub fn facts_of_argument(argument: &str) -> Result<Facts, Stop> {
             let FolderModule { name, package, folder: whole, component: _ } = module_in_folder(folder).map_err(Stop::Kit)?;
             Ok(facts_of(Declared { module: &name, folder: &whole, package: &Value::Object(package) })?)
         }
+    }
+}
+
+/// Asked before the release's folder is looked at. The kit tests by name only the release's own
+/// modules, so a name a built in part had before 0.18 is never one of them, and a module that fills a
+/// role cannot run in this release. The command named is the one that reads the part.
+fn refused_by_name(name: &str) -> Result<(), String> {
+    if let Some(old) = crate::core::retired(name) {
+        return Err(old.in_command("modules show"));
+    }
+    match ModuleName::parse(name) {
+        Ok(written) if written.role.is_some() && !written.is_builtin() => Err(role_not_supported(&written, Doing::Run).to_string()),
+        Ok(_) | Err(_) => Ok(()),
     }
 }
 
@@ -74,6 +89,27 @@ mod tests {
         assert_eq!(
             kit_error("@acme/weather"),
             "@acme/weather is read as a module's name, since it starts with @. No module of that name comes with this listen-fire. To test a module in a folder, give the folder. A folder whose path starts with @ is given with ./ in front."
+        );
+    }
+
+    #[test]
+    fn an_old_built_in_name_is_refused_with_the_new_one_before_the_release_folder_is_read() {
+        assert_eq!(
+            kit_error("@lf/anthropic"),
+            "@lf/anthropic was the name of the built in models part before listen-fire 0.18. It is now models=@builtin/anthropic: listen-fire modules show models=@builtin/anthropic (BUILTIN_NAME_RETIRED)"
+        );
+    }
+
+    #[test]
+    fn a_module_that_fills_a_role_is_refused_with_its_code() {
+        assert_eq!(
+            kit_error("limiter=@lf/postgres"),
+            "limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)"
+        );
+        let dir = folder_with(Some(&format!("{{ \"lf\": {{ \"name\": \"@lf/postgres\", \"role\": \"limiter\", {KIT} }} }}")));
+        assert_eq!(
+            kit_error(&dir.display().to_string()),
+            "limiter=@lf/postgres fills the limiter role. This release of listen-fire cannot run a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)"
         );
     }
 
