@@ -56,9 +56,7 @@ type ManifestByKind =
   | { runs: 'mcp'; manifest: ManifestRead & { protocol?: string } };
 
 interface LockedFields {
-  /** The lock key: the written form, `limiter=@lf/postgres` or `@lf/airtable`. */
   name: string;
-  /** Read from the manifest's `role`, which the key agrees with; undefined for an adapter or a plugin. */
   role: WireCoreSlotShape | undefined;
   module: ModuleName;
   version: string;

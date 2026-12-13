@@ -487,7 +487,6 @@ impl Lock {
 /// One lock entry and where its folder is, before anything is checked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Installed {
-    /// The lock key: the written form.
     pub name: String,
     pub module: ModuleName,
     pub external_name: String,
@@ -1411,13 +1410,32 @@ mod tests {
     #[test]
     fn a_lock_key_and_its_manifest_agree_on_the_role() {
         let no_role = LOCKED_ROLE.replace(r#""role": "limiter", "#, "");
-        assert_eq!(Lock::parse(&lock_with(&no_role)).unwrap_err().code, "LOCK_UNREADABLE");
+        let refused = Lock::parse(&lock_with(&no_role)).unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert!(refused.message.contains("the manifest for limiter=@lf/postgres names @lf/postgres."), "{}", refused.message);
         let plain_key = LOCKED_ROLE.replace("\"limiter=@lf/postgres\"", "\"@lf/postgres\"");
-        assert_eq!(Lock::parse(&lock_with(&plain_key)).unwrap_err().code, "LOCK_UNREADABLE");
-        for role in ["\"vision\"", "3"] {
-            let other = LOCKED_ROLE.replace("\"limiter\",", &format!("{role},"));
-            assert_eq!(Lock::parse(&lock_with(&other)).unwrap_err().code, "LOCK_UNREADABLE", "{role}");
-        }
+        let refused = Lock::parse(&lock_with(&plain_key)).unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert!(refused.message.contains("the manifest for @lf/postgres names limiter=@lf/postgres."), "{}", refused.message);
+        let other = LOCKED_ROLE.replace("\"limiter\",", "\"vision\",");
+        let refused = Lock::parse(&lock_with(&other)).unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert!(refused.message.contains("the manifest's \"role\" is \"vision\", which is not a role"), "{}", refused.message);
+        let other = LOCKED_ROLE.replace("\"limiter\",", "3,");
+        let refused = Lock::parse(&lock_with(&other)).unwrap_err();
+        assert_eq!(refused.code, "LOCK_UNREADABLE");
+        assert!(refused.message.contains("the manifest's \"role\" must be a string"), "{}", refused.message);
+    }
+
+    #[test]
+    fn a_lock_holding_a_role_module_is_written_to_disk_and_reads_back_the_same() {
+        let root = temp_project();
+        let lock = Lock::parse(&lock_with(LOCKED_ROLE)).unwrap();
+        lock.write(&root).unwrap();
+        let read = Lock::read_with_text(&root).unwrap().unwrap();
+        assert_eq!(read.lock, lock);
+        assert!(read.is_canonical());
+        assert_eq!(read.lock.modules["limiter=@lf/postgres"].manifest["role"], "limiter");
     }
 
     #[test]
