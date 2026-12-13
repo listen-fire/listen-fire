@@ -255,7 +255,9 @@ fn fixed(source: &str, found: &[Diagnostic]) -> String {
 
 /// The fix's text checks clean on this release.
 fn assert_rechecks_clean(text: &str) {
-    let found = diagnostics(text);
+    // A listen's earlier hop off the connection is read to resolve the
+    // listen, and its WHERE is warned as filtered here (hop_read.rs pins it).
+    let found: Vec<Diagnostic> = diagnostics(text).into_iter().filter(|d| d.code != "MOV_HOP_FILTER_ENGINE").collect();
     assert_eq!(found, Vec::<Diagnostic>::new(), "{text}");
 }
 

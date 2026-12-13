@@ -235,6 +235,16 @@ function catalogFor(version: Triple, catalog: CatalogSnapshot): CatalogSnapshot 
   // A field's brand and a plugin's `pure` came with 0.16; an older reader refuses a snapshot carrying them.
   if (compareVersions(version, [0, 16, 0]) < 0) stripBrands(stripped);
   if (compareVersions(version, [0, 17, 0]) < 0) strip017(stripped);
+  // An older host's projection copies an entry point's members by name, so a
+  // module that states its collection's size hands that host a catalog
+  // without it; the size draws one warning and no error.
+  if (compareVersions(version, parseVersion(LANGUAGE_VERSION)) < 0) {
+    for (const adapter of Object.values(stripped.adapters)) {
+      for (const schema of Object.values(adapter.schemas)) {
+        for (const collection of Object.values(schema.collections)) delete collection.expectedRecords;
+      }
+    }
+  }
   if (compareVersions(version, [0, 13, 1]) >= 0) return stripped;
   for (const adapter of Object.values(stripped.adapters)) {
     delete adapter.package;

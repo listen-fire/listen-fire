@@ -154,6 +154,9 @@ export function evertraceEntryPoints(): SchemaEntryPoint[] {
       readable: true,
       collectionName: EVERTRACE_SEARCHES_COLLECTION,
       description: 'The saved searches in this workspace — a filter preset over signals.',
+      // People make these by hand, and the whole set arrives in one call: a
+      // rough size tells the check a filtered walk over them reads little.
+      expectedRecords: 100,
     },
     {
       typeId: EVERTRACE_LIST_TYPE_ID,
@@ -162,6 +165,7 @@ export function evertraceEntryPoints(): SchemaEntryPoint[] {
       readable: true,
       collectionName: EVERTRACE_LISTS_COLLECTION,
       description: 'The curated lists in this workspace.',
+      expectedRecords: 100,
     },
     {
       typeId: EVERTRACE_COMPANY_TYPE_ID,

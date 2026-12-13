@@ -37,7 +37,7 @@ fn checked(params: &str, body: &str) -> (Option<String>, Vec<(String, String)>) 
     let told = check_source(&source, &catalog, options())
         .unwrap_or_else(|e| panic!("{source}: {e:?}"))
         .into_iter()
-        .filter(|d| d.severity != Some(Severity::Info))
+        .filter(|d| d.severity != Some(Severity::Info) && d.code != "MOV_HOP_FILTER_ENGINE")
         .map(|d| (d.code, d.message))
         .collect();
     (analysis.type_text(y), told)

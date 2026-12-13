@@ -10,7 +10,7 @@
       },
       "slack": {
         "capturedAt": "2026-11-13",
-        "via": "lf catalog over a project connecting the real @lf/slack module against fake-channels: the whole slack entry (the fake's workspace names its channels); 0.16: the claim fields User Email, Sent By This App and Pressed By Email"
+        "via": "lf catalog over a project connecting the real @lf/slack module against fake-channels: the whole slack entry (the fake's workspace names its channels); 0.16: the claim fields User Email, Sent By This App and Pressed By Email; 2026-12-13: expectedRecords on Channels and Users, written in by hand as the projection carries the module's entry points"
       },
       "forms": {
         "capturedAt": "2026-10-31",
@@ -1858,10 +1858,12 @@
       },
       "collections": {
         "Channels": {
-          "target": "Channel"
+          "target": "Channel",
+          "expectedRecords": 1000
         },
         "Users": {
-          "target": "User"
+          "target": "User",
+          "expectedRecords": 1000
         }
       },
       "writableRoots": {},

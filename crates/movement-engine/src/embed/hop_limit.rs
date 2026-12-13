@@ -318,7 +318,8 @@ fn a_source_that_declares_no_filter_ability_is_sent_no_limit_with_a_where() {
 /// LIMIT goes to the module exactly where the checker says the source
 /// applies the whole WHERE (no `MOV_HOP_FILTER_RESIDUAL`, no
 /// `MOV_HOP_FILTER_ENGINE`), the one function both read
-/// (movement-checker walks.rs `source_applies_where`).
+/// (movement-checker walks.rs `source_applies_where`). An edge that declares
+/// nothing is warned as a `bounded` one is: the engine tests every record.
 #[test]
 fn the_limit_goes_where_the_gate_finds_the_whole_where_applied() {
     let native = r#", "capability": { "filter": "native", "order": "native", "supportsLimit": true }"#;
@@ -329,7 +330,7 @@ fn the_limit_goes_where_the_gate_finds_the_whole_where_applied() {
     let none: &'static [(&str, &str)] = &[];
     // (what the edge declares, what its landing declares, what the module applies, the gate's finding, the limit sent)
     let table: [(&str, &str, Option<&'static [(&str, &str)]>, Option<&str>, Json); 5] = [
-        ("", "", None, None, Json::Null),
+        ("", "", None, Some("MOV_HOP_FILTER_ENGINE"), Json::Null),
         (native, "", None, None, Json::Null),
         (native, a_and_b, None, None, json!(3.0)),
         (native, a_only, Some(a), Some("MOV_HOP_FILTER_RESIDUAL"), Json::Null),

@@ -628,3 +628,23 @@ fn an_instance_schema_without_refusals_serialises_as_before() {
     assert!(schema.refusals.is_none());
     assert!(serde_json::to_value(schema).unwrap().get("refusals").is_none());
 }
+
+fn catalog_with_collection(collection: Value) -> Result<CatalogSnapshot, String> {
+    let schema = json!({ "positions": { "Row": { "properties": {}, "edges": {} } }, "collections": { "Rows": collection }, "writableRoots": {} });
+    let snapshot = json!({ "adapters": { "a": { "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
+    CatalogSnapshot::load(&snapshot.to_string())
+}
+
+#[test]
+fn a_collection_carries_its_expected_count_or_none() {
+    let counted = catalog_with_collection(json!({ "target": "Row", "expectedRecords": 40 })).unwrap();
+    assert_eq!(counted.adapters["a"].schemas[""].collections["Rows"].expected_records, Some(40));
+    let uncounted = catalog_with_collection(json!({ "target": "Row" })).unwrap();
+    assert_eq!(uncounted.adapters["a"].schemas[""].collections["Rows"].expected_records, None);
+}
+
+#[test]
+fn a_negative_or_fractional_count_is_refused_at_load() {
+    assert!(catalog_with_collection(json!({ "target": "Row", "expectedRecords": -1 })).is_err());
+    assert!(catalog_with_collection(json!({ "target": "Row", "expectedRecords": 1.5 })).is_err());
+}

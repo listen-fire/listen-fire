@@ -506,6 +506,12 @@ export async function getFieldValue(input: {
   adapterType: string;
   get: GetFieldValueInput;
 }): Promise<unknown> {
+  return fieldValueOf(input);
+}
+
+/** What `getFieldValue` answers, with no call: a related record is sent with
+ *  this value for each field the request names, so the two cannot differ. */
+export function fieldValueOf(input: { adapterType: string; get: GetFieldValueInput }): unknown {
   if (input.get.position.adapterType !== input.adapterType) {
     throw new Error(
       `AirtableAdapter.getFieldValue expects ${input.adapterType} positions; got ${input.get.position.adapterType}`,

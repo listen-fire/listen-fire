@@ -84,7 +84,7 @@ impl Adapter for Lairs {
         Ok(titles
             .into_iter()
             .enumerate()
-            .map(|(i, title)| Related { position: Position::stable("lairs", "Note", format!("{}-{i}", request.field_id), obj! { "Title" => Js::Str(title) }) })
+            .map(|(i, title)| Related::new(Position::stable("lairs", "Note", format!("{}-{i}", request.field_id), obj! { "Title" => Js::Str(title) })))
             .collect())
     }
 

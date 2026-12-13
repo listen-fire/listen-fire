@@ -1096,6 +1096,13 @@ export interface GetRelatedInput {
    * plans/ordering-primitives-2026-09-04/1_decisions.md D1
    */
   limit?: number;
+  /**
+   * The fields the program reads off these records, each exactly the
+   * `fieldId` a `getFieldValue` call for one of them would carry. A hint: an
+   * adapter may answer each in the item's `fields` (`RelatedResult.fields`) or
+   * ignore it. Absent when the program reads nothing.
+   */
+  fields?: string[];
 }
 
 /**
@@ -1240,6 +1247,13 @@ export interface RelatedResult {
    * fields with no separate edge identity.
    */
   edgeId?: string;
+  /**
+   * Values of the fields the request named (`GetRelatedInput.fields`), keyed
+   * by the strings it sent: what `getFieldValue` would answer for each, `null`
+   * for an empty field. A key left out is asked for. Send only a value held in
+   * the record's own data; one that costs the system a call is left out.
+   */
+  fields?: Record<string, unknown>;
   /**
    * The walked edge's properties, inline (3b §2). The engine captures these
    * during traversal so an `edge_property` expression reads them directly —
