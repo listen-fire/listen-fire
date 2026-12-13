@@ -55,11 +55,11 @@ const PACKAGES = [
   { dir: 'packages/embed' },
   // The authoring tools over MCP: the handbook and the engine's public entries.
   { dir: 'packages/authoring-mcp' },
-  { dir: 'modules/google-sheets' },
+  { dir: 'modules/google-drive' },
   // packages/handbook joins here once it exists (PLAN-01 Task 4).
   ...fs
     .readdirSync(path.join(ROOT, 'modules'))
-    .filter((name) => !['google-sheets', 'anthropic'].includes(name) && fs.existsSync(path.join(ROOT, 'modules', name, 'package.json')))
+    .filter((name) => !['google-drive', 'anthropic'].includes(name) && fs.existsSync(path.join(ROOT, 'modules', name, 'package.json')))
     // A module marked private is never published.
     .filter((name) => JSON.parse(fs.readFileSync(path.join(ROOT, 'modules', name, 'package.json'), 'utf8')).private !== true)
     .sort()

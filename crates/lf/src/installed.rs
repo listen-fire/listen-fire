@@ -1608,7 +1608,7 @@ mod tests {
     fn the_entry_name_of_a_written_form_leads_with_its_role() {
         assert_eq!(crate::connect::external_name_of("limiter=@lf/postgres"), "limiter_postgres");
         assert_eq!(crate::connect::external_name_of("./mods/crm/"), "crm");
-        assert_eq!(crate::connect::external_name_of("@lf/google-sheets"), "google_sheets");
+        assert_eq!(crate::connect::external_name_of("@lf/google-drive"), "google_drive");
     }
 
     #[test]

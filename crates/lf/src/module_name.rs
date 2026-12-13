@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn the_parts_of_a_name_are_derived_from_the_two() {
         assert_eq!(ModuleName::parse("limiter=@lf/postgres").unwrap().entry_name(), "limiter_postgres");
-        assert_eq!(ModuleName::parse("@lf/google-sheets").unwrap().entry_name(), "google_sheets");
+        assert_eq!(ModuleName::parse("@lf/google-drive").unwrap().entry_name(), "google_drive");
         assert_eq!(ModuleName::parse("limiter=@lf/my-pg").unwrap().entry_name(), "limiter_my_pg");
         assert_eq!(ModuleName::parse("movements=@acme/git.v2").unwrap().entry_name(), "movements_git_v2");
         assert_eq!(ModuleName::parse("limiter=@lf/postgres").unwrap().folder(), ("limiter=@lf".into(), "postgres".into()));

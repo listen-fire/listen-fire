@@ -37,7 +37,7 @@ export interface AdapterSnapshot extends AdapterSpec {
    *
    * A schema belongs to (adapter, credential, position), which is how the live
    * team catalog has always keyed it. This dropped the position and keyed on the
-   * credential alone, so `google_sheets(…, spreadsheet: "LP Commitments")`
+   * credential alone, so `google_drive(…, spreadsheet: "LP Commitments")`
    * resolved to the UNPOSITIONED surface — whose leaves deliberately don't exist
    * until a spreadsheet is named — and the editor called a correct program's own
    * table an unknown edge.

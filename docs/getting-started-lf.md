@@ -279,7 +279,7 @@ A run's writes can start more runs. A program that syncs two systems hears its o
 - A change to a record within `loopWindow` of a run writing it (in `lf.yaml`, default `20s`) continues that run's chain. `listen-fire runs show` lists a run's `chain`.
 - When a chain would grow past `loopDepth` runs (default 10), the listen that would add to it is paused with `LISTEN_LOOP`, naming the runs in the chain. Its new records are counted but not run (`listen-fire listens` shows the count) until you run `listen-fire listens resume <file>:<function>`.
 - A `fire Name(…)` statement starts a new run of a function without waiting for it, in the chain of the run that fired it. A worker starts each fired run. At most `fireLimit` fired runs (in `lf.yaml`, default 10000) may be running or parked at once. A `fire` past that fails its run with `MOVENG_FIRE_CAP`.
-- A write that would change nothing is not sent, so a sync's echo writes nothing and the chain ends. This works for Affinity, Airtable, Attio, Dealroom, Evertrace, Gmail and Google Sheets. For a listen on any other module, `listen-fire listens` says the echo runs again.
+- A write that would change nothing is not sent, so a sync's echo writes nothing and the chain ends. This works for Affinity, Airtable, Attio, Dealroom, Evertrace, Gmail and the spreadsheets of Google Drive. For a listen on any other module, `listen-fire listens` says the echo runs again.
 
 ### Cloud compute that scales to zero
 

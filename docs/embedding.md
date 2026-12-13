@@ -31,7 +31,7 @@ The packages run on Node 24, from 24.20.0. With TypeScript, set `moduleResolutio
 | `@listen-fire/file-text` | Reads the text of a PDF, a deck, a spreadsheet or an audio file. Without it, a program that extracts from a file fails, naming the file. Optional. |
 | `@listen-fire/ocr-google` | Reads scanned PDFs through Google Document AI, for `file-text`'s `ocrPdf`. Optional. |
 | `@listen-fire/files-s3` | Keeps files in S3, or in any service compatible with it. Optional. |
-| `@listen-fire/slack`, `@listen-fire/attio`, `@listen-fire/google-sheets`, … | Ready-made modules. A program connects each by its `@lf/` name, such as `@lf/slack` (section 2). |
+| `@listen-fire/slack`, `@listen-fire/attio`, `@listen-fire/google-drive`, … | Ready-made modules. A program connects each by its `@lf/` name, such as `@lf/slack` (section 2). |
 
 The engine, `engine-contracts` and `movement-lang` share one version number. Every other package has its own, and its peer dependencies say which engine versions it works with.
 

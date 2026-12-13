@@ -32,8 +32,8 @@ fn spec() -> Value {
 
 fn sheets(schemas: Value) -> CatalogSnapshot {
     let snapshot = json!({
-        "adapters": { "google_sheets": { "constructionArgs": spec(), "schemas": schemas } },
-        "credentials": { "Sheets Probe": { "adapters": ["google_sheets"] } },
+        "adapters": { "google_drive": { "constructionArgs": spec(), "schemas": schemas } },
+        "credentials": { "Sheets Probe": { "adapters": ["google_drive"] } },
         "plugins": {},
     });
     CatalogSnapshot::load(&snapshot.to_string()).unwrap()
@@ -103,27 +103,27 @@ fn a_pinned_position_resolves_its_own_schema_over_the_fallback() {
     let positioned = instance_schema_key(Some("Sheets Probe"), Some(&position_key(&[("spreadsheet", "\"LP Commitments\"")])));
     let snapshot = sheets(json!({ "Sheets Probe": schema_with("Spreadsheet"), positioned: schema_with("LPs (table)") }));
     let pinned = args(&[("credentials", "Sheets Probe"), ("spreadsheet", "\"LP Commitments\"")]);
-    assert_eq!(collections(snapshot.instantiate("google_sheets", &pinned)), ["LPs (table)"]);
-    assert_eq!(collections(snapshot.instantiate("google_sheets", &args(&[("credentials", "Sheets Probe")]))), ["Spreadsheet"]);
+    assert_eq!(collections(snapshot.instantiate("google_drive", &pinned)), ["LPs (table)"]);
+    assert_eq!(collections(snapshot.instantiate("google_drive", &args(&[("credentials", "Sheets Probe")]))), ["Spreadsheet"]);
 }
 
 #[test]
 fn an_undescribed_position_falls_back_to_the_meta_position() {
     let snapshot = sheets(json!({ "Sheets Probe": schema_with("Spreadsheet") }));
     let pinned = args(&[("credentials", "Sheets Probe"), ("spreadsheet", "\"Never Described\"")]);
-    assert_eq!(collections(snapshot.instantiate("google_sheets", &pinned)), ["Spreadsheet"]);
+    assert_eq!(collections(snapshot.instantiate("google_drive", &pinned)), ["Spreadsheet"]);
 }
 
 #[test]
 fn an_unresolvable_credential_is_untyped_position_or_not() {
     let snapshot = sheets(json!({ "Sheets Probe": schema_with("Spreadsheet") }));
     let other = args(&[("credentials", "Other Probe"), ("spreadsheet", "\"LP Commitments\"")]);
-    assert!(snapshot.instantiate("google_sheets", &other).is_none());
-    assert!(snapshot.instantiate("google_sheets", &args(&[])).is_none());
+    assert!(snapshot.instantiate("google_drive", &other).is_none());
+    assert!(snapshot.instantiate("google_drive", &args(&[])).is_none());
     assert!(snapshot.instantiate("nope", &args(&[])).is_none());
     // A backtick-quoted credential name is the name.
     let quoted = args(&[("credentials", " `Sheets Probe` ")]);
-    assert_eq!(collections(snapshot.instantiate("google_sheets", &quoted)), ["Spreadsheet"]);
+    assert_eq!(collections(snapshot.instantiate("google_drive", &quoted)), ["Spreadsheet"]);
 }
 
 #[test]
@@ -157,18 +157,18 @@ fn an_optional_credential_not_given_reads_the_credential_free_schema() {
 #[test]
 fn position_arg_options_are_published_and_absent_ones_unchecked() {
     let snapshot = json!({
-        "adapters": { "google_sheets": {
+        "adapters": { "google_drive": {
             "constructionArgs": spec(), "schemas": {},
             "constructionArgOptions": { "Sheets Probe": { "spreadsheet": ["LP Commitments", "Board Pack"] } },
         } },
-        "credentials": { "Sheets Probe": { "adapter": "google_sheets" } }, "plugins": {},
+        "credentials": { "Sheets Probe": { "adapter": "google_drive" } }, "plugins": {},
     });
     let snapshot = CatalogSnapshot::load(&snapshot.to_string()).unwrap();
-    let options = snapshot.construction_arg_options("google_sheets", Some("Sheets Probe"), "spreadsheet");
+    let options = snapshot.construction_arg_options("google_drive", Some("Sheets Probe"), "spreadsheet");
     assert_eq!(options, Some(&["LP Commitments".to_string(), "Board Pack".to_string()][..]));
-    assert_eq!(snapshot.construction_arg_options("google_sheets", None, "spreadsheet"), None);
+    assert_eq!(snapshot.construction_arg_options("google_drive", None, "spreadsheet"), None);
     // The legacy single-adapter credential reads as the multi-adapter form.
-    assert_eq!(snapshot.credential("Sheets Probe").unwrap().adapters, ["google_sheets"]);
+    assert_eq!(snapshot.credential("Sheets Probe").unwrap().adapters, ["google_drive"]);
 }
 
 // ── Loading ──

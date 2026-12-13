@@ -328,7 +328,7 @@ export interface PluginModuleDefinition extends Common {
 export type ModuleDefinition = AdapterModuleDefinition | PluginModuleDefinition;
 
 /** The adapter type a module answers to: the package name after its scope,
- *  `@lf/google-sheets` → `google_sheets`. */
+ *  `@lf/google-drive` → `google_drive`. */
 export function moduleSlug(name: string): string {
   const bare = name.includes('/') ? name.slice(name.indexOf('/') + 1) : name;
   return bare.replace(/-/g, '_');

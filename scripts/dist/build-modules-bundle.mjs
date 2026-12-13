@@ -40,8 +40,8 @@ const WORKSPACE = {
   '@listen-fire/anthropic': 'modules/anthropic',
   // document-ai (the ocr slot) is the platform's Document AI reader, served.
   '@listen-fire/ocr-google': 'packages/ocr-google',
-  // gmail and google-drive reuse google-sheets' OAuth code by its package name.
-  '@listen-fire/google-sheets': 'modules/google-sheets',
+  // gmail reuses google-drive's OAuth code by its package name.
+  '@listen-fire/google-drive': 'modules/google-drive',
 };
 // A module marked private is never shipped.
 const modules = readdirSync('modules', { withFileTypes: true })

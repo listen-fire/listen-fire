@@ -869,7 +869,7 @@ mod tests {
     #[test]
     fn a_module_reference_names_its_external() {
         assert_eq!(external_name_of("@acme/hubspot"), "hubspot");
-        assert_eq!(external_name_of("@lf/google-sheets"), "google_sheets");
+        assert_eq!(external_name_of("@lf/google-drive"), "google_drive");
         assert_eq!(external_name_of("./mods/crm/"), "crm");
     }
 

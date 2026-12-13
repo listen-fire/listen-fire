@@ -168,8 +168,7 @@ The ready-made modules in this repository today, each a starting point rather th
 | `attio` | Attio |
 | `affinity` | Affinity |
 | `airtable` | Airtable |
-| `google_sheets` | Google Sheets |
-| `google_drive` | Google Drive |
+| `google_drive` | Google Drive, and the spreadsheets in it |
 | `dropbox` | Dropbox |
 | `granola` | Granola meeting notes |
 | `github` | GitHub notifications, pull requests and issues |
