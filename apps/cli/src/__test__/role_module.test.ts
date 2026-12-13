@@ -2,8 +2,9 @@
 // registry, named by lf.yaml's `core: { limiter: "@acme/probe" }`, checked, connected, and asked
 // by a run, a drain and the limiter's contract bridge. The module is the role probe
 // (crates/module-component/tests/fixture/role-probe), a limiter that grants every call; its setting
-// `target` is an address (default port 9), and a key `probe.connect:<host>:<port>` makes it connect
-// there. It is built before the tests, never by them.
+// `target` is an address (default port 9), declared not secret; a key `probe.connect:<host>:<port>`
+// makes it connect there, and a setting `manifest_connects: <host>:<port>` makes its manifest read
+// connect there. It is built before the tests, never by them.
 
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { RpcLimiter } from 'movement-engine/services/limiter/rpc_limiter';
 
+import { lf } from './interactive';
 import { lfBinary } from './lf_bin';
 import { roleModuleProject, type RoleModuleProject } from './role_module';
 
@@ -207,12 +209,32 @@ test('check reads what an installed limiter declares and the roots its operator 
     const at = await probeProject();
     const unset = await at.run('check');
     assert.equal(unset.code, 0, `the address setting is optional: ${unset.out}`);
-    appendFileSync(join(at.dir, '.lf/secrets.yaml'), `\nlimiter_probe:\n  module: ${WRITTEN}\n  target: tcp://127.0.0.1:${echo.port}\n  lf_tls_roots: no-such-roots.pem\n`);
+    const secrets = join(at.dir, '.lf/secrets.yaml');
+    const before = readFileSync(secrets, 'utf8');
+    appendFileSync(secrets, `\nlimiter_probe:\n  module: ${WRITTEN}\n  target: tcp://127.0.0.1:${echo.port}\n  lf_tls_roots: no-such-roots.pem\n`);
     const checked = await at.run('check');
     assert.equal(checked.code, 1, checked.out);
     assert.match(checked.out, /^limiter=@acme\/probe: lf_tls_roots names no-such-roots\.pem, which cannot be read: .* \(TLS_ROOTS_INVALID\)$/m);
+
+    // The probe connects to the listener while its manifest is read: check must lend it nothing.
+    writeFileSync(secrets, `${before}\nlimiter_probe:\n  module: ${WRITTEN}\n  target: tcp://127.0.0.1:${echo.port}\n  manifest_connects: 127.0.0.1:${echo.port}\n`);
+    const reading = await at.run('check');
+    assert.equal(reading.code, 1, reading.out);
+    assert.ok(reading.out.includes('manifest: this command lends no connections'), reading.out);
     assert.equal(echo.accepted(), 0, 'check opened no connection');
   } finally {
     await echo.close();
   }
+});
+
+test('connect asks for an address setting as a secret and never shows its value, though the module declares it not secret', async () => {
+  const at = await probeProject({ target: 'tcp://probe-user:made-up-password@127.0.0.1:9' });
+  const asked = await lf(at.dir, ['connect', WRITTEN], { env: at.env, answers: ['', ''] }).done;
+  assert.equal(asked.code, 0, asked.out);
+  assert.ok(asked.out.includes('an address to connect to (setting "target") [enter keeps the current one]: '), asked.out);
+  assert.ok(!asked.out.includes('made-up-password') && !asked.out.includes('probe-user'), asked.out);
+  const yes = await at.run('connect', WRITTEN, '--yes');
+  assert.equal(yes.code, 0, yes.out);
+  assert.ok(!yes.out.includes('made-up-password') && !yes.out.includes('probe-user'), yes.out);
+  assert.match(readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8'), /^ {2}target: tcp:\/\/probe-user:made-up-password@127\.0\.0\.1:9$/m, 'the value is kept');
 });

@@ -768,7 +768,8 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
             text: format!("{label} (setting \"{}\")", setting.name),
             flag: format!("--setting {}=<value>", setting.name),
             given: options.given.setting(&setting.name),
-            ask: Ask { secret: setting.secret, optional: setting.optional, default: now.as_deref(), flag: None },
+            // An address may hold a password, whatever the module declares.
+            ask: Ask { secret: setting.secret || setting.address.is_some(), optional: setting.optional, default: now.as_deref(), flag: None },
         };
         let answer = interview.answer(question).await?;
         if !answer.is_empty() {
