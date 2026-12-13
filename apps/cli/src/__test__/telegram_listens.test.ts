@@ -6,6 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -30,11 +32,11 @@ listen to bot-[m:Messages WHERE m.\`Chat Id\` == "42"]-> fire heard
 
 /** A project with the Telegram module connected as a person connects it: the
  *  bot's token entered, the webhook's secret token the one Telegram echoes. */
-async function telegramProject(movement: string): Promise<string> {
+async function telegramProject(movement: string, baseUrl = ''): Promise<string> {
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-telegram-')), 'tg-project');
   assert.equal(lf(join(dir, '..'), 'init', 'tg-project').code, 0);
   await ok(interactive(dir, ['connect', '@lf/telegram', '--yes', '--webhook-secret', SECRET], { answers: [] }));
-  await ok(interactive(dir, ['credential', 'add', '--module', 'telegram', 'tg', '--credential', 'telegram'], { answers: ['123:BOT', ''] }));
+  await ok(interactive(dir, ['credential', 'add', '--module', 'telegram', 'tg', '--credential', 'telegram'], { answers: ['123:BOT', baseUrl] }));
   // The door finds the install by the secret the credential holds.
   const secrets = join(dir, '.lf/secrets.yaml');
   writeFileSync(secrets, readFileSync(secrets, 'utf8').replace(/^tg:\n/m, `tg:\n  webhook_secret: ${SECRET}\n`));
@@ -122,4 +124,82 @@ listen to bot {} fire heard
   const checked = lf(dir, 'check');
   assert.equal(checked.code, 0, checked.out);
   assert.doesNotMatch(checked.out, /MOV_LISTEN_SETTINGS_RETIRED/);
+});
+
+test('a program that names the removed Linked User is refused as an unknown name, and the same send written to a chat id checks clean', async () => {
+  const toPerson = `import { telegram } from adapters
+import { tg } from credentials
+
+bot = connect telegram using tg
+
+function nightly() {
+  person = only(bot-[u:\`Linked Users\` WHERE u.Email == "ops@example.com"]->)
+  write person-[:Messages]-> { Text: "The nightly run finished clean." }
+}
+`;
+  const dir = await telegramProject(toPerson);
+  const refused = lf(dir, 'check');
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.match(refused.out, /Linked Users/);
+  assert.doesNotMatch(refused.out, /retired|removed|0\.18/i);
+
+  const bySender = toPerson.replace(/function nightly[\s\S]*$/, 'function nightly(m: <bot-[:Messages]->>) {\n  return m.`Sender Email`\n}\n');
+  writeFileSync(join(dir, 'movements/heard.mvt'), bySender);
+  const noClaim = lf(dir, 'check');
+  assert.notEqual(noClaim.code, 0, noClaim.out);
+  assert.match(noClaim.out, /Sender Email/);
+
+  const toChat = toPerson.replace(/function nightly[\s\S]*$/, 'function nightly() {\n  write bot-[:Messages]-> { `Chat Id`: "42", Text: "The nightly run finished clean." }\n}\n');
+  writeFileSync(join(dir, 'movements/heard.mvt'), toChat);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+});
+
+test('a listen answers a message with a direct message to another chat id, and with a reply, and Telegram is sent both', async () => {
+  // A stand-in for the Bot API: every sendMessage body it is sent, answered as Telegram answers.
+  const sent: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const bot = createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => (raw += chunk));
+    req.on('end', () => {
+      sent.push({ path: req.url ?? '', body: JSON.parse(raw) });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ ok: true, result: { message_id: 900 + sent.length } }));
+    });
+  });
+  await new Promise<void>((done) => bot.listen(0, '127.0.0.1', done));
+  const program = `import { telegram } from adapters
+import { tg } from credentials
+
+bot = connect telegram using tg
+
+function relay(m: <bot-[:Messages]->>) {
+  write bot-[:Messages]-> { \`Chat Id\`: "99", Text: "Ada says: \${m.Text}" }
+  write m-[:Replies]-> { Text: "Passed on." }
+}
+
+listen to bot-[m:Messages WHERE m.\`Chat Id\` == "42"]-> fire relay
+`;
+  const dir = await telegramProject(program, `http://127.0.0.1:${(bot.address() as AddressInfo).port}`);
+  try {
+    const checked = lf(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+    const serving = await served(dir);
+    try {
+      const url = (await serving.waitFor(/^telegram tg: /)).replace(/^telegram tg: /, '');
+      assert.equal((await deliver(url, update(1, 42, 'hello'))).status, 202);
+      await until(() => sent.length === 2, serving.lines);
+    } finally {
+      await serving.stop();
+    }
+  } finally {
+    bot.close();
+  }
+  assert.deepEqual(
+    sent.map((s) => s.path.replace(/^\/bot[^/]+/, '/bot')).sort(),
+    ['/bot/sendMessage', '/bot/sendMessage'],
+  );
+  const bodies = sent.map((s) => s.body);
+  assert.ok(bodies.some((b) => b.chat_id === '99' && b.text === 'Ada says: hello' && !('reply_to_message_id' in b)), JSON.stringify(bodies));
+  assert.ok(bodies.some((b) => b.chat_id === '42' && b.text === 'Passed on.' && b.reply_to_message_id === 1), JSON.stringify(bodies));
 });

@@ -1,11 +1,11 @@
 // The module over a host context: which bot a credential reaches, where it
-// reaches it, what the host's linked identities become, and how an owned file
+// reaches it, how a message is sent to a chat, and how an owned file
 // names its install. The whole surface's answers are held to the legacy
 // adapter by lf-platform's apps/api recorded parity (telegram_parity.unit.test.ts).
 
 import { LANGUAGE_VERSION, checkSourceInRust, type CatalogSnapshot } from 'movement-lang';
 import type { Arrival } from 'engine-contracts';
-import type { CredentialFields, LinkedIdentity, ModuleCredential } from 'module-kit';
+import type { CredentialFields, ModuleCredential } from 'module-kit';
 
 import { adapterInProcess, noCredential, refusingFiles, refusingKv } from 'module-kit';
 import { instanceSchemaFromDescriptors, makeMetaPosition, makeStablePosition, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
@@ -18,12 +18,12 @@ function credential(fields: CredentialFields): ModuleCredential {
   return { name: 'telegram', fields: async () => fields, update: async () => {} };
 }
 
-const ADA: LinkedIdentity = { externalId: '777', email: 'Ada@Example.com ', linkedAt: '2026-06-01T12:00:00.000Z' };
-
-function load(input: { credential: ModuleCredential; baseUrlOverride?: string; credentialRef?: string; identities?: boolean }) {
+function load(input: { credential: ModuleCredential; baseUrlOverride?: string; credentialRef?: string }) {
   const calls: string[] = [];
-  const fetch: typeof globalThis.fetch = async (url) => {
+  const bodies: unknown[] = [];
+  const fetch: typeof globalThis.fetch = async (url, init) => {
     calls.push(String(url));
+    bodies.push(typeof init?.body === 'string' ? JSON.parse(init.body) : undefined);
     return new Response(JSON.stringify({ ok: true, result: { message_id: 9, chat: { id: 777 } } }), { status: 200 });
   };
   const loaded = adapterInProcess(telegramModule, {
@@ -33,14 +33,11 @@ function load(input: { credential: ModuleCredential; baseUrlOverride?: string; c
     log: silent,
     files: refusingFiles('no files'),
     kv: refusingKv('no kv'),
-    ...(input.identities === false
-      ? {}
-      : { identities: { list: async () => [ADA], find: async (id: string) => (id === ADA.externalId ? ADA : null) } }),
     ...(input.baseUrlOverride !== undefined ? { baseUrlOverride: input.baseUrlOverride } : {}),
     ...(input.credentialRef !== undefined ? { credentialRef: input.credentialRef } : {}),
     validateResults: true,
   });
-  return { adapter: loaded.adapter, manifest: loaded.manifest, calls };
+  return { adapter: loaded.adapter, manifest: loaded.manifest, calls, bodies };
 }
 
 /** The arrivals a delivery reports, and the events it does not. */
@@ -60,12 +57,18 @@ function messageFrom(from: { id: number; username?: string }) {
   return { update_id: 1, message: { message_id: 5, date: 1, chat: { id: from.id, type: 'private' }, from, text: 'hey' } };
 }
 
-const dm = (adapter: ReturnType<typeof load>['adapter']) =>
+const mutationContext = { source: {}, occurredAt: '2026-10-17T00:00:00.000Z' };
+
+/** A write on the connection's own `Messages` edge: no parent record. */
+const dm = (adapter: ReturnType<typeof load>['adapter'], fields: Record<string, unknown> = { Text: 'hi', 'Chat Id': '777' }) =>
+  adapter.createRecord({ mutationContext, recordType: 'Message', fields } as never);
+
+const reply = (adapter: ReturnType<typeof load>['adapter'], fields: Record<string, unknown>) =>
   adapter.createRecord({
-    mutationContext: { source: {}, occurredAt: '2026-10-17T00:00:00.000Z' },
+    mutationContext,
     recordType: 'Message',
-    fields: { Text: 'hi' },
-    parentLinks: [{ recordType: 'Linked User', externalId: '777', edgeName: 'Messages', data: {} }],
+    fields,
+    parentLinks: [{ recordType: 'Message', externalId: '5', edgeName: 'Replies', data: { chat_id: '777' } }],
   } as never);
 
 describe('@lf/telegram', () => {
@@ -94,44 +97,51 @@ describe('@lf/telegram', () => {
     ['an unreadable credential', noCredential('nothing connected')],
   ])('with %s, reads still answer and a send refuses by name', async (_name, given) => {
     const { adapter, calls } = load({ credential: given });
-    await expect(adapter.listEntryPoints()).resolves.toHaveLength(3);
+    await expect(adapter.listEntryPoints()).resolves.toHaveLength(2);
     await expect(dm(adapter)).rejects.toThrow(/no usable Telegram bot token for this install/);
     expect(calls).toEqual([]);
   });
 
-  it('linked users come from the host’s identities, and the sender’s claim is on the event, branded, normalised', async () => {
+  it('a message to a chat id goes to that chat, and a reply goes to its message’s chat, threaded', async () => {
+    const { adapter, bodies } = load({ credential: credential({ botToken: 'T' }) });
+    await expect(dm(adapter, { Text: 'hi', 'Chat Id': ' 777 ' })).resolves.toMatchObject({ externalId: '9', data: { chat_id: '777' } });
+    await expect(reply(adapter, { Text: 'yes' })).resolves.toMatchObject({ data: { chat_id: '777' } });
+    expect(bodies).toEqual([
+      { chat_id: '777', text: 'hi' },
+      { chat_id: '777', text: 'yes', reply_to_message_id: 5 },
+    ]);
+  });
+
+  it('a direct message with no chat id is refused, and so is a reply that names one, before anything is sent', async () => {
+    const { adapter, calls } = load({ credential: credential({ botToken: 'T' }) });
+    await expect(dm(adapter, { Text: 'hi' })).rejects.toThrow(/needs the chat to send to/);
+    await expect(dm(adapter, { Text: 'hi', 'Chat Id': '  ' })).rejects.toThrow(/needs the chat to send to/);
+    await expect(reply(adapter, { Text: 'yes', 'Chat Id': '888' })).rejects.toThrow(/takes its chat from the message it answers/);
+    expect(calls).toEqual([]);
+  });
+
+  it('knows no linked people: no Linked User type, no Sender hop, no Sender Email, and an arrival carries no address', async () => {
     const { adapter } = load({ credential: credential({ botToken: 'T' }) });
-    const users = await adapter.getRelated({ position: makeMetaPosition('telegram'), fieldId: 'Linked Users', direction: 'outgoing' });
-    expect(users.map((u) => u.position.identity.data)).toEqual([{ chat_id: '777', email: 'Ada@Example.com ', linked_at: '2026-06-01T12:00:00.000Z' }]);
-    const field = (await adapter.describe('Message'))?.fields.find((f) => f.displayName === 'Sender Email');
-    expect(field).toMatchObject({ kind: 'string', brands: ['claim:email/address'], mayBeAbsent: true, required: false, writable: false });
-    // The address they bound, trimmed and lower case, under the schema's name and the payload's.
-    const bound = landing((await delivered(adapter, messageFrom({ id: 777, username: 'adas' }))).arrivals[0]);
-    expect(bound.landing.fields).toMatchObject({ 'Sender Email': 'ada@example.com', sender_email: 'ada@example.com' });
-    expect(bound.landing).not.toHaveProperty('unknown');
-    expect(bound).not.toHaveProperty('actor');
-    // A sender who never linked has no address, which the host did say.
-    const unbound = landing((await delivered(adapter, messageFrom({ id: 888 }))).arrivals[0]);
-    expect(unbound.landing.fields).toMatchObject({ 'Sender Email': null, sender_email: null });
-    expect(unbound.landing).not.toHaveProperty('unknown');
+    const entries = await adapter.listEntryPoints();
+    expect(entries.map((e) => e.typeId)).toEqual(['telegram:message', 'telegram:attachment']);
+    await expect(adapter.describe('Linked User')).resolves.toBeNull();
+    const message = await adapter.describe('Message');
+    expect(message?.fields.map((f) => f.displayName)).not.toContain('Sender Email');
+    expect(message?.references.map((r) => r.name)).toEqual(['Attachments', 'Replies']);
+    const root = await adapter.edgesFrom?.(makeMetaPosition('telegram'));
+    expect(root?.descriptor.references.map((r) => r.name)).toEqual(['Messages']);
+    const arrived = landing((await delivered(adapter, messageFrom({ id: 777, username: 'adas' }))).arrivals[0]);
+    expect(arrived.landing.fields).toMatchObject({ 'Sender Id': '777', 'Sender Username': 'adas' });
+    expect(Object.keys(arrived.landing.fields)).not.toContain('Sender Email');
+    expect(Object.keys(arrived.landing.fields)).not.toContain('sender_email');
+    expect(arrived.landing).not.toHaveProperty('unknown');
+    expect(arrived).not.toHaveProperty('actor');
   });
 
   it('declares no actor identity methods', () => {
     const { manifest } = load({ credential: credential({ botToken: 'T' }) });
     expect(manifest.methods).not.toContain('getActorCandidates');
     expect(manifest.methods).not.toContain('extractActor');
-  });
-
-  it('a host with no identities refuses the listing, and a sender’s address is unknown, never none', async () => {
-    const { adapter } = load({ credential: credential({ botToken: 'T' }), identities: false });
-    await expect(adapter.getRelated({ position: makeMetaPosition('telegram'), fieldId: 'Linked Users', direction: 'outgoing' })).rejects.toThrow(
-      /keeps no linked identities/,
-    );
-    const sent = landing((await delivered(adapter, messageFrom({ id: 777 }))).arrivals[0]);
-    expect(sent.landing.fields['Sender Email']).toBeNull();
-    expect(sent.landing.unknown).toEqual(['Sender Email']);
-    const message = makeStablePosition({ adapterType: 'telegram', recordType: 'Message', recordId: '1', data: { sender_id: '777' } });
-    await expect(adapter.getRelated({ position: message, fieldId: 'Sender', direction: 'outgoing' })).resolves.toEqual([]);
   });
 
   it('an attachment’s file names the install the host gave', async () => {
@@ -155,7 +165,7 @@ describe('@lf/telegram', () => {
       typeId: 'telegram:message',
       displayName: 'Message',
       collectionName: 'Messages',
-      writable: false,
+      writable: true,
       readable: false,
       listenable: true,
       delivery: 'connection',
@@ -218,15 +228,14 @@ describe('@lf/telegram', () => {
     expect(identities).toEqual(['7:5', '8:5', '7:5']);
   });
 
-  it('a message that arrived is read by its display names, replied under by its message id, and its sender resolved', async () => {
+  it('a message that arrived is read by its display names', async () => {
     const { adapter } = load({ credential: credential({ botToken: 'T' }) });
     const raw = { update_id: 1, message: { message_id: 5, date: 1, chat: { id: 777, type: 'private' }, from: { id: 777, username: 'adas' }, text: 'hey' } };
     const arrived = landing((await delivered(adapter, raw)).arrivals[0]).landing;
     const message = makeStablePosition({ adapterType: 'telegram', recordType: 'Message', recordId: arrived.recordId ?? '', data: arrived.fields });
     await expect(adapter.getFieldValue({ position: message, fieldId: 'Text' })).resolves.toBe('hey');
     await expect(adapter.getFieldValue({ position: message, fieldId: 'Chat Id' })).resolves.toBe('777');
-    const sender = await adapter.getRelated({ position: message, fieldId: 'Sender', direction: 'outgoing' });
-    expect(sender.map((s) => positionData(s.position))).toEqual([expect.objectContaining({ chat_id: '777' })]);
+    expect(positionData(message)).toMatchObject({ sender_id: '777' });
   });
 
   it('the checker takes a listen on Messages narrowed by Chat Id, and refuses a field the message lacks', async () => {

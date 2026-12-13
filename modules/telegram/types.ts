@@ -16,10 +16,6 @@ export const TELEGRAM_MESSAGE_TYPE_ID = 'telegram:message';
 /** Type id for the per-attachment record (one position per document/photo). */
 export const TELEGRAM_ATTACHMENT_TYPE_ID = 'telegram:attachment';
 
-/** A handshake-linked person (adapters.telegram_identity) — the one listable
- *  noun Telegram has; their user id IS the private chat id a send targets. */
-export const TELEGRAM_LINKED_USER_TYPE_ID = 'telegram:linked_user';
-
 /** The natural name of the record a listen on `Messages` delivers. */
 export const TELEGRAM_MESSAGE_DISPLAY_NAME = 'Message';
 
@@ -31,21 +27,15 @@ export const TELEGRAM_ATTACHMENT_DISPLAY_NAME = 'Attachment';
 /** Edge id on `telegram:message` that fans out one position per attachment. */
 export const TELEGRAM_ATTACHMENTS_FIELD = 'attachments';
 
-/** Edge id on `telegram:message` up-hop to the sender's Linked User — the
- *  reverse of `Linked User -[Messages]->`. Resolves via the message's
- *  `sender_id`; a group chat / unlinked sender honestly yields nothing. */
-export const TELEGRAM_MESSAGE_SENDER_EDGE = 'sender';
-
 /**
  * The NATURAL names Telegram's edges publish — Title Case, the one convention
  * across every adapter surface. The ids above stay internal (`getRelated`
- * dispatch); THESE are what a movement writes (`u-[:Messages]->`) and what
+ * dispatch); THESE are what a movement writes (`tg-[:Messages]->`) and what
  * `edgeWriteName` resolves to, so `resolveWriteAnchor` keys on them.
  */
 export const TELEGRAM_EDGE_NAMES = {
   attachments: 'Attachments',
   replies: 'Replies',
-  sender: 'Sender',
   messages: 'Messages',
 } as const;
 

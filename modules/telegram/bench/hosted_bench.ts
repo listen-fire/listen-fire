@@ -57,14 +57,12 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   const kit: typeof import('module-kit') = require('module-kit');
   const fake = await fakeTelegram();
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
-  const identities = { list: async () => [], find: async () => null };
 
   const adapterFor = (botToken: string) => {
     if (mode === 'legacy') {
       return new telegram.TelegramAdapter({
         client: async () => new telegram.TelegramClient(botToken, fake.url, fetch),
         missingClient: () => 'none',
-        identities,
         credentialRef: 'cred',
         log: quiet,
       });
@@ -77,7 +75,6 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
       log: quiet,
       files: kit.refusingFiles('none'),
       kv: kit.refusingKv('none'),
-      identities,
       credentialRef: 'cred',
       validateResults: mode === 'validated',
     }).adapter;
@@ -86,7 +83,6 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   adapterFor('boot');
   const bootMs = Number(process.hrtime.bigint() - bootStart) / 1e6;
 
-  const parent = { recordType: 'Linked User', externalId: '777', edgeName: 'Messages', data: {} };
   const mutationContext = { source: {}, occurredAt: '2026-10-17T00:00:00.000Z' };
   const samples: number[] = [];
   for (let round = 0; round < WARMUP + ROUNDS; round++) {
@@ -98,7 +94,7 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
     const message = { adapterType: 'telegram', recordType: 'Message', identity: { kind: 'stable' as const, recordId: '42', data: arrival !== undefined && 'landing' in arrival ? arrival.landing.fields : undefined } };
     await adapter.getFieldValue({ position: message, fieldId: 'Text' });
     await adapter.getRelated({ position: message, fieldId: 'Attachments', direction: 'outgoing' });
-    await adapterFor(`token-${round}-w`).createRecord({ mutationContext, recordType: 'Message', fields: { Text: 'hi' }, parentLinks: [parent] } as never);
+    await adapterFor(`token-${round}-w`).createRecord({ mutationContext, recordType: 'Message', fields: { Text: 'hi', 'Chat Id': '777' } } as never);
     if (round >= WARMUP) samples.push(Number(process.hrtime.bigint() - start) / 1e6);
   }
   fake.close();

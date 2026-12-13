@@ -1,9 +1,8 @@
 // `@lf/telegram`: Telegram as a module. The host hands it the install's
-// credential (a bot token, and optionally a base URL), a fetch, and its record
-// of who linked their Telegram account; the module builds a bot client per
-// call from them, so a credential edited between calls is read by the next
-// one. `ctx.config.baseUrlOverride` (the dev loop's fake) wins over the
-// credential's own base URL.
+// credential (a bot token, and optionally a base URL) and a fetch; the module
+// builds a bot client per call from them, so a credential edited between
+// calls is read by the next one. `ctx.config.baseUrlOverride` (the dev loop's
+// fake) wins over the credential's own base URL.
 //
 // Which bot speaks for an install is the host's call, made in the credential
 // it hands over: the platform fills a team's empty credential with its shared
@@ -46,7 +45,6 @@ export function telegramSourcesFrom(ctx: ModuleContext): TelegramSources {
     missingClient: (op) =>
       `TelegramAdapter.${op}: no usable Telegram bot token for this install. ` +
       `Connect a Telegram credential holding the bot's token.`,
-    identities: ctx.identities,
     ...(ctx.config.credentialRef !== undefined ? { credentialRef: ctx.config.credentialRef } : {}),
     log: ctx.log,
   };

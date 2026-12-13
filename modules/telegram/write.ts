@@ -2,17 +2,13 @@
 // ONE message type (`telegram:message`), readable and writable, created only
 // along edges:
 //
-//   Linked User -[:Messages]-> Telegram Message  — a proactive DM
-//                                                   (chat id = the linked
-//                                                   user's own id)
-//   msg         -[:Replies]->  Telegram Message  — a threaded reply
+//   tg  -[:Messages]-> Telegram Message  — a direct message to the chat id
+//                                           the write names (`Chat Id`)
+//   msg -[:Replies]->  Telegram Message  — a threaded reply
 //
-// `chat_id` is never a field and `reply_to_message_id` is never exposed:
-// parentage supplies both (the parent link's externalId + data — design
-// §5.2). Un-threaded sends into an arbitrary chat id / @channelusername
-// died with the `telegram:send-message` sentinel — regression accepted
-// (design §6.4 resolution 3); a group send anchors on the inbound message
-// that addressed the bot.
+// A DM names its chat in the `Chat Id` field. A reply never does, and
+// `reply_to_message_id` is never exposed: the message replied to supplies
+// both (the parent link's externalId + data — design §5.2).
 
 import type { WriteResult } from 'movement-engine/public/adapter';
 import type { ModuleLog } from 'module-kit';

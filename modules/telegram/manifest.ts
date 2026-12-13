@@ -20,8 +20,8 @@ export const TELEGRAM_MANIFEST: AdapterManifest = {
   category: 'Messaging',
   description:
     'Telegram. Run movements on messages your bot receives, reply in-thread, ' +
-    'and DM people who have linked Telegram — every send anchors on a message ' +
-    'or a linked user.',
+    'and send a direct message to a chat id — a send is a reply to a message or ' +
+    'a write to the connection\'s Messages naming the chat.',
   authoringHints:
     'Listen on Messages, narrowed to one chat by the message\'s Chat Id: ' +
     'tg-[m:Messages WHERE m.`Chat Id` == "42"]->. A message is the whole ' +
@@ -39,14 +39,11 @@ export const TELEGRAM_MANIFEST: AdapterManifest = {
     'which for Listen-Fire\'s built-in shared bot is not available (it stays on) — ' +
     'only a team running its own bot can change it, so if a user wants ' +
     'all-group capture, say it needs their own bot and ask. ' +
-    'On the built-in shared bot, only linked senders reach a team at all: a ' +
-    'person must complete the /start handshake before their messages route ' +
-    'anywhere. A team running its own bot has no such gate — every update ' +
-    'their bot sees routes to them, linked or not.',
+    'Every update the bot sees routes to the connection.',
   supportedTriggers: ['webhook'],
-  // `createRecord` sends the unified message along an edge — a DM (Linked
-  // User's `Messages`) or a threaded reply (a message's `Replies`) — a real
-  // write (so Telegram is writable). `updateRecord` / `deleteRecord` are NOT
+  // `createRecord` sends the unified message along an edge — a DM (the
+  // connection's `Messages`, naming `Chat Id`) or a threaded reply (a
+  // message's `Replies`) — a real write (so Telegram is writable). `updateRecord` / `deleteRecord` are NOT
   // listed: the overrides throw (v1 only sends), so they aren't genuine
   // implementations. `preprocessInbound` reports the inbound message as an
   // arrival on `Messages`, landing a STABLE position (what lets a reply write

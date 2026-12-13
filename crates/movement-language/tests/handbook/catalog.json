@@ -6277,16 +6277,6 @@
                 "Sender Id": "text",
                 "Sender Username": "text",
                 "Sender First Name": "text",
-                "Sender Email": {
-                  "kind": "maybeAbsent",
-                  "of": {
-                    "kind": "branded",
-                    "of": "text",
-                    "brands": [
-                      "claim:email/address"
-                    ]
-                  }
-                },
                 "Date": "text"
               },
               "edges": {
@@ -6299,28 +6289,22 @@
                   "readable": false,
                   "writable": true,
                   "description": "Send a reply threaded under this message (write-only — the Bot API cannot list replies). The chat and the reply target come from this message."
-                },
-                "Sender": {
-                  "target": "Linked User",
-                  "description": "The linked user who sent this message — resolves only for a sender who completed the connect handshake (private chats); a group chat or an unlinked sender resolves to nothing.",
-                  "holds": "oneOrZero"
                 }
               },
               "writeOnlyProperties": [
                 "Reply Markup"
               ],
-              "description": "A Telegram message — what a listen on `Messages` delivers, whole: read `e.`Text`` straight off the arrival, reply along its `Replies` edge. Created only along an edge: DM a linked user via their `Messages` edge, reply via a message's `Replies` edge — the chat and the reply target come from the parent, never from fields.",
+              "description": "A Telegram message — what a listen on `Messages` delivers, whole: read `e.`Text`` straight off the arrival, reply along its `Replies` edge. Created only along an edge: a direct message on the connection's `Messages` edge, naming the chat in `Chat Id`; a reply on a message's `Replies` edge, whose chat and reply target come from that message.",
               "fieldDocs": {
                 "Id": "Names an arriving message across chats: `<Chat Id>:<Message Id>`, since Telegram numbers a message within its chat. The same on every redelivery.",
                 "Message Id": "The Telegram message id, within its chat.",
                 "Text": "The message text. On an inbound message: the received text (or the media caption; empty for caption-less media). On a send: the message body — required.",
                 "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Open the report\", url: \"https://example.com/report\" } ],\n] }",
-                "Chat Id": "The id of the chat the message belongs to — the value to send a reply back to, and what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`).",
+                "Chat Id": "The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`). On a write to the connection's `Messages`: the chat to send to, required (a private chat's id is the person's user id). A reply takes its chat from the message it answers and refuses this field.",
                 "Chat Type": "private / group / supergroup / channel.",
                 "Sender Id": "The numeric id of the user who sent the message.",
                 "Sender Username": "The @username of the sender, when set.",
                 "Sender First Name": "The sender's first name.",
-                "Sender Email": "The address the sender bound to their Telegram account by the link handshake, lower case; null for a sender who has not linked. A claim Telegram vouches for: a plugin function such as a team check accepts it where it refuses plain text.",
                 "Date": "When the message was sent (ISO-8601)."
               },
               "fieldIds": {
@@ -6332,7 +6316,6 @@
                 "Sender Id": "sender_id",
                 "Sender Username": "sender_username",
                 "Sender First Name": "sender_first_name",
-                "Sender Email": "sender_email",
                 "Date": "date"
               }
             },
@@ -6355,32 +6338,6 @@
                 "Size": "size",
                 "File": "data"
               }
-            },
-            "Linked User": {
-              "properties": {
-                "Chat Id": "text",
-                "Email": "text",
-                "Linked At": "text"
-              },
-              "edges": {
-                "Messages": {
-                  "target": "Message",
-                  "readable": false,
-                  "writable": true,
-                  "description": "Send a message into this person's private bot chat (write-only — the Bot API cannot list a chat's history). The chat id is the linked user's own id."
-                }
-              },
-              "description": "A person who linked Telegram via the connect handshake. Their `Chat Id` is the value a send targets (private chat id = user id).",
-              "fieldDocs": {
-                "Chat Id": "The private chat id a send targets (= the Telegram user id).",
-                "Email": "The Listen-Fire account email this Telegram user linked as.",
-                "Linked At": "When the link handshake completed (ISO-8601)."
-              },
-              "fieldIds": {
-                "Chat Id": "chat_id",
-                "Email": "email",
-                "Linked At": "linked_at"
-              }
             }
           },
           "collections": {
@@ -6390,17 +6347,14 @@
               "listenable": true,
               "identity": "Id",
               "delivery": "connection"
-            },
-            "Linked Users": {
-              "target": "Linked User"
             }
           },
-          "writableRoots": {},
-          "createShapes": {
+          "writableRoots": {
             "Message": {
               "fields": {
                 "Text": "text",
-                "Reply Markup": "json"
+                "Reply Markup": "json",
+                "Chat Id": "text"
               },
               "resultShape": {
                 "externalId": "text",
@@ -6413,16 +6367,6 @@
                 "Sender Id": "text",
                 "Sender Username": "text",
                 "Sender First Name": "text",
-                "Sender Email": {
-                  "kind": "maybeAbsent",
-                  "of": {
-                    "kind": "branded",
-                    "of": "text",
-                    "brands": [
-                      "claim:email/address"
-                    ]
-                  }
-                },
                 "Date": "text",
                 "Reply Markup": "json"
               },
@@ -6436,11 +6380,6 @@
                   "readable": false,
                   "writable": true,
                   "description": "Send a reply threaded under this message (write-only — the Bot API cannot list replies). The chat and the reply target come from this message."
-                },
-                "Sender": {
-                  "target": "Linked User",
-                  "description": "The linked user who sent this message — resolves only for a sender who completed the connect handshake (private chats); a group chat or an unlinked sender resolves to nothing.",
-                  "holds": "oneOrZero"
                 }
               },
               "requiredFields": [
@@ -6448,7 +6387,8 @@
               ],
               "fieldDocs": {
                 "Text": "The message text. On an inbound message: the received text (or the media caption; empty for caption-less media). On a send: the message body — required.",
-                "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Open the report\", url: \"https://example.com/report\" } ],\n] }"
+                "Reply Markup": "Telegram's `reply_markup`, exactly as the Bot API spells it — passed through verbatim (no wrapping, no typed shape here; a malformed keyboard surfaces as a loud Telegram error at run time). Usually an inline keyboard: rows of buttons, each `{ text, url }` (opens a link). A `{ text, callback_data }` button reaches no run. Buttons compose with everything else on the send. Build strings with \"${…}\" interpolation (never `+`, which is numeric addition). Example:\n{ inline_keyboard: [\n  [ { text: \"Open the report\", url: \"https://example.com/report\" } ],\n] }",
+                "Chat Id": "The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == \"42\"`). On a write to the connection's `Messages`: the chat to send to, required (a private chat's id is the person's user id). A reply takes its chat from the message it answers and refuses this field."
               }
             }
           },

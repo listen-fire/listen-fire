@@ -4,11 +4,11 @@
 // `Messages` edge that a listen starts at. Outbound is the SAME type, created
 // only along an edge:
 //
-//   Linked User -[:Messages]-> Telegram Message  — a proactive DM (chat id =
-//                                                   the linked user's own id)
-//   msg         -[:Replies]->  Telegram Message  — a threaded reply
+//   tg  -[:Messages]-> Telegram Message  — a direct message to the chat id the
+//                                           write names (`Chat Id`)
+//   msg -[:Replies]->  Telegram Message  — a threaded reply (the chat and the
+//                                           reply target come from the message)
 //
-// The chat and the reply target come from the parent, never from fields
 // (`createRecord` → Bot API `sendMessage`). Modeled on the Slack adapter's
 // edge-anchored send + the WhatsApp adapter's media receive: a
 // `-[:Attachments]->` fan-out to `telegram:attachment`, identity by the
@@ -36,10 +36,10 @@ import type {
 } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { Arrival } from 'engine-contracts';
-import type { LinkedIdentity, ModuleIdentities, ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit';
 
 import { fileHandle, ownedFileSource, singleParentLink } from 'movement-engine/public/adapter';
-import { META_RECORD_TYPE, makeStablePosition, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
+import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
@@ -52,9 +52,7 @@ import {
   TELEGRAM_ATTACHMENT_TYPE_ID,
   TELEGRAM_ATTACHMENT_DISPLAY_NAME,
   TELEGRAM_EDGE_NAMES,
-  TELEGRAM_LINKED_USER_TYPE_ID,
   TELEGRAM_MESSAGE_DISPLAY_NAME,
-  TELEGRAM_MESSAGE_SENDER_EDGE,
   TELEGRAM_MESSAGE_TYPE_ID,
   type TelegramAttachment,
   type TelegramMessagePayload,
@@ -62,8 +60,8 @@ import {
 
 /**
  * What the adapter reaches Telegram and the host through. The host decides
- * which bot speaks for an install (the team's own, or a shared one it runs)
- * and keeps the record of who linked; the adapter only uses them.
+ * which bot speaks for an install (the team's own, or a shared one it runs);
+ * the adapter only uses it.
  */
 export interface TelegramSources {
   /** The bot for this install; null when no usable bot token is reachable.
@@ -71,7 +69,6 @@ export interface TelegramSources {
   client(): Promise<TelegramClient | null>;
   /** Why `client` gave none, for the error a call that needs one raises. */
   missingClient(op: string): string;
-  identities: ModuleIdentities;
   /** The host's name for the install's credential, which an attachment's file
    *  source carries so the host redeems it on this same install. */
   credentialRef?: string;
@@ -106,7 +103,7 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         typeId: TELEGRAM_MESSAGE_TYPE_ID,
         displayName: TELEGRAM_MESSAGE_DISPLAY_NAME,
         collectionName: TELEGRAM_EDGE_NAMES.messages,
-        writable: false,
+        writable: true,
         readable: false,
         listenable: true,
         delivery: 'connection',
@@ -119,24 +116,12 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         // Reached only via `msg-[:Attachments]->` — no root collection.
         readable: false,
       },
-      // The one LISTABLE noun Telegram has: linked users. The Bot API cannot
-      // enumerate chats, but the handshake's identity table can — each row is
-      // a person who linked this team's bot, and their user id IS the private
-      // chat id a send targets.
-      {
-        typeId: TELEGRAM_LINKED_USER_TYPE_ID,
-        displayName: 'Linked User',
-        collectionName: 'Linked Users',
-        description: 'A person who has linked Telegram via the connect handshake.',
-        writable: false,
-        readable: true,
-      },
     ];
   }
 
   /**
-   * Telegram has one thing you can list and one thing that happens to you:
-   * a message arriving on `Messages`.
+   * Telegram lists nothing: the one thing that happens to you is a message
+   * arriving on `Messages`, which is also where a direct message is written.
    *
    * `Attachment` is absent on purpose — it hangs off a Message, so the walk
    * reaches it a hop in rather than the root claiming a read of every file
@@ -146,8 +131,8 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
     typeId: META_RECORD_TYPE,
     displayName: 'Telegram',
     description:
-      'A Telegram connection. The people who have linked their account can be ' +
-      'listed; conversations cannot — a message has to arrive, on `Messages`.',
+      'A Telegram connection. Conversations cannot be listed — a message has to ' +
+      'arrive, on `Messages`; a direct message is written to a chat id there.',
     fields: [],
     references: [
       {
@@ -157,20 +142,12 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         direction: 'outgoing',
         name: TELEGRAM_EDGE_NAMES.messages,
         listenable: true,
+        writable: true,
         readable: false,
-        description: 'Each message somebody sends the bot, whole — what a listen delivers.',
-      },
-      {
-        fieldId: TELEGRAM_LINKED_USER_TYPE_ID,
-        targetTypeId: TELEGRAM_LINKED_USER_TYPE_ID,
-        cardinality: 'many',
-        direction: 'outgoing',
-        name: 'Linked Users',
-        description: 'People who have linked their Telegram account to Listen-Fire.',
-        // Nothing about a linked user is intrinsically ordered — but each one
-        // landed here at a moment we recorded, and the fetch orders by it
-        // (`getRelated` below: `.orderBy('linked_at', 'asc')`).
-        sequenced: 'arrival',
+        description:
+          'Each message somebody sends the bot, whole — what a listen delivers. ' +
+          'Write to it to send a direct message to the chat named by `Chat Id` ' +
+          '(write-only — the Bot API cannot list a chat\'s history).',
       },
     ],
   };
@@ -194,9 +171,9 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         description:
           'A Telegram message — what a listen on `Messages` delivers, whole: read ' +
           '`e.`Text`` straight off the arrival, reply along its `Replies` edge. ' +
-          'Created only along an edge: DM a linked user via their `Messages` ' +
-          'edge, reply via a message\'s `Replies` edge — the chat and the ' +
-          'reply target come from the parent, never from fields.',
+          'Created only along an edge: a direct message on the connection\'s ' +
+          '`Messages` edge, naming the chat in `Chat Id`; a reply on a message\'s ' +
+          '`Replies` edge, whose chat and reply target come from that message.',
         fields: [
           { fieldId: 'id', displayName: 'Id', kind: 'string', writable: false, required: false, description: 'Names an arriving message across chats: `<Chat Id>:<Message Id>`, since Telegram numbers a message within its chat. The same on every redelivery.' },
           { fieldId: 'message_id', displayName: 'Message Id', kind: 'string', writable: false, required: true, description: 'The Telegram message id, within its chat.' },
@@ -236,21 +213,11 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
               '  [ { text: "Open the report", url: "https://example.com/report" } ],\n' +
               '] }',
           },
-          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: false, required: true, description: 'The id of the chat the message belongs to — the value to send a reply back to, and what a listen narrows to one chat by (`m.`Chat Id` == "42"`).' },
+          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: true, required: false, description: 'The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == "42"`). On a write to the connection\'s `Messages`: the chat to send to, required (a private chat\'s id is the person\'s user id). A reply takes its chat from the message it answers and refuses this field.' },
           { fieldId: 'chat_type', displayName: 'Chat Type', kind: 'string', writable: false, required: false, description: 'private / group / supergroup / channel.' },
           { fieldId: 'sender_id', displayName: 'Sender Id', kind: 'string', writable: false, required: false, description: 'The numeric id of the user who sent the message.' },
           { fieldId: 'sender_username', displayName: 'Sender Username', kind: 'string', writable: false, required: false, description: 'The @username of the sender, when set.' },
           { fieldId: 'sender_first_name', displayName: 'Sender First Name', kind: 'string', writable: false, required: false, description: 'The sender\'s first name.' },
-          {
-            fieldId: 'sender_email',
-            displayName: 'Sender Email',
-            kind: 'string',
-            brands: ['claim:email/address'],
-            mayBeAbsent: true,
-            writable: false,
-            required: false,
-            description: 'The address the sender bound to their Telegram account by the link handshake, lower case; null for a sender who has not linked. A claim Telegram vouches for: a plugin function such as a team check accepts it where it refuses plain text.',
-          },
           { fieldId: 'date', displayName: 'Date', kind: 'string', writable: false, required: false, description: 'When the message was sent (ISO-8601).' },
         ],
         references: [
@@ -277,45 +244,6 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
             description:
               'Send a reply threaded under this message (write-only — the Bot API cannot ' +
               'list replies). The chat and the reply target come from this message.',
-          },
-          {
-            fieldId: TELEGRAM_MESSAGE_SENDER_EDGE,
-            targetTypeId: TELEGRAM_LINKED_USER_TYPE_ID,
-            cardinality: 'one',
-            direction: 'outgoing',
-            name: TELEGRAM_EDGE_NAMES.sender,
-            description:
-              'The linked user who sent this message — resolves only for a sender who ' +
-              'completed the connect handshake (private chats); a group chat or an ' +
-              'unlinked sender resolves to nothing.',
-          },
-        ],
-      };
-    }
-    if (typeId === TELEGRAM_LINKED_USER_TYPE_ID) {
-      return {
-        typeId: TELEGRAM_LINKED_USER_TYPE_ID,
-        displayName: 'Linked User',
-        description:
-          'A person who linked Telegram via the connect handshake. Their ' +
-          '`Chat Id` is the value a send targets (private chat id = user id).',
-        fields: [
-          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: false, required: true, description: 'The private chat id a send targets (= the Telegram user id).' },
-          { fieldId: 'email', displayName: 'Email', kind: 'string', writable: false, required: true, description: 'The Listen-Fire account email this Telegram user linked as.' },
-          { fieldId: 'linked_at', displayName: 'Linked At', kind: 'string', writable: false, required: false, description: 'When the link handshake completed (ISO-8601).' },
-        ],
-        references: [
-          {
-            fieldId: 'messages',
-            targetTypeId: TELEGRAM_MESSAGE_TYPE_ID,
-            cardinality: 'many',
-            direction: 'outgoing',
-            name: TELEGRAM_EDGE_NAMES.messages,
-            writable: true,
-            readable: false,
-            description:
-              'Send a message into this person\'s private bot chat (write-only — the Bot ' +
-              'API cannot list a chat\'s history). The chat id is the linked user\'s own id.',
           },
         ],
       };
@@ -375,21 +303,10 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
       );
     }
     if (input.direction !== 'outgoing') return [];
-
-    // Meta root → the Linked Users collection (the identity table; no Bot
-    // API call — Telegram cannot enumerate chats, our handshake records can).
-    if (input.position.recordType === META_RECORD_TYPE) {
-      if (naturalName(input.fieldId) !== 'Linked Users' && naturalName(input.fieldId) !== 'Linked User') {
-        return [];
-      }
-      const linked = await this.sources.identities.list();
-      return linked.map((identity) => ({ position: this.linkedUserPosition(identity) }));
-    }
+    // Nothing hangs off the root to read: `Messages` is announced, never listed.
+    if (input.position.recordType === META_RECORD_TYPE) return [];
 
     const edgeId = await this.resolveEdgeReadId(input.position.recordType, input.fieldId);
-    if (edgeId === TELEGRAM_MESSAGE_SENDER_EDGE) {
-      return this.messageSender((positionData(input.position) ?? {}) as Partial<TelegramMessagePayload>);
-    }
     if (edgeId !== TELEGRAM_ATTACHMENTS_FIELD) return [];
 
     const data = (positionData(input.position) ?? {}) as Partial<TelegramMessagePayload>;
@@ -401,41 +318,6 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         data: att,
       }),
     }));
-  }
-
-  /**
-   * `m-[:Sender]->` — the Linked User who sent this message. HONEST resolution:
-   * a Linked User is yielded ONLY for a sender bound to THIS team via the
-   * connect handshake (`telegram_identity`). A group chat where the sender never
-   * linked, a missing `sender_id`, or a DB hiccup all yield [] rather than a
-   * fabricated user — the same team-clamped, failure-resilient read the actor
-   * path uses.
-   */
-  private async messageSender(
-    data: Partial<TelegramMessagePayload>,
-  ): Promise<RelatedResult[]> {
-    const senderId = data.sender_id;
-    if (typeof senderId !== 'string' || senderId.length === 0) return [];
-    try {
-      const identity = await this.sources.identities.find(senderId);
-      return identity === null ? [] : [{ position: this.linkedUserPosition(identity) }];
-    } catch (err) {
-      this.sources.log.warn('[TelegramAdapter.getRelated] sender up-hop resolution failed', {
-        senderId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return [];
-    }
-  }
-
-  /** A linked person as a node: their id is the private chat a send targets. */
-  private linkedUserPosition(identity: LinkedIdentity): SourcePosition {
-    return makeStablePosition({
-      adapterType: this.adapterType,
-      recordType: 'Linked User',
-      recordId: identity.externalId,
-      data: { chat_id: identity.externalId, email: identity.email, linked_at: identity.linkedAt },
-    });
   }
 
   // ── 5. Inbound (webhook) ──────────────────────────────────────────────
@@ -456,52 +338,7 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
     raw: unknown;
     checkpoint?: unknown;
   }): Promise<{ events: []; arrivals: Arrival[] }> {
-    const arrivals = await Promise.all(
-      telegramInboundArrivals(input.raw).map(async (arrival) => {
-        if ('gone' in arrival) return arrival;
-        return { ...arrival, landing: await this.withSenderEmail(arrival.landing) };
-      }),
-    );
-    return { events: [], arrivals };
-  }
-
-  // ── 6. The sender's claim ─────────────────────────────────────────────
-  // A Telegram sender is identified by the team-scoped binding in
-  // `adapters.telegram_identity` (`telegram_user_id → email`, populated by the
-  // authenticated deep-link handshake). The module vouches for that address
-  // as the message's `Sender Email`, a `claim:email/address`: the sender id is
-  // Telegram's own, from a delivery the host admits only with the bot's secret
-  // token, and the address is the one they bound by handshake. An unbound
-  // sender has none, which is no claim. The store read is team-scoped here,
-  // and a binding another team holds is invisible to this one.
-  private async withSenderEmail<L extends { fields: Record<string, unknown> }>(landing: L): Promise<L> {
-    const senderId = landing.fields.sender_id;
-    const bound = typeof senderId === 'string' && senderId.length > 0 ? await this.boundEmail(senderId) : { email: null };
-    const email = bound?.email ?? null;
-    return { ...landing, fields: { ...landing.fields, sender_email: email, 'Sender Email': email }, ...(bound === null ? { unknown: ['Sender Email'] } : {}) };
-  }
-
-  /**
-   * Map a Telegram user id → the bound Listen-Fire email, lower case, scoped
-   * to THIS adapter's team. Reads `adapters.telegram_identity` WHERE
-   * `telegram_user_id` AND `team_id` match — `UNIQUE(team_id, telegram_user_id)`
-   * guarantees at most one row. `{ email: null }` when the sender has no
-   * binding in this team (the cross-team clamp: a row owned by a different
-   * team is invisible here); null when the binding could not be read, which
-   * the message carries as unknown rather than as no address.
-   */
-  private async boundEmail(telegramUserId: string): Promise<{ email: string | null } | null> {
-    try {
-      const email = (await this.sources.identities.find(telegramUserId))?.email;
-      if (typeof email !== 'string' || email.trim().length === 0) return { email: null };
-      return { email: email.trim().toLowerCase() };
-    } catch (err) {
-      this.sources.log.warn('[TelegramAdapter] linked identity sender-email resolution failed', {
-        telegramUserId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return null;
-    }
+    return { events: [], arrivals: telegramInboundArrivals(input.raw) };
   }
 
   // ── 7. Byte resolution (owner-side) ───────────────────────────────────
@@ -585,7 +422,7 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
     if (!text) {
       throw new Error('TelegramAdapter.createRecord: a Telegram Message needs a non-empty Text.');
     }
-    const anchor = await this.resolveWriteAnchor(input);
+    const anchor = await this.resolveWriteAnchor(input, fields.chat_id);
     return sendUnifiedTelegramMessage({
       client,
       log: this.sources.log,
@@ -624,23 +461,27 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
   }
 
   /** Dispatch is keyed on the ANCHOR — (parent type, edge) — never on a
-   *  sentinel recordType. Parent Linked User → DM (their id IS the private
-   *  chat id); parent Telegram Message → threaded reply (chat from the
-   *  parent's data, reply target from its externalId). */
-  private async resolveWriteAnchor(input: WriteInput): Promise<TelegramWriteAnchor> {
+   *  sentinel recordType. No parent (the connection's own `Messages` edge) →
+   *  DM to the chat the write names; parent Telegram Message → threaded reply
+   *  (chat from the parent's data, reply target from its externalId). */
+  private async resolveWriteAnchor(input: WriteInput, chatId: unknown): Promise<TelegramWriteAnchor> {
     const parent = singleParentLink(input);
     if (!parent) {
+      if (typeof chatId !== 'string' || chatId.trim().length === 0) {
+        throw new Error(
+          'TelegramAdapter.createRecord: a direct message needs the chat to send to — ' +
+            '`write tg-[:Messages]-> { `Chat Id`: "42", Text: "…" }`.',
+        );
+      }
+      return { kind: 'dm', chatId: chatId.trim() };
+    }
+    if (typeof chatId === 'string' && chatId.length > 0) {
       throw new Error(
-        'TelegramAdapter.createRecord: a Telegram Message is created along an edge — ' +
-          'DM a linked user (`u-[:Messages]->`) or reply to a message ' +
-          '(`msg-[:Replies]->`). There is no top-level send.',
+        'TelegramAdapter.createRecord: a reply takes its chat from the message it answers — leave `Chat Id` out.',
       );
     }
     const parentTypeId = await this.resolveTypeRef(parent.recordType);
     const edge = naturalName(parent.edgeName);
-    if (parentTypeId === TELEGRAM_LINKED_USER_TYPE_ID && edge === TELEGRAM_EDGE_NAMES.messages) {
-      return { kind: 'dm', chatId: parent.externalId };
-    }
     if (parentTypeId === TELEGRAM_MESSAGE_TYPE_ID && edge === TELEGRAM_EDGE_NAMES.replies) {
       const chatId =
         typeof parent.data?.chat_id === 'string' && parent.data.chat_id.length > 0
