@@ -1368,6 +1368,8 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         base_url_override: config.base_url_override.map(str::to_string),
         call_deadline: config.call_deadline,
         cache_dir: config.cache_dir.map(|dir| dir.join("components")),
+        contract: module_component::Contract::Adapter,
+        connecting: module_component::Connecting::Refused("listen-fire lends connections only to a module that fills a role".to_owned()),
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),

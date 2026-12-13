@@ -107,7 +107,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_declaration_that_differs_from_the_imports_names_the_module() {
-        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state } });
+        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state, connect: false } });
         assert_eq!(
             compared(&[], true),
             Err("module \"@acme/keeper\" declares capabilities [] in its package, but its component imports [state]: rebuild it with the module kit, or correct lf.capabilities".to_string())

@@ -21,6 +21,11 @@
 //! instead, whose `handle` also takes the handle the host makes for that one
 //! call (`state`).
 //!
+//! A module that fills one of the host's roles exports that role's contract,
+//! `lf:module/<role>@0.1.0`, whose `handle` takes one slot request and
+//! answers it (`call_role`). Only such a module may be lent connections
+//! (`net`).
+//!
 //! Everything here runs on the current-thread runtime listen-fire runs on: no
 //! call blocks the thread, and only a module state store's work goes to the
 //! runtime's blocking pool. A running guest yields to the runtime on every
@@ -48,8 +53,10 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 
 pub use http::{HeaderName, HeaderValue};
 
+mod net;
 mod state;
 
+pub use net::{Address, Connecting, Connects, shown};
 pub use state::{
     BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, WAITING_PER_CALL,
     Swap, VALUE_BYTES, WRITES_PER_CALL, adapter_export_of, capabilities_of, check_key, check_value_size,
@@ -128,6 +135,23 @@ impl Reaches {
     }
 }
 
+/// Which contract a component is loaded for: an adapter's (plain, or keeping
+/// state, as its imports say), or the role whose interface it exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Contract {
+    Adapter,
+    Role { export: String },
+}
+
+impl Contract {
+    fn name(&self) -> &str {
+        match self {
+            Contract::Adapter => "adapter",
+            Contract::Role { export } => export,
+        }
+    }
+}
+
 /// How a component is loaded and run.
 #[derive(Debug, Clone)]
 pub struct Loading {
@@ -141,13 +165,24 @@ pub struct Loading {
     /// component's bytes and the engine's settings. None compiles on every
     /// load; a cache that cannot be used does too.
     pub cache_dir: Option<PathBuf>,
+    pub contract: Contract,
+    /// What the module is lent of `lf:module/net`. No default: every loader
+    /// says what it lends.
+    pub connecting: Connecting,
 }
 
 impl Loading {
-    /// Reaching `reaches`, with a served module's default `callTimeout` and
-    /// no cache.
+    /// An adapter reaching `reaches`, with a served module's default
+    /// `callTimeout`, no cache and no connection.
     pub fn new(reaches: Reaches) -> Self {
-        Self { reaches, base_url_override: None, call_deadline: Duration::from_secs(300), cache_dir: None }
+        Self {
+            reaches,
+            base_url_override: None,
+            call_deadline: Duration::from_secs(300),
+            cache_dir: None,
+            contract: Contract::Adapter,
+            connecting: Connecting::Refused("listen-fire lends connections only to a module that fills a role".to_owned()),
+        }
     }
 }
 
@@ -162,6 +197,8 @@ struct Loaded {
     deadline: Duration,
     logs: Arc<Mutex<Vec<LogLine>>>,
     capabilities: Capabilities,
+    contract: Contract,
+    connecting: Arc<Connecting>,
 }
 
 /// A compiled component and the one instance its calls share.
@@ -189,17 +226,34 @@ pub struct Calling<'a> {
     pub lending: Lending,
 }
 
-/// One call waiting for the instance.
-struct Job {
+/// What one call asks of the instance.
+struct Asked {
     tenant: String,
     envelope: String,
     header: Option<(HeaderName, HeaderValue)>,
     lending: Lending,
+}
+
+/// One call waiting for the instance.
+struct Job {
+    asked: Asked,
     answer: oneshot::Sender<Result<String, ComponentError>>,
+}
+
+fn utf8(envelope: &[u8]) -> Result<String, ComponentError> {
+    String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))
 }
 
 /// The headers of the calls in flight that were given one, by the id each was lent.
 type Lent = Arc<Mutex<HashMap<String, (HeaderName, HeaderValue)>>>;
+
+/// Every interface the component in `bytes` exports, by its whole name
+/// (compiling it, or reading it compiled from `cache_dir`).
+pub fn exports_of(bytes: &[u8], cache_dir: Option<&Path>) -> Result<Vec<String>, ComponentError> {
+    let engine = engine(cache_dir)?;
+    let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load("compiling the component", e))?;
+    Ok(component.component_type().exports(&engine).map(|(name, _)| name.to_owned()).collect())
+}
 
 /// The engine for components compiled into `cache_dir` (or none), its epoch
 /// ticked by one thread; one per directory for the whole program.
@@ -251,7 +305,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting } = loading;
         let engine = engine(cache_dir.as_deref())?;
         let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
         let capabilities = state::capabilities_in(&engine, &component)?;
@@ -276,8 +330,19 @@ impl ComponentModule {
             })
             .map_err(|e| ComponentError::load("linking lf:module/host", e))?;
         state::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", state::CALL_SCOPE), e))?;
-        let loaded =
-            Loaded { engine, linker, component, reaches: Arc::new(reaches), base_url_override, deadline: call_deadline, logs: Arc::default(), capabilities };
+        net::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", net::NET), e))?;
+        let loaded = Loaded {
+            engine,
+            linker,
+            component,
+            reaches: Arc::new(reaches),
+            base_url_override,
+            deadline: call_deadline,
+            logs: Arc::default(),
+            capabilities,
+            contract,
+            connecting: Arc::new(connecting),
+        };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
 
@@ -292,10 +357,33 @@ impl ComponentModule {
     /// `call`, whose requests carry `calling.header` when it has one, and
     /// whose handle reaches `calling.lending` when the component keeps state.
     pub async fn call_with(&self, calling: Calling<'_>) -> Result<Vec<u8>, ComponentError> {
+        match self.loaded.contract {
+            Contract::Adapter => {}
+            Contract::Role { .. } => return Err(self.loaded_for_another()),
+        }
         let Calling { tenant, envelope, header, lending } = calling;
-        let envelope = String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))?;
+        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending }).await
+    }
+
+    /// Calls the role's `handle` once with one slot request, on the module's
+    /// instance (started now if none is running), and answers the module's
+    /// answer. Must run inside a `LocalSet`.
+    pub async fn call_role(&self, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
+        match self.loaded.contract {
+            Contract::Adapter => return Err(self.loaded_for_another()),
+            Contract::Role { .. } => {}
+        }
+        let lending = Lending::refusing("a module that fills a role keeps no module state");
+        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending }).await
+    }
+
+    fn loaded_for_another(&self) -> ComponentError {
+        ComponentError::Load(format!("this module was loaded for the {} contract", self.loaded.contract.name()))
+    }
+
+    async fn send(&self, asked: Asked) -> Result<Vec<u8>, ComponentError> {
         let (answer, answered) = oneshot::channel();
-        self.instance().send(Job { tenant: tenant.to_owned(), envelope, header, lending, answer }).unwrap_or_else(|unsent| {
+        self.instance().send(Job { asked, answer }).unwrap_or_else(|unsent| {
             let _ = unsent.0.answer.send(Err(ComponentError::Crashed("the instance stopped".to_owned())));
         });
         match answered.await {
@@ -416,7 +504,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 let mut next_id = 0u64;
                 let mut in_flight = FuturesUnordered::new();
                 let mut call = |job: Job| {
-                    let Job { tenant, envelope, header, lending, answer } = job;
+                    let Job { asked: Asked { tenant, envelope, header, lending }, answer } = job;
                     let id = next_id;
                     next_id += 1;
                     owed.borrow_mut().insert(id, answer);
@@ -432,7 +520,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         None => envelope,
                     };
                     let opened = match entry {
-                        Entry::Plain(_) => None,
+                        Entry::Plain(_) | Entry::Role(_) => None,
                         Entry::Scoped(_) => handles.open(lending),
                     };
                     async move {
@@ -440,6 +528,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         // a dropped call to its end and drops its answer.
                         let called = match (entry, &opened) {
                             (Entry::Plain(handle), _) => tokio::time::timeout(deadline, handle.call_concurrent(accessor, (tenant, envelope))).await,
+                            (Entry::Role(handle), _) => tokio::time::timeout(deadline, handle.call_concurrent(accessor, (envelope,))).await,
                             (Entry::Scoped(handle), Some(opened)) => {
                                 tokio::time::timeout(deadline, handle.call_concurrent(accessor, (opened.handle(), tenant, envelope))).await
                             }
@@ -491,12 +580,14 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     }
 }
 
-/// The `handle` a component exports: the plain adapter's, or, for a
-/// component that keeps state, the one that also takes the call's handle.
+/// The `handle` a component exports: the plain adapter's; for a component
+/// that keeps state, the one that also takes the call's handle; or a role's,
+/// which takes the slot request alone.
 #[derive(Clone, Copy)]
 enum Entry {
     Plain(TypedFunc<(String, String), (String,)>),
     Scoped(TypedFunc<(Resource<state::CallCtx>, String, String), (String,)>),
+    Role(TypedFunc<(String,), (String,)>),
 }
 
 /// A fresh instance with its own memory, and its `handle`.
@@ -511,6 +602,7 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), Component
         turns: Turns::now(),
         stopped: Arc::default(),
         handles: Arc::default(),
+        connecting: loaded.connecting.clone(),
     };
     let mut store = Store::new(&loaded.engine, guest);
     // Every tick a running guest yields to the runtime, so a module that
@@ -533,15 +625,20 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), Component
         .instantiate_async(&mut store, &loaded.component)
         .await
         .map_err(|e| ComponentError::load("instantiating", e))?;
-    let exported = if loaded.capabilities.state { state::SCOPED_ADAPTER } else { ADAPTER };
+    let exported = match (&loaded.contract, loaded.capabilities.state) {
+        (Contract::Adapter, true) => state::SCOPED_ADAPTER,
+        (Contract::Adapter, false) => ADAPTER,
+        (Contract::Role { export }, _) => export.as_str(),
+    };
     let handle = instance
         .get_export_index(&mut store, None, exported)
         .and_then(|adapter| instance.get_export_index(&mut store, Some(&adapter), HANDLE))
         .ok_or_else(|| ComponentError::Load(format!("the component exports no {exported}#{HANDLE}")))?;
     let reading = |e| ComponentError::load(&format!("reading {exported}#{HANDLE}"), e);
-    let entry = match loaded.capabilities.state {
-        true => Entry::Scoped(instance.get_typed_func(&mut store, handle).map_err(reading)?),
-        false => Entry::Plain(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+    let entry = match (&loaded.contract, loaded.capabilities.state) {
+        (Contract::Adapter, true) => Entry::Scoped(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+        (Contract::Adapter, false) => Entry::Plain(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+        (Contract::Role { .. }, _) => Entry::Role(instance.get_typed_func(&mut store, handle).map_err(reading)?),
     };
     Ok((store, entry))
 }
@@ -560,6 +657,7 @@ struct Guest {
     stopped: Arc<AtomicBool>,
     /// The handles of the calls in flight that keep state.
     handles: Arc<state::Handles>,
+    connecting: Arc<Connecting>,
 }
 
 impl WasiView for Guest {

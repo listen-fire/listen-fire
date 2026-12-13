@@ -37,6 +37,27 @@ interface host {
   base-url-override: func() -> option<string>;
 }
 
+/// A byte connection to an address the operator gave in the module's settings.
+interface net {
+  resource connection {
+    /// Every byte is written before it answers.
+    write: async func(bytes: list<u8>) -> result<_, string>;
+    /// 1 to 65536 bytes at most; an empty list means the peer closed.
+    read: async func(max: u32) -> result<list<u8>, string>;
+    /// The host upgrades this connection to TLS and checks the server's
+    /// certificate against `server-name`, with roots the host chose.
+    start-tls: async func(server-name: string) -> result<_, string>;
+  }
+  /// Refused unless host and port are an address in the module's settings.
+  connect: async func(host: string, port: u16) -> result<connection, string>;
+}
+
+/// The limiter role's contract: one slot request in, one answer out
+/// (docs/contracts/limiter-slot.md has the methods).
+interface limiter {
+  handle: async func(envelope: string) -> string;
+}
+
 world adapter-component {
   import host;
   import wasi:http/types@0.3.0;
@@ -54,4 +75,10 @@ world adapter-component-state {
   import wasi:random/random@0.3.0;
   import call-scope;
   export scoped-adapter;
+}
+
+world limiter-component {
+  import host;
+  import net;
+  export limiter;
 }
