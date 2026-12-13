@@ -174,6 +174,22 @@ fn a_connection_to_an_address_in_the_settings_carries_bytes_both_ways() {
 }
 
 #[test]
+fn a_module_lent_connections_after_it_was_compiled_connects_and_the_one_it_came_from_still_does_not() {
+    on_listen_fires_runtime(async {
+        let echo = Listener::open("127.0.0.1", Serves::Echo).await;
+        let reading = limiter(Loading { connecting: Connecting::Refused("this command lends no connections".to_owned()), ..Loading::new(Reaches::default()) });
+        assert_eq!(ask(&reading, "limiter.acquire", "{}").await.unwrap(), r#"{"ok":true,"result":{"granted":true,"permit":"p-1"}}"#);
+        let lent = reading.lending(Connecting::To(connects(&[("127.0.0.1", echo.port)]))).unwrap();
+        assert_eq!(ask(&lent, "probe.connect", &to("127.0.0.1", echo.port, r#","send":"ping""#)).await.unwrap(), answered("ping"));
+        assert_eq!(ask(&lent, "probe.state", "{}").await.unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "an instance of its own");
+        assert_eq!(ask(&reading, "probe.connect", &to("127.0.0.1", echo.port, "")).await.unwrap(), refused_with("this command lends no connections"));
+        assert_eq!(echo.accepted(), 1);
+        let adapter = ComponentModule::load_bytes(&hello(), Loading::new(Reaches::default())).unwrap();
+        assert_eq!(adapter.lending(Connecting::To(connects(&[("127.0.0.1", 9)]))).err().unwrap(), ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned()));
+    });
+}
+
+#[test]
 fn a_name_is_compared_as_text_and_never_looked_up() {
     on_listen_fires_runtime(async {
         let echo = Listener::open("127.0.0.1", Serves::Echo).await;

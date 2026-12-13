@@ -1,11 +1,13 @@
 // An installed module that fills the limiter role, through the real binary: added from a fake
 // registry, named by lf.yaml's `core: { limiter: "@acme/probe" }`, checked, connected, and asked
 // by a run, a drain and the limiter's contract bridge. The module is the role probe
-// (crates/module-component/tests/fixture/role-probe), a limiter that grants every call and is
-// lent no connection; it is built before the tests, never by them.
+// (crates/module-component/tests/fixture/role-probe), a limiter that grants every call; its setting
+// `target` is an address (default port 9), and a key `probe.connect:<host>:<port>` makes it connect
+// there. It is built before the tests, never by them.
 
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { RpcLimiter } from 'movement-engine/services/limiter/rpc_limiter';
@@ -22,10 +24,42 @@ after(async () => {
   await Promise.all(opened.map((p) => p.close()));
 });
 
-async function probeProject(settings?: Record<string, string>): Promise<RoleModuleProject> {
-  const made = await roleModuleProject({ wasm: PROBE, written: WRITTEN, manifest: MANIFEST, settings });
+async function probeProject(settings?: Record<string, string>, added = true): Promise<RoleModuleProject> {
+  const made = await roleModuleProject({ wasm: PROBE, written: WRITTEN, manifest: MANIFEST, settings, added });
   opened.push(made);
   return made;
+}
+
+/** A loopback listener that echoes what it is sent, and how many connections it has accepted. */
+async function echoing(): Promise<{ port: number; accepted(): number; close(): Promise<void> }> {
+  let accepted = 0;
+  const server: Server = createServer((socket) => {
+    accepted += 1;
+    socket.on('error', () => undefined);
+    socket.pipe(socket);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  return {
+    port: address.port,
+    accepted: () => accepted,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** Runs `body` with the limiter's contract bridge over the project, as the TypeScript suite reaches it. */
+async function overTheBridge(at: RoleModuleProject, body: (limiter: RpcLimiter) => Promise<void>): Promise<void> {
+  const cacheBefore = process.env.LF_CACHE_DIR;
+  process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
+  const limiter = new RpcLimiter(lfBinary(), ['--contract-limiter-slot', '--dir', at.dir]);
+  try {
+    await body(limiter);
+  } finally {
+    await limiter.close();
+    if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+    else process.env.LF_CACHE_DIR = cacheBefore;
+  }
 }
 
 /** Only a function that calls no module: a run of it never asks the limiter. */
@@ -36,7 +70,7 @@ function callingNoModule(dir: string): void {
 }
 
 test('a project whose core names an installed limiter loads, checks, and runs, the write its limiter granted being made', async () => {
-  const at = await probeProject({ target: '127.0.0.1:9' });
+  const at = await probeProject({ target: 'tcp://127.0.0.1:9' });
   const checked = await at.run('check');
   assert.equal(checked.code, 0, checked.out);
   const ran = await at.run('run', '--event', 'events/company_created.json');
@@ -72,7 +106,7 @@ test("the limiter's contract bridge reaches the installed module: open, then acq
 });
 
 test('connect of an installed limiter starts it and says it answered, keeping its entry', async () => {
-  const at = await probeProject({ target: '127.0.0.1:9' });
+  const at = await probeProject({ target: 'tcp://127.0.0.1:9' });
   const connected = await at.run('connect', WRITTEN, '--yes');
   assert.equal(connected.code, 0, connected.out);
   assert.match(connected.out, /^limiter=@acme\/probe answered as a limiter$/m);
@@ -106,4 +140,79 @@ test('a module installed under a role this release does not run is refused by ch
     checked.out.includes('models=@acme/probe fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)'),
     checked.out,
   );
+});
+
+test('connect asks an installed limiter for the address it connects to and keeps it, without asking the registry', async () => {
+  const echo = await echoing();
+  try {
+    const at = await probeProject();
+    const asked = at.registry.requests.length;
+    const connected = await at.run('connect', WRITTEN, '--yes', '--setting', `target=tcp://127.0.0.1:${echo.port}`);
+    assert.equal(connected.code, 0, connected.out);
+    assert.match(connected.out, /^limiter=@acme\/probe answered as a limiter$/m);
+    const secrets = readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8');
+    assert.match(secrets, new RegExp(`^limiter_probe:\\n {2}module: limiter=@acme/probe\\n {2}target: tcp://127\\.0\\.0\\.1:${echo.port}\\n`, 'm'));
+    assert.equal(at.registry.requests.length, asked, 'no registry request');
+  } finally {
+    await echo.close();
+  }
+});
+
+test('connect of a module that fills a role and is not added says how to add it, fetching nothing', async () => {
+  const at = await probeProject(undefined, false);
+  const connected = await at.run('connect', WRITTEN, '--yes');
+  assert.equal(connected.code, 1, connected.out);
+  assert.match(connected.out, /limiter=@acme\/probe is not installed here: listen-fire add limiter=@acme\/probe/);
+  assert.deepEqual(at.registry.requests, []);
+  assert.deepEqual(at.list.requests, []);
+});
+
+test("an installed limiter connects through the contract bridge only to the address its settings give", async () => {
+  const echo = await echoing();
+  try {
+    const at = await probeProject({ target: `tcp://127.0.0.1:${echo.port}` });
+    await overTheBridge(at, async (limiter) => {
+      const grant = await limiter.acquire({ key: `probe.connect:127.0.0.1:${echo.port}`, cost: 1, limits: [], holdMs: 1000 });
+      assert.deepEqual(grant, { granted: true, permit: 'granted' }, 'the listener echoed what the probe wrote');
+      const other = echo.port === 65535 ? echo.port - 1 : echo.port + 1;
+      await assert.rejects(limiter.acquire({ key: `probe.connect:127.0.0.1:${other}`, cost: 1, limits: [], holdMs: 1000 }), (error: Error) => {
+        assert.ok(error.message.includes(`127.0.0.1:${other} is not an address in this module's settings`), error.message);
+        return true;
+      });
+    });
+    assert.equal(echo.accepted(), 1);
+  } finally {
+    await echo.close();
+  }
+});
+
+test('connect refuses an address setting that is not a URL, by its name, without its value, and writes nothing', async () => {
+  const at = await probeProject();
+  const before = readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8');
+  const connected = await at.run('connect', WRITTEN, '--yes', '--setting', 'target=nonsense');
+  assert.equal(connected.code, 1, connected.out);
+  assert.ok(
+    connected.out.includes(
+      'limiter=@acme/probe: the setting "target" gives the address it connects to, but its value is not a URL with a host (scheme://host[:port]/…). The value is not shown. (ADDRESS_SETTING_INVALID)',
+    ),
+    connected.out,
+  );
+  assert.ok(!connected.out.includes('nonsense'), connected.out);
+  assert.equal(readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8'), before, 'the secrets file is unchanged');
+});
+
+test('check reads what an installed limiter declares and the roots its operator names, opening no connection', async () => {
+  const echo = await echoing();
+  try {
+    const at = await probeProject();
+    const unset = await at.run('check');
+    assert.equal(unset.code, 0, `the address setting is optional: ${unset.out}`);
+    appendFileSync(join(at.dir, '.lf/secrets.yaml'), `\nlimiter_probe:\n  module: ${WRITTEN}\n  target: tcp://127.0.0.1:${echo.port}\n  lf_tls_roots: no-such-roots.pem\n`);
+    const checked = await at.run('check');
+    assert.equal(checked.code, 1, checked.out);
+    assert.match(checked.out, /^limiter=@acme\/probe: lf_tls_roots names no-such-roots\.pem, which cannot be read: .* \(TLS_ROOTS_INVALID\)$/m);
+    assert.equal(echo.accepted(), 0, 'check opened no connection');
+  } finally {
+    await echo.close();
+  }
 });

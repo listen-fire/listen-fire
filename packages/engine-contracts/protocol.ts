@@ -1181,6 +1181,9 @@ export const WireModuleSetting = z.object({
   /** Kept out of logs and traces; false unless said. */
   secret: z.boolean().optional(),
   optional: z.boolean().optional(),
+  /** The setting's value is a URL whose host and port a module that fills a role may connect to
+   *  (`lf:module/net`); `defaultPort` is the port of a URL that names none. */
+  address: z.object({ defaultPort: z.number().int().min(1).max(65535) }).optional(),
 });
 export type WireModuleSettingShape = z.infer<typeof WireModuleSetting>;
 

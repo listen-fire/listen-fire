@@ -542,7 +542,40 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::open(project, &env)?;
     let built_in = project.core.filled().into_iter().filter(|part| part.is_built_in());
-    Ok(built_in.filter_map(|part| crate::core::retired_entry(secrets.credentials(), part)).collect())
+    let mut refused: Vec<crate::installed::Refusal> = built_in.filter_map(|part| crate::core::retired_entry(secrets.credentials(), part)).collect();
+    for part in project.core.filled() {
+        if let crate::core::Fills::Installed(role) = &part.fills {
+            refused.extend(installed_part_refused(project, part, role, secrets.credentials()));
+        }
+    }
+    Ok(refused)
+}
+
+/// An installed module that fills a role, checked as a run would set it up, but lent no connection and
+/// asked nothing but its manifest: it loads, its manifest answer names its role and its name, every
+/// setting it needs is in its entry, and every address it would be lent, and the roots it would check
+/// TLS against, can be read.
+fn installed_part_refused(project: &Project, part: &crate::core::CoreModule, role: &crate::core::InstalledRole, credentials: &Credentials) -> Option<crate::installed::Refusal> {
+    let not_ready = |message: String| crate::installed::Refusal { code: "ROLE_MODULE_NOT_READY", message };
+    let settings = match crate::core::settings_of(credentials, part) {
+        Ok(settings) => settings,
+        Err(why) => return Some(not_ready(why)),
+    };
+    let declared = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing).and_then(|client| client.declared_settings());
+    let declared = match declared {
+        Ok(declared) => declared,
+        Err(why) => return Some(not_ready(why)),
+    };
+    if let Some(missing) = declared.iter().find(|setting| !setting.optional && !settings.contains_key(setting.name.as_ref())) {
+        return crate::core::required(&settings, part, &missing.name).err().map(not_ready);
+    }
+    #[cfg(feature = "wasm")]
+    if let Err(refusal) = crate::lent_connections::connecting(crate::lent_connections::Lending { written: &part.written(), declared: &declared, settings: &settings, project_root: &project.root }) {
+        return Some(refusal);
+    }
+    #[cfg(not(feature = "wasm"))]
+    let _ = project;
+    None
 }
 
 /// A problem with the installed modules, as `check` words it.

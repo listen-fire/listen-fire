@@ -371,6 +371,31 @@ impl ComponentModule {
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
 
+    /// The same compiled component, its instances lent `connecting`: a host that learns what to
+    /// lend only from what the module answers compiles it once. Instances of this module are not
+    /// shared with it; each is started at its first call.
+    pub fn lending(&self, connecting: Connecting) -> Result<Self, ComponentError> {
+        let loaded = &self.loaded;
+        match (&loaded.contract, &connecting) {
+            (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
+            (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
+        }
+        let lent = Loaded {
+            engine: loaded.engine.clone(),
+            linker: loaded.linker.clone(),
+            component: loaded.component.clone(),
+            reaches: loaded.reaches.clone(),
+            base_url_override: loaded.base_url_override.clone(),
+            deadline: loaded.deadline,
+            logs: Arc::default(),
+            capabilities: loaded.capabilities,
+            contract: loaded.contract.clone(),
+            connecting: Arc::new(connecting),
+            tables: Mutex::default(),
+        };
+        Ok(Self { loaded: Rc::new(lent), driver: RefCell::new(None) })
+    }
+
     /// Calls `handle` once with one adapter-protocol envelope, on the
     /// module's instance (started now if none is running), and answers the
     /// module's answer envelope. Must run inside a `LocalSet`. It lends no

@@ -103,6 +103,8 @@ mod log;
 mod json_repair;
 #[cfg(feature = "wasm")]
 mod kept_module;
+#[cfg(feature = "wasm")]
+mod lent_connections;
 mod limiter;
 mod limiter_module;
 mod limits_door;
@@ -212,6 +214,8 @@ mod listen_replay;
 mod listens_cmd;
 mod resolve;
 mod role_contract;
+#[cfg(any(feature = "postgres", feature = "wasm"))]
+mod tls_roots;
 mod routing;
 mod run_host;
 mod run_show;

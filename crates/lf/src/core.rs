@@ -104,10 +104,21 @@ pub struct Setting {
     pub secret: bool,
     #[serde(default)]
     pub optional: bool,
+    /// The setting's value is a URL whose host and port the module, which fills a role, may connect
+    /// to (crate::lent_connections).
+    #[serde(default)]
+    pub address: Option<AddressOf>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct AddressOf {
+    /// The port of a URL that names none.
+    #[serde(rename = "defaultPort")]
+    pub default_port: u16,
 }
 
 const fn setting(name: &'static str, label: &'static str, secret: bool, optional: bool) -> Setting {
-    Setting { name: Cow::Borrowed(name), label: Cow::Borrowed(label), secret, optional }
+    Setting { name: Cow::Borrowed(name), label: Cow::Borrowed(label), secret, optional, address: None }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,7 +147,7 @@ pub struct InstalledRole {
 
 impl CoreModule {
     /// The module the lock holds as `held`, filling `slot`. Its settings are the module's to declare, in its manifest answer
-    /// (`declared_settings`).
+    /// (`settings_declared`): a command that reads them keeps them here.
     pub fn installed(held: &crate::installed::Installed, slot: Slot) -> CoreModule {
         CoreModule {
             name: Cow::Owned(held.module.name()),
@@ -147,31 +158,70 @@ impl CoreModule {
     }
 }
 
+/// What a command lends an installed module that fills a role of `lf:module/net`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lends {
+    /// No connection: the module answers what it declares, and nothing it does connects (`check`,
+    /// and `connect` before it asks for the settings).
+    Nothing,
+    /// The addresses its settings give, once its manifest answer has said which settings hold one
+    /// (crate::lent_connections); a relative `lf_tls_roots` is read from `project_root`.
+    AfterManifest { project_root: PathBuf },
+}
+
 /// An installed module that fills a role, reached over its role's slot methods: compiled and kept for the process.
-pub fn reach_installed(role: &InstalledRole, settings: &BTreeMap<String, String>) -> Result<crate::slot_client::SlotClient, String> {
+pub fn reach_installed(role: &InstalledRole, settings: &BTreeMap<String, String>, lends: Lends) -> Result<crate::slot_client::SlotClient, String> {
     #[cfg(feature = "wasm")]
-    return crate::kept_module::reach(role, settings);
+    return crate::kept_module::reach(role, crate::kept_module::Reaching { settings, lends });
     #[cfg(not(feature = "wasm"))]
     {
-        let _ = settings;
+        let _ = (settings, lends);
         Err(format!("{} is an installed module, and this build of listen-fire has no WebAssembly support (install the full listen-fire)", role.module.written()))
     }
 }
 
-/// The settings an installed module that fills a role declares, as its manifest answers them: what `connect` asks for.
-pub fn declared_settings(role: &InstalledRole, settings: &BTreeMap<String, String>) -> Result<Vec<Setting>, String> {
-    let written = role.module.written();
-    let manifest = reach_installed(role, settings)?.call_text("manifest", Default::default())?;
+/// The most settings a module that fills a role declares.
+pub const SETTINGS_AT_MOST: usize = 32;
+/// The longest name one of its settings has, in bytes.
+pub const SETTING_NAME_BYTES: usize = 64;
+
+/// The fields of an entry that say whose it is: a setting by one of these names would overwrite it.
+const ENTRY_KEYS: [&str; 3] = [crate::secrets::MODULE_KEY, crate::secrets::EXTERNAL_KEY, crate::secrets::CREDENTIAL_KEY];
+
+/// The settings a module that fills a role declares, read from its manifest answer: what `connect`
+/// asks for, and which hold an address it may connect to. Read only where the answer is read
+/// (crate::slot_client), so no caller meets settings that were not checked.
+pub fn settings_declared(written: &str, manifest: &crate::json::Js) -> Result<Vec<Setting>, String> {
+    use crate::installed::shown;
     let Some(declared) = manifest.get("settings") else { return Ok(Vec::new()) };
-    let declared: Vec<Setting> = serde_json::from_str(&declared.to_json()).map_err(|e| format!("{written}'s manifest declares settings that cannot be read: {}", crate::installed::shown(&e.to_string())))?;
+    let count = declared.as_array().map_or(0, <[crate::json::Js]>::len);
+    if count > SETTINGS_AT_MOST {
+        return Err(format!("{written}'s manifest declares {count} settings; a module declares at most {SETTINGS_AT_MOST}"));
+    }
+    let declared: Vec<Setting> = serde_json::from_str(&declared.to_json()).map_err(|e| format!("{written}'s manifest declares settings that cannot be read: {}", shown(&e.to_string())))?;
+    let mut seen = std::collections::BTreeSet::new();
     declared
         .into_iter()
         .map(|setting| {
-            let plain = !setting.name.is_empty() && setting.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let name = setting.name.as_ref();
+            let plain = (1..=SETTING_NAME_BYTES).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             if !plain {
-                return Err(format!("{written}'s manifest declares a setting named \"{}\", which is not a setting name (letters, digits and \"_\")", crate::installed::shown(&setting.name)));
+                return Err(format!(
+                    "{written}'s manifest declares a setting named \"{}\", which is not a setting name (1 to {SETTING_NAME_BYTES} letters, digits and \"_\")",
+                    shown(name)
+                ));
             }
-            Ok(Setting { label: Cow::Owned(crate::installed::shown(&setting.label)), ..setting })
+            if let Some(kept) = crate::externals::KEPT_SETTINGS.iter().chain(&ENTRY_KEYS).find(|kept| name.eq_ignore_ascii_case(kept)) {
+                return Err(format!("module \"{written}\" declares a setting named {kept}, which listen-fire keeps for itself"));
+            }
+            // A field by such a name is never sent to a module (crate::slot_client).
+            if name.to_ascii_lowercase().starts_with("outgoing_") {
+                return Err(format!("module \"{written}\" declares a setting named {name}, and listen-fire keeps every setting whose name starts with outgoing_ for itself"));
+            }
+            if !seen.insert(name.to_ascii_lowercase()) {
+                return Err(format!("{written}'s manifest declares the setting {name} twice"));
+            }
+            Ok(Setting { label: Cow::Owned(shown(&setting.label)), ..setting })
         })
         .collect()
 }
@@ -567,12 +617,26 @@ pub fn required<'a>(settings: &'a BTreeMap<String, String>, module: &CoreModule,
     })
 }
 
+/// What a module's setup is run with.
+pub struct SettingUp<'a> {
+    pub project: &'a Project,
+    pub settings: &'a BTreeMap<String, String>,
+    /// An installed module the command has reached already under these settings, so it is compiled
+    /// once (`reach_installed`); None reaches it here.
+    pub reached: Option<crate::slot_client::SlotClient>,
+}
+
 /// A module's setup, run by `listen-fire connect` once its settings are written: what
 /// it did, line by line.
-pub fn set_up(project: &Project, module: &CoreModule, settings: &BTreeMap<String, String>) -> Result<Vec<String>, String> {
+pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<String>, String> {
+    let SettingUp { project, settings, reached } = setting_up;
     match (&module.fills, module.slot) {
         (Fills::Installed(role), Slot::Limiter) => {
-            crate::limiter_module::ModuleLimiter::start(reach_installed(role, settings)?)?;
+            let client = match reached {
+                Some(client) => client,
+                None => reach_installed(role, settings, Lends::AfterManifest { project_root: project.root.clone() })?,
+            };
+            crate::limiter_module::ModuleLimiter::start(client)?;
             Ok(vec![format!("{} answered as a limiter", module.written())])
         }
         (Fills::Installed(role), Slot::Models | Slot::Judge | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements) => {
@@ -1015,5 +1079,51 @@ mod tests {
             required(&BTreeMap::new(), part(Slot::Store, POSTGRES_STORE), "url"),
             Err("store=@builtin/postgres has no `url` setting: run `listen-fire connect store=@builtin/postgres` (or set LF_SECRET__<ENTRY>__URL on an entry whose module is store=@builtin/postgres)".to_string())
         );
+    }
+
+    fn declaring(settings: &str) -> Result<Vec<Setting>, String> {
+        settings_declared("limiter=@lf/postgres", &crate::json::Js::parse(format!(r#"{{"protocolVersion":2,"settings":{settings}}}"#).as_bytes()).unwrap())
+    }
+
+    #[test]
+    fn a_role_modules_settings_are_read_with_the_address_they_give() {
+        let declared = declaring(r#"[{"name":"url","label":"the database","secret":true,"address":{"defaultPort":5432}},{"name":"schema","optional":true}]"#).unwrap();
+        assert_eq!(declared[0].address, Some(AddressOf { default_port: 5432 }));
+        assert_eq!((declared[1].name.as_ref(), declared[1].optional, declared[1].address.as_ref()), ("schema", true, None));
+        assert_eq!(settings_declared("limiter=@lf/postgres", &crate::json::Js::parse(br#"{"protocolVersion":2}"#).unwrap()), Ok(Vec::new()), "none declared");
+        assert!(declaring(r#""url""#).unwrap_err().starts_with("limiter=@lf/postgres's manifest declares settings that cannot be read: "));
+        assert!(declaring(r#"[{"name":"url","address":{"defaultPort":70000}}]"#).unwrap_err().contains("cannot be read"));
+    }
+
+    #[test]
+    fn a_role_module_may_not_declare_a_setting_listen_fire_keeps() {
+        for name in ["lf_tls_roots", "LF_TLS_ROOTS", "lf_state_id", "module", "External", "credential"] {
+            let kept = name.to_ascii_lowercase();
+            assert_eq!(
+                declaring(&format!(r#"[{{"name":"{name}"}}]"#)).unwrap_err(),
+                format!("module \"limiter=@lf/postgres\" declares a setting named {kept}, which listen-fire keeps for itself")
+            );
+        }
+        assert_eq!(
+            declaring(r#"[{"name":"outgoing_token"}]"#).unwrap_err(),
+            "module \"limiter=@lf/postgres\" declares a setting named outgoing_token, and listen-fire keeps every setting whose name starts with outgoing_ for itself"
+        );
+        assert_eq!(declaring(r#"[{"name":"url"},{"name":"URL"}]"#).unwrap_err(), "limiter=@lf/postgres's manifest declares the setting URL twice");
+    }
+
+    #[test]
+    fn a_role_modules_setting_names_are_limited_in_length_and_in_count() {
+        let longest = "a".repeat(SETTING_NAME_BYTES);
+        assert!(declaring(&format!(r#"[{{"name":"{longest}"}}]"#)).is_ok());
+        for name in ["a".repeat(SETTING_NAME_BYTES + 1), String::new(), "a b".to_string(), "a\\u001b".to_string()] {
+            let refused = declaring(&format!(r#"[{{"name":"{name}"}}]"#)).unwrap_err();
+            assert!(refused.starts_with("limiter=@lf/postgres's manifest declares a setting named \""), "{refused}");
+            assert!(refused.ends_with("\", which is not a setting name (1 to 64 letters, digits and \"_\")"), "{refused}");
+            assert!(!refused.chars().any(char::is_control), "{refused:?}");
+        }
+        let most: Vec<String> = (0..SETTINGS_AT_MOST).map(|n| format!(r#"{{"name":"s{n}"}}"#)).collect();
+        assert_eq!(declaring(&format!("[{}]", most.join(","))).map(|d| d.len()), Ok(SETTINGS_AT_MOST));
+        let one_more: Vec<String> = (0..=SETTINGS_AT_MOST).map(|n| format!(r#"{{"name":"s{n}"}}"#)).collect();
+        assert_eq!(declaring(&format!("[{}]", one_more.join(","))).unwrap_err(), "limiter=@lf/postgres's manifest declares 33 settings; a module declares at most 32");
     }
 }

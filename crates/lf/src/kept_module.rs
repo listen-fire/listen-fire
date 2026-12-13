@@ -16,7 +16,7 @@ use std::sync::{mpsc as waiting, Arc};
 use module_component::{ComponentError, ComponentModule, Connecting, Contract, Loading, Reaches};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::core::InstalledRole;
+use crate::core::{InstalledRole, Lends};
 use crate::installed::shown;
 use crate::role_contract::RoleContract;
 use crate::slot_client::{Reached, SlotClient};
@@ -52,11 +52,17 @@ struct Job {
     reply: Reply,
 }
 
+/// What the keeping thread is asked: a call, or to lend the module's next instances `connecting`.
+enum Work {
+    Call(Job),
+    Lend { connecting: Connecting, done: oneshot::Sender<Result<(), ComponentError>> },
+}
+
 /// A module that fills a role, compiled, on the thread that keeps it.
 pub struct KeptModule {
     /// The module, as messages name it ("the limiter module limiter=@lf/postgres").
     pub label: String,
-    jobs: Option<mpsc::UnboundedSender<Job>>,
+    jobs: Option<mpsc::UnboundedSender<Work>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -116,9 +122,19 @@ impl KeptModule {
 
     fn send(&self, job: Job) {
         let Some(jobs) = &self.jobs else { return job.reply.send(Err(stopped())) };
-        if let Err(unsent) = jobs.send(job) {
-            unsent.0.reply.send(Err(stopped()));
+        if let Err(mpsc::error::SendError(Work::Call(unsent))) = jobs.send(Work::Call(job)) {
+            unsent.reply.send(Err(stopped()));
         }
+    }
+
+    /// From now on, the module's instances are lent `connecting`: the instance running now is let go
+    /// once the calls already sent to it are answered, and the next call starts a fresh one. The
+    /// component is not compiled again.
+    pub async fn lend(&self, connecting: Connecting) -> Result<(), ComponentError> {
+        let jobs = self.jobs.as_ref().ok_or_else(stopped)?;
+        let (done, lent) = oneshot::channel();
+        jobs.send(Work::Lend { connecting, done }).map_err(|_| stopped())?;
+        lent.await.unwrap_or_else(|_| Err(stopped()))
     }
 }
 
@@ -137,7 +153,7 @@ impl Drop for KeptModule {
 struct Kept {
     bytes: Vec<u8>,
     loading: Loading,
-    queue: mpsc::UnboundedReceiver<Job>,
+    queue: mpsc::UnboundedReceiver<Work>,
     compiled: waiting::Sender<Result<(), ComponentError>>,
 }
 
@@ -152,7 +168,7 @@ fn keep(kept: Kept) {
             return;
         }
     };
-    let module = match ComponentModule::load_bytes(&bytes, loading) {
+    let mut module = match ComponentModule::load_bytes(&bytes, loading) {
         Ok(module) => Rc::new(module),
         Err(error) => {
             let _ = compiled.send(Err(error));
@@ -167,7 +183,16 @@ fn keep(kept: Kept) {
     // instance) go before the runtime that drives them.
     let calls = tokio::task::LocalSet::new();
     calls.block_on(&runtime, async move {
-        while let Some(Job { envelope, reply }) = queue.recv().await {
+        while let Some(work) = queue.recv().await {
+            let Job { envelope, reply } = match work {
+                Work::Call(job) => job,
+                Work::Lend { connecting, done } => {
+                    // The calls in flight hold the module they were sent to; it is dropped with the last of them.
+                    let lent = module.lending(connecting).map(|lent| module = Rc::new(lent));
+                    let _ = done.send(lent);
+                    continue;
+                }
+            };
             let module = module.clone();
             tokio::task::spawn_local(async move {
                 // A panic in the call's own task is caught by the task set; the thread and the module carry on.
@@ -183,9 +208,21 @@ fn keep(kept: Kept) {
     });
 }
 
+/// The settings an installed module is reached under, and what the command lends it.
+pub struct Reaching<'a> {
+    pub settings: &'a BTreeMap<String, String>,
+    pub lends: Lends,
+}
+
+/// What a module is lent while it answers its manifest, before the command knows which of its
+/// settings give an address.
+pub const LENDS_NO_CONNECTIONS: &str = "this command lends no connections";
+
 /// An installed module that fills a role, checked as `check` checks it, kept for the process and
-/// reached over its role's slot methods. Every call it is asked goes to the one kept module.
-pub fn reach(role: &InstalledRole, settings: &BTreeMap<String, String>) -> Result<SlotClient, String> {
+/// reached over its role's slot methods. Every call it is asked goes to the one kept module, compiled
+/// once; what it is lent is decided when its manifest answer is read (crate::slot_client).
+pub fn reach(role: &InstalledRole, reaching: Reaching<'_>) -> Result<SlotClient, String> {
+    let Reaching { settings, lends } = reaching;
     let written = role.module.written();
     let not_run = || crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string();
     let slot = role.module.role.ok_or_else(not_run)?;
@@ -197,10 +234,10 @@ pub fn reach(role: &InstalledRole, settings: &BTreeMap<String, String>) -> Resul
         written: &written,
         ready,
         contract,
-        connecting: Connecting::Refused("listen-fire lends this module no connections yet".to_owned()),
+        connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
     })?;
-    SlotClient::kept(slot.name(), &written, kept, settings)
+    SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, lends })
 }
 
 /// One kept module reached from this thread: its slot (`kind`: the slot's name), and the module as
@@ -250,6 +287,50 @@ mod tests {
 
     fn kept() -> Arc<KeptModule> {
         kept_with(runs(Slot::Limiter).unwrap())
+    }
+
+    fn client_named(written: &str, kept: Arc<KeptModule>, fields: &BTreeMap<String, String>, lends: Lends) -> SlotClient {
+        let module = crate::module_name::ModuleName::parse(written).unwrap();
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Limiter, kept, fields, lends }).unwrap()
+    }
+
+    fn client_of(kept: Arc<KeptModule>, fields: &BTreeMap<String, String>, lends: Lends) -> SlotClient {
+        client_named("limiter=@acme/probe", kept, fields, lends)
+    }
+
+    fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn lends() -> Lends {
+        Lends::AfterManifest { project_root: PathBuf::from("/") }
+    }
+
+    /// A loopback listener that echoes what it is sent, and how many connections it accepted.
+    fn echoing() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = accepted.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let mut chunk = [0u8; 4096];
+                    while let Ok(n) = stream.read(&mut chunk) {
+                        if n == 0 || stream.write_all(&chunk[..n]).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, accepted)
+    }
+
+    fn connect_to(port: u16) -> crate::json::Obj {
+        crate::obj! { "host" => crate::json::Js::str("127.0.0.1"), "port" => crate::json::Js::Num(port.into()), "send" => crate::json::Js::str("ping") }
     }
 
     /// The limiter's contract with a deadline short enough for a test to wait it out.
@@ -355,7 +436,7 @@ mod tests {
 
     #[test]
     fn a_caller_is_told_of_a_trap_a_spin_and_the_modules_own_text_in_one_line_each() {
-        let client = SlotClient::kept("limiter", "limiter=@acme/probe", kept_with(&SHORT), &BTreeMap::new()).unwrap();
+        let client = client_of(kept_with(&SHORT), &BTreeMap::new(), Lends::Nothing);
         let trapped = client.call_text("probe.trap", crate::json::Obj::new()).unwrap_err();
         let spun = client.call_text("probe.spin", crate::json::Obj::new()).unwrap_err();
         let own = client.call_text("probe.\u{1b}[2K\u{202e}forged", crate::json::Obj::new()).unwrap_err();
@@ -367,8 +448,59 @@ mod tests {
     }
 
     #[test]
+    fn once_its_manifest_is_read_a_module_is_lent_only_the_address_its_settings_give() {
+        let (port, accepted) = echoing();
+        let client = client_of(kept(), &fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), lends());
+        assert_eq!(client.call_text("probe.connect", connect_to(port)).unwrap().to_json(), r#"{"read":"ping"}"#);
+        let other = client.call_text("probe.connect", connect_to(port + 1)).unwrap_err();
+        assert!(other.ends_with(&format!("127.0.0.1:{} is not an address in this module's settings", port + 1)), "{other}");
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_module_reached_to_read_what_it_declares_is_lent_no_connection() {
+        let (port, accepted) = echoing();
+        let client = client_of(kept(), &fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), Lends::Nothing);
+        let declared = client.declared_settings().unwrap();
+        assert_eq!(declared.iter().map(|s| (s.name.as_ref(), s.address.as_ref().map(|a| a.default_port))).collect::<Vec<_>>(), [("target", Some(9))]);
+        let refused = client.call_text("probe.connect", connect_to(port)).unwrap_err();
+        assert!(refused.ends_with(LENDS_NO_CONNECTIONS), "{refused}");
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_module_read_for_its_settings_is_reached_again_lent_what_the_new_settings_give() {
+        let (port, _) = echoing();
+        let reading = client_of(kept(), &fields(&[("target", "tcp://127.0.0.1:1")]), Lends::Nothing);
+        reading.declared_settings().unwrap();
+        let lent = reading.kept_again(&fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), lends()).unwrap();
+        drop(reading);
+        assert_eq!(lent.call_text("probe.connect", connect_to(port)).unwrap().to_json(), r#"{"read":"ping"}"#);
+    }
+
+    #[test]
+    fn a_setting_that_gives_no_address_fails_the_first_call_by_its_name_without_its_value() {
+        let client = client_of(kept(), &fields(&[("target", "nonsense")]), lends());
+        let refused = client.call_text("limiter.acquire", crate::json::Obj::new()).unwrap_err();
+        assert_eq!(
+            refused,
+            "limiter=@acme/probe: the setting \"target\" gives the address it connects to, but its value is not a URL with a host (scheme://host[:port]/…). The value is not shown. (ADDRESS_SETTING_INVALID)"
+        );
+    }
+
+    #[test]
+    fn a_manifest_that_names_another_role_or_another_module_is_refused_before_any_call() {
+        let other_role = client_of(kept(), &fields(&[("slot", "models")]), lends()).call_text("limiter.acquire", crate::json::Obj::new()).unwrap_err();
+        assert_eq!(other_role, "limiter=@acme/probe's manifest names the slot models, not limiter");
+        let other_name = client_named("limiter=@acme/other", kept(), &BTreeMap::new(), lends()).call_text("limiter.acquire", crate::json::Obj::new()).unwrap_err();
+        assert_eq!(other_name, "limiter=@acme/other's manifest names the module @acme/probe, not @acme/other");
+        let read = client_named("limiter=@acme/other", kept(), &BTreeMap::new(), Lends::Nothing).declared_settings().unwrap_err();
+        assert_eq!(read, "limiter=@acme/other's manifest names the module @acme/probe, not @acme/other", "the read for its settings meets the same check");
+    }
+
+    #[test]
     fn a_kept_module_is_no_process_to_hand_on() {
-        let client = SlotClient::kept("limiter", "limiter=@acme/probe", kept(), &BTreeMap::new()).unwrap();
+        let client = client_of(kept(), &BTreeMap::new(), Lends::Nothing);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         assert_eq!(runtime.block_on(client.hold()).err().unwrap(), "the limiter module limiter=@acme/probe is not a process");
     }

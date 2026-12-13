@@ -370,10 +370,12 @@ pub fn of_project(project: &crate::project::Project, credentials: &crate::secret
             let settings = crate::core::settings_of(credentials, module)?;
             Ok(Arc::new(ModuleLimiter::reach(ModuleLimiter::process_client(&module.name, process, &settings)?)))
         }
-        // Compiled now, so a file that does not load fails the command's open; its instance starts at the first call.
+        // Compiled now, so a file that does not load fails the command's open; its manifest is read, and the
+        // addresses its settings give are lent, at the first call (crate::slot_client).
         crate::core::Fills::Installed(role) => {
             let settings = crate::core::settings_of(credentials, module)?;
-            Ok(Arc::new(ModuleLimiter::reach(crate::core::reach_installed(role, &settings)?)))
+            let lends = crate::core::Lends::AfterManifest { project_root: project.root.clone() };
+            Ok(Arc::new(ModuleLimiter::reach(crate::core::reach_installed(role, &settings, lends)?)))
         }
         crate::core::Fills::BuiltIn => Ok(Arc::new(MemoryLimiter::default())),
     }

@@ -53,6 +53,10 @@ pub struct SlotError {
 /// message names the module itself, so it is passed on as it is.
 pub const PROTOCOL_REFUSED_CODE: &str = "protocol_refused";
 
+/// The code of a module that fills a role refused for what its manifest answer says of it: its
+/// message names the module itself.
+pub const MANIFEST_REFUSED_CODE: &str = "manifest_refused";
+
 impl SlotError {
     fn transport(message: String) -> SlotError {
         SlotError { code: "transport".into(), message, data: None }
@@ -61,7 +65,7 @@ impl SlotError {
     /// An error whose message stands alone (it names the module already):
     /// the module unreachable, or refused for its protocol.
     pub fn stands_alone(&self) -> bool {
-        self.code == "transport" || self.code == PROTOCOL_REFUSED_CODE
+        self.code == "transport" || self.code == PROTOCOL_REFUSED_CODE || self.code == MANIFEST_REFUSED_CODE
     }
 }
 
@@ -166,33 +170,118 @@ struct Standing {
     /// Where a process module's `package.json` names it; a kept module has none.
     dir: Option<PathBuf>,
     manifest_body: String,
+    /// What a kept module that fills a role must say of itself; None for a process.
+    #[cfg(feature = "wasm")]
+    role: Option<RoleStanding>,
     /// Kept by whichever read is accepted first. Two reads at once each ask the module, rather
     /// than one waiting on the other: the other may be a future on a thread that is itself
     /// waiting on this one (a session's open reads it while an external's start, on the same
     /// thread, waits on the slot's calling thread), and would never finish.
-    manifest: std::sync::OnceLock<Js>,
+    accepted: std::sync::OnceLock<Accepted>,
+}
+
+/// A manifest answer that was read and accepted.
+struct Accepted {
+    manifest: Js,
+    /// The settings a module that fills a role declares (crate::core::settings_declared); none for a process.
+    declared: Vec<crate::core::Setting>,
+}
+
+/// What a module that fills a role must say of itself in its manifest answer, and what it is lent
+/// once it has.
+#[cfg(feature = "wasm")]
+struct RoleStanding {
+    written: String,
+    /// The name it was installed under, without its role (`@lf/postgres`).
+    name: String,
+    slot: crate::core::Slot,
+    lends: crate::core::Lends,
+    /// Every field of its entry, `lf_tls_roots` among them: what its addresses are read from.
+    fields: BTreeMap<String, String>,
+}
+
+#[cfg(feature = "wasm")]
+impl RoleStanding {
+    /// The checks every manifest answer of a module that fills a role meets, in the one place it
+    /// is read: an object, under the protocol listen-fire speaks, naming the role and the name it
+    /// was installed under, declaring settings listen-fire can keep. Its settings, once they pass.
+    fn accept(&self, manifest: &Js) -> Result<Vec<crate::core::Setting>, SlotError> {
+        let written = &self.written;
+        let refused = |message: String| SlotError { code: MANIFEST_REFUSED_CODE.into(), message, data: None };
+        let other = match manifest {
+            Js::Obj(_) => None,
+            Js::Null => Some("null"),
+            Js::Bool(_) => Some("true or false"),
+            Js::Num(_) => Some("a number"),
+            Js::Str(_) => Some("a text"),
+            Js::Arr(_) => Some("a list"),
+        };
+        if let Some(other) = other {
+            return Err(refused(format!("{written}'s manifest answer is {other}, not an object")));
+        }
+        let speaker = crate::protocol::Speaker { name: written, slot: Some(self.slot.name()), package: None };
+        crate::protocol::protocol_standing(manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
+        let said = |key: &str| manifest.get(key).and_then(Js::as_str).map(crate::installed::shown).unwrap_or_else(|| "(none)".to_string());
+        if manifest.get("slot").and_then(Js::as_str) != Some(self.slot.name()) {
+            return Err(refused(format!("{written}'s manifest names the slot {}, not {}", said("slot"), self.slot.name())));
+        }
+        if manifest.get("name").and_then(Js::as_str) != Some(self.name.as_str()) {
+            return Err(refused(format!("{written}'s manifest names the module {}, not {}", said("name"), self.name)));
+        }
+        crate::core::settings_declared(written, manifest).map_err(refused)
+    }
+
+    /// What the module is lent once its settings are known: nothing, or the addresses they give.
+    fn connecting(&self, declared: &[crate::core::Setting]) -> Result<Option<module_component::Connecting>, SlotError> {
+        match &self.lends {
+            crate::core::Lends::Nothing => Ok(None),
+            crate::core::Lends::AfterManifest { project_root } => {
+                let lending = crate::lent_connections::Lending { written: &self.written, declared, settings: &self.fields, project_root };
+                crate::lent_connections::connecting(lending)
+                    .map(Some)
+                    .map_err(|refusal| SlotError { code: MANIFEST_REFUSED_CODE.into(), message: refusal.to_string(), data: None })
+            }
+        }
+    }
 }
 
 impl Reached {
     /// The module's manifest, checked: a module outside the protocol range
     /// listen-fire speaks is refused by name (`core module "<name>" (<slot> slot) …`).
     pub async fn manifest(&self) -> Result<Js, SlotError> {
+        self.accepted().await.map(|accepted| accepted.manifest.clone())
+    }
+
+    /// The manifest answer, read once and checked here, the one place it is read. A module that
+    /// fills a role is lent what its command lends it as soon as its answer is accepted, before
+    /// any other method reaches it.
+    async fn accepted(&self) -> Result<&Accepted, SlotError> {
         let standing = &self.standing;
-        if let Some(manifest) = standing.manifest.get() {
-            return Ok(manifest.clone());
+        if let Some(accepted) = standing.accepted.get() {
+            return Ok(accepted);
         }
         let manifest = post_to(&self.label, &self.target, self.auth.as_ref(), standing.manifest_body.clone()).await?;
+        #[cfg(feature = "wasm")]
+        if let Some(role) = &standing.role {
+            let declared = role.accept(&manifest)?;
+            if let (Some(connecting), Target::Kept(kept)) = (role.connecting(&declared)?, &self.target)
+                && standing.accepted.get().is_none()
+            {
+                kept.lend(connecting).await.map_err(|error| SlotError::transport(crate::installed::shown(&error.to_string())))?;
+            }
+            return Ok(standing.accepted.get_or_init(|| Accepted { manifest, declared }));
+        }
         let package = standing.dir.as_deref().and_then(crate::protocol::Package::in_dir);
         let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
         crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
-        Ok(standing.manifest.get_or_init(|| manifest).clone())
+        Ok(standing.accepted.get_or_init(|| Accepted { manifest, declared: Vec::new() }))
     }
 
     /// `manifest`, its failure as one message.
     pub async fn checked(&self) -> Result<(), String> {
         match self.manifest().await {
             Ok(_) => Ok(()),
-            Err(error) if error.code == PROTOCOL_REFUSED_CODE => Err(error.message),
+            Err(error) if error.code == PROTOCOL_REFUSED_CODE || error.code == MANIFEST_REFUSED_CODE => Err(error.message),
             Err(error) => Err(format!("{}: manifest: {}", self.label, error.message)),
         }
     }
@@ -270,11 +359,7 @@ impl SlotClient {
     pub fn start(kind: &str, name: &str, process: &ProcessModule, fields: &BTreeMap<String, String>) -> Result<SlotClient, String> {
         let label = format!("the {kind} module {name}");
         // Its settings: every field but what proves listen-fire to it and to its platform.
-        let declared: Obj = fields
-            .iter()
-            .filter(|(k, _)| !k.starts_with("outgoing_") && Some(k.as_str()) != process.auth_field.as_deref())
-            .map(|(k, v)| (k.clone(), Js::str(v)))
-            .collect();
+        let declared: Obj = sent(fields).filter(|(k, _)| Some(k.as_str()) != process.auth_field.as_deref()).map(|(k, v)| (k.clone(), Js::str(v))).collect();
         let (target, auth) = match &process.url {
             Some(url) => {
                 let auth = OutgoingAuth::of_fields(fields, url).map_err(|e| format!("{label}: {e}"))?;
@@ -301,7 +386,9 @@ impl SlotClient {
             slot: kind.to_string(),
             dir: Some(process.dir.clone()),
             manifest_body: request_body("manifest", Obj::new(), &declared),
-            manifest: std::sync::OnceLock::new(),
+            #[cfg(feature = "wasm")]
+            role: None,
+            accepted: std::sync::OnceLock::new(),
         };
         let reached = Reached { label: label.clone(), target, auth, standing: Arc::new(standing) };
         if let Target::Process { process, .. } = &reached.target {
@@ -310,22 +397,50 @@ impl SlotClient {
         SlotClient::calling(Calling { name, reached, settings: declared })
     }
 
-    /// An installed module that fills the role `kind`, kept for the process, under its install's
-    /// `fields` (its settings: a kept module is proved to listen-fire by being loaded, so none is
-    /// held back).
+    /// An installed module that fills a role, kept for the process, under its install's `fields`
+    /// (its settings: a kept module is proved to listen-fire by being loaded, so none is held back but
+    /// what listen-fire keeps for itself).
     #[cfg(feature = "wasm")]
-    pub fn kept(kind: &str, written: &str, kept: Arc<crate::kept_module::KeptModule>, fields: &BTreeMap<String, String>) -> Result<SlotClient, String> {
-        let declared: Obj = fields.iter().map(|(k, v)| (k.clone(), Js::str(v))).collect();
+    pub fn kept(reaching: KeptReaching<'_>) -> Result<SlotClient, String> {
+        let KeptReaching { module, slot, kept, fields, lends } = reaching;
+        let written = module.written();
+        let declared: Obj = sent(fields).map(|(k, v)| (k.clone(), Js::str(v))).collect();
+        let role = RoleStanding { written: written.clone(), name: module.name(), slot, lends, fields: fields.clone() };
         let standing = Arc::new(Standing {
-            name: written.to_string(),
-            slot: kind.to_string(),
+            name: written.clone(),
+            slot: slot.name().to_string(),
             dir: None,
             manifest_body: request_body("manifest", Obj::new(), &declared),
-            manifest: std::sync::OnceLock::new(),
+            role: Some(role),
+            accepted: std::sync::OnceLock::new(),
         });
-        kept_on(KeptEntry { kind: kind.to_string(), label: kept.label.clone(), kept: Arc::downgrade(&kept), standing: standing.clone() });
+        kept_on(KeptEntry { kind: slot.name().to_string(), label: kept.label.clone(), kept: Arc::downgrade(&kept), standing: standing.clone() });
         let reached = Reached { label: kept.label.clone(), target: Target::Kept(kept), auth: None, standing };
-        SlotClient::calling(Calling { name: written, reached, settings: declared })
+        SlotClient::calling(Calling { name: &written, reached, settings: declared })
+    }
+
+    /// The module this client keeps, reached again under other `fields` and lending: a command
+    /// that read what the module declares, then sets it up with what it was given, compiles it once.
+    pub fn kept_again(&self, fields: &BTreeMap<String, String>, lends: crate::core::Lends) -> Result<SlotClient, String> {
+        match &self.reached.target {
+            #[cfg(feature = "wasm")]
+            Target::Kept(kept) => {
+                let role = self.reached.standing.role.as_ref().ok_or_else(|| format!("{} fills no role", self.label))?;
+                let module = crate::module_name::ModuleName::parse(&role.written).map_err(|refusal| refusal.to_string())?;
+                SlotClient::kept(KeptReaching { module: &module, slot: role.slot, kept: kept.clone(), fields, lends })
+            }
+            Target::Url { .. } | Target::Process { .. } => {
+                let _ = (fields, lends);
+                Err(format!("{} is not a module listen-fire keeps", self.label))
+            }
+        }
+    }
+
+    /// The settings a module that fills a role declares, its manifest answer read for them if it
+    /// has not been yet; none for a module run as a process.
+    pub fn declared_settings(&self) -> Result<Vec<crate::core::Setting>, String> {
+        self.call_text("manifest", Obj::new())?;
+        Ok(self.reached.standing.accepted.get().map(|accepted| accepted.declared.clone()).unwrap_or_default())
     }
 
     /// The client of `reached`, its calls made on a thread of its own.
@@ -450,6 +565,22 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
         *silent_until = Some(Instant::now() + limit);
         Err(SlotError::transport(format!("did not answer within {limit:?}")))
     })
+}
+
+/// The fields of an install a module is sent as its settings: none that proves listen-fire to it or to
+/// its platform (`outgoing_*`), nor the roots listen-fire checks its connections against.
+fn sent(fields: &BTreeMap<String, String>) -> impl Iterator<Item = (&String, &String)> {
+    fields.iter().filter(|(k, _)| !k.starts_with("outgoing_"))
+}
+
+/// An installed module that fills a role, kept for the process, as a client reaches it.
+#[cfg(feature = "wasm")]
+pub struct KeptReaching<'a> {
+    pub module: &'a crate::module_name::ModuleName,
+    pub slot: crate::core::Slot,
+    pub kept: Arc<crate::kept_module::KeptModule>,
+    pub fields: &'a BTreeMap<String, String>,
+    pub lends: crate::core::Lends,
 }
 
 /// Every slot request: the envelope, the install's settings, and this
@@ -606,6 +737,53 @@ mod tests {
         let opened = client.call("limiter.open", Obj::new());
         assert_eq!(opened, Ok(Js::from(Obj::new())), "answered, not left waiting on the read that stands still");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_settings_sent_to_a_module_leave_out_what_listen_fire_keeps_for_itself() {
+        let fields: BTreeMap<String, String> = [("url", "postgres://h/db"), ("lf_tls_roots", "roots.pem"), ("outgoing_token", "t")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        assert_eq!(sent(&fields).map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["url"]);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn the_settings_a_kept_module_is_sent_leave_out_lf_tls_roots() {
+        let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/role-probe/role-probe.wasm")).expect("the role probe is built");
+        let ready = crate::installed::Ready { wasm: PathBuf::from("role-probe.wasm"), reaches: Vec::new(), capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let kept = crate::kept_module::KeptModule::start(crate::kept_module::Keeping {
+            written: "limiter=@acme/probe",
+            ready,
+            contract: crate::role_contract::runs(crate::core::Slot::Limiter).unwrap(),
+            connecting: module_component::Connecting::Refused(crate::kept_module::LENDS_NO_CONNECTIONS.to_owned()),
+            cache_dir: None,
+        })
+        .unwrap();
+        let module = crate::module_name::ModuleName::parse("limiter=@acme/probe").unwrap();
+        let fields: BTreeMap<String, String> = [("target", "tcp://127.0.0.1:9"), ("lf_tls_roots", "roots.pem")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let client = SlotClient::kept(KeptReaching { module: &module, slot: crate::core::Slot::Limiter, kept, fields: &fields, lends: crate::core::Lends::Nothing }).unwrap();
+        assert_eq!(client.settings().keys().map(String::as_str).collect::<Vec<_>>(), ["target"]);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_role_modules_manifest_answer_that_is_not_an_object_is_refused_with_its_own_text() {
+        let role = RoleStanding {
+            written: "limiter=@acme/probe".into(),
+            name: "@acme/probe".into(),
+            slot: crate::core::Slot::Limiter,
+            lends: crate::core::Lends::Nothing,
+            fields: BTreeMap::new(),
+        };
+        for (answer, what) in [("[]", "a list"), ("null", "null"), ("\"limiter\"", "a text"), ("3", "a number"), ("true", "true or false")] {
+            let refused = role.accept(&Js::parse(answer.as_bytes()).unwrap()).unwrap_err();
+            assert_eq!((refused.code.as_str(), refused.message.as_str()), (MANIFEST_REFUSED_CODE, format!("limiter=@acme/probe's manifest answer is {what}, not an object").as_str()));
+        }
+        let unnamed = role.accept(&Js::parse(br#"{"protocolVersion":2,"slot":"limiter"}"#).unwrap()).unwrap_err();
+        assert_eq!(unnamed.message, "limiter=@acme/probe's manifest names the module (none), not @acme/probe");
+        let forged = role.accept(&Js::parse(br#"{"protocolVersion":2,"slot":"limiter\u001b[2K"}"#).unwrap()).unwrap_err();
+        assert_eq!(forged.message, "limiter=@acme/probe's manifest names the slot limiter\\u{1b}[2K, not limiter");
+        let accepted = role.accept(&Js::parse(br#"{"protocolVersion":2,"slot":"limiter","name":"@acme/probe"}"#).unwrap()).unwrap();
+        assert!(accepted.is_empty(), "no settings declared is none");
     }
 
     #[test]

@@ -68,7 +68,7 @@ pub fn config_of(url: &str) -> Result<(tokio_postgres::Config, RustlsConnect), S
     let mut config: tokio_postgres::Config = parsed.as_str().parse().map_err(|e| format!("not a Postgres URL: {e}"))?;
     config.ssl_mode(ssl_mode);
     let roots = match root_cert {
-        None => RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() },
+        None => crate::tls_roots::web_roots(),
         Some(path) => roots_from_pem(&path)?,
     };
     Ok((config, RustlsConnect { config: Arc::new(client_config(roots, verify)?) }))
@@ -76,19 +76,11 @@ pub fn config_of(url: &str) -> Result<(tokio_postgres::Config, RustlsConnect), S
 
 /// Every certificate in a PEM file, as the trust anchors.
 fn roots_from_pem(path: &str) -> Result<RootCertStore, String> {
-    use base64::Engine as _;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("sslrootcert {path}: {e}"))?;
-    let mut roots = RootCertStore::empty();
-    for block in text.split("-----BEGIN CERTIFICATE-----").skip(1) {
-        let body = block.split("-----END CERTIFICATE-----").next().unwrap_or_default();
-        let der: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        let der = base64::engine::general_purpose::STANDARD.decode(der).map_err(|e| format!("sslrootcert {path}: {e}"))?;
-        roots.add(CertificateDer::from(der)).map_err(|e| format!("sslrootcert {path}: {e}"))?;
-    }
-    if roots.is_empty() {
-        return Err(format!("sslrootcert {path}: no certificate in it"));
-    }
-    Ok(roots)
+    crate::tls_roots::roots_from_pem(std::path::Path::new(path)).map_err(|fault| match fault {
+        crate::tls_roots::RootsFault::Unreadable(e) => format!("sslrootcert {path}: {e}"),
+        crate::tls_roots::RootsFault::NoCertificate => format!("sslrootcert {path}: no certificate in it"),
+        crate::tls_roots::RootsFault::BadCertificate(e) => format!("sslrootcert {path}: {e}"),
+    })
 }
 
 fn client_config(roots: RootCertStore, verify: Verify) -> Result<rustls::ClientConfig, String> {

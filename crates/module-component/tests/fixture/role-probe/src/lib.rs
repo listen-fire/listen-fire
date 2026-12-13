@@ -104,6 +104,17 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             INSTANCE.with_borrow_mut(|instance| instance.opened = true);
             Ok(Value::Null)
         }
+        // A key `probe.connect:<host>:<port>` connects there first, so a test that reaches the probe
+        // only through the limiter's methods can make it connect.
+        "limiter.acquire" if params["key"].as_str().is_some_and(|key| key.starts_with("probe.connect:")) => {
+            let at = params["key"].as_str().unwrap_or_default().trim_start_matches("probe.connect:");
+            let (host, port) = at.rsplit_once(':').ok_or_else(|| Refused::bad("the key is not probe.connect:<host>:<port>"))?;
+            let port = port.parse::<u16>().map_err(|_| Refused::bad("the key's port is not a port"))?;
+            let connection = net::connect(host.to_owned(), port).await.map_err(Refused::net)?;
+            connection.write(b"granted".to_vec()).await.map_err(Refused::net)?;
+            let read = connection.read(65_536).await.map_err(Refused::net)?;
+            Ok(json!({ "granted": true, "permit": String::from_utf8_lossy(&read) }))
+        }
         "limiter.acquire" => {
             let n = INSTANCE.with_borrow_mut(|instance| {
                 instance.grants += 1;

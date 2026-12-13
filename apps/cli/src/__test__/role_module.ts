@@ -6,8 +6,8 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { project } from './example';
-import { repositoryOf, startFakeModulesList } from './fake_modules_list';
-import { startFakeRegistry } from './fake_registry';
+import { repositoryOf, startFakeModulesList, type FakeModulesList } from './fake_modules_list';
+import { startFakeRegistry, type FakeRegistry } from './fake_registry';
 import { lf } from './interactive';
 
 export interface RoleModuleProject {
@@ -16,10 +16,14 @@ export interface RoleModuleProject {
   env: Record<string, string>;
   run(...args: string[]): Promise<{ code: number; out: string }>;
   close(): Promise<void>;
+  /** What the commands asked of the registry and the modules list. */
+  registry: FakeRegistry;
+  list: FakeModulesList;
 }
 
-export async function roleModuleProject(options: { wasm: string; written: string; manifest: object; settings?: Record<string, string> }): Promise<RoleModuleProject> {
-  const { wasm, written, manifest, settings } = options;
+/** `added: false` leaves the module unadded and lf.yaml as it was: a project that has not run `listen-fire add`. */
+export async function roleModuleProject(options: { wasm: string; written: string; manifest: object; settings?: Record<string, string>; added?: boolean }): Promise<RoleModuleProject> {
+  const { wasm, written, manifest, settings, added = true } = options;
   const [role, name] = written.split('=');
   assert.ok(role !== undefined && name !== undefined, `${written} is written role=@scope/name`);
   const registry = await startFakeRegistry();
@@ -31,8 +35,9 @@ export async function roleModuleProject(options: { wasm: string; written: string
   const env = { LF_MODULES_LIST: list.base, LF_CACHE_DIR: join(dir, '.cache') };
   const run = (...args: string[]) => lf(dir, args, { env }).done;
   try {
-    const added = await run('add', written, '--yes');
-    assert.equal(added.code, 0, added.out);
+    if (!added) return { dir, env, run, close, registry, list };
+    const addition = await run('add', written, '--yes');
+    assert.equal(addition.code, 0, addition.out);
     appendFileSync(join(dir, 'lf.yaml'), `\ncore:\n  ${role}: "${name}"\n`);
     if (settings !== undefined) {
       const given = Object.entries(settings).flatMap(([setting, value]) => ['--setting', `${setting}=${value}`]);
@@ -43,5 +48,5 @@ export async function roleModuleProject(options: { wasm: string; written: string
     await close();
     throw failed;
   }
-  return { dir, env, run, close };
+  return { dir, env, run, close, registry, list };
 }

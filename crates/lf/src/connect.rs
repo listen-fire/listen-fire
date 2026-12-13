@@ -734,7 +734,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(existing) = existing
         && (existing.origin.slot_ref.is_none() || !existing.origin.env_fields.is_empty())
     {
-        for line in crate::core::set_up(project, module, &settings)? {
+        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None })? {
             interview.prompter.print(&line);
         }
         interview.prompter.print(&format!("{written} is set up; its settings (\"{}\") come from the environment", existing.name));
@@ -747,14 +747,21 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(other) = credentials.iter().find(|c| c.name == install_name && c.external != written) {
         return Err(format!("the secrets entry \"{install_name}\" belongs to {}; rename it, then run listen-fire connect {written} again", other.external).into());
     }
-    // An installed module declares its settings in its manifest answer, asked with what its entry holds now.
-    let declared = match &module.fills {
-        crate::core::Fills::Installed(role) => std::borrow::Cow::Owned(crate::core::declared_settings(role, &settings)?),
-        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => module.settings.clone(),
+    // An installed module declares its settings in its manifest answer, asked with what its entry holds now and
+    // lent no connection; they are kept with the module. Nothing is fetched: one the lock does not hold was
+    // refused before this. Its operator may also name the roots its TLS connections are checked against.
+    let (module, reading) = match &module.fills {
+        crate::core::Fills::Installed(role) => {
+            let reading = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?;
+            let declared = reading.declared_settings()?;
+            (std::borrow::Cow::Owned(crate::core::CoreModule { settings: std::borrow::Cow::Owned(declared), ..module.clone() }), Some(reading))
+        }
+        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None),
     };
-    options.given.unknown_settings(&written, declared.iter().map(|s| s.name.as_ref()))?;
+    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).collect();
+    options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
-    for setting in declared.iter() {
+    for setting in &asked {
         let label = if setting.label.is_empty() { &setting.name } else { &setting.label };
         let now = existing.and_then(|e| e.fields.get(setting.name.as_ref())).filter(|v| !v.is_empty()).cloned();
         let question = Question {
@@ -770,7 +777,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     }
     interview.finish(&written)?;
     let settings = fields.iter().cloned().collect();
-    for line in crate::core::set_up(project, module, &settings)? {
+    // The module already compiled, lent the addresses these settings give once it answers again under them.
+    let reached = reading.map(|reading| reading.kept_again(&settings, crate::core::Lends::AfterManifest { project_root: project.root.clone() })).transpose()?;
+    for line in crate::core::set_up(&module, crate::core::SettingUp { project, settings: &settings, reached })? {
         interview.prompter.print(&line);
     }
     // Nothing to keep (a module with no settings, or every one left at its
@@ -798,6 +807,17 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         interview.prompter.print(&format!("to use it, name it in lf.yaml: core: {{ {}: \"{}\" }}", module.slot.name(), module.name));
     }
     Ok(())
+}
+
+/// The question an installed module that fills a role is asked beside its own settings.
+fn tls_roots_setting() -> crate::core::Setting {
+    crate::core::Setting {
+        name: std::borrow::Cow::Borrowed(crate::secrets::TLS_ROOTS_FIELD),
+        label: std::borrow::Cow::Borrowed("a PEM file of the certificate authorities this module's TLS connections are checked against, in place of the usual web ones (empty: the web ones)"),
+        secret: false,
+        optional: true,
+        address: None,
+    }
 }
 
 /// The entry a core module's settings are kept under: a built in part's role
