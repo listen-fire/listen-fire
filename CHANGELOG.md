@@ -20,17 +20,19 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Changed
 
-- A walk from a system's root whose filter listen-fire runs itself is now warned, for every module, including one that declares no abilities (Airtable). Before this, only a module that declared it left the filter to listen-fire got a warning. The warning says what the walk reads and when runs fail. It is a warning, so `listen-fire check` still passes, but a program that checked with no output may now print one. Say `ops` is connected to Airtable and a program walks its vendors:
+- A walk from a system's root whose filter listen-fire applies itself reads the whole collection on every run. `listen-fire check` now warns on one where the module says the collection holds 10,000 records or more, or does not say how many. This holds for every module, including one that declares no abilities (Airtable). Before, only a module that declared it left the filter to listen-fire got a warning, whatever the size. It is a warning, so `listen-fire check` still passes, but a program that checked with no output may now print one. Say `crm` is connected to Affinity, and a program looks for one company among its organizations:
 
   ```
-  found = exists(ops-[v:Vendors WHERE v.Name == "Acme"]->)
+  found = exists(crm-[o:Organization WHERE o.Name == "Acme"]->)
   ```
 
   `listen-fire check` prints:
 
   ```
-  warning MOV_HOP_FILTER_ENGINE: Every run reads all of 'Vendors' to apply this WHERE. Runs fail past about 2,000 records.
+  warning MOV_HOP_FILTER_ENGINE: Every run reads all of 'Organization' (about 100,000 records) to apply this WHERE.
   ```
+
+  A walk over Slack's channels gets no warning: Slack says a workspace holds about 1,000.
 
 - A walk no longer asks a module for a field once per record, where the module sends the field with the record. The request for a step's records now names the fields the program reads from them, and the engine reads a value that came with a record instead of calling the module. Say `chat` is connected to Slack, in a workspace of 2,500 channels:
 
@@ -42,8 +44,8 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Added
 
-- A module may say how many records a root collection holds, as the optional `expectedRecords` on the collection's entry point (`EntryPoint::expected_records` in the Rust kit). The check then says "(about 40 records)" and warns when the count nears the size past which runs fail.
-- The catalog snapshot carries the run's limit on calls to modules as the optional `runLimits.moduleCalls`, and a collection carries `expectedRecords`. Both are optional, so the snapshot stays at contract version 3. A host that sets them gets the stop size in the warning.
+- A module may say about how many records a root collection holds, as the optional `expectedRecords` on the collection's entry point (`EntryPoint::expected_records` in the Rust kit). A rough order of magnitude is enough. Below 10,000 the check says nothing of a walk that reads the whole collection; from 10,000 it warns with the size. `@lf/slack`, `@lf/affinity` and `@lf/airtable` state one on every root collection except an Airtable table's rows.
+- The catalog snapshot carries `expectedRecords` on a collection. It is optional, so the snapshot stays at contract version 3.
 
 <!-- add merged PRs here -->
 

@@ -1676,9 +1676,10 @@ interval is the edge's own (below).
   the entry (`{ "filter": "native", "supportsLimit": false }`), as a
   reference does on its edge.
 - An entry point may state `expectedRecords`: about how many records the
-  collection holds in the connected account, a whole number of zero or more.
-  State it only where the system gives it cheaply. The checker uses it to say
-  how much a walk over the collection reads.
+  collection holds in a connected account, a whole number of zero or more. A
+  rough order of magnitude is enough. A walk whose `WHERE` the module does not
+  apply reads the whole collection on every run: the checker warns on one
+  over a collection of 10,000 records or more, or one that states no size.
 
 Housekeeping on a schedule, per install (renewing a webhook the provider
 expires, say):
