@@ -56,6 +56,7 @@ test('a run whose installed limiter fails its first call fails that call, naming
 
 test("the limiter's contract bridge reaches the installed module: open, then acquire and release", async () => {
   const at = await probeProject();
+  const cacheBefore = process.env.LF_CACHE_DIR;
   process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
   const limiter = new RpcLimiter(lfBinary(), ['--contract-limiter-slot', '--dir', at.dir]);
   try {
@@ -65,6 +66,8 @@ test("the limiter's contract bridge reaches the installed module: open, then acq
     await limiter.release('p-1');
   } finally {
     await limiter.close();
+    if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+    else process.env.LF_CACHE_DIR = cacheBefore;
   }
 });
 
