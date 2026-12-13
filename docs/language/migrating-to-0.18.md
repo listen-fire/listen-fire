@@ -91,10 +91,10 @@ A program that embeds listen-fire and imports `getSlackClient` or `slackLookupSe
 
 The module no longer uses `@slack/web-api`; every call is a form POST through the host's fetch. What changes for a host:
 
-- A read is tried up to 4 times in all, and all the waiting adds up to at most 20 seconds. The library tried up to 10 times over about half an hour.
-- A 429 waits the `Retry-After` Slack states, if it fits in what is left of the 20 seconds, and fails the call at once if it does not.
+- A read that failed with a server error or a lost connection is tried up to 4 times in all, and all the waiting adds up to at most 20 seconds. The library tried up to 10 times over about half an hour, and it also retried a status such as 403, which now fails at once.
+- A 429 waits the `Retry-After` Slack states when it is at most 120 seconds, up to 3 times in one call. Slack answers near 60 seconds on the methods that read a channel's history and a thread's replies. A longer `Retry-After`, or a fourth rate limit, fails the call at once, and the error names the method and the wait. One call's worst case is 3 waits of 120 seconds plus the 20 seconds above, under the 600 seconds a host gives one module call by default (`callTimeout` in `lf.yaml`). A program that reads many pages of history in one call can still pass that limit.
 - A write (a message, a reaction, joining a channel, finishing an upload) is sent again only after a 429 or when the connection was never made. A write that failed any other way says it may have been applied.
-- The calls for a delivery's lookups keep their rules: a time limit, no retries unless `lookup_retries` says so, a rate limit fails at once, and a failure is remembered for `lookup_failure_cache_ms`.
+- The calls for a delivery's lookups keep their rules: a time limit, no retries unless `lookup_retries` says so (a retry follows any status other than 200 or 429, as before), a rate limit fails at once, and a failure is remembered for `lookup_failure_cache_ms`.
 - The text of an error that is not Slack's own may differ from the library's.
 
 ## Telegram without linked identities

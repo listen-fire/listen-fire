@@ -15,3 +15,15 @@ Set them when connecting the module: `listen-fire connect @lf/slack --setting lo
 | `lookup_failure_cache_ms` | 5000 | how long a failed lookup answers its failure before Slack is asked again, so an outage is not asked once per delivery (0: not kept) |
 
 Deliveries arriving together that need the same lookup ask Slack once.
+
+## Rate limits and retries
+
+Every call goes through the host's fetch. Calls a run makes (everything except a delivery's lookups):
+
+- A rate limit (429) waits the `Retry-After` Slack states when it is at most 120 seconds, and asks again. Slack answers near 60 seconds on the methods that read a channel's history and a thread's replies.
+- A call waits at most 3 times. A longer `Retry-After`, or a fourth rate limit, fails the call at once, and the error names the method and the wait.
+- A read that failed with a server error or a lost connection is tried up to 4 times in all, waiting at most 20 seconds in all. A status such as 403 fails at once.
+- A write is sent again only after a rate limit or when the connection was never made. A write that failed any other way says it may have been applied.
+- One call's worst case is 3 waits of 120 seconds plus those 20 seconds, under the 600 seconds a host gives one module call by default (`callTimeout` in `lf.yaml`). A call that reads many pages of history can still pass that limit.
+
+A delivery's lookups never wait on a rate limit: they fail at once.

@@ -36,13 +36,14 @@ export interface World {
 }
 
 /** A project with Slack connected to the fake, its deliveries signed with
- *  SIGNING_SECRET, and `program` as its one movement. */
-export async function slackWorld(program: string): Promise<World> {
+ *  SIGNING_SECRET, and `program` as its one movement. `settings` are given to
+ *  the connection (`--setting name=value`). */
+export async function slackWorld(program: string, settings: Readonly<Record<string, string>> = {}): Promise<World> {
   const channels = await fakeChannels();
   try {
     const dir = join(mkdtempSync(join(tmpdir(), 'lf-slack-')), 'presses');
     assert.equal(lfSync(join(dir, '..'), 'init', 'presses').code, 0);
-    await ok(lf(dir, ['connect', '@lf/slack', '--yes', '--webhook-secret', SIGNING_SECRET]));
+    await ok(lf(dir, ['connect', '@lf/slack', '--yes', '--webhook-secret', SIGNING_SECRET, ...Object.entries(settings).flatMap(([name, value]) => ['--setting', `${name}=${value}`])]));
     await ok(lf(dir, ['credential', 'add', '--module', '@lf/slack', 'team_slack'], { answers: ['xoxb-test', '', '', `${channels.url}/slack/`] }));
     writeFileSync(join(dir, 'movements/slack.mvt'), program);
     return { dir, channels, close: () => channels.stop() };

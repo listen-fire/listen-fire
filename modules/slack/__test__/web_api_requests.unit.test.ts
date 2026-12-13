@@ -1,6 +1,8 @@
 // What each Slack call sends. The table below was recorded from
 // `@slack/web-api` 7.11.0 (the library this module used before 0.18) posting
-// to a capture server: the path, the form body and the headers it kept. The
+// to a capture server: the path, the form body and the headers it kept
+// (`modules/slack/bench/record_requests.cjs` records them again; its header says
+// how to run it against commit d7d2363afa, the last one with the library). The
 // module's own client must send the same, from both the ordinary client and
 // the bounded one a delivery's lookups use.
 //
@@ -219,12 +221,51 @@ describe('a rate limit', () => {
     }
   });
 
-  it('fails the ordinary client at once when Slack asks for more than the retry budget', async () => {
+  it('makes the ordinary client wait a Retry-After of 60 seconds, as Slack asks of a read of history', async () => {
+    const api = await captureServer((_request, attempt) => (attempt === 1 ? { status: 429, headers: { 'retry-after': '60' }, body: '' } : { status: 200, body: '{"ok":true,"messages":[]}' }));
+    try {
+      const waits: number[] = [];
+      const client = createSlackClient({ token: freshToken(), baseUrl: api.baseUrl, fetch, retry: { sleep: async (ms) => void waits.push(ms) } });
+      await expect(client.api.conversations.history({ channel: 'C1' })).resolves.toMatchObject({ ok: true });
+      expect(waits).toEqual([60_000]);
+      expect(api.seen).toHaveLength(2);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it('fails the ordinary client at once, naming the method and the wait, when Slack asks for more than 120 seconds', async () => {
     const api = await captureServer(() => ({ status: 429, headers: { 'retry-after': '600' }, body: '' }));
     try {
-      const client = createSlackClient({ token: freshToken(), baseUrl: api.baseUrl, fetch, retry: { sleep: async () => {} } });
-      await expect(client.api.auth.test()).rejects.toThrow(/asked to wait 120s/);
+      const waits: number[] = [];
+      const client = createSlackClient({ token: freshToken(), baseUrl: api.baseUrl, fetch, retry: { sleep: async (ms) => void waits.push(ms) } });
+      const failure = await client.api.conversations.replies({ channel: 'C1', ts: '1.1' }).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(SlackApiError);
+      expect(failure).toMatchObject({
+        message: 'Slack rate-limited conversations.replies and asked to wait 600 seconds; this module waits at most 120 seconds',
+        code: 'slack_webapi_rate_limited_error',
+        retryAfter: 600,
+      });
+      expect(waits).toEqual([]);
       expect(api.seen).toHaveLength(1);
+    } finally {
+      await api.close();
+    }
+  });
+
+  it('waits three times in one call and fails the fourth rate limit, naming the method', async () => {
+    const api = await captureServer(() => ({ status: 429, headers: { 'retry-after': '60' }, body: '' }));
+    try {
+      const waits: number[] = [];
+      const client = createSlackClient({ token: freshToken(), baseUrl: api.baseUrl, fetch, retry: { sleep: async (ms) => void waits.push(ms) } });
+      const failure = await client.api.conversations.history({ channel: 'C1' }).catch((error: unknown) => error);
+      expect(failure).toMatchObject({
+        message: 'Slack rate-limited conversations.history again after 3 waits (it now asked to wait 60 seconds); this module waits at most 3 times in one call',
+        code: 'slack_webapi_rate_limited_error',
+        retryAfter: 60,
+      });
+      expect(waits).toEqual([60_000, 60_000, 60_000]);
+      expect(api.seen).toHaveLength(4);
     } finally {
       await api.close();
     }

@@ -2066,7 +2066,7 @@ export class SlackAdapter extends BaseAdapter {
   /**
    * The byte channel for a Slack file id, behind `resolveFileRef` — Slack file
    * bytes live behind an authenticated `url_private_download`, resolved via
-   * `files.info` and fetched WITH the bot token (`client.fetch` attaches the
+   * `files.info` and fetched WITH the bot token (the sources' fetch, given the
    * bearer). A fresh round trip each call.
    */
   private async streamSlackFileBytes(

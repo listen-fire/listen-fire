@@ -154,6 +154,20 @@ export function slackRoutes(store: EntityStore): Router {
     next();
   });
 
+  // Not Slack: the Web API methods that are received and never answered until
+  // cleared (`{ methods: [] }`), as a Slack that has stopped responding does.
+  r.post('/control/stall', (req, res) => {
+    const methods: unknown = req.body.methods;
+    const stalled = Array.isArray(methods) ? methods.filter((m): m is string => typeof m === 'string') : [];
+    store.create(SVC, 'stall', { methods: stalled }, 'current');
+    res.json({ ok: true, methods: stalled });
+  });
+  r.use((req, _res, next) => {
+    const stalled = store.get(SVC, 'stall', 'current')?.data.methods;
+    if (req.method === 'POST' && Array.isArray(stalled) && stalled.includes(req.path.replace(/^\//, ''))) return;
+    next();
+  });
+
   r.post('/auth.test', (_req, res) => {
     res.json({ ok: true, url: 'https://fake.slack.com/', team: 'Fake', user: 'listen-fire', team_id: 'T001', user_id: FAKE_SLACK_BOT_USER, bot_id: 'B001' });
   });

@@ -5,8 +5,12 @@
 // URL for the life of the process.
 //
 // Two clients share one connection's cache of that name. The ordinary one
-// waits what Slack's `Retry-After` asks and asks again through the kit's
-// retry. The bounded one serves a delivery's lookups (a channel's name, the
+// waits what Slack's `Retry-After` asks, up to 120 seconds, at most 3 times
+// in one call (Slack answers a rate limit near 60 seconds on the methods that
+// read a channel's history and a thread's replies), and sends a failed read
+// again through the kit's retry. A call's worst case is those 3 waits (360
+// seconds) plus the kit's 20 second retry budget plus the requests, under the
+// 600 seconds a host gives one module call by default. The bounded one serves a delivery's lookups (a channel's name, the
 // app's bot user): Slack wants an answer to a delivery within three seconds,
 // so a lookup that cannot answer quickly gives up rather than holding the
 // delivery. It has a time limit, retries only as many times as the operator
@@ -94,6 +98,10 @@ export class SlackApiError extends Error {
   }
   static request(what: string, cause?: unknown): SlackApiError {
     return new SlackApiError('slack_webapi_request_error', `A request error occurred: ${what}`, { cause });
+  }
+  /** A rate limit the ordinary client will not wait out: names the method and the wait Slack asked for. */
+  static rateLimitNotWaited(why: string, retryAfter: number): SlackApiError {
+    return new SlackApiError('slack_webapi_rate_limited_error', why, { retryAfter });
   }
   static noRetryHeader(url: string, header: string | null): SlackApiError {
     return new SlackApiError('slack_webapi_http_error', `Retry header did not contain a valid timeout (url: ${url}, retry-after header: ${header})`, { statusCode: 429 });
@@ -218,6 +226,18 @@ function retryAfterSeconds(header: string | null): number | undefined {
   return Number.isNaN(seconds) ? undefined : seconds;
 }
 
+/** The longest one rate limit wait the ordinary client sits through, and how many it sits through in one call. */
+const MAX_RATE_LIMIT_WAIT_SECONDS = 120;
+const MAX_RATE_LIMIT_WAITS = 3;
+
+/** Raised under the kit's retry to end a call at once: the kit lets an error named `AbortError` through without asking again, and `reason` is what the caller gets. */
+class RateLimitStop extends Error {
+  override readonly name = 'AbortError';
+  constructor(readonly reason: SlackApiError) {
+    super(reason.message);
+  }
+}
+
 const sleepFor = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** One client's calls. The methods are Slack's own names, nested as its
@@ -228,7 +248,9 @@ export class SlackWebApi {
   private readonly url: string;
   private readonly cache: CallCache;
   private readonly failureTtlMs: number;
-  private readonly send: (url: string, init: RequestInit) => Promise<Response>;
+  private readonly hostFetch: typeof fetch;
+  private readonly retry: SlackClientOptions['retry'];
+  private readonly log: ModuleLog | undefined;
   private readonly bounds?: { timeoutMs: number; retries: number };
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -239,15 +261,43 @@ export class SlackWebApi {
     this.failureTtlMs = options.failureTtlMs;
     if (options.bounds !== undefined) this.bounds = options.bounds;
     this.sleep = options.retry?.sleep ?? sleepFor;
-    // The bounded client sends each request once itself; the kit's retry is the ordinary client's.
-    this.send =
-      options.bounds !== undefined
-        ? options.fetch
-        : retryingFetch(options.fetch, {
-            ...options.retry,
-            declared: { onlyReads: READS },
-            onRetry: (retry) => options.log?.warn(`[SlackAdapter] Slack call failed (${retry.because}); asking again in ${retry.waitMs}ms (attempt ${retry.attempt} of ${retry.of})`),
-          });
+    this.hostFetch = options.fetch;
+    this.retry = options.retry;
+    this.log = options.log;
+  }
+
+  /** The fetch for one call. The bounded client sends each request once itself.
+   *  The ordinary client's is the kit's retry over a layer that waits out a
+   *  rate limit: that layer answers a 429 before the kit sees it, so the kit's
+   *  20 second budget never decides how long a rate limit is waited. One layer
+   *  per call, so the 3 waits are the call's. */
+  private fetchFor(method: string): typeof fetch {
+    if (this.bounds !== undefined) return this.hostFetch;
+    let waits = 0;
+    const waitingOutRateLimits: typeof fetch = async (input, init) => {
+      for (;;) {
+        const response = await this.hostFetch(input, init);
+        if (response.status !== 429) return response;
+        const seconds = retryAfterSeconds(response.headers.get('retry-after'));
+        // No usable Retry-After: the kit's own wait applies.
+        if (seconds === undefined) return response;
+        await response.body?.cancel().catch(() => undefined);
+        if (seconds > MAX_RATE_LIMIT_WAIT_SECONDS) {
+          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} and asked to wait ${seconds} seconds; this module waits at most ${MAX_RATE_LIMIT_WAIT_SECONDS} seconds`, seconds));
+        }
+        if (waits >= MAX_RATE_LIMIT_WAITS) {
+          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} again after ${MAX_RATE_LIMIT_WAITS} waits (it now asked to wait ${seconds} seconds); this module waits at most ${MAX_RATE_LIMIT_WAITS} times in one call`, seconds));
+        }
+        waits += 1;
+        this.log?.warn(`[SlackAdapter] Slack rate-limited ${method}; waiting ${seconds}s (wait ${waits} of ${MAX_RATE_LIMIT_WAITS})`);
+        await this.sleep(seconds * 1000);
+      }
+    };
+    return retryingFetch(waitingOutRateLimits, {
+      ...this.retry,
+      declared: { onlyReads: READS },
+      onRetry: (retry) => this.log?.warn(`[SlackAdapter] Slack call failed (${retry.because}); asking again in ${retry.waitMs}ms (attempt ${retry.attempt} of ${retry.of})`),
+    });
   }
 
   readonly auth = { test: () => this.call('auth.test') };
@@ -333,7 +383,7 @@ export class SlackWebApi {
     const url = `${this.url}${method}`;
     let response: Response;
     try {
-      response = await this.send(url, {
+      response = await this.fetchFor(method)(url, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${this.token}`,
@@ -344,6 +394,7 @@ export class SlackWebApi {
         ...(signal !== undefined ? { signal } : {}),
       });
     } catch (error) {
+      if (error instanceof RateLimitStop) throw error.reason;
       // The kit's own verdicts (a retry that ran out, a write that may have been applied, a refusal by the host) are the caller's to read.
       if (
         error instanceof SlackApiError ||
