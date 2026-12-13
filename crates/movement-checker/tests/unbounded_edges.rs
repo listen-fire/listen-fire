@@ -319,7 +319,7 @@ fn reads_on_bounded_edges_keep_todays_filter_messages() {
     );
     assert_eq!(
         check("  xs = crm-[p:People WHERE p.Name == \"Ada\"]->\n"),
-        ["MOV_HOP_FILTER_ENGINE 2:8-2:46 The module does not apply this WHERE, so every run reads all of 'People'."]
+        ["MOV_HOP_FILTER_ENGINE 2:8-2:46 Every run reads all of 'People' to apply this WHERE."]
     );
     assert_eq!(
         check("  xs = crm-[o:Orgs WHERE o.Name == \"Acme\"]->\n"),

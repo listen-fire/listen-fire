@@ -183,7 +183,7 @@ fn check_says_what_a_walk_reads_and_where_the_run_stops() {
     let vendors = project.warning_of("Vendors");
     assert!(vendors.contains(" warning MOV_HOP_FILTER_ENGINE "), "{vendors}");
     assert!(vendors.contains("reads all of 'Vendors'"), "{vendors}");
-    assert!(vendors.contains("holds more than about 2,000 records"), "{vendors}");
+    assert!(vendors.contains("Runs fail past about 2,000 records"), "{vendors}");
 
     // A stated count well under the stop size is information.
     let small = project.warning_of("Small");
@@ -195,7 +195,7 @@ fn check_says_what_a_walk_reads_and_where_the_run_stops() {
 fn check_reads_the_limit_the_child_is_given() {
     let project = Project::new(serve(Shop::default()), "limit", &both_walks(), Some("100"));
     let vendors = project.warning_of("Vendors");
-    assert!(vendors.contains("holds more than about 100 records"), "{vendors}");
+    assert!(vendors.contains("Runs fail past about 100 records"), "{vendors}");
 }
 
 #[test]

@@ -91,28 +91,28 @@ pub fn record_fields_read(typing: &Typing, filter: &Expression, step: &EdgeStep)
 /// LIMIT.
 pub fn filter_here_message(edge: &str, read: &HopRead, limit: Option<f64>) -> (String, Severity) {
     let size = read.expected_records.map(|n| format!(" (about {} records)", grouped(n))).unwrap_or_default();
-    let mut sentences = vec![format!("The module does not apply this WHERE, so every run reads all of '{edge}'{size}.")];
+    let mut sentences = vec![format!("Every run reads all of '{edge}'{size} to apply this WHERE.")];
     let severity = match (read.expected_records, read.stop_size) {
         (None, Some(stop)) => {
-            sentences.push(format!("A run fails once '{edge}' holds more than about {} records.", grouped(stop)));
+            sentences.push(format!("Runs fail past about {} records.", grouped(stop)));
             Severity::Warning
         }
         (None, None) => Severity::Warning,
         (Some(count), Some(stop)) if count.saturating_mul(2) <= stop => Severity::Info,
         (Some(count), Some(stop)) if count <= stop => {
-            sentences.push(format!("A run fails once '{edge}' holds more than about {} records.", grouped(stop)));
+            sentences.push(format!("Runs fail past about {} records.", grouped(stop)));
             Severity::Warning
         }
         (Some(_), Some(stop)) => {
-            sentences.push(format!("A run fails past about {} records, so this run will fail.", grouped(stop)));
+            sentences.push(format!("Runs fail past about {} records, so this one will.", grouped(stop)));
             Severity::Warning
         }
         (Some(_), None) => Severity::Info,
     };
     if read.limited_by == LimitedBy::Here {
         sentences.push(match limit.filter(|_| read.may_stop_early) {
-            Some(n) => format!("If the module reads in pages, reading stops once {} records match.", movement_parser::util::js::number_to_string(n)),
-            None => "The LIMIT is applied after everything is read.".to_string(),
+            Some(n) => format!("Reading stops at {} matches if the module reads in pages.", movement_parser::util::js::number_to_string(n)),
+            None => "The LIMIT applies afterwards.".to_string(),
         });
     }
     (sentences.join(" "), severity)

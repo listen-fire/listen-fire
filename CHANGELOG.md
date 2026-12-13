@@ -20,7 +20,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Changed
 
-- A walk from a system's root whose filter listen-fire runs itself is now warned, for every module, including one that declares no abilities (Airtable). Before this, only a module that declared it left the filter to listen-fire got a warning. The warning says how much the walk reads and where the run stops. It is a warning, so `listen-fire check` still passes, but a program that checked with no output may now print one. Say `ops` is connected to Airtable and a program walks its vendors:
+- A walk from a system's root whose filter listen-fire runs itself is now warned, for every module, including one that declares no abilities (Airtable). Before this, only a module that declared it left the filter to listen-fire got a warning. The warning says what the walk reads and when runs fail. It is a warning, so `listen-fire check` still passes, but a program that checked with no output may now print one. Say `ops` is connected to Airtable and a program walks its vendors:
 
   ```
   found = exists(ops-[v:Vendors WHERE v.Name == "Acme"]->)
@@ -29,12 +29,12 @@ named in [`RELEASING.md`](RELEASING.md).
   `listen-fire check` prints:
 
   ```
-  warning MOV_HOP_FILTER_ENGINE: The module does not apply this WHERE, so every run reads all of 'Vendors'. A run fails once 'Vendors' holds more than about 2,000 records.
+  warning MOV_HOP_FILTER_ENGINE: Every run reads all of 'Vendors' to apply this WHERE. Runs fail past about 2,000 records.
   ```
 
 ### Added
 
-- A module may say how many records a root collection holds, as the optional `expectedRecords` on the collection's entry point (`EntryPoint::expected_records` in the Rust kit). The check then says "(about 40 records)" and warns when the count nears the point where the run stops.
+- A module may say how many records a root collection holds, as the optional `expectedRecords` on the collection's entry point (`EntryPoint::expected_records` in the Rust kit). The check then says "(about 40 records)" and warns when the count nears the size past which runs fail.
 - The catalog snapshot carries the run's limit on calls to modules as the optional `runLimits.moduleCalls`, and a collection carries `expectedRecords`. Both are optional, so the snapshot stays at contract version 3. A host that sets them gets the stop size in the warning.
 
 <!-- add merged PRs here -->
