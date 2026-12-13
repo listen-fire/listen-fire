@@ -390,6 +390,9 @@ pub struct Missing<'a> {
 /// What a name asked for under a role is told when nothing of that name fills it.
 pub fn not_found(missing: Missing<'_>) -> String {
     let Missing { slot, value, installed_as } = missing;
+    if ModuleName::parse(value).is_ok_and(|name| name.is_builtin()) {
+        return builtin_not_found(slot, value);
+    }
     match slot {
         Slot::Browser => format!(
             "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no browser in, so the slot takes a browser module (a process or a remote url) or stays empty"
@@ -408,6 +411,20 @@ pub fn not_found(missing: Missing<'_>) -> String {
                 builtin_names(slot)
             )
         }
+    }
+}
+
+/// Nothing under @builtin/ is installed or a project's own folder, so only the parts themselves are named.
+fn builtin_not_found(slot: Slot, value: &str) -> String {
+    let role = slot.name();
+    match builtin_in_any_role(value) {
+        Some(part) => format!(
+            "\"{value}\" is not a built in {role} part (the built in {role} parts: {}); {value} is the built in {} part: {}",
+            builtin_names(slot),
+            part.slot.name(),
+            part.written()
+        ),
+        None => format!("\"{value}\" is not built in (the built in {role} parts: {})", builtin_names(slot)),
     }
 }
 
@@ -611,11 +628,28 @@ mod tests {
     #[test]
     fn a_part_that_is_not_found_under_its_role_says_where_it_looked() {
         assert_eq!(
-            not_found(Missing { slot: Slot::Store, value: "@builtin/nothing", installed_as: None }),
-            "\"@builtin/nothing\" is not built in (the built in store parts: @builtin/sqlite, @builtin/postgres), and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: @builtin/nothing`"
+            not_found(Missing { slot: Slot::Store, value: "acme_store", installed_as: None }),
+            "\"acme_store\" is not built in (the built in store parts: @builtin/sqlite, @builtin/postgres), and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: acme_store`"
         );
         let installed = ModuleName::parse("store=@lf/pg").unwrap();
         assert!(not_found(Missing { slot: Slot::Store, value: "@lf/pg", installed_as: Some(&installed) }).contains("), not installed as store=@lf/pg, and not a folder"));
+    }
+
+    #[test]
+    fn a_built_in_name_that_is_not_found_offers_no_folder_and_names_the_role_its_part_fills() {
+        let installed_as = parsed("store=@builtin/nothing");
+        assert_eq!(
+            not_found(Missing { slot: Slot::Store, value: "@builtin/nothing", installed_as: Some(&installed_as) }),
+            "\"@builtin/nothing\" is not built in (the built in store parts: @builtin/sqlite, @builtin/postgres)"
+        );
+        assert_eq!(
+            not_found(Missing { slot: Slot::Store, value: "@builtin/memory", installed_as: None }),
+            "\"@builtin/memory\" is not a built in store part (the built in store parts: @builtin/sqlite, @builtin/postgres); @builtin/memory is the built in limiter part: limiter=@builtin/memory"
+        );
+        assert_eq!(
+            not_found(Missing { slot: Slot::Browser, value: "@builtin/sqlite", installed_as: None }),
+            "\"@builtin/sqlite\" is not a built in browser part (the built in browser parts: none); @builtin/sqlite is the built in store part: store=@builtin/sqlite"
+        );
     }
 
     #[test]
@@ -635,7 +669,7 @@ mod tests {
         assert!(refused.contains("the built in limiter parts: @builtin/memory"), "{refused}");
         assert_eq!(
             refused,
-            "lf.yaml: core.limiter: \"@builtin/postgres\" is not built in (the built in limiter parts: @builtin/memory), not installed as limiter=@builtin/postgres, and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: @builtin/postgres`"
+            "lf.yaml: core.limiter: \"@builtin/postgres\" is not a built in limiter part (the built in limiter parts: @builtin/memory); @builtin/postgres is the built in store part: store=@builtin/postgres"
         );
         assert_eq!(CoreChoice::of(&named(&[("store", POSTGRES_STORE)]), choosing(&[], &[])).unwrap().store.name, POSTGRES_STORE);
         assert!(CoreChoice::of(&named(&[("store", ANTHROPIC)]), choosing(&[], &[])).unwrap_err().contains("the built in store parts: @builtin/sqlite, @builtin/postgres"));

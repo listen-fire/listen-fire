@@ -268,3 +268,14 @@ test('lf.yaml writing a role in a core: value is refused: the key gives the role
   assert.notEqual(checked.code, 0, checked.out);
   assert.ok(checked.out.includes('core.store: write "@builtin/sqlite": the key gives the role. (MODULE_NAME_INVALID)'), checked.out);
 });
+
+test('a built in name asked for under another role names the role its part fills, and no folder', async () => {
+  const dir = project();
+  const refused = await lf(dir, ['connect', 'store=@builtin/memory', '--yes']).done;
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.ok(
+    refused.out.includes('"@builtin/memory" is not a built in store part (the built in store parts: @builtin/sqlite, @builtin/postgres); @builtin/memory is the built in limiter part: limiter=@builtin/memory'),
+    refused.out,
+  );
+  assert.ok(!refused.out.includes('externals'), refused.out);
+});
