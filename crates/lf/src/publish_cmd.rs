@@ -13,7 +13,9 @@ use crate::capabilities::{declared_names, Capability};
 use crate::check::LOCAL_TENANT;
 use crate::connect::external_name_of;
 use crate::installed::{escaped, is_module_name, short, shown, ModuleManifest, Refusal};
+use crate::core::Slot;
 use crate::json::Js;
+use crate::module_name::{role_not_supported, Doing, ModuleName};
 use crate::module_source::Address;
 use crate::protocol::{call_component_carrying, protocol_standing, Call, Carried, Module, Package, RpcError, Speaker};
 use crate::registry::{is_tag, sha256_of, token_variable, Blob, Client, ManifestPut, Reference, Tagged, IMAGE_MANIFEST, MODULE_ANNOTATION, MOST_COMPONENT_BYTES, WASM_CONFIG, WASM_FILE};
@@ -23,11 +25,23 @@ use crate::registry::{is_tag, sha256_of, token_variable, Blob, Client, ManifestP
 pub struct ModuleFolder {
     pub folder: PathBuf,
     pub name: String,
+    /// The role the package says the module fills; `name` stays the plain `@scope/name`.
+    pub role: Option<Slot>,
     pub version: semver::Version,
     pub wasm: PathBuf,
     pub reaches: Vec<String>,
     pub capabilities: Vec<Capability>,
     pub source_url: Option<String>,
+}
+
+impl ModuleFolder {
+    /// `role=@scope/name` for a module that fills a role, the plain name for any other.
+    pub fn written(&self) -> String {
+        match self.role {
+            Some(role) => format!("{}={}", role.name(), self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// What the module says of itself when started, which no file in its folder can say.
@@ -277,6 +291,7 @@ fn most_component_bytes() -> u64 {
 pub struct NamedFolder {
     pub package: Map<String, Value>,
     pub name: String,
+    pub role: Option<Slot>,
 }
 
 pub fn read_named_folder(folder: &Path) -> Result<NamedFolder, Refusal> {
@@ -293,8 +308,17 @@ pub fn read_named_folder(folder: &Path) -> Result<NamedFolder, Refusal> {
             format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(name)),
         ));
     }
+    let role = match package.get("lf").and_then(Value::as_object).and_then(|lf| lf.get("role")) {
+        None => None,
+        Some(Value::String(word)) => Some(Slot::of(word).ok_or_else(|| {
+            let roles: Vec<&str> = Slot::ALL.iter().map(|slot| slot.name()).collect();
+            not_valid(name, &format!("lf.role is \"{}\", which is not a role ({})", shown(word), roles.join(", ")))
+        })?),
+        Some(_) => return Err(not_valid(name, "lf.role must be a role name")),
+    };
+    ModuleName { role, ..ModuleName::parse(name)? }.installable()?;
     let name = name.to_string();
-    Ok(NamedFolder { package, name })
+    Ok(NamedFolder { package, name, role })
 }
 
 /// The file `lf.component` names, once it is a built, regular file inside the module's folder.
@@ -326,7 +350,7 @@ pub fn component_file(folder: &Path, component: &str) -> Result<PathBuf, Refusal
 }
 
 pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
-    let NamedFolder { package, name } = read_named_folder(folder)?;
+    let NamedFolder { package, name, role } = read_named_folder(folder)?;
     let name = name.as_str();
     let lf = package.get("lf").and_then(Value::as_object);
     let lf_text = |key: &str| lf.and_then(|lf| lf.get(key)).and_then(Value::as_str);
@@ -359,7 +383,7 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
         Some(_) => return Err(not_valid(name, "lf.reaches must be a list of host names")),
     };
     let capabilities = declared_capabilities(name, lf)?;
-    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), version, wasm, reaches, capabilities, source_url: source_url_of(folder, &package)? })
+    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), role, version, wasm, reaches, capabilities, source_url: source_url_of(folder, &package)? })
 }
 
 /// The capabilities a package's `lf` object declares.
@@ -461,6 +485,9 @@ pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
     if !module.capabilities.is_empty() {
         manifest["capabilities"] = json!(module.capabilities.iter().map(|capability| capability.name()).collect::<Vec<_>>());
     }
+    if let Some(role) = module.role {
+        manifest["role"] = json!(role.name());
+    }
     ModuleManifest::parse(&manifest).map_err(|why| not_valid(&module.name, &why))?;
     Ok(manifest.to_string())
 }
@@ -553,7 +580,11 @@ async fn ready(folder: &Path, to: Option<&str>) -> Result<Ready, Refusal> {
     let module = read_module_folder(folder)?;
     let at = destination(Destination { name: &module.name, folder, to })?;
     let wasm = read_module_file(&module)?;
-    crate::install_cmd::agrees_with_component(&module.name, &module.capabilities, &wasm)?;
+    let written = module.written();
+    crate::install_cmd::agrees_with_component(&wasm, crate::install_cmd::Agreeing { written: &written, role: module.role, declared: &module.capabilities })?;
+    if module.role.is_some() {
+        return Err(role_not_supported(&ModuleName::parse(&written)?, Doing::Publish));
+    }
     let file = file_shown(&module);
     let not_started = |why: &str| refusal("PUBLISH_COMPONENT_REFUSED", format!("{file} did not start, so it was not published: {}.", why.strip_suffix('.').unwrap_or(why)));
     // Returned at once: a module that ran out of time is still running, until the process ends.
@@ -674,7 +705,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     fn airtable() -> ModuleFolder {
-        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], capabilities: vec![], source_url: None }
+        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), role: None, version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], capabilities: vec![], source_url: None }
     }
     fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, adapter_type: "airtable".into() } }
 
@@ -827,7 +858,7 @@ mod tests {
         let bytes = std::fs::read(&wasm).unwrap_or_else(|e| {
             panic!("{} is not built ({e}). Build it: cd test-modules/pipedrive && corepack pnpm build:component", wasm.display())
         });
-        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], capabilities: vec![], source_url: None };
+        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), role: None, version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], capabilities: vec![], source_url: None };
         (module, bytes)
     }
 
@@ -867,6 +898,38 @@ mod tests {
             manifest_text(ManifestParts { module: &airtable(), stated: &stated() }).unwrap(),
             r#"{"name":"@lf/airtable","protocol":2,"protocolMinor":6,"reaches":["api.airtable.com"],"runs":"component","version":"0.14.0"}"#
         );
+    }
+
+    #[test]
+    fn a_module_that_fills_a_role_publishes_the_role_in_its_manifest() {
+        let module = ModuleFolder { name: "@lf/postgres".into(), role: Some(Slot::Limiter), ..airtable() };
+        assert_eq!(
+            manifest_text(ManifestParts { module: &module, stated: &stated() }).unwrap(),
+            r#"{"name":"@lf/postgres","protocol":2,"protocolMinor":6,"reaches":["api.airtable.com"],"role":"limiter","runs":"component","version":"0.14.0"}"#
+        );
+        assert_eq!(module.written(), "limiter=@lf/postgres");
+    }
+
+    #[test]
+    fn a_package_that_names_a_role_is_read_and_one_that_names_a_word_that_is_none_is_refused() {
+        let package = |lf: &str| format!(r#"{{"version":"0.14.0","lf":{{{lf},"component":"dist/m.wasm"}}}}"#);
+        let read = read_module_folder(&made(Made { package: Some(&package(r#""name":"@lf/postgres","role":"limiter""#)), file: Some(8) })).unwrap();
+        assert_eq!((read.name.as_str(), read.role), ("@lf/postgres", Some(Slot::Limiter)));
+        let vision = read_module_folder(&made(Made { package: Some(&package(r#""name":"@lf/postgres","role":"vision""#)), file: Some(8) })).unwrap_err();
+        assert_eq!(vision.code, "PUBLISH_MANIFEST_INVALID");
+        assert!(vision.message.contains("lf.role is \"vision\", which is not a role (models, judge"), "{}", vision.message);
+        let number = read_module_folder(&made(Made { package: Some(&package(r#""name":"@lf/postgres","role":3"#)), file: Some(8) })).unwrap_err();
+        assert_eq!(number.code, "PUBLISH_MANIFEST_INVALID");
+    }
+
+    #[test]
+    fn a_package_named_under_builtin_or_in_the_written_role_form_is_refused() {
+        let package = |name: &str| format!(r#"{{"version":"0.14.0","lf":{{"name":"{name}","component":"dist/m.wasm"}}}}"#);
+        let reserved = read_module_folder(&made(Made { package: Some(&package("@builtin/x")), file: Some(8) })).unwrap_err();
+        assert_eq!(reserved.code, "MODULE_NAME_RESERVED");
+        assert_eq!(reserved.message, "@builtin/x is under @builtin/, which is kept for the parts built into listen-fire. A module that is published, added or installed takes another scope.");
+        let written = read_module_folder(&made(Made { package: Some(&package("limiter=@lf/postgres")), file: Some(8) })).unwrap_err();
+        assert_eq!(written.code, "MODULE_NAME_INVALID");
     }
 
     #[test]

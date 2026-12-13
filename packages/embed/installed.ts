@@ -12,7 +12,7 @@ import { lstat, readFile } from 'node:fs/promises';
 import type { Stats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
-import { MANIFEST_PROTOCOL_VERSION, PROTOCOL_MINOR } from 'engine-contracts';
+import { MANIFEST_PROTOCOL_VERSION, PROTOCOL_MINOR, type WireCoreSlotShape } from 'engine-contracts';
 import { loadComponentBytes } from 'module-kit/component_host';
 
 import type { PackagedModule } from '.';
@@ -37,7 +37,9 @@ import {
 export { InstalledModuleRefused, type InstalledRefusalCode };
 
 export interface VerifiedModule {
+  /** The written form: `role=@scope/name` for a module that fills a role. */
   name: string;
+  role: WireCoreSlotShape | undefined;
   version: string;
   reaches: readonly string[];
   bytes: Uint8Array;
@@ -66,6 +68,15 @@ export async function loadInstalledModules(folder: string): Promise<PackagedModu
   for (const verdict of verdicts.values()) {
     if ('refused' in verdict) throw verdict.refused;
     ready.push(verdict.ready);
+  }
+  // No role contract exists in this release, so nothing that fills a role starts, and nothing else loads before it is said.
+  for (const { name, role } of ready) {
+    if (role !== undefined) {
+      throw new InstalledModuleRefused({
+        code: 'MODULE_ROLE_NOT_SUPPORTED',
+        text: `${name} fills the ${role} role. This release of @listen-fire/embed cannot run a module that fills a role yet.`,
+      });
+    }
   }
   return Promise.all(
     ready.map(async ({ name, bytes, reaches }) => {
@@ -213,7 +224,7 @@ async function verifyModule(locked: LockedModule, paths: { modulesFolder: string
       `${name} ${version} needs adapter protocol ${major}.${minor}. @listen-fire/embed speaks ${MANIFEST_PROTOCOL_VERSION}.0 to ${MANIFEST_PROTOCOL_VERSION}.${PROTOCOL_MINOR}. ${remedy}`,
     );
   }
-  return { name, version, reaches: manifest.reaches, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
+  return { name, role: locked.role, version, reaches: manifest.reaches, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
 }
 
 // Node's text for a failed call ends with the path, which is the caller's; the

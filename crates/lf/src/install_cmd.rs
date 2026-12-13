@@ -11,7 +11,7 @@ use semver::Version;
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
-use crate::module_name::ModuleName;
+use crate::module_name::{role_not_supported, Doing, ModuleName};
 use crate::module_source::{pick, range_of, Address, Range};
 use crate::modules_list::{list_base, listing, release_is_listed, unlisted, ListedVersion, Listing, Purpose, Reading, ReleaseCheck};
 use crate::project::Project;
@@ -182,9 +182,9 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
                 line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
                 match (entry.manifest.role, settings) {
                     // The last line is the one a person must not miss: the notes come before it.
-                    (Some(role), _) => {
+                    (Some(_), _) => {
                         say_notes(out, note)?;
-                        line(out, &role_not_supported(&name, RoleUse { role: role.name(), verb: "run" }))?;
+                        line(out, &role_not_supported(&ModuleName::parse(&name)?, Doing::Run).message)?;
                     }
                     (None, Some(folder)) => {
                         line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire"))?;
@@ -315,17 +315,6 @@ pub async fn install(project: &Project, installing: Installing<'_>) -> Result<i3
     say_notes(out, notes)?;
     installed?;
     Ok(0)
-}
-
-/// What a module that fills a role is told when asked to do `verb` (`run`, `publish`): this release has no role contract yet.
-pub(crate) struct RoleUse<'a> {
-    pub role: &'a str,
-    pub verb: &'a str,
-}
-
-pub(crate) fn role_not_supported(written: &str, using: RoleUse<'_>) -> String {
-    let RoleUse { role, verb } = using;
-    format!("{written} fills the {role} role. This release of listen-fire cannot {verb} a module that fills a role yet.")
 }
 
 /// Each line saying `.gitignore` was left alone, once: every module placed in one command meets the same file.
@@ -707,7 +696,7 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
     };
     #[cfg(feature = "wasm")]
     if let (Some(bytes), Runs::Component { capabilities, .. }) = (&wasm, &manifest.runs) {
-        agrees_with_component(&manifest.written(), capabilities, bytes)?;
+        agrees_with_component(bytes, Agreeing { written: &manifest.written(), role: manifest.role, declared: capabilities })?;
     }
     let note = place_module(&project.root, Placing { name: &manifest.written(), manifest_text: entry.manifest_text.as_bytes(), wasm: wasm.as_deref(), edits_gitignore })?;
     // The module is whole by now; a leftover partial folder is only clutter, so failing to sweep it must not fail the add.
@@ -715,15 +704,35 @@ pub(crate) async fn fetch_and_place(project: &Project, fetching: Fetching<'_>) -
     Ok(note)
 }
 
-/// What the manifest says the module keeps must be what its file imports, before the file is placed.
+/// What a manifest says of a module, to be compared with its file.
+#[cfg(feature = "wasm")]
+pub(crate) struct Agreeing<'a> {
+    /// The module's written form, which the refusals name.
+    pub written: &'a str,
+    pub role: Option<crate::core::Slot>,
+    pub declared: &'a [crate::capabilities::Capability],
+}
+
+/// What the manifest says the module is and keeps must be what its file offers and imports, before the file is placed:
+/// a module that fills a role does not offer the adapter contract, and the capabilities it declares are the ones it imports.
 /// Bytes that do not read as a component are placed as they are: loading refuses them, and compares again.
 #[cfg(feature = "wasm")]
-pub(crate) fn agrees_with_component(name: &str, declared: &[crate::capabilities::Capability], bytes: &[u8]) -> Result<(), Refusal> {
+pub(crate) fn agrees_with_component(bytes: &[u8], agreeing: Agreeing<'_>) -> Result<(), Refusal> {
+    let Agreeing { written, role, declared } = agreeing;
     let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
+    if let (Some(role), Ok(Some(export))) = (role, module_component::adapter_export_of(bytes, cache.as_deref())) {
+        return Err(Refusal {
+            code: "MODULE_CONTRACT_MISMATCH",
+            message: format!(
+                "{written} says it fills the {} role, but its file offers the adapter contract ({export}). A module that fills a role offers that role's contract instead.",
+                role.name()
+            ),
+        });
+    }
     let Ok(imported) = module_component::capabilities_of(bytes, cache.as_deref()) else {
         return Ok(());
     };
-    crate::capabilities::compare(crate::capabilities::Comparing { module: name, declared, imported }).map_err(|message| Refusal { code: "MODULE_CAPABILITIES_MISMATCH", message })
+    crate::capabilities::compare(crate::capabilities::Comparing { module: written, declared, imported }).map_err(|message| Refusal { code: "MODULE_CAPABILITIES_MISMATCH", message })
 }
 
 #[cfg(test)]
@@ -741,7 +750,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_component_that_imports_the_handle_is_refused_at_install_when_the_manifest_declares_nothing() {
-        let refused = agrees_with_component("@acme/keeper", &[], &built_fixture("keeper")).unwrap_err();
+        let refused = agrees_with_component(&built_fixture("keeper"), Agreeing { written: "@acme/keeper", role: None, declared: &[] }).unwrap_err();
         assert_eq!(refused.code, "MODULE_CAPABILITIES_MISMATCH");
         assert!(refused.message.contains("declares capabilities [] in its package, but its component imports [state]"), "{}", refused.message);
     }
@@ -749,7 +758,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_component_that_imports_nothing_is_refused_at_install_when_the_manifest_declares_state() {
-        let refused = agrees_with_component("@acme/reacher", &[crate::capabilities::Capability::State], &built_fixture("reacher")).unwrap_err();
+        let refused = agrees_with_component(&built_fixture("reacher"), Agreeing { written: "@acme/reacher", role: None, declared: &[crate::capabilities::Capability::State] }).unwrap_err();
         assert_eq!(refused.code, "MODULE_CAPABILITIES_MISMATCH");
         assert!(refused.message.contains("declares capabilities [state] in its package, but its component imports []"), "{}", refused.message);
     }
@@ -757,9 +766,28 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_component_that_agrees_with_its_manifest_is_placed_and_bytes_that_are_no_component_are_left_to_the_load() {
-        assert!(agrees_with_component("@acme/keeper", &[crate::capabilities::Capability::State], &built_fixture("keeper")).is_ok());
-        assert!(agrees_with_component("@acme/reacher", &[], &built_fixture("reacher")).is_ok());
-        assert!(agrees_with_component("@acme/airtable", &[crate::capabilities::Capability::State], b"\0asm airtable component bytes").is_ok());
+        assert!(agrees_with_component(&built_fixture("keeper"), Agreeing { written: "@acme/keeper", role: None, declared: &[crate::capabilities::Capability::State] }).is_ok());
+        assert!(agrees_with_component(&built_fixture("reacher"), Agreeing { written: "@acme/reacher", role: None, declared: &[] }).is_ok());
+        assert!(agrees_with_component(b"\0asm airtable component bytes", Agreeing { written: "@acme/airtable", role: None, declared: &[crate::capabilities::Capability::State] }).is_ok());
+    }
+
+    #[cfg(feature = "wasm")]
+    fn hello_fixture() -> Vec<u8> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/hello/hello.wasm");
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node crates/module-component/tests/fixture/hello/build.mjs): {e}", path.display()))
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_module_that_fills_a_role_is_refused_when_its_file_offers_the_adapter_contract() {
+        let refused = agrees_with_component(&hello_fixture(), Agreeing { written: "limiter=@lf/postgres", role: Some(crate::core::Slot::Limiter), declared: &[] }).unwrap_err();
+        assert_eq!(refused.code, "MODULE_CONTRACT_MISMATCH");
+        assert_eq!(
+            refused.message,
+            "limiter=@lf/postgres says it fills the limiter role, but its file offers the adapter contract (lf:module/adapter@0.1.0). A module that fills a role offers that role's contract instead."
+        );
+        assert!(agrees_with_component(&hello_fixture(), Agreeing { written: "@lf/postgres", role: None, declared: &[] }).is_ok());
+        assert!(agrees_with_component(b"\0asm not a component", Agreeing { written: "limiter=@lf/postgres", role: Some(crate::core::Slot::Limiter), declared: &[] }).is_ok());
     }
 
     #[test]

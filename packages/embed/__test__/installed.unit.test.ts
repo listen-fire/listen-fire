@@ -385,6 +385,26 @@ describe('loadInstalledModules', () => {
     }
   });
 
+  it('a ready module that fills a role refuses the load before any component loads, while verifying it is ready', async () => {
+    const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
+    const manifest = { ...HELLO_MANIFEST, name: '@lf/postgres', role: 'limiter' };
+    const written = 'limiter=@lf/postgres';
+    const dir = freshFolder();
+    writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 2, modules: { [written]: { ...HELLO_ENTRY, manifest } } }, null, 2));
+    const folder = join(dir, 'lf-modules', 'limiter=@lf', 'postgres');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(manifest, null, 2));
+    writeFileSync(join(folder, 'module.wasm'), HELLO);
+    const verdicts = await verifyInstalled(join(dir, 'lf-modules'));
+    const verdict = verdicts.get(written);
+    expect(verdict === undefined ? 'missing' : verdictName(verdict)).toBe('ready');
+    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({
+      code: 'MODULE_ROLE_NOT_SUPPORTED',
+      message: 'limiter=@lf/postgres fills the limiter role. This release of @listen-fire/embed cannot run a module that fills a role yet. (MODULE_ROLE_NOT_SUPPORTED)',
+    });
+    expect(fromBytes).not.toHaveBeenCalled();
+  });
+
   it('one changed byte refuses the load and loads nothing', async () => {
     const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
     const dir = airtableProject({ also: '@lf/notes', changed: '@lf/notes' });

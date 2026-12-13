@@ -394,3 +394,12 @@ fn reads_waiting_their_turn_when_the_call_ends_never_reach_the_store() {
         assert_eq!(slow.in_store.load(Ordering::SeqCst), 0);
     });
 }
+
+#[test]
+fn the_adapter_export_a_component_offers_is_read_from_its_bytes() {
+    let hello = std::fs::read(hello_wasm()).unwrap();
+    assert_eq!(module_component::adapter_export_of(&hello, None).unwrap(), Some("lf:module/adapter@0.1.0"));
+    let keeper = std::fs::read(keeper_wasm()).unwrap();
+    assert_eq!(module_component::adapter_export_of(&keeper, None).unwrap(), Some("lf:module/scoped-adapter@0.1.0"));
+    assert!(module_component::adapter_export_of(b"not wasm", None).is_err());
+}

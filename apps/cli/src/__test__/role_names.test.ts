@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 
 import { lf as lfNow } from './example';
@@ -309,4 +309,70 @@ test('remove of one written form leaves the module of the same name in the other
   assert.deepEqual(lockOf(second.dir).modules[PLAIN], adapterLock);
   assert.equal(readFileSync(join(second.dir, 'lf-modules/@lf/postgres/lf-module.json'), 'utf8'), adapterFolder);
   assert.equal(existsSync(join(second.dir, 'lf-modules/limiter=@lf')), false);
+});
+
+const HELLO = join(resolve(__dirname, '../../../..'), 'crates/module-component/tests/fixture/hello/hello.wasm');
+
+/** A module's folder as `modules publish` reads it, holding `file` as its component. */
+function folderOf(options: { lf: Record<string, unknown>; file: Buffer }): string {
+  const folder = mkdtempSync(join(tmpdir(), 'lf-role-names-folder-'));
+  mkdirSync(join(folder, 'dist'));
+  writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: 'postgres', version: '1.2.0', lf: { component: 'dist/m.wasm', ...options.lf } }));
+  writeFileSync(join(folder, 'dist/m.wasm'), options.file);
+  return folder;
+}
+
+async function publishing(folder: string, fake: FakeRegistry): Promise<{ code: number; out: string }> {
+  const port = fake.address.split(':')[1] ?? '';
+  const env = { LF_CACHE_DIR: mkdtempSync(join(tmpdir(), 'lf-role-names-cache-')), [`LF_REGISTRY_TOKEN_127_0_0_1___${port}`]: 'publish-token-for-role-names' };
+  return lf(folder, ['modules', 'publish', folder, '--to', `${fake.address}/acme/postgres`], { env }).done;
+}
+
+test('publish of a module that fills a role refuses a file that offers the adapter contract, and sends nothing', async () => {
+  const fake = await registry();
+  const folder = folderOf({ lf: { name: PLAIN, role: 'limiter' }, file: readFileSync(HELLO) });
+  const refused = await publishing(folder, fake);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.out, /MODULE_CONTRACT_MISMATCH/);
+  assert.match(refused.out, /limiter=@lf\/postgres says it fills the limiter role, but its file offers the adapter contract \(lf:module\/adapter@0\.1\.0\)\./);
+  assert.deepEqual(fake.requests, []);
+});
+
+test('publish of a module that fills a role says this release cannot publish it, and sends nothing', async () => {
+  const fake = await registry();
+  const folder = folderOf({ lf: { name: PLAIN, role: 'limiter' }, file: WASM });
+  const refused = await publishing(folder, fake);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This release of listen-fire cannot publish a module that fills a role yet\./);
+  assert.match(refused.out, /MODULE_ROLE_NOT_SUPPORTED/);
+  assert.deepEqual(fake.requests, []);
+});
+
+test('publish refuses a package whose lf.role is not a role, and one named under @builtin/', async () => {
+  const fake = await registry();
+  const vision = await publishing(folderOf({ lf: { name: PLAIN, role: 'vision' }, file: WASM }), fake);
+  assert.notEqual(vision.code, 0);
+  assert.match(vision.out, /lf\.role is "vision", which is not a role/);
+  const reserved = await publishing(folderOf({ lf: { name: '@builtin/memory', role: 'limiter' }, file: WASM }), fake);
+  assert.notEqual(reserved.code, 0);
+  assert.match(reserved.out, /MODULE_NAME_RESERVED/);
+  assert.deepEqual(fake.requests, []);
+});
+
+test('add of an entry that says it fills a role refuses a file that offers the adapter contract, and writes nothing', async () => {
+  const fake = await registry();
+  fake.push(repositoryOf(ROLE), '1.2.0', { manifest: manifest('1.2.0', { role: 'limiter' }), wasm: readFileSync(HELLO) });
+  const at = setup(fake);
+  const refused = await run(at, 'add', ROLE, '--yes');
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.out, /MODULE_CONTRACT_MISMATCH/);
+  assert.match(refused.out, /limiter=@lf\/postgres says it fills the limiter role, but its file offers the adapter contract/);
+  nothingAdded(at.dir);
+});
+
+test('modules test of a folder that fills a role says this release cannot run it', async () => {
+  const folder = folderOf({ lf: { name: PLAIN, role: 'limiter' }, file: WASM });
+  const refused = lfNow(folder, 'modules', 'test', folder);
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.out, /limiter=@lf\/postgres fills the limiter role\. This release of listen-fire cannot run a module that fills a role yet\./);
 });

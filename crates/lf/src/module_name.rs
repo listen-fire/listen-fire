@@ -95,6 +95,26 @@ impl ModuleName {
     }
 }
 
+/// What a module that fills a role is being asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doing {
+    Run,
+    Publish,
+}
+
+/// This release has no role contract yet, so a module that fills a role is stored and named but not run or published.
+pub fn role_not_supported(module: &ModuleName, doing: Doing) -> Refusal {
+    let verb = match doing {
+        Doing::Run => "run",
+        Doing::Publish => "publish",
+    };
+    let role = module.role.map_or_else(|| "a role".to_string(), |role| format!("the {} role", role.name()));
+    Refusal {
+        code: "MODULE_ROLE_NOT_SUPPORTED",
+        message: format!("{} fills {role}. This release of listen-fire cannot {verb} a module that fills a role yet.", shown(&module.written())),
+    }
+}
+
 fn invalid(text: &str) -> Refusal {
     let mut message = format!("\"{}\" is not a module name. A module name is @scope/name, in lower case letters, digits, \"-\", \"_\" and \".\".", shown(text));
     if text.contains('=') {

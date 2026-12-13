@@ -147,6 +147,16 @@ pub fn capabilities_of(bytes: &[u8], cache_dir: Option<&std::path::Path>) -> Res
     capabilities_in(&engine, &component)
 }
 
+/// The adapter contract the component in `bytes` exports, if it exports one: a module that fills a
+/// role offers that role's contract instead.
+pub fn adapter_export_of(bytes: &[u8], cache_dir: Option<&std::path::Path>) -> Result<Option<&'static str>, ComponentError> {
+    let engine = super::engine(cache_dir)?;
+    let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load("compiling the component", e))?;
+    let ty = component.component_type();
+    let exported: Vec<String> = ty.exports(&engine).map(|(name, _)| name.to_owned()).collect();
+    Ok([super::ADAPTER, SCOPED_ADAPTER].into_iter().find(|adapter| exported.iter().any(|name| name == adapter)))
+}
+
 pub(crate) fn capabilities_in(engine: &Engine, component: &Component) -> Result<Capabilities, ComponentError> {
     let ty = component.component_type();
     let imports: Vec<String> = ty.imports(engine).map(|(name, _)| name.to_owned()).collect();
