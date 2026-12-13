@@ -661,7 +661,7 @@ pub fn plugin_entries(declared: Option<&Js>) -> Vec<(String, Js)> {
 /// The settings a module may not declare: each is kept in the install's entry beside the module's
 /// own, and read by listen-fire (the state id; the roots a role module's TLS is checked against). Through
 /// its default a module could choose it.
-pub const KEPT_SETTINGS: [&str; 1] = [crate::secrets::STATE_ID_FIELD];
+pub const KEPT_SETTINGS: [&str; 2] = [crate::secrets::STATE_ID_FIELD, crate::secrets::TLS_ROOTS_FIELD];
 
 /// The names of the settings a manifest answer declares (`settings`), none of them one listen-fire keeps.
 fn setting_names(module: &str, manifest: &Js) -> Result<Vec<String>, String> {

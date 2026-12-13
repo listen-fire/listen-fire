@@ -279,7 +279,7 @@ mod tests {
             written: "limiter=@acme/probe",
             ready: ready(probe()),
             contract,
-            connecting: Connecting::Refused("listen-fire lends this module no connections yet".to_owned()),
+            connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
         })
         .unwrap()

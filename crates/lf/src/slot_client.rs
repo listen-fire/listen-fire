@@ -570,7 +570,7 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
 /// The fields of an install a module is sent as its settings: none that proves listen-fire to it or to
 /// its platform (`outgoing_*`), nor the roots listen-fire checks its connections against.
 fn sent(fields: &BTreeMap<String, String>) -> impl Iterator<Item = (&String, &String)> {
-    fields.iter().filter(|(k, _)| !k.starts_with("outgoing_"))
+    fields.iter().filter(|(k, _)| !k.starts_with("outgoing_") && k.as_str() != crate::secrets::TLS_ROOTS_FIELD)
 }
 
 /// An installed module that fills a role, kept for the process, as a client reaches it.
