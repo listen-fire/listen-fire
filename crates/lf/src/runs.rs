@@ -432,9 +432,10 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     let slots: Vec<crate::slot_client::SlotProcess> = crate::slot_client::slot_processes().into_iter().filter(|slot| role.starts_slot(&slot.kind)).collect();
     let slot_processes: Vec<ModuleProcess> = slots.iter().map(|slot| slot.process.clone()).collect();
     let (started, kept, running) = tokio::join!(start_and_check(&slots), check_kept(role), start_externals(&project, &externals, credentials, LOCAL_TENANT));
-    let running: Vec<Rc<RunningExternal>> = running?.into_iter().map(Rc::new).collect();
+    // A slot's module that does not answer is said first: an external's start that called through it failed for it.
     started?;
     kept?;
+    let running: Vec<Rc<RunningExternal>> = running?.into_iter().map(Rc::new).collect();
     let _slot_holds = slot_processes.iter().map(|process| process.hold(role.keep())).collect();
     let imported = imported_credentials(&parsed);
     let imported = &imported;
