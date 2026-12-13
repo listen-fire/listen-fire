@@ -411,9 +411,4 @@ export function createSlackClient(options: SlackClientOptions): SlackAPIClient {
   return new SlackAPIClient(options);
 }
 
-/** One client per token and base URL, over the global fetch unless a host's is given, with the default lookup bounds. */
-export function getSlackClient(token: string, baseUrl?: string, hostFetch: typeof fetch = fetch): SlackAPIClient {
-  return createSlackClient({ token, ...(baseUrl !== undefined ? { baseUrl } : {}), fetch: hostFetch });
-}
-
 export { slackCredsParser };

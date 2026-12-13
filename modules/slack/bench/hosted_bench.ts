@@ -69,7 +69,7 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   const adapterFor = (accessToken: string) => {
     if (mode === 'legacy') {
       return new slack.SlackAdapter({
-        client: async () => slack.getSlackClient(accessToken, fake.url),
+        client: async () => slack.createSlackClient({ token: accessToken, baseUrl: fake.url, fetch }),
         missingClient: () => 'none',
         tenant: 't',
         credentialRef: 'cred',
