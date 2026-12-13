@@ -9,10 +9,10 @@ import type { GetRelatedInput } from 'movement-engine/public/adapter';
 import type { ModuleKv, ModuleLog } from 'module-kit';
 
 import { META_RECORD_TYPE, makeStablePosition } from 'movement-engine/public/catalog';
-import { GoogleDriveAdapter } from '../adapter';
-import { DRIVE_FOLDER_MIME } from '../drive_client';
-import { DISPLAY_NAME_BY_KIND, GOOGLE_DRIVE_ADAPTER_TYPE } from '../types';
-import { DRIVE_FILES_COLLECTION, DRIVE_FILE_TYPE, DRIVE_FOLDERS_COLLECTION } from '../schema_catalog';
+import { GoogleDriveFilesAdapter } from '../drive/adapter';
+import { DRIVE_FOLDER_MIME } from '../drive/drive_client';
+import { DISPLAY_NAME_BY_KIND, GOOGLE_DRIVE_ADAPTER_TYPE } from '../drive/types';
+import { DRIVE_FILES_COLLECTION, DRIVE_FILE_TYPE, DRIVE_FOLDERS_COLLECTION } from '../drive/schema_catalog';
 
 const quiet: ModuleLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
@@ -25,7 +25,7 @@ function metaPosition(): GetRelatedInput['position'] {
   });
 }
 
-describe('GoogleDriveAdapter meta-root — granted items as entry points', () => {
+describe('GoogleDriveFilesAdapter meta-root — granted items as entry points', () => {
   const listed: string[] = [];
   const kv: ModuleKv = {
     get: async () => undefined,
@@ -41,8 +41,8 @@ describe('GoogleDriveAdapter meta-root — granted items as entry points', () =>
     },
   };
 
-  function makeAdapter(): GoogleDriveAdapter {
-    return new GoogleDriveAdapter({
+  function makeAdapter(): GoogleDriveFilesAdapter {
+    return new GoogleDriveFilesAdapter({
       client: async () => {
         throw new Error('the meta root never reaches the client');
       },

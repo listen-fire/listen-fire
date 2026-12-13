@@ -50,6 +50,10 @@ app.use('/webhook', webhookRoutes(store));
 // host root (/drive/v3/*, /upload/drive/v3/*) — no collision with the
 // service-prefixed routes above.
 app.use('/', gdriveRoutes(store));
+// Sheets is half of the Google Drive module, which takes one root for both of
+// Google's hosts: so Sheets is served at the host root too (/v4/spreadsheets/*
+// and the sharing door), beside /sheets for a host that names it there.
+app.use('/', sheetsRoutes(store));
 // Gmail mounts at the host root for the same reason (/gmail/v1/*), plus its
 // own /fake-gmail/* control surface.
 app.use('/', gmailRoutes(store));

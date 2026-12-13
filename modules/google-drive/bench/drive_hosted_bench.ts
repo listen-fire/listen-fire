@@ -90,7 +90,16 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   const adapterFor = (token: string) => {
     if (mode === 'legacy') {
       const client = new drive.GoogleDriveClient({ accessToken: async () => token, fetch, baseUrl: fake.url });
-      const adapter = new drive.GoogleDriveAdapter({ client: async () => client, kv: grants, readFile: (ref) => files.read(ref), log: quiet });
+      const adapter = new drive.GoogleDriveAdapter({
+        driveClient: async () => client,
+        sheetsClient: async () => {
+          throw new Error('the Drive bench reaches no spreadsheet');
+        },
+        kv: grants,
+        readFile: (ref) => files.read(ref),
+        log: quiet,
+        tenant: 't',
+      });
       return ownedFilesAdapter(adapter, owner);
     }
     // As the platform's secrets family answers: the same fields until they change.

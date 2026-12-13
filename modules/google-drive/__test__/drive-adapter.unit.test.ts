@@ -23,14 +23,14 @@ import type {
 } from 'movement-engine/public/adapter';
 
 import { refusingKv } from 'module-kit';
-import { GoogleDriveAdapter } from '../adapter';
-import { GoogleDriveClient } from '../drive_client';
+import { GoogleDriveFilesAdapter } from '../drive/adapter';
+import { GoogleDriveClient } from '../drive/drive_client';
 import {
   DISPLAY_NAME_BY_KIND,
   structuredIdFor,
   requireStructuredId,
   driveUrl,
-} from '../types';
+} from '../drive/types';
 
 // The pretty type names are the framework identity — a position's
 // `recordType` / an entry's `typeId`. No system prefix (rule 5): the
@@ -58,10 +58,10 @@ interface FakeClientCalls {
 }
 
 function makeAdapter(options?: { existingFolderId?: string; copyError?: Error }): {
-  adapter: GoogleDriveAdapter;
+  adapter: GoogleDriveFilesAdapter;
   calls: FakeClientCalls;
 } {
-  const adapter = new GoogleDriveAdapter({
+  const adapter = new GoogleDriveFilesAdapter({
     client: async () => fakeClient as unknown as GoogleDriveClient,
     kv: refusingKv('no grants in these tests'),
     readFile: async (ref) => {
@@ -156,7 +156,7 @@ describe('Google Drive name → kind map', () => {
 // 2. listEntryPoints + describe
 // ---------------------------------------------------------------------------
 
-describe('GoogleDriveAdapter schema introspection', () => {
+describe('GoogleDriveFilesAdapter schema introspection', () => {
   it('lists the two nouns, readable at the root but NOT root-writable (rule 0 — creates live on the folder edges)', async () => {
     const { adapter } = makeAdapter();
     const entries = await adapter.listEntryPoints();
@@ -216,7 +216,7 @@ describe('GoogleDriveAdapter schema introspection', () => {
 // 3. createRecord — write paths
 // ---------------------------------------------------------------------------
 
-describe('GoogleDriveAdapter.createRecord — folder', () => {
+describe('GoogleDriveFilesAdapter.createRecord — folder', () => {
   it('creates a new folder when none exists, using parentLink', async () => {
     const { adapter, calls } = makeAdapter();
     const result = await adapter.createRecord({
@@ -268,7 +268,7 @@ describe('GoogleDriveAdapter.createRecord — folder', () => {
   });
 });
 
-describe('GoogleDriveAdapter.createRecord — file (one noun, two byte channels)', () => {
+describe('GoogleDriveFilesAdapter.createRecord — file (one noun, two byte channels)', () => {
   it('Content imports text as a Google Doc, verbatim (no LLM)', async () => {
     const { adapter, calls } = makeAdapter();
     const result = await adapter.createRecord({
@@ -354,7 +354,7 @@ describe('GoogleDriveAdapter.createRecord — file (one noun, two byte channels)
   });
 });
 
-describe('GoogleDriveAdapter.createRecord — copy (a file written along two edges)', () => {
+describe('GoogleDriveFilesAdapter.createRecord — copy (a file written along two edges)', () => {
   const links = [
     { recordType: FOLDER_TYPE, externalId: PARENT_FOLDER, edgeName: 'Files' },
     { recordType: FILE_TYPE, externalId: 'docTEMPLATE', edgeName: 'Copies' },
@@ -481,7 +481,7 @@ describe('GoogleDriveClient.copyFile over a fake Drive (files.copy)', () => {
   });
 });
 
-describe('GoogleDriveAdapter.createRecord — dispatch', () => {
+describe('GoogleDriveFilesAdapter.createRecord — dispatch', () => {
   it('throws on an unrecognised / retired recordType', async () => {
     const { adapter } = makeAdapter();
     for (const recordType of ['google-sheets:x:sheet:1', 'Drive Document', 'Drive Upload']) {
@@ -500,7 +500,7 @@ describe('GoogleDriveAdapter.createRecord — dispatch', () => {
 // 4. create-only update / delete throw
 // ---------------------------------------------------------------------------
 
-describe('GoogleDriveAdapter create-only writes', () => {
+describe('GoogleDriveFilesAdapter create-only writes', () => {
   it('updateRecord throws a create-only error', async () => {
     const { adapter } = makeAdapter();
     await expect(
@@ -529,7 +529,7 @@ describe('GoogleDriveAdapter create-only writes', () => {
 // 5. resolveEntity — bridge-only
 // ---------------------------------------------------------------------------
 
-describe('GoogleDriveAdapter.resolveEntity', () => {
+describe('GoogleDriveFilesAdapter.resolveEntity', () => {
   it('returns 0 candidates with no prior bridge (engine creates fresh)', async () => {
     const { adapter } = makeAdapter();
     const result = await adapter.resolveEntity({

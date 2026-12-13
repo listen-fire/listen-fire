@@ -2,14 +2,15 @@
   "name": "@listen-fire/google-drive",
   "license": "Apache-2.0",
   "version": "0.12.11",
-  "description": "Google Drive (granted folders and files: their children, fields and bytes; folder and file creates, uploads included) as a module. Loaded in process by the platform, served by serve-module everywhere else.",
+  "description": "Google Drive and Google Sheets as one module: granted folders and files (their children, fields and bytes; folder and file creates, uploads included) and granted spreadsheets (their tables, tabs, named cells and cells: read, append, unique-by overwrite, create and share). Loaded in process by the platform, served by serve-module everywhere else. Also the Google OAuth constants every Google module shares (google_oauth.ts).",
   "engines": {
     "node": ">=24.20.0 <25"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
     "test": "jest --config jest.config.cjs",
-    "bench": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/hosted_bench.ts",
+    "bench": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/drive_hosted_bench.ts",
+    "bench:sheets": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/sheets_hosted_bench.ts",
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore ."
   },
@@ -17,18 +18,21 @@
   "types": "index.ts",
   "type": "commonjs",
   "dependencies": {
-    "@listen-fire/google-sheets": "workspace:^",
     "@listen-fire/module-kit": "workspace:^",
+    "exponential-backoff": "3.1.1",
     "googleapis": "164.1.0",
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@listen-fire/engine": ">=0.12.0 <1.0.0"
+    "@listen-fire/engine": ">=0.12.0 <1.0.0",
+    "@listen-fire/engine-contracts": ">=0.12.0 <1.0.0"
   },
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
+    "@listen-fire/engine-contracts": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "typescript": "5.5.4"
