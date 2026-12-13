@@ -32,6 +32,14 @@ named in [`RELEASING.md`](RELEASING.md).
   warning MOV_HOP_FILTER_ENGINE: Every run reads all of 'Vendors' to apply this WHERE. Runs fail past about 2,000 records.
   ```
 
+- A walk no longer asks a module for a field once per record, where the module sends the field with the record. The request for a step's records now names the fields the program reads from them, and the engine reads a value that came with a record instead of calling the module. Say `chat` is connected to Slack, in a workspace of 2,500 channels:
+
+  ```
+  channel = only(chat-[ch:Channels WHERE ch.Name == "alerts"]->)
+  ```
+
+  Before, this was one call for the channels and 2,500 calls for `Name`, each answered from data the module already held, and the run failed at its limit of 2,000 calls to modules. Now it is the one call. `@lf/airtable` and `@lf/slack` send the fields they hold; Slack's `User Email`, `Mentions App` and `Sent By This App` each ask Slack, so they are still read by a call. A module that does not send fields works as before, and so does a field a module leaves out. A value that came with a record is used until the program updates, deletes or refreshes that record. No program changes meaning. For a module author: [Fields with a record](docs/contracts/adapter-protocol.md#fields-with-a-record) (adapter protocol, within version 2, additive).
+
 ### Added
 
 - A module may say how many records a root collection holds, as the optional `expectedRecords` on the collection's entry point (`EntryPoint::expected_records` in the Rust kit). The check then says "(about 40 records)" and warns when the count nears the size past which runs fail.
