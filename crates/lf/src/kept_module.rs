@@ -310,7 +310,7 @@ mod tests {
         eprintln!("spin: {spun:?} after {spun_after:?}; second call: {second:?} after {second_after:?}");
         assert_eq!(spun.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
         assert!(spun_after < Duration::from_secs(3), "stopped after {spun_after:?}");
-        assert!(second.is_err(), "the call sent while the guest spun was not answered by it: {second:?}");
+        assert_eq!(second, Err(ComponentError::Crashed("the instance stopped before it answered".to_owned())), "the call sent while the guest spun was not answered by it");
         assert!(second_after >= Duration::from_millis(500), "the second call was held until the instance was stopped: {second_after:?}");
         assert!(second_after < Duration::from_secs(3), "and then failed with it: {second_after:?}");
         assert_eq!(kept.call_blocking(asking("probe.state", "{}")).unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a call after that gets a fresh instance");
