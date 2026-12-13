@@ -32,7 +32,7 @@ async function probeProject(settings?: Record<string, string>): Promise<RoleModu
 function callingNoModule(dir: string): void {
   rmSync(join(dir, 'movements'), { recursive: true });
   mkdirSync(join(dir, 'movements'));
-  writeFileSync(join(dir, 'movements/quiet.mvt'), 'function quiet(answer: <text>) {\n  return "quiet ${answer}"\n}\n');
+  writeFileSync(join(dir, 'movements/quiet.mvt'), 'function quiet(run: <manual-[:Invocations]->>) {\n  return "quiet ${run.Text}"\n}\n\nlisten to manual-[:Invocations]-> fire quiet\n');
 }
 
 test('a project whose core names an installed limiter loads, checks, and every call of its run goes through the module', async () => {
