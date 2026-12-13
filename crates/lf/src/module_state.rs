@@ -538,7 +538,7 @@ impl Rows for NoRows {
 
 const NOTHING_TO_WRITE: &str = "this state file was opened to read only";
 fn no_tables() -> String {
-    "this database's lf schema has no module state tables: set the store up with `listen-fire connect @lf/postgres-store` (it creates and migrates the schema)".into()
+    "this database's lf schema has no module state tables: set the store up with `listen-fire connect store=@builtin/postgres` (it creates and migrates the schema)".into()
 }
 
 const READS_ONLY: &str = "this module state store was opened to read only";

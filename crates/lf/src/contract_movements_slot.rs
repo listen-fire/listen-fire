@@ -2,7 +2,7 @@
 //! movements module, its methods (docs/contracts/movements-slot.md) as adapter
 //! protocol 2 calls over HTTP (crate::slot_server), each passed on through
 //! listen-fire's own client of the module (crate::movements_slot), or its in-process
-//! default, `@lf/folder-movements`. The conformance cases (module-runtime
+//! default, `movements=@builtin/folder`. The conformance cases (module-runtime
 //! `module_wire/conformance.ts` `movementsSlotCases`) then hold listen-fire's side of
 //! the wire to the same meaning they hold the module to. The settings a
 //! request carries are not used: the module's own come from the environment

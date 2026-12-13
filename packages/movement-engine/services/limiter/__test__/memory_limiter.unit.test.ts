@@ -1,4 +1,4 @@
-// The in-process limiter (`@lf/memory-limiter`) held to the contract every
+// The in-process limiter (`limiter=@builtin/memory`) held to the contract every
 // limiter is held to (contract.ts), and the in-process wait over it.
 
 import { limiterContractCases } from '../contract';

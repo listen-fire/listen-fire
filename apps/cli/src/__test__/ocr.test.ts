@@ -219,7 +219,7 @@ test('listen-fire run: extractOne over a deck of screenshots reads the text the 
   const anthropic = await fakeAnthropic(JSON.stringify({ record: { name: { value: "Acme Robotics", evidence: "ACME ROBOTICS" } } }));
   try {
     const dir = documentAiProject();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "@lf/anthropic"\n  api_key: test-key\n  base_url: ${anthropic.url}\n`);
+    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${anthropic.url}\n`);
     withScanner(dir);
     movement(dir, '  deck = scanner.scan()\n  d = extractOne([deck], node D: "the company" { name: <text> "the company\'s name" })\n  write crm-[:Company]-> { Name: coalesce(d?.name, "none") }');
     const run = await lfRun(dir, documentAiEnv(api));

@@ -1,4 +1,4 @@
-// An event's receipt in the Postgres store (@lf/postgres-store's
+// An event's receipt in the Postgres store (store=@builtin/postgres's
 // lf.event_receipt, its second migration): one idempotencyKey runs a listen
 // once, per tenant, asked over the store wire's `events.claim`.
 

@@ -35,7 +35,7 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
     let core = &project.core;
     let reach = |kind: &str, module: &crate::core::CoreModule| -> Result<Option<Arc<SlotClient>>, String> {
         let Some(process) = &module.process else { return Ok(None) };
-        let fields = crate::core::settings_of(credentials, module);
+        let fields = crate::core::settings_of(credentials, module)?;
         SlotClient::start(kind, &module.name, process, &fields).map(|c| Some(Arc::new(c)))
     };
     *MODELS.write().unwrap_or_else(|p| p.into_inner()) = reach("models", &core.models)?.map(|client| Arc::new(ModelsModule::new(client)));
@@ -59,7 +59,7 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
 pub fn files(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<SlotClient>, String> {
     let module = &project.core.files;
     let Some(process) = &module.process else { return Ok(None) };
-    SlotClient::start("files", &module.name, process, &crate::core::settings_of(credentials, module)).map(Some)
+    SlotClient::start("files", &module.name, process, &crate::core::settings_of(credentials, module)?).map(Some)
 }
 
 /// The environment a module listen-fire starts reads the browser slot from.

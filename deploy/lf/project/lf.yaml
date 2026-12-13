@@ -4,14 +4,14 @@ movements: movements
 externals: externals
 # Run state is kept by the Postgres store module. Its settings (the URL)
 # come from the environment, never this file:
-#   LF_SECRET__POSTGRES_STORE__EXTERNAL=@lf/postgres-store
-#   LF_SECRET__POSTGRES_STORE__URL=postgres://…?sslmode=verify-full
+#   LF_SECRET__STORE_POSTGRES__EXTERNAL=store=@builtin/postgres
+#   LF_SECRET__STORE_POSTGRES__URL=postgres://…?sslmode=verify-full
 core:
-  store: "@lf/postgres-store"
+  store: "@builtin/postgres"
 # Two more slot modules are in the image, off by default. To keep documents in an
 # S3-interface bucket and to share rate limits across workers, set:
 #   core:
-#     store: "@lf/postgres-store"
+#     store: "@builtin/postgres"
 #     files: s3_files
 #     limiter: postgres_limiter
 # with their settings from the environment, never this file:
@@ -39,7 +39,7 @@ core:
 # time becomes a Google Cloud Tasks task that starts the job; keep an hourly
 # scheduled drain as the safety net, and give every process the same settings:
 #   core:
-#     store: "@lf/postgres-store"
+#     store: "@builtin/postgres"
 #     wake: wake_cloud_tasks
 #   LF_SECRET__WAKE_CLOUD_TASKS__EXTERNAL=wake_cloud_tasks
 #   LF_SECRET__WAKE_CLOUD_TASKS__QUEUE=projects/…/locations/…/queues/…
@@ -47,22 +47,22 @@ core:
 #   LF_SECRET__WAKE_CLOUD_TASKS__INVOKER_SERVICE_ACCOUNT=…@….iam.gserviceaccount.com
 #   LF_SECRET__WAKE_CLOUD_TASKS__COALESCE_WINDOW_MS=60000  (optional, the default)
 # Credentials shared by every worker, in a vault rather than the environment and
-# the secrets file (the secrets slot, `@lf/file-secrets` by default). A module
+# the secrets file (the secrets slot, `secrets=@builtin/file` by default). A module
 # of your own fills it; its own settings come from the environment, never
 # from the vault it opens:
 #   core:
-#     store: "@lf/postgres-store"
+#     store: "@builtin/postgres"
 #     secrets: acme_vault          # externals/acme_vault/lf-external.yaml, kind: core, slot: secrets
 #   LF_SECRET__ACME_VAULT__EXTERNAL=acme_vault
 #   LF_SECRET__ACME_VAULT__<SETTING>=…   (each setting its manifest declares)
 # A token one worker refreshes is kept for all, and two workers refresh it once.
 # `LF_SECRET__<CREDENTIAL>__<FIELD>` still lies over what the vault holds.
 # The project's movement files kept in a store of your own, one tenant's per
-# process (the movements slot, `@lf/folder-movements` by default: the folder
+# process (the movements slot, `movements=@builtin/folder` by default: the folder
 # above). A module of your own fills it; its own settings come from the
 # environment, never from the secrets slot:
 #   core:
-#     store: "@lf/postgres-store"
+#     store: "@builtin/postgres"
 #     movements: acme_movements    # externals/acme_movements/lf-external.yaml, kind: core, slot: movements, settings: [{ name: tenant }]
 #   LF_SECRET__ACME_MOVEMENTS__EXTERNAL=acme_movements
 #   LF_SECRET__ACME_MOVEMENTS__TENANT=…   (the team whose movements these are, set per process)

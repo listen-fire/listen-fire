@@ -278,7 +278,7 @@ pub enum EntryChange<'a> {
 }
 
 /// Change one whole entry of a secrets file, under its lock (secrets.ts
-/// `changeEntry`): @lf/file-secrets' entry methods (crate::secrets_slot).
+/// `changeEntry`): secrets=@builtin/file' entry methods (crate::secrets_slot).
 pub async fn change_entry(file: &SecretsFile, name: &str, change: EntryChange<'_>) -> Result<(), String> {
     let path = &file.path;
     if name == "sops" {

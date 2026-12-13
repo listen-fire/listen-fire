@@ -1,0 +1,160 @@
+// The parts built into listen-fire are named role=@builtin/name: lf.yaml's
+// `core:` gives the role as the key and the name as the value, a secrets entry
+// records the written form, and a name a built in part had before 0.18 is
+// refused with its new one wherever it is met, never read with its new meaning.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { project } from './example';
+import { lf } from './interactive';
+import { serveSecretsModule } from './secrets_module/serve';
+
+const EVENT = 'events/company_created.json';
+
+test('lf.yaml naming a built in part by its old name is refused with the new one', async () => {
+  const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  store: "@lf/postgres-store"\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.equal(checked.code, 1, checked.out);
+  const at = join(realpathSync(dir), 'lf.yaml');
+  assert.ok(
+    checked.out.includes(
+      `${at}: core.store: "@lf/postgres-store" was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: write core: { store: "@builtin/postgres" }. (BUILTIN_NAME_RETIRED)`,
+    ),
+    checked.out,
+  );
+});
+
+test('lf.yaml naming the SQLite store by its new name checks and runs', async () => {
+  const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  store: "@builtin/sqlite"\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.equal(checked.code, 0, checked.out);
+  const run = await lf(dir, ['run', '--event', EVENT]).done;
+  assert.equal(run.code, 0, run.out);
+  assert.ok(existsSync(join(dir, '.lf/state.db')), run.out);
+});
+
+// A fake Anthropic Messages API that counts the requests it is sent.
+async function fakeAnthropic(): Promise<{ url: string; requests: () => number; close: () => void }> {
+  let requests = 0;
+  const reply = JSON.stringify({ record: { Line: { value: 'Welcome, Vireo Robotics', evidence: { item: 0, quote: 'Vireo Robotics' } } } });
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      requests += 1;
+      const events: Array<[string, object]> = [
+        ['message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } }],
+        ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } }],
+        ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+        ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } }],
+        ['message_stop', { type: 'message_stop' }],
+      ];
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}`, requests: () => requests, close: () => server.close() };
+}
+
+const EXTRACTING = [
+  'import { acme_crm } from adapters',
+  'import { acme } from credentials',
+  '',
+  'crm = connect acme_crm using acme',
+  '',
+  'node Welcome: "a welcome for a company" {',
+  '  Line: <text> "one friendly line welcoming the company, by name"',
+  '}',
+  '',
+  'function name_it(company: <crm-[:Company]->>) {',
+  '  write crm-[:Company]-> { Name: extractOne([company.Name], Welcome)?.Line ?? "unnamed" }',
+  '}',
+  '',
+  'listen to crm-[:Company]-> fire name_it',
+  '',
+].join('\n');
+
+test('a secrets entry naming the Anthropic client by its old name is refused, and reaches Anthropic once renamed', async () => {
+  const fake = await fakeAnthropic();
+  try {
+    // A run takes its arrival even when it fails, so each run gets a project of its own.
+    const extracting = (name: string) => {
+      const dir = project();
+      writeFileSync(join(dir, 'movements/named.mvt'), EXTRACTING);
+      appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "${name}"\n  api_key: k\n  base_url: ${fake.url}\n`);
+      return dir;
+    };
+    const refused = await lf(extracting('@lf/anthropic'), ['run', '--event', EVENT]).done;
+    assert.ok(
+      refused.out.includes(
+        'the secrets entry "anthropic" names @lf/anthropic, the name of the built in models part before listen-fire 0.18. It is now models=@builtin/anthropic: change the entry\'s external: to models=@builtin/anthropic (in the environment, LF_SECRET__ANTHROPIC__EXTERNAL=models=@builtin/anthropic). (BUILTIN_NAME_RETIRED)',
+      ),
+      refused.out,
+    );
+    assert.equal(fake.requests(), 0, 'nothing reached Anthropic');
+
+    const run = await lf(extracting('models=@builtin/anthropic'), ['run', '--event', EVENT]).done;
+    assert.equal(run.code, 0, run.out);
+    assert.equal(fake.requests(), 1, run.out);
+  } finally {
+    fake.close();
+  }
+});
+
+test('an environment entry naming the Postgres store by its old name is refused when the store reads its settings', async () => {
+  const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  store: "@builtin/postgres"\n');
+  const listed = await lf(dir, ['runs', 'list'], { env: { LF_SECRET__POSTGRES_STORE__EXTERNAL: '@lf/postgres-store', LF_SECRET__POSTGRES_STORE__URL: 'postgres://127.0.0.1:1/lf' } }).done;
+  assert.notEqual(listed.code, 0, listed.out);
+  assert.ok(listed.out.includes('the secrets entry "postgres_store" names @lf/postgres-store'), listed.out);
+  assert.ok(listed.out.includes('(in the environment, LF_SECRET__POSTGRES_STORE__EXTERNAL=store=@builtin/postgres). (BUILTIN_NAME_RETIRED)'), listed.out);
+});
+
+test('connect of a built in part by its written form writes the entry of its role and name, and never over another module’s entry', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'state'));
+  const secrets = join(dir, '.lf/secrets.yaml');
+  const connected = await lf(dir, ['connect', 'store=@builtin/sqlite', '--yes', '--setting', 'path=state/run.db']).done;
+  assert.equal(connected.code, 0, connected.out);
+  assert.match(readFileSync(secrets, 'utf8'), /\nstore_sqlite:\n {2}module: store=@builtin\/sqlite\n {2}path: state\/run\.db\n/);
+
+  const held = project();
+  mkdirSync(join(held, 'state'));
+  const heldSecrets = join(held, '.lf/secrets.yaml');
+  appendFileSync(heldSecrets, '\nstore_sqlite:\n  module: "@acme/x"\n');
+  const before = readFileSync(heldSecrets);
+  const refused = await lf(held, ['connect', 'store=@builtin/sqlite', '--yes', '--setting', 'path=state/run.db']).done;
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.ok(refused.out.includes('the secrets entry "store_sqlite" belongs to @acme/x; rename it, then run listen-fire connect store=@builtin/sqlite again'), refused.out);
+  assert.deepEqual(readFileSync(heldSecrets), before, 'the secrets file is unchanged');
+  assert.ok(!existsSync(join(held, 'state/run.db')), 'nothing was set up');
+});
+
+test("a project's own secrets module keeps its bare name and is connected by it", async () => {
+  const vault = await serveSecretsModule({ listen: 0, seed: { acme: { external: 'acme_crm', binding: 'legacy', fields: { token: 'dev-acme-token', webhook_secret: 'w' } } } });
+  try {
+    const dir = project();
+    mkdirSync(join(dir, 'externals/acme_vault'));
+    writeFileSync(
+      join(dir, 'externals/acme_vault/lf-external.yaml'),
+      `name: acme_vault\nkind: core\nslot: secrets\nurl: ${vault.url}\nsettings:\n  - { name: vault, label: the vault credentials are kept in }\n`,
+    );
+    appendFileSync(join(dir, 'lf.yaml'), 'core:\n  secrets: acme_vault\n');
+    writeFileSync(join(dir, '.lf/secrets.yaml'), 'acme_vault:\n  module: acme_vault\n  vault: test\n', { mode: 0o600 });
+    const checked = await lf(dir, ['check']).done;
+    assert.equal(checked.code, 0, checked.out);
+    const connected = await lf(dir, ['connect', 'acme_vault', '--yes', '--setting', 'vault=test']).done;
+    assert.equal(connected.code, 0, connected.out);
+    assert.match(connected.out, /acme_vault answered as a secrets module/);
+  } finally {
+    await vault.close();
+  }
+});

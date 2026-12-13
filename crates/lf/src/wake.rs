@@ -91,7 +91,7 @@ pub fn install(wake: Option<Rc<dyn Wake>>) {
 pub fn of_project(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<Rc<dyn Wake>>, String> {
     let Some(module) = &project.core.wake else { return Ok(None) };
     let Some(process) = &module.process else { return Err(format!("{}: listen-fire builds no wake module in", module.name)) };
-    let wake = ProcessWake::start(&module.name, process, &crate::core::settings_of(credentials, module))?;
+    let wake = ProcessWake::start(&module.name, process, &crate::core::settings_of(credentials, module)?)?;
     Ok(Some(Rc::new(wake)))
 }
 

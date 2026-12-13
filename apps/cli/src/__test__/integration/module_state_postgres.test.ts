@@ -143,8 +143,8 @@ async function inThrowawayDatabase(project: Kept, body: (url: URL) => void): Pro
   url.pathname = `/${database}`;
   psql(`create database ${database}`);
   try {
-    appendFileSync(join(project.dir, 'lf.yaml'), 'core:\n  store: "@lf/postgres-store"\n');
-    appendFileSync(join(project.dir, '.lf/secrets.yaml'), `postgres_store:\n  module: "@lf/postgres-store"\n  url: ${url.href}\n`);
+    appendFileSync(join(project.dir, 'lf.yaml'), 'core:\n  store: "@builtin/postgres"\n');
+    appendFileSync(join(project.dir, '.lf/secrets.yaml'), `store_postgres:\n  module: store=@builtin/postgres\n  url: ${url.href}\n`);
     body(url);
   } finally {
     psql(`drop database if exists ${database}`);

@@ -263,7 +263,7 @@ enum Held {
 }
 
 fn held(project: &Project, reference: &str) -> Result<Option<Held>, String> {
-    let core = crate::core::builtin(reference).cloned().or_else(|| crate::externals::core_modules_in(&project.externals_dir).ok()?.into_iter().find(|m| m.name == reference));
+    let core = crate::core::builtin_written(reference).cloned().or_else(|| crate::externals::core_modules_in(&project.externals_dir).ok()?.into_iter().find(|m| m.name == reference));
     match core {
         Some(module) => Ok(Some(Held::Core(module))),
         None => Ok(find_external(project, reference)?.map(Held::External)),

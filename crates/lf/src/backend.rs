@@ -7,8 +7,8 @@
 //! Which one is the store slot's (crate::core): `--store <spec>` names one
 //! outright (a spec that starts `postgres://` or `postgresql://` is a
 //! Postgres connection; anything else is a SQLite file); else the module
-//! lf.yaml's `core: { store: … }` names, by its settings — @lf/sqlite-store
-//! (the default; `.lf/state.db`), @lf/postgres-store (its `url`), or a
+//! lf.yaml's `core: { store: … }` names, by its settings — store=@builtin/sqlite
+//! (the default; `.lf/state.db`), store=@builtin/postgres (its `url`), or a
 //! store module run as a process (crate::store_module).
 //!
 //! Every method blocks until its backend answers, as rusqlite does. The
@@ -76,7 +76,7 @@ impl StoreSpec {
             return StoreSpec::parse(spec, &project.root, team);
         }
         let module = &project.core.store;
-        let settings = core::settings_of(crate::secrets::Secrets::open(project, env)?.credentials(), module);
+        let settings = core::settings_of(crate::secrets::Secrets::open(project, env)?.credentials(), module)?;
         if let Some(process) = &module.process {
             if team.is_some() {
                 return Err(format!("--team names a Postgres store's tenant; {} names its own", module.name));

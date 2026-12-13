@@ -1,4 +1,4 @@
-// The module process list in the Postgres store (@lf/postgres-store's
+// The module process list in the Postgres store (store=@builtin/postgres's
 // lf.module_processes, its fourth migration): written by compare-and-set on
 // its version, one list per tenant.
 

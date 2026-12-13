@@ -1,6 +1,6 @@
-//! The run host's backend over Postgres: the `@lf/postgres-store` core
+//! The run host's backend over Postgres: the `store=@builtin/postgres` core
 //! module. Its tables live in a schema of its own, `lf`, which its setup
-//! creates and migrates (`listen-fire connect @lf/postgres-store`, src/core.rs);
+//! creates and migrates (`listen-fire connect store=@builtin/postgres`, src/core.rs);
 //! nothing of the hosted product's schema is read or written. The tables and
 //! statements keep the hosted backend's shapes and meaning
 //! (lf-platform's apps/api/src/services/movement_engine/run_host_store.ts
@@ -281,7 +281,7 @@ impl PgStore {
             return Ok(());
         }
         Err(StoreError::Backend(format!(
-            "this database's lf schema is {}: set the store up with `listen-fire connect @lf/postgres-store` (it creates and migrates the schema)",
+            "this database's lf schema is {}: set the store up with `listen-fire connect store=@builtin/postgres` (it creates and migrates the schema)",
             if applied == 0 { "missing".to_string() } else { format!("at version {applied}, this listen-fire needs {latest}") }
         )))
     }

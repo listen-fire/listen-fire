@@ -8,7 +8,7 @@
 // answers granted (with a permit to release) or refused (with when to ask
 // again), so a limiter shared by many hosts is just another module filling
 // the slot. Every request carries the limits it is under, so no limiter reads
-// a manifest. The built-in, `@lf/memory-limiter`, keeps them in this process
+// a manifest. The built-in, `limiter=@builtin/memory`, keeps them in this process
 // (`MemoryLimiter`); listen-fire's Rust one is the same (crates/lf/src/limiter.rs).
 
 import { randomUUID } from 'node:crypto';
@@ -216,7 +216,7 @@ export function windowRetryAt(window: readonly WindowCall[], limit: { calls: num
   return undefined;
 }
 
-// ── @lf/memory-limiter ──────────────────────────────────────────────────────
+// ── limiter=@builtin/memory ────────────────────────────────────────────────
 
 /** How soon a call refused for concurrency asks again, if no release wakes
  *  it first (a permit lapsing frees a place with no release). */

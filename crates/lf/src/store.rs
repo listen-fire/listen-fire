@@ -1,6 +1,6 @@
 //! The run host's backend families (movement-engine
 //! `services/run_host/store.ts`) over SQLite, in the state file
-//! `.lf/state.db` (@lf/sqlite-store, the store slot's default). Held to the hosted
+//! `.lf/state.db` (store=@builtin/sqlite, the store slot's default). Held to the hosted
 //! Postgres backend's meaning by the run host's contract suite, which drives
 //! this store through `--contract-store` (crate::contract_store).
 //!
@@ -809,7 +809,7 @@ impl Store {
                 db.execute_batch(&format!("alter table run add column {column} {declared}"))?;
             }
         }
-        // As @lf/postgres-store's migration 13: the leases a sweep's floor reads.
+        // As store=@builtin/postgres's migration 13: the leases a sweep's floor reads.
         db.execute_batch(
             "create index if not exists run_delivery on run (delivery_id);
              create index if not exists run_lease_mark on run (lease_until) where lease_mark is not null;

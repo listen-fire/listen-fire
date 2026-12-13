@@ -5,7 +5,7 @@
 // family's eleven contract cases (movement-engine services/secrets/
 // contract.ts) as a store, and to the slot's own cases (module-runtime
 // `module_wire/conformance.ts`): the list, the lease, whole entries, and the
-// read-only answer. listen-fire's default module (`@lf/file-secrets`) is served and
+// read-only answer. listen-fire's default module (`secrets=@builtin/file`) is served and
 // held the same way, so the runner is held to what it serves.
 
 import { test } from 'node:test';

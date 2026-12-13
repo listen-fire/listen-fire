@@ -4,7 +4,7 @@
 //! `listen-fire upgrade` rewrites it or `listen-fire init` creates the starter. lf.yaml and the
 //! externals folder stay local files.
 //!
-//! The default, `@lf/folder-movements`, is the movements folder lf.yaml names,
+//! The default, `movements=@builtin/folder`, is the movements folder lf.yaml names,
 //! walked in process as it always was (`FolderMovements`). A module listen-fire does
 //! not build in is spoken to over adapter protocol 2 (`ProcessMovements`):
 //!
@@ -218,7 +218,7 @@ pub(crate) fn ordered(mut listed: Vec<Listed>) -> Vec<Listed> {
     listed
 }
 
-// ── @lf/folder-movements ────────────────────────────────────────────────────
+// ── movements=@builtin/folder ──────────────────────────────────────────────
 
 /// The movements folder as the slot's module: every `.mvt` under it, each
 /// folder's entries in sorted order, folders walked depth first.

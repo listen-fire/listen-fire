@@ -368,17 +368,23 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
     let fire_limit = fire_limit_of(file.fire_limit.as_ref(), "lf.yaml")?;
     if file.store.is_some() {
         return Err(format!(
-            "{}: store: run state is kept by the store module now: `core: {{ store: \"@lf/postgres-store\" }}` (or @lf/sqlite-store, the default), set up with `listen-fire connect @lf/postgres-store`",
+            "{}: store: run state is kept by the store module now: `core: {{ store: \"@builtin/postgres\" }}` (or @builtin/sqlite, the default), set up with `listen-fire connect store=@builtin/postgres`",
             path.display()
         ));
     }
     let externals_dir = dir.join(&file.externals);
-    // The externals folder is read only when `core:` names a module listen-fire does not build in.
-    let installed = match file.core.values().all(|name| crate::core::builtin(name).is_some()) {
-        true => Vec::new(),
-        false => crate::externals::core_modules_in(&externals_dir)?,
+    // The externals folder and the lock are read only when `core:` names a module listen-fire does not
+    // build in, so a broken lf.lock fails only a project that needs it.
+    let all_built_in = file.core.iter().all(|(role, name)| crate::core::retired(name).is_some() || crate::core::Slot::of(role).is_some_and(|slot| crate::core::builtin(slot, name).is_some()));
+    let (project_modules, installed) = match all_built_in {
+        true => (Vec::new(), Vec::new()),
+        false => (
+            crate::externals::core_modules_in(&externals_dir)?,
+            crate::installed::installed_modules(&dir).map_err(|refusal| refusal.to_string())?.into_iter().map(|installed| installed.module).collect(),
+        ),
     };
-    let core = crate::core::CoreChoice::of(&file.core, &installed, &path.display().to_string())?;
+    let at = path.display().to_string();
+    let core = crate::core::CoreChoice::of(&file.core, crate::core::Choosing { project_modules: &project_modules, installed: &installed, at: &at })?;
     let language_version = match standing(&file.engine, LANGUAGE_VERSION) {
         Standing::OlderKey if older_key_loads => LANGUAGE_VERSION.to_string(),
         _ => language_version_of_engine(&file.engine)?,
@@ -455,6 +461,21 @@ mod tests {
         assert_eq!(named_core_module(&root, "store"), None);
         fs::write(root.join(PROJECT_FILE), "engine: 0.13.0\n").unwrap();
         assert_eq!(named_core_module(&root, "movements"), None);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn the_lock_is_read_only_when_core_names_a_module_that_is_not_built_in() {
+        let root = std::env::temp_dir().join(format!("lf-core-lock-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("lf.lock"), "not a lock").unwrap();
+        let load = |core: &str| {
+            fs::write(root.join(PROJECT_FILE), format!("engine: {LANGUAGE_VERSION}\ncore:\n{core}")).unwrap();
+            load_pinned(&root, false).map(|project| project.core.store.written())
+        };
+        assert_eq!(load("  store: \"@builtin/postgres\"\n"), Ok("store=@builtin/postgres".to_string()));
+        assert!(load("  store: \"@lf/postgres-store\"\n").unwrap_err().ends_with("(BUILTIN_NAME_RETIRED)"));
+        assert!(load("  limiter: \"@lf/postgres\"\n").unwrap_err().contains("LOCK_"), "a module that is not built in is looked for in the lock");
         fs::remove_dir_all(&root).ok();
     }
 

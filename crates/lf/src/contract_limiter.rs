@@ -1,4 +1,4 @@
-//! `listen-fire --contract-limiter`: listen-fire's built-in limiter (`@lf/memory-limiter`)
+//! `listen-fire --contract-limiter`: listen-fire's built-in limiter (`limiter=@builtin/memory`)
 //! served as a limiter module, the limiter slot's methods
 //! (docs/contracts/limiter-slot.md) as adapter protocol 2 calls over HTTP
 //! (crate::slot_server), so the TypeScript contract suite (movement-engine
@@ -16,7 +16,7 @@ use crate::slot_server::{Listen, Refusal};
 pub const LIMITER_METHODS: &[&str] = &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"];
 
 pub async fn serve(limiter: Arc<dyn Limiter>, listen: Listen) -> Result<(), String> {
-    let manifest = crate::slot_server::manifest("@lf/memory-limiter", "limiter", LIMITER_METHODS);
+    let manifest = crate::slot_server::manifest(crate::core::MEMORY_LIMITER, "limiter", LIMITER_METHODS);
     crate::slot_server::serve(listen, manifest, move |method, params, _settings| answer(&*limiter, method, params)).await
 }
 

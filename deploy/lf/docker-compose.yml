@@ -7,8 +7,8 @@ x-lf: &lf
   environment:
     # sslmode=disable only because this local Postgres has no TLS; a real
     # database URL ends ?sslmode=verify-full.
-    LF_SECRET__POSTGRES_STORE__EXTERNAL: "@lf/postgres-store"
-    LF_SECRET__POSTGRES_STORE__URL: postgres://lf:lf@postgres:5432/lf?sslmode=disable
+    LF_SECRET__STORE_POSTGRES__EXTERNAL: "store=@builtin/postgres"
+    LF_SECRET__STORE_POSTGRES__URL: postgres://lf:lf@postgres:5432/lf?sslmode=disable
   depends_on:
     postgres: { condition: service_healthy }
     setup: { condition: service_completed_successfully }
@@ -23,7 +23,7 @@ services:
     <<: *lf
     depends_on:
       postgres: { condition: service_healthy }
-    command: ["listen-fire", "connect", "@lf/postgres-store"]
+    command: ["listen-fire", "connect", "store=@builtin/postgres"]
   serve:
     <<: *lf
     ports: ["8080:8080"]

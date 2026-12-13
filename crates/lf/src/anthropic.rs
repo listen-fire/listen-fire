@@ -297,7 +297,7 @@ impl Provider {
     /// made as this caller, by any host sharing the limiter, waits it out.
     async fn request_with_backoff(&self, body: &Json) -> Result<Message, RequestError> {
         let credential = credential_id(&self.key.api_key);
-        let caller = Caller { module: crate::core::ANTHROPIC, install: None, credential: Some(&credential), team: "" };
+        let caller = Caller { module: crate::core::ANTHROPIC_LIMIT_KEY, install: None, credential: Some(&credential), team: "" };
         let backoff = self.backoff;
         let mut rate_limits = 1;
         loop {
@@ -846,7 +846,7 @@ pub mod tests {
         assert!(started.elapsed() >= Duration::from_millis(900), "waited {:?}", started.elapsed());
         // The wait was a throttle on the caller's key, not a sleep: it lapsed.
         let credential = credential_id("test-key");
-        let caller = Caller { module: crate::core::ANTHROPIC, install: None, credential: Some(&credential), team: "" };
+        let caller = Caller { module: crate::core::ANTHROPIC_LIMIT_KEY, install: None, credential: Some(&credential), team: "" };
         assert!(matches!(provider.limiter.acquire(&caller.request(&[])), Ok(crate::limiter::Grant::Granted { .. })));
     }
 
@@ -872,7 +872,7 @@ pub mod tests {
 
     fn acquire_as_caller(provider: &Provider) -> crate::limiter::Grant {
         let credential = credential_id("test-key");
-        let caller = Caller { module: crate::core::ANTHROPIC, install: None, credential: Some(&credential), team: "" };
+        let caller = Caller { module: crate::core::ANTHROPIC_LIMIT_KEY, install: None, credential: Some(&credential), team: "" };
         provider.limiter.acquire(&caller.request(&[])).unwrap()
     }
 
@@ -902,7 +902,7 @@ pub mod tests {
         let provider = quick(url);
         let options = options(None, "claude-sonnet-5");
         let (mine, other) = (credential_id("test-key"), credential_id("another-key"));
-        let acquire = |credential: &str| provider.limiter.acquire(&Caller { module: crate::core::ANTHROPIC, install: None, credential: Some(credential), team: "" }.request(&[]));
+        let acquire = |credential: &str| provider.limiter.acquire(&Caller { module: crate::core::ANTHROPIC_LIMIT_KEY, install: None, credential: Some(credential), team: "" }.request(&[]));
         let probe = async {
             while seen.load(Ordering::SeqCst) == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -914,7 +914,7 @@ pub mod tests {
         assert!(matches!(throttled, Ok(crate::limiter::Grant::Refused { .. })));
         assert!(matches!(unaffected, Ok(crate::limiter::Grant::Granted { .. })));
         assert_eq!(reply.unwrap().text, "ok");
-        let throttle_key = Caller { module: crate::core::ANTHROPIC, install: None, credential: Some(&mine), team: "" }.throttle_key();
+        let throttle_key = Caller { module: crate::core::ANTHROPIC_LIMIT_KEY, install: None, credential: Some(&mine), team: "" }.throttle_key();
         assert!(!throttle_key.contains("test-key") && throttle_key.contains("sha256:"), "{throttle_key}");
     }
 
@@ -924,7 +924,7 @@ pub mod tests {
         let mut provider = quick(url);
         provider.backoff.rate_limit_wait = Duration::from_millis(600);
         let credential = credential_id("test-key");
-        let caller = Caller { module: crate::core::ANTHROPIC, install: None, credential: Some(&credential), team: "" };
+        let caller = Caller { module: crate::core::ANTHROPIC_LIMIT_KEY, install: None, credential: Some(&credential), team: "" };
         let started = std::time::Instant::now();
         let options = options(None, "claude-sonnet-5");
         let probe = async {

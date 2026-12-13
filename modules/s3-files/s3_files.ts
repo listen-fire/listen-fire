@@ -1,5 +1,5 @@
 // @lf/s3-files: the files slot (docs/contracts/files-slot.md) over an S3
-// interface bucket, with the meaning of listen-fire's own @lf/local-files: a put makes
+// interface bucket, with the meaning of listen-fire's own files=@builtin/local: a put makes
 // a new document, only the tenant that put it owns it, and opening what was
 // never stored is refused.
 

@@ -1,5 +1,5 @@
 // A model call through the real `listen-fire` binary: the provider key and endpoint
-// come from the secrets file's `@lf/anthropic` credential, the request reaches a
+// come from the secrets file's `models=@builtin/anthropic` entry, the request reaches a
 // fake Anthropic Messages API, and the model's answer lands in the external's
 // write.
 
@@ -85,7 +85,7 @@ test('listen-fire run: an extraction calls Anthropic on the secrets key and its 
     const dir = project();
     appendFileSync(
       join(dir, '.lf/secrets.yaml'),
-      `\nanthropic:\n  external: "@lf/anthropic"\n  api_key: test-key\n  base_url: ${fake.url}\n`,
+      `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`,
     );
     writeFileSync(
       join(dir, 'movements/named.mvt'),
@@ -148,7 +148,7 @@ test('listen-fire run: a call the run cannot afford is refused before it is made
   const fake = await fakeAnthropic();
   try {
     const dir = project();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "@lf/anthropic"\n  api_key: test-key\n  base_url: ${fake.url}\n`);
+    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`);
     appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.000001\n');
     writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
     const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
@@ -167,7 +167,7 @@ test('listen-fire run: lf.yaml maxRunCostUsd pauses a run at its cap; listen-fir
   const fake = await fakeAnthropic(100_000);
   try {
     const dir = project();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "@lf/anthropic"\n  api_key: test-key\n  base_url: ${fake.url}\n`);
+    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`);
     appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.01\n');
     writeFileSync(
       join(dir, 'movements/named.mvt'),
@@ -261,7 +261,7 @@ test('listen-fire run: a plugin module asks the host for a model call through th
   const fake = await fakeAnthropic(8, ANSWER);
   try {
     const dir = project();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "@lf/anthropic"\n  api_key: test-key\n  base_url: ${fake.url}\n`);
+    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`);
     mkdirSync(join(dir, 'externals/greeter'));
     writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\n');
     writeFileSync(

@@ -2,7 +2,7 @@
 // (movements_module/serve.ts) spoken to directly, and through listen-fire's own client
 // of it (`listen-fire --contract-movements-slot`, the project's movements slot), so
 // listen-fire's side of the wire is held to the meaning the module is. listen-fire's default
-// module (`@lf/folder-movements`) is served and held the same way, so the
+// module (`movements=@builtin/folder`) is served and held the same way, so the
 // runner is held to what it serves. The read-only cases run against a module
 // that refuses every write, directly and through listen-fire's client of it. A fourth
 // bridge is a module that answers every watch at once, so no case assumes a

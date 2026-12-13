@@ -89,20 +89,20 @@ test('listen-fire connect, listen-fire credential add and listen-fire credential
   });
   try {
     const dir = project(vault, { credentials: STATIC });
-    const connected = await lf(dir, ['connect', '@lf/anthropic'], { answers: ['sk-test-key', ''] }).done;
+    const connected = await lf(dir, ['connect', 'models=@builtin/anthropic'], { answers: ['sk-test-key', ''] }).done;
     assert.equal(connected.code, 0, connected.out);
-    assert.match(connected.out, /its settings are "anthropic" in the secrets module acme_vault/);
+    assert.match(connected.out, /its settings are "models_anthropic" in the secrets module acme_vault/);
     const added = await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'ada'], { answers: ['ada-key', ''] }).done;
     assert.equal(added.code, 0, added.out);
     const deleted = await lf(dir, ['credential', 'delete', 'bob']).done;
     assert.equal(deleted.code, 0, deleted.out);
     const held = await vault.held();
-    assert.deepEqual(held.anthropic, { external: '@lf/anthropic', binding: 'install', fields: { api_key: 'sk-test-key' } });
+    assert.deepEqual(held.models_anthropic, { external: 'models=@builtin/anthropic', binding: 'install', fields: { api_key: 'sk-test-key' } });
     const { lf_state_id: stateId, ...adaFields } = held.ada?.fields ?? {};
     assert.match(String(stateId), /^[0-9a-f-]{36}$/);
     assert.deepEqual({ ...held.ada, fields: adaFields }, { external: 'acme_crm', binding: { credential: 'acme_key' }, fields: { api_key: 'ada-key' } });
     assert.equal(held.bob, undefined);
-    assert.ok(vault.calls.includes('secrets.lock anthropic') && vault.calls.includes('secrets.unlock anthropic'), vault.calls.join('\n'));
+    assert.ok(vault.calls.includes('secrets.lock models_anthropic') && vault.calls.includes('secrets.unlock models_anthropic'), vault.calls.join('\n'));
     assert.deepEqual(vault.leased(), []);
     assert.equal(readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8'), LOCAL, 'nothing is written beside the module');
   } finally {
@@ -226,7 +226,7 @@ test('a read-only secrets module makes listen-fire connect, listen-fire credenti
     const dir = project(vault, { credentials: STATIC });
     const before = await vault.held();
     const refused = [
-      await lf(dir, ['connect', '@lf/anthropic'], { answers: ['sk-test-key', ''] }).done,
+      await lf(dir, ['connect', 'models=@builtin/anthropic'], { answers: ['sk-test-key', ''] }).done,
       await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'ada'], { answers: ['ada-key', ''] }).done,
       await lf(dir, ['credential', 'update', 'bob'], { answers: ['new-key', ''] }).done,
       await lf(dir, ['credential', 'delete', 'bob']).done,

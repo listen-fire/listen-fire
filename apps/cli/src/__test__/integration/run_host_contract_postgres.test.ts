@@ -1,5 +1,5 @@
 // The run host's contract suite (packages/movement-engine/services/run_host/
-// contract.ts) against the Rust listen-fire's Postgres store (@lf/postgres-store, in its
+// contract.ts) against the Rust listen-fire's Postgres store (store=@builtin/postgres, in its
 // own `lf` schema), driven over its stdio JSON-RPC bridge
 // (`listen-fire --contract-store postgres://… --team <uuid>`) by
 // `RpcStoreBackend`: the same cases the hosted Postgres backend and both

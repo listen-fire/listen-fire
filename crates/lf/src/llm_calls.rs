@@ -99,7 +99,7 @@ async fn serve_guarded(label: &str, args: &Json, credentials: &Credentials, guar
         }
         // The engine decides what its rules can before it asks; a question
         // only a judge can answer goes to the judge slot's module. listen-fire's
-        // built-in one (@lf/judge, crate::core) declines and says why, the
+        // built-in one (judge=@builtin/none, crate::core) declines and says why, the
         // answer a hosted run gives when its judge call fails.
         "llm.arbitrateEntities" if crate::remote_slots::judge().is_some() => {
             let judge = crate::remote_slots::judge().expect("checked above");
@@ -107,7 +107,7 @@ async fn serve_guarded(label: &str, args: &Json, credentials: &Credentials, guar
         }
         "llm.arbitrateEntities" => Ok(Js::Obj(obj! {
             "index" => Js::Null,
-            "judgeUnavailable" => Js::str("listen-fire's judge (@lf/judge) declines every question yet: an ambiguous match creates a new record"),
+            "judgeUnavailable" => Js::str("listen-fire's judge (judge=@builtin/none) declines every question yet: an ambiguous match creates a new record"),
             "cost" => Js::Arr(Vec::new()),
         })),
         other => Err(Failed::Fault(format!("the host has no route for {other}"))),
@@ -603,7 +603,7 @@ mod tests {
     fn credentials(base_url: &str) -> Credentials {
         vec![Credential {
             name: "anthropic".into(),
-            external: "@lf/anthropic".into(),
+            external: "models=@builtin/anthropic".into(),
             binding: Binding::Legacy,
             fields: [("api_key".to_string(), "k".to_string()), ("base_url".to_string(), base_url.to_string())].into_iter().collect(),
             origin: Origin::default(),

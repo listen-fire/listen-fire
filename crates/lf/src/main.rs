@@ -43,7 +43,7 @@
 //!
 //! `run`, `resume`, `runs`, `drain`, `serve` and `cancel` keep run
 //! state in the store slot's module (lf.yaml `core: { store: … }`, src/core.rs):
-//! @lf/sqlite-store, `.lf/state.db` by default, or @lf/postgres-store, its own
+//! store=@builtin/sqlite, `.lf/state.db` by default, or store=@builtin/postgres, its own
 //! `lf` schema; `--store <spec>` names a SQLite file or `postgres://…` outright.
 //!   listen-fire --project-schema                 one schema projection, stdin to stdout (a parity probe)
 //!
@@ -299,7 +299,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   --doors-only  (serve) only the doors, for compute billed by the request: nothing drains in this process, `/hooks/…` queues its events (answering 202 with the rows queued) instead of running them in the request; workers (`listen-fire drain`) run the work, started by the wake slot's module or a schedule. Also LF_DOORS_ONLY=1
   LF_LOG=debug  also say the lines that explain why something ran nothing when nothing went wrong (an arrival a listen's WHERE refuses); unset, they stay unsaid
   cancel    cancel a run: settled failed now, or at its next statement if another listen-fire is stepping it
-  --store   where run state is kept: a SQLite file or a Postgres database (set up by `listen-fire connect @lf/postgres-store`), instead of lf.yaml's `core: { store: … }`
+  --store   where run state is kept: a SQLite file or a Postgres database (set up by `listen-fire connect store=@builtin/postgres`), instead of lf.yaml's `core: { store: … }`
   --team    the tenant (a uuid) of a Postgres store's rows
   --start-timeout  seconds a started external has to print `listening <port>` (default 30, or lf.yaml's `startTimeout`)
   --contract-store  serve the run host's backend as a store module, adapter protocol 2 over HTTP on --listen (unix:<path> or a port; default a fresh socket)

@@ -408,7 +408,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     if !matches!(role, Role::Command) {
         crate::records_door::note_release(&*store, &iso(0))?;
     }
-    // The files slot's module: @lf/local-files (crate::core), or one reached over the wire.
+    // The files slot's module: files=@builtin/local (crate::core), or one reached over the wire.
     let documents = Documents::with_module(&project.lf_dir, crate::remote_slots::files(&project, credentials)?);
     // The slots' modules the role starts now, with the externals: a
     // worker's every one, a door's the ones a door calls.

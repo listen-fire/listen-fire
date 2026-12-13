@@ -5,7 +5,7 @@
 //! token, and changes whole entries for `listen-fire connect`, `listen-fire credential` and a
 //! webhook's registration. Token refresh stays in listen-fire; a module only stores.
 //!
-//! The default, `@lf/file-secrets`, is listen-fire's secrets file (plain or SOPS) and
+//! The default, `secrets=@builtin/file`, is listen-fire's secrets file (plain or SOPS) and
 //! its lock file, in process (`FileSecretsModule`). A module listen-fire does not build
 //! in is spoken to over adapter protocol 2 (`ProcessSecrets`):
 //!
@@ -179,7 +179,7 @@ pub trait SecretsStore: SecretsBackend {
     fn delete<'a>(&'a self, reference: &'a str) -> LocalFuture<'a, Result<(), EntryError>>;
 }
 
-// ── @lf/file-secrets ────────────────────────────────────────────────────────
+// ── secrets=@builtin/file ──────────────────────────────────────────────────
 
 /// listen-fire's secrets file as the slot's module: the first of `LF_SECRETS_FILE`,
 /// `<project>/.lf/secrets.yaml`, `~/.config/lf/secrets.yaml` that exists
@@ -609,7 +609,7 @@ pub fn of_project(project: &Project, env: &[(String, String)]) -> Result<Rc<dyn 
 /// The bootstrap rule: a secrets module's own settings come from the
 /// environment and the secrets file, never from the module.
 pub fn module_settings(project: &Project, env: &[(String, String)], module: &CoreModule) -> Result<BTreeMap<String, String>, String> {
-    Ok(crate::core::settings_of(&local_credentials(project, env)?, module))
+    crate::core::settings_of(&local_credentials(project, env)?, module)
 }
 
 fn local_credentials(project: &Project, env: &[(String, String)]) -> Result<Credentials, String> {
@@ -632,7 +632,7 @@ pub(crate) fn refuse_unbootstrapped_module(project: &Project, env: &[(String, St
     if !needs || install_of(&local_credentials(project, env)?, &module.name).is_some() {
         return Ok(());
     }
-    let entry = crate::connect::core_entry_name(&module.name).to_uppercase();
+    let entry = crate::connect::core_entry_name(module).to_uppercase();
     Err(format!(
         "core.{slot}: {name}: the {slot} module's own settings come from {ENV_PREFIX}… or the secrets file, not from {not_from}; neither holds {name}'s install (run `listen-fire connect {name}` before naming it in lf.yaml, or set {ENV_PREFIX}{entry}__EXTERNAL={name} and its settings as {ENV_PREFIX}{entry}__<SETTING>)",
         slot = module.slot.name(),

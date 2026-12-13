@@ -10,7 +10,7 @@
 //! answers granted (with a permit to release) or refused (with when to ask
 //! again), so a limiter shared by many hosts is just another module filling
 //! the slot. Every request carries the limits it is under, so no limiter
-//! reads a manifest. listen-fire's built-in, `@lf/memory-limiter`, keeps them in
+//! reads a manifest. listen-fire's built-in, `limiter=@builtin/memory`, keeps them in
 //! process (MemoryLimiter); a process module is crate::limiter_module.
 
 use std::collections::{HashMap, VecDeque};
@@ -366,14 +366,14 @@ pub fn of_project(project: &crate::project::Project, credentials: &crate::secret
     let module = &project.core.limiter;
     match &module.process {
         Some(process) => {
-            let settings = crate::core::settings_of(credentials, module);
+            let settings = crate::core::settings_of(credentials, module)?;
             Ok(Arc::new(crate::limiter_module::ProcessLimiter::reach(&module.name, process, &settings)?))
         }
         None => Ok(Arc::new(MemoryLimiter::default())),
     }
 }
 
-// ── @lf/memory-limiter ──────────────────────────────────────────────────────
+// ── limiter=@builtin/memory ────────────────────────────────────────────────
 
 /// How soon a call refused for concurrency asks again, if no release wakes
 /// it first (a permit lapsing frees a slot with no release).

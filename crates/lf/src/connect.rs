@@ -168,7 +168,8 @@ pub fn bundled_packages() -> Vec<BundledModule> {
             let package = Js::parse(&std::fs::read(e.path().join("package.json")).ok()?).ok()?;
             let description = package.get("description")?.as_str()?;
             let first = description.split_once(". ").map_or(description, |(first, _)| first).trim_end_matches('.');
-            (crate::core::builtin(&reference).is_none()).then(|| BundledModule { reference, description: first.to_string() })
+            // The bundled TypeScript twin of a built in part (modules/anthropic) is no module `connect` installs.
+            (crate::core::retired(&reference).is_none()).then(|| BundledModule { reference, description: first.to_string() })
         })
         .collect();
     modules.sort_by(|a, b| a.reference.cmp(&b.reference));
@@ -358,7 +359,7 @@ impl<'p> Interview<'p> {
 
 pub async fn connect_module(project: &Project, reference: &str, prompter: &mut Prompter, options: &ConnectOptions<'_>) -> Result<(), EntryError> {
     let mut interview = Interview::new(prompter, options.yes);
-    if let Some(module) = crate::core::builtin(reference) {
+    if let Some(module) = crate::core::builtin_written(reference) {
         return connect_core(project, module, &mut interview, options).await;
     }
     if let Some(module) = crate::externals::core_modules_in(&project.externals_dir)?.into_iter().find(|m| m.name == reference) {
@@ -647,20 +648,29 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         _ => Secrets::open(project, &env)?,
     };
     let credentials = secrets.credentials();
-    let existing = install_of(credentials, &module.name);
+    let written = module.written();
+    let existing = install_of(credentials, &written);
+    // An entry under a built in part's old name is refused rather than left beside a new one.
+    let settings = crate::core::settings_of(credentials, module)?;
     // Settings the environment supplies (a deployed listen-fire) are not listen-fire's to
     // write: the setup alone runs, over them.
     if let Some(existing) = existing
         && (existing.origin.slot_ref.is_none() || !existing.origin.env_fields.is_empty())
     {
-        let settings = crate::core::settings_of(credentials, module);
         for line in crate::core::set_up(project, module, &settings)? {
             interview.prompter.print(&line);
         }
-        interview.prompter.print(&format!("{} is set up; its settings (\"{}\") come from the environment", module.name, existing.name));
+        interview.prompter.print(&format!("{written} is set up; its settings (\"{}\") come from the environment", existing.name));
         return Ok(());
     }
-    options.given.unknown_settings(&module.name, module.settings.iter().map(|s| s.name.as_ref()))?;
+    let install_name = match existing {
+        Some(existing) => existing.name.clone(),
+        None => core_entry_name(module),
+    };
+    if let Some(other) = credentials.iter().find(|c| c.name == install_name && c.external != written) {
+        return Err(format!("the secrets entry \"{install_name}\" belongs to {}; rename it, then run listen-fire connect {written} again", other.external).into());
+    }
+    options.given.unknown_settings(&written, module.settings.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
     for setting in module.settings.iter() {
         let label = if setting.label.is_empty() { &setting.name } else { &setting.label };
@@ -676,7 +686,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
             fields.push((setting.name.to_string(), answer));
         }
     }
-    interview.finish(&module.name)?;
+    interview.finish(&written)?;
     let settings = fields.iter().cloned().collect();
     for line in crate::core::set_up(project, module, &settings)? {
         interview.prompter.print(&line);
@@ -684,16 +694,12 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     // Nothing to keep (a module with no settings, or every one left at its
     // default) and no entry to change: the secrets file is not touched.
     if fields.is_empty() && existing.is_none() {
-        interview.prompter.print(&format!("connected {}: it has no settings to keep", module.name));
+        interview.prompter.print(&format!("connected {written}: it has no settings to keep"));
         return Ok(());
     }
-    let install_name = match existing {
-        Some(existing) => existing.name.clone(),
-        None => core_entry_name(&module.name),
-    };
-    let content = entry_content(&module.name, &Binding::Install, &fields);
+    let content = entry_content(&written, &Binding::Install, &fields);
     secrets.store().replace(&install_name, &|_| Ok(content.clone())).await?;
-    interview.prompter.print(&format!("connected {}: its settings are \"{install_name}\" in {}", module.name, secrets.store().label()));
+    interview.prompter.print(&format!("connected {written}: its settings are \"{install_name}\" in {}", secrets.store().label()));
     let filling = match module.slot {
         crate::core::Slot::Store => Some(&project.core.store),
         crate::core::Slot::Models => Some(&project.core.models),
@@ -712,11 +718,11 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     Ok(())
 }
 
-/// The entry a core module's settings are kept under: its package name
-/// without the scope (`@lf/postgres-store` → `postgres_store`), so
-/// `LF_SECRET__POSTGRES_STORE__URL` reaches it.
-pub fn core_entry_name(module: &str) -> String {
-    external_name_of(module)
+/// The entry a core module's settings are kept under: a built in part's role
+/// and name (`store=@builtin/postgres` → `store_postgres`), so
+/// `LF_SECRET__STORE_POSTGRES__URL` reaches it; a project's own module's bare name.
+pub fn core_entry_name(module: &crate::core::CoreModule) -> String {
+    external_name_of(&module.written())
 }
 
 /// Install `reference`: a module package the project has, else a module run
@@ -801,6 +807,15 @@ mod tests {
         assert_eq!(external_name_of("@acme/hubspot"), "hubspot");
         assert_eq!(external_name_of("@lf/google-sheets"), "google_sheets");
         assert_eq!(external_name_of("./mods/crm/"), "crm");
+    }
+
+    #[test]
+    fn a_built_in_parts_entry_is_named_by_its_role_and_name_and_a_projects_own_module_by_its_bare_name() {
+        use crate::core::{builtin, CoreModule, ProcessModule, Slot, POSTGRES_STORE};
+        assert_eq!(core_entry_name(builtin(Slot::Store, POSTGRES_STORE).unwrap()), "store_postgres");
+        let process = ProcessModule { dir: "/p/externals/acme_vault".into(), command: vec![], env: Default::default(), url: None, auth_field: None };
+        let vault = CoreModule { name: "acme_vault".into(), slot: Slot::Secrets, settings: Vec::new().into(), process: Some(process) };
+        assert_eq!(core_entry_name(&vault), "acme_vault");
     }
 
     #[test]

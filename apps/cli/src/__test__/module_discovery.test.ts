@@ -204,18 +204,18 @@ test('listen-fire connect --yes that lacks an answer fails at once naming the fl
 
 test('listen-fire connect takes a module setting as --setting, names the one it lacks, and refuses one the module does not have', () => {
   const dir = freshProject();
-  const missing = lfSync(dir, 'connect', '@lf/anthropic', '--yes');
+  const missing = lfSync(dir, 'connect', 'models=@builtin/anthropic', '--yes');
   assert.equal(missing.code, 1, missing.out);
   assert.match(missing.out, /needs `--setting api_key=<value>` \(nothing was written\)/);
   assert.deepEqual(secrets(dir), {});
 
-  const unknown = lfSync(dir, 'connect', '@lf/anthropic', '--yes', '--setting', 'api_key=sk-test', '--setting', 'nope=1');
+  const unknown = lfSync(dir, 'connect', 'models=@builtin/anthropic', '--yes', '--setting', 'api_key=sk-test', '--setting', 'nope=1');
   assert.equal(unknown.code, 1, unknown.out);
-  assert.match(unknown.out, /--setting nope: @lf\/anthropic has no such setting \(it has: api_key, base_url\)/);
+  assert.match(unknown.out, /--setting nope: models=@builtin\/anthropic has no such setting \(it has: api_key, base_url\)/);
 
-  const given = lfSync(dir, 'connect', '@lf/anthropic', '--yes', '--setting', 'api_key=sk-test');
+  const given = lfSync(dir, 'connect', 'models=@builtin/anthropic', '--yes', '--setting', 'api_key=sk-test');
   assert.equal(given.code, 0, given.out);
-  assert.equal(secrets(dir).anthropic?.api_key, 'sk-test');
+  assert.equal(secrets(dir).models_anthropic?.api_key, 'sk-test');
 });
 
 test('listen-fire connect without --yes whose input ends names the flag that would have answered', () => {

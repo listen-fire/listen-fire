@@ -61,7 +61,7 @@ test('listen-fire serve: an extraction over a Gmail PDF attachment reads the PDF
   const anthropic = await echoingAnthropic();
   try {
     const { dir } = await gmailProject(fake, 'gmail');
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "@lf/anthropic"\n  api_key: test-key\n  base_url: ${anthropic.url}\n`);
+    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${anthropic.url}\n`);
     writeFileSync(join(dir, 'movements/hello.mvt'), INVOICE);
     // Polled every second rather than the edge's minute, so the run comes soon.
     appendFileSync(join(dir, 'lf.yaml'), '\npollEvery:\n  henry_mail: 1s\n');

@@ -2,7 +2,7 @@
 //! secrets module, its methods (docs/contracts/secrets-slot.md) as adapter
 //! protocol 2 calls over HTTP (crate::slot_server), each passed on through
 //! listen-fire's own client of the module (crate::secrets_slot), or its in-process
-//! default, `@lf/file-secrets`. The conformance cases (module-runtime
+//! default, `secrets=@builtin/file`. The conformance cases (module-runtime
 //! `module_wire/conformance.ts` `secretsSlotCases`, and the family's
 //! `secretsContractCases` through `SecretsSlotBackend`) then hold listen-fire's side of
 //! the wire to the same meaning they hold the module to. The settings a

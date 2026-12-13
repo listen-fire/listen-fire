@@ -5,11 +5,11 @@
 //! language-neutral conformance suites (engine-contracts `slots/`) hold them
 //! to the meaning a third-party module filling the slot is held to.
 //!
-//! - models (`@lf/anthropic`): its settings ride on each request
+//! - models (`models=@builtin/anthropic`): its settings ride on each request
 //!   (`api_key`, `base_url`), as they would for any module; it publishes
 //!   its prices (`models.prices`).
-//! - judge (`@lf/judge`): declines every question, saying why.
-//! - files (`@lf/local-files`): a fresh folder of its own.
+//! - judge (`judge=@builtin/none`): declines every question, saying why.
+//! - files (`files=@builtin/local`): a fresh folder of its own.
 
 use crate::documents::Documents;
 use crate::json::Js;
@@ -38,7 +38,7 @@ pub async fn serve_models(listen: Listen) -> Result<(), String> {
         };
         let credentials = vec![Credential {
             name: "anthropic".into(),
-            external: crate::core::ANTHROPIC.into(),
+            external: crate::core::builtin(crate::core::Slot::Models, crate::core::ANTHROPIC).expect("the Anthropic client is built in").written(),
             binding: Binding::Legacy,
             fields,
             origin: Origin::default(),
@@ -63,7 +63,7 @@ pub async fn serve_judge(listen: Listen) -> Result<(), String> {
             }
             Ok(Js::from(obj! {
                 "index" => Js::Null,
-                "judgeUnavailable" => Js::str("listen-fire's judge (@lf/judge) declines every question yet: an ambiguous match creates a new record"),
+                "judgeUnavailable" => Js::str("listen-fire's judge (judge=@builtin/none) declines every question yet: an ambiguous match creates a new record"),
                 "cost" => Js::Arr(Vec::new()),
             }))
         }

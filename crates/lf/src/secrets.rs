@@ -1,5 +1,5 @@
 //! Secrets, read in order: what the secrets slot's module holds (by default
-//! @lf/file-secrets, the file: `LF_SECRETS_FILE`, else
+//! secrets=@builtin/file, the file: `LF_SECRETS_FILE`, else
 //! `<project>/.lf/secrets.yaml`, else `~/.config/lf/secrets.yaml`; a SOPS
 //! file is read with `sops -d`; src/secrets_slot.rs), then the environment
 //! field by field (`LF_SECRET__<CREDENTIAL>__<FIELD>`).

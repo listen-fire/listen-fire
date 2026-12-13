@@ -189,7 +189,7 @@ pub fn warn_unpriced_once(key: &str) {
 // ── The provider key ────────────────────────────────────────────────────────
 
 /// The Anthropic key and endpoint: the settings of the models slot's
-/// module, @lf/anthropic (`listen-fire connect @lf/anthropic`).
+/// module, models=@builtin/anthropic (`listen-fire connect models=@builtin/anthropic`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderKey {
     pub api_key: String,
@@ -198,13 +198,13 @@ pub struct ProviderKey {
 }
 
 pub fn provider_key(credentials: &Credentials) -> Result<ProviderKey, String> {
-    let module = crate::core::builtin(crate::core::ANTHROPIC).expect("@lf/anthropic is built in");
-    let settings = crate::core::settings_of(credentials, module);
+    let module = crate::core::builtin(crate::core::Slot::Models, crate::core::ANTHROPIC).expect("the Anthropic client is built in");
+    let settings = crate::core::settings_of(credentials, module)?;
     match settings.get("api_key") {
         Some(api_key) => Ok(ProviderKey { api_key: api_key.clone(), base_url: settings.get("base_url").cloned() }),
         None => Err(format!(
             "a model call needs a provider key: run `listen-fire connect {}`",
-            module.name
+            module.written()
         )),
     }
 }

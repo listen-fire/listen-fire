@@ -18,7 +18,7 @@ use crate::slot_server::{Listen, Refusal};
 
 pub async fn serve(module: &CoreModule, credentials: &Credentials, listen: Listen) -> Result<(), String> {
     let process = module.process.as_ref().ok_or_else(|| format!("{} is not a module listen-fire starts or reaches", module.name))?;
-    let client = SlotClient::start("ocr", &module.name, process, &crate::core::settings_of(credentials, module))?;
+    let client = SlotClient::start("ocr", &module.name, process, &crate::core::settings_of(credentials, module)?)?;
     let ocr = Arc::new(OcrModule::new(Arc::new(client)));
     let listed = ocr.client.call_async("manifest", Obj::new()).await?;
     let publishes = listed.get("methods").and_then(Js::as_array).is_some_and(|methods| methods.iter().any(|m| m.as_str() == Some(PRICES_METHOD)));

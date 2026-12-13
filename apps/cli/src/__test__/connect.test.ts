@@ -497,10 +497,10 @@ test('listen-fire credential refuses to write a credential from the environment,
   assert.match(taken.out, /already a credential "envy"/);
 });
 
-test('listen-fire connect of a core module with no settings (@lf/judge, @lf/local-files) writes no secrets entry', () => {
+test('listen-fire connect of a built in part with no settings (judge=@builtin/none, files=@builtin/local) writes no secrets entry', () => {
   const dir = project(STATIC, 'acme:\n  external: acme_crm\n  token: t\n');
   const before = readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8');
-  for (const module of ['@lf/judge', '@lf/local-files']) {
+  for (const module of ['judge=@builtin/none', 'files=@builtin/local']) {
     const [command, args] = lfCommand(['connect', module]);
     const run = spawnSync(command, args, { cwd: dir, encoding: 'utf8', input: '', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
     assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);

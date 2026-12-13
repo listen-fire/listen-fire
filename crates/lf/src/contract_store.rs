@@ -42,7 +42,7 @@ pub const STORE_METHODS: &[&str] = &[
 
 pub async fn serve(spec: &StoreSpec, listen: Listen) -> Result<(), String> {
     // The bridge stands in for a set-up store: a Postgres one's setup
-    // (`listen-fire connect @lf/postgres-store`) is run first.
+    // (`listen-fire connect store=@builtin/postgres`) is run first.
     #[cfg(feature = "postgres")]
     if let StoreSpec::Postgres { url, .. } = spec {
         crate::pg_store::PgStore::migrate(url).map_err(|e| format!("{}: {e}", spec.display()))?;
