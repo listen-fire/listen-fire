@@ -200,6 +200,12 @@ fn a_listen_s_hop_is_fetched_by_nothing_and_not_warned() {
     assert_eq!(filtered_here(found), NOT_WARNED);
 }
 
+#[test]
+fn a_wait_reads_nothing_and_is_not_warned() {
+    assert_eq!(filter_here("  x = await new ops-[v:Vendors WHERE v.Vendor == \"x\"]->\n", LIMIT_2000), NOT_WARNED);
+    assert_eq!(filter_here("  x = await ops-[v:Vendors WHERE v.Vendor == \"x\"]->\n", LIMIT_2000), NOT_WARNED);
+}
+
 /// An ORDER BY a field `Vendors` does not hand its records over in: a LIMIT
 /// with no ORDER BY over an unordered collection is refused on its own
 /// account (`MOV_LIMIT_NEEDS_ORDER`).

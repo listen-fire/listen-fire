@@ -1115,7 +1115,8 @@ pub fn observe_hop(typing: &mut Typing, from: Option<&Position>, step: &EdgeStep
     if !split_hop_where(typing, from, step, target_schema.as_ref()) {
         return;
     }
-    if fetched && !typing.address {
+    // A wait reads nothing of a system's root: the engine waits off a record.
+    if fetched && !typing.address && !typing.awaited {
         report_filter_here(typing, from, step, target_schema.as_ref());
     }
     let Some(capability) = edge_capability_for(from, edge) else { return };
