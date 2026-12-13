@@ -76,6 +76,11 @@ export const SLACK_MESSAGE_THREAD_EDGE_NAMES = {
 } as const;
 export const SLACK_MESSAGE_CHANNEL_EDGE_NAME = 'Channel';
 
+/** A company's workspace holds about a thousand channels and a thousand
+ *  members: small enough that a WHERE applied by listen-fire over either is
+ *  not warned. */
+const TYPICAL_WORKSPACE = 1_000;
+
 export function readGraphEntryPoints(): SchemaEntryPoint[] {
   return [
     {
@@ -84,6 +89,7 @@ export function readGraphEntryPoints(): SchemaEntryPoint[] {
       collectionName: SLACK_CHANNELS_COLLECTION,
       writable: false,
       readable: true,
+      expectedRecords: TYPICAL_WORKSPACE,
     },
     {
       typeId: SLACK_USER_TYPE_ID,
@@ -91,6 +97,7 @@ export function readGraphEntryPoints(): SchemaEntryPoint[] {
       collectionName: SLACK_USERS_COLLECTION,
       writable: false,
       readable: true,
+      expectedRecords: TYPICAL_WORKSPACE,
     },
   ];
 }

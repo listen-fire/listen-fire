@@ -14,7 +14,7 @@
 //! - MOV_FILTER_NOT_TAKEN (filter_split's)
 //! - MOV_HEAD_NOT_A_POSITION
 //! - MOV_HOP_CONFIG_UNREAD
-//! - MOV_HOP_FILTER_ENGINE
+//! - MOV_HOP_FILTER_ENGINE (written from hop_read's record)
 //! - MOV_HOP_FILTER_RESIDUAL
 //! - MOV_HOP_FILTER_UNSUPPORTED
 //! - MOV_HOP_LIMIT_UNSUPPORTED
@@ -1115,10 +1115,14 @@ pub fn observe_hop(typing: &mut Typing, from: Option<&Position>, step: &EdgeStep
     if !split_hop_where(typing, from, step, target_schema.as_ref()) {
         return;
     }
+    // A wait reads nothing of a system's root: the engine waits off a record.
+    if fetched && !typing.address && !typing.awaited {
+        report_filter_here(typing, from, step, target_schema.as_ref());
+    }
     let Some(capability) = edge_capability_for(from, edge) else { return };
     let root = matches!(from, Position::Meta { .. });
     if let Some(filter) = step.expression_filter.as_deref().filter(|_| fetched) {
-        gate_filter(typing, &capability, filter, step, target_schema.as_ref(), root);
+        gate_filter(typing, &capability, filter, step, target_schema.as_ref());
     }
     if let Some(order_by) = step.cardinality.as_ref().and_then(|c| c.order_by.as_deref()) {
         let direction = step.cardinality.as_ref().and_then(|c| c.order_direction).unwrap_or(OrderDirection::Asc);
@@ -1280,7 +1284,7 @@ enum Declared<'a> {
 }
 
 /// `edgeCapabilityFor`.
-fn edge_capability_for(from: &Position, edge: &str) -> Option<EdgeCapability> {
+pub(crate) fn edge_capability_for(from: &Position, edge: &str) -> Option<EdgeCapability> {
     match from {
         Position::Meta { instance } => instance.schema.collections.get(edge)?.capability.clone(),
         Position::Position(_) | Position::Handle(_) => position_schema_of_ref(from)?.edges.get(edge)?.capability.clone(),
@@ -1288,7 +1292,33 @@ fn edge_capability_for(from: &Position, edge: &str) -> Option<EdgeCapability> {
     }
 }
 
-fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, step: &EdgeStep, target: Option<&PositionSchema>, root: bool) {
+/// A fetched hop from a system's root whose WHERE the edge leaves to
+/// listen-fire, by declaring it `bounded` or by declaring nothing: every
+/// run reads the whole collection and tests every record itself, so the
+/// warning says what is read, unless the module states the collection is
+/// small. A `native` edge keeps its own
+/// refusals and `MOV_HOP_FILTER_RESIDUAL` (`gate_filter`); an edge off a
+/// record reads one record's worth and stays silent.
+fn report_filter_here(typing: &mut Typing, from: &Position, step: &EdgeStep, target: Option<&PositionSchema>) {
+    use crate::families::hop_read::{FilteredBy, filter_here_message, hop_read};
+    if !matches!(from, Position::Meta { .. }) || step.expression_filter.is_none() {
+        return;
+    }
+    let leaves_it_here = edge_capability_for(from, &step.edge_type_id).is_none_or(|c| c.filter == Some(PushMode::Bounded));
+    if !leaves_it_here {
+        return;
+    }
+    let read = hop_read(typing, from, step, target);
+    if read.filtered_by != FilteredBy::Here {
+        return;
+    }
+    let limit = step.cardinality.as_ref().and_then(|c| c.limit).map(|n| n.0);
+    if let Some(message) = filter_here_message(&step.edge_type_id, &read, limit) {
+        typing.report_with(codes::HOP_FILTER_ENGINE, message, Severity::Warning);
+    }
+}
+
+fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, step: &EdgeStep, target: Option<&PositionSchema>) {
     let edge = step.edge_type_id.as_str();
     match cap.filter {
         None => typing.report(
@@ -1336,13 +1366,8 @@ fn gate_filter(typing: &mut Typing, cap: &EdgeCapability, filter: &Expression, s
                 );
             }
         }
-        Some(PushMode::Bounded) if root => typing.report_with(
-            codes::HOP_FILTER_ENGINE,
-            format!(
-                "WHERE on '{edge}' runs here, not at the source — the whole collection is fetched first and filtered afterwards. The records you get are the same either way; the fetch is bigger."
-            ),
-            Severity::Warning,
-        ),
+        // Off a system's root it is warned with what it reads
+        // (`report_filter_here`); off a record it reads one record's worth.
         Some(PushMode::Bounded) => {}
     }
 }
@@ -1390,9 +1415,10 @@ pub fn field_tests(filter: &Expression, target: &PositionSchema) -> Option<Vec<F
 /// be one the source applies only part of.
 ///
 /// - An edge that declares no capability: no. Nothing is said of what it
-///   filters by (the gate is silent), so the engine filters, and limits.
-/// - A source that runs the WHERE in the app (`bounded`, the gate's
-///   `MOV_HOP_FILTER_ENGINE` off a system's root), or takes no WHERE: no.
+///   filters by, so the engine filters, and limits (warned off a system's
+///   root as `MOV_HOP_FILTER_ENGINE`, `report_filter_here`).
+/// - A source that runs the WHERE in the app (`bounded`, warned off a
+///   system's root the same way), or takes no WHERE: no.
 /// - A source that filters (`native`) over a landing that declares no
 ///   capabilities, or is unknown: no, for the same reason.
 /// - Otherwise only a top level conjunction (one test, or tests joined by
@@ -1600,7 +1626,7 @@ fn membership_remedies(test: &Expression, step: &EdgeStep, target: &PositionSche
 /// record, or held or written by the movement (a name in scope is a
 /// variable) is the engine's to test, so the engine does not send the WHERE
 /// (movement-engine order_limit.rs `membership_on_fields`).
-fn membership_on_fields(typing: &Typing, filter: &Expression) -> bool {
+pub(crate) fn membership_on_fields(typing: &Typing, filter: &Expression) -> bool {
     let each = |e: &Expression| membership_on_fields(typing, e);
     match filter {
         Expression::Compare { op: FilterOperator::Contains, left, right } => {

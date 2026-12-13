@@ -894,6 +894,7 @@ describe('EvertraceAdapter — what an author may filter and order', () => {
     expect(schema.collections.Lists).toEqual({
       target: 'List',
       capability: { filter: 'bounded', order: 'bounded', supportsLimit: true },
+      expectedRecords: 100,
     });
     expect(schema.positions.Signal?.propertyCapabilities?.Score).toEqual({
       filterOperators: ['eq', 'gt', 'gte'],

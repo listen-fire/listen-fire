@@ -18,8 +18,9 @@ pub const PARAMS: &str = "t: <text>, n: <number>, xs: <number[]>, ys: <text[]>, 
 
 /// What a place that is not the one under test says of itself. `Orders`
 /// is listenable, so a listen's and a wait's rules on their WHERE are
-/// reached.
-pub const UNRELATED: [&str; 2] = ["MOV_LAZY_RETIRED", "MOV_WRITE_READ_ONLY_EDGE"];
+/// reached; it declares nothing it filters by, so a read's WHERE off the
+/// connection is warned as run here (hop_read.rs pins that warning).
+pub const UNRELATED: [&str; 3] = ["MOV_LAZY_RETIRED", "MOV_WRITE_READ_ONLY_EDGE", "MOV_HOP_FILTER_ENGINE"];
 
 pub fn options() -> CheckOptions<'static> {
     CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }

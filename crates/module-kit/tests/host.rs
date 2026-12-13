@@ -31,7 +31,7 @@ impl Adapter for Tiny {
         // Typeless: the protocol refuses it, so the host does too.
         let mut position = Position::stable("tiny", "Thing", "t-1", Obj::new());
         position.record_type = None;
-        Ok(vec![Related { position }])
+        Ok(vec![Related::new(position)])
     }
 
     async fn optional(&self, ctx: &Ctx, _: &str, _: Js) -> Answer<Js> {

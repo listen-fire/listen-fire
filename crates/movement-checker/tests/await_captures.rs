@@ -136,7 +136,9 @@ fn a_part_computed_from_several_fields_names_each() {
 fn a_walk_off_a_connection_is_read_at_every_check_and_not_told() {
     let mail = "  m = write mail-[:Messages]-> { To: t }\n  r = await m-[x:Replies WHERE exists(crm-[c:People WHERE c.Email == x.From]->)]->\n";
     let chat = "  post = write chat-[:Posts]-> { Text: t }\n  r = await new post-[x:Replies WHERE exists(desk-[k:Tickets WHERE k.Owner == x.Author]->)]->\n";
-    let codes = |catalog, body| diagnostics(catalog, body, Some("0.12.13")).into_iter().map(|d| d.code).collect::<Vec<_>>();
+    // The walk inside the WHERE, off a connection that declares nothing it
+    // filters by, may also be warned as filtered here (hop_read.rs pins it).
+    let codes = |catalog, body| diagnostics(catalog, body, Some("0.12.13")).into_iter().map(|d| d.code).filter(|c| c != "MOV_HOP_FILTER_ENGINE").collect::<Vec<_>>();
     assert_eq!(codes(MAIL, mail), ["MOV_AWAIT_IMPURE_WHERE"]);
     assert_eq!(codes(CHAT, chat), ["MOV_AWAIT_IMPURE_WHERE"]);
 }

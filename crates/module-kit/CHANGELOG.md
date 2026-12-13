@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A record a module answers to `get_related` may come with the fields the program reads: `GetRelated` gains `fields` (the names asked for) and `GetRelated::related(position)` builds the record with each named value its data holds, `null` for a name the data lacks. The engine then reads those values with no `get_field_value` call. Use it where your `get_field_value` is the kit's default (it reads the record's data); leave a field out if you would ask your system for it.
+- `Related` gains the public field `fields`. Code that writes `Related { position }` becomes `Related::new(position)`.
+
 ## 0.15.2 - 2026-12-12
 
 - A module refuses a write with a kind a program may handle (listen-fire 0.17.1): declare it on the record type with `TypeDescriptor::refuses(Refusal::new(kind, description).field(name, RefusalFieldKind::…))`, and answer it with `ModuleError::write_refused(kind, message, fields)`, only when nothing changed in the service. It answers `write_not_applied` with the kind and fields beside the code.

@@ -152,8 +152,10 @@ fn landed_position() -> S {
     extend(source_position(), vec![req("recordType", S::Str)], None)
 }
 
+/// `fields`: values of the fields the request named, by the names it sent
+/// them under; a name left out is asked for with `getFieldValue`.
 fn related_result() -> S {
-    obj(vec![req("position", landed_position()), opt("edgeId", S::Str)])
+    obj(vec![req("position", landed_position()), opt("edgeId", S::Str), opt("fields", record(S::Unknown))])
 }
 
 fn related_page() -> S {
@@ -592,6 +594,16 @@ mod tests {
     #[test]
     fn resolve_entity_takes_a_bare_array_of_candidates() {
         assert_eq!(check("resolveEntity", "a", &js("[]")).unwrap().to_json(), r#"{"candidates":[]}"#);
+    }
+
+    #[test]
+    fn a_related_record_keeps_the_fields_it_came_with() {
+        let item = r#"{"position":{"adapterType":"a","recordType":"Channel","identity":{"kind":"stable","recordId":"C1"}},"fields":{"Name":"alerts","Topic":null,"Members":["U1"]}}"#;
+        assert_eq!(check("getRelated", "acme", &js(&format!("[{item}]"))).unwrap().to_json(), format!("[{item}]"));
+        let page = format!(r#"{{"items":[{item}],"nextCursor":"c2"}}"#);
+        assert_eq!(check("iterateRelatedPage", "acme", &js(&page)).unwrap().to_json(), page);
+        let listed = r#"[{"position":{"adapterType":"a","recordType":"Channel","identity":{"kind":"stable","recordId":"C1"}},"fields":["Name"]}]"#;
+        assert!(check("getRelated", "acme", &js(listed)).is_err(), "fields are values by name, not a list");
     }
 
     #[test]
