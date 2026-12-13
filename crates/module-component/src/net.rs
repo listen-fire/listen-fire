@@ -8,7 +8,7 @@
 //! and which the module closes when it is dropped.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Shutdown, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -48,6 +48,12 @@ const OPENING: &str = "this module is opening 4 connections already, the most on
 /// claimed in a task the runtime polls, never in a host function's own future,
 /// which runs only while its instance's loop is polled.
 static OPENING_IN_PROCESS: Semaphore = Semaphore::const_new(CONNECTING_IN_PROCESS);
+
+/// Name lookups under way in the whole process, counted apart from the
+/// connects: the system may hold a lookup long after its connect was let go.
+const LOOKUPS_IN_PROCESS: usize = 8;
+static LOOKING_UP_IN_PROCESS: Semaphore = Semaphore::const_new(LOOKUPS_IN_PROCESS);
+const LOOKING_UP: &str = "listen-fire is looking up 8 names already, the most it does at once";
 
 /// Why the host closed an instance's connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,13 +413,35 @@ struct Opened {
     shutter: std::net::TcpStream,
 }
 
+/// Where a connect goes: an address is its own answer; a name holds one of
+/// the process's lookups from the start, so a connect that would start a
+/// ninth is refused at once.
+enum Target {
+    Address(SocketAddr),
+    Name { host: String, looking: SemaphorePermit<'static> },
+}
+
+impl Target {
+    fn of(host: String, port: u16) -> Result<Self, String> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(Target::Address(SocketAddr::new(ip, port)));
+        }
+        let looking = LOOKING_UP_IN_PROCESS.try_acquire().map_err(|_| LOOKING_UP.to_owned())?;
+        Ok(Target::Name { host, looking })
+    }
+}
+
 /// Looks `host` up and connects to `port` within `within`, under a permit
-/// from the process's cap.
+/// from the process's cap. The wait for the permit counts against `within`.
 async fn open(host: String, port: u16, within: Duration) -> Result<Opened, String> {
     let at = format!("{}:{port}", shown(&host));
-    let permit = OPENING_IN_PROCESS.acquire().await.map_err(|e| format!("{at}: {e}"))?;
+    let target = Target::of(host, port).map_err(|e| format!("{at}: {e}"))?;
     let reaching = async {
-        let (addresses, _permit) = lookup(host, port, permit).await?;
+        let _permit = OPENING_IN_PROCESS.acquire().await.map_err(|e| e.to_string())?;
+        let addresses = match target {
+            Target::Address(address) => vec![address],
+            Target::Name { host, looking } => lookup(host, port, looking).await?,
+        };
         let mut last = None;
         for address in addresses {
             match TcpStream::connect(address).await {
@@ -437,31 +465,27 @@ async fn open(host: String, port: u16, within: Duration) -> Result<Opened, Strin
     with_shutter().map_err(|e| format!("{at}: {e}"))
 }
 
-/// The addresses `host` names. An address is its own answer. A name is
-/// looked up on a thread of its own that takes the permit with it: a lookup
-/// the system keeps waiting holds up no runtime (a runtime waits for its
-/// blocking pool when it is dropped) and counts against the cap until it ends.
-async fn lookup(host: String, port: u16, permit: SemaphorePermit<'static>) -> Result<(Vec<SocketAddr>, SemaphorePermit<'static>), String> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok((vec![SocketAddr::new(ip, port)], permit));
-    }
+/// The addresses the name `host` names, looked up on a thread of its own
+/// that takes the lookup's permit with it: a lookup the system keeps waiting
+/// holds up no runtime (a runtime waits for its blocking pool when it is
+/// dropped) and counts against the lookups until it ends. The connect's own
+/// permit stays with the connect, so a connect let go gives it back at once.
+async fn lookup(host: String, port: u16, looking: SemaphorePermit<'static>) -> Result<Vec<SocketAddr>, String> {
     let (found, answer) = oneshot::channel();
     std::thread::Builder::new()
         .name("lf-net-lookup".into())
         .spawn(move || {
-            let addresses = resolve(&host, port).map_err(|e| e.to_string());
-            // When the connect was let go, the permit goes back here.
-            let _ = found.send((addresses, permit));
+            let _looking = looking;
+            let _ = found.send(resolve(&host, port).map_err(|e| e.to_string()));
         })
         .map_err(|e| e.to_string())?;
-    let (addresses, permit) = answer.await.map_err(|_| "the lookup stopped".to_owned())?;
-    Ok((addresses?, permit))
+    answer.await.map_err(|_| "the lookup stopped".to_owned())?
 }
 
 /// The system's resolver. The tests put one in its place that can be held.
 #[cfg(not(test))]
 fn resolve(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
-    (host, port).to_socket_addrs().map(Iterator::collect)
+    std::net::ToSocketAddrs::to_socket_addrs(&(host, port)).map(Iterator::collect)
 }
 
 #[cfg(test)]
@@ -558,13 +582,13 @@ async fn start_tls(table: Arc<Table>, rep: u32, server_name: String) -> Result<(
     drop((reading, writing));
     let plain = read_half.unsplit(write_half);
     let (connector, within) = (tokio_rustls::TlsConnector::from(connects.tls.clone()), connects.within.tls);
+    // The wait for the process's permit counts against the handshake's limit.
     let mut task = Aborting(tokio::spawn(async move {
-        let _permit = OPENING_IN_PROCESS.acquire().await.map_err(|e| e.to_string())?;
-        Ok(match tokio::time::timeout(within, connector.connect(server, plain)).await {
-            Ok(Ok(tls)) => Ok(tls),
-            Ok(Err(e)) => Err(Unfinished::Failed(e.to_string())),
-            Err(_) => Err(Unfinished::Slow(within)),
-        })
+        let handshake = async {
+            let _permit = OPENING_IN_PROCESS.acquire().await.map_err(|e| Unfinished::Failed(e.to_string()))?;
+            connector.connect(server, plain).await.map_err(|e| Unfinished::Failed(e.to_string()))
+        };
+        Ok(tokio::time::timeout(within, handshake).await.unwrap_or(Err(Unfinished::Slow(within))))
     }));
     let upgraded = tokio::select! {
         upgraded = task.join() => upgraded.map_err(Unfinished::Failed).and_then(|upgraded| upgraded),
