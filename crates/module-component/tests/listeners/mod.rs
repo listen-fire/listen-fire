@@ -53,9 +53,9 @@ pub enum Serves {
 pub struct Listener {
     pub port: u16,
     accepted: Rc<Cell<usize>>,
-    /// Sockets that sent a byte and have not ended, now and at most.
+    /// Sockets that sent a byte and have not ended, now and ever.
     talking: Rc<Cell<usize>>,
-    most_talking: Rc<Cell<usize>>,
+    ever_talked: Rc<Cell<usize>>,
     ended: mpsc::UnboundedReceiver<()>,
 }
 
@@ -64,7 +64,7 @@ impl Listener {
     pub async fn open(ip: &str, serves: Serves) -> Self {
         let listener = TcpListener::bind((ip, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (accepted, talking, most_talking) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let (accepted, talking, ever_talked) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let (end, ended) = mpsc::unbounded_channel();
         let acceptor = match serves {
             Serves::Tls => {
@@ -81,14 +81,14 @@ impl Listener {
             Serves::Echo | Serves::Silent => None,
         };
         let echoes = !matches!(serves, Serves::Silent);
-        let counts = (accepted.clone(), talking.clone(), most_talking.clone());
+        let counts = (accepted.clone(), talking.clone(), ever_talked.clone());
         tokio::task::spawn_local(async move {
             loop {
                 let Ok((socket, _)) = listener.accept().await else { return };
                 counts.0.set(counts.0.get() + 1);
                 let (end, counts, acceptor) = (end.clone(), (counts.1.clone(), counts.2.clone()), acceptor.clone());
                 tokio::task::spawn_local(async move {
-                    let talked = Talked { talking: counts.0, most: counts.1, talked: Cell::new(false) };
+                    let talked = Talked { talking: counts.0, ever: counts.1, talked: Cell::new(false) };
                     match acceptor {
                         Some(acceptor) => {
                             if let Ok(tls) = acceptor.accept(socket).await {
@@ -102,15 +102,22 @@ impl Listener {
                 });
             }
         });
-        Self { port, accepted, talking, most_talking, ended }
+        Self { port, accepted, talking, ever_talked, ended }
     }
 
     pub fn accepted(&self) -> usize {
         self.accepted.get()
     }
 
-    pub fn most_talking_at_once(&self) -> usize {
-        self.most_talking.get()
+    /// Sockets that sent a byte and have not ended yet. An end is seen a
+    /// moment after the peer closed, so a count taken while sockets come and go
+    /// may include one already gone.
+    pub fn talking_now(&self) -> usize {
+        self.talking.get()
+    }
+
+    pub fn ever_talked(&self) -> usize {
+        self.ever_talked.get()
     }
 
     /// Waits for `count` more accepted sockets to see the end of their stream.
@@ -131,7 +138,7 @@ impl Listener {
 
 struct Talked {
     talking: Rc<Cell<usize>>,
-    most: Rc<Cell<usize>>,
+    ever: Rc<Cell<usize>>,
     talked: Cell<bool>,
 }
 
@@ -139,7 +146,7 @@ impl Talked {
     fn heard(&self) {
         if !self.talked.replace(true) {
             self.talking.set(self.talking.get() + 1);
-            self.most.set(self.most.get().max(self.talking.get()));
+            self.ever.set(self.ever.get() + 1);
         }
     }
 }

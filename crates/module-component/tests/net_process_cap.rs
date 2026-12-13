@@ -23,7 +23,7 @@ fn the_process_opens_at_most_8_connections_at_once() {
         let silent = Listener::open("127.0.0.1", Serves::Silent).await;
         let modules: Vec<ComponentModule> = (0..3)
             .map(|_| {
-                let connects = connects(&[("127.0.0.1", silent.port)]).with_limits(Within { connect: Duration::from_secs(10), tls: Duration::from_secs(1) });
+                let connects = connects(&[("127.0.0.1", silent.port)]).with_limits(Within { connect: Duration::from_secs(10), tls: Duration::from_secs(2) });
                 let loading = Loading {
                     contract: Contract::Role { export: "lf:module/limiter@0.1.0".to_owned() },
                     connecting: Connecting::To(connects),
@@ -34,12 +34,20 @@ fn the_process_opens_at_most_8_connections_at_once() {
             .collect();
         let handshake = format!(r#"{{"protocolVersion":2,"method":"probe.connect","params":{{"host":"127.0.0.1","port":{},"tls":"localhost"}},"settings":{{}}}}"#, silent.port);
         let calls = modules.iter().flat_map(|module| (0..4).map(|_| module.call_role(handshake.as_bytes())));
-        let answers = futures::future::join_all(calls).await;
-        let slow = r#"{"error":{"code":"NET","message":"TLS with localhost did not finish within 1 s"},"ok":false}"#;
+        let answering = futures::future::join_all(calls);
+        // Halfway through the first handshakes, before any has ended: 12 wait
+        // to start one, and 8 have.
+        let counting = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            (silent.accepted(), silent.talking_now())
+        };
+        let (answers, (accepted, talking)) = futures::join!(answering, counting);
+        assert_eq!(accepted, 12, "every connect is open");
+        assert_eq!(talking, CONNECTING_IN_PROCESS, "handshakes under way at once");
+        let slow = r#"{"error":{"code":"NET","message":"TLS with localhost did not finish within 2 s"},"ok":false}"#;
         for answer in answers {
             assert_eq!(String::from_utf8(answer.unwrap()).unwrap(), slow);
         }
-        assert_eq!(silent.accepted(), 12);
-        assert_eq!(silent.most_talking_at_once(), CONNECTING_IN_PROCESS, "handshakes under way at once");
+        assert_eq!(silent.ever_talked(), 12, "the other 4 handshakes started as permits came back");
     });
 }
