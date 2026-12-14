@@ -30,4 +30,6 @@ wasmtime-wasi-http = { version = "51.0.1", default-features = false, features = 
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
+# Reads the cases the Node host runs too (packages/module-kit/__test__/fixtures/keeper/cases.json).
+serde_json = "1"
 tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "time", "sync"] }

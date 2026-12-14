@@ -39,6 +39,10 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
     case 'big':
       await ctx.kv.set('big', 'x'.repeat(count));
       return;
+    case 'swap':
+      // A swap of an absent key: the value's size is what the host checks.
+      await ctx.kv.compareAndSet('swap', undefined, 'x'.repeat(count));
+      return;
     case 'many':
       for (let at = 0; at < count; at++) await ctx.kv.set(`many/${at}`, at);
       return;
