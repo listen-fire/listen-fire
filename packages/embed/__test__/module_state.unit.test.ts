@@ -23,6 +23,7 @@ import {
   type AdapterModuleDefinition,
   type AdapterModuleMethods,
   type CallOrigin,
+  type ModuleContext,
   type ModuleLog,
   type ModuleStateStore,
 } from 'module-kit';
@@ -429,6 +430,21 @@ describe('module state through the embedded host', () => {
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: shared })).toEqual([]);
   });
 
+  it('a connection whose vault record has no state id (made by an earlier release) is refused state by name until it is connected again', async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    k.vault.put(await refOf({ k, tenant: 'acme', name: 'k1' }), { token: 'one' });
+    // A host started afterwards, as a program that embeds this one would be: the first reads the credential once.
+    const later = keeping({ store: k.store, vault: k.vault, raw: k.raw });
+    await expect(later.host.run('acme', { program: 'look_k1' })).rejects.toThrow(
+      'credential "token" has no state id, so it keeps no module state: the host that keeps the credential gives it one, in its field lf_state_id',
+    );
+    await later.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    expect(await stateIdOf({ k: later, tenant: 'acme', name: 'k1' })).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+  });
+
   it('two hosts of different tenants over one store, their vaults seeded with one id, never see each other\'s state', async () => {
     const raw = memoryModuleState();
     const acme = keeping({ raw });
@@ -483,11 +499,11 @@ listen to far-[:Notes]-> fire heard
 /** A notes module that keeps state (its definition names the package whose
  *  state it keeps) and records where each of its calls is made, and the
  *  context and creation it was made with. */
-function recorder(seen: Array<{ method: string; origin: CallOrigin | undefined }>, made: Array<{ ctx: unknown; creation: unknown }>): AdapterModuleDefinition {
+function recorder(seen: Array<{ method: string; origin: CallOrigin | undefined }>, made: Array<{ ctx: ModuleContext; creation: unknown }>): AdapterModuleDefinition {
   const noted = (method: string): void => {
     seen.push({ method, origin: currentCallOrigin() });
   };
-  const create = (ctx: unknown, creation?: unknown): AdapterModuleMethods => {
+  const create = (ctx: ModuleContext, creation?: unknown): AdapterModuleMethods => {
     made.push({ ctx, creation });
     const adapter: Adapter = {
       adapterType: 'notes',
@@ -607,7 +623,7 @@ listen to book-[:Note]-> fire reply
   });
 
   it("the store goes to a module that keeps state only beside its context, never inside it, and a module host's own fields cannot replace it", async () => {
-    const made: Array<{ ctx: unknown; creation: unknown }> = [];
+    const made: Array<{ ctx: ModuleContext; creation: unknown }> = [];
     const notes = recorder([], made);
     const given = memoryModuleState();
     const host = createEmbeddedHost({ modules: [notes], moduleState: given, moduleHost: () => ({ log: SILENT }) });
@@ -616,6 +632,58 @@ listen to book-[:Note]-> fire reply
     expect(made).toHaveLength(1);
     expect(made[0]?.creation).toEqual({ moduleState: given });
     expect(reaches({ value: made[0]?.ctx, target: given, visited: new Set() })).toBe(false);
+  });
+
+  it("a module host that returns a moduleState of its own does not replace the host's store", async () => {
+    const made: Array<{ ctx: ModuleContext; creation: unknown }> = [];
+    const notes = recorder([], made);
+    const given = memoryModuleState();
+    const smuggled = memoryModuleState();
+    // Not a fresh literal, so the type does not stop it: a host written in JavaScript could return it.
+    const returned = { log: SILENT, moduleState: smuggled };
+    const host = createEmbeddedHost({ modules: [notes], moduleState: given, moduleHost: () => returned });
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'b' } });
+    await host.catalog('acme');
+    expect(made).toHaveLength(1);
+    expect(Reflect.get(Object(made[0]?.creation), 'moduleState')).toBe(given);
+    expect(reaches({ value: made[0]?.ctx, target: smuggled, visited: new Set() })).toBe(false);
+  });
+
+  it('a rotated static key reaches the module on its next load', async () => {
+    const made: Array<{ ctx: ModuleContext; creation: unknown }> = [];
+    const notes = recorder([], made);
+    const host = createEmbeddedHost({ modules: [notes], moduleHost: () => ({ log: SILENT }) });
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'first' } });
+    await host.catalog('acme');
+    expect((await made[0]?.ctx.credential.fields())?.book).toBe('first');
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'rotated' } });
+    await host.catalog('acme');
+    expect(made).toHaveLength(2);
+    expect((await made[1]?.ctx.credential.fields())?.book).toBe('rotated');
+  });
+
+  it('a delivery refuses the state a module asks for in its awaitKeys, with the text for that row', async () => {
+    const k = keeping({ modules: [awaiter] });
+    await k.host.connect('acme', { name: 'north', module: awaiter, credential: { book: 'b' } });
+    const source = `import { \`${AWAITER}\` as notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function reply(note: <book-[:Note]->>) {
+  said = await note-[:Comments]->
+  write book-[:Note]-> { Title: "Re \${said.Body}" }
+}
+
+listen to book-[:Note]-> fire reply
+`;
+    const saved = await k.host.save('acme', { name: 'reply', source });
+    expect(saved.saved ? [] : saved.problems).toEqual([]);
+    awaiterSaid.splice(0);
+    const arrived: Arrival = { edge: 'Note', identity: 'n1', version: 'one', landing: { recordId: 'n1', recordType: 'Note', fields: { Title: 'one' } } };
+    const [fired] = (await k.host.dispatch('acme', { adapterType: 'awaiter', arrivals: [arrived] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true, parked: true });
+    expect(awaiterSaid).toContain('awaiter awaitKeys state=module state is not lent to a "awaitKeys" call');
   });
 });
 
