@@ -42,6 +42,20 @@ An operator who drops the tables, or a column of them, under a running worker: t
 
 Instants are milliseconds by the database's clock. A host sends a hold as how long (`forMs`), which the throttle statement adds to the database's clock, and a refusal answers how long until it is worth asking again (`retryAfterMs`), reckoned from the clock the acquire statement read. So a host whose clock is off the database's holds and waits as long as one whose clock is right. Nothing is deleted: a row stays as long as the schema.
 
+What crosses the wire is a length of time in whole milliseconds. A throttle for 30 seconds, as listen-fire sends it (the URL left out):
+
+```json
+{"protocolVersion":"2","method":"limiter.throttle","cacheScopeId":"<slot>","params":{"key":"@acme/crm|throttle|alice","forMs":30000},"settings":{"schema":"lf_postgres_limiter","url":"…"},"hostRelease":"0.18.0"}
+```
+
+and a refusal of an acquire whose bucket holds its next token 421 ms on:
+
+```json
+{"ok":true,"result":{"granted":false,"retryAfterMs":421}}
+```
+
+To end a hold by hand, before the vendor's wait is over, delete its row: `delete from lf_postgres_limiter.throttles where key = '@acme/crm|throttle|alice';` (with the `schema` setting's name in place of `lf_postgres_limiter`, if it is set). The key is the module's name, `|throttle|`, and the credential or install the hold fell on. Every worker's next acquire on the key is granted from the bucket as it stands. With the row gone, nothing caps the bucket after the hold, so a full bucket can go at once.
+
 The tables of the Node limiter that came before it (`buckets`, `calls` and `permits`) are left where they are, unread and unchanged. Its `throttles` table has the same shape and is kept. Once every worker runs this module, an operator may drop the three: `drop table lf_postgres_limiter.buckets, lf_postgres_limiter.calls, lf_postgres_limiter.permits;` (with the `schema` setting's name in place of `lf_postgres_limiter`, if it is set). The module's own `limits` and `throttles` are in the same schema, so the schema is not dropped. The Node limiter's counts do not carry over: it counted a rolling window in `calls`, and this module counts a bucket in `limits`; the two share only `throttles` ([the fleet notes](../../docs/contracts/limiter-slot.md#running-a-fleet-on-it)).
 
 The statements are in `sql/`, as a trial ran them against Postgres 16, with the cap after a vendor's hold added since; the module's tests fail if its own texts differ from those files.

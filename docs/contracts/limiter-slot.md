@@ -46,7 +46,7 @@ settings:                      # optional; prompted by `listen-fire connect acme
 
 ## The envelope
 
-The store slot's envelope ([store-slot.md](store-slot.md#the-envelope)): adapter protocol 2's HTTP, one request at a time. Instants are `Date.toISOString` strings.
+The store slot's envelope ([store-slot.md](store-slot.md#the-envelope)): adapter protocol 2's HTTP, one request at a time. No instant crosses this slot's wire: a length of time is a whole number of milliseconds (`forMs`, `retryAfterMs`).
 
 ## Methods
 
@@ -61,6 +61,20 @@ No method waits. A refusal says how long until it is worth asking again; the hos
 
 - **Lengths of time, not instants, cross the wire.** A limiter module may keep another clock than its host's: `limiter=@lf/postgres` reads the database's. An instant read by the other side's clock moves a hold or a wait by the gap between the two clocks. So a throttle says how long (`forMs`) and a refusal says how long (`retryAfterMs`), both whole numbers of milliseconds, and each side turns one into an instant by its own clock. A limiter in the host's own process (listen-fire's built in limiter, the engine's `MemoryLimiter`, the contract cases) keeps instants: one clock.
 - **A limiter or a host of the wire before 0.18.0 is refused by name.** It sent instants (`retryAt`, `until`). A host refuses a refusal with no `retryAfterMs`: `a refusal with no retryAfterMs: the limiter speaks the limiter slot's wire of before 0.18.0 (retryAt, an instant) and must be rebuilt for 0.18.0`. A limiter refuses a throttle with no `forMs` as `bad_request`: `forMs: missing: the host speaks the limiter slot's wire of before 0.18.0 (until, an instant) and must be upgraded to 0.18.0`. Neither is ever read as no wait. The slot has no version of its own: this is how either side tells.
+
+A throttle for 30 seconds, as listen-fire sends it to `limiter=@lf/postgres` (the envelope's `settings` are the module's own; the URL is left out here):
+
+```json
+{"protocolVersion":"2","method":"limiter.throttle","cacheScopeId":"<slot>","params":{"key":"@acme/crm|throttle|alice","forMs":30000},"settings":{"schema":"lf_postgres_limiter","url":"…"},"hostRelease":"0.18.0"}
+```
+
+The module answers `{"ok":true,"result":null}`. A refusal of an acquire, as `limiter=@lf/postgres` answers it when the bucket holds its next token 421 ms on:
+
+```json
+{"ok":true,"result":{"granted":false,"retryAfterMs":421}}
+```
+
+The host waits 421 ms by its own clock, then asks again.
 
 - **`acquire`** is granted only when every one of `limits` has room and `key` is not throttled. Then the call counts in all of them at once. A refused call counts in none, so it spends no quota anywhere.
 - **`limits[].key`** names the bucket a limit counts in. The host makes it from the module, the limit's scope and the scope's value (which credential, install or team). A limiter treats it as opaque.
@@ -102,7 +116,7 @@ No method waits. A refusal says how long until it is worth asking again; the hos
 
 **If you wrote your own limiter, these cases are new or changed in 0.18, and a limiter that passed the earlier nine fails them.** There are 17 cases now.
 
-- **Replaced.** `a rate limit grants that many per window` is now `a rate limit grants its bucket at once, then refuses until one token refills, and says when`: "20 a minute" grants 4 at once (a bucket of 4.75), and the refusal names the instant the fifth token is whole. `a rolling window never holds more than the declared calls` is now `no window of a rate limit passes more than its calls, and callers retrying get the bucket plus the refill`: three callers on "10 per 2 s" ask again when each refusal says, for ten windows. No window may hold more than 9 grants. The total must not fall more than two short of the bucket plus the refill up to the case's end. A caller told to wait asks again when told, if that falls within the ten windows, so a limiter that stops granting fails the case, however long the wait it names.
+- **Replaced.** `a rate limit grants that many per window` is now `a rate limit grants its bucket at once, then refuses until one token refills, and says when`: "20 a minute" grants 4 at once (a bucket of 4.75), and the refusal says how long until the fifth token is whole. `a rolling window never holds more than the declared calls` is now `no window of a rate limit passes more than its calls, and callers retrying get the bucket plus the refill`: three callers on "10 per 2 s" ask again when each refusal says, for ten windows. No window may hold more than 9 grants. The total must not fall more than two short of the bucket plus the refill up to the case's end. A caller told to wait asks again when told, if that falls within the ten windows, so a limiter that stops granting fails the case, however long the wait it names.
 - **Bucket sizes.** `a call costing more than the bucket waits for a full bucket, and empties it`, and `a limit with a rate and a concurrency part holds a call to both, and a refusal for one spends nothing of the other`. The cases that count a rate (`a call costing more counts for more`, `a refused call spends nothing in its other limits`) use the bucket's numbers.
 - **`burst`.** `a declared burst sizes the bucket, and a burst the limit cannot hold is refused as bad_request`: "900 a minute" accepts a `burst` of 854 and refuses 855, 0 and 1.5, and a `burst` on a limit of 2 calls, or without `calls`, is refused. "20 a minute" with a `burst` of 18 grants 18 at once. `a burst of null is read as no burst`.
 - **Whole numbers.** `a number that is not a whole number above 0, within the safe integers, is refused as bad_request, and so is a rate half given, a key named twice, a key that is not a text, a holdMs below 1 and a burst the contract refuses` runs a shared table of 33 refused requests ([`limiter-buckets.json`](../../packages/engine-contracts/conformance/limiter-buckets.json), `refusedRequests`) and holds a limiter to each text.
@@ -121,7 +135,7 @@ You run ten workers that call a vendor that allows 900 calls a minute. A limit o
 - **`burst`** is how many calls may go at once. It is a whole number, at least 1, sent only with `calls`, and at most the usable calls less one. For "900 a minute" a `burst` of 854 is accepted and 855 is refused, and a limit of 1 or 2 calls takes none.
 - **The refill** is the usable calls less the bucket, spread evenly over each `per`: 641.25 a minute for "900 a minute", one token every 93.57 ms.
 - **The bound.** No window of `per` passes more than the bucket plus the refill, rounded up, less one, and never more than `calls`. "900 a minute" sends 213 at once, then 641.25 a minute, and never more than 854 in any minute.
-- **A refused call is told when to retry:** the instant the bucket holds a token, moved later by up to 10% of the wait at random, so ten workers refused together do not all ask again at once.
+- **A refused call is told how long to wait:** until the bucket holds a token, plus up to 10% of that wait at random, so ten workers refused together do not all ask again at once.
 - **A long loop is slower.** 5,000 calls under "900 a minute" take about 7.5 minutes: the first 213 go at once, and the other 4,787 follow at 641.25 a minute. A limit of 900 a minute that sent 900 at once would take about 5.
 - **After a vendor's hold ends,** calls resume at the steady rate, not with a full bucket. With a hold ended a second ago, "900 a minute" passes 11 calls in that second, not 213 ([the rule](#methods), under `throttle`).
 
@@ -143,7 +157,8 @@ During an upgrade a fleet runs two kinds of worker for a while, and they count i
 
 - **The Node limiter and the module do not share counts.** The Node limiter counts a rolling window in `calls` and concurrent places in `permits`. The module counts a bucket in `limits`. A worker on the Node limiter and a worker on the module each stay within their own limit, and together they can pass the sum of the two: for "900 a minute", up to 900 in a minute from the old workers and up to 854 from the new ones. They do share `throttles`, so a vendor's "slow down" set by either is seen by both.
 - **A fleet that moves one worker at a time** sees that sum for as long as both kinds run, an hour if it takes an hour, and nothing more once the last worker has moved. A concurrency limit of 4 is also held 4 places by each kind. Moving the workers in a short stretch keeps the time short.
-- **Two releases of one module that declare a limit differently** run it at the smaller bucket and the smaller rate. Each row keeps the bucket and the rate it was last sent, and when. A smaller value sent within the last window `per` stands against a larger one. With "90 per 6 s" declared with the default bucket by one release and with a `burst` of 84 by the other, both asking at once passed 22 a window where 85 is the bound, in the test that ran it. A release that has not asked for a whole window no longer holds the other down.
+- **Two releases of one module that declare a limit differently** run it at the smaller bucket and the smaller rate from the first call of the release that declares less. Each row keeps the bucket and the rate it was last sent, and when. A smaller value sent within the last window `per` stands against a larger one. With "90 per 6 s" declared with the default bucket by one release and with a `burst` of 84 by the other, both asking at once passed 22 a window where 85 is the bound, in the test that ran it. A release that has not asked for a whole window no longer holds the other down.
+  - **A window that began before the smaller declaration can still hold grants the larger one made.** Grants already made are not taken back. Example: one release declares "900 a minute" and has spent its bucket, 213 calls, when another declares "300 a minute" (a bucket of 71.25, at most 284 in a minute). From that call on, the row holds at most the smaller bucket and refills at the smaller rate, 213.75 a minute. So a minute that holds the arrival can pass about 427: the 213 already granted, and about 214 refilled after. A minute that starts after the arrival passes at most 284, the smaller declaration's own bound. (Reckoned from the bucket's sizes, not measured.)
 
 ## Changes
 
