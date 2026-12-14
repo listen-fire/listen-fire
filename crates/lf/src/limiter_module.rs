@@ -30,6 +30,14 @@ impl ModuleLimiter {
         Ok(ModuleLimiter::limiting(SlotClient::start("limiter", name, process, settings)?, crate::role_contract::LIMITER.call_deadline))
     }
 
+    /// The client of a limiter module listen-fire keeps (crate::kept_module), whose every call the
+    /// module itself ends at the limiter role's deadline. The module serves one call at a time, so the
+    /// client waits past that deadline: a wait of the same length could end first, and the next call
+    /// would reach the module while the last still ran there.
+    pub fn kept_client(client: SlotClient) -> SlotClient {
+        ModuleLimiter::limiting(client, crate::role_contract::LIMITER.host_waits())
+    }
+
     /// `limiter.release` is asked even while the module is being left alone after a silence: a
     /// permit not released stays held until it lapses (limiter::HOLD_MS), filling its bucket.
     /// After a call goes unanswered, every other call is refused at once for as long as `within`

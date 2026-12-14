@@ -18,6 +18,23 @@ pub struct RoleContract {
 /// The limiter role's contract, which a limiter run as a process is held to as well.
 pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30) };
 
+/// How much longer than a deadline the other side of a call waits, when that deadline must always
+/// end the call first: the two timers start apart, and one with the same length can fire first.
+const PAST_DEADLINE: Duration = Duration::from_secs(5);
+
+/// `deadline` and the margin after it (`PAST_DEADLINE`).
+pub fn after_deadline(deadline: Duration) -> Duration {
+    deadline + PAST_DEADLINE
+}
+
+impl RoleContract {
+    /// How long the host waits for a kept module's answer: past the module's own deadline, so the
+    /// module has ended a call (answered or let it go) before the host's next call reaches it.
+    pub fn host_waits(&self) -> Duration {
+        after_deadline(self.call_deadline)
+    }
+}
+
 /// The roles whose installed modules this release runs.
 pub const RUNS: &[RoleContract] = &[LIMITER];
 

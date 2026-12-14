@@ -138,16 +138,14 @@ pub struct Starting<'a> {
 /// usually runs in a build job that a pull request's module could otherwise hold for the default five minutes.
 const MANIFEST_CALL_LIMIT: Duration = Duration::from_secs(30);
 
-/// The component enforces its own deadline too, but its refusal advises lf.yaml's `callTimeout`, which
-/// does not apply to publish; publish's own timer fires first and the component's is only a backstop.
-const COMPONENT_DEADLINE_AFTER_LIMIT: Duration = Duration::from_secs(5);
-
 /// Asking for the manifest needs no host, and a module that reached one while publish waits would run
 /// code from a pull request with this machine's network, so none is granted (not even the module's own).
 fn starting_loading(limit: Duration) -> Loading {
     Loading {
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
-        call_deadline: limit + COMPONENT_DEADLINE_AFTER_LIMIT,
+        // The component enforces its own deadline too, but its refusal advises lf.yaml's `callTimeout`, which
+        // does not apply to publish; publish's own timer fires first and the component's is only a backstop.
+        call_deadline: crate::role_contract::after_deadline(limit),
         ..Loading::new(Reaches::default())
     }
 }

@@ -443,6 +443,26 @@ mod tests {
         assert!(took < Duration::from_secs(4), "the module's one second deadline once, not ten times: {took:?}");
     }
 
+    /// The limiter's own numbers: the kept module's deadline and the client the host keeps it with.
+    /// The module serves one call at a time (limiter=@lf/postgres answers a second "one call at a
+    /// time" and loses it), so the host must hear the module end a call before it sends the next.
+    #[test]
+    fn a_kept_limiter_ends_a_call_at_its_deadline_before_the_host_sends_the_next() {
+        let client = Arc::new(crate::limiter_module::ModuleLimiter::kept_client(client_of(kept(), &BTreeMap::new(), Lends::Nothing)));
+        client.call_text("probe.state", crate::json::Obj::new()).unwrap();
+        let spinning = {
+            let client = client.clone();
+            std::thread::spawn(move || client.call_text("probe.spin", crate::json::Obj::new()))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let released = client.call_text("limiter.release", crate::obj! { "permit" => crate::json::Js::str("p-1") });
+        let spun = spinning.join().unwrap();
+        eprintln!("spin: {spun:?}; release: {released:?}");
+        let deadline = crate::role_contract::LIMITER.call_deadline.as_secs();
+        assert_eq!(spun, Err(format!("the limiter module limiter=@acme/probe: probe.spin: the module did not answer within {deadline}s")), "the module's own deadline ends the call, not the host's wait");
+        assert!(released.is_ok(), "the call after it is served by the module, not sent while the first still runs: {released:?}");
+    }
+
     #[test]
     fn many_calls_at_once_are_each_answered_with_their_own_answer() {
         let kept = kept();

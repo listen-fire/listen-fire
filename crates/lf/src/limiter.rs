@@ -525,7 +525,7 @@ pub fn of_project(project: &crate::project::Project, credentials: &crate::secret
         crate::core::Fills::Installed(role) => {
             let settings = crate::core::settings_of(credentials, module)?;
             let lends = crate::core::Lends::AfterManifest { project_root: project.root.clone() };
-            Ok(Arc::new(ModuleLimiter::reach(ModuleLimiter::limiting(crate::core::reach_installed(role, &settings, lends)?, crate::role_contract::LIMITER.call_deadline))))
+            Ok(Arc::new(ModuleLimiter::reach(ModuleLimiter::kept_client(crate::core::reach_installed(role, &settings, lends)?))))
         }
         crate::core::Fills::BuiltIn => Ok(Arc::new(MemoryLimiter::default())),
     }
