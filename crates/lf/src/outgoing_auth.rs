@@ -100,7 +100,7 @@ async fn google_identity_token(audience: &str) -> Result<String, String> {
     }
     let token = String::from_utf8_lossy(&answer.body).trim().to_string();
     let lasts = expires_in(&token).map(|left| left.saturating_sub(EARLY)).unwrap_or(UNREAD_EXPIRY);
-    TOKENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(audience.to_string(), (token.clone(), Instant::now() + lasts));
+    TOKENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(audience.to_string(), (token.clone(), Instant::now().checked_add(lasts).unwrap_or_else(|| Instant::now() + UNREAD_EXPIRY)));
     Ok(token)
 }
 

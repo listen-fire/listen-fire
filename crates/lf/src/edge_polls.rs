@@ -328,9 +328,15 @@ pub fn interval_ms(poll_every: &BTreeMap<String, i64>, key: &PollKey, polled_as:
         return Ok(*ms);
     }
     match declared.and_then(|d| d.poll_every_seconds) {
-        Some(seconds) => Ok(seconds as i64 * 1000),
+        Some(seconds) => Ok(seconds_ms(seconds)),
         None => Err(format!("{}: its polled edge '{}' declares no pollEverySeconds, and lf.yaml's pollEvery names no interval for it", key.adapter, key.edge)),
     }
+}
+
+/// A module's number of seconds (`pollEverySeconds`, `relistEverySeconds`) in milliseconds. No bound
+/// is stated for one, so a number past what a time holds saturates, and is read as "never".
+pub fn seconds_ms(seconds: u64) -> i64 {
+    i64::try_from(seconds).unwrap_or(i64::MAX).saturating_mul(1000)
 }
 
 /// The least time between two polls of one key, whatever its module
@@ -342,9 +348,9 @@ pub const POLL_AGAIN_FLOOR_MS: i64 = 1_000;
 /// that is sooner than its interval and no sooner than the floor; else one
 /// interval on.
 pub fn next_poll_at(polled_at_ms: i64, interval_ms: i64, poll_again_at: Option<i64>) -> i64 {
-    let usual = polled_at_ms + interval_ms;
+    let usual = polled_at_ms.saturating_add(interval_ms);
     match poll_again_at {
-        Some(at) => at.max(polled_at_ms + POLL_AGAIN_FLOOR_MS).min(usual),
+        Some(at) => at.max(polled_at_ms.saturating_add(POLL_AGAIN_FLOOR_MS)).min(usual),
         None => usual,
     }
 }
@@ -547,6 +553,22 @@ mod tests {
         assert_eq!(interval_ms(&poll_every, &key("", None), Some("work"), Some(&declared)), Ok(5_000));
         let undeclared = Declared { delivery: Some(Delivery::Polled), scoped_by: None, poll_every_seconds: None, cursorless: false };
         assert!(interval_ms(&poll_every, &key("", None), Some("other"), Some(&undeclared)).unwrap_err().contains("declares no pollEverySeconds"));
+    }
+
+    /// The review of LIMITER-ATTACK.md's ruling A: a manifest's pollEverySeconds of 10^13 passed the schema,
+    /// and the instant it gave stopped the host where the next poll was written (runs.rs, poll_edge_row).
+    #[test]
+    fn an_interval_past_what_an_instant_holds_is_polled_at_the_last_instant_and_panics_nothing() {
+        let now = crate::limiter::now_ms();
+        let last = crate::store::iso_at(jiff::Timestamp::MAX.as_millisecond());
+        for seconds in [10_000_000_000_000, u64::MAX] {
+            let declared = Declared { delivery: Some(Delivery::Polled), scoped_by: None, poll_every_seconds: Some(seconds), cursorless: false };
+            let interval = interval_ms(&BTreeMap::new(), &key("", None), None, Some(&declared)).unwrap();
+            assert!(interval >= 10_000_000_000_000_000, "{seconds} s is {interval} ms");
+            assert_eq!(crate::store::iso_at(next_poll_at(now, interval, None)), last, "{seconds} s");
+            assert_eq!(next_poll_at(now, interval, Some(now + 60_000)), now + 60_000, "{seconds} s: the module's own time still counts");
+        }
+        assert_eq!(next_poll_at(i64::MAX - 10, 60_000, Some(i64::MAX)), i64::MAX, "the floor and the interval saturate");
     }
 
     #[test]

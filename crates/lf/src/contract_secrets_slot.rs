@@ -128,6 +128,9 @@ async fn lock(store: &dyn SecretsStore, granted: &RefCell<HashMap<String, Grante
     if let Some(held) = lapsed {
         store.unlock(reference, held.lease);
     }
+    // A host's number, which a time past what this clock holds would panic on.
+    let lasts = Duration::from_millis(ttl_ms);
+    let held_until = Instant::now().checked_add(lasts).ok_or_else(|| Refusal::bad_request(format!("secrets.lock: ttlMs: {ttl_ms} ms is past what this host's clock holds")))?;
     let Ok(lease) = tokio::time::timeout(TRY_LOCK, store.lock(reference, ttl_ms)).await else { return Ok(Js::Null) };
     let lease = lease.map_err(Refusal::failed)?;
     // A token of this runner's own: a file store's lease is named by its lock file, the same for every holder.
@@ -139,6 +142,6 @@ async fn lock(store: &dyn SecretsStore, granted: &RefCell<HashMap<String, Grante
         store.unlock(reference, lease);
         return Ok(Js::Null);
     }
-    all.insert(reference.to_string(), Granted { token: token.clone(), until: Instant::now() + Duration::from_millis(ttl_ms), lease });
+    all.insert(reference.to_string(), Granted { token: token.clone(), until: Instant::now().checked_add(lasts).unwrap_or(held_until), lease });
     Ok(Js::from(obj! { "token" => Js::str(token) }))
 }

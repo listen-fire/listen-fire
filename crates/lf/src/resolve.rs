@@ -611,7 +611,7 @@ pub fn every_ms(set: &FileSet, listen: &Listen, resolve_every: &std::collections
             Some(Js::Num(seconds)) => seconds.as_u64(),
             _ => None,
         })
-        .min().map(|seconds| seconds as i64 * 1000)
+        .min().map(crate::edge_polls::seconds_ms)
 }
 
 /// The edges of the listen's resolved hops whose module reports their

@@ -729,19 +729,22 @@ pub struct BranchExport {
 
 /// `Date.prototype.toISOString` of now plus `offset_ms`.
 pub fn iso(offset_ms: i64) -> String {
-    iso_at(jiff::Timestamp::now().as_millisecond() + offset_ms)
+    iso_at(jiff::Timestamp::now().as_millisecond().saturating_add(offset_ms))
 }
 
-/// The instant `at` (epoch milliseconds), as `iso` writes it: for an instant listen-fire made
-/// itself. One a module or a movement named goes through `iso_in_range`.
+/// The instant `at` (epoch milliseconds), as `iso` writes it. An instant past the years one holds
+/// (-9999 to 9999) is written as the last it holds, and one before them as the first: a time that
+/// far off means "never" to every reader, and a number a module or a movement named reaches here,
+/// where a panic would stop the worker (the release build aborts on one).
 pub fn iso_at(at: i64) -> String {
-    iso_in_range(at).expect("an instant within range")
+    let ts = jiff::Timestamp::from_millisecond(at).unwrap_or(if at < 0 { jiff::Timestamp::MIN } else { jiff::Timestamp::MAX });
+    format!("{}.{:03}Z", ts.strftime("%Y-%m-%dT%H:%M:%S"), ts.as_millisecond().rem_euclid(1000))
 }
 
-/// `iso_at`, or None for an instant outside the years an ISO 8601 instant holds (-9999 to 9999).
+/// `iso_at`, or None for an instant outside the years an ISO 8601 instant holds: for a caller
+/// that refuses such an instant rather than write it as "never".
 pub fn iso_in_range(at: i64) -> Option<String> {
-    let ts = jiff::Timestamp::from_millisecond(at).ok()?;
-    Some(format!("{}.{:03}Z", ts.strftime("%Y-%m-%dT%H:%M:%S"), at.rem_euclid(1000)))
+    jiff::Timestamp::from_millisecond(at).is_ok().then(|| iso_at(at))
 }
 
 /// An instant a caller gave, as `iso` writes it: the state file orders and
@@ -1792,6 +1795,22 @@ mod tests {
         assert_eq!(now.len(), "2026-10-17T12:00:00.000Z".len(), "{now}");
         assert!(now.ends_with('Z') && now.as_bytes()[19] == b'.', "{now}");
         assert!(iso(60_000) > now);
+    }
+
+    /// LIMITER-ATTACK.md, the review of ruling A: a module's number (a manifest's pollEverySeconds) reached
+    /// this writer, and the release build aborts on a panic.
+    #[test]
+    fn every_instant_is_written_and_one_past_the_years_an_instant_holds_as_the_last_it_holds() {
+        let (first, last) = (jiff::Timestamp::MIN.as_millisecond(), jiff::Timestamp::MAX.as_millisecond());
+        assert_eq!(iso_at(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_at(-1), "1969-12-31T23:59:59.999Z");
+        assert_eq!(iso_at(last), "9999-12-30T22:00:00.999Z");
+        assert_eq!(iso_at(last + 1), iso_at(last));
+        assert_eq!(iso_at(i64::MAX), iso_at(last));
+        assert_eq!(iso_at(first - 1), iso_at(first));
+        assert_eq!(iso_at(i64::MIN), "-9999-01-02T01:59:59.000Z");
+        assert_eq!(iso_in_range(last + 1), None, "a caller that refuses such an instant still can");
+        assert!(iso(i64::MAX) == iso_at(last) && iso(i64::MIN) == iso_at(first), "now and an offset from outside");
     }
 
     #[test]

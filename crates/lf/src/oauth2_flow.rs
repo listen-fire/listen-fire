@@ -52,7 +52,7 @@ fn token_fields(body: &Js) -> Option<Fields> {
         Some(_) => return None,
     };
     if let Some(seconds) = expires_in {
-        changed.insert("expires_at".into(), iso_instant(now_ms() + (seconds * 1000.0) as i64));
+        changed.insert("expires_at".into(), iso_instant(now_ms().saturating_add((seconds * 1000.0) as i64)));
     }
     match body.get("refresh_token") {
         None => {}

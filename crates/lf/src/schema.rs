@@ -2210,6 +2210,9 @@ mod tests {
             "'Ticks' declares 'delivery: polled' but no 'pollEverySeconds': state how often the module polls it"
         );
         assert_eq!(ticks_refusal(r#","delivery":"polled","pollEverySeconds":60"#), None);
+        // No bound is stated for an interval: one too long to print is polled at the last instant one holds (edge_polls).
+        assert_eq!(ticks_refusal(r#","delivery":"polled","pollEverySeconds":10000000000000"#), None);
+        assert_eq!(ticks_refusal(r#","delivery":"polled","pollEverySeconds":18446744073709551615"#), None);
         assert_eq!(
             ticks_refusal(r#","delivery":"polled","pollEverySeconds":0"#).unwrap(),
             "'Ticks' declares 'pollEverySeconds: 0': expected a positive whole number of seconds"

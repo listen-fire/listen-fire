@@ -1025,7 +1025,7 @@ impl Session {
 
     /// Now, as this session judges what is due (`LF_CLOCK_AHEAD_MS` on).
     pub fn now_ms(&self) -> i64 {
-        crate::limiter::now_ms() + self.due_offset_ms
+        crate::limiter::now_ms().saturating_add(self.due_offset_ms)
     }
 
     /// Judge each arrival that landed against every listen on its edge that
@@ -1421,7 +1421,7 @@ impl Session {
         use crate::resolve::RESOLVE_WORK_KIND;
         for listen in &set.listens {
             let Some(every) = crate::resolve::every_ms(set, listen, &self.project.resolve_every) else { continue };
-            let due = iso(self.due_offset_ms + every);
+            let due = iso(self.due_offset_ms.saturating_add(every));
             if self.store.enqueue_if_absent(RESOLVE_WORK_KIND, &crate::resolve::row_key(listen), &crate::resolve::row_payload(listen), Some(&due), None).map_err(|e| e.to_string())? {
                 crate::wake::queued(RESOLVE_WORK_KIND, Some(&due));
             }
@@ -1441,7 +1441,7 @@ impl Session {
             return Ok((Next::Busy, Vec::new()));
         }
         let next = match crate::resolve::every_ms(set, listen, &self.project.resolve_every) {
-            Some(every) => Next::DueAt(iso(self.due_offset_ms + every)),
+            Some(every) => Next::DueAt(iso(self.due_offset_ms.saturating_add(every))),
             None => Next::Done,
         };
         Ok((next, Vec::new()))

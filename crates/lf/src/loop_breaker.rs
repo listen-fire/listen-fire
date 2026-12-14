@@ -124,7 +124,7 @@ pub fn records_of<'a>(adapter: &'a str, arrival: &'a ArrivalIn, landing_type: &'
 /// before it happened at its provider (`occurredAt`), or, when it names no
 /// time, before `now_ms`, when listen-fire takes it.
 pub fn since_of(arrival: &ArrivalIn, window_ms: i64, now_ms: i64) -> i64 {
-    arrival.occurred_at.as_deref().and_then(crate::units::ms_of).unwrap_or(now_ms) - window_ms
+    arrival.occurred_at.as_deref().and_then(crate::units::ms_of).unwrap_or(now_ms).saturating_sub(window_ms)
 }
 
 /// The runs before the run `records` would fire, oldest first: the chain of
@@ -163,9 +163,9 @@ pub fn loop_line(named: &str, chain: &[String]) -> String {
 /// How long a write is kept in the ledger, in milliseconds: the loop window,
 /// and as long again as the slowest poll may take to find its echo.
 pub fn kept_ms(project: &Project, set: &FileSet) -> i64 {
-    let declared = crate::edge_polls::polled_keys(set).into_values().filter_map(|shared| shared.declared.and_then(|d| d.poll_every_seconds)).map(|s| s as i64 * 1000);
+    let declared = crate::edge_polls::polled_keys(set).into_values().filter_map(|shared| shared.declared.and_then(|d| d.poll_every_seconds)).map(crate::edge_polls::seconds_ms);
     let slowest = declared.chain(project.poll_every.values().copied()).max().unwrap_or(0);
-    project.loop_window_ms + slowest
+    project.loop_window_ms.saturating_add(slowest)
 }
 
 // ── The write ledger in the state file ──────────────────────────────────────

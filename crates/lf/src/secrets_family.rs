@@ -420,7 +420,7 @@ pub fn parse_instant_ms(text: &str) -> Option<i64> {
 
 /// `new Date(ms).toISOString()`.
 pub fn iso_instant(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms).map(|t| t.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default()
+    crate::store::iso_at(ms)
 }
 
 pub fn now_ms() -> i64 {
