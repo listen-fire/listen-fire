@@ -129,7 +129,7 @@ inbox = connect `@lf/mailgun`
 
 `mail` is the name of the Resend credential. Resend's webhook carries only a message's id, so the module fetches each message with the credential's API key. Mailgun posts the whole message, so receiving needs no credential.
 
-A program that still names `@lf/email` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the change above.
+A program that still names `@lf/email` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the change above. A short name was never a way to connect an installed module, so `connect email`, `connect resend` and `connect mailgun` fail too: with `@lf/resend` installed, `connect resend` is refused with the package name as the fix, and with nothing installed the name is "no adapter here".
 
 ### Connecting the module again
 
