@@ -23,11 +23,11 @@ export { vendorBudget, vendorWaitMs, type VendorBudget } from 'module-runtime/ve
 export interface LimitBucket {
   key: string;
   /** At most `calls` in any `perMs`, kept by a token bucket (`bucketOf`); the two go together. */
-  calls?: number;
-  perMs?: number;
+  calls?: number | null;
+  perMs?: number | null;
   /** The bucket's size in calls, where the module declared one (`burstRefusal` in engine-contracts). */
-  burst?: number;
-  concurrent?: number;
+  burst?: number | null;
+  concurrent?: number | null;
 }
 
 /** Granted only when every bucket has room and `key` is not throttled, and
@@ -210,7 +210,7 @@ export interface BucketSize {
  *  one could never pass; the rest refill over each `perMs`, at least one, so
  *  a limit always refills. A window of `perMs` then passes fewer than the
  *  bucket plus the refill, which is never more than `calls`. Fractions are kept. */
-export function bucketOf(rate: { calls: number; perMs: number; burst?: number }): BucketSize {
+export function bucketOf(rate: { calls: number; perMs: number; burst?: number | null }): BucketSize {
   const usable = rate.calls - rate.calls * HEADROOM;
   const bucket = rate.burst ?? Math.max(1, usable * BURST_SHARE);
   const refill = Math.max(usable - bucket, 1);
@@ -226,15 +226,51 @@ function spreadRetryAt({ earliest, now, random }: { earliest: number; now: numbe
   return Math.max(now + 1, Math.ceil(earliest + random * RETRY_SPREAD * Math.max(0, earliest - now)));
 }
 
-/** Refused as `bad_request` unless every bucket is one a limiter can keep:
- *  each named once, and each `burst` within `burstRefusal`'s rule. */
-function checkLimits(limits: readonly LimitBucket[]): void {
+/** The numbers a limiter counts in are whole numbers a float holds exactly,
+ *  above 0: a `calls` of 0 would grant one a window, a `perMs` of 0 never
+ *  refuse, a negative `cost` refill the bucket. */
+const WHOLE_NUMBER = `expected a whole number from 1 to ${Number.MAX_SAFE_INTEGER}`;
+
+/** A limit as the limiter keeps it: a null on the wire is an absent field. */
+interface KeptLimit {
+  key: string;
+  rate?: { calls: number; perMs: number; burst?: number };
+  concurrent?: number;
+}
+
+function badRequest(message: string): SlotRefusal {
+  return new SlotRefusal('bad_request', `limiter.acquire: ${message}`);
+}
+
+function wholeNumber(field: string, value: number | null | undefined): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isSafeInteger(value) || value < 1) throw badRequest(`${field}: ${WHOLE_NUMBER}`);
+  return value;
+}
+
+/** The limits a limiter can keep, or `bad_request`: a cost and every `calls`,
+ *  `perMs` and `concurrent` a whole number above 0, `calls` and `perMs`
+ *  together, each bucket named once, and each `burst` within `burstRefusal`'s
+ *  rule. The same texts as the Rust limiter's (`check_request`). */
+function readRequest(request: LimitRequest): KeptLimit[] {
+  if (wholeNumber('cost', request.cost) === undefined) throw badRequest(`cost: ${WHOLE_NUMBER}`);
   const seen = new Set<string>();
-  limits.forEach((limit, i) => {
-    if (seen.has(limit.key)) throw new SlotRefusal('bad_request', `limiter.acquire: limits[${i}].key: ${JSON.stringify(limit.key)} is named twice`);
+  return request.limits.map((limit, i): KeptLimit => {
+    const at = `limits[${i}]`;
+    if (seen.has(limit.key)) throw badRequest(`${at}.key: ${JSON.stringify(limit.key)} is named twice`);
     seen.add(limit.key);
-    const refusal = burstRefusal(limit);
-    if (refusal !== undefined) throw new SlotRefusal('bad_request', `limiter.acquire: limits[${i}].${refusal}`);
+    const calls = wholeNumber(`${at}.calls`, limit.calls);
+    const perMs = wholeNumber(`${at}.perMs`, limit.perMs);
+    const concurrent = wholeNumber(`${at}.concurrent`, limit.concurrent);
+    if ((calls === undefined) !== (perMs === undefined)) throw badRequest(`${at}: calls and perMs go together`);
+    const burst = limit.burst ?? undefined;
+    const refusal = burstRefusal({ calls, burst });
+    if (refusal !== undefined) throw badRequest(`${at}.${refusal}`);
+    return {
+      key: limit.key,
+      ...(calls !== undefined && perMs !== undefined ? { rate: { calls, perMs, ...(burst !== undefined ? { burst } : {}) } } : {}),
+      ...(concurrent !== undefined ? { concurrent } : {}),
+    };
   });
 }
 
@@ -277,7 +313,7 @@ export class MemoryLimiter implements Limiter {
   }
 
   async acquire(request: LimitRequest): Promise<LimitGrant> {
-    checkLimits(request.limits);
+    const limits = readRequest(request);
     const now = this.now();
     this.lapsePermits(now);
     let earliest: number | undefined;
@@ -288,10 +324,10 @@ export class MemoryLimiter implements Limiter {
       else this.throttles.delete(request.key);
     }
     const spends: Array<{ state: BucketState; tokens: number; at: number }> = [];
-    for (const limit of request.limits) {
+    for (const limit of limits) {
       const state = this.bucket(limit.key, now);
-      if (limit.calls !== undefined && limit.perMs !== undefined) {
-        const { bucket, ratePerMs } = bucketOf({ calls: limit.calls, perMs: limit.perMs, burst: limit.burst });
+      if (limit.rate !== undefined) {
+        const { bucket, ratePerMs } = bucketOf(limit.rate);
         const at = Math.max(state.at, now);
         const tokens = Math.min(bucket, (state.tokens ?? bucket) + ratePerMs * Math.max(0, now - state.at));
         // A call costing more than the bucket waits for a full one, and empties it.
@@ -309,7 +345,7 @@ export class MemoryLimiter implements Limiter {
       state.at = at;
     }
     const holds: string[] = [];
-    for (const limit of request.limits) {
+    for (const limit of limits) {
       if (limit.concurrent === undefined) continue;
       this.bucket(limit.key, now).held += 1;
       holds.push(limit.key);

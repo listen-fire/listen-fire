@@ -109,32 +109,42 @@ pub fn acquire_params(request: &Acquire) -> Obj {
 }
 
 pub fn acquire_of(params: &Js) -> Result<Acquire, String> {
-    let whole = |js: &Js, key: &str| -> Result<Option<u64>, String> {
+    // A field absent or null is none; a number must be a whole number above 0 (`crate::limiter::WHOLE_NUMBER`).
+    let whole = |js: &Js, at: &str, key: &str| -> Result<Option<u64>, String> {
         match js.get(key) {
             None | Some(Js::Null) => Ok(None),
-            Some(Js::Num(n)) => n.as_u64().map(Some).ok_or_else(|| format!("{key}: expected a whole number")),
-            Some(_) => Err(format!("{key}: expected a whole number")),
+            Some(Js::Num(n)) => n.as_u64().filter(|n| crate::limiter::is_counted(*n)).map(Some).ok_or_else(|| format!("{at}{key}: {}", crate::limiter::WHOLE_NUMBER)),
+            Some(_) => Err(format!("{at}{key}: {}", crate::limiter::WHOLE_NUMBER)),
         }
     };
+    let cost = whole(params, "", "cost")?.ok_or_else(|| format!("cost: {}", crate::limiter::WHOLE_NUMBER))?;
     let key = params.get("key").and_then(Js::as_str).ok_or("key: expected a string")?.to_string();
     let limits = params.get("limits").and_then(Js::as_array).ok_or("limits: expected a list")?;
     let limits = limits
         .iter()
         .enumerate()
         .map(|(i, limit)| {
-            let key = limit.get("key").and_then(Js::as_str).ok_or("limits[].key: expected a string")?.to_string();
-            let calls = whole(limit, "calls")?;
-            let burst = crate::limiter::burst_of(calls, limit.get("burst")).map_err(|m| format!("limits[{i}].{m}"))?;
-            let rate = match (calls, whole(limit, "perMs")?) {
-                (Some(calls), Some(per_ms)) if calls > 0 && per_ms > 0 => Some(Rate { calls, per_ms, burst }),
-                (None, None) => None,
-                _ => return Err("limits[]: calls and perMs go together, each above 0".to_string()),
+            let at = format!("limits[{i}].");
+            let key = limit.get("key").and_then(Js::as_str).ok_or_else(|| format!("{at}key: expected a string"))?.to_string();
+            let calls = whole(limit, &at, "calls")?;
+            let per_ms = whole(limit, &at, "perMs")?;
+            let concurrent = whole(limit, &at, "concurrent")?;
+            let rate = match (calls, per_ms) {
+                (Some(_), None) | (None, Some(_)) => return Err(format!("limits[{i}]: calls and perMs go together")),
+                (calls, per_ms) => calls.zip(per_ms),
             };
-            Ok(Bucket { key, rate, concurrent: whole(limit, "concurrent")? })
+            let burst = crate::limiter::burst_of(calls, limit.get("burst")).map_err(|m| format!("{at}{m}"))?;
+            Ok(Bucket { key, rate: rate.map(|(calls, per_ms)| Rate { calls, per_ms, burst }), concurrent })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    crate::limiter::check_limits(&limits)?;
-    Ok(Acquire { key, cost: whole(params, "cost")?.unwrap_or(1), limits, hold_ms: whole(params, "holdMs")?.unwrap_or(crate::limiter::HOLD_MS) })
+    let hold_ms = match params.get("holdMs") {
+        None | Some(Js::Null) => crate::limiter::HOLD_MS,
+        Some(Js::Num(n)) => n.as_u64().ok_or("holdMs: expected a whole number")?,
+        Some(_) => return Err("holdMs: expected a whole number".to_string()),
+    };
+    let request = Acquire { key, cost, limits, hold_ms };
+    crate::limiter::check_request(&request)?;
+    Ok(request)
 }
 
 pub fn grant_wire(grant: &Grant) -> Js {

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { burstRefusal, WireDeclaredLimit } from 'engine-contracts';
 
 import { limiterContractCases } from '../contract';
-import { acquireOrWait, bucketOf, limitRequest, MemoryLimiter, type LimitGrant, type LimitRequest } from '../limiter';
+import { acquireOrWait, bucketOf, limitRequest, MemoryLimiter, type Limiter, type LimitGrant, type LimitRequest } from '../limiter';
 
 interface Sizes {
   sizes: Array<{ calls: number; perMs: number; burst?: number; bucket: number; refill: number; mostInWindow: number }>;
@@ -31,6 +31,55 @@ function ask(rate: { calls: number; perMs: number; burst?: number; concurrent?: 
 function retryAt(grant: LimitGrant): number {
   if (grant.granted) throw new Error('expected a refusal, got a grant');
   return Date.parse(grant.retryAt);
+}
+
+/** Runs `run` on jest's fake clock, so the ten window case's twenty seconds pass at once. */
+async function inVirtualTime(run: () => Promise<void>): Promise<void> {
+  jest.useFakeTimers({ now: Date.parse('2026-12-14T12:00:00Z') });
+  try {
+    const done: { outcome?: { error: unknown } | { error?: undefined } } = {};
+    run().then(
+      () => (done.outcome = {}),
+      (error: unknown) => (done.outcome = { error }),
+    );
+    for (let step = 0; step < 40_000 && done.outcome === undefined; step++) await jest.advanceTimersByTimeAsync(5);
+    if (done.outcome === undefined) throw new Error('the case did not finish in 200 s of virtual time');
+    if (done.outcome.error !== undefined) throw done.outcome.error;
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+/** A limiter that counts "10 per 2 s" over 1.7 s: it passes ten calls in a window of two seconds. */
+class QuickLimiter extends MemoryLimiter {
+  override acquire(request: LimitRequest): Promise<LimitGrant> {
+    const quick = (perMs: number | null | undefined) => (typeof perMs === 'number' ? perMs * 0.85 : perMs);
+    return super.acquire({ ...request, limits: request.limits.map((limit) => ({ ...limit, perMs: quick(limit.perMs) })) });
+  }
+}
+
+/** A limiter a wire away: each answer comes 40 ms after its request. */
+class FarLimiter extends MemoryLimiter {
+  override async acquire(request: LimitRequest): Promise<LimitGrant> {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return super.acquire(request);
+  }
+}
+
+/** A limiter whose refusals name an instant an hour late. */
+class HourLimiter extends MemoryLimiter {
+  override async acquire(request: LimitRequest): Promise<LimitGrant> {
+    const grant = await super.acquire(request);
+    return grant.granted ? grant : { granted: false, retryAt: new Date(Date.parse(grant.retryAt) + 3_600_000).toISOString() };
+  }
+}
+
+const TEN_WINDOWS = 'no window of a rate limit passes more than its calls, and callers retrying get the bucket plus the refill';
+
+function contractCase(name: string): (limiter: Limiter) => Promise<void> {
+  const found = limiterContractCases.find((candidate) => candidate.name === name);
+  if (found === undefined) throw new Error(`no contract case "${name}"`);
+  return (limiter) => found.run(limiter);
 }
 
 describe('MemoryLimiter', () => {
@@ -169,5 +218,43 @@ describe('MemoryLimiter', () => {
     expect(limitRequest(alice, perModule).limits[0]?.key).toBe(limitRequest(bob, perModule).limits[0]?.key);
     expect(limitRequest(alice, perCredential).limits[0]).toMatchObject({ calls: 1, perMs: 60_000 });
     expect(limitRequest(alice, [{ scope: 'credential', calls: 900, per: '1m', burst: 200 }]).limits[0]).toMatchObject({ calls: 900, perMs: 60_000, burst: 200 });
+  });
+
+  it('passes the ten window case in twenty runs with its own random delay on', async () => {
+    const run = contractCase(TEN_WINDOWS);
+    for (let i = 0; i < 20; i++) await inVirtualTime(() => run(new MemoryLimiter()));
+  });
+
+  it('passes the ten window case for a limiter whose answers come late', async () => {
+    const run = contractCase(TEN_WINDOWS);
+    for (let i = 0; i < 20; i++) await inVirtualTime(() => run(new FarLimiter()));
+  });
+
+  it('fails the ten window case for a limiter that grants one too many in a window', async () => {
+    const run = contractCase(TEN_WINDOWS);
+    await expect(inVirtualTime(() => run(new QuickLimiter({ random: () => 0 })))).rejects.toThrow(/10 grants within \d+ms, where a window of 2000ms holds at most 9/);
+  });
+
+  it('fails the case of a rate and a concurrency part for a limiter whose refusal names an hour on', async () => {
+    const run = contractCase('a limit with a rate and a concurrency part holds a call to both, and a refusal for one spends nothing of the other');
+    await expect(run(new HourLimiter({ random: () => 0 }))).rejects.toThrow(/refused for the rate, not the place: retryAt is \d+ms after the request/);
+  });
+
+  it('refuses a number that is not a whole number above 0, as bad_request, in words that name the field', async () => {
+    const limiter = new MemoryLimiter();
+    const words = (limits: LimitRequest['limits'], cost = 1) => limiter.acquire({ key: 'k', cost, limits, holdMs: 1_000 }).then(() => 'granted', (error: unknown) => `${Reflect.get(Object(error), 'code')}: ${Reflect.get(Object(error), 'message')}`);
+    const rate = { key: 'b', calls: 20, perMs: 60_000 };
+    const whole = 'expected a whole number from 1 to 9007199254740991';
+    expect(await words([{ ...rate, calls: 0 }])).toBe(`bad_request: limiter.acquire: limits[0].calls: ${whole}`);
+    expect(await words([{ ...rate, calls: -1 }])).toBe(`bad_request: limiter.acquire: limits[0].calls: ${whole}`);
+    expect(await words([{ ...rate, perMs: 0 }])).toBe(`bad_request: limiter.acquire: limits[0].perMs: ${whole}`);
+    expect(await words([{ ...rate, perMs: 2 ** 53 }])).toBe(`bad_request: limiter.acquire: limits[0].perMs: ${whole}`);
+    expect(await words([{ key: 'b', concurrent: 0 }])).toBe(`bad_request: limiter.acquire: limits[0].concurrent: ${whole}`);
+    expect(await words([rate], 0)).toBe(`bad_request: limiter.acquire: cost: ${whole}`);
+    expect(await words([rate], -2)).toBe(`bad_request: limiter.acquire: cost: ${whole}`);
+    expect(await words([{ key: 'b', calls: 20 }])).toBe('bad_request: limiter.acquire: limits[0]: calls and perMs go together');
+    expect(await words([{ key: 'b', perMs: 60_000 }])).toBe('bad_request: limiter.acquire: limits[0]: calls and perMs go together');
+    expect(await words([{ ...rate, burst: null }])).toBe('granted');
+    expect(await words([{ key: 'b', concurrent: null, calls: null, perMs: null }])).toBe('granted');
   });
 });
