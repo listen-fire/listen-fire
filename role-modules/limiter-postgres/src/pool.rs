@@ -25,6 +25,10 @@ use crate::Refused;
 /// The most clients one instance keeps, as the Node limiter's pool (`max: 8`).
 const CLIENTS: usize = 8;
 
+/// The most connections listen-fire lets one module open at once (module-component's net.rs): a
+/// fifth is refused there, so a call waits here for one of the four to finish instead.
+const OPENING_AT_ONCE: usize = 4;
+
 /// A client a pool keeps between calls.
 pub trait Pooled {
     /// Its connection has ended.
@@ -35,6 +39,8 @@ struct State<C> {
     idle: Vec<C>,
     /// Clients in use or connecting, and idle ones.
     live: usize,
+    /// Of those, the ones connecting.
+    connecting: usize,
     waiting: Vec<Waker>,
     closed: bool,
 }
@@ -45,7 +51,7 @@ pub struct Pool<C> {
 
 impl<C> Default for Pool<C> {
     fn default() -> Self {
-        Pool { state: RefCell::new(State { idle: Vec::new(), live: 0, waiting: Vec::new(), closed: false }) }
+        Pool { state: RefCell::new(State { idle: Vec::new(), live: 0, connecting: 0, waiting: Vec::new(), closed: false }) }
     }
 }
 
@@ -72,11 +78,33 @@ impl<C: Pooled> Drop for Taken<'_, C> {
                 client
             }
         };
-        for waker in state.waiting.drain(..) {
-            waker.wake();
-        }
+        let waiting = std::mem::take(&mut state.waiting);
         drop(state);
+        wake(waiting);
         drop(let_go);
+    }
+}
+
+/// Woken once the state is no longer borrowed: a waker may poll its task at once.
+fn wake(waiting: Vec<Waker>) {
+    for waker in waiting {
+        waker.wake();
+    }
+}
+
+/// A connection being opened: counted until it is open or failed, or its call is dropped.
+struct Connecting<'a, C> {
+    pool: &'a Pool<C>,
+}
+
+impl<C> Drop for Connecting<'_, C> {
+    fn drop(&mut self) {
+        let waiting = {
+            let mut state = self.pool.state.borrow_mut();
+            state.connecting -= 1;
+            std::mem::take(&mut state.waiting)
+        };
+        wake(waiting);
     }
 }
 
@@ -100,7 +128,10 @@ impl<C: Pooled> Pool<C> {
         // The place is counted before a connection opens, so a failed one gives it back.
         let mut taken = Taken { pool: self, client: self.take().await, finished: false };
         if taken.client.is_none() {
-            taken.client = Some(connect().await?);
+            let connecting = Connecting { pool: self };
+            let connected = connect().await;
+            drop(connecting);
+            taken.client = Some(connected?);
         }
         let client = taken.client.as_mut().expect("a taken client is held until the call is done with it");
         let answer = work(client).await;
@@ -112,15 +143,17 @@ impl<C: Pooled> Pool<C> {
         answer
     }
 
-    /// An idle client, or None with a place counted for a new one, once either is free.
+    /// An idle client, or None with a place counted for a new one and its opening counted, once
+    /// either is free.
     async fn take(&self) -> Option<C> {
         std::future::poll_fn(|cx| {
             let mut state = self.state.borrow_mut();
             if let Some(client) = state.idle.pop() {
                 return Poll::Ready(Some(client));
             }
-            if state.live < CLIENTS {
+            if state.live < CLIENTS && state.connecting < OPENING_AT_ONCE {
                 state.live += 1;
+                state.connecting += 1;
                 return Poll::Ready(None);
             }
             state.waiting.push(cx.waker().clone());
@@ -266,6 +299,49 @@ mod tests {
         let lost = block_on(pool.with(async || Ok(Client(3)), async |_| Err::<(), _>(Refused::transport("connection closed"))));
         assert_eq!(lost.unwrap_err().code, "transport");
         assert_eq!((idle(&pool), pool.state.borrow().live), (Vec::new(), 0));
+    }
+
+    /// listen-fire refuses a module's fifth connect while four are under way: eight calls at once on
+    /// an empty pool open four, and the rest wait for a client or a place to open one.
+    #[test]
+    fn eight_calls_at_once_open_at_most_four_connections_at_a_time_and_all_are_served() {
+        use std::cell::Cell;
+        let pool = Pool::default();
+        let (opening, most, opened) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        let call = |_: usize| {
+            pool.with(
+                async || {
+                    opening.set(opening.get() + 1);
+                    most.set(most.get().max(opening.get()));
+                    yield_once().await;
+                    opening.set(opening.get() - 1);
+                    opened.set(opened.get() + 1);
+                    Ok(Client(opened.get()))
+                },
+                async |_| {
+                    yield_once().await;
+                    Ok(())
+                },
+            )
+        };
+        let answers = block_on(futures::future::join_all((0..8).map(call)));
+        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+        assert_eq!(most.get(), OPENING_AT_ONCE);
+        assert_eq!(pool.state.borrow().connecting, 0);
+    }
+
+    /// Pending once, then ready: a connect or a call that waits on its server.
+    async fn yield_once() {
+        let mut yielded = false;
+        std::future::poll_fn(|cx| {
+            if yielded {
+                return Poll::Ready(());
+            }
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
     }
 
     #[test]
