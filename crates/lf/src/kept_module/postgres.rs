@@ -100,6 +100,7 @@ fn acquire_on(limit: &Bucket) -> Acquire {
     Acquire { key: "caller".into(), cost: 1, limits: vec![limit.clone()], hold_ms: 60_000 }
 }
 
+#[derive(Debug)]
 enum Answer {
     Granted,
     RefusedUntil(Instant),
@@ -174,12 +175,35 @@ async fn all(mut callers: Vec<std::pin::Pin<Box<dyn std::future::Future<Output =
     .await
 }
 
+/// Two callers at once on one kept instance, each on a limit of its own, nothing held: every
+/// acquire answered, none failed.
+#[test]
+#[ignore = "fails: the second call waits on the first's opening lock, a Rust waker across two component-model tasks, which wit-bindgen 0.57.1 panics on (plans/host-role-modules-2026-12-13/reports/token-bucket-task-5-report.md, The trap on overlapping calls)"]
+fn two_callers_at_once_on_one_instance_are_each_answered_needs_lf_test_postgres_url() {
+    let Some(url) = database() else { return };
+    let schema = fresh_schema();
+    let Some(client) = kept_postgres(&url, &schema) else { return };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let limits: Vec<Bucket> = ["one", "two"].map(|key| Bucket { key: key.into(), rate: Some(Rate { calls: 1_000, per_ms: 1_000, burst: None }), concurrent: None }).into();
+    let seen = Mutex::new(Seen::default());
+    let end = Instant::now() + Duration::from_secs(2);
+    let callers: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>> =
+        limits.iter().map(|limit| Box::pin(keep_asking(Caller { client: &client, request: acquire_on(limit), seen: &seen, end })) as _).collect();
+    runtime.block_on(all(callers));
+    drop(client);
+    psql(&url, &format!(r#"drop schema if exists "{schema}" cascade"#));
+    let seen = seen.into_inner().unwrap();
+    eprintln!("two callers: {} answers, {} granted, {} failed, first failure {:?}", seen.answers, seen.granted, seen.failed.len(), seen.failed.first());
+    assert!(seen.failed.is_empty(), "failed: {:?}", seen.failed.first());
+    assert!(seen.granted > 2, "granted {}", seen.granted);
+}
+
 /// The trial's case 4: a test session holds one limit's row; one instance, its pool of 8 filled by 8
 /// callers on that limit, serves a ninth caller on another limit. Every acquire on the held row is
 /// refused within two lock waits and 100 ms, none in error; the other limit is granted within 1 s
 /// each time; no session of the module waits on a lock after the commit.
 #[test]
-#[ignore = "fails: calls at once into one instance of limiter=@lf/postgres trap in wit-bindgen's async callback (plans/host-role-modules-2026-12-13/reports/token-bucket-task-5-report.md, Fix round)"]
+#[ignore = "fails: callers wait on each other's pool place and opening lock, Rust wakers across component-model tasks, which wit-bindgen 0.57.1 panics on (plans/host-role-modules-2026-12-13/reports/token-bucket-task-5-report.md, The trap on overlapping calls)"]
 fn case_4_eight_callers_on_a_held_row_fill_one_instances_pool_and_a_ninth_on_another_limit_is_still_served_needs_lf_test_postgres_url() {
     let Some(url) = database() else { return };
     let schema = fresh_schema();
@@ -188,7 +212,8 @@ fn case_4_eight_callers_on_a_held_row_fill_one_instances_pool_and_a_ninth_on_ano
     let free = Bucket { key: "free".into(), rate: Some(Rate { calls: 10, per_ms: 1_000, burst: None }), concurrent: None };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     for limit in [&held, &free] {
-        assert!(matches!(runtime.block_on(acquire(&client, &acquire_on(limit))), Answer::Granted), "the first acquire on {}", limit.key);
+        let first = runtime.block_on(acquire(&client, &acquire_on(limit)));
+        assert!(matches!(first, Answer::Granted), "the first acquire on {}: {first:?}", limit.key);
     }
 
     let holder = Holder::hold(&url, &format!(r#"select 1 from "{schema}".limits where key = 'held' for update;"#));
@@ -217,7 +242,7 @@ fn case_4_eight_callers_on_a_held_row_fill_one_instances_pool_and_a_ninth_on_ano
     std::thread::sleep(Duration::from_millis(300));
     let waiting_after = psql_count(&url, &format!("application_name = '{APPLICATION}' and wait_event_type = 'Lock'"));
     drop(client);
-    psql(&url, &format!(r#"drop schema "{schema}" cascade"#));
+    psql(&url, &format!(r#"drop schema if exists "{schema}" cascade"#));
 
     let (on_held, on_free) = (on_held.into_inner().unwrap(), on_free.into_inner().unwrap());
     let (most_sessions, most_waiting) = (most_sessions.into_inner(), most_waiting.into_inner());

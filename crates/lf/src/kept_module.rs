@@ -486,6 +486,30 @@ mod tests {
     }
 
     #[test]
+    fn two_calls_at_once_each_waiting_on_its_own_connection_are_each_answered() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut chunk = [0u8; 64];
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    std::thread::sleep(Duration::from_millis(300));
+                    let _ = stream.write_all(&chunk[..n]);
+                });
+            }
+        });
+        let client = client_of(kept(), &fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), lends());
+        client.declared_settings().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let asked = |send: &str| crate::obj! { "host" => crate::json::Js::str("127.0.0.1"), "port" => crate::json::Js::Num(port.into()), "send" => crate::json::Js::str(send) };
+        let (first, second) = runtime.block_on(async { tokio::join!(client.call_async("probe.connect", asked("one")), client.call_async("probe.connect", asked("two"))) });
+        assert_eq!(first.unwrap().to_json(), r#"{"read":"one"}"#);
+        assert_eq!(second.unwrap().to_json(), r#"{"read":"two"}"#);
+    }
+
+    #[test]
     fn a_module_is_sent_the_settings_adapters_are_sent_not_the_state_id_listen_fire_keeps() {
         let client = client_of(kept(), &fields(&[("target", "tcp://127.0.0.1:9"), ("lf_state_id", "state-1")]), lends());
         assert_eq!(client.call_text("probe.settings", crate::json::Obj::new()).unwrap().to_json(), r#"["target"]"#);
