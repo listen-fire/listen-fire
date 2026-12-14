@@ -978,19 +978,45 @@ impl TryFrom<WireLimit> for Limit {
     type Error = String;
 
     fn try_from(WireLimit { key, calls, per_ms, burst, concurrent }: WireLimit) -> Result<Limit, String> {
-        let burst = burst_of(calls, burst.as_ref())?;
+        for (name, n) in [("calls", calls), ("perMs", per_ms), ("concurrent", concurrent)] {
+            if n.is_some_and(|n| counted(n).is_none()) {
+                return Err(format!(".{name}: {WHOLE_NUMBER}"));
+            }
+        }
+        if calls.is_some() != per_ms.is_some() {
+            return Err(": calls and perMs go together".into());
+        }
+        let burst = burst_of(calls, burst.as_ref()).map_err(|m| format!(".{m}"))?;
         Ok(Limit { key, calls, per_ms, burst, concurrent })
     }
 }
 
+/// The text every limiter refuses a number it counts with (`WHOLE_NUMBER` in
+/// TypeScript and in listen-fire).
+pub const WHOLE_NUMBER: &str = "expected a whole number from 1 to 9007199254740991";
+
+/// `n`, if it is a whole number from 1 that an `f64` holds exactly.
+fn counted(n: f64) -> Option<f64> {
+    whole(n).filter(|n| *n >= 1).map(|_| n)
+}
+
+/// `limiter.acquire`'s `cost`, a number the limiter counts.
+fn cost_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    counted(f64::deserialize(deserializer)?).ok_or_else(|| serde::de::Error::custom(format!("cost: {WHOLE_NUMBER}")))
+}
+
 /// `limiter.acquire`'s `limits`, each refusal naming the limit by its place,
-/// as the contract's texts do (`limits[1].burst: …`).
+/// as the contract's texts do (`limits[1].burst: …`): each key named once,
+/// and each number the limiter counts a whole number from 1.
 fn limits_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Limit>, D::Error> {
-    Vec::<WireLimit>::deserialize(deserializer)?
-        .into_iter()
-        .enumerate()
-        .map(|(i, limit)| Limit::try_from(limit).map_err(|m| serde::de::Error::custom(format!("limits[{i}].{m}"))))
-        .collect()
+    let mut read: Vec<Limit> = Vec::new();
+    for (i, limit) in Vec::<WireLimit>::deserialize(deserializer)?.into_iter().enumerate() {
+        if read.iter().any(|earlier| earlier.key == limit.key) {
+            return Err(serde::de::Error::custom(format!("limits[{i}].key: {} is named twice", serde_json::Value::from(limit.key))));
+        }
+        read.push(Limit::try_from(limit).map_err(|m| serde::de::Error::custom(format!("limits[{i}]{m}")))?);
+    }
+    Ok(read)
 }
 
 /// A limit's `burst` as the wire gives it beside its `calls`, held to
@@ -1107,7 +1133,7 @@ slot! {
         /// Granted only when every limit has room and `key` is not throttled;
         /// then the call counts in all of them at once. A permit never
         /// released lapses after `hold_ms`.
-        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, hold_ms: i64 }) -> Grant;
+        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, #[serde(deserialize_with = "cost_read")] cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, hold_ms: i64 }) -> Grant;
         /// A permit released twice, or never given, changes nothing.
         "limiter.release" => fn release(LimiterRelease { permit: String }) -> ();
         /// No call on `key` before `until`.
@@ -1237,6 +1263,19 @@ mod tests {
         }
     }
 
+    /// serde puts the place in the request after the kit's text (` at line 1 column …`).
+    #[test]
+    fn every_request_the_shared_table_refuses_is_refused_with_its_text() {
+        let refused = shared_sizes()["refusedRequests"].as_array().unwrap().clone();
+        assert!(refused.len() >= 26, "{} refused requests", refused.len());
+        for case in refused {
+            let read = from_js::<LimiterAcquire>("limiter.acquire", &Js::parse(case["params"].to_string().as_bytes()).unwrap());
+            let error = read.err().unwrap_or_else(|| panic!("{}: read", case["what"]));
+            let said = format!("limiter.acquire: {} at line 1 column ", case["refusal"].as_str().unwrap());
+            assert!(error.code == "bad_request" && error.message.starts_with(&said), "{}: {} {}", case["what"], error.code, error.message);
+        }
+    }
+
     #[test]
     fn a_refused_burst_says_why_in_the_contracts_words_and_names_its_limit() {
         let message = |limit: Value| acquire_of(limit).unwrap_err().message;
@@ -1249,6 +1288,6 @@ mod tests {
         starts(json!({ "key": "r", "calls": 900, "perMs": 60000, "burst": 1.5 }), "limits[1].burst: expected a whole number above 0, got 1.5");
         starts(json!({ "key": "r", "calls": 900, "perMs": 60000, "burst": 0 }), "limits[1].burst: expected a whole number above 0, got 0");
         starts(json!({ "key": "r", "concurrent": 2, "burst": 3 }), "limits[1].burst: goes with `calls` and `per`");
-        starts(json!({ "key": "r", "calls": 9.5, "perMs": 60000, "burst": 3 }), "limits[1].calls: expected a whole number above 0");
+        starts(json!({ "key": "r", "calls": 9.5, "perMs": 60000, "burst": 3 }), "limits[1].calls: expected a whole number from 1 to 9007199254740991");
     }
 }
