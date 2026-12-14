@@ -10,6 +10,8 @@
 // `twinPersons` each organization has a person of the same id, as Affinity's
 // separately numbered records can. With `opportunityList` the workspace has an
 // opportunity list, `Deals`, holding an opportunity for each seeded company.
+// With `founderEmails` each seeded deal's first founder holds those addresses,
+// the first one primary.
 // Every request is appended to `requests.log`, one `METHOD /path?query` a line.
 // It prints `listening on <port>` once it is up.
 
@@ -37,6 +39,7 @@ interface Plan {
   twinPersons?: boolean;
   /** An opportunity list, `Deals`, with each seeded company's opportunity on it. */
   opportunityList?: boolean;
+  founderEmails?: string[];
 }
 
 const [planFile, logFile] = process.argv.slice(2);
@@ -47,6 +50,7 @@ const { owners } = seedWorkspace(fake, plan.owners);
 for (const deal of plan.deals) {
   if (deal.seed === 'new') continue;
   const seeded = seedSyncedDeal(fake, owners, { ...deal, founder: deal.founders[0] }, { emptyDealSource: deal.seed === 'empty-field' });
+  if (plan.founderEmails) Object.assign(seeded.founder, { primary_email: plan.founderEmails[0] ?? null, emails: plan.founderEmails });
   if (deal.portfolio) seedPortfolioEntry(fake, seeded, deal.portfolio);
   if (plan.opportunityList) seedDealsEntry(fake, { name: `${deal.name} — Seed`, orgId: seeded.org.id, stage: 'Sourced' });
 }

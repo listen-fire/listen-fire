@@ -26,6 +26,7 @@ import {
   partitionFields,
   readCustomFieldCurrentValues,
   readPersonBuiltins,
+  checkCustomFieldValues,
   writeCustomFieldValues,
   type ReferenceHolderResolver,
   type WebUrlSource,
@@ -68,7 +69,15 @@ export async function createPerson(input: {
 }): Promise<UpdateWriteResult> {
   const { operations, write } = input;
   const { builtins, custom } = partitionFields('person', write.fields);
-  const { name, firstName, lastName, email } = readPersonBuiltins(builtins);
+  const { name, fullName, firstName, lastName, email } = readPersonBuiltins(builtins);
+
+  // A match may name `Full name`; a write may not, since Affinity keeps a
+  // first and a last name and splitting one name into the two is a guess.
+  if (fullName !== undefined) {
+    throw new Error(
+      'AffinityAdapter.createPerson: a person is written by `First name` and `Last name`, not `Full name`.',
+    );
+  }
 
   // A name is required to CREATE/search a person; an update pinned by
   // `affinityId` writes by id and may legitimately carry no name.
@@ -79,6 +88,8 @@ export async function createPerson(input: {
   }
 
   const employerOrgId = await parentOrgId(operations, write);
+  // Every field is checked before the person is created or changed.
+  const fields = await checkCustomFieldValues(operations, { entityType: 'person', fieldValues: custom });
 
   try {
     const result = await operations.createOrUpdatePerson({
@@ -103,11 +114,7 @@ export async function createPerson(input: {
     // semantics (overwrite no-op suppression, `?:` set-if-empty) before the
     // values reached us, so a local `isNew` gate would wrongly drop authored
     // overwrites on existing people. See organization.ts for the full rationale.
-    await writeCustomFieldValues(operations, {
-      entityId: result.id,
-      entityType: 'person',
-      fieldValues: custom,
-    });
+    await writeCustomFieldValues(operations, fields, { entityId: result.id });
 
     // A Person/Organization-valued custom field on the PARENT pointing at this
     // person is set here (e.g. `write org -[:Champion]-> person`).

@@ -77,26 +77,24 @@ function splitNameByLastToken(name: string): { firstName: string; lastName: stri
 
 export type AffinityOrganisation = Awaited<ReturnType<AffinityAPIClient['findManyOrganisations']>>[number];
 
-/** What an organisation search answers: the one organisation a rule decided,
- *  or, when no rule decides, every organisation the name search found. The
- *  module never chooses among those; the engine's judge does. */
-export type OrganisationMatch =
-  | { kind: 'decided'; rule: 'domain' | 'exact workspace name'; organisation: AffinityOrganisation }
-  | { kind: 'candidates'; organisations: AffinityOrganisation[] };
+/** Which rule found an organisation, logged with every match so a run's log
+ *  shows why a company was found or why the write created one. */
+type OrganisationRule = 'domain' | 'exact workspace name';
 
-async function matchOrganisation(
+/** The organisation one of the module's rules finds, or null, and the write
+ *  creates. The rules, in order: a domain the organisation holds (compared
+ *  without scheme, `www.` or trailing slash, against every domain it has);
+ *  then an exact name, case ignored, of an organisation in the workspace. A
+ *  global record is never found by its name alone: it shares that name with
+ *  every company of that name. Several workspace organisations with the same
+ *  exact name: the first the search answers, as before 0.18. */
+async function findMatchingOrganisation(
   client: AffinityAPIClient,
   { name, domain }: { name: string; domain?: string | null },
-): Promise<OrganisationMatch> {
-  const answer = (match: OrganisationMatch): OrganisationMatch => {
-    logger.info('[affinity.matchOrganisation] answered', {
-      name,
-      domain: domain ?? null,
-      ...(match.kind === 'decided'
-        ? { rule: match.rule, orgId: match.organisation.id }
-        : { candidates: match.organisations.length }),
-    });
-    return match;
+): Promise<AffinityOrganisation | null> {
+  const found = (rule: OrganisationRule | null, org: AffinityOrganisation | null) => {
+    logger.info('[affinity.findMatchingOrganisation] decided', { rule, name, domain: domain ?? null, orgId: org?.id ?? null });
+    return org;
   };
   const named = (org: AffinityOrganisation) => !org.global && org.name?.toLowerCase() === name.toLowerCase();
 
@@ -115,37 +113,24 @@ async function matchOrganisation(
       enough: holdsDomain,
     });
     const orgByDomain = orgsByDomain.find(holdsDomain);
-    if (orgByDomain) return answer({ kind: 'decided', rule: 'domain', organisation: orgByDomain });
+    if (orgByDomain) return found('domain', orgByDomain);
 
     const orgByDomainByName = name ? orgsByDomain.find(named) : undefined;
-    if (orgByDomainByName) return answer({ kind: 'decided', rule: 'exact workspace name', organisation: orgByDomainByName });
+    if (orgByDomainByName) return found('exact workspace name', orgByDomainByName);
   }
 
   // An empty name would search the whole workspace.
-  if (!name.trim()) return answer({ kind: 'candidates', organisations: [] });
+  if (!name.trim()) return found(null, null);
 
   // One search answers both sets: Affinity's name search spans the workspace
-  // AND its global dataset, each record flagged `global`. An exact name
-  // decides only inside the workspace: a global record shares its name with
-  // every company of that name.
+  // AND its global dataset, each record flagged `global`.
   const orgsByName = await client.findManyOrganisations({
     search: name,
     includeGlobal: true,
     enough: named,
   });
   const orgByName = orgsByName.find(named);
-  if (orgByName) return answer({ kind: 'decided', rule: 'exact workspace name', organisation: orgByName });
-  return answer({ kind: 'candidates', organisations: orgsByName });
+  return orgByName ? found('exact workspace name', orgByName) : found(null, null);
 }
 
-/** The organisation a rule decided, or null: what a create looks for before it
- *  creates, and what a name written into an Organization valued field finds. */
-async function findMatchingOrganisation(
-  client: AffinityAPIClient,
-  query: { name: string; domain?: string | null },
-): Promise<AffinityOrganisation | null> {
-  const match = await matchOrganisation(client, query);
-  return match.kind === 'decided' ? match.organisation : null;
-}
-
-export { findMatchingOrganisation, matchOrganisation, normalizeEmail, ownsEmail, splitNameByLastToken };
+export { findMatchingOrganisation, normalizeEmail, ownsEmail, splitNameByLastToken };

@@ -3,10 +3,10 @@
 // holds the organisation "Veltha" (veltha.example), Affinity's global
 // "Veltha Global Holdings", and the founder Ada Veltha.
 //
-// The module asks no model. A rule it applies (a domain, an exact workspace
-// name, an email, an exact full name) is the answer. A near name is only a
-// candidate: the type's fuzzy key on the name sends it to the engine's judge,
-// and with no judge installed the engine creates.
+// The module asks no model and no judge. Its own rules decide: an
+// organisation by its domain, then its exact workspace name; a person by an
+// email, then the exact full name. The record a rule finds is the one the
+// engine writes. Anything else creates a new record.
 
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -16,7 +16,6 @@ import { test } from 'node:test';
 
 import { affinityProject, fakeAffinity } from './affinity_fixture';
 import { lf } from './example';
-import { withJudgeModule } from './judge_module/project';
 
 const movement = (body: string) => `import { affinity } from adapters
 import { Affinity } from credentials
@@ -31,72 +30,68 @@ listen to manual-[:Invocations]-> fire \`Deal Date\`
 
 const created = (requests: string[], path: string) => requests.filter((r) => r.startsWith(`POST ${path}`)).length;
 
-const NEAR = movement(`  org = write crm-[:Organization]-> { Name: "Velth" }
-  person = write crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Velt" }
-  return [org.Name, person.\`First name\`]`);
-
-test('a near name goes to the judge with every candidate, a single one included, and the record is created when it picks none', async () => {
+test('a domain written with www. finds the organisation that holds it: the run updates it and creates nothing', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
-    const dir = affinityProject(fake, NEAR);
-    const asked = withJudgeModule(dir);
-    const checked = lf(dir, 'check');
-    assert.equal(checked.code, 0, checked.out);
+    const dir = affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha Labs", Domain: "https://www.veltha.example/" }'));
     const ran = lf(dir, 'run', 'Deal Date');
     assert.equal(ran.code, 0, ran.out);
-
-    const [org, person, ...more] = asked();
-    assert.deepEqual(more, []);
-    assert.equal(org.recordType, 'Organization');
-    assert.deepEqual(org.asserted, { Name: 'Velth' });
-    assert.deepEqual(
-      org.candidates.map((c) => c.data),
-      [
-        { Name: 'Veltha Global Holdings', Domain: 'veltha-holdings.example', Domains: ['veltha-holdings.example'], Global: true },
-        { Name: 'Veltha', Domain: 'veltha.example', Domains: ['veltha.example'], Global: false },
-      ],
-    );
-    assert.deepEqual(org.constraints, { any: [{ all: [{ field: 'Domain' }] }, { all: [{ field: 'Name', fuzzy: true }] }] });
-    // One candidate, and still the judge's: the name is a fuzzy key.
-    assert.equal(person.recordType, 'Person');
-    assert.deepEqual(person.asserted, { 'First name': 'Ada', 'Last name': 'Velt' });
-    assert.deepEqual(
-      person.candidates.map((c) => [c.data['Full name'], c.data['Organization ids']]),
-      [['Ada Veltha', [5003]]],
-    );
-    assert.equal(created(fake.requests(), '/organizations'), 1, fake.requests().join('\n'));
-    assert.equal(created(fake.requests(), '/persons'), 1, fake.requests().join('\n'));
+    assert.match(ran.out, /update affinity Organization 5003: \{"Name":"Veltha Labs"/);
+    assert.doesNotMatch(ran.out, /create affinity Organization/);
+    assert.equal(created(fake.requests(), '/organizations'), 0, fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }
 });
 
-// The judge is asked, and answers, but this listen-fire does not read its
-// answer: the host hands the engine the answer in the engine's own encoding,
-// which the engine's judge step reads as a plain object, so it finds no index.
-test(
-  'the record the judge picks is the one written',
-  { todo: "the engine does not read the judge slot's answer yet (crates/movement-engine/src/write.rs `judge`)" },
-  async () => {
-    const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
-    try {
-      const dir = affinityProject(fake, NEAR);
-      const asked = withJudgeModule(dir, 0);
-      const ran = lf(dir, 'run', 'Deal Date');
-      assert.equal(ran.code, 0, ran.out);
-      assert.equal(asked().length, 2);
-      assert.equal(created(fake.requests(), '/organizations'), 0, fake.requests().join('\n'));
-      assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
-    } finally {
-      await fake.stop();
-    }
-  },
-);
+test("a person's secondary email, case ignored, finds the person: the run updates it and creates nothing", async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), {
+    founderEmails: ['ada@veltha.example', 'ada.veltha@mail.example'],
+  });
+  try {
+    const dir = affinityProject(
+      fake,
+      movement('  write crm-[:Person]-> { `First name`: "Ada", `Last name`: "V.", Email: "ADA.Veltha@mail.example" }'),
+    );
+    const ran = lf(dir, 'run', 'Deal Date');
+    assert.equal(ran.code, 0, ran.out);
+    assert.match(ran.out, /update affinity Person 5004: \{"Last name":"V\."/);
+    assert.doesNotMatch(ran.out, /create affinity Person/);
+    assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
 
-test('with no judge installed, a near name creates a new record', async () => {
+test('the exact domain and the exact full name find the records: nothing to change, nothing created', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
-    const dir = affinityProject(fake, NEAR);
+    const dir = affinityProject(
+      fake,
+      movement(`  org = write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example" }
+  person = write crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
+  return [org.Name, person.\`Full name\`]`),
+    );
+    const ran = lf(dir, 'run', 'Deal Date');
+    assert.equal(ran.code, 0, ran.out);
+    assert.match(ran.out, /noop affinity Organization 5003: \{\}/);
+    assert.match(ran.out, /noop affinity Person 5004: \{\}/);
+    assert.equal(created(fake.requests(), '/organizations'), 0, fake.requests().join('\n'));
+    assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a near name creates a new record, for an organisation with two near records and a person with one', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
+  try {
+    const dir = affinityProject(
+      fake,
+      movement(`  org = write crm-[:Organization]-> { Name: "Velth" }
+  person = write crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Velt" }
+  return [org.Name, person.\`First name\`]`),
+    );
     const ran = lf(dir, 'run', 'Deal Date');
     assert.equal(ran.code, 0, ran.out);
     assert.match(ran.out, /create affinity Organization \d+: \{"Name":"Velth"\}/);
@@ -108,32 +103,51 @@ test('with no judge installed, a near name creates a new record', async () => {
   }
 });
 
-test('a rule decides without a judge: the domain finds the organisation, the exact full name the person', async () => {
+test("a global record with the written name is not adopted: the write creates the workspace's own", async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
-    const dir = affinityProject(
-      fake,
-      movement(`  org = write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example" }
-  person = write crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
-  return [org.Name, person.\`Full name\`]`),
-    );
+    const dir = affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha Global Holdings" }'));
     const ran = lf(dir, 'run', 'Deal Date');
     assert.equal(ran.code, 0, ran.out);
-    assert.match(ran.out, /noop affinity Organization \d+: \{\}/);
-    assert.match(ran.out, /noop affinity Person \d+: \{\}/);
-    assert.equal(created(fake.requests(), '/organizations'), 0, fake.requests().join('\n'));
-    assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
+    assert.match(ran.out, /create affinity Organization \d+: \{"Name":"Veltha Global Holdings"\}/);
+    assert.equal(created(fake.requests(), '/organizations'), 1, fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }
 });
 
-test('a person is written by its first and last name: `Full name` is read only', async () => {
+test('a match by `Full name` finds the person', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
-    const refused = lf(affinityProject(fake, movement('  write crm-[:Person]-> { `Full name`: "Grace Hopper" }')), 'check');
+    const dir = affinityProject(
+      fake,
+      movement(`  person = match crm-[:Person]-> { \`Full name\`: "Ada Veltha" }
+  if (person == null) {
+    return "nobody"
+  } else {
+    return person.\`Last name\`
+  }`),
+    );
+    const checked = lf(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+    const ran = lf(dir, 'run', 'Deal Date');
+    assert.equal(ran.code, 0, ran.out);
+    assert.match(ran.out, /returned "Veltha"/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+// The checker takes a match's fields from the fields a write may name, so
+// `Full name` checks in a write too; the module refuses the write when the run
+// makes it, before anything is created.
+test('a person is written by its first and last name: a write naming `Full name` is refused', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
+  try {
+    const refused = lf(affinityProject(fake, movement('  write crm-[:Person]-> { `Full name`: "Grace Hopper" }')), 'run', 'Deal Date');
     assert.notEqual(refused.code, 0, refused.out);
-    assert.match(refused.out, /error MOV_WRITE_UNKNOWN_FIELD Person has no field 'Full name' — it has: First name, Last name, Email, LinkedIn URL/);
+    assert.match(refused.out, /a person is written by `First name` and `Last name`, not `Full name`/);
+    assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
 
     const dir = affinityProject(fake, movement('  write crm-[:Person]-> { `First name`: "Grace", `Last name`: "Hopper" }'));
     const checked = lf(dir, 'check');
@@ -146,7 +160,7 @@ test('a person is written by its first and last name: `Full name` is read only',
   }
 });
 
-test('a location is the record Affinity takes; text is refused when the run writes it, naming the keys', async () => {
+test('a location is the record Affinity takes', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
     const dir = affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: { city: "London", country: "United Kingdom" } }'));
@@ -155,13 +169,52 @@ test('a location is the record Affinity takes; text is refused when the run writ
     const ran = lf(dir, 'run', 'Deal Date');
     assert.equal(ran.code, 0, ran.out);
     assert.ok(fake.requests().includes('POST /field-values'), fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
 
-    const text = affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: "London, UK" }'));
-    // The field is `json` to the checker, so text checks clean and is refused by the module.
-    assert.equal(lf(text, 'check').code, 0);
+test('a location given as text is refused, naming the keys, before anything is written', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
+  try {
+    const text = affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Nova Holdings", HQ: "London, UK" }'));
     const refused = lf(text, 'run', 'Deal Date');
     assert.notEqual(refused.code, 0, refused.out);
     assert.match(refused.out, /a location field takes a record with any of street_address, city, state, country and continent/);
+    const changes = fake.requests().filter((r) => !r.startsWith('GET '));
+    assert.deepEqual(changes, [], fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a program that must not create reads first: a match by name finds the company or nothing, and creates nothing', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
+  try {
+    const noted = affinityProject(
+      fake,
+      movement(`  company = match crm-[:Organization]-> { Name: run.Text }
+  if (company != null) {
+    write company-[:Notes]-> { Content: "Seen again" }
+  }`),
+    );
+    const checked = lf(noted, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    const program = (name: string) =>
+      movement(`  company = match crm-[:Organization]-> { Name: "${name}" }
+  if (company == null) {
+    return "nothing"
+  } else {
+    return company.Domain
+  }`);
+    const found = lf(affinityProject(fake, program('Veltha')), 'run', 'Deal Date');
+    assert.equal(found.code, 0, found.out);
+    assert.match(found.out, /returned "veltha.example"/);
+    const near = lf(affinityProject(fake, program('Velth')), 'run', 'Deal Date');
+    assert.equal(near.code, 0, near.out);
+    assert.match(near.out, /returned "nothing"/);
+    assert.equal(created(fake.requests(), '/organizations'), 0, fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }

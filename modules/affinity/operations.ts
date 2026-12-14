@@ -5,12 +5,10 @@ import type { ParentAssociation } from 'movement-engine/public/adapter';
 import { AffinityAPIClient, isDomainRefusal } from './api_client';
 import {
   findMatchingOrganisation,
-  matchOrganisation,
   normalizeEmail,
   ownsEmail,
   splitNameByLastToken,
   type AffinityOrganisation,
-  type OrganisationMatch,
 } from './common';
 import { logger } from 'movement-engine/public/log';
 import { reportAffinityWriteFailure } from './write_failures';
@@ -20,13 +18,6 @@ import {
 } from './employer_association';
 
 export type { AffinityPersonRecord };
-
-/** What a person search answers: the one person a rule decided, or, when no
- *  rule decides, every person the name search found. The module never chooses
- *  among those; the engine's judge does. */
-export type PersonMatch =
-  | { kind: 'decided'; rule: 'email' | 'exact name'; person: AffinityPersonRecord }
-  | { kind: 'candidates'; people: AffinityPersonRecord[] };
 
 /** What the write paths record about the decisions they made; the hosted
  *  pipeline passes its trace, the movement path a no-op. */
@@ -41,20 +32,20 @@ export class AffinityOperations {
     return this.client;
   }
 
-  /** The organisation a rule decided for this name/domain, or every candidate
-   *  the name search found. */
-  async matchOrganisation(query: { name: string; domain?: string | null }): Promise<OrganisationMatch> {
-    return matchOrganisation(this.client, query);
-  }
-
-  /** The organisation a rule decided, as fetched, or null. */
+  /** The organisation one of the module's rules finds, as fetched, or null. */
   async findMatchingOrganisation(query: { name: string; domain?: string | null }): Promise<AffinityOrganisation | null> {
     return findMatchingOrganisation(this.client, query);
   }
 
-  /** The person a rule decided for this name/email, or every candidate the
-   *  name search found. The name is searched as written. */
-  async matchPerson({ name, email }: { name: string; email?: string | null }): Promise<PersonMatch> {
+  /** The person one of the module's rules finds, as fetched, or null, and the
+   *  write creates. The rules, in order: an email the person holds, primary or
+   *  not, case and padding ignored; then the exact full name, `first last`,
+   *  compared as written. The name is searched as written. */
+  async findMatchingPerson({ name, email }: { name: string; email?: string | null }): Promise<AffinityPersonRecord | null> {
+    const found = (rule: 'email' | 'exact name' | null, person: AffinityPersonRecord | null) => {
+      logger.info('[affinity.findMatchingPerson] decided', { rule, personId: person?.id ?? null });
+      return person;
+    };
     const wanted = normalizeEmail(email);
     // A whitespace-only address normalizes away to nothing. Skipping the branch
     // matters: `normalizeEmail` returns null for BOTH sides, and a null===null
@@ -65,20 +56,14 @@ export class AffinityOperations {
       const person =
         people.find(ownsPrimary) ??
         people.find((person) => person.emails?.some((candidate) => normalizeEmail(candidate) === wanted));
-      if (person) return { kind: 'decided', rule: 'email', person };
+      if (person) return found('email', person);
     }
 
-    if (!name.trim()) return { kind: 'candidates', people: [] };
+    if (!name.trim()) return found(null, null);
     const named = (person: AffinityPersonRecord) => `${person.first_name} ${person.last_name}` === name;
     const people = await this.client.findManyPeople({ search: name, enough: named });
     const person = people.find(named);
-    return person ? { kind: 'decided', rule: 'exact name', person } : { kind: 'candidates', people };
-  }
-
-  /** The person a rule decided, as fetched, or null. */
-  async findMatchingPerson(query: { name: string; email?: string | null }): Promise<AffinityPersonRecord | null> {
-    const match = await this.matchPerson(query);
-    return match.kind === 'decided' ? match.person : null;
+    return person ? found('exact name', person) : found(null, null);
   }
 
   /** The first/last pair Affinity's `POST /persons` demands. Either half the

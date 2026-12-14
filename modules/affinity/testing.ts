@@ -51,8 +51,8 @@ interface PersonSearchQuery {
 }
 
 interface FakeCalls {
-  matchOrganisation: Array<{ name: string; domain?: string | null }>;
-  matchPerson: Array<{ name: string; email?: string | null }>;
+  findMatchingOrganisation: Array<{ name: string; domain?: string | null }>;
+  findMatchingPerson: Array<{ name: string; email?: string | null }>;
   createOrUpdateOrganisation: Array<{ searchQuery: { name: string; domain?: string | null }; affinityId?: number }>;
   createOrUpdatePerson: Array<{ searchQuery: PersonSearchQuery; affinityId?: number; orgId?: number }>;
   createFieldValue: Array<{ field_id: number; entity_id?: number; list_entry_id?: number; value: unknown }>;
@@ -238,14 +238,9 @@ type FakePerson = {
 };
 
 export function makeAdapter(input?: {
-  /** The organisation a rule decided, as `matchOrganisation` hands it back. */
+  /** The record the module's rules found, as `findMatching…` hands it back. */
   orgMatch?: FakeOrganisation | null;
-  /** What the name search found when no rule decided. */
-  orgCandidates?: FakeOrganisation[];
-  /** The person a rule decided, as `matchPerson` hands it back. */
   personMatch?: FakePerson | null;
-  /** What the name search found when no rule decided. */
-  personCandidates?: FakePerson[];
   /** Field-value rows the fake `getFieldValues` returns (for reference-link
    *  idempotency / single-vs-multi tests). */
   fieldValues?: Array<{ id: number; field_id: number; list_entry_id: number | null; value?: unknown }>;
@@ -271,8 +266,8 @@ export function makeAdapter(input?: {
     fetch,
   });
   const calls: FakeCalls = {
-    matchOrganisation: [],
-    matchPerson: [],
+    findMatchingOrganisation: [],
+    findMatchingPerson: [],
     createOrUpdateOrganisation: [],
     createOrUpdatePerson: [],
     createFieldValue: [],
@@ -431,19 +426,13 @@ export function makeAdapter(input?: {
 
   const fakeOperations = {
     getClient: () => fakeClient,
-    matchOrganisation: async (q: { name: string; domain?: string | null }) => {
-      calls.matchOrganisation.push(q);
-      const decided = input?.orgMatch;
-      return decided
-        ? { kind: 'decided' as const, rule: 'domain' as const, organisation: decided }
-        : { kind: 'candidates' as const, organisations: input?.orgCandidates ?? [] };
+    findMatchingOrganisation: async (q: { name: string; domain?: string | null }) => {
+      calls.findMatchingOrganisation.push(q);
+      return input?.orgMatch ?? null;
     },
-    matchPerson: async (q: { name: string; email?: string | null }) => {
-      calls.matchPerson.push(q);
-      const decided = input?.personMatch;
-      return decided
-        ? { kind: 'decided' as const, rule: 'email' as const, person: decided }
-        : { kind: 'candidates' as const, people: input?.personCandidates ?? [] };
+    findMatchingPerson: async (q: { name: string; email?: string | null }) => {
+      calls.findMatchingPerson.push(q);
+      return input?.personMatch ?? null;
     },
     createOrUpdateOrganisation: async (args: { searchQuery: { name: string; domain?: string | null }; affinityId?: number }) => {
       calls.createOrUpdateOrganisation.push(args);
