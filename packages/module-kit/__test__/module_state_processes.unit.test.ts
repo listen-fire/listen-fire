@@ -3,7 +3,7 @@
 // The store keeps the counts and checks the limits inside each write, so after
 // every case what it counts (read through a probe) equals what it holds.
 
-import { CALL_ENDED, limitedModuleState, memoryModuleState, STATE_LIMITS, StateRefusal, utf8Bytes, whileCallLasts } from '../module_state';
+import { CALL_ENDED, limitedModuleState, memoryModuleState, notEnded, STATE_LIMITS, StateRefusal, utf8Bytes, whileCallLasts } from '../module_state';
 import type { LimitedModuleState, ModuleStateStore, StateAt, StateLimits, StateWrite, WriteAnswer } from '../module_state';
 
 const TENANT = 't';
@@ -80,7 +80,7 @@ const PROBE_BYTES = utf8Bytes(PROBE_KEY) + 1;
 
 /** What the store counts for a state: a write of a fresh key with no room is refused, and says what the state would hold. */
 async function counted(raw: ModuleStateStore, where: StateAt): Promise<{ keys: number; bytes: number }> {
-  const answer = await raw.write(where, { key: PROBE_KEY, value: '0', only: undefined, limits: NO_ROOM });
+  const answer = await raw.write(where, { key: PROBE_KEY, value: '0', only: undefined, limits: NO_ROOM, ended: notEnded });
   if (answer.kind !== 'refused' || answer.limit !== 'state') throw new Error(`the probe was answered ${JSON.stringify(answer)}`);
   return { keys: answer.keys - 1, bytes: answer.bytes - PROBE_BYTES };
 }

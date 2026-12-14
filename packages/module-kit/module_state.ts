@@ -48,6 +48,15 @@ export interface StateWrite {
    *  holds exactly the text `expected` (undefined: unset). */
   only: { expected: string | undefined } | undefined;
   limits: StateLimits;
+  /** Whether the call this write serves has ended. A store sends no write for
+   *  which it answers true, and asks as late as it can: right before it sends. */
+  ended: () => boolean;
+}
+
+/** What a delete deletes, and whether the call it serves has ended, as `StateWrite.ended`. */
+export interface StateDelete {
+  tenant: string;
+  ended: () => boolean;
 }
 
 /** What a write did. A refusal names the narrowest limit the write would pass
@@ -65,15 +74,22 @@ export type WriteAnswer =
  *  first written, after the cursor it gave, at most PAGE_BYTES a page unless
  *  its first entry alone is larger; a cursor neither skips nor repeats a key
  *  that stays while others are removed. A size is the UTF-8 bytes of the key
- *  plus those of the value. `checkModuleStateStore` checks a store for all of it. */
+ *  plus those of the value. A write or delete whose call has ended is not sent:
+ *  the store throws `new StateRefusal(CALL_ENDED)` instead. A statement already
+ *  sent is the database's, and may commit after the module was answered.
+ *  `checkModuleStateStore` checks a store for all of it. */
 export interface ModuleStateStore {
   get(at: StateAt, key: string): Promise<string | undefined>;
   entries(at: StateAt, prefix: string, after: string | undefined): Promise<StatePage>;
   write(at: StateAt, change: StateWrite): Promise<WriteAnswer>;
   /** Every key and count of the state id, in every module of the tenant. */
-  deleteState(of: { tenant: string; stateId: string }): Promise<{ keys: number }>;
+  deleteState(of: StateDelete & { stateId: string }): Promise<{ keys: number }>;
   /** Every key and count of the module in the tenant, under every state id. */
-  deleteModule(of: { tenant: string; module: string }): Promise<{ keys: number; states: number }>;
+  deleteModule(of: StateDelete & { module: string }): Promise<{ keys: number; states: number }>;
+  /** Optional: whether the database ends a call that runs too long. The check
+   *  fails a store that answers false, because a call that never ends holds one
+   *  of the process's turns. */
+  boundsCalls?(): Promise<boolean>;
 }
 
 /** A refusal the module is told in these words: a limit, a value that is not JSON, a cursor the store never gave.
@@ -173,16 +189,32 @@ interface MemoryState {
   entries: Map<string, { value: string; place: number }>;
 }
 
+/** The memory store refuses what a Postgres text column cannot hold, so a
+ *  caller that skips the wrapper sees it fail here as it would there. */
+function refuseUnstorable(...texts: Array<string | undefined>): void {
+  if (texts.some((text) => text !== undefined && unstorable(text))) throw new Error('the memory module state store refuses U+0000 and a lone surrogate, as a Postgres text column does');
+}
+
+const refuseUnstorableAt = (at: StateAt): void => refuseUnstorable(at.tenant, at.stateId, at.module);
+
 /** A store held in this process's memory, for tests and for an embedder with
  *  nothing better; it keeps nothing across restarts. Each call does all its
  *  work before it first waits, so no other call acts inside it. */
 export function memoryModuleState(): ModuleStateStore {
   const states = new Map<string, MemoryState>();
+  // Kept beside the states, so a growing write does not sum every state of the tenant.
+  const moduleTotals = new Map<string, number>();
+  const tenantTotals = new Map<string, number>();
   const idOf = (at: StateAt): string => JSON.stringify([at.tenant, at.stateId, at.module]);
-  const sum = (holds: (state: StateAt) => boolean): number => {
-    let total = 0;
-    for (const { at, usage } of states.values()) if (holds(at)) total += usage.bytes;
-    return total;
+  const moduleOf = (at: StateAt): string => JSON.stringify([at.tenant, at.module]);
+  const add = (totals: Map<string, number>, id: string, bytes: number): void => {
+    const total = (totals.get(id) ?? 0) + bytes;
+    if (total === 0) totals.delete(id);
+    else totals.set(id, total);
+  };
+  const grow = (at: StateAt, bytes: number): void => {
+    add(moduleTotals, moduleOf(at), bytes);
+    add(tenantTotals, at.tenant, bytes);
   };
   const remove = (holds: (state: StateAt) => boolean): { keys: number; states: number } => {
     let keys = 0;
@@ -191,21 +223,30 @@ export function memoryModuleState(): ModuleStateStore {
       if (!holds(state.at)) continue;
       keys += state.entries.size;
       removed += 1;
+      grow(state.at, -state.usage.bytes);
       states.delete(id);
     }
     return { keys, states: removed };
   };
+  const refuseEnded = (ended: () => boolean): void => {
+    if (ended()) throw new StateRefusal(CALL_ENDED);
+  };
 
   const write = (at: StateAt, change: StateWrite): WriteAnswer => {
+    refuseEnded(change.ended);
+    refuseUnstorableAt(at);
+    refuseUnstorable(change.key, change.value, change.only?.expected);
     const id = idOf(at);
     const found = states.get(id);
     const held = found?.entries.get(change.key);
     if (change.only !== undefined && held?.value !== change.only.expected) return { kind: 'changed', current: held?.value };
     if (change.value === undefined) {
       if (found !== undefined && held !== undefined) {
+        const freed = entryBytes(change.key, held.value);
         found.entries.delete(change.key);
         found.usage.keys -= 1;
-        found.usage.bytes -= entryBytes(change.key, held.value);
+        found.usage.bytes -= freed;
+        grow(at, -freed);
       }
       return { kind: 'written' };
     }
@@ -216,9 +257,9 @@ export function memoryModuleState(): ModuleStateStore {
     if (keys > limits.stateKeys || bytes > limits.stateBytes) return { kind: 'refused', limit: 'state', keys, bytes };
     const grown = bytes - usage.bytes;
     if (grown > 0) {
-      const module = sum((other) => other.tenant === at.tenant && other.module === at.module) + grown;
+      const module = (moduleTotals.get(moduleOf(at)) ?? 0) + grown;
       if (module > limits.moduleBytes) return { kind: 'refused', limit: 'module', bytes: module };
-      const tenant = sum((other) => other.tenant === at.tenant) + grown;
+      const tenant = (tenantTotals.get(at.tenant) ?? 0) + grown;
       if (tenant > limits.tenantBytes) return { kind: 'refused', limit: 'tenant', bytes: tenant };
     }
     const state = found ?? { at: { ...at }, usage, entries: new Map() };
@@ -229,14 +270,19 @@ export function memoryModuleState(): ModuleStateStore {
     } else held.value = change.value;
     state.usage.keys = keys;
     state.usage.bytes = bytes;
+    grow(at, grown);
     return { kind: 'written' };
   };
 
   return {
     async get(at, key) {
+      refuseUnstorableAt(at);
+      refuseUnstorable(key);
       return states.get(idOf(at))?.entries.get(key)?.value;
     },
     async entries(at, prefix, after) {
+      refuseUnstorableAt(at);
+      refuseUnstorable(prefix);
       if (after !== undefined && !isCursor(after)) throw new StateRefusal(notACursor(after));
       const afterPlace = after === undefined ? Number.NEGATIVE_INFINITY : Number(after);
       const page: StateEntry[] = [];
@@ -255,10 +301,14 @@ export function memoryModuleState(): ModuleStateStore {
     async write(at, change) {
       return write(at, change);
     },
-    async deleteState({ tenant, stateId }) {
+    async deleteState({ tenant, stateId, ended }) {
+      refuseEnded(ended);
+      refuseUnstorable(tenant, stateId);
       return { keys: remove((state) => state.tenant === tenant && state.stateId === stateId).keys };
     },
-    async deleteModule({ tenant, module }) {
+    async deleteModule({ tenant, module, ended }) {
+      refuseEnded(ended);
+      refuseUnstorable(tenant, module);
       return remove((state) => state.tenant === tenant && state.module === module);
     },
   };
@@ -355,6 +405,9 @@ export const CALL_ENDED = 'this call has ended';
 
 const callEnds = new AsyncLocalStorage<() => boolean>();
 
+/** What a write made outside any call is handed as its `ended`: a delete at disconnect, say. */
+export const notEnded = (): boolean => false;
+
 /** Runs `work` as part of a call that `ended` tells the end of: every store
  *  write the wrapper makes for it, a compareAndSet's second write too, is
  *  refused once the call has ended. */
@@ -382,13 +435,15 @@ function refusalText(at: StateAt, answer: Extract<WriteAnswer, { kind: 'refused'
 export function limitedModuleState(store: ModuleStateStore, options: { limits?: Readonly<StateLimits> } = {}): LimitedModuleState {
   const limits = options.limits ?? STATE_LIMITS;
 
-  /** The end of the call is read with nothing awaited between it and the store call. */
-  const writeNow = <T>(write: () => Promise<T>): Promise<T> => {
-    if (callEnds.getStore()?.()) return Promise.reject(new StateRefusal(CALL_ENDED));
-    return write();
+  /** The end of the call is read with nothing awaited between it and the store
+   *  call, and handed to the store, which reads it again before it sends. */
+  const writeNow = <T>(write: (ended: () => boolean) => Promise<T>): Promise<T> => {
+    const ended = callEnds.getStore() ?? notEnded;
+    if (ended()) return Promise.reject(new StateRefusal(CALL_ENDED));
+    return write(ended);
   };
 
-  const write = (at: StateAt, change: Omit<StateWrite, 'limits'>): Promise<WriteAnswer> => writeNow(() => store.write(at, { ...change, limits: { ...limits } }));
+  const write = (at: StateAt, change: Omit<StateWrite, 'limits' | 'ended'>): Promise<WriteAnswer> => writeNow((ended) => store.write(at, { ...change, limits: { ...limits }, ended }));
 
   /** A set or a removal: the store never answers `changed` to a write with no `only`. */
   const plainWrite = async (at: StateAt, change: { key: string; value: string | undefined }): Promise<void> => {
@@ -464,6 +519,9 @@ export function limitedModuleState(store: ModuleStateStore, options: { limits?: 
       checkValue(swap.key, swap.value);
       // No key holds such text, and the store could not be asked about it.
       if (swap.expected !== undefined && unstorable(swap.expected)) return false;
+      // listen-fire parses the expected text as it parses a value, and an
+      // expected value its parser refuses (`1e400`) matches nothing.
+      if (swap.expected !== undefined && (scanJson(swap.expected) !== undefined || !parsesAsJson(swap.expected))) return false;
       const first = await swapOnce(at, swap);
       if (typeof first === 'boolean') return first;
       // The store compares text; a module's expected value is compared as JSON,
@@ -477,13 +535,13 @@ export function limitedModuleState(store: ModuleStateStore, options: { limits?: 
     async deleteState({ tenant, stateId }) {
       checkName('tenant', tenant);
       checkName('id', stateId);
-      return writeNow(() => store.deleteState({ tenant, stateId }));
+      return writeNow((ended) => store.deleteState({ tenant, stateId, ended }));
     },
 
     async deleteModuleState({ tenant, module }) {
       checkName('tenant', tenant);
       checkName('module', module);
-      return writeNow(() => store.deleteModule({ tenant, module }));
+      return writeNow((ended) => store.deleteModule({ tenant, module, ended }));
     },
   };
 }

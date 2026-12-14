@@ -1,6 +1,6 @@
 // Deleting a state id, or every state kept for a module: each is one store call.
 
-import { limitedModuleState, memoryModuleState, STATE_LIMITS } from '../module_state';
+import { limitedModuleState, memoryModuleState, notEnded, STATE_LIMITS } from '../module_state';
 import type { ModuleStateStore, StateAt, StateLimits } from '../module_state';
 
 const at = (stateId: string, module = 'A', tenant = 't1'): StateAt => ({ tenant, stateId, module });
@@ -18,8 +18,8 @@ async function allEntries(store: Pick<ModuleStateStore, 'entries'>, where: State
 
 /** The module's and the tenant's totals, read by a write each refuses at exactly that total. */
 async function totals(raw: ModuleStateStore, where: StateAt) {
-  const module = await raw.write(where, { key: 'probe', value: '0', only: undefined, limits: { ...STATE_LIMITS, moduleBytes: 0 } });
-  const tenant = await raw.write(where, { key: 'probe', value: '0', only: undefined, limits: { ...STATE_LIMITS, tenantBytes: 0 } });
+  const module = await raw.write(where, { key: 'probe', value: '0', only: undefined, limits: { ...STATE_LIMITS, moduleBytes: 0 }, ended: notEnded });
+  const tenant = await raw.write(where, { key: 'probe', value: '0', only: undefined, limits: { ...STATE_LIMITS, tenantBytes: 0 }, ended: notEnded });
   if (module.kind !== 'refused' || tenant.kind !== 'refused') throw new Error('the probes were written');
   return { module: module.bytes - 6, tenant: tenant.bytes - 6 };
 }
@@ -78,7 +78,7 @@ describe('deleteState', () => {
     await store.set(at('a'), 'k1', '"one"');
     await Promise.all([store.set(at('a'), 'k2', '"two"'), store.deleteState({ tenant: 't1', stateId: 'a' }), store.set(at('a'), 'k3', '"three"')]);
     const held = (await allEntries(raw, at('a'))).map((entry) => entry.key);
-    const answer = await raw.write(at('a'), { key: 'probe', value: '0', only: undefined, limits: NO_ROOM });
+    const answer = await raw.write(at('a'), { key: 'probe', value: '0', only: undefined, limits: NO_ROOM, ended: notEnded });
     expect(answer).toMatchObject({ kind: 'refused', limit: 'state', keys: held.length + 1 });
   });
 });
