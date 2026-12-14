@@ -423,6 +423,26 @@ mod tests {
         assert_eq!(kept.call_blocking(asking("probe.state", "{}")).unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a call after that gets a fresh instance");
     }
 
+    /// LIMITER-ATTACK.md finding 5: a module that went past its deadline is left alone for a while,
+    /// so ten calls queued behind it cost that deadline once, not once each.
+    #[test]
+    fn ten_calls_queued_behind_a_call_past_its_deadline_cost_the_deadline_once() {
+        let client = Arc::new(client_of(kept_with(&SHORT), &BTreeMap::new(), Lends::Nothing).answering_within(Duration::from_secs(5)));
+        let started = Instant::now();
+        let callers: Vec<_> = (0..10)
+            .map(|_| {
+                let client = client.clone();
+                std::thread::spawn(move || client.call_text("probe.spin", crate::json::Obj::new()))
+            })
+            .collect();
+        let answers: Vec<_> = callers.into_iter().map(|caller| caller.join().unwrap()).collect();
+        let took = started.elapsed();
+        eprintln!("ten spins took {took:?}: {answers:?}");
+        assert!(answers.iter().all(Result::is_err), "{answers:?}");
+        assert!(answers.iter().any(|answer| answer.as_ref().is_err_and(|e| e.contains("so it was not asked"))), "{answers:?}");
+        assert!(took < Duration::from_secs(4), "the module's one second deadline once, not ten times: {took:?}");
+    }
+
     #[test]
     fn many_calls_at_once_are_each_answered_with_their_own_answer() {
         let kept = kept();

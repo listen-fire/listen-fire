@@ -81,7 +81,7 @@ fn door_url(host: Option<&str>, module: &str, base_url: &str) -> Option<String> 
 
 /// The door's answer to `body`, presented with `bearer` at the door of
 /// `module` (the path's, decoded): its status and JSON.
-pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
+pub async fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
     let refuse = |status: u16, error: &str, message: String| (status, Js::Obj(obj! { "error" => Js::str(error), "message" => Js::Str(message) }));
     let bad = |message: &str| refuse(400, "bad_request", format!("{message} (a limits door request is {{ op: acquire }}, {{ op: release, permit }} or {{ op: throttle, retryAfterMs }})"));
     let Some(ticket) = bearer.and_then(|b| b.strip_prefix("Bearer ")) else {
@@ -98,7 +98,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
     };
     let failed = |message: String| refuse(502, "limiter_failed", message);
     match body.get("op").and_then(Js::as_str) {
-        Some("acquire") => match limiter.acquire(&request) {
+        Some("acquire") => match limiter.acquire_awaited(&request).await {
             Ok(Grant::Granted { permit }) => {
                 let held = match open().get_mut(ticket) {
                     Some(call) => {
@@ -109,7 +109,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
                 };
                 if !held {
                     // The call answered meanwhile: nobody would release it.
-                    let _ = limiter.release(&permit);
+                    let _ = limiter.release_awaited(&permit).await;
                     return refuse(401, "unauthorized", "no call holds this ticket (its call has answered)".into());
                 }
                 (200, Js::Obj(obj! { "outcome" => Js::str("granted"), "permit" => Js::Str(permit) }))
@@ -127,7 +127,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
                 // Released already, or never this call's: nothing to free.
                 return (200, Js::Obj(obj! {}));
             }
-            match limiter.release(permit) {
+            match limiter.release_awaited(permit).await {
                 Ok(()) => (200, Js::Obj(obj! {})),
                 Err(error) => failed(error.to_string()),
             }
@@ -137,7 +137,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
             let Some(after) = body.get("retryAfterMs").and_then(|n| if let Js::Num(n) = n { n.as_u64().filter(|ms| *ms >= 1) } else { None }) else {
                 return bad("throttle: expected `retryAfterMs`, a whole number of milliseconds from 1");
             };
-            match limiter.throttle(&request.key, wait_ends(now_ms(), after)) {
+            match limiter.throttle_awaited(&request.key, wait_ends(now_ms(), after)).await {
                 Ok(()) => (200, Js::Obj(obj! {})),
                 Err(error) => failed(error.to_string()),
             }
@@ -165,7 +165,8 @@ mod tests {
     }
 
     fn ask(bearer: &str, body: &str) -> (u16, Js) {
-        answer(MODULE, Some(bearer), &Js::parse(body.as_bytes()).unwrap())
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(answer(MODULE, Some(bearer), &Js::parse(body.as_bytes()).unwrap()))
     }
 
     fn outcome(answer: &(u16, Js)) -> &str {
@@ -251,9 +252,10 @@ mod tests {
     fn the_door_takes_only_an_open_ticket_at_its_own_modules_door() {
         let (_ticket, bearer) = ticket_for(&[], Arc::new(MemoryLimiter::with_random(|| 0.0)));
         let acquire = Js::parse(br#"{"op":"acquire"}"#).unwrap();
-        assert_eq!(answer(MODULE, None, &acquire).0, 401);
-        assert_eq!(answer(MODULE, Some("Bearer nope"), &acquire).0, 401);
-        assert_eq!(answer("@acme/other", Some(&bearer), &acquire).0, 401);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(runtime.block_on(answer(MODULE, None, &acquire)).0, 401);
+        assert_eq!(runtime.block_on(answer(MODULE, Some("Bearer nope"), &acquire)).0, 401);
+        assert_eq!(runtime.block_on(answer("@acme/other", Some(&bearer), &acquire)).0, 401);
         assert_eq!(ask(&bearer, r#"{"op":"throttle"}"#).0, 400);
         assert_eq!(ask(&bearer, r#"{"op":"wait"}"#).0, 400);
     }

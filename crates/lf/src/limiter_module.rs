@@ -8,7 +8,7 @@
 //! (crate::limiter::acquire) is unchanged by it.
 
 use crate::json::{Js, Obj};
-use crate::limiter::{Acquire, Bucket, Grant, Limiter, LimiterError, Rate};
+use crate::limiter::{Acquire, Awaited, Bucket, Grant, Limiter, LimiterError, Rate};
 use crate::obj;
 use crate::slot_client::SlotClient;
 use crate::store::iso_at;
@@ -33,7 +33,9 @@ impl ModuleLimiter {
 
     /// `limiter.release` is asked even while the module is being left alone after a silence: a
     /// permit not released stays held until it lapses (limiter::HOLD_MS), filling its bucket.
-    fn limiting(client: SlotClient, within: std::time::Duration) -> SlotClient {
+    /// After a call goes unanswered, every other call is refused at once for as long as `within`
+    /// (crate::slot_client's `answer_within`), so a silent limiter costs its callers `within` once.
+    pub fn limiting(client: SlotClient, within: std::time::Duration) -> SlotClient {
         client.answering_within(within).always_asking(&["limiter.release"])
     }
 
@@ -47,6 +49,25 @@ impl ModuleLimiter {
     /// The module, opened by its first call.
     pub fn reach(client: SlotClient) -> ModuleLimiter {
         ModuleLimiter { client, opened: std::sync::OnceLock::new() }
+    }
+
+    async fn open_awaited(&self) -> Result<(), LimiterError> {
+        if self.opened.get().is_some() {
+            return Ok(());
+        }
+        self.coded_awaited("limiter.open", obj! { "settings" => Js::from(self.client.settings()) }).await?;
+        let _ = self.opened.set(());
+        Ok(())
+    }
+
+    async fn call_awaited(&self, method: &str, params: Obj) -> Result<Js, LimiterError> {
+        self.open_awaited().await?;
+        self.coded_awaited(method, params).await
+    }
+
+    async fn coded_awaited(&self, method: &str, params: Obj) -> Result<Js, LimiterError> {
+        let answered = self.client.call_awaited(method, params).await;
+        answered.map_err(|error| self.coded_error(method, error))
     }
 
     fn open(&self) -> Result<(), LimiterError> {
@@ -65,15 +86,29 @@ impl ModuleLimiter {
 
     /// One method, the module's `bad_request` kept apart from every other failure.
     fn coded(&self, method: &str, params: Obj) -> Result<Js, LimiterError> {
-        // A bad request goes on in the module's words, as the slot's caller would have had them.
-        self.client.call(method, params).map_err(|error| if error.code == "bad_request" { LimiterError::BadRequest(error.message) } else { LimiterError::Failed(self.client.text(method, error)) })
+        self.client.call(method, params).map_err(|error| self.coded_error(method, error))
+    }
+
+    /// A bad request goes on in the module's words, as the slot's caller would have had them.
+    fn coded_error(&self, method: &str, error: crate::slot_client::SlotError) -> LimiterError {
+        if error.code == "bad_request" { LimiterError::BadRequest(error.message) } else { LimiterError::Failed(self.client.text(method, error)) }
+    }
+
+    fn throttle_params(&self, key: &str, until_ms: i64) -> Result<Obj, LimiterError> {
+        let until = crate::store::iso_in_range(until_ms)
+            .ok_or_else(|| LimiterError::BadRequest(format!("{}: limiter.throttle: {until_ms} is not an instant within the years -9999 to 9999", self.client.label)))?;
+        Ok(obj! { "key" => Js::str(key), "until" => Js::Str(until) })
+    }
+
+    fn granted(&self, answer: &Js) -> Result<Grant, LimiterError> {
+        grant_of(answer).ok_or_else(|| LimiterError::Failed(format!("{}: limiter.acquire answered {}, not a grant", self.client.label, answer.to_json())))
     }
 }
 
 impl Limiter for ModuleLimiter {
     fn acquire(&self, request: &Acquire) -> Result<Grant, LimiterError> {
         let answer = self.call("limiter.acquire", acquire_params(request))?;
-        grant_of(&answer).ok_or_else(|| LimiterError::Failed(format!("{}: limiter.acquire answered {}, not a grant", self.client.label, answer.to_json())))
+        self.granted(&answer)
     }
 
     fn release(&self, permit: &str) -> Result<(), LimiterError> {
@@ -81,9 +116,22 @@ impl Limiter for ModuleLimiter {
     }
 
     fn throttle(&self, key: &str, until_ms: i64) -> Result<(), LimiterError> {
-        let until = crate::store::iso_in_range(until_ms)
-            .ok_or_else(|| LimiterError::BadRequest(format!("{}: limiter.throttle: {until_ms} is not an instant within the years -9999 to 9999", self.client.label)))?;
-        self.call("limiter.throttle", obj! { "key" => Js::str(key), "until" => Js::Str(until) }).map(|_| ())
+        self.call("limiter.throttle", self.throttle_params(key, until_ms)?).map(|_| ())
+    }
+
+    fn acquire_awaited<'a>(&'a self, request: &'a Acquire) -> Awaited<'a, Grant> {
+        Box::pin(async move {
+            let answer = self.call_awaited("limiter.acquire", acquire_params(request)).await?;
+            self.granted(&answer)
+        })
+    }
+
+    fn release_awaited<'a>(&'a self, permit: &'a str) -> Awaited<'a, ()> {
+        Box::pin(async move { self.call_awaited("limiter.release", obj! { "permit" => Js::str(permit) }).await.map(|_| ()) })
+    }
+
+    fn throttle_awaited<'a>(&'a self, key: &'a str, until_ms: i64) -> Awaited<'a, ()> {
+        Box::pin(async move { self.call_awaited("limiter.throttle", self.throttle_params(key, until_ms)?).await.map(|_| ()) })
     }
 }
 
@@ -296,6 +344,38 @@ pub(crate) mod tests {
         assert!(limiter.throttle("k", 0).unwrap_err().to_string().contains("so it was not asked"));
         assert_eq!(limiter.release("p1"), Ok(()));
         assert_eq!(asked.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["limiter.open", "limiter.acquire", "limiter.release"]);
+    }
+
+    /// LIMITER-ATTACK.md finding 5: while a limiter module is silent, the caller's runtime runs its
+    /// other tasks, and acquires asked together end within about one time limit.
+    #[test]
+    fn a_silent_limiter_module_holds_up_only_what_waits_on_it() {
+        let (url, _) = limiter_serving(|method| (method == "limiter.open").then(|| Ok(Js::Null)));
+        let limit = Duration::from_millis(1500);
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, limit)));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let started = std::time::Instant::now();
+            let asking: Vec<_> = (0..10)
+                .map(|_| {
+                    let limiter = limiter.clone();
+                    tokio::task::spawn_local(async move {
+                        let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+                        crate::limiter::acquire(&limiter, &request).await.err()
+                    })
+                })
+                .collect();
+            let other = tokio::task::spawn_local(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                started.elapsed()
+            });
+            let other_ended = other.await.unwrap();
+            assert!(other_ended < Duration::from_millis(500), "another task of the runtime ran meanwhile: {other_ended:?}");
+            for asked in asking {
+                assert!(asked.await.unwrap().is_some_and(|error| error.contains("did not answer within")));
+            }
+            assert!(started.elapsed() < limit * 2, "ten acquires ended within about one time limit: {:?}", started.elapsed());
+        });
     }
 
     #[test]

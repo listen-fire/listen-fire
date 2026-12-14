@@ -17,23 +17,28 @@ pub const LIMITER_METHODS: &[&str] = &["limiter.open", "limiter.acquire", "limit
 
 pub async fn serve(limiter: Arc<dyn Limiter>, listen: Listen) -> Result<(), String> {
     let manifest = crate::slot_server::manifest(crate::core::MEMORY_LIMITER, "limiter", LIMITER_METHODS);
-    crate::slot_server::serve(listen, manifest, move |method, params, _settings| answer(&*limiter, method, params)).await
+    // Awaited, so a call that waits on a silent limiter module holds up only the calls behind it.
+    crate::slot_server::serve_async(listen, manifest, move |method, params, _settings| {
+        let limiter = limiter.clone();
+        async move { answer(&*limiter, &method, &params).await }
+    })
+    .await
 }
 
-fn answer(limiter: &dyn Limiter, method: &str, params: &Js) -> Result<Js, Refusal> {
+async fn answer(limiter: &dyn Limiter, method: &str, params: &Js) -> Result<Js, Refusal> {
     let text = |key: &str| params.get(key).and_then(Js::as_str).ok_or_else(|| Refusal::bad_request(format!("{method}: {key}: expected a string")));
     match method {
         // The built-in takes no settings.
         "limiter.open" => Ok(Js::Null),
         "limiter.acquire" => {
             let request = acquire_of(params).map_err(|m| Refusal::bad_request(format!("{method}: {m}")))?;
-            limiter.acquire(&request).map(|g| grant_wire(&g)).map_err(refusal)
+            limiter.acquire_awaited(&request).await.map(|g| grant_wire(&g)).map_err(refusal)
         }
-        "limiter.release" => limiter.release(text("permit")?).map(|()| Js::Null).map_err(refusal),
+        "limiter.release" => limiter.release_awaited(text("permit")?).await.map(|()| Js::Null).map_err(refusal),
         "limiter.throttle" => {
             let key = text("key")?;
             let until = crate::units::ms_of(text("until")?).ok_or_else(|| Refusal::bad_request(format!("{method}: until: expected an instant")))?;
-            limiter.throttle(key, until).map(|()| Js::Null).map_err(refusal)
+            limiter.throttle_awaited(key, until).await.map(|()| Js::Null).map_err(refusal)
         }
         other => Err(Refusal::unknown(other)),
     }
@@ -65,9 +70,10 @@ mod tests {
         });
         let limiter = ModuleLimiter::reach(client_at(url, std::time::Duration::from_secs(5)));
         let acquire = Js::parse(br#"{"key":"k","cost":1,"holdMs":1000,"limits":[]}"#).unwrap();
-        let refused = answer(&limiter, "limiter.acquire", &acquire).unwrap_err();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let refused = runtime.block_on(answer(&limiter, "limiter.acquire", &acquire)).unwrap_err();
         assert_eq!((refused.code.as_str(), refused.message.as_str()), ("bad_request", "limiter.acquire: not one I keep"));
-        let failed = answer(&limiter, "limiter.release", &Js::parse(br#"{"permit":"p1"}"#).unwrap()).unwrap_err();
+        let failed = runtime.block_on(answer(&limiter, "limiter.release", &Js::parse(br#"{"permit":"p1"}"#).unwrap())).unwrap_err();
         assert_eq!(failed.code, "module_error", "any other failure may be tried again");
     }
 }

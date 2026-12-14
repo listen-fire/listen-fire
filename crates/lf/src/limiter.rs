@@ -326,7 +326,21 @@ pub trait Limiter: Send + Sync {
     fn released(&self) -> Option<&Notify> {
         None
     }
+    /// `acquire` for a caller on a runtime: a limiter that answers from another thread or process
+    /// is awaited, so the runtime's other tasks run meanwhile. One in this process answers at once.
+    fn acquire_awaited<'a>(&'a self, request: &'a Acquire) -> Awaited<'a, Grant> {
+        Box::pin(std::future::ready(self.acquire(request)))
+    }
+    fn release_awaited<'a>(&'a self, permit: &'a str) -> Awaited<'a, ()> {
+        Box::pin(std::future::ready(self.release(permit)))
+    }
+    fn throttle_awaited<'a>(&'a self, key: &'a str, until_ms: i64) -> Awaited<'a, ()> {
+        Box::pin(std::future::ready(self.throttle(key, until_ms)))
+    }
 }
+
+/// A limiter's answer, awaited.
+pub type Awaited<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, LimiterError>> + Send + 'a>>;
 
 pub fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
@@ -411,9 +425,9 @@ pub fn vendor_budget(header: &dyn Fn(&str) -> Option<String>, now_ms: i64) -> Op
 /// nothing: the bucket the limiter keeps is the module's declared budget, set
 /// on purpose, and the vendor's count is advisory (shared with the key's other
 /// clients, stale when read), so it never reshapes that bucket.
-pub fn budget_after(limiter: &dyn Limiter, key: &str, budget: Option<VendorBudget>, now_ms: i64) -> Result<(), String> {
+pub async fn budget_after(limiter: &dyn Limiter, key: &str, budget: Option<VendorBudget>, now_ms: i64) -> Result<(), String> {
     match budget {
-        Some(budget) if budget.remaining == 0 && budget.reset_at_ms > now_ms => Ok(limiter.throttle(key, budget.reset_at_ms)?),
+        Some(budget) if budget.remaining == 0 && budget.reset_at_ms > now_ms => Ok(limiter.throttle_awaited(key, budget.reset_at_ms).await?),
         _ => Ok(()),
     }
 }
@@ -441,7 +455,7 @@ pub async fn acquire(limiter: &Arc<dyn Limiter>, request: &Acquire) -> Result<He
         if let Some(released) = released.as_mut() {
             released.as_mut().enable();
         }
-        let retry_at_ms = match limiter.acquire(request)? {
+        let retry_at_ms = match limiter.acquire_awaited(request).await? {
             Grant::Granted { permit } => return Ok(Held { limiter: limiter.clone(), permit }),
             Grant::Refused { retry_at_ms } => retry_at_ms,
         };
@@ -490,7 +504,7 @@ pub fn of_project(project: &crate::project::Project, credentials: &crate::secret
         crate::core::Fills::Installed(role) => {
             let settings = crate::core::settings_of(credentials, module)?;
             let lends = crate::core::Lends::AfterManifest { project_root: project.root.clone() };
-            Ok(Arc::new(ModuleLimiter::reach(crate::core::reach_installed(role, &settings, lends)?)))
+            Ok(Arc::new(ModuleLimiter::reach(ModuleLimiter::limiting(crate::core::reach_installed(role, &settings, lends)?, crate::role_contract::LIMITER.call_deadline))))
         }
         crate::core::Fills::BuiltIn => Ok(Arc::new(MemoryLimiter::default())),
     }
@@ -812,12 +826,14 @@ mod tests {
         let limiter = MemoryLimiter::with_random(|| 0.0);
         let key = caller().throttle_key();
         let ask = || limiter.acquire(&caller().request(&[])).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let budget_after = |key: &str, budget: Option<VendorBudget>| runtime.block_on(budget_after(&limiter, key, budget, now_ms()));
         let (spent, left) = (Some(VendorBudget { remaining: 0, reset_at_ms: now_ms() + 60_000 }), Some(VendorBudget { remaining: 3, reset_at_ms: now_ms() + 60_000 }));
         for nothing in [left, None, Some(VendorBudget { remaining: 0, reset_at_ms: now_ms() - 1 })] {
-            budget_after(&limiter, &key, nothing, now_ms()).unwrap();
+            budget_after(&key, nothing).unwrap();
             assert!(matches!(ask(), Grant::Granted { .. }));
         }
-        budget_after(&limiter, &key, spent, now_ms()).unwrap();
+        budget_after(&key, spent).unwrap();
         assert!(matches!(ask(), Grant::Refused { retry_at_ms } if retry_at_ms == spent.unwrap().reset_at_ms));
     }
 

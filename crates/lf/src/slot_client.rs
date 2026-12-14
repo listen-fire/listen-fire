@@ -57,6 +57,10 @@ pub const PROTOCOL_REFUSED_CODE: &str = "protocol_refused";
 /// message names the module itself.
 pub const MANIFEST_REFUSED_CODE: &str = "manifest_refused";
 
+/// The code of a call the module did not answer within its time: listen-fire's own limit
+/// (`answering_within`), or the deadline a kept module is held to. Its message names the module.
+pub const UNANSWERED_CODE: &str = "unanswered";
+
 impl SlotError {
     fn transport(message: String) -> SlotError {
         SlotError { code: "transport".into(), message, data: None }
@@ -65,7 +69,12 @@ impl SlotError {
     /// An error whose message stands alone (it names the module already):
     /// the module unreachable, or refused for its protocol.
     pub fn stands_alone(&self) -> bool {
-        self.code == "transport" || self.code == PROTOCOL_REFUSED_CODE || self.code == MANIFEST_REFUSED_CODE
+        self.is_fault() || self.code == PROTOCOL_REFUSED_CODE || self.code == MANIFEST_REFUSED_CODE
+    }
+
+    /// The module was not reached, or did not answer: listen-fire's own fault text, not the module's.
+    fn is_fault(&self) -> bool {
+        self.code == "transport" || self.code == UNANSWERED_CODE
     }
 }
 
@@ -77,12 +86,28 @@ struct Within {
     heeds_silence: bool,
 }
 
+/// Where one call's answer goes: to a caller waiting on its own thread, or to one awaiting it.
+enum Reply {
+    Waiting(mpsc::Sender<Result<Js, SlotError>>),
+    Awaiting(tokio::sync::oneshot::Sender<Result<Js, SlotError>>),
+}
+
+impl Reply {
+    fn send(self, answer: Result<Js, SlotError>) {
+        // A caller that stopped waiting has nothing left to tell.
+        let _ = match self {
+            Reply::Waiting(reply) => reply.send(answer).map_err(drop),
+            Reply::Awaiting(reply) => reply.send(answer).map_err(drop),
+        };
+    }
+}
+
 /// A method and its request body, how long it may take, and where its answer goes.
 struct Job {
     method: String,
     body: String,
     within: Option<Within>,
-    reply: mpsc::Sender<Result<Js, SlotError>>,
+    reply: Reply,
 }
 
 /// One slot module process reached from this thread: its slot (`kind`: the
@@ -476,7 +501,7 @@ impl SlotClient {
                         None => runtime.block_on(call),
                         Some(within) => runtime.block_on(answer_within(call, within, &mut silent_until)),
                     };
-                    let _ = reply.send(answered);
+                    reply.send(answered);
                 }
             })
             .map_err(|e| format!("{label}: no thread to call it from: {e}"))?;
@@ -521,7 +546,7 @@ impl SlotClient {
     }
 
     fn named(&self, method: &str, mut error: SlotError) -> SlotError {
-        if error.code == "transport" {
+        if error.is_fault() {
             error.message = format!("{}: {method}: {}", self.label, error.message);
         }
         error
@@ -530,11 +555,23 @@ impl SlotClient {
     /// One method, the caller waiting; its result, or the module's error.
     pub fn call(&self, method: &str, params: Obj) -> Result<Js, SlotError> {
         let (reply, answer) = mpsc::channel();
+        self.queue(method, params, Reply::Waiting(reply))?;
+        answer.recv().unwrap_or_else(|_| Err(SlotError::transport("no answer".into()))).map_err(|e| self.named(method, e))
+    }
+
+    /// `call`, awaited: the job takes its turn on the same calling thread, one at a time, under
+    /// the same time limit, while the caller's runtime runs its other tasks.
+    pub async fn call_awaited(&self, method: &str, params: Obj) -> Result<Js, SlotError> {
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        self.queue(method, params, Reply::Awaiting(reply))?;
+        answer.await.unwrap_or_else(|_| Err(SlotError::transport("no answer".into()))).map_err(|e| self.named(method, e))
+    }
+
+    fn queue(&self, method: &str, params: Obj, reply: Reply) -> Result<(), SlotError> {
         let jobs = self.jobs.as_ref().ok_or_else(|| SlotError::transport(format!("{} is closed", self.label)))?;
         let within = self.within.map(|limit| Within { limit, heeds_silence: !self.always_asked.contains(&method) });
         let job = Job { method: method.to_string(), body: self.body(method, params), within, reply };
-        jobs.send(job).map_err(|_| SlotError::transport(format!("{} is closed", self.label)))?;
-        answer.recv().unwrap_or_else(|_| Err(SlotError::transport("no answer".into()))).map_err(|e| self.named(method, e))
+        jobs.send(job).map_err(|_| SlotError::transport(format!("{} is closed", self.label)))
     }
 
     /// One method awaited on the caller's runtime: for a slot whose calls
@@ -570,18 +607,20 @@ impl Drop for SlotClient {
 }
 
 /// `call`'s answer, unless it takes longer than `within`. A module that has just
-/// not answered is not asked again for that long: one decision makes several
-/// calls, and waiting out each would multiply how long the caller's thread
-/// stands still, and so how long a stopping process takes to stop.
+/// not answered, by this limit or by a kept module's own deadline, is not asked
+/// again for as long as the limit: one decision makes several calls, and calls
+/// queue behind a silent one, so waiting out each would multiply how long
+/// its callers wait, and how long a stopping process takes to stop.
 async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotError>>, within: Within, silent_until: &mut Option<Instant>) -> Result<Js, SlotError> {
     let Within { limit, heeds_silence } = within;
     if heeds_silence && silent_until.is_some_and(|until| Instant::now() < until) {
         return Err(SlotError::transport(format!("did not answer within {limit:?} a moment ago, so it was not asked")));
     }
-    tokio::time::timeout(limit, call).await.unwrap_or_else(|_| {
+    let answered = tokio::time::timeout(limit, call).await.unwrap_or_else(|_| Err(SlotError { code: UNANSWERED_CODE.into(), message: format!("did not answer within {limit:?}"), data: None }));
+    if answered.as_ref().is_err_and(|error| error.code == UNANSWERED_CODE) {
         *silent_until = Some(Instant::now() + limit);
-        Err(SlotError::transport(format!("did not answer within {limit:?}")))
-    })
+    }
+    answered
 }
 
 /// The fields of an install a module is sent as its settings: none that proves listen-fire to it or to
@@ -623,7 +662,10 @@ async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, body
         // What the module chose to say reaches a message only as `shown` gives it.
         #[cfg(feature = "wasm")]
         Address::Kept(kept) => {
-            let answer = kept.call(body).await.map_err(|error| SlotError::transport(crate::installed::shown(&error.to_string())))?;
+            let answer = kept.call(body).await.map_err(|error| {
+                let code = if matches!(error, module_component::ComponentError::TimedOut(_)) { UNANSWERED_CODE } else { "transport" };
+                SlotError { code: code.into(), message: crate::installed::shown(&error.to_string()), data: None }
+            })?;
             answered(label, answer.as_bytes()).map_err(|error| SlotError {
                 code: crate::installed::shown(&error.code),
                 message: crate::installed::shown(&error.message),
@@ -673,7 +715,7 @@ mod tests {
         let never = || std::future::pending::<Result<Js, SlotError>>();
         let started = Instant::now();
         let first = runtime.block_on(answer_within(never(), heeding, &mut silent_until)).unwrap_err();
-        assert_eq!((first.code.as_str(), first.message.as_str()), ("transport", "did not answer within 40ms"));
+        assert_eq!((first.code.as_str(), first.message.as_str()), (UNANSWERED_CODE, "did not answer within 40ms"));
         assert!(started.elapsed() >= within);
 
         let asked = Instant::now();

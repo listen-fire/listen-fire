@@ -308,7 +308,7 @@ impl Provider {
             let error = loop {
                 let error = match self.request_once(body).await {
                     Ok((message, budget)) => {
-                        crate::limiter::budget_after(&*self.limiter, &caller.throttle_key(), budget, crate::limiter::now_ms()).map_err(RequestError::Connection)?;
+                        crate::limiter::budget_after(&*self.limiter, &caller.throttle_key(), budget, crate::limiter::now_ms()).await.map_err(RequestError::Connection)?;
                         return Ok(message);
                     }
                     Err(error) => error,
@@ -325,7 +325,7 @@ impl Provider {
             }
             let wait = error.retry_after().unwrap_or(backoff.rate_limit_wait);
             let until = crate::limiter::wait_ends(crate::limiter::now_ms(), u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
-            self.limiter.throttle(&caller.throttle_key(), until).map_err(|error| RequestError::Connection(error.to_string()))?;
+            self.limiter.throttle_awaited(&caller.throttle_key(), until).await.map_err(|error| RequestError::Connection(error.to_string()))?;
             rate_limits += 1;
         }
     }

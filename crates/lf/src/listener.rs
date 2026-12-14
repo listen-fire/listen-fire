@@ -77,7 +77,7 @@ pub async fn open_models_door(credentials: &crate::secrets::Credentials) -> Resu
                     Some([_, "ocr"]) => return ocr_door(&request).await,
                     Some([_, crate::records_door::DOOR_VERB]) => return records_door(&request),
                     Some([module, crate::plugin_answers::DOOR_VERB]) => return plugins_door(module, &request),
-                    Some([module, crate::limits_door::DOOR_VERB]) => return limits_door(module, &request),
+                    Some([module, crate::limits_door::DOOR_VERB]) => return limits_door(module, &request).await,
                     _ => {}
                 }
             }
@@ -140,7 +140,7 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     let doors = tokio::task::spawn_local(crate::http::serve(listener, body_limit, move |request| {
         let mut listening = listening.clone();
         async move {
-            if let Some(response) = limits_door_request(&request) {
+            if let Some(response) = limits_door_request(&request).await {
                 return response;
             }
             let opened = listening.wait_for(Option::is_some).await.ok().and_then(|opened| opened.clone());
@@ -590,19 +590,19 @@ fn plugins_door(module: &str, request: &Request) -> Response {
 
 /// The limits door's answer when `request` is for it; None for any other.
 /// `listen-fire serve` answers it ahead of its session (`run`).
-fn limits_door_request(request: &Request) -> Option<Response> {
+async fn limits_door_request(request: &Request) -> Option<Response> {
     if request.method != "POST" || request.too_large {
         return None;
     }
     match segments(&request.path, "/api/public/adapter/").as_deref() {
-        Some([module, crate::limits_door::DOOR_VERB]) => Some(limits_door(module, request)),
+        Some([module, crate::limits_door::DOOR_VERB]) => Some(limits_door(module, request).await),
         _ => None,
     }
 }
 
 /// The limits door: a module asking before a request to its provider, under
 /// the ticket of the call listen-fire is making to it (crate::limits_door).
-fn limits_door(module: &str, request: &Request) -> Response {
+async fn limits_door(module: &str, request: &Request) -> Response {
     let bad = |message: String| Response::json(400, &Js::Obj(obj! { "error" => Js::str("bad_request"), "message" => Js::Str(message) }));
     let module = match decoded(module) {
         Ok(module) => module,
@@ -613,7 +613,7 @@ fn limits_door(module: &str, request: &Request) -> Response {
         Err(message) => return bad(message),
     };
     let bearer = request.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
-    let (status, answer) = crate::limits_door::answer(&module, bearer, &body);
+    let (status, answer) = crate::limits_door::answer(&module, bearer, &body).await;
     Response::json(status, &answer)
 }
 
