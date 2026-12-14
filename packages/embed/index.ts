@@ -16,9 +16,13 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { WireArrival, listenPlanSchema, memberPlans, tenantIdOf, type Arrival, type AwaitHead, type AwaitLanding, type ListenPlan, type RunInput, type SegmentLimits } from 'engine-contracts';
 import {
+  STATE_ID_FIELD,
   adapterInProcess,
+  inCallOrigin,
   inProcessValidationDefault,
+  limitedModuleState,
   memoryKv,
+  memoryModuleState,
   noCredential,
   refusingFiles,
   secretsCredential,
@@ -26,6 +30,8 @@ import {
   type InProcessAdapterModule,
   type ModuleHost,
   type ModuleLog,
+  type ModuleStateStore,
+  type StateAt,
 } from 'module-kit';
 import { buildCatalogSnapshot, type CatalogAdapterInput } from 'movement-engine/public/catalog';
 import { MovementEngineError, inProcessHost, introspectAdapter, type InProcessHostOptions } from 'movement-engine/public/embed';
@@ -214,7 +220,12 @@ export interface EmbeddedHostOptions {
   /** What a loaded module's context holds beyond its tenant and credential.
    *  Default: a log that keeps only warnings and errors, no files, state in
    *  memory per connection, answers validated outside production. */
-  moduleHost?: (input: { tenant: string; connection: string }) => Partial<Omit<ModuleHost, 'tenant' | 'credential'>>;
+  moduleHost?: (input: { tenant: string; connection: string }) => Partial<Omit<ModuleHost, 'tenant' | 'credential' | 'moduleState'>>;
+  /** Where a module that keeps state keeps it, by tenant, the credential's
+   *  state id (which this host makes, in the credential's field
+   *  `lf_state_id`) and the module's package. Default: in memory, gone when
+   *  the process exits. */
+  moduleState?: ModuleStateStore;
   /** Where the host says what it did not run: an arrival a listen's judge
    *  could not decide, one that fits no node its listens state, a listen
    *  this host does not fire as written, a program it cannot read, a
@@ -348,7 +359,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const log = options.log ?? WARNINGS_ONLY;
   const store = options.store ?? memoryEmbeddedHostStore({ now: () => now().getTime() });
   const vault = options.secrets ?? createMemoryVault();
-  const secrets = createSecretsFamily({ backend: vault });
+  const moduleState = options.moduleState ?? memoryModuleState();
+  // The host's own deletes share the write queue of the adapters' wrappers over the same store.
+  const keptState = limitedModuleState(moduleState);
   const registered = options.modules.map((entry) => ('package' in entry ? entry : { module: entry, package: undefined }));
   const modules = new Map<string, AdapterModuleDefinition>();
   const holders = new Map<string, string>();
@@ -417,7 +430,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         : secretsCredential({
             name: declared.name,
             ref: connection.credentialRef,
-            secrets,
+            // Its own per load: a family caches what it read, and a connect stores a new credential (and state id) under the same ref.
+            secrets: createSecretsFamily({ backend: vault }),
             ...(declared.kind === 'oauth2' ? { oauth2: { declaration: declared } } : {}),
           });
     const instance = adapterInProcess(module, {
@@ -428,13 +442,17 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       ...options.moduleHost?.({ tenant, connection: connection.name }),
       tenant,
       credential,
+      moduleState,
     });
     const entry = { module, instance };
     loaded.set(key, entry);
     return entry;
   };
 
-  const buildCatalog = async (tenant: string): Promise<CatalogSnapshot> => {
+  // Outside any run: a module's calls here may read its state, never write it.
+  const buildCatalog = (tenant: string): Promise<CatalogSnapshot> => inCallOrigin({ kind: 'command' }, () => catalogOf(tenant));
+
+  const catalogOf = async (tenant: string): Promise<CatalogSnapshot> => {
     const connections = await store.connections.list(tenant);
     const adapters = new Map<string, CatalogAdapterInput & { schemas: NonNullable<CatalogAdapterInput['schemas']> }>();
     for (const connection of connections) {
@@ -499,7 +517,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     });
     return inProcessHost({
       ...options.engine,
-      adapters: { resolve: ({ adapterType, credentialsId }) => resolve(run.tenant, adapterType, credentialsId) },
+      adapters: {
+        resolve: ({ adapterType, credentialsId }) => resolve(run.tenant, adapterType, credentialsId),
+        around: (_segmentId, call) => inCallOrigin({ kind: 'run', runId: run.runId }, call),
+      },
       // A run reaches only its own tenant's connections.
       credentials: {
         belongsTo: async ({ credentialsId }) => (await store.connections.list(run.tenant)).some((c) => c.credentialRef === credentialsId),
@@ -753,7 +774,12 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    * waits read them.
    */
   const deliver = (tenant: string, programs: readonly SavedProgram[], delivery: Delivery, source: DeliverySource): Promise<DispatchOutcome> =>
-    marks.holding(store.runHost, async () => {
+    // Judging an arrival lends a module no state; each run it starts is its own origin (`hostFor`).
+    inCallOrigin({ kind: 'arrival' }, () => delivering(tenant, { programs, delivery, source }));
+
+  const delivering = (tenant: string, input: { programs: readonly SavedProgram[]; delivery: Delivery; source: DeliverySource }): Promise<DispatchOutcome> => {
+    const { programs, delivery, source } = input;
+    return marks.holding(store.runHost, async () => {
       const at = now();
       const lines: string[] = [];
       const say = (line: string): void => {
@@ -894,6 +920,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       }
       throw new Error(failed);
     });
+  };
 
   /**
    * A delivery this host cannot route is refused, never dropped without a
@@ -1112,21 +1139,67 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return stepped;
   };
 
+  /** The state id kept in the credential stored at `ref`; absent or empty is none. */
+  const storedStateId = async (ref: string): Promise<string | undefined> => {
+    const id = (await vault.resolve(ref))?.fields[STATE_ID_FIELD];
+    return id === undefined || id === '' ? undefined : id;
+  };
+
+  /** The credential `connect` stores at `ref`, and the state a new sign in
+   *  leaves behind. For a module that keeps state the host makes the id: a
+   *  new OAuth sign in is a new account, so its state starts empty; any other
+   *  credential keeps the id stored before it, or is given one. */
+  const withStateId = async (input: { tenant: string; module: AdapterModuleDefinition; ref: string; credential: SecretFields }): Promise<{ fields: SecretFields; leftBehind?: StateAt }> => {
+    const { tenant, module, ref, credential } = input;
+    if (module.statePackage === undefined) return { fields: credential };
+    const stored = await storedStateId(ref);
+    if (module.credentials[0]?.kind === 'oauth2') {
+      const fields = { ...credential, [STATE_ID_FIELD]: randomUUID() };
+      return stored === undefined ? { fields } : { fields, leftBehind: { tenant, stateId: stored, module: module.statePackage } };
+    }
+    return { fields: { ...credential, [STATE_ID_FIELD]: stored ?? randomUUID() } };
+  };
+
+  /** The state a connection's credential reaches, unless another connection of the tenant holds the same id. */
+  const stateEndingWith = async (tenant: string, name: string): Promise<StateAt | undefined> => {
+    const connections = await store.connections.list(tenant);
+    const leaving = connections.find((connection) => connection.name === name);
+    const statePackage = leaving === undefined ? undefined : modules.get(leaving.adapterType)?.statePackage;
+    if (leaving?.credentialRef === undefined || statePackage === undefined) return undefined;
+    const stateId = await storedStateId(leaving.credentialRef);
+    if (stateId === undefined) return undefined;
+    for (const other of connections) {
+      if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stateId) return undefined;
+    }
+    return { tenant, stateId, module: statePackage };
+  };
+
   return {
     async connect(tenant, { name, module, credential }) {
       if (modules.get(module.manifest.adapterType) !== module) {
         throw new Error(`module ${module.name} is not among the host's modules: add it to createEmbeddedHost({ modules })`);
       }
       const stored: StoredConnection = { name, adapterType: module.manifest.adapterType };
+      let leftBehind: StateAt | undefined;
       if (credential !== undefined) {
+        if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
+          throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
+        }
         stored.credentialRef = connectionKey(tenant, name);
-        await vault.put(stored.credentialRef, credential);
+        const kept = await withStateId({ tenant, module, ref: stored.credentialRef, credential });
+        leftBehind = kept.leftBehind;
+        await vault.put(stored.credentialRef, kept.fields);
       }
       await store.connections.put(tenant, stored);
       forget(tenant, name);
+      // After the new sign in is stored: a delete that fails leaves the old state under an id nothing reaches.
+      if (leftBehind !== undefined) await keptState.deleteState(leftBehind);
     },
 
     async disconnect(tenant, name) {
+      // Before the connection goes: a delete that fails leaves the connection, and its state, as they were.
+      const ending = await stateEndingWith(tenant, name);
+      if (ending !== undefined) await keptState.deleteState(ending);
       await store.connections.remove(tenant, name);
       forget(tenant, name);
     },

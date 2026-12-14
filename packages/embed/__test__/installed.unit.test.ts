@@ -286,7 +286,7 @@ describe('verifyInstalled', () => {
     const dir = project();
     const reads = jest.mocked(fsPromises.readFile);
     const verdict = (await verifyInstalled(join(dir, 'lf-modules'))).get('@lf/hello');
-    expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], bytes: new Uint8Array(HELLO) } });
+    expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], capabilities: [], bytes: new Uint8Array(HELLO) } });
     expect(reads.mock.calls.filter(([path]) => path === join(dir, 'lf-modules/@lf/hello/module.wasm'))).toHaveLength(1);
   });
 
@@ -369,6 +369,7 @@ describe('loadInstalledModules', () => {
       name: 'airtable',
       shown: 'lf-modules/@lf/airtable/module.wasm',
       reaches: AIRTABLE_REACHES,
+      declared: { package: '@lf/airtable', capabilities: [] },
     });
     expect(fromPath).not.toHaveBeenCalled();
   });

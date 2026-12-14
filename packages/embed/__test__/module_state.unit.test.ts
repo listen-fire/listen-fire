@@ -1,0 +1,558 @@
+// Module state through the embedded host: the host makes each connection's
+// state id (never the caller), lends a run's calls the state of the
+// credential they carry, judges an arrival and builds a catalog in their own
+// origins, keeps every store call under the tenant it was made for, and
+// deletes a credential's state when the credential ends: a disconnect, a new
+// OAuth sign in. The kit keeper (packages/module-kit/__test__/fixtures/keeper)
+// counts its reads in its state and answers the count as a note.
+
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+import { BASE_RUNTIME_CAPABILITIES, type Arrival } from 'engine-contracts';
+import { loadComponentModule } from 'module-kit/component_host';
+import {
+  currentCallOrigin,
+  defineModule,
+  memoryModuleState,
+  type AdapterModuleDefinition,
+  type AdapterModuleMethods,
+  type CallOrigin,
+  type ModuleLog,
+  type ModuleStateStore,
+} from 'module-kit';
+import type { Adapter } from 'movement-engine/public/adapter';
+import { createMemoryVault, type MemoryVault } from 'movement-engine/public/secrets';
+
+import { createEmbeddedHost, loadInstalledModules, memoryEmbeddedHostStore, type EmbeddedHost, type EmbeddedHostStore } from '..';
+
+const REPO = resolve(__dirname, '../../..');
+const KEEPER_WASM = join(REPO, 'packages/module-kit/__test__/fixtures/keeper/keeper.wasm');
+const AIRTABLE_WASM = join(REPO, 'modules/airtable/dist/airtable.wasm');
+const KEEPER = '@lf/keeper';
+
+jest.setTimeout(120_000);
+
+const SILENT: ModuleLog = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+
+let keeper: AdapterModuleDefinition;
+let airtable: AdapterModuleDefinition;
+/** What the keeper's component says, as its loader hears it. */
+const keeperSaid: string[] = [];
+
+beforeAll(async () => {
+  keeper = await loadComponentModule(KEEPER_WASM, { declared: { package: KEEPER, capabilities: ['state'] }, log: { ...SILENT, info: (message) => keeperSaid.push(message) } });
+  airtable = await loadComponentModule(AIRTABLE_WASM, { reaches: ['api.airtable.com'] });
+});
+
+/** The keeper with an OAuth 2 credential: each connect is a new sign in. */
+function oauthKeeper(): AdapterModuleDefinition {
+  return {
+    ...keeper,
+    credentials: [
+      {
+        name: 'token',
+        kind: 'oauth2',
+        fields: [],
+        oauth2: { authorizeUrl: 'https://keeper.example/authorize', tokenUrl: 'https://keeper.example/token', scopes: [], clientAuth: 'body' },
+      },
+    ],
+  };
+}
+
+/** A store over `inner` whose `delete` throws while `failing` says so. */
+function failingDeletes(inner: ModuleStateStore): { store: ModuleStateStore; failing: { on: boolean }; deletes: () => number } {
+  const failing = { on: false };
+  let deletes = 0;
+  return {
+    failing,
+    deletes: () => deletes,
+    store: {
+      get: (at, key) => inner.get(at, key),
+      set: (at, key, value) => inner.set(at, key, value),
+      entries: (at, prefix, after) => inner.entries(at, prefix, after),
+      compareAndSet: (at, swap) => inner.compareAndSet(at, swap),
+      delete: async (at, key) => {
+        deletes += 1;
+        if (failing.on) throw new Error('the store is down');
+        return inner.delete(at, key);
+      },
+    },
+  };
+}
+
+interface Keeping {
+  host: EmbeddedHost;
+  store: EmbeddedHostStore;
+  vault: MemoryVault;
+  raw: ModuleStateStore;
+}
+
+function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault } = {}): Keeping {
+  const raw = options.raw ?? memoryModuleState();
+  const store = memoryEmbeddedHostStore();
+  const vault = options.vault ?? createMemoryVault();
+  const host = createEmbeddedHost({
+    modules: (options.modules ?? [keeper]).map((module) => ({ module, package: module === airtable ? '@lf/airtable' : KEEPER })),
+    store,
+    secrets: vault,
+    moduleState: options.moduleState ?? raw,
+    moduleHost: () => ({ log: SILENT }),
+  });
+  return { host, store, vault, raw };
+}
+
+/** A program that reads the keeper's Notes through credential `name`. The
+ *  keeper pages them in two, each page a read it counts in its state. */
+function lookProgram(name: string): string {
+  return `import { \`${KEEPER}\` as keeper } from adapters
+import { ${name} } from credentials
+
+far = connect keeper using ${name}
+
+function look_${name}(run: <manual-[:Invocations]->>) {
+  listed = far-[r:Notes]-> {
+    return r.Text
+  }
+  return listed
+}
+
+listen to manual-[:Invocations]-> fire look_${name}
+`;
+}
+
+async function saveLook(k: Keeping, tenant: string, name: string): Promise<void> {
+  const saved = await k.host.save(tenant, { name: `look_${name}`, source: lookProgram(name) });
+  expect(saved.saved ? [] : saved.problems).toEqual([]);
+}
+
+/** One run of the look program, and the reads its connection's state has
+ *  counted after it: two a run, one for each page. A page refused state
+ *  would fail the run. */
+async function reads(k: Keeping, tenant: string, name: string): Promise<string> {
+  const [ran, ...more] = await k.host.run(tenant, { program: `look_${name}` });
+  expect(more).toEqual([]);
+  if (ran?.outcome.ok !== true) throw new Error(`the run failed: ${JSON.stringify(ran?.outcome)}`);
+  return `reads=${(await k.raw.get({ tenant, stateId: await stateIdOf(k, tenant, name), module: KEEPER }, 'reads')) ?? 'none'}`;
+}
+
+async function refOf(k: Keeping, tenant: string, name: string): Promise<string> {
+  const ref = (await k.store.connections.list(tenant)).find((connection) => connection.name === name)?.credentialRef;
+  if (ref === undefined) throw new Error(`${tenant} has no connection ${name} with a credential`);
+  return ref;
+}
+
+async function storedFields(k: Keeping, tenant: string, name: string): Promise<Record<string, string>> {
+  return (await k.vault.resolve(await refOf(k, tenant, name)))?.fields ?? {};
+}
+
+async function stateIdOf(k: Keeping, tenant: string, name: string): Promise<string> {
+  const id = (await storedFields(k, tenant, name)).lf_state_id;
+  if (id === undefined) throw new Error(`${tenant}'s ${name} has no state id`);
+  return id;
+}
+
+async function keysOf(raw: ModuleStateStore, at: { tenant: string; stateId: string }): Promise<string[]> {
+  return (await raw.entries({ ...at, module: KEEPER }, '', undefined)).entries.map((entry) => entry.key);
+}
+
+describe('module state through the embedded host', () => {
+  it("a connection's state outlives its runs, each page of a listing is lent the run's state, and a second connection keeps its own", async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two' } });
+    await saveLook(k, 'acme', 'k1');
+    await saveLook(k, 'acme', 'k2');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    expect(await reads(k, 'acme', 'k2')).toBe('reads=2');
+  });
+
+  it('the host makes the state id, a lower case UUID; a module that keeps no state is given none', async () => {
+    const k = keeping({ modules: [keeper, airtable] });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await k.host.connect('acme', { name: 'crm', module: airtable, credential: { access_token: 'fake' } });
+    expect(await stateIdOf(k, 'acme', 'k1')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await storedFields(k, 'acme', 'crm')).toEqual({ access_token: 'fake' });
+  });
+
+  it.each(['lf_state_id', 'LF_STATE_ID', 'Lf_State_Id'])('a credential naming %s is refused before anything is stored', async (field) => {
+    const k = keeping({ modules: [keeper, airtable] });
+    for (const module of [keeper, airtable]) {
+      await expect(k.host.connect('acme', { name: 'k1', module, credential: { token: 'one', [field]: 'chosen' } })).rejects.toThrow(
+        'the credential for connection "k1" names lf_state_id, which this host makes itself',
+      );
+    }
+    expect(await k.store.connections.list('acme')).toEqual([]);
+    expect(await k.vault.resolve('acme/k1')).toBeNull();
+  });
+
+  it('a caller cannot point its connection at another connection\'s state by connecting again with its id', async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two' } });
+    const k1 = await stateIdOf(k, 'acme', 'k1');
+    await expect(k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two', lf_state_id: k1 } })).rejects.toThrow('names lf_state_id');
+    expect(await stateIdOf(k, 'acme', 'k2')).not.toBe(k1);
+  });
+
+  it('a static credential connected again (a rotated key) keeps its state id and its state; nothing is deleted', async () => {
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook(k, 'acme', 'k1');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    const id = await stateIdOf(k, 'acme', 'k1');
+    // A store whose delete throws shows no delete is asked for.
+    deleting.failing.on = true;
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'rotated' } });
+    expect(await storedFields(k, 'acme', 'k1')).toEqual({ token: 'rotated', lf_state_id: id });
+    expect(deleting.deletes()).toBe(0);
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=6');
+  });
+
+  it('a static credential stored with an empty state id is given a new one', async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    k.vault.put(await refOf(k, 'acme', 'k1'), { token: 'one', lf_state_id: '' });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    expect(await stateIdOf(k, 'acme', 'k1')).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("disconnect deletes the connection's state; connecting again starts afresh", async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook(k, 'acme', 'k1');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    const old = await stateIdOf(k, 'acme', 'k1');
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual(['reads']);
+    await k.host.disconnect('acme', 'k1');
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+  });
+
+  it('a disconnect whose delete throws rejects, and leaves the connection and its state', async () => {
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook(k, 'acme', 'k1');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    const id = await stateIdOf(k, 'acme', 'k1');
+    deleting.failing.on = true;
+    await expect(k.host.disconnect('acme', 'k1')).rejects.toThrow('the store is down');
+    expect((await k.store.connections.list('acme')).map((connection) => connection.name)).toEqual(['k1']);
+    expect(await stateIdOf(k, 'acme', 'k1')).toBe(id);
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    deleting.failing.on = false;
+    await k.host.disconnect('acme', 'k1');
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: id })).toEqual([]);
+  });
+
+  it("an OAuth credential connected again is a new sign in: a new id, and the old id's state deleted", async () => {
+    const oauth = oauthKeeper();
+    const k = keeping({ modules: [oauth] });
+    await k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'first' } });
+    await saveLook(k, 'acme', 'k1');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    const old = await stateIdOf(k, 'acme', 'k1');
+    await k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'second' } });
+    const now = await stateIdOf(k, 'acme', 'k1');
+    expect(now).not.toBe(old);
+    expect(now).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: now })).toEqual(['reads']);
+  });
+
+  it("an OAuth connect whose delete throws rejects; the new sign in is stored, and never lent the old sign in's values", async () => {
+    const oauth = oauthKeeper();
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ modules: [oauth], raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'first' } });
+    await saveLook(k, 'acme', 'k1');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    const old = await stateIdOf(k, 'acme', 'k1');
+    deleting.failing.on = true;
+    await expect(k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'second' } })).rejects.toThrow('the store is down');
+    const now = await stateIdOf(k, 'acme', 'k1');
+    expect(now).not.toBe(old);
+    expect((await storedFields(k, 'acme', 'k1')).access_token).toBe('second');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    // The old state is left under an id no connection reaches.
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual(['reads']);
+  });
+
+  it('two connections holding one id (a vault seeded by hand): a disconnect keeps the state while the other holds it, and the last deletes it', async () => {
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two' } });
+    const shared = await stateIdOf(k, 'acme', 'k1');
+    k.vault.put(await refOf(k, 'acme', 'k2'), { token: 'two', lf_state_id: shared });
+    await saveLook(k, 'acme', 'k1');
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    // Held elsewhere, so no delete is asked for: a store whose delete throws does not stop it.
+    deleting.failing.on = true;
+    await k.host.disconnect('acme', 'k2');
+    expect(deleting.deletes()).toBe(0);
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: shared })).toEqual(['reads']);
+    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    // The last holder: its delete throws, and it stays.
+    await expect(k.host.disconnect('acme', 'k1')).rejects.toThrow('the store is down');
+    expect((await k.store.connections.list('acme')).map((connection) => connection.name)).toEqual(['k1']);
+    deleting.failing.on = false;
+    await k.host.disconnect('acme', 'k1');
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: shared })).toEqual([]);
+  });
+
+  it('two hosts of different tenants over one store, their vaults seeded with one id, never see each other\'s state', async () => {
+    const raw = memoryModuleState();
+    const acme = keeping({ raw });
+    const globex = keeping({ raw });
+    await acme.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await globex.host.connect('globex', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    const id = await stateIdOf(acme, 'acme', 'k1');
+    globex.vault.put(await refOf(globex, 'globex', 'k1'), { token: 'one', lf_state_id: id });
+    await saveLook(acme, 'acme', 'k1');
+    await saveLook(globex, 'globex', 'k1');
+    expect(await reads(acme, 'acme', 'k1')).toBe('reads=2');
+    expect(await reads(acme, 'acme', 'k1')).toBe('reads=4');
+    expect(await reads(globex, 'globex', 'k1')).toBe('reads=2');
+    await globex.host.disconnect('globex', 'k1');
+    expect(await keysOf(raw, { tenant: 'globex', stateId: id })).toEqual([]);
+    expect(await keysOf(raw, { tenant: 'acme', stateId: id })).toEqual(['reads']);
+    expect(await reads(acme, 'acme', 'k1')).toBe('reads=6');
+  });
+
+  it("the catalog is built in the command origin: a keeper's read is lent, its write refused as read only", async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    keeperSaid.splice(0);
+    await k.host.catalog('acme');
+    expect(keeperSaid).toContain('keeper listEntryPoints read=undefined write=module state is read only in a "listEntryPoints" call');
+  });
+
+  it("a delivery to a keeper listen runs its function as a run, lent the connection's state", async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    const source = `import { \`${KEEPER}\` as keeper } from adapters
+import { k1 } from credentials
+
+far = connect keeper using k1
+
+function heard(n: <far-[:Notes]->>) {
+  write far-[:Notes]-> { Text: "seen:\${n.Text}" }
+}
+
+listen to far-[:Notes]-> fire heard
+`;
+    const saved = await k.host.save('acme', { name: 'heard', source });
+    expect(saved.saved ? [] : saved.problems).toEqual([]);
+    const arrival: Arrival = { edge: 'Notes', identity: 'a1', landing: { recordId: 'a1', recordType: 'Note', fields: { text: 'arrived' } } };
+    const [ran, ...more] = (await k.host.dispatch('acme', { adapterType: 'keeper', connection: 'k1', arrivals: [arrival] })).runs;
+    expect(more).toEqual([]);
+    expect(ran?.outcome).toMatchObject({ ok: true });
+    expect(await k.raw.get({ tenant: 'acme', stateId: await stateIdOf(k, 'acme', 'k1'), module: KEEPER }, 'seen')).toBe('"arrived"');
+  });
+});
+
+/** A notes module that keeps state (its definition names the package whose
+ *  state it keeps) and records where each of its calls is made, and the
+ *  context and creation it was made with. */
+function recorder(seen: Array<{ method: string; origin: CallOrigin | undefined }>, made: Array<{ ctx: unknown; creation: unknown }>): AdapterModuleDefinition {
+  const noted = (method: string): void => {
+    seen.push({ method, origin: currentCallOrigin() });
+  };
+  const create = (ctx: unknown, creation?: unknown): AdapterModuleMethods => {
+    made.push({ ctx, creation });
+    const adapter: Adapter = {
+      adapterType: 'notes',
+      supportedTriggers: ['webhook'],
+      runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+      listEntryPoints: async () => {
+        noted('listEntryPoints');
+        return [
+          { typeId: 'Note', displayName: 'Note', readable: true, writable: true, listenable: true, delivery: 'connection' },
+          { typeId: 'Comment', displayName: 'Comment', readable: false, writable: false },
+        ];
+      },
+      describe: async (typeId) => {
+        noted('describe');
+        if (typeId === 'Comment') {
+          const fields = ['Id', 'Body'].map((name) => ({ fieldId: name, displayName: name, kind: 'string' as const, writable: false, required: false }));
+          return { typeId, displayName: 'Comment', fields, references: [] };
+        }
+        if (typeId !== 'Note') return null;
+        return {
+          typeId: 'Note',
+          displayName: 'Note',
+          fields: [{ fieldId: 'Title', displayName: 'Title', kind: 'string' as const, writable: true, required: false }],
+          references: [{ fieldId: 'Comments', name: 'Comments', targetTypeId: 'Comment', cardinality: 'many' as const, direction: 'outgoing' as const, readable: false, listenable: true, identity: 'Id' }],
+        };
+      },
+      resolveEntity: async () => ({ candidates: [] }),
+      getFieldValue: async ({ position, fieldId }) => {
+        const data = position.identity.kind === 'stable' ? position.identity.data : undefined;
+        return data !== null && typeof data === 'object' ? (Reflect.get(data, fieldId) ?? null) : null;
+      },
+      getRelated: async () => {
+        noted('getRelated');
+        return [];
+      },
+      createRecord: async ({ recordType, fields }) => {
+        noted('createRecord');
+        return { adapterType: 'notes', externalId: 'made', recordType, data: { ...fields } };
+      },
+      updateRecord: async () => {
+        throw new Error('not used');
+      },
+      deleteRecord: async () => {
+        throw new Error('not used');
+      },
+      arrivals: {
+        awaitKeys: async ({ heads }) => {
+          noted('awaitKeys');
+          return heads.map((head) => ({ key: `note:${head.recordId}` }));
+        },
+      },
+    };
+    return adapter;
+  };
+  const definition = defineModule({
+    kind: 'adapter',
+    name: '@test/notes',
+    manifest: {
+      adapterType: 'notes',
+      displayName: 'Notes',
+      description: 'A notes service.',
+      supportedTriggers: ['webhook'],
+      methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'createRecord', 'updateRecord', 'awaitKeys'],
+      declaredCredentials: ['notes'],
+      introspectedSchema: true,
+    },
+    credentials: [{ name: 'notes', kind: 'static', fields: [{ name: 'book' }] }],
+    create,
+  });
+  return { ...definition, statePackage: '@test/notes' };
+}
+
+describe('where each call into a module is made', () => {
+  const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function reply(note: <book-[:Note]->>) {
+  listed = book-[n:Note]-> {
+    return n.Title
+  }
+  said = await note-[:Comments]->
+  write book-[:Note]-> { Title: "Re \${said.Body}" }
+}
+
+listen to book-[:Note]-> fire reply
+`;
+
+  it('a catalog is built in the command origin, a delivery judged in the arrival origin, and every call of a run in that run', async () => {
+    const seen: Array<{ method: string; origin: CallOrigin | undefined }> = [];
+    const notes = recorder(seen, []);
+    const host = createEmbeddedHost({ modules: [notes], moduleHost: () => ({ log: SILENT }) });
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'b' } });
+    const saved = await host.save('acme', { name: 'reply', source });
+    expect(saved.saved ? [] : saved.problems).toEqual([]);
+    const building = seen.splice(0);
+    expect(building.length).toBeGreaterThan(0);
+    expect(building.every(({ origin }) => origin?.kind === 'command')).toBe(true);
+
+    const arrived: Arrival = { edge: 'Note', identity: 'n1', version: 'one', landing: { recordId: 'n1', recordType: 'Note', fields: { Title: 'one' } } };
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [arrived] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true, parked: true });
+    const delivered = seen.splice(0);
+    // The delivery keys its run's waits first; the run then asks again as it awaits.
+    const [judged, ...inRun] = delivered;
+    expect(judged).toEqual({ method: 'awaitKeys', origin: { kind: 'arrival' } });
+    expect(inRun.map(({ method }) => method)).toContain('getRelated');
+    expect(inRun.map(({ origin }) => origin)).toEqual(inRun.map(() => ({ kind: 'run', runId: fired?.runId })));
+
+    const comment: Arrival = { edge: 'Comments', identity: 'c1', key: 'note:n1', landing: { recordId: 'c1', recordType: 'Comment', fields: { Id: 'c1', Body: 'lunch?' } } };
+    const [stepped] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [comment] })).runs;
+    expect(stepped).toMatchObject({ runId: fired?.runId, outcome: { ok: true, parked: false } });
+    const woken = seen.splice(0);
+    expect(woken.map(({ method }) => method)).toContain('createRecord');
+    expect(woken.map(({ origin }) => origin)).toEqual(woken.map(() => ({ kind: 'run', runId: fired?.runId })));
+  });
+
+  it("the store goes to a module that keeps state only beside its context, never inside it, and a module host's own fields cannot replace it", async () => {
+    const made: Array<{ ctx: unknown; creation: unknown }> = [];
+    const notes = recorder([], made);
+    const given = memoryModuleState();
+    const host = createEmbeddedHost({ modules: [notes], moduleState: given, moduleHost: () => ({ log: SILENT }) });
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'b' } });
+    await host.catalog('acme');
+    expect(made).toHaveLength(1);
+    expect(made[0]?.creation).toEqual({ moduleState: given });
+    expect(reaches(made[0]?.ctx, given, new Set())).toBe(false);
+  });
+});
+
+/** Whether `value` holds `target` at any depth of its own fields. */
+function reaches(value: unknown, target: unknown, visited: Set<unknown>): boolean {
+  if (value === target) return true;
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function') || visited.has(value)) return false;
+  visited.add(value);
+  return Reflect.ownKeys(value).some((key) => {
+    const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+    return descriptor !== undefined && 'value' in descriptor && reaches(descriptor.value, target, visited);
+  });
+}
+
+describe('an installed module that keeps state', () => {
+  const keeperBytes = (): Buffer => readFileSync(KEEPER_WASM);
+
+  function installed(capabilities: unknown): string {
+    const bytes = keeperBytes();
+    const dir = mkdtempSync(join(tmpdir(), 'lf-embed-state-'));
+    const manifest = { name: KEEPER, protocol: 2, runs: 'component', version: '0.1.0', ...(capabilities !== undefined ? { capabilities } : {}) };
+    const entry = {
+      checksum: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+      digest: `sha256:${'a'.repeat(64)}`,
+      manifest,
+      range: '0.1',
+      source: 'ghcr.io/listen-fire/modules/keeper',
+      version: '0.1.0',
+    };
+    writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 2, modules: { [KEEPER]: entry } }, null, 2));
+    const folder = join(dir, 'lf-modules', '@lf', 'keeper');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(manifest, null, 2));
+    writeFileSync(join(folder, 'module.wasm'), bytes);
+    return join(dir, 'lf-modules');
+  }
+
+  it('loads when its lock manifest declares state, and keeps state under its package', async () => {
+    const [loaded, ...more] = await loadInstalledModules(installed(['state']));
+    expect(more).toEqual([]);
+    expect(loaded?.package).toBe(KEEPER);
+    expect(loaded?.module.statePackage).toBe(KEEPER);
+  });
+
+  it('is refused when its lock manifest declares nothing, as its component imports state', async () => {
+    await expect(loadInstalledModules(installed(undefined))).rejects.toThrow(
+      'module "@lf/keeper" declares capabilities [] in its package, but its component imports [state]: rebuild it with the module kit, or correct lf.capabilities',
+    );
+  });
+
+  it('declaring connect reads ready, and the loader refuses it by name', async () => {
+    await expect(loadInstalledModules(installed(['connect']))).rejects.toThrow('lf.capabilities names "connect", which this module-kit does not lend (it lends: state)');
+  });
+});
