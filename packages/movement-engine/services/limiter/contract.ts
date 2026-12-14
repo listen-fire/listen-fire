@@ -10,7 +10,33 @@
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+
 import { bucketOf, HOLD_MS, RETRY_SPREAD, type LimitBucket, type LimitGrant, type Limiter, type LimitRequest } from './limiter';
+
+const RefusedRequests = z.object({
+  refusedRequests: z.array(
+    z.object({
+      what: z.string(),
+      params: z.object({
+        key: z.string(),
+        cost: z.number(),
+        holdMs: z.number(),
+        limits: z.array(z.object({ key: z.string(), calls: z.number().optional(), perMs: z.number().optional(), burst: z.number().optional(), concurrent: z.number().optional() })),
+      }),
+      refusal: z.string(),
+    }),
+  ),
+});
+
+/** The requests every limiter refuses as bad_request, with listen-fire's text after
+ *  `limiter.acquire: ` (engine-contracts' conformance/limiter-buckets.json, which the Rust
+ *  readers hold to as well). Beside engine-contracts' conformance entry, in its source and its build. */
+export const limiterRefusedRequests: ReadonlyArray<{ what: string; request: LimitRequest; refusal: string }> = RefusedRequests.parse(
+  JSON.parse(readFileSync(join(dirname(require.resolve('engine-contracts/conformance')), 'limiter-buckets.json'), 'utf8')),
+).refusedRequests.map(({ what, params, refusal }) => ({ what, request: params, refusal }));
 
 export interface LimiterContractCase {
   name: string;
@@ -298,30 +324,14 @@ export const limiterContractCases: LimiterContractCase[] = [
     },
   },
   {
-    name: 'a number that is not a whole number above 0, within the safe integers, is refused as bad_request, and so is a rate half given',
+    name: 'a number that is not a whole number above 0, within the safe integers, is refused as bad_request, and so is a rate half given, a key named twice and a burst the contract refuses',
     async run(limiter) {
-      const unsafe = Number.MAX_SAFE_INTEGER + 1;
-      const rate = { calls: 20, perMs: 60_000 };
-      const refused: Array<[string, LimitRequest]> = [
-        ['calls 0', request([{ key: key('n'), ...rate, calls: 0 }])],
-        ['calls -1', request([{ key: key('n'), ...rate, calls: -1 }])],
-        ['calls 1.5', request([{ key: key('n'), ...rate, calls: 1.5 }])],
-        [`calls ${unsafe}`, request([{ key: key('n'), ...rate, calls: unsafe }])],
-        ['perMs 0', request([{ key: key('n'), ...rate, perMs: 0 }])],
-        ['perMs -1', request([{ key: key('n'), ...rate, perMs: -1 }])],
-        ['perMs 1.5', request([{ key: key('n'), ...rate, perMs: 1.5 }])],
-        [`perMs ${unsafe}`, request([{ key: key('n'), ...rate, perMs: unsafe }])],
-        ['concurrent 0', request([{ key: key('n'), concurrent: 0 }])],
-        ['concurrent -1', request([{ key: key('n'), concurrent: -1 }])],
-        ['concurrent 1.5', request([{ key: key('n'), concurrent: 1.5 }])],
-        ['cost 0', request([{ key: key('n'), concurrent: 1 }], { cost: 0 })],
-        ['cost -1', request([{ key: key('n'), ...rate }], { cost: -1 })],
-        ['cost 1.5', request([{ key: key('n'), ...rate }], { cost: 1.5 })],
-        [`cost ${unsafe}`, request([], { cost: unsafe })],
-        ['calls without perMs', request([{ key: key('n'), calls: 20 }])],
-        ['perMs without calls', request([{ key: key('n'), perMs: 60_000 }])],
-      ];
-      for (const [what, at] of refused) await refusedAsBadRequest(limiter.acquire(at), what);
+      for (const { what, request: refused } of limiterRefusedRequests) {
+        // Keys of this run's own, a key named twice still named twice.
+        const own = new Map(refused.limits.map((limit) => [limit.key, key(limit.key)]));
+        const limits = refused.limits.map((limit) => ({ ...limit, key: own.get(limit.key) ?? limit.key }));
+        await refusedAsBadRequest(limiter.acquire({ ...refused, key: key(refused.key), limits }), what);
+      }
     },
   },
   {

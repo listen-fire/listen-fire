@@ -879,30 +879,21 @@ mod tests {
     }
 
     #[test]
-    fn a_number_that_is_not_a_whole_number_above_0_is_refused_by_the_wire_reader_and_by_the_limiter_in_the_same_words() {
-        let read = |limit: &str, cost: &str| {
-            let params = format!(r#"{{"key":"k","cost":{cost},"holdMs":1000,"limits":[{limit}]}}"#);
-            crate::limiter_module::acquire_of(&Js::parse(params.as_bytes()).unwrap()).map(|_| ())
-        };
-        let rate = |calls: &str, per_ms: &str| format!(r#"{{"key":"b","calls":{calls},"perMs":{per_ms}}}"#);
-        for (limit, cost, said) in [
-            (rate("0", "60000"), "1", format!("limits[0].calls: {WHOLE_NUMBER}")),
-            (rate("-1", "60000"), "1", format!("limits[0].calls: {WHOLE_NUMBER}")),
-            (rate("1.5", "60000"), "1", format!("limits[0].calls: {WHOLE_NUMBER}")),
-            (rate("9007199254740992", "60000"), "1", format!("limits[0].calls: {WHOLE_NUMBER}")),
-            (rate("20", "0"), "1", format!("limits[0].perMs: {WHOLE_NUMBER}")),
-            (rate("20", "-1"), "1", format!("limits[0].perMs: {WHOLE_NUMBER}")),
-            (r#"{"key":"b","concurrent":0}"#.into(), "1", format!("limits[0].concurrent: {WHOLE_NUMBER}")),
-            (r#"{"key":"b","concurrent":1.5}"#.into(), "1", format!("limits[0].concurrent: {WHOLE_NUMBER}")),
-            (rate("20", "60000"), "0", format!("cost: {WHOLE_NUMBER}")),
-            (rate("20", "60000"), "-1", format!("cost: {WHOLE_NUMBER}")),
-            (rate("20", "60000"), "1.5", format!("cost: {WHOLE_NUMBER}")),
-            (r#"{"key":"b","calls":20}"#.into(), "1", "limits[0]: calls and perMs go together".to_string()),
-            (r#"{"key":"b","perMs":60000}"#.into(), "1", "limits[0]: calls and perMs go together".to_string()),
-        ] {
-            assert_eq!(read(&limit, cost), Err(said), "{limit} cost {cost}");
+    fn every_request_the_shared_table_refuses_is_refused_by_the_wire_reader_with_its_text() {
+        let table = Js::parse(include_bytes!("../../../packages/engine-contracts/conformance/limiter-buckets.json")).unwrap();
+        let refused = table.get("refusedRequests").and_then(Js::as_array).unwrap();
+        assert!(refused.len() >= 26, "{} refused requests", refused.len());
+        for case in refused {
+            let read = crate::limiter_module::acquire_of(case.get("params").unwrap()).map(|_| ());
+            let said = case.get("refusal").and_then(Js::as_str).unwrap().to_string();
+            assert_eq!(read, Err(said), "{}", case.get("what").unwrap().to_json());
         }
-        assert!(read(r#"{"key":"b","calls":20,"perMs":60000,"burst":null,"concurrent":null}"#, "1").is_ok(), "a null is an absent field");
+    }
+
+    #[test]
+    fn a_number_that_is_not_a_whole_number_above_0_is_refused_by_the_limiter_in_the_wire_readers_words() {
+        let read = |limit: &str| crate::limiter_module::acquire_of(&Js::parse(format!(r#"{{"key":"k","cost":1,"holdMs":1000,"limits":[{limit}]}}"#).as_bytes()).unwrap()).map(|_| ());
+        assert!(read(r#"{"key":"b","calls":20,"perMs":60000,"burst":null,"concurrent":null}"#).is_ok(), "a null is an absent field");
         let at = |rate: Option<Rate>, concurrent: Option<u64>, cost: u64| MemoryLimiter::default().acquire(&ask(Ask { rate, concurrent, cost })).unwrap_err();
         assert_eq!(at(Some(per(0, 60_000)), None, 1), format!("limits[0].calls: {WHOLE_NUMBER}"));
         assert_eq!(at(Some(per(20, 0)), None, 1), format!("limits[0].perMs: {WHOLE_NUMBER}"));

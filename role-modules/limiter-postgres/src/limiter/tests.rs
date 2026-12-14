@@ -117,44 +117,26 @@ fn an_acquire_is_read_with_each_limits_rate_burst_and_concurrency() {
     }
 }
 
-/// The contract's case on whole numbers, request for request, with listen-fire's texts.
-#[test]
-fn a_number_a_limiter_counts_is_a_whole_number_from_1_within_the_safe_integers_and_a_rate_is_given_whole() {
-    let unsafe_integer = 9_007_199_254_740_992u64;
-    let rate = |calls: Value, per_ms: Value| json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "calls": calls, "perMs": per_ms }] });
-    let concurrent = |n: Value| json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "concurrent": n }] });
-    let cost = |n: Value| json!({ "key": "k", "cost": n, "holdMs": 1, "limits": [] });
-    let whole = "expected a whole number from 1 to 9007199254740991";
-    let mut cases = Vec::new();
-    for n in [json!(0), json!(-1), json!(1.5), json!(unsafe_integer)] {
-        cases.push((rate(n.clone(), json!(60000)), format!("limits[0].calls: {whole}")));
-        cases.push((rate(json!(20), n.clone()), format!("limits[0].perMs: {whole}")));
-        cases.push((cost(n.clone()), format!("cost: {whole}")));
-        if n != json!(unsafe_integer) {
-            cases.push((concurrent(n), format!("limits[0].concurrent: {whole}")));
-        }
-    }
-    cases.push((json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "calls": 20 }] }), "limits[0]: calls and perMs go together".into()));
-    cases.push((json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "perMs": 60000 }] }), "limits[0]: calls and perMs go together".into()));
-    assert_eq!(cases.len(), 17, "the contract's seventeen");
-    for (request, said) in cases {
-        let refused = acquire_of(request.clone()).unwrap_err();
-        assert_eq!((refused.code, refused.message), ("bad_request", format!("limiter.acquire: {said}")), "{request}");
-    }
+fn shared_table() -> Value {
+    serde_json::from_str(include_str!("../../../../packages/engine-contracts/conformance/limiter-buckets.json")).unwrap()
 }
 
-/// As both built in limiters refuse it, with their text. The statement could not grant it: it
-/// counts one locked row per key, so against Postgres 16 it answers `missing` before and after
-/// the insert, and the call would fail.
+/// A limit named twice is among them: the statement could not grant it, since it counts one
+/// locked row per key, so against Postgres 16 it answers `missing` before and after the insert.
 #[test]
-fn a_limit_named_twice_is_refused_as_the_built_in_limiters_refuse_it() {
-    let refused = acquire_of(json!({ "key": "k", "cost": 1, "limits": [{ "key": "b", "concurrent": 1 }, { "key": "b", "concurrent": 1 }], "holdMs": 1 })).unwrap_err();
-    assert_eq!((refused.code, refused.message.as_str()), ("bad_request", r#"limiter.acquire: limits[1].key: "b" is named twice"#));
+fn every_request_the_shared_table_refuses_is_refused_with_its_text() {
+    let table = shared_table();
+    let refused = table["refusedRequests"].as_array().unwrap();
+    assert!(refused.len() >= 26, "{} refused requests", refused.len());
+    for case in refused {
+        let read = acquire_of(case["params"].clone()).unwrap_err();
+        assert_eq!((read.code, read.message), ("bad_request", format!("limiter.acquire: {}", case["refusal"].as_str().unwrap())), "{}", case["what"]);
+    }
 }
 
 #[test]
 fn every_burst_in_the_shared_table_is_refused_by_the_request_reader_as_the_table_says() {
-    let table: Value = serde_json::from_str(include_str!("../../../../packages/engine-contracts/conformance/limiter-buckets.json")).unwrap();
+    let table = shared_table();
     for case in table["bursts"].as_array().unwrap() {
         let refused = case["refused"].as_bool().unwrap();
         let read = acquire_of(json!({ "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "b", "calls": case["calls"], "perMs": 60000, "burst": case["burst"] }] }));
@@ -163,14 +145,6 @@ fn every_burst_in_the_shared_table_is_refused_by_the_request_reader_as_the_table
             Err(error) => assert!(refused && error.code == "bad_request", "{case}: {error:?}"),
         }
     }
-    let message = |limit: Value| acquire_of(json!({ "key": "k", "cost": 1, "holdMs": 1000, "limits": [limit] })).unwrap_err().message;
-    assert_eq!(
-        message(json!({ "key": "b", "calls": 900, "perMs": 60000, "burst": 855 })),
-        "limiter.acquire: limits[0].burst: 855 is above 854, the most a limit of 900 calls takes (95% of calls, less one)"
-    );
-    assert_eq!(message(json!({ "key": "b", "calls": 2, "perMs": 60000, "burst": 1 })), "limiter.acquire: limits[0].burst: a limit of 1 or 2 calls takes no burst, and this one has 2");
-    assert_eq!(message(json!({ "key": "b", "calls": 900, "perMs": 60000, "burst": 1.5 })), "limiter.acquire: limits[0].burst: expected a whole number above 0, got 1.5");
-    assert_eq!(message(json!({ "key": "b", "concurrent": 1, "burst": 3 })), "limiter.acquire: limits[0].burst: goes with `calls` and `per`");
 }
 
 #[test]

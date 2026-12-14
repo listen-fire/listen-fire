@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { burstRefusal, WireDeclaredLimit } from 'engine-contracts';
 
-import { limiterContractCases } from '../contract';
+import { limiterContractCases, limiterRefusedRequests } from '../contract';
 import { acquireOrWait, bucketOf, limitRequest, MemoryLimiter, type Limiter, type LimitGrant, type LimitRequest } from '../limiter';
 
 interface Sizes {
@@ -345,20 +345,17 @@ describe('MemoryLimiter', () => {
     await expect(run(new HourLimiter({ random: () => 0 }))).rejects.toThrow(/refused for the rate, not the place: retryAt is \d+ms after the request/);
   });
 
-  it('refuses a number that is not a whole number above 0, as bad_request, in words that name the field', async () => {
+  it('refuses every request the shared table refuses, as bad_request, with its text', async () => {
     const limiter = new MemoryLimiter();
-    const words = (limits: LimitRequest['limits'], cost = 1) => limiter.acquire({ key: 'k', cost, limits, holdMs: 1_000 }).then(() => 'granted', (error: unknown) => `${Reflect.get(Object(error), 'code')}: ${Reflect.get(Object(error), 'message')}`);
+    const words = (request: LimitRequest) => limiter.acquire(request).then(() => 'granted', (error: unknown) => `${Reflect.get(Object(error), 'code')}: ${Reflect.get(Object(error), 'message')}`);
+    expect(limiterRefusedRequests.length).toBeGreaterThanOrEqual(26);
+    for (const { what, request, refusal } of limiterRefusedRequests) expect([what, await words(request)]).toEqual([what, `bad_request: limiter.acquire: ${refusal}`]);
+  });
+
+  it('reads a null as an absent field', async () => {
+    const limiter = new MemoryLimiter();
+    const words = (limits: LimitRequest['limits']) => limiter.acquire({ key: 'k', cost: 1, limits, holdMs: 1_000 }).then(() => 'granted', (error: unknown) => `${Reflect.get(Object(error), 'code')}: ${Reflect.get(Object(error), 'message')}`);
     const rate = { key: 'b', calls: 20, perMs: 60_000 };
-    const whole = 'expected a whole number from 1 to 9007199254740991';
-    expect(await words([{ ...rate, calls: 0 }])).toBe(`bad_request: limiter.acquire: limits[0].calls: ${whole}`);
-    expect(await words([{ ...rate, calls: -1 }])).toBe(`bad_request: limiter.acquire: limits[0].calls: ${whole}`);
-    expect(await words([{ ...rate, perMs: 0 }])).toBe(`bad_request: limiter.acquire: limits[0].perMs: ${whole}`);
-    expect(await words([{ ...rate, perMs: 2 ** 53 }])).toBe(`bad_request: limiter.acquire: limits[0].perMs: ${whole}`);
-    expect(await words([{ key: 'b', concurrent: 0 }])).toBe(`bad_request: limiter.acquire: limits[0].concurrent: ${whole}`);
-    expect(await words([rate], 0)).toBe(`bad_request: limiter.acquire: cost: ${whole}`);
-    expect(await words([rate], -2)).toBe(`bad_request: limiter.acquire: cost: ${whole}`);
-    expect(await words([{ key: 'b', calls: 20 }])).toBe('bad_request: limiter.acquire: limits[0]: calls and perMs go together');
-    expect(await words([{ key: 'b', perMs: 60_000 }])).toBe('bad_request: limiter.acquire: limits[0]: calls and perMs go together');
     expect(await words([{ ...rate, burst: null }])).toBe('granted');
     expect(await words([{ key: 'b', concurrent: null, calls: null, perMs: null }])).toBe('granted');
   });
