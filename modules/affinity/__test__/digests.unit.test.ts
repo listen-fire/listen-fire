@@ -21,12 +21,12 @@ describe('the digests Affinity makes are the ones it made before', () => {
 
   afterEach(() => {
     global.fetch = original;
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
   });
 
   it('a credential counts under the same limiter key, and signs in with the same header', async () => {
     const keys: string[] = [];
-    const memory = new MemoryLimiter();
+    const memory = new MemoryLimiter({ random: () => 0 });
     installLimiter({
       acquire: (request) => {
         keys.push(request.key);

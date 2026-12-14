@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_release_frees_a_concurrent_place_and_the_call_ending_frees_the_rest() {
-        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::default());
+        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
         let limits = [DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(1) }];
         let (ticket, bearer) = ticket_for(&limits, limiter.clone());
         let granted = ask(&bearer, r#"{"op":"acquire"}"#);
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_providers_too_many_requests_holds_the_next_request() {
-        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::default());
+        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
         let (_ticket, bearer) = ticket_for(&[], limiter.clone());
         assert_eq!(outcome(&ask(&bearer, r#"{"op":"acquire"}"#)), "granted");
         assert_eq!(ask(&bearer, r#"{"op":"throttle","retryAfterMs":5000}"#).0, 200);
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn the_door_takes_only_an_open_ticket_at_its_own_modules_door() {
-        let (_ticket, bearer) = ticket_for(&[], Arc::new(MemoryLimiter::default()));
+        let (_ticket, bearer) = ticket_for(&[], Arc::new(MemoryLimiter::with_random(|| 0.0)));
         let acquire = Js::parse(br#"{"op":"acquire"}"#).unwrap();
         assert_eq!(answer(MODULE, None, &acquire).0, 401);
         assert_eq!(answer(MODULE, Some("Bearer nope"), &acquire).0, 401);

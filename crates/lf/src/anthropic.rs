@@ -862,7 +862,7 @@ pub mod tests {
             }
         });
         let mut provider = quick(url);
-        provider.limiter = Arc::new(crate::limiter::MemoryLimiter::default());
+        provider.limiter = Arc::new(crate::limiter::MemoryLimiter::with_random(|| 0.0));
         let options = options(None, "claude-sonnet-5");
         let replies = join_all((0..12).map(|_| provider.chat_detailed(&options, &|| true)).collect()).await;
         assert!(replies.iter().all(|reply| reply.as_ref().is_ok_and(|r| r.text == "ok")));

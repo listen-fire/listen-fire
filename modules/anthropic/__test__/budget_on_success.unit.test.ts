@@ -47,11 +47,11 @@ describe('the keyed provider against a Messages server reporting its budget on s
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
   });
 
   afterEach(async () => {
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
     await new Promise((resolve) => server.close(resolve));
   });
 

@@ -31,11 +31,11 @@ function get(client: AffinityAPIClient): Promise<unknown> {
 describe("Affinity's limits", () => {
   const original = global.fetch;
 
-  beforeEach(() => installLimiter(new MemoryLimiter()));
+  beforeEach(() => installLimiter(new MemoryLimiter({ random: () => 0 })));
 
   afterEach(() => {
     global.fetch = original;
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
     jest.useRealTimers();
   });
 

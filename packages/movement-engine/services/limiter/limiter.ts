@@ -271,7 +271,8 @@ export class MemoryLimiter implements Limiter {
   private readonly random: () => number;
 
   constructor(options: MemoryLimiterOptions = {}) {
-    this.now = options.now ?? Date.now;
+    // Read at each call, not bound here: a test may start its fake clock after the limiter is built.
+    this.now = options.now ?? (() => Date.now());
     this.random = options.random ?? Math.random;
   }
 

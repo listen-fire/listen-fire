@@ -77,12 +77,12 @@ describe('the keyed provider against a Messages server answering 429', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    limiter = new CountingLimiter();
+    limiter = new CountingLimiter({ random: () => 0 });
     installLimiter(limiter);
   });
 
   afterEach(async () => {
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
     await new Promise((resolve) => server.close(resolve));
   });
 

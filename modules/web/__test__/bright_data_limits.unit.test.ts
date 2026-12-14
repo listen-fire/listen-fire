@@ -53,7 +53,7 @@ describe("Bright Data's limits off the platform", () => {
   });
 
   afterEach(() => {
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
     jest.useRealTimers();
   });
 

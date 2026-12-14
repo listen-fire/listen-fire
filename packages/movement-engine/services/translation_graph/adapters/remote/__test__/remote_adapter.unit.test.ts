@@ -874,7 +874,7 @@ describe('RemoteAdapter — the limiter slot', () => {
   beforeEach(() => postRpcMock.mockReset());
 
   it('holds calls past a declared concurrency limit until one ends, and reports a provider throttle', async () => {
-    const limiter = new MemoryLimiter();
+    const limiter = new MemoryLimiter({ random: () => 0 });
     const adapter = createRemoteAdapter({
       documents,
       config,

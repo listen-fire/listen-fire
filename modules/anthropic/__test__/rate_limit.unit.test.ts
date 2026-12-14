@@ -80,12 +80,12 @@ describe("a model vendor's 429", () => {
 
   beforeEach(() => {
     jest.useFakeTimers({ now: Date.parse('2026-10-22T12:00:00Z') });
-    limiter = new MemoryLimiter();
+    limiter = new MemoryLimiter({ random: () => 0 });
     installLimiter(limiter);
   });
 
   afterEach(() => {
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
     jest.useRealTimers();
   });
 
