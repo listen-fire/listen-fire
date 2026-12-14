@@ -78,11 +78,11 @@ interface MemoryState {
   nextPlace: number;
 }
 
+const I64_MIN = -9_223_372_036_854_775_808n;
 const I64_MAX = 9_223_372_036_854_775_807n;
 
-/** Decimal digits that fit an i64: the cursors Rust's `parse::<i64>` accepts,
- *  less the signs, which no store gives. */
-const isCursor = (text: string): boolean => /^[0-9]+$/.test(text) && BigInt(text) <= I64_MAX;
+/** What Rust's `parse::<i64>` accepts: an optional sign, decimal digits, the i64 range. */
+const isCursor = (text: string): boolean => /^[+-]?[0-9]+$/.test(text) && BigInt(text) >= I64_MIN && BigInt(text) <= I64_MAX;
 
 /** A store held in this process's memory, for tests and for an embedder with
  *  nothing better; it keeps nothing across restarts. */
@@ -140,50 +140,70 @@ export function memoryModuleState(): ModuleStateStore {
   };
 }
 
-/** Whether the text opens more than MAX_DEPTH arrays or objects inside one
- *  another, reading strings as a JSON parser does, so it never undercounts. */
-function nestsTooDeep(text: string): boolean {
+const isHighSurrogate = (unit: number): boolean => unit >= 0xd800 && unit <= 0xdbff;
+const isLowSurrogate = (unit: number): boolean => unit >= 0xdc00 && unit <= 0xdfff;
+const escapedUnit = (text: string, at: number): number => (text.startsWith('\\u', at) ? Number.parseInt(text.slice(at + 2, at + 6), 16) : Number.NaN);
+
+/** Walks the text as a JSON parser reads it. 'too deep': it opens more than
+ *  MAX_DEPTH arrays or objects inside one another (never undercounted).
+ *  'only in Node': what `serde_json` refuses and JSON.parse accepts, a number
+ *  past the double range or a lone surrogate, raw or escaped. Read on the text,
+ *  not the parsed value, because a duplicate key's last member hides the first. */
+function scanJson(text: string): 'too deep' | 'only in Node' | undefined {
   let depth = 0;
   let inString = false;
-  let escaped = false;
-  for (const char of text) {
+  let onlyInNode = false;
+  for (let at = 0; at < text.length; ) {
+    const unit = text.charCodeAt(at);
+    if (isHighSurrogate(unit) && isLowSurrogate(text.charCodeAt(at + 1))) {
+      at += 2;
+      continue;
+    }
+    if (isHighSurrogate(unit) || isLowSurrogate(unit)) onlyInNode = true;
+    const char = text[at];
     if (inString) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
+      if (char === '"') inString = false;
+      if (char !== '\\') {
+        at += 1;
+        continue;
+      }
+      const escaped = escapedUnit(text, at);
+      if (isHighSurrogate(escaped) && isLowSurrogate(escapedUnit(text, at + 6))) at += 12;
+      else if (isHighSurrogate(escaped) || isLowSurrogate(escaped)) {
+        onlyInNode = true;
+        at += 6;
+      } else at += 2;
+      continue;
+    }
+    if (char === '-' || (char >= '0' && char <= '9')) {
+      const number = /^[-+0-9.eE]+/.exec(text.slice(at))?.[0] ?? char;
+      if (!Number.isFinite(Number(number))) onlyInNode = true;
+      at += number.length;
       continue;
     }
     if (char === '"') inString = true;
     else if (char === '[' || char === '{') {
       depth += 1;
-      if (depth > MAX_DEPTH) return true;
+      if (depth > MAX_DEPTH) return 'too deep';
     } else if ((char === ']' || char === '}') && depth > 0) depth -= 1;
+    at += 1;
   }
-  return false;
-}
-
-/** With the `u` flag a pair reads as one code point, so only a lone one matches. */
-const hasLoneSurrogate = (text: string): boolean => /\p{Surrogate}/u.test(text);
-
-/** What `serde_json` refuses and JSON.parse accepts: a number past the double
- *  range (it becomes Infinity) and a lone surrogate, as an escape or raw. */
-function readsOnlyInNode(value: unknown): boolean {
-  if (typeof value === 'number') return !Number.isFinite(value);
-  if (typeof value === 'string') return hasLoneSurrogate(value);
-  if (Array.isArray(value)) return value.some(readsOnlyInNode);
-  if (typeof value === 'object' && value !== null) return Object.entries(value).some(([key, held]) => hasLoneSurrogate(key) || readsOnlyInNode(held));
-  return false;
+  return onlyInNode ? 'only in Node' : undefined;
 }
 
 function checkJson(key: string, value: string): void {
-  if (nestsTooDeep(value)) throw new Error(`the value of "${key}" is nested more than ${MAX_DEPTH} levels deep; a module state value may nest at most ${MAX_DEPTH}`);
-  let parsed: unknown;
+  const scanned = scanJson(value);
+  if (scanned === 'too deep') throw new Error(`the value of "${key}" is nested more than ${MAX_DEPTH} levels deep; a module state value may nest at most ${MAX_DEPTH}`);
+  if (scanned === 'only in Node' || !parsesAsJson(value)) throw new Error(`the value of "${key}" is not JSON`);
+}
+
+function parsesAsJson(text: string): boolean {
   try {
-    parsed = JSON.parse(value);
+    JSON.parse(text);
+    return true;
   } catch {
-    throw new Error(`the value of "${key}" is not JSON`);
+    return false;
   }
-  if (hasLoneSurrogate(value) || readsOnlyInNode(parsed)) throw new Error(`the value of "${key}" is not JSON`);
 }
 
 interface Usage {
@@ -215,15 +235,29 @@ const countsAt = (tenant: string): StateAt => ({ tenant, stateId: '', module: ''
 
 const SWAP_TRIES = 100;
 
-/** Writes `next(current)` to a count key as "write only if expected", again
- *  from a fresh read when another writer got there first. */
-async function swapCount(store: ModuleStateStore, change: { at: StateAt; key: string; next: (current: string | undefined) => string }): Promise<void> {
-  for (let tries = 0; tries < SWAP_TRIES; tries += 1) {
-    const current = await store.get(change.at, change.key);
-    if (await store.compareAndSet(change.at, { key: change.key, expected: current, value: change.next(current) })) return;
-  }
-  throw new Error(`the store never accepted the count "${change.key}" in ${SWAP_TRIES} tries`);
-}
+/** The three counts a write moves. A module's and a tenant's hold bytes only. */
+type Level = 'tenant' | 'module' | 'state';
+
+// The store moves one count per call, so between calls the counts disagree,
+// and a failure can leave them so. The order makes the disagreement always a
+// count above what lies under it, never below: a growth is added to the tenant,
+// then the module, then the state, and only then written; a shrink is written,
+// then lowered from the state, to the module, to the tenant. So a state's count
+// never runs ahead of its module's, nor a module's ahead of its tenant's, and
+// a write that fails part way leaves the counts it already moved high.
+const WIDEST_FIRST: readonly Level[] = ['tenant', 'module', 'state'];
+const NARROWEST_FIRST: readonly Level[] = ['state', 'module', 'tenant'];
+
+const COUNT_KEYS: Record<Level, (at: StateAt) => string> = {
+  tenant: () => TENANT_COUNT_KEY,
+  module: (at) => moduleCountKey(at.module),
+  state: stateCountKey,
+};
+
+const readCount = (level: Level, text: string | undefined): Usage => (level === 'state' ? parseUsage(text) : { keys: 0, bytes: parseCount(text) });
+const writeCount = (level: Level, usage: Usage): string => (level === 'state' ? JSON.stringify(usage) : String(usage.bytes));
+const plus = (usage: Usage, change: Usage): Usage => ({ keys: Math.max(0, usage.keys + change.keys), bytes: Math.max(0, usage.bytes + change.bytes) });
+const minus = (usage: Usage): Usage => ({ keys: -usage.keys, bytes: -usage.bytes });
 
 /** Rust keeps its counts in a table of their own, so an empty state id and an
  *  empty module name cannot reach them there; here that pair would be the
@@ -244,10 +278,8 @@ function queueFor(store: ModuleStateStore): Map<string, Promise<void>> {
 }
 
 /** Wraps an embedder's store with the limits, and keeps the counts a state,
- *  a module and a tenant are held to. A write that grows a state adds to all
- *  three counts before it writes, and gives them back only when the store
- *  answered that it did not write, so any failure leaves a count high, never
- *  low. */
+ *  a module and a tenant are held to: never below what they hold, whatever
+ *  store call fails, and equal to it when none does. */
 export function limitedModuleState(store: ModuleStateStore, limits: Readonly<StateLimits> = STATE_LIMITS): LimitedModuleState {
   const queue = queueFor(store);
 
@@ -265,47 +297,73 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
     return result;
   }
 
-  /** `scope` 'state' moves the state's own count; 'share' moves its module's and its tenant's. */
-  const adjustCounts = async (at: StateAt, options: { change: Usage; scope: 'state' | 'share' }): Promise<void> => {
-    const { change, scope } = options;
-    const counts = countsAt(at.tenant);
-    const apply = (usage: Usage): Usage => ({ keys: Math.max(0, usage.keys + change.keys), bytes: Math.max(0, usage.bytes + change.bytes) });
-    const bytesOnly = (text: string | undefined): string => String(apply({ keys: 0, bytes: parseCount(text) }).bytes);
-    switch (scope) {
+  const overLimit = (at: StateAt, level: Level, held: Usage): string | undefined => {
+    switch (level) {
       case 'state':
-        await swapCount(store, { at: counts, key: stateCountKey(at), next: (text) => JSON.stringify(apply(parseUsage(text))) });
-        return;
-      case 'share':
-        await swapCount(store, { at: counts, key: moduleCountKey(at.module), next: bytesOnly });
-        await swapCount(store, { at: counts, key: TENANT_COUNT_KEY, next: bytesOnly });
-        return;
+        if (held.keys <= limits.stateKeys && held.bytes <= limits.stateBytes) return undefined;
+        return `this credential's state for ${at.module} would hold ${held.keys} keys and ${held.bytes} bytes; one state may hold ${limits.stateKeys} keys and ${limits.stateBytes} bytes`;
+      case 'module':
+        return held.bytes <= limits.moduleBytes ? undefined : `${at.module} would hold ${held.bytes} bytes of this tenant's module state; one module may hold ${limits.moduleBytes}`;
+      case 'tenant':
+        return held.bytes <= limits.tenantBytes ? undefined : `this tenant's module state would hold ${held.bytes} bytes; it may hold ${limits.tenantBytes}`;
       default:
-        scope satisfies never;
+        level satisfies never;
+        return undefined;
     }
   };
 
-  const growState = async (at: StateAt, change: Usage): Promise<void> => {
-    await swapCount(store, {
-      at: countsAt(at.tenant),
-      key: stateCountKey(at),
-      next: (text) => {
-        const usage = parseUsage(text);
-        const keys = usage.keys + change.keys;
-        const bytes = usage.bytes + change.bytes;
-        if (keys > limits.stateKeys || bytes > limits.stateBytes) {
-          throw new Error(`this credential's state for ${at.module} would hold ${keys} keys and ${bytes} bytes; one state may hold ${limits.stateKeys} keys and ${limits.stateBytes} bytes`);
-        }
-        return JSON.stringify({ keys, bytes });
-      },
-    });
+  /** Moves one count by "write only if expected", again from a fresh read when
+   *  another writer got there first. With `limited`, a count the change would
+   *  take past its limit is left as it is, and the refusal is answered: the
+   *  limit is checked in the same compare and set that adds to the count, so
+   *  two writes at once cannot both pass it. */
+  const moveCount = async (at: StateAt, move: { level: Level; change: Usage; limited: boolean }): Promise<string | undefined> => {
+    const counts = countsAt(at.tenant);
+    const key = COUNT_KEYS[move.level](at);
+    for (let tries = 0; tries < SWAP_TRIES; tries += 1) {
+      const current = await store.get(counts, key);
+      const held = plus(readCount(move.level, current), move.change);
+      const refusal = move.limited ? overLimit(at, move.level, held) : undefined;
+      if (refusal !== undefined) return refusal;
+      if (await store.compareAndSet(counts, { key, expected: current, value: writeCount(move.level, held) })) return undefined;
+    }
+    throw new Error(`the store never accepted the count "${key}" in ${SWAP_TRIES} tries`);
   };
 
-  const checkShareAndTenant = async (at: StateAt, grown: number): Promise<void> => {
-    const counts = countsAt(at.tenant);
-    const module = parseCount(await store.get(counts, moduleCountKey(at.module))) + grown;
-    if (module > limits.moduleBytes) throw new Error(`${at.module} would hold ${module} bytes of this tenant's module state; one module may hold ${limits.moduleBytes}`);
-    const tenant = parseCount(await store.get(counts, TENANT_COUNT_KEY)) + grown;
-    if (tenant > limits.tenantBytes) throw new Error(`this tenant's module state would hold ${tenant} bytes; it may hold ${limits.tenantBytes}`);
+  /** Lowers `levels` by `freed`, from the state outward. */
+  const lower = async (at: StateAt, freed: Usage, levels: readonly Level[] = NARROWEST_FIRST): Promise<void> => {
+    for (const level of levels) await moveCount(at, { level, change: minus(freed), limited: false });
+  };
+
+  /** Rust checks the state, then the module's share, then the tenant, so when
+   *  one write would pass more than one limit, the narrowest is the one named. */
+  const narrowestRefusal = async (at: StateAt, refused: { level: Level; text: string; grown: Usage }): Promise<string> => {
+    for (const level of NARROWEST_FIRST) {
+      if (level === refused.level) break;
+      const text = await store.get(countsAt(at.tenant), COUNT_KEYS[level](at)).then(
+        (current) => overLimit(at, level, plus(readCount(level, current), refused.grown)),
+        () => undefined,
+      );
+      if (text !== undefined) return text;
+    }
+    return refused.text;
+  };
+
+  /** Adds a growth to the counts before it is written. A refusal gives back
+   *  what was added (a give back that fails leaves a count high, and the
+   *  refusal is still the error); a store error gives back nothing, because
+   *  the store promises nothing about a call that throws. */
+  const reserve = async (at: StateAt, grown: Usage): Promise<void> => {
+    const added: Level[] = [];
+    for (const level of WIDEST_FIRST) {
+      const refusal = await moveCount(at, { level, change: grown, limited: true });
+      if (refusal === undefined) {
+        added.push(level);
+        continue;
+      }
+      await lower(at, grown, NARROWEST_FIRST.filter((each) => added.includes(each))).catch(() => undefined);
+      throw new Error(await narrowestRefusal(at, { level, text: refusal, grown }));
+    }
   };
 
   /** One write of `value` to `key`, whose `perform` answers whether it wrote. */
@@ -316,33 +374,14 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
       keys: current === undefined ? 1 : 0,
       bytes: entryBytes(key, value) - (current === undefined ? 0 : entryBytes(key, current)),
     };
-    if (change.bytes <= 0 && change.keys <= 0) {
-      const wrote = await perform();
-      if (wrote && change.bytes < 0) {
-        await adjustCounts(at, { change, scope: 'state' });
-        await adjustCounts(at, { change, scope: 'share' });
-      }
-      return wrote;
-    }
-    await growState(at, change);
-    try {
-      await checkShareAndTenant(at, change.bytes);
-    } catch (refusal) {
-      // Nothing but the state count was added, and nothing was written; if giving
-      // it back fails too, the count stays high and the refusal is still the error.
-      await adjustCounts(at, { change: { keys: -change.keys, bytes: -change.bytes }, scope: 'state' }).catch(() => undefined);
-      throw refusal;
-    }
-    await adjustCounts(at, { change, scope: 'share' });
+    const grows = change.keys > 0 || change.bytes > 0;
+    if (grows) await reserve(at, change);
     // A throw out of `perform` is not given back: ModuleStateStore promises nothing
     // about a call that throws (it may have written first), so only a plain
     // `false` from compareAndSet is known not to have written.
     const wrote = await perform();
-    if (!wrote) {
-      const back = { keys: -change.keys, bytes: -change.bytes };
-      await adjustCounts(at, { change: back, scope: 'state' });
-      await adjustCounts(at, { change: back, scope: 'share' });
-    }
+    if (wrote && change.bytes < 0) await lower(at, minus(change));
+    if (!wrote && grows) await lower(at, change);
     return wrote;
   };
 
@@ -360,12 +399,12 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
       const counts = countsAt(at.tenant);
       const recorded = await store.get(counts, stateCountKey(at));
       if (recorded !== undefined) {
-        // The count key goes before the module and tenant counts are lowered, so a
-        // failure after it leaves them high (never low) and a repeat does not lower
-        // them twice, though it also never lowers them again.
+        // The state's count is the narrowest, so it goes first, by deleting its key;
+        // a failure after that leaves the module and tenant counts high, and a repeat
+        // does not lower them twice, though it also never lowers them again.
         await store.delete(counts, stateCountKey(at));
         const { bytes } = parseUsage(recorded);
-        if (bytes > 0) await adjustCounts(at, { change: { keys: 0, bytes: -bytes }, scope: 'share' });
+        if (bytes > 0) await lower(at, { keys: 0, bytes }, ['module', 'tenant']);
       }
       return { keys: keys.length };
     });
@@ -402,9 +441,7 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
         const current = await store.get(at, key);
         if (current === undefined) return;
         await store.delete(at, key);
-        const change = { keys: -1, bytes: -entryBytes(key, current) };
-        await adjustCounts(at, { change, scope: 'state' });
-        await adjustCounts(at, { change, scope: 'share' });
+        await lower(at, { keys: 1, bytes: entryBytes(key, current) });
       });
     },
 

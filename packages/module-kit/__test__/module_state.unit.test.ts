@@ -122,13 +122,29 @@ describe('what both hosts read the same', () => {
     for (const text of ['1e-999', '"\\ud83d\\ude00"', '1.7976931348623157e308', '"\u00e9"']) await store.set(at('a'), 'v', text);
   });
 
-  it('reads a list cursor as decimal digits only', async () => {
+  it('reads the text, so a duplicate key cannot hide what the first member held', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const refused = [
+      '{"a":1e999,"a":1}',
+      '{"a":"\\ud800","a":1}',
+      '{"a":{"b":[{"c":[-1E+999]}]}}',
+      '{"x":{"\\udfff":1}}',
+      '["\\ud83d\\u0041"]',
+      '"\\ud83d\\ud83d"',
+    ];
+    for (const text of refused) await expect(store.set(at('a'), 'v', text)).rejects.toThrow('the value of "v" is not JSON');
+    const accepted = ['"\\\\ud800"', '{"\\\\ud800":1}', '"\\ud83d\\ude00"', '{"\\ud83d\\ude00":"\\uD83D\\uDE00"}', '1e308', '-0', '12345678901234567890123456789', '[0.5e-3,-2E+2]'];
+    for (const text of accepted) await store.set(at('a'), 'v', text);
+  });
+
+  it('reads a list cursor as Rust reads an i64: a sign, decimal digits, in range', async () => {
     const raw = memoryModuleState();
     await raw.set(at('a'), 'k', '1');
-    for (const after of ['', '0x10', '1e1', '-1', '+1', '1.5', ' 1', '99999999999999999999']) {
+    for (const after of ['', '0x10', '1e1', '1.5', ' 1', '+', '-', '9223372036854775808', '-9223372036854775809']) {
       await expect(raw.entries(at('a'), '', after)).rejects.toThrow(`"${after}" is not a cursor this module state gave`);
     }
-    expect((await raw.entries(at('a'), '', '0')).entries).toHaveLength(1);
+    for (const after of ['0', '+0', '-5', '-9223372036854775808']) expect((await raw.entries(at('a'), '', after)).entries).toHaveLength(1);
+    for (const after of ['+5', '9223372036854775807']) expect((await raw.entries(at('a'), '', after)).entries).toHaveLength(0);
   });
 
   it('refuses the place the counts live in, as a host mistake', async () => {
@@ -176,6 +192,13 @@ describe('the totals', () => {
     await store.set(at('a'), 'k', '"12345"');
     await expect(store.set(at('a', '@lf/other'), 'k', '"12345"')).rejects.toThrow("this tenant's module state would hold 16 bytes; it may hold 10");
     await store.set(at('a', '@lf/other', 't2'), 'k', '"12345"');
+  });
+
+  it('names the narrowest limit a write passes, as Rust does', async () => {
+    const store = limitedModuleState(memoryModuleState(), lowered({ stateKeys: 1, moduleBytes: 10, tenantBytes: 10 }));
+    await store.set(at('a'), 'k', '"12345"');
+    await expect(store.set(at('a'), 'j', '"12345"')).rejects.toThrow("this credential's state for @lf/keeper would hold 2 keys and 16 bytes");
+    await expect(store.set(at('b'), 'j', '"12345"')).rejects.toThrow("@lf/keeper would hold 16 bytes of this tenant's module state; one module may hold 10");
   });
 
   it('counts a refused write back out', async () => {
