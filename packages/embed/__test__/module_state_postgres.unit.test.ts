@@ -16,10 +16,11 @@ const URL_VARIABLE = 'LF_MODULE_STATE_TEST_POSTGRES_URL';
 const url = process.env[URL_VARIABLE];
 const MODULE = '@lf-test/keeper';
 
-if (url === undefined) {
+// A test of its own, so a run without a database says so in its results.
+(url === undefined ? it : it.skip)(`module state on Postgres is skipped: ${URL_VARIABLE} names no database`, () => {
   // eslint-disable-next-line no-console
   console.log(`module state on Postgres: skipped, as ${URL_VARIABLE} names no database`);
-}
+});
 
 const described = url === undefined ? describe.skip : describe;
 
