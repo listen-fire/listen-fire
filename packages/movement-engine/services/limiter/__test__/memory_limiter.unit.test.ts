@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { burstRefusal, WireDeclaredLimit } from 'engine-contracts';
 
-import { limiterContractCases, limiterRefusedRequests } from '../contract';
+import { limiterContractCases, limiterRefusedRequests, sentAsIs, type RefusedRequest } from '../contract';
 import { acquireOrWait, bucketOf, FORGET_HOLD_MS, limitRequest, MemoryLimiter, type Limiter, type LimitGrant, type LimitRequest } from '../limiter';
 
 interface Sizes {
@@ -525,7 +525,7 @@ describe('MemoryLimiter', () => {
 
   it('refuses every request the shared table refuses, as bad_request, with its text', async () => {
     const limiter = new MemoryLimiter();
-    const words = (request: LimitRequest) => limiter.acquire(request).then(() => 'granted', (error: unknown) => `${Reflect.get(Object(error), 'code')}: ${Reflect.get(Object(error), 'message')}`);
+    const words = (request: RefusedRequest) => sentAsIs(limiter, request).then(() => 'granted', (error: unknown) => `${Reflect.get(Object(error), 'code')}: ${Reflect.get(Object(error), 'message')}`);
     expect(limiterRefusedRequests.length).toBeGreaterThanOrEqual(26);
     for (const { what, request, refusal } of limiterRefusedRequests) expect([what, await words(request)]).toEqual([what, `bad_request: limiter.acquire: ${refusal}`]);
   });

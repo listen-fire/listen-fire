@@ -16,22 +16,50 @@ import { z } from 'zod';
 
 import { bucketOf, HOLD_MS, RETRY_SPREAD, type LimitBucket, type LimitGrant, type Limiter, type LimitRequest } from './limiter';
 
+// What the table's rows hold, as a wire client may send it: a count that is a float, a burst that is
+// a text, a limit's key that is a number, a holdMs that is null or left out. Not a `LimitRequest`,
+// which a limiter is entitled to, so each row is sent through `sentAsIs`.
+const RefusedLimit = z
+  .object({
+    key: z.union([z.string(), z.number()]),
+    calls: z.number().nullable().optional(),
+    perMs: z.number().nullable().optional(),
+    concurrent: z.number().nullable().optional(),
+    burst: z.union([z.number(), z.string()]).nullable().optional(),
+  })
+  .strict();
+
 const RefusedRequests = z.object({
   refusedRequests: z.array(
     z.object({
       what: z.string(),
       // Malformed requests, sent as they are to every limiter: an absent or null holdMs, a number
       // for a limit's key, a text for a burst. Each reader holds itself to each row's refusal.
-      params: z.custom<LimitRequest>((params) => typeof params === 'object' && params !== null),
+      params: z
+        .object({
+          key: z.string(),
+          cost: z.number(),
+          holdMs: z.number().nullable().optional(),
+          limits: z.array(RefusedLimit),
+        })
+        .strict(),
       refusal: z.string(),
     }),
   ),
 });
 
+export type RefusedRequest = z.infer<typeof RefusedRequests>['refusedRequests'][number]['params'];
+
+/** `acquire` of a request the table gives, which is not a `LimitRequest` by design: applied rather
+ *  than called, so the compiler does not hold the row to the shape the wire may break. */
+export function sentAsIs(limiter: Limiter, request: RefusedRequest): Promise<LimitGrant> {
+  return Reflect.apply(limiter.acquire, limiter, [request]);
+}
+
 /** The requests every limiter refuses as bad_request, with listen-fire's text after
  *  `limiter.acquire: ` (engine-contracts' conformance/limiter-buckets.json, which the Rust
  *  readers hold to as well). Beside engine-contracts' conformance entry, in its source and its build. */
-export const limiterRefusedRequests: ReadonlyArray<{ what: string; request: LimitRequest; refusal: string }> = RefusedRequests.parse(
+export const limiterRefusedRequests: ReadonlyArray<{ what: string; request: RefusedRequest; refusal: string }> = RefusedRequests.parse(
   JSON.parse(readFileSync(join(dirname(require.resolve('engine-contracts/conformance')), 'limiter-buckets.json'), 'utf8')),
 ).refusedRequests.map(({ what, params, refusal }) => ({ what, request: params, refusal }));
 
@@ -382,7 +410,7 @@ export const limiterContractCases: LimiterContractCase[] = [
         // Keys of this run's own, a key named twice still named twice.
         const own = new Map(refused.limits.map((limit) => [limit.key, typeof limit.key === 'string' ? key(limit.key) : limit.key]));
         const limits = refused.limits.map((limit) => ({ ...limit, key: own.get(limit.key) ?? limit.key }));
-        await refusedAsBadRequest(limiter.acquire({ ...refused, key: key(refused.key), limits }), what);
+        await refusedAsBadRequest(sentAsIs(limiter, { ...refused, key: key(refused.key), limits }), what);
       }
     },
   },
