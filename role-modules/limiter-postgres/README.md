@@ -26,9 +26,11 @@ The limiter role kept in Postgres, as a WebAssembly module written in Rust. Ever
 | any other `sslmode` value | nothing: refused as `no-verify` is | | differs: Node used TLS, checked in full |
 | `ssl=true` | nothing: the settings are refused, the refusal naming the option `ssl` | | differs: Node used TLS, checked in full |
 
+A URL that gives `sslmode` twice takes the last, as the Node limiter's parser did.
+
 "Checked in full" means listen-fire checks the certificate against the URL's host and against the web's certificate authorities, or against the file the install field `lf_tls_roots` names. The URL's `sslrootcert`, `sslcert`, `sslkey` and `hostaddr` are refused by name.
 
-The URL begins with `postgres://` or `postgresql://`; any other is refused. A refusal of the settings is a fixed text, or names an option the URL gives or a count; it does not quote the URL. An error from the driver is said by its kind and, for a statement the server refused, its SQLSTATE; the driver's and the server's own texts are not passed on. What listen-fire said about a connection is kept, with the database's host and port taken out.
+The URL begins with `postgres://` or `postgresql://`; any other is refused. A refusal of the settings is a fixed text, or names one of the options this module refuses on purpose (`sslrootcert`, `sslcert`, `sslkey`, `hostaddr`, `ssl`) or a count; any other option is refused as "an option this module does not read", and a URL whose first `@` comes after its first `/` or `?` is refused; none quotes the URL. An error from the driver is said by its kind and, for a statement the server refused, its SQLSTATE; the driver's and the server's own texts are not passed on. What listen-fire said about a connection is kept, with the database's host and port taken out.
 
 ## Building
 

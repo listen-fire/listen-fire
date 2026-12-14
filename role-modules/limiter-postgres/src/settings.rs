@@ -1,7 +1,7 @@
 //! What the module connects to, read from the settings every request carries: the `url` setting
 //! (a Postgres URL, read by tokio-postgres) and the `schema` setting. No message says a setting's
 //! value: the URL holds a password, and the other parts of it are the operator's. A refusal is a
-//! fixed text, or names an option the URL gives, a count, or nothing of the URL; tokio-postgres's
+//! fixed text, or names one of five options the module refuses on purpose, or a count; tokio-postgres's
 //! own reasons are never passed on (its parser, given a URL it does not take for one, quotes it).
 
 use serde_json::{Map, Value};
@@ -53,10 +53,12 @@ impl std::fmt::Debug for Opening {
 /// the text as `key=value` pairs and its refusal quotes a piece of it, the password included.
 const URL_FORMS: [&str; 2] = ["postgres://", "postgresql://"];
 const NOT_A_POSTGRES_URL: &str = "the url setting is not a Postgres URL: it begins with postgres:// or postgresql://";
+const AT_AFTER_PATH: &str = "the url setting has an @ after its first / or ?: this module reads the user and password as ending at the first @";
 const NOT_READ: &str = "the url setting is not a Postgres URL this module reads: postgres://user:password@host:port/database?options";
 
-/// The URL options tokio-postgres reads. Any other is refused here, by its name when it reads as
-/// one, since tokio-postgres would otherwise refuse it with a reason this module does not pass on.
+/// The URL options tokio-postgres reads. Any other is refused here, since tokio-postgres would
+/// otherwise refuse it with a reason this module does not pass on; five are named by the refusal
+/// (the ones refused on purpose), the rest by one fixed text.
 const READ_OPTIONS: &[&str] = &[
     "user",
     "password",
@@ -118,8 +120,13 @@ fn given<'a>(settings: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
 ///
 /// The options are found where tokio-postgres finds them: the user and password run to the first
 /// `@`, and the options begin at the first `?` after it, so a `?` in a password is never read as
-/// the start of an option, whose name a refusal would show.
+/// the start of an option.
 fn without_sslmode(rest: &str) -> Result<(String, Tls), Refused> {
+    // Where the options begin depends on where the credentials end; with a `/` or `?` before the
+    // first `@`, this reader and the driver can disagree, and `sslmode` could be missed.
+    if rest.find('@').is_some_and(|at| rest[..at].contains(['/', '?'])) {
+        return Err(Refused::bad_settings(AT_AFTER_PATH));
+    }
     let after_credentials = rest.find('@').map_or(0, |at| at + 1);
     let Some(at) = rest[after_credentials..].find('?').map(|at| after_credentials + at) else { return Ok((rest.to_string(), Tls::IfOffered)) };
     let (base, query) = (&rest[..at], &rest[at + 1..]);
@@ -143,11 +150,9 @@ fn without_sslmode(rest: &str) -> Result<(String, Tls), Refused> {
             }
             "hostaddr" => return Err(Refused::bad_settings("the url setting gives hostaddr, which this module does not read: it connects to the URL's host")),
             read if READ_OPTIONS.contains(&read) => kept.push(pair),
-            // A name is shown only when it reads as an option's name: a mistyped URL can put
-            // anything before an `=`.
-            other if (1..=32).contains(&other.len()) && other.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
-                return Err(Refused::bad_settings(format!("the url setting gives the option {other}, which this module does not read")));
-            }
+            // Only an option this module refuses on purpose is named: whatever else stands where
+            // an option's name would, a mistyped URL can put a part of the password there.
+            "ssl" => return Err(Refused::bad_settings("the url setting gives the option ssl, which this module does not read")),
             _ => return Err(Refused::bad_settings("the url setting gives an option this module does not read")),
         }
     }
@@ -292,8 +297,10 @@ mod tests {
     }
 
     #[test]
-    fn a_question_mark_in_the_password_is_read_as_tokio_postgres_reads_it_never_as_an_option() {
-        let opening = opened(&format!("postgres://{USER}:pa?ss=wd@db.example.com/x?sslmode=require"));
+    fn a_question_mark_in_the_password_is_refused_unless_written_as_percent_3f() {
+        let fixed = "the url setting has an @ after its first / or ?: this module reads the user and password as ending at the first @";
+        assert_eq!(refused(json!({ "url": format!("postgres://{USER}:pa?ss=wd@db.example.com/x?sslmode=require") })).message, fixed);
+        let opening = opened(&format!("postgres://{USER}:pa%3Fss%3Dwd@db.example.com/x?sslmode=require"));
         assert_eq!(opening.config.get_password(), Some("pa?ss=wd".as_bytes()));
         assert_eq!(opening.tls, Tls::Required);
     }
@@ -333,6 +340,61 @@ mod tests {
         assert_eq!(message, "the url setting gives the option ssl, which this module does not read");
         let message = refused(json!({ "url": format!("postgres://u:{PASSWORD}@db.example.com/x?{PASSWORD}=1") })).message;
         assert_eq!(message, "the url setting gives an option this module does not read");
+    }
+
+    #[test]
+    fn an_option_the_module_does_not_know_is_never_named_whatever_the_url_puts_where_an_option_would_be() {
+        let generic = "the url setting gives an option this module does not read";
+        let fragment = "abcdefghij_klmnopqrstuvwxyz_abcd";
+        assert_eq!(fragment.len(), 32);
+        for url in [
+            "postgres://u:p@ss?hunter@db.example.com/x".to_string(),
+            "postgres://u:pw@db.example.com/x?hunter".to_string(),
+            "postgres://u:pw@db.example.com/x?hunter&sslmode=require".to_string(),
+            format!("postgres://u:p@word?{fragment}@db.example.com/x"),
+            format!("postgres://u:pw@db.example.com/x?{fragment}"),
+            format!("postgres://u:pw@db.example.com/x?{fragment}=1"),
+            "postgres://u:pw@db.example.com/x?ab=1".to_string(),
+        ] {
+            let message = refused(json!({ "url": url })).message;
+            assert_eq!(message, generic, "{url}");
+            for part in ["hunter", fragment] {
+                assert_eq!(crate::a_run_of_three(&message, part), None, "{message:?} holds part of {part}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_url_whose_first_at_sign_comes_after_a_slash_or_a_question_mark_is_refused_without_the_url() {
+        let fixed = "the url setting has an @ after its first / or ?: this module reads the user and password as ending at the first @";
+        for url in [
+            "postgres://db.example.com/x?application_name=s3cretname@h",
+            "postgres://db.example.com?sslmode=require@h",
+            "postgres://u:pw/zzz@db.example.com/x",
+            "postgresql://u:pw?sslmode=disable@db.example.com/x",
+        ] {
+            let message = refused(json!({ "url": url })).message;
+            assert_eq!(message, fixed, "{url}");
+            assert_eq!(crate::a_run_of_three(&message, "s3cretname"), None);
+        }
+        assert!(opening(&settings(json!({ "url": "postgres://u:pw@db.example.com/x?application_name=a@b" }))).is_ok(), "an @ after the first one is the option's");
+        assert!(opening(&settings(json!({ "url": "postgres://db.example.com/x" }))).is_ok(), "no @ at all reads as no credentials");
+    }
+
+    #[test]
+    fn a_url_that_is_not_written_with_two_slashes_exactly_at_its_start_is_refused_by_the_fixed_text() {
+        for url in ["Postgres:/u:pw@db.example.com/x", "postgres:/u:pw@db.example.com/x", " postgres://u:pw@db.example.com/x", "\u{feff}postgres://u:pw@db.example.com/x"] {
+            let message = refused(json!({ "url": url })).message;
+            assert_eq!(message, NOT_A_POSTGRES_URL, "{url:?}");
+        }
+    }
+
+    #[test]
+    fn a_url_giving_sslmode_twice_takes_the_last() {
+        let tls = |query: &str| opened(&format!("postgres://u:p@db.example.com/x?{query}")).tls;
+        assert_eq!(tls("sslmode=disable&sslmode=require"), Tls::Required);
+        assert_eq!(tls("sslmode=require&sslmode=disable"), Tls::Off);
+        assert_eq!(opened("postgres://u:p@db.example.com/x?sslmode=require&sslmode=disable").config.get_ssl_mode(), SslMode::Disable);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! limiter's (`modules/postgres-limiter`).
 //!
 //! What the module answers is built to hold no setting's value (the URL, its password, its host,
-//! the schema): a refusal of the settings is a fixed text, or names an option or a count; an
+//! the schema): a refusal of the settings is a fixed text, or names one of five options refused on purpose, or a count; an
 //! error from the driver is said by its kind and, for a server's refusal, its SQLSTATE, never by
 //! the driver's or the server's own text; and what listen-fire said is kept with the database's
 //! host and port taken out (`Refused`, `NetSaid`).
@@ -329,11 +329,18 @@ impl fmt::Display for NetSaid {
 impl std::error::Error for NetSaid {}
 
 /// One slot request.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub struct Request {
     pub method: String,
     pub params: Map<String, Value>,
     pub settings: Map<String, Value>,
+}
+
+/// Printed with the method only: `settings` holds the URL and its password, `params` a limit's key.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request").field("method", &self.method).finish_non_exhaustive()
+    }
 }
 
 impl Request {
@@ -382,12 +389,12 @@ pub(crate) fn a_run_of_three(text: &str, of: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A Postgres server played over an in-memory pipe, for the driver's errors: the client half
     /// goes to tokio-postgres, `serve` answers on the other.
-    mod played {
+    pub(crate) mod played {
         use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
         pub struct Server(pub DuplexStream);
@@ -424,7 +431,7 @@ mod tests {
         }
     }
 
-    fn connecting_error(config: &str, serve: impl AsyncFnOnce(played::Server)) -> tokio_postgres::Error {
+    pub(crate) fn connecting_error(config: &str, serve: impl AsyncFnOnce(played::Server)) -> tokio_postgres::Error {
         let config: tokio_postgres::Config = config.parse().unwrap();
         let (client, server) = tokio::io::duplex(4096);
         let connecting = async { config.connect_raw(client, tokio_postgres::NoTls).await.map(drop) };
@@ -541,6 +548,15 @@ mod tests {
             let got = NetSaid::reduced(&said, &host, 6543).0;
             assert_eq!(a_run_of_three(&got, &host), None, "{got:?} holds part of the host");
             assert_eq!(got, reduced);
+        }
+    }
+
+    #[test]
+    fn a_request_prints_no_value_of_its_envelope() {
+        let request = Request::of(r#"{"protocolVersion":2,"method":"limiter.acquire","params":{"key":"zebra-quartz"},"settings":{"url":"postgres://velma:kzwqpv88@pgdb.corp:6543/ledger","schema":"gamma_ray"}}"#).unwrap();
+        let printed = format!("{request:?} {request:#?}");
+        for value in ["velma", "kzwqpv88", "pgdb.corp", "6543", "ledger", "gamma_ray", "zebra-quartz", "postgres://"] {
+            assert_eq!(a_run_of_three(&printed, value), None, "{printed} holds part of {value}");
         }
     }
 }

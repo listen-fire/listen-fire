@@ -478,4 +478,45 @@ mod tests {
             "limiter.acquire: limits[0].calls is not a whole number from 1"
         );
     }
+
+    /// A client connected to a server played over a pipe: it answers `begin` and fails `rollback`.
+    #[test]
+    fn a_rollback_that_fails_makes_the_call_fail_as_transport_which_lets_the_client_go() {
+        use crate::tests::played::Server;
+        use futures::future::{Either, join, select};
+
+        let config: tokio_postgres::Config = "postgres://alice@db.example.com/x?sslmode=disable".parse().unwrap();
+        let (client_end, server_end) = tokio::io::duplex(4096);
+        let mut server = Server(server_end);
+        futures::executor::block_on(async {
+            let handshake = async {
+                server.startup().await;
+                server.send(b'R', &0i32.to_be_bytes()).await;
+                server.send(b'Z', b"I").await;
+            };
+            let (connected, ()) = join(config.connect_raw(client_end, tokio_postgres::NoTls), handshake).await;
+            let (client, connection) = connected.unwrap();
+            let played = async {
+                // begin
+                assert_eq!(server.message().await, b"begin\0");
+                server.send(b'C', b"BEGIN\0").await;
+                server.send(b'Z', b"T").await;
+                // rollback: refused by the server
+                assert_eq!(server.message().await, b"rollback\0");
+                server.send(b'E', b"SERROR\0C40001\0Mzq9x7wvk\0\0").await;
+                server.send(b'Z', b"T").await;
+            };
+            let call = transaction(&client, async |_| Err::<(), _>(Refused::module_error("the body failed")));
+            let done = join(call, played);
+            let (answer, ()) = match select(std::pin::pin!(done), std::pin::pin!(connection)).await {
+                Either::Left((done, _)) => done,
+                Either::Right(..) => panic!("the connection ended before the call did"),
+            };
+            let refused = answer.unwrap_err();
+            assert_eq!(refused.code, "transport");
+            assert!(refused.lost_connection(), "the pool lets a client whose rollback failed go");
+            assert!(refused.message.starts_with("the body failed; then the rollback failed"), "{refused:?}");
+            assert_eq!(crate::a_run_of_three(&refused.message, "zq9x7wvk"), None, "{refused:?}");
+        });
+    }
 }
