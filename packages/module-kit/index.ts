@@ -8,6 +8,7 @@ export * from './file_kv';
 export * from './kv_compare';
 export * from './module_state';
 export * from './module_state_check';
+export * from './state_postgres';
 export * from './state_lending';
 export * from './files';
 export * from './served_files';
