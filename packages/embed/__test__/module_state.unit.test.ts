@@ -122,7 +122,7 @@ function packageOf(module: AdapterModuleDefinition): string {
   return module === awaiter ? AWAITER : KEEPER;
 }
 
-function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault; store?: EmbeddedHostStore; log?: Pick<ModuleLog, 'warn'> } = {}): Keeping {
+function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault; store?: EmbeddedHostStore; log?: Pick<ModuleLog, 'warn'>; builds?: { count: number } } = {}): Keeping {
   const raw = options.raw ?? memoryModuleState();
   const store = options.store ?? memoryEmbeddedHostStore();
   const vault = options.vault ?? createMemoryVault();
@@ -131,7 +131,10 @@ function keeping(options: { modules?: readonly AdapterModuleDefinition[]; module
     store,
     secrets: vault,
     moduleState: options.moduleState ?? raw,
-    moduleHost: () => ({ log: SILENT }),
+    moduleHost: () => {
+      if (options.builds !== undefined) options.builds.count += 1;
+      return { log: SILENT };
+    },
     ...(options.log !== undefined ? { log: options.log } : {}),
   });
   return { host, store, vault, raw };
@@ -823,17 +826,20 @@ function gate(): { reached: Promise<void>; open: () => void; hold: () => Promise
 function watchedVault(inner: MemoryVault): {
   vault: MemoryVault;
   writes: string[];
+  reads: { count: number };
   refuse: { on: boolean };
   holdWrite: { gate?: ReturnType<typeof gate> };
   holdFirstRead: { gate?: ReturnType<typeof gate> };
 } {
   const writes: string[] = [];
+  const reads = { count: 0 };
   const refuse = { on: false };
   const holdWrite: { gate?: ReturnType<typeof gate> } = {};
   const holdFirstRead: { gate?: ReturnType<typeof gate> } = {};
   const vault: MemoryVault = {
     put: (ref, fields) => inner.put(ref, fields),
     resolve: async (ref) => {
+      reads.count += 1;
       const first = holdFirstRead.gate;
       holdFirstRead.gate = undefined;
       if (first !== undefined) await first.hold();
@@ -846,7 +852,7 @@ function watchedVault(inner: MemoryVault): {
       return inner.writeBack(ref, fields, expectedVersion);
     },
   };
-  return { vault, writes, refuse, holdWrite, holdFirstRead };
+  return { vault, writes, reads, refuse, holdWrite, holdFirstRead };
 }
 
 const NO_STATE_ID = 'credential "token" has no state id, so it keeps no module state: the host that keeps the credential gives it one, in its field lf_state_id';
@@ -979,5 +985,169 @@ describe('a connection made before module state is given its state id when a mod
     expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
     expect((await storedFields({ k: later, tenant: 'acme', name: 'k1' })).lf_state_id).toMatch(/^[0-9a-f-]{36}$/);
     expect(watch.writes).toHaveLength(1);
+  });
+});
+
+/** A vault over `inner` whose conditional writes answer as another process's would: each is a version conflict, and `winner` says what the record holds by the time the answer arrives. */
+function conflictingVault(inner: MemoryVault, options: { conflicts: number; winnerOn?: number; winner?: string }): { vault: MemoryVault; offered: string[] } {
+  const offered: string[] = [];
+  let conflicts = 0;
+  const vault: MemoryVault = {
+    put: (ref, fields) => inner.put(ref, fields),
+    resolve: (ref) => inner.resolve(ref),
+    writeBack: async (ref, fields, expectedVersion) => {
+      const offer = fields.lf_state_id;
+      if (offer !== undefined) offered.push(offer);
+      if (conflicts >= options.conflicts) return inner.writeBack(ref, fields, expectedVersion);
+      conflicts += 1;
+      const current = await inner.resolve(ref);
+      if (current === null) return { kind: 'missing' };
+      const changed = { ...current.fields, region: `changed-${conflicts}`, ...(options.winner !== undefined && conflicts === (options.winnerOn ?? 1) ? { lf_state_id: options.winner } : {}) };
+      return { kind: 'conflict', current: inner.put(ref, changed) };
+    },
+  };
+  return { vault, offered };
+}
+
+/** A store over `inner` that notes the state ids calls were made under; the kit's own usage counts live under the empty id and are left out. */
+function notingIds(inner: ModuleStateStore): { store: ModuleStateStore; ids: { get(): string[] } } {
+  const ids = new Set<string>();
+  return {
+    ids: { get: () => [...ids].filter((id) => id !== '') },
+    store: {
+      get: (at, key) => (ids.add(at.stateId), inner.get(at, key)),
+      set: (at, key, value) => (ids.add(at.stateId), inner.set(at, key, value)),
+      entries: (at, prefix, after) => (ids.add(at.stateId), inner.entries(at, prefix, after)),
+      compareAndSet: (at, swap) => (ids.add(at.stateId), inner.compareAndSet(at, swap)),
+      delete: (at, key) => (ids.add(at.stateId), inner.delete(at, key)),
+    },
+  };
+}
+
+describe('the id step when the vault answers with a version conflict', () => {
+  async function older(vaultOf: (inner: MemoryVault) => MemoryVault) {
+    const made = await olderConnection();
+    const warnings: string[] = [];
+    const noted = notingIds(made.made.raw);
+    const later = keeping({ store: made.made.store, vault: vaultOf(made.made.vault), raw: made.made.raw, moduleState: noted.store, log: { warn: (message) => warnings.push(message) } });
+    return { ...made, later, warnings, noted };
+  }
+
+  it("one conflict that brings another process's id: that id is used, and the loser's id is never used for a store call", async () => {
+    let conflicting: ReturnType<typeof conflictingVault> | undefined;
+    const { later, warnings, noted } = await older((inner) => (conflicting = conflictingVault(inner, { conflicts: 1, winner: 'winner-id' })).vault);
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect((await storedFields({ k: later, tenant: 'acme', name: 'k1' })).lf_state_id).toBe('winner-id');
+    expect(conflicting?.offered).toHaveLength(1);
+    expect(noted.ids.get()).toEqual(['winner-id']);
+    expect(warnings).toEqual([]);
+  });
+
+  it('one conflict that brings no id, then a write that lands: the second try is the id used', async () => {
+    let conflicting: ReturnType<typeof conflictingVault> | undefined;
+    const { later, warnings, noted } = await older((inner) => (conflicting = conflictingVault(inner, { conflicts: 1 })).vault);
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(conflicting?.offered).toHaveLength(2);
+    expect(noted.ids.get()).toEqual([conflicting?.offered[1]]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('three conflicts, the last bringing an id: that id is used, with no warning', async () => {
+    const { later, warnings, noted } = await older((inner) => conflictingVault(inner, { conflicts: 3, winnerOn: 3, winner: 'winner-id' }).vault);
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(noted.ids.get()).toEqual(['winner-id']);
+    expect(warnings).toEqual([]);
+  });
+
+  it('three conflicts and no id: one warning, and the load goes on without an id', async () => {
+    const { later, warnings } = await older((inner) => conflictingVault(inner, { conflicts: 6 }).vault);
+    await expect(later.host.run('acme', { program: 'look_k1' })).rejects.toThrow(NO_STATE_ID);
+    await expect(later.host.run('acme', { program: 'look_k1' })).rejects.toThrow(NO_STATE_ID);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('the vault kept changing the record');
+  });
+
+  it('a connections list that rejects inside the id step: the load goes on without an id, one warning, no text of the rejection', async () => {
+    const made = await olderConnection();
+    const warnings: string[] = [];
+    let lists = 0;
+    const { connections } = made.made.store;
+    const store: EmbeddedHostStore = {
+      ...made.made.store,
+      connections: {
+        ...connections,
+        list: async (tenant) => {
+          lists += 1;
+          if (lists === 2) throw new Error('connect to db.internal.example:5432 failed');
+          return connections.list(tenant);
+        },
+      },
+    };
+    const later = keeping({ store, vault: made.watch.vault, raw: made.made.raw, log: { warn: (message) => warnings.push(message) } });
+    await expect(later.host.catalog('acme')).rejects.toThrow(NO_STATE_ID);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('the vault rejected the write');
+    expect(warnings[0]).not.toContain('db.internal.example');
+    expect(made.watch.writes).toEqual([]);
+  });
+});
+
+describe('a cached load follows the vault record it was built from', () => {
+  const TOKENS = { access_token: 'first', refresh_token: 'refresh-one', expires_at: '2999-01-01T00:00:00.000Z' };
+
+  /** Two hosts over one vault and one store, standing in for two server processes; `first` reads through a counting vault. */
+  async function twoHosts(options: { builds: { count: number } }) {
+    const module = oauthKeeper();
+    const a = keeping({ modules: [module] });
+    await a.host.connect('acme', { name: 'k1', module, credential: TOKENS });
+    await saveLook({ k: a, tenant: 'acme', name: 'k1' });
+    const watch = watchedVault(a.vault);
+    const first = keeping({ modules: [module], store: a.store, vault: watch.vault, raw: a.raw, builds: options.builds });
+    const second = keeping({ modules: [module], store: a.store, vault: a.vault, raw: a.raw });
+    return { first, second, module, watch, raw: a.raw };
+  }
+
+  it("another process's connect again: this process's next run uses the new credential and the new id, and writes nothing under the old id", async () => {
+    const builds = { count: 0 };
+    const { first, second, module, raw } = await twoHosts({ builds });
+    expect(await reads({ k: first, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const oldId = await stateIdOf({ k: first, tenant: 'acme', name: 'k1' });
+    await second.host.connect('acme', { name: 'k1', module, credential: { ...TOKENS, access_token: 'second' } });
+    const newId = await stateIdOf({ k: first, tenant: 'acme', name: 'k1' });
+    expect(newId).not.toBe(oldId);
+    expect(await reads({ k: first, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(await keysOf(raw, { tenant: 'acme', stateId: oldId })).toEqual([]);
+    expect(builds.count).toBe(2);
+  });
+
+  it('with no change to the record the cached load is reused', async () => {
+    const builds = { count: 0 };
+    const { first } = await twoHosts({ builds });
+    await reads({ k: first, tenant: 'acme', name: 'k1' });
+    await reads({ k: first, tenant: 'acme', name: 'k1' });
+    await reads({ k: first, tenant: 'acme', name: 'k1' });
+    expect(builds.count).toBe(1);
+  });
+
+  it('a run that reuses a load makes one vault read for the check', async () => {
+    const { first, watch } = await twoHosts({ builds: { count: 0 } });
+    await first.host.run('acme', { program: 'look_k1' });
+    const before = watch.reads.count;
+    await first.host.run('acme', { program: 'look_k1' });
+    expect(watch.reads.count - before).toBe(1);
+  });
+});
+
+describe('a connect that replaces a module that is no longer registered', () => {
+  it('says once that the old values were not deleted, naming the old adapter type and state id', async () => {
+    const gone = keeperAs({ adapterType: '@lf/gone' });
+    const made = keeping({ modules: [gone] });
+    await made.host.connect('acme', { name: 'k1', module: gone, credential: { token: 'one' } });
+    const oldId = await stateIdOf({ k: made, tenant: 'acme', name: 'k1' });
+    const warnings: string[] = [];
+    const later = keeping({ store: made.store, vault: made.vault, raw: made.raw, log: { warn: (message) => warnings.push(message) } });
+    await later.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } });
+    expect(warnings).toEqual([`the module "@lf/gone" is not registered: its kept values under state id "${oldId}" were not deleted`]);
+    expect(await stateIdOf({ k: later, tenant: 'acme', name: 'k1' })).not.toBe(oldId);
   });
 });

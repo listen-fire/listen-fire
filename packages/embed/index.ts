@@ -379,7 +379,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // The run host's `manual` unit, unless a module of that type replaces it.
   const manualUnit = modules.has(MANUAL) ? undefined : manualAdapter();
   type Loaded = { module: AdapterModuleDefinition; instance: InProcessAdapterModule };
-  const loaded = new Map<string, Promise<Loaded>>();
+  /** A load, and the version of the vault record it was built from: a record another process stored again no longer matches it. */
+  type Built = { entry: Loaded; hasStateId: boolean; recordVersion: string | undefined };
+  const loaded = new Map<string, Promise<Built>>();
   // Work on one connection's credential record runs one at a time: a load making its state id, a connect, a disconnect.
   const queues = new Map<string, Promise<unknown>>();
   const ordered = <T>(key: string, body: () => Promise<T>): Promise<T> => {
@@ -444,8 +446,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     if (ref === undefined || module.statePackage === undefined) return Promise.resolve(true);
     const key = connectionKey(tenant, connection.name);
     return ordered(key, async () => {
-      if (!(await store.connections.list(tenant)).some((held) => held.name === connection.name && held.credentialRef === ref)) return true;
       try {
+        if (!(await store.connections.list(tenant)).some((held) => held.name === connection.name && held.credentialRef === ref)) return true;
         for (let attempt = 0; attempt < STATE_ID_WRITE_ATTEMPTS; attempt += 1) {
           const record = await vault.resolve(ref);
           if (record === null) return true;
@@ -469,6 +471,12 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
             }
           }
         }
+        // The last conflict may be the other process's id landing: read once more before giving up.
+        const last = await vault.resolve(ref);
+        if (last === null || stateIdIn(last.fields) !== undefined) {
+          warnedNoStateId.delete(key);
+          return true;
+        }
         return warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault kept changing the record' });
       } catch {
         // The vault's error text may quote an address or a key: only its kind is said.
@@ -484,23 +492,34 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return false;
   };
 
-  /** The connection's module, loaded once per connection for its tenant; one
+  /** The connection's module, loaded once per connection for its tenant while
+   *  the vault record it was built from is unchanged: another process that
+   *  connects again stores a new record, and the next load builds anew. One
    *  that could not be given its state id is not kept, so the next load tries again. */
-  const load = (tenant: string, connection: StoredConnection): Promise<Loaded> => {
+  const load = async (tenant: string, connection: StoredConnection): Promise<Loaded> => {
     const key = connectionKey(tenant, connection.name);
     const known = loaded.get(key);
-    if (known !== undefined) return known;
+    if (known !== undefined) {
+      const built = await known;
+      if (built.recordVersion === (await recordVersion(connection.credentialRef))) return built.entry;
+      // A load that raced this one may already have replaced it.
+      if (loaded.get(key) === known) loaded.delete(key);
+      return load(tenant, connection);
+    }
     const building = build(tenant, connection);
-    const entry = building.then((built) => built.entry);
-    loaded.set(key, entry);
-    const dropIfHeld = () => loaded.get(key) === entry && loaded.delete(key);
+    loaded.set(key, building);
+    const dropIfHeld = () => loaded.get(key) === building && loaded.delete(key);
     building.then((built) => built.hasStateId || dropIfHeld(), dropIfHeld);
-    return entry;
+    return (await building).entry;
   };
 
-  const build = async (tenant: string, connection: StoredConnection): Promise<{ entry: Loaded; hasStateId: boolean }> => {
+  const recordVersion = async (ref: string | undefined): Promise<string | undefined> => (ref === undefined ? undefined : (await vault.resolve(ref))?.version);
+
+  const build = async (tenant: string, connection: StoredConnection): Promise<Built> => {
     const module = moduleOf(connection.adapterType);
     const hasStateId = await ensureStateId(tenant, connection, module);
+    // After the id step, which may store the record again; before the family reads it.
+    const builtOn = await recordVersion(connection.credentialRef);
     const declared = module.credentials[0];
     const credential =
       connection.credentialRef === undefined || declared === undefined
@@ -522,7 +541,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       credential,
       moduleState,
     });
-    return { entry: { module, instance }, hasStateId };
+    return { entry: { module, instance }, hasStateId, recordVersion: builtOn };
   };
 
   // Outside any run: a module's calls here may read its state, never write it.
@@ -1245,6 +1264,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     if (kept !== undefined || stored === undefined) return { fields, leftBehind: [] };
     for (const other of connections) {
       if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stored) return { fields, leftBehind: [] };
+    }
+    if (current !== undefined && !modules.has(current.adapterType)) {
+      log.warn(`the module "${shown(current.adapterType)}" is not registered: its kept values under state id "${shown(stored)}" were not deleted`);
     }
     const packages = new Set([modules.get(current?.adapterType ?? '')?.statePackage, module.statePackage]);
     return { fields, leftBehind: [...packages].flatMap((statePackage) => (statePackage === undefined ? [] : [{ tenant, stateId: stored, module: statePackage }])) };
