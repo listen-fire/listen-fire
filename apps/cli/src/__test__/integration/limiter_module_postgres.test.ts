@@ -496,11 +496,13 @@ test("case 7c: a setup beside the Node limiter's tables does not wait for a Node
     await node.run(`begin; select pg_advisory_xact_lock(hashtext('lf-postgres-limiter:${schema}'));`);
     const second = await oneBridge(at);
     asked = Date.now();
-    const waiting = second.acquire(ask([{ key: key('behind'), calls: 10, perMs: 1_000 }]));
+    // Timed when it answers, not when the test reads it after the commit.
+    const waiting = second.acquire(ask([{ key: key('behind'), calls: 10, perMs: 1_000 }])).then((answer) => ({ answer, at: Date.now() }));
     await sleep(2_000);
     await node.run('commit;');
-    assert.ok((await waiting).granted);
-    behindLock = Date.now() - asked;
+    const { answer, at: answered } = await waiting;
+    assert.ok(answer.granted);
+    behindLock = answered - asked;
   } finally {
     node.close();
   }
