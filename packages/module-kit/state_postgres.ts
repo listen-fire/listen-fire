@@ -20,9 +20,12 @@ export interface PostgresModuleStateOptions {
   /** Lends one connection, which the kit releases after its statement: a `pg`
    *  pool's `connect` as it is, `() => pool.connect()`. The kit takes the
    *  connection before it sends a write, so a write whose call ended while it
-   *  waited for one is never sent. Never lend a connection inside a
-   *  transaction you opened: a write refuses to run there, because its row
-   *  lock would last until you commit. */
+   *  waited for one is never sent. Lend a connection no other caller uses
+   *  until the kit releases it: a connection lent twice would queue the second
+   *  statement behind the first, and it would be sent after its call's
+   *  `ended` was asked. Never lend a connection inside a transaction you
+   *  opened: a write refuses to run there, because its row lock would last
+   *  until you commit. */
   connect: () => Promise<PostgresConnection>;
   /** The schema the tables and procedures are made in, an identifier of lower
    *  case letters, digits and underscores. Default `lf_module_state`. */
@@ -403,7 +406,8 @@ export function postgresModuleState(options: PostgresModuleStateOptions): Module
     try {
       answer = await work(connection);
     } catch (error) {
-      connection.release(error instanceof Error && !(error instanceof StateRefusal) ? error : undefined);
+      // A thrown value that is not an Error is as unknown as one that is: drop that connection too.
+      connection.release(error instanceof StateRefusal ? undefined : error instanceof Error ? error : new Error(`a non-Error was thrown: ${String(error)}`));
       throw error;
     }
     connection.release();
@@ -436,7 +440,7 @@ export function postgresModuleState(options: PostgresModuleStateOptions): Module
   };
 
   /** One statement, sent only if the call it serves has not ended by the time a connection is lent. */
-  const rows = async (statement: string, params: unknown[], ended: () => boolean = notEnded): Promise<unknown[]> => {
+  const rows = async (statement: string, { params, ended = notEnded }: { params: unknown[]; ended?: () => boolean }): Promise<unknown[]> => {
     await ready();
     return lent(async (connection) => {
       if (ended()) throw new StateRefusal(CALL_ENDED);
@@ -452,11 +456,11 @@ export function postgresModuleState(options: PostgresModuleStateOptions): Module
 
   return {
     async get(at, key) {
-      return textOf((await rows(GET, [at.tenant, at.stateId, at.module, key]))[0], 'value');
+      return textOf((await rows(GET, { params: [at.tenant, at.stateId, at.module, key] }))[0], 'value');
     },
 
     async entries(at, prefix, after) {
-      const found = await rows(ENTRIES, [at.tenant, at.stateId, at.module, prefix, after ?? null]).catch((error: unknown) => {
+      const found = await rows(ENTRIES, { params: [at.tenant, at.stateId, at.module, prefix, after ?? null] }).catch((error: unknown) => {
         throw codeOf(error) === NOT_A_CURSOR && after !== undefined ? new StateRefusal(notACursor(after)) : error;
       });
       const entries: StateEntry[] = [];
@@ -472,7 +476,7 @@ export function postgresModuleState(options: PostgresModuleStateOptions): Module
     async write(at, change) {
       const { key, value, only, limits } = change;
       const params = [at.tenant, at.stateId, at.module, key, value ?? null, only !== undefined, only?.expected ?? null, limits.stateKeys, limits.stateBytes, limits.moduleBytes, limits.tenantBytes];
-      const row = (await rows(WRITE, params, change.ended))[0];
+      const row = (await rows(WRITE, { params, ended: change.ended }))[0];
       const answer = textOf(row, 'answer');
       switch (answer) {
         case 'written':
@@ -490,16 +494,16 @@ export function postgresModuleState(options: PostgresModuleStateOptions): Module
     },
 
     async deleteState({ tenant, stateId, ended }) {
-      return { keys: countOf((await rows(DELETE_STATE, [tenant, stateId], ended))[0], 'deleted_keys') };
+      return { keys: countOf((await rows(DELETE_STATE, { params: [tenant, stateId], ended }))[0], 'deleted_keys') };
     },
 
     async deleteModule({ tenant, module, ended }) {
-      const row = (await rows(DELETE_MODULE, [tenant, module], ended))[0];
+      const row = (await rows(DELETE_MODULE, { params: [tenant, module], ended }))[0];
       return { keys: countOf(row, 'deleted_keys'), states: countOf(row, 'deleted_states') };
     },
 
     async boundsCalls() {
-      return isTrue((await rows(BOUNDED, []))[0], 'bounded');
+      return isTrue((await rows(BOUNDED, { params: [] }))[0], 'bounded');
     },
   };
 }

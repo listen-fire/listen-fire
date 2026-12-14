@@ -610,15 +610,16 @@ impl Rows for SqliteRows<'_> {
     }
 
     fn delete_state(&self, state_id: &str) -> Result<Deleted, StateError> {
-        // The usage row goes first: a writer holds it before it touches a key, so
-        // taking the two in the other order could deadlock with a writer.
+        // The usage row goes first, as in the Postgres delete, where the order is what
+        // keeps it from deadlocking a writer. Here `BEGIN IMMEDIATE` lets one writer
+        // in at a time, so the order changes no outcome; it keeps the two backends alike.
         let states = self.db.execute("delete from module_state_usage where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_fault)?;
         let keys = self.db.execute("delete from module_state where team_id = ?1 and state_id = ?2", rusqlite::params![LOCAL_TENANT, state_id]).map_err(sqlite_fault)?;
         Ok(Deleted { keys: keys as u64, states: states as u64 })
     }
 
     fn delete_module(&self, module: &str) -> Result<Deleted, StateError> {
-        // The usage rows first, for the reason `delete_state` gives.
+        // The usage rows first, as `delete_state` does and for the same reason: the Postgres order.
         let states = self.db.execute("delete from module_state_usage where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_fault)?;
         let keys = self.db.execute("delete from module_state where team_id = ?1 and module = ?2", rusqlite::params![LOCAL_TENANT, module]).map_err(sqlite_fault)?;
         Ok(Deleted { keys: keys as u64, states: states as u64 })

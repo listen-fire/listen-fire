@@ -111,7 +111,7 @@ described('module state on Postgres', () => {
   it('passes the check, its two stores over two pools of their own', async () => {
     const pools = [boundedPool(), boundedPool()];
     let opened = 0;
-    const found = await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2]), rounds: 25 });
+    const { found } = await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2]), rounds: 25 });
     expect(found).toEqual([]);
   }, 120_000);
 
@@ -374,7 +374,8 @@ described('module state on Postgres', () => {
         over = true;
       }, 300);
       const writing = elapsed(() => whileCallLasts(() => over, () => limitedModuleState(store).set(at, 'after-the-end', '"landed"')));
-      await sleep(1000);
+      await waitingOn('pg_advisory_xact_lock');
+      await until('the call has ended', async () => over);
       await holder.query(`select pg_advisory_unlock(hashtext($1))`, [`lf-module-state:"${fresh}"`]);
       const { answer } = await writing;
       clearTimeout(timer);
@@ -441,7 +442,7 @@ described('module state on Postgres', () => {
       await admin.query(change(writeProcedure()).replaceAll('{schema}', `"${fresh}"`));
       const pools = [boundedPool(), boundedPool()];
       let opened = 0;
-      const found = await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2], fresh), rounds: 2 });
+      const { found } = await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2], fresh), rounds: 2 });
       expect(found.filter((line) => line.startsWith(`${property}:`)).length).toBeGreaterThan(0);
     }, 120_000);
   });
@@ -449,7 +450,7 @@ described('module state on Postgres', () => {
   it('works the same on connections whose default isolation is serializable', async () => {
     const pools = [boundedPool({ options: '-c default_transaction_isolation=serializable' }), boundedPool({ options: '-c default_transaction_isolation=serializable' })];
     let opened = 0;
-    expect(await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2]), rounds: 10 })).toEqual([]);
+    expect((await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2]), rounds: 10 })).found).toEqual([]);
   }, 120_000);
 
   it('leaves whole a state whose usage row was made after a delete locked its rows: the unrestricted delete the attack drew leaves a key with no count', async () => {

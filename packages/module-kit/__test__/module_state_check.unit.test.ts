@@ -164,12 +164,19 @@ const failedCases = (found: string[]) => [...new Set(found.map((line) => STORE_C
 describe('checkModuleStateStore', () => {
   it("passes the kit's memory store, two opens over one store standing in for two processes", async () => {
     const raw = memoryModuleState();
-    expect(await checkModuleStateStore({ open: () => raw })).toEqual([]);
+    expect((await checkModuleStateStore({ open: () => raw })).found).toEqual([]);
+  });
+
+  it('says what it did not check: a store with no boundsCalls, and not one that answers it', async () => {
+    const raw = memoryModuleState();
+    expect((await checkModuleStateStore({ open: () => raw, rounds: 2 })).notChecked).toEqual([expect.stringContaining('was not checked')]);
+    const store = faultyStore(undefined);
+    expect((await checkModuleStateStore({ open: () => store, rounds: 2 })).notChecked).toEqual([]);
   });
 
   it('passes the faulty store with no fault, so each fault below is what fails it', async () => {
     const store = faultyStore(undefined);
-    expect(await checkModuleStateStore({ open: () => store, rounds: 10 })).toEqual([]);
+    expect((await checkModuleStateStore({ open: () => store, rounds: 10 })).found).toEqual([]);
   });
 
   it.each<[Fault, string[]]>([
@@ -192,19 +199,19 @@ describe('checkModuleStateStore', () => {
     ['calls are not bounded', ['every call is bounded by the database']],
   ])('finds a store with %s', async (fault, cases) => {
     const store = faultyStore(fault);
-    const found = await checkModuleStateStore({ open: () => store, rounds: 10 });
+    const { found } = await checkModuleStateStore({ open: () => store, rounds: 10 });
     for (const name of cases) expect(failedCases(found)).toContain(name);
   });
 
   it("names the property of a store whose database lets a call run for ever, in the check's fixed words", async () => {
     const store = faultyStore('calls are not bounded');
-    const found = await checkModuleStateStore({ open: () => store, rounds: 2 });
+    const { found } = await checkModuleStateStore({ open: () => store, rounds: 2 });
     expect(found).toEqual([`every call is bounded by the database: ${UNBOUNDED_CALLS}`]);
   });
 
   it('reports a cleanup that failed, by tenant and module, rather than leaving what it wrote without a word', async () => {
     const store = faultyStore('deleteModule throws');
-    const found = await checkModuleStateStore({ open: () => store, rounds: 2 });
+    const { found } = await checkModuleStateStore({ open: () => store, rounds: 2 });
     expect(found.filter((line) => line.startsWith('cleanup: '))).toHaveLength(STORE_CHECK_CASES.length * 2 * 2);
     expect(found).toContainEqual(expect.stringMatching(/^cleanup: deleting what the check wrote for @lf-check\/one in tenant lf-check-.* threw Error: the database is gone$/));
   });

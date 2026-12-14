@@ -286,6 +286,16 @@ describe('what each database error becomes', () => {
     expect(released.at(-1)).toBe(thrown);
   });
 
+  it('a thrown value that is not an Error drops its connection as an Error does', async () => {
+    const { connect, released } = lending(async (text) => {
+      if (text.startsWith('select to_regclass')) return { rows: [{ ready: true }] };
+      throw 'connection reset';
+    });
+    const thrown = await postgresModuleState({ connect }).get(at, 'k').catch((error: unknown) => error);
+    expect(thrown).toBe('connection reset');
+    expect(released.at(-1)).toEqual(new Error('a non-Error was thrown: connection reset'));
+  });
+
   it('LFC01 is the refusal of a text that is not a cursor, in the words listen-fire uses', async () => {
     const store = postgresModuleState(fakeConnect(() => coded('LFC01')));
     await expect(store.entries(at, '', '0x10')).rejects.toEqual(new StateRefusal('"0x10" is not a cursor this module state gave'));

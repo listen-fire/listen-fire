@@ -29,8 +29,17 @@ const set = (key: string, value: string, limits: StateLimits = STATE_LIMITS): St
 const removal = (key: string): StateWrite => ({ key, value: undefined, only: undefined, limits: STATE_LIMITS, ended: notEnded });
 const ifHolds = (write: StateWrite, expected: string | undefined): StateWrite => ({ ...write, only: { expected } });
 
+/** What the check answers: what the store got wrong (empty when nothing), and
+ *  the properties it could not check, because the store does not say. A store
+ *  with nothing found and something not checked has passed only the rest. */
+export interface StoreCheckResult {
+  found: string[];
+  notChecked: string[];
+}
+
 /** What the check reports for a store whose database lets a call run for ever. */
 export const UNBOUNDED_CALLS = "the store's connections have statement_timeout 0: set a statement_timeout on them, or a slow call holds one of the process's four turns for as long as the database takes";
+const NOT_CHECKED_BOUNDS = "every call is bounded by the database: the store has no boundsCalls(), so whether its database ends a call that runs too long was not checked; set a statement_timeout on its connections";
 const text = (value: unknown): string => JSON.stringify(value) ?? 'undefined';
 
 /** Every entry of a state, page by page. */
@@ -57,6 +66,7 @@ async function counted(store: ModuleStateStore, at: StateAt): Promise<{ keys: nu
 /** A check's findings: each case adds what it saw differ. */
 class Findings {
   readonly found: string[] = [];
+  readonly notChecked: string[] = [];
   case = '';
 
   same(what: string, actual: unknown, expected: unknown): void {
@@ -188,7 +198,10 @@ const CASES: Record<string, Case> = {
 
   async 'every call is bounded by the database'({ one, two }, findings) {
     for (const store of [one, two]) {
-      if (store.boundsCalls !== undefined && !(await store.boundsCalls())) {
+      if (store.boundsCalls === undefined) {
+        // Not a finding: a store may not know, but the embedder is told the property went unchecked.
+        if (!findings.notChecked.includes(NOT_CHECKED_BOUNDS)) findings.notChecked.push(NOT_CHECKED_BOUNDS);
+      } else if (!(await store.boundsCalls())) {
         findings.found.push(`${findings.case}: ${UNBOUNDED_CALLS}`);
         return;
       }
@@ -368,8 +381,9 @@ const CASES: Record<string, Case> = {
 
 /** Drives `open`'s stores through every case, under tenants of its own made
  *  fresh each run, and removes what it wrote. Answers what differs from what
- *  the kit's stores answer: empty when the store passes. */
-export async function checkModuleStateStore(options: StoreCheckOptions): Promise<string[]> {
+ *  the kit's stores answer (`found` is empty when the store passes) and what
+ *  it could not check. */
+export async function checkModuleStateStore(options: StoreCheckOptions): Promise<StoreCheckResult> {
   const one = await options.open();
   const two = await options.open();
   const run = randomUUID();
@@ -396,7 +410,7 @@ export async function checkModuleStateStore(options: StoreCheckOptions): Promise
       }
     }
   }
-  return findings.found;
+  return { found: findings.found, notChecked: findings.notChecked };
 }
 
 /** For a test that wants the names of the cases a store is driven through. */
