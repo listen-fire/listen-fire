@@ -61,6 +61,25 @@ fn nests_past(value: &Js, levels: usize) -> bool {
 /// `{truncated: true, bytes, preview}` for a value whose JSON is over `cap`.
 fn cut(plain: &Js, cap: usize) -> Option<Js> {
     let text = plain.to_json();
+    let preview = head(&text, cap)?;
+    Some(Js::Obj(obj! {
+        "truncated" => Js::Bool(true),
+        "bytes" => Js::Num((text.len() as u64).into()),
+        "preview" => Js::str(preview),
+    }))
+}
+
+/// A text the engine wrote of a write (its note), as the run's history keeps
+/// it: whole, or cut where a value over `cap` is, saying how long it was.
+pub fn written_text(text: &str, cap: usize) -> String {
+    match head(text, cap) {
+        Some(preview) => format!("{preview}… [cut from {} bytes]", text.len()),
+        None => text.to_string(),
+    }
+}
+
+/// The first `cap` bytes of a text over `cap`, back to a whole character.
+fn head(text: &str, cap: usize) -> Option<&str> {
     if text.len() <= cap {
         return None;
     }
@@ -68,11 +87,7 @@ fn cut(plain: &Js, cap: usize) -> Option<Js> {
     while !text.is_char_boundary(cut) {
         cut -= 1;
     }
-    Some(Js::Obj(obj! {
-        "truncated" => Js::Bool(true),
-        "bytes" => Js::Num((text.len() as u64).into()),
-        "preview" => Js::str(&text[..cut]),
-    }))
+    Some(&text[..cut])
 }
 
 /// A value the engine could not write out, with why.

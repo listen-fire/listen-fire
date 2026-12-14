@@ -184,6 +184,21 @@ pub fn cost_lines(cost: Option<&Js>) -> Vec<(String, i64)> {
 
 // ── The judge slot ──────────────────────────────────────────────────────────
 
+/// The judge's answer to one question: the judge module's when one is
+/// installed, else listen-fire's built-in judge (judge=@builtin/none, crate::core)
+/// declines and says why, the answer a hosted run gives when its judge call
+/// fails. Neither needs a model client of listen-fire's own.
+pub async fn judged(question: &Js) -> Js {
+    match judge() {
+        Some(judge) => arbitrate(&judge, question).await,
+        None => Js::from(obj! {
+            "index" => Js::Null,
+            "judgeUnavailable" => Js::str("listen-fire's judge (judge=@builtin/none) declines every question yet: an ambiguous match creates a new record"),
+            "cost" => Js::Arr(Vec::new()),
+        }),
+    }
+}
+
 /// One `judge.arbitrate`: the engine's question as it asked it (its
 /// `asserted`, `candidates`, `recordType`, `constraints`, `languageVersion`),
 /// answered `{ index, judgeUnavailable?, cost }`.
@@ -197,13 +212,9 @@ pub async fn arbitrate(client: &SlotClient, question: &Js) -> Js {
     let declined = |why: String| Js::from(obj! { "index" => Js::Null, "judgeUnavailable" => Js::str(why), "cost" => Js::Arr(Vec::new()) });
     match client.call_async("judge.arbitrate", params).await {
         Ok(answer) => {
-            let index = match answer.get("index") {
-                Some(Js::Num(n)) => n.as_u64().map(|i| Js::Num(i.into())),
-                Some(Js::Null) | None => Some(Js::Null),
-                _ => None,
-            };
-            let Some(index) = index else { return declined(format!("{}: judge.arbitrate answered {}, not {{ index }}", client.label, answer.to_json())) };
-            let mut out = obj! { "index" => index };
+            // The index goes on as the judge answered it: the engine reads
+            // which candidate it names, or that it names none offered.
+            let mut out = obj! { "index" => answer.get("index").cloned().unwrap_or(Js::Null) };
             if let Some(why) = answer.get("judgeUnavailable").and_then(Js::as_str) {
                 out.insert("judgeUnavailable".into(), Js::str(why));
             }

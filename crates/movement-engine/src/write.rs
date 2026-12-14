@@ -1320,7 +1320,12 @@ impl Run<'_> {
             let message = error.get("message").and_then(Json::as_str).unwrap_or_default().to_string();
             return Err(thrown(Failure::Engine { class: crate::eval::ErrorClass::Error, message }));
         }
-        Ok((judged_index(&answer), answer.get("judgeUnavailable").and_then(Json::as_str).map(String::from)))
+        // Checked here, where every host's answer passes, so an index that
+        // names no candidate offered is noted on any host, not taken as none.
+        Ok(match judged_index(&answer, candidates.len()) {
+            Ok(index) => (index, answer.get("judgeUnavailable").and_then(Json::as_str).map(String::from)),
+            Err(why) => (None, Some(why)),
+        })
     }
 
     /// `narrowCandidatesByTargetWhere`: each candidate read as the record it
@@ -2020,12 +2025,18 @@ fn known_record_data(binding: Option<&Binding>) -> JsObject {
     data
 }
 
-/// The candidate the judge picked: `candidates[index]`, where anything but a
-/// non-negative integer (negative, fractional, null, absent) finds nothing and
-/// the write creates, as the TypeScript's lookup does. An index past the end
-/// finds nothing too, which the caller's `candidates.get` answers.
-fn judged_index(answer: &Json) -> Option<usize> {
-    answer.get("index").and_then(Json::as_f64).filter(|i| *i >= 0.0 && i.fract() == 0.0).map(|i| i as usize)
+/// The candidate the judge picked among the `offered`: its place, none
+/// (`null` or absent), or, for any other index, why the judge could not say.
+fn judged_index(answer: &Json, offered: usize) -> Result<Option<usize>, String> {
+    let index = match answer.get("index") {
+        None | Some(Json::Null) => return Ok(None),
+        Some(index) => index,
+    };
+    match index.as_f64().filter(|i| *i >= 0.0 && i.fract() == 0.0) {
+        Some(place) if place < offered as f64 => Ok(Some(place as usize)),
+        Some(_) => Err(format!("the judge answered candidate {index}, which was not offered ({offered} were, numbered from 0)")),
+        None => Err(format!("the judge answered {index}, which is not a candidate's number")),
+    }
 }
 
 pub(crate) struct Identity {
@@ -2570,12 +2581,15 @@ mod tests {
     }
 
     #[test]
-    fn the_judge_picks_only_by_a_non_negative_integer_index() {
-        assert_eq!(judged_index(&json!({ "index": 1 })), Some(1));
-        assert_eq!(judged_index(&json!({ "index": 0.0 })), Some(0));
-        assert_eq!(judged_index(&json!({ "index": 7 })), Some(7), "past the end: the caller's lookup finds nothing");
-        for none in [json!({ "index": -1 }), json!({ "index": 0.5 }), json!({ "index": null }), json!({}), json!({ "index": "1" })] {
-            assert_eq!(judged_index(&none), None, "{none}");
+    fn the_judge_picks_only_by_the_place_of_a_candidate_offered() {
+        assert_eq!(judged_index(&json!({ "index": 1 }), 2), Ok(Some(1)));
+        assert_eq!(judged_index(&json!({ "index": 0.0 }), 2), Ok(Some(0)));
+        for none in [json!({ "index": null }), json!({})] {
+            assert_eq!(judged_index(&none, 2), Ok(None), "{none}");
+        }
+        assert_eq!(judged_index(&json!({ "index": 2 }), 2), Err("the judge answered candidate 2, which was not offered (2 were, numbered from 0)".into()));
+        for wrong in [json!(-1), json!(0.5), json!("1")] {
+            assert_eq!(judged_index(&json!({ "index": wrong }), 2), Err(format!("the judge answered {wrong}, which is not a candidate's number")));
         }
     }
 

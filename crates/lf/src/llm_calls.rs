@@ -1,6 +1,7 @@
 //! The engine's model requests, answered: `llm.extractCall.call` (the
-//! extraction call's, its prompt as blocks with cache breakpoints) and
-//! `llm.arbitrateEntities`. As @lf/anthropic's `llm_clients.ts` and
+//! extraction call's, its prompt as blocks with cache breakpoints); the judge's
+//! `llm.arbitrateEntities` needs no model client (crate::remote_slots::judged).
+//! As @lf/anthropic's `llm_clients.ts` and
 //! movement-engine's `metered.ts` make them: each call runs under its request's
 //! budget, is priced from the shared price table and answers what it spent, and
 //! a call refused past its budget answers the refusal as data.
@@ -97,19 +98,6 @@ async fn serve_guarded(label: &str, args: &Json, credentials: &Credentials, guar
                 Err(ChatError::Failed(message)) => Err(Failed::Run(message)),
             }
         }
-        // The engine decides what its rules can before it asks; a question
-        // only a judge can answer goes to the judge slot's module. listen-fire's
-        // built-in one (judge=@builtin/none, crate::core) declines and says why, the
-        // answer a hosted run gives when its judge call fails.
-        "llm.arbitrateEntities" if crate::remote_slots::judge().is_some() => {
-            let judge = crate::remote_slots::judge().expect("checked above");
-            Ok(crate::remote_slots::arbitrate(&judge, &crate::wire::js_of_json(args)).await)
-        }
-        "llm.arbitrateEntities" => Ok(Js::Obj(obj! {
-            "index" => Js::Null,
-            "judgeUnavailable" => Js::str("listen-fire's judge (judge=@builtin/none) declines every question yet: an ambiguous match creates a new record"),
-            "cost" => Js::Arr(Vec::new()),
-        })),
         other => Err(Failed::Fault(format!("the host has no route for {other}"))),
     }
 }
@@ -847,12 +835,5 @@ mod tests {
                 assert_eq!((calls.load(std::sync::atomic::Ordering::SeqCst), meter.spent.get()), (2, 5_000));
             })
             .await;
-    }
-
-    #[tokio::test]
-    async fn the_judge_is_declined_and_says_why() {
-        let answer = serve("llm.arbitrateEntities", &json!({}), &Vec::new(), None).await.ok().unwrap();
-        assert_eq!(answer.get("index"), Some(&Js::Null));
-        assert!(answer.get("judgeUnavailable").is_some());
     }
 }

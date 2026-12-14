@@ -271,7 +271,7 @@ pub fn write_line(write: &Js, cut: &mut bool) -> String {
     }
     let rehearsed = if Js::is_false(write.get("committed")) { " (not committed)" } else { "" };
     let record_id = get("recordId").map(|id| format!(" {id}")).unwrap_or_default();
-    let note = write.get("note").and_then(Js::as_str).map(|note| format!(" ({note})")).unwrap_or_default();
+    let note = write.get("note").and_then(Js::as_str).map(|note| format!(" ({})", cut_json(note.to_string(), cut))).unwrap_or_default();
     format!("{action} {} {record_type}{record_id}{rehearsed}{values}{note}", get("adapter").unwrap_or_default())
 }
 

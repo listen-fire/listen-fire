@@ -1061,7 +1061,7 @@ fn write_summary(record: &Hv) -> Js {
     // What the engine says of how the write was decided (a judge that could
     // not be asked, so the record was created rather than merged).
     if let Some(note) = record.get("note").and_then(Hv::as_str) {
-        summary.insert("note".into(), Js::str(note));
+        summary.insert("note".into(), Js::str(&crate::returned::written_text(note, WRITTEN_VALUES_BYTES)));
     }
     Js::Obj(summary)
 }
@@ -1496,7 +1496,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
         "llm.transforms.invoke" => invoke_plugin(host, args).await?,
         "llm.transforms.answer" => kept_answer(host, args).await?,
         #[cfg(not(feature = "anthropic"))]
-        "llm.extractCall.call" | "llm.arbitrateEntities" => {
+        "llm.extractCall.call" => {
             Err(failure(format!("{label}: this listen-fire was built without the `anthropic` feature, so its models slot is empty and it cannot call a model (install the full listen-fire)")))
         }
         #[cfg(feature = "anthropic")]
@@ -1513,18 +1513,14 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
         // The engine asks with its values on the wire and reads the answer as
         // plain JSON, as every host answers it (movement_engine's
         // `host::llm::arbitrate_entities`, `embed::serve`); a judge module
-        // is handed plain data (docs/contracts/judge-slot.md).
-        #[cfg(feature = "anthropic")]
+        // is handed plain data (docs/contracts/judge-slot.md). Asking a
+        // judge module, or declining, needs no model client, so a light
+        // build serves it too.
         "llm.arbitrateEntities" => {
             let question = judge_question(&mut host.wire.borrow_mut(), args)?;
-            match crate::llm_calls::serve(label, &question, host.adapters.externals().credentials, Some(&host.run_id)).await {
-                Ok(answer) => {
-                    host.charge(answer.get("cost"));
-                    Ok(Some(json_of_js(&answer)))
-                }
-                Err(crate::llm_calls::Failed::Fault(message)) => return Err(Fault(message)),
-                Err(crate::llm_calls::Failed::Run(message)) => Err(failure(message)),
-            }
+            let answer = crate::remote_slots::judged(&js_of_json(&question)).await;
+            host.charge(answer.get("cost"));
+            Ok(Some(json_of_js(&answer)))
         }
         "runs.fire" => {
             const LABEL: &str = "runs.fire";
@@ -1555,7 +1551,6 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
 /// The judge's question as a judge module reads it: the request with the
 /// values the engine wrote on the wire (`asserted`, `candidates`,
 /// `constraints`) as plain data.
-#[cfg(feature = "anthropic")]
 fn judge_question(wire: &mut Wire, args: &Json) -> Result<Json, Fault> {
     let Json::Object(mut question) = args.clone() else { return Err(Fault("llm.arbitrateEntities args are an object".into())) };
     for key in ["asserted", "candidates", "constraints"] {
@@ -1919,7 +1914,6 @@ mod tests {
 
     /// The engine asks the judge with its values on the wire; a judge module
     /// reads plain data, and the engine reads the answer as plain JSON.
-    #[cfg(feature = "anthropic")]
     #[test]
     fn the_judge_is_asked_in_plain_data_as_the_engine_wrote_it() {
         use movement_engine::host::llm::{Arbitration, arbitrate_entities};
