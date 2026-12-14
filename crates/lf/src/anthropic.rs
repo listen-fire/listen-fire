@@ -793,6 +793,42 @@ pub mod tests {
         assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
+    #[tokio::test]
+    async fn a_stream_whose_stop_reason_is_null_or_whose_message_delta_is_missing_is_a_cut_stream() {
+        let whole = stream_of(&[("text", "half a reply")], "end_turn", (1, 1));
+        let null_reason = whole.replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":null");
+        assert_ne!(null_reason, whole);
+        let no_delta = format!("{}{}", &whole[..whole.find("event: message_delta").unwrap()], &whole[whole.find("event: message_stop").unwrap()..]);
+        for (what, cut) in [("a null stop reason", null_reason), ("a message_stop with no message_delta", no_delta)] {
+            let (url, seen) = fake_anthropic(vec![Scripted::Stream(cut.clone()), Scripted::Stream(stream_of(&[("text", "ok")], "end_turn", (1, 1)))]).await;
+            let reply = quick(url).chat_detailed(&options(None, "claude-sonnet-5"), &|| true).await.unwrap();
+            assert_eq!((reply.text.as_str(), seen.lock().unwrap().len()), ("ok", 2), "{what}");
+
+            let (url, seen) = fake_anthropic(vec![Scripted::Stream(cut)]).await;
+            let failed = quick(url).chat_detailed(&options(None, "claude-sonnet-5"), &|| true).await;
+            assert_eq!(failed, Err(ChatError::Failed(STREAM_CUT.into())), "{what}");
+            assert_eq!(seen.lock().unwrap().len(), 4, "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_in_the_second_turn_keeps_the_first_turn_and_retries_only_the_cut_one() {
+        let second = stream_of(&[("text", "1")], "end_turn", (1, 1));
+        let cut = second[..second.find("event: message_delta").unwrap()].to_string();
+        let (url, seen) = fake_anthropic(vec![
+            Scripted::Stream(stream_of(&[("text", "{\"a\":")], "max_tokens", (10, 100))),
+            Scripted::Stream(cut),
+            Scripted::Stream(stream_of(&[("text", "1}")], "end_turn", (30, 2))),
+        ])
+        .await;
+        let reply = quick(url).chat_detailed(&options(None, "claude-sonnet-5"), &|| true).await.unwrap();
+        assert_eq!((reply.text.as_str(), reply.continuations, reply.truncated), ("{\"a\":1}", 1, false));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[1].0["messages"], seen[2].0["messages"], "the retry asks the continuation again, without the cut turn's text");
+        assert_eq!(seen[2].0["messages"][1], json!({ "role": "assistant", "content": "{\"a\":" }));
+    }
+
     /// Reaches the real provider over TLS with a key that cannot be valid: the
     /// provider's 401 proves the handshake and the request. Run by hand
     /// (`cargo test -p listen-fire https -- --ignored`); it needs the network.

@@ -200,6 +200,37 @@ test('a stream that ends before its stop reason is a connection error: retried, 
   expect(always.seen.length).toBe(behaviour.retry.attempts);
 });
 
+test('a stream whose stop reason is null, or that has no message_delta, is a cut stream', async () => {
+  const whole = streamOf([['text', 'half a reply']], 'end_turn', { input: 1, output: 1 });
+  const nullReason = whole.replace('"stop_reason":"end_turn"', '"stop_reason":null');
+  expect(nullReason).not.toBe(whole);
+  const noDelta = whole.slice(0, whole.indexOf('event: message_delta')) + whole.slice(whole.indexOf('event: message_stop'));
+  for (const stream of [nullReason, noDelta]) {
+    const cut: Scripted = { stream };
+    const retried = await fake([cut, ok()]);
+    expect((await chatDetailed(options(), transportTo(retried.url))).text).toBe('ok');
+    expect(retried.seen.length).toBe(2);
+
+    const always = await fake([cut]);
+    expect(await failure(chatDetailed(options(), transportTo(always.url)))).toBe("the model stream ended before the reply's stop reason");
+    expect(always.seen.length).toBe(behaviour.retry.attempts);
+  }
+});
+
+test('a stream cut in the second turn of a continued reply keeps the first turn and retries only the cut one', async () => {
+  const second = streamOf([['text', '1']], 'end_turn', { input: 1, output: 1 });
+  const api = await fake([
+    { stream: streamOf([['text', '{"a":']], 'max_tokens', { input: 10, output: 100 }) },
+    { stream: second.slice(0, second.indexOf('event: message_delta')) },
+    { stream: streamOf([['text', '1}']], 'end_turn', { input: 30, output: 2 }) },
+  ]);
+  const reply = await chatDetailed(options(), transportTo(api.url));
+  expect([reply.text, reply.continuations, reply.truncated]).toEqual(['{"a":1}', 1, false]);
+  expect(api.seen.length).toBe(3);
+  expect(api.seen[2].body).toEqual(api.seen[1].body);
+  expect(api.seen[2].body).toMatchObject({ messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: '{"a":' }, { role: 'user', content: 'Continue exactly where you left off.' }] });
+});
+
 test('an endpoint that answers JSON rather than a stream is read', async () => {
   const body = JSON.stringify({ content: [{ type: 'text', text: 'whole' }], stop_reason: 'end_turn', usage: { input_tokens: 4, output_tokens: 2 } });
   const api = await fake([{ status: 200, body }]);
