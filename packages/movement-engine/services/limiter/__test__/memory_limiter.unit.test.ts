@@ -95,6 +95,15 @@ class HourLimiter extends MemoryLimiter {
   }
 }
 
+/** A limiter whose refusals name an instant a year late (LIMITER-ATTACK.md finding 8): its callers
+ *  stop asking, so it grants nothing after its first refusal. */
+class YearLimiter extends MemoryLimiter {
+  override async acquire(request: LimitRequest): Promise<LimitGrant> {
+    const grant = await super.acquire(request);
+    return grant.granted ? grant : { granted: false, retryAt: new Date(Date.parse(grant.retryAt) + 365 * 86_400_000).toISOString() };
+  }
+}
+
 /** A limiter that takes a bucket after a hold as it stood at its last grant, at most one token, from the hold's end:
  *  the rule the cap replaced. It keeps rate limits and holds only. */
 class AnchoredLimiter implements Limiter {
@@ -465,12 +474,17 @@ describe('MemoryLimiter', () => {
 
   it('fails the ten window case for a limiter that grants its bucket and then refuses for ever', async () => {
     const run = contractCase(TEN_WINDOWS);
-    await expect(inVirtualTime(() => run(new StalledLimiter({ random: () => 0 })))).rejects.toThrow(/more than one short of the bucket plus the refill/);
+    await expect(inVirtualTime(() => run(new StalledLimiter({ random: () => 0 })))).rejects.toThrow(/more than two short of the bucket plus the refill to the case's end/);
+  });
+
+  it('fails the ten window case for a limiter whose refusals name an instant a year on, so its callers stop asking', async () => {
+    const run = contractCase(TEN_WINDOWS);
+    await expect(inVirtualTime(() => run(new YearLimiter({ random: () => 0 })))).rejects.toThrow(/short of the bucket plus the refill/);
   });
 
   it('fails the ten window case for a limiter at half the rate', async () => {
     const run = contractCase(TEN_WINDOWS);
-    await expect(inVirtualTime(() => run(new HalfRateLimiter({ random: () => 0 })))).rejects.toThrow(/more than one short of the bucket plus the refill/);
+    await expect(inVirtualTime(() => run(new HalfRateLimiter({ random: () => 0 })))).rejects.toThrow(/more than two short of the bucket plus the refill to the case's end/);
   });
 
   it('fails the case of a rate and a concurrency part for a limiter whose refusal names an hour on', async () => {
