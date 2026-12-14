@@ -86,8 +86,38 @@ fn lending_of(step: &Value, store: &Arc<Memory>) -> Lending {
     }
 }
 
+const CASE_KEYS: &[&str] = &["name", "deadlineMs", "steps"];
+const STEP_KEYS: &[&str] = &["method", "params", "lent", "stateId", "expect"];
+const EXPECT_KEYS: &[&str] = &["texts", "error", "timedOut", "log", "afterMs"];
+
+fn only_known(value: &Value, known: &[&str], of: &str) -> Result<(), String> {
+    let Some(object) = value.as_object() else { return Err(format!("{of} is not an object")) };
+    match object.keys().find(|key| !known.contains(&key.as_str())) {
+        Some(key) => Err(format!("{of} has a field {key:?}, which this runner does not know")),
+        None => Ok(()),
+    }
+}
+
+/// A misspelled field would be read as absent and the check it names skipped, so a case that names one is an error.
+fn checked_case(case: &Value) -> Result<(), String> {
+    only_known(case, CASE_KEYS, "the case")?;
+    for step in case["steps"].as_array().ok_or("the case has no steps")? {
+        only_known(step, STEP_KEYS, "a step")?;
+        only_known(&step["expect"], EXPECT_KEYS, "a step's expect")?;
+    }
+    Ok(())
+}
+
+struct Step<'a> {
+    module: &'a ComponentModule,
+    step: &'a Value,
+    store: &'a Arc<Memory>,
+    logs: &'a mut Vec<String>,
+}
+
 /// What a case's step found that its file did not say, or nothing.
-async fn step_of(module: &ComponentModule, step: &Value, store: &Arc<Memory>, logs: &mut Vec<String>) -> Result<(), String> {
+async fn step_of(running: Step<'_>) -> Result<(), String> {
+    let Step { module, step, store, logs } = running;
     let envelope = json!({ "protocolVersion": "2", "method": step["method"], "cacheScopeId": "c", "params": step["params"] }).to_string();
     let calling = Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending: lending_of(step, store) };
     let asked = module.call_with(calling).await;
@@ -135,6 +165,10 @@ fn every_case_in_the_shared_file_answers_as_it_says() {
     let failures = tokio::task::LocalSet::new().block_on(&runtime, async {
         let mut failures = Vec::new();
         for case in &cases {
+            if let Err(why) = checked_case(case) {
+                failures.push(format!("{}: {why}", case["name"]));
+                continue;
+            }
             let mut loading = Loading::new(Reaches::default());
             if let Some(deadline) = case["deadlineMs"].as_u64() {
                 loading.call_deadline = Duration::from_millis(deadline);
@@ -142,7 +176,7 @@ fn every_case_in_the_shared_file_answers_as_it_says() {
             let module = ComponentModule::load(&wasm, loading).unwrap();
             let (store, mut logs) = (Arc::new(Memory::default()), Vec::new());
             for step in case["steps"].as_array().unwrap() {
-                if let Err(why) = step_of(&module, step, &store, &mut logs).await {
+                if let Err(why) = step_of(Step { module: &module, step, store: &store, logs: &mut logs }).await {
                     failures.push(format!("{}: {}: {why}", case["name"], step["method"]));
                     break;
                 }
@@ -152,4 +186,18 @@ fn every_case_in_the_shared_file_answers_as_it_says() {
         failures
     });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_case_with_a_field_the_runner_does_not_know_is_an_error() {
+    let step = |extra: Value| {
+        let mut step = json!({ "method": "getRelated", "params": {}, "lent": "readWrite", "stateId": "s1", "expect": {} });
+        step.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        step
+    };
+    let case = |step: Value| json!({ "name": "n", "steps": [step] });
+    assert_eq!(checked_case(&case(step(json!({})))), Ok(()));
+    assert!(checked_case(&json!({ "name": "n", "deadlineMS": 1, "steps": [] })).unwrap_err().contains("deadlineMS"));
+    assert!(checked_case(&case(step(json!({ "stateid": "s1" })))).unwrap_err().contains("stateid"));
+    assert!(checked_case(&case(step(json!({ "expect": { "text": ["a"] } })))).unwrap_err().contains("text"));
 }

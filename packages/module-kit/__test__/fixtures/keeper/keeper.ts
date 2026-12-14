@@ -43,14 +43,21 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
       // A swap of an absent key: the value's size is what the host checks.
       await ctx.kv.compareAndSet('swap', undefined, 'x'.repeat(count));
       return;
+    case 'cas': {
+      // A swap whose expected value is present and differs: it answers false and the stored value stays.
+      await ctx.kv.set('cas', 'first');
+      const swapped = await ctx.kv.compareAndSet('cas', 'other', 'second');
+      await ctx.kv.set('note/cas', `swapped=${swapped} stored=${String(await ctx.kv.get('cas'))}`);
+      return;
+    }
     case 'many':
       for (let at = 0; at < count; at++) await ctx.kv.set(`many/${at}`, at);
       return;
     case 'late':
-      // The write starts after the host's limit on the call and the answer after the write, so the call is the one that timed out, and the write is made with a handle the host has closed.
+      // The write starts after the host's limit on the call and the answer after the write, so the call is the one that timed out, and the write is made with a handle the host has closed. It goes where `getRelated` lists, so a write that landed would show.
       await new Promise<void>((answered) => {
         setTimeout(async () => {
-          const result = await ctx.kv.set('late', true).then(
+          const result = await ctx.kv.set('note/late', true).then(
             () => 'ok',
             (error: unknown) => said(error),
           );

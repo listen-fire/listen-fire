@@ -267,6 +267,22 @@
         "params": {
           "recordType": "Note",
           "fields": {
+            "Text": "many:1000"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
             "Text": "many:1001"
           },
           "mutationContext": {
@@ -326,6 +342,73 @@
           "texts": [
             "reads=1"
           ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a compareAndSet whose expected value is present and differs answers false and leaves the stored value",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "cas:1"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "texts": [
+            "swapped=false stored=first",
+            "reads=1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "a compareAndSet write under a read lending is refused with the lender's text for its method",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "swap:1"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "read",
+        "stateId": "s1",
+        "expect": {
+          "error": "module state is read only in a \"createRecord\" call"
         }
       }
     ]

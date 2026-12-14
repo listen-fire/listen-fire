@@ -9,16 +9,18 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { META_RECORD_TYPE, makeStablePosition } from 'engine-contracts';
-import type { GetRelatedInput, SourcePosition } from 'engine-contracts';
+import type { GetRelatedInput, PluginDeclaration, SourcePosition } from 'engine-contracts';
 
 import { loadComponent, loadComponentModule, refusedUpdateFields, updateLands } from '../component_host';
 import type { LoadedComponent } from '../component_host';
 import * as stateHost from '../component_state_host';
 import type { CredentialFields, ModuleCredential, ModuleLog } from '../define';
-import type { AdapterModuleDefinition } from '../define';
-import { adapterInProcess, refusingFiles, refusingKv } from '../in_process';
+import { defineModule } from '../define';
+import type { AdapterModuleDefinition, ModuleContext, ModuleCreation } from '../define';
+import { adapterInProcess, pluginsInProcess, refusingFiles, refusingKv } from '../in_process';
 import { memoryModuleState } from '../module_state';
 import type { ModuleStateStore } from '../module_state';
+import * as stateLending from '../state_lending';
 import { inCallOrigin } from '../state_lending';
 import type { Lending } from '../state_lending';
 
@@ -304,6 +306,20 @@ describe('the origin of a call is read where the adapter method starts', () => {
     expect(second?.state.kind).toBe('readWrite');
   });
 
+  // Read a second time, after the first try has waited, the origin could be lost to the shared loop the component resumes on.
+  it('reads the origin once for a call, and once for a call retried after a refresh', async () => {
+    const credential = refreshing();
+    const { adapter, options } = await adapterOver({ credential });
+    const origin = jest.spyOn(stateLending, 'currentCallOrigin');
+    await inCallOrigin(RUN, () => adapter.getRelated(notes));
+    expect(origin).toHaveBeenCalledTimes(1);
+    origin.mockClear();
+    const call = jest.spyOn(await loadComponent(keeperWasm, options), 'call').mockResolvedValueOnce(unauthorized).mockResolvedValueOnce(answering({}));
+    await inCallOrigin(RUN, () => adapter.getRelated(notes));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(origin).toHaveBeenCalledTimes(1);
+  });
+
   it('still refuses a call with no origin, naming its method, on the retry too', async () => {
     const credential = refreshing();
     const { adapter, options } = await adapterOver({ credential });
@@ -337,6 +353,13 @@ describe('a page asked for later is lent by where it is asked for', () => {
     await expect(pages.next()).rejects.toThrow('this host did not say where the "iterateRelatedPage" call is made, so it lends no module state');
     expect(await inCallOrigin(RUN, () => pages.next())).toEqual({ done: true, value: undefined });
     expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('began inside a run, a later page asked for inside an arrival is refused state, never lent the run\'s', async () => {
+    const { pages, call } = await iterating();
+    await inCallOrigin(RUN, () => pages.next());
+    await expect(inCallOrigin({ kind: 'arrival' }, () => pages.next())).rejects.toThrow('module state is not lent while an arrival is judged');
+    expect(lentTo(call).map(described)).toEqual(['readWrite run=r1', 'module state is not lent while an arrival is judged']);
   });
 
   it('began inside one run, a later page asked for inside another is lent by the other', async () => {
@@ -388,5 +411,39 @@ describe('the store is handed only to a definition that keeps state', () => {
 
   it('a definition without one is handed none', async () => {
     expect((await created(undefined)).creation).toEqual({});
+  });
+
+  describe('on the plugin path', () => {
+    const SEEN: PluginDeclaration = {
+      priced: false,
+      signature: { name: 'seen', description: 'Nothing.', params: [], dataDependency: 'none', additions: {}, effects: {}, output: { kind: 'value', type: { kind: 'string' }, description: 'Nothing.' } },
+    };
+
+    function plugin() {
+      const create = jest.fn((_ctx: ModuleContext, _creation?: ModuleCreation) => ({ invokePlugin: async () => ({ text: 'done' }) }));
+      return { create, definition: defineModule({ kind: 'plugin', name: '@acme/seen', credentials: [], plugins: [SEEN], create }) };
+    }
+
+    const hosted = () => ({
+      tenant: TENANT,
+      credential: credentialOver(new Map()),
+      log: keptLog(),
+      files: refusingFiles('no files here'),
+      kv: refusingKv('no kv here'),
+      validateResults: true,
+      moduleState: memoryModuleState(),
+    });
+
+    it('a plugin definition is handed none, though its host has a store', () => {
+      const { create, definition } = plugin();
+      pluginsInProcess(definition, hosted());
+      expect(create.mock.calls[0]?.[1]).toEqual({});
+    });
+
+    it('a plugin definition that names a package is handed none too', () => {
+      const { create, definition } = plugin();
+      pluginsInProcess(Object.assign(definition, { statePackage: MODULE }), hosted());
+      expect(create.mock.calls[0]?.[1]).toEqual({});
+    });
   });
 });

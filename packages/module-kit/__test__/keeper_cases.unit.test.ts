@@ -25,19 +25,10 @@ const MODULE = '@lf/keeper';
 const REPO = path.resolve(__dirname, '../../..');
 
 const Lent = z.union([z.literal('readWrite'), z.literal('read'), z.object({ refused: z.string() })]);
-const Case = z.object({
-  name: z.string(),
-  deadlineMs: z.number().optional(),
-  steps: z.array(
-    z.object({
-      method: z.string(),
-      params: z.unknown(),
-      lent: Lent,
-      stateId: z.string(),
-      expect: z.object({ texts: z.array(z.string()).optional(), error: z.string().optional(), timedOut: z.literal(true).optional(), log: z.string().optional(), afterMs: z.number().optional() }),
-    }),
-  ),
-});
+// Strict: a misspelled field would be read as absent and the check it names skipped.
+const Expect = z.strictObject({ texts: z.array(z.string()).optional(), error: z.string().optional(), timedOut: z.literal(true).optional(), log: z.string().optional(), afterMs: z.number().optional() });
+const Step = z.strictObject({ method: z.string(), params: z.unknown(), lent: Lent, stateId: z.string(), expect: Expect });
+const Case = z.strictObject({ name: z.string(), deadlineMs: z.number().optional(), steps: z.array(Step) });
 const cases = z.array(Case).parse(JSON.parse(readFileSync(path.join(__dirname, 'fixtures/keeper/cases.json'), 'utf8')));
 
 const quiet = () => undefined;
@@ -100,5 +91,16 @@ describe.each(cases)('$name', (kase) => {
       if (step.expect.afterMs !== undefined) await new Promise((done) => setTimeout(done, step.expect.afterMs));
       if (step.expect.log !== undefined) expect(log.lines).toContain(step.expect.log);
     }
+  });
+});
+
+describe('a case with a field the runner does not know', () => {
+  const step = { method: 'getRelated', params: {}, lent: 'readWrite', stateId: 's1', expect: {} };
+
+  it('is an error, in the case, in a step and in its expect', () => {
+    expect(Case.safeParse({ name: 'n', steps: [step] }).success).toBe(true);
+    expect(Case.safeParse({ name: 'n', deadlineMS: 1, steps: [] }).success).toBe(false);
+    expect(Case.safeParse({ name: 'n', steps: [{ ...step, stateid: 's1' }] }).success).toBe(false);
+    expect(Case.safeParse({ name: 'n', steps: [{ ...step, expect: { text: ['a'] } }] }).success).toBe(false);
   });
 });
