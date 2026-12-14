@@ -1,0 +1,12 @@
+{
+  "name": "@lf/postgres-limiter-module",
+  "private": true,
+  "version": "0.1.0",
+  "lf": {
+    "name": "@lf/postgres",
+    "role": "limiter",
+    "component": "limiter-postgres.wasm",
+    "capabilities": ["connect"],
+    "reaches": []
+  }
+}

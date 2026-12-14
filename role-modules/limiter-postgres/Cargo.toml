@@ -1,0 +1,27 @@
+[package]
+# limiter=@lf/postgres: the limiter role kept in Postgres, as a WebAssembly
+# module. Built only by build.mjs.
+name = "lf-limiter-postgres"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+# rlib as well, so the parts that need no bindings are tested on the host target.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = { version = "0.57.1", features = ["async-spawn"] }
+tokio-postgres = { version = "0.7", default-features = false }
+tokio = { version = "1", default-features = false, features = ["io-util"] }
+futures = "0.3"
+serde_json = "1"
+getrandom = "0.3"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# Its own workspace: the repository's does not build for wasm32-wasip2.
+[workspace]
