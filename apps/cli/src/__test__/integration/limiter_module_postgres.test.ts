@@ -591,6 +591,57 @@ test("a worker stopped by SIGSTOP inside setup holds up no other worker's setup:
   }
 });
 
+// LIMITER-ATTACK.md finding 9: an operator who drops the tables under a running worker.
+test('tables dropped under a running worker: the call that meets them fails, and its next call sets them up again and is granted', { timeout: 30_000 }, async () => {
+  const { at, schema } = await limiterProject();
+  const limiter = await oneBridge(at);
+  const request = ask([{ key: key('dropped'), calls: 600, perMs: 60_000 }]);
+  assert.ok((await limiter.acquire(request)).granted);
+  psql(`drop schema "${schema}" cascade`);
+  const met = await limiter.acquire(request).then(
+    (answer) => `answered ${JSON.stringify(answer)}`,
+    (error: unknown) => messageOf(error),
+  );
+  assert.match(met, /SQLSTATE 42P01/, met);
+  const after = await limiter.acquire(request).then(
+    (answer) => JSON.stringify(answer),
+    (error: unknown) => messageOf(error),
+  );
+  console.log(`finding 9, dropped: ${met}; then ${after}`);
+  assert.match(after, /"granted":true/, after);
+  assert.equal(one(`select to_regclass('"${schema}".limits') is not null and to_regclass('"${schema}".throttles') is not null`), 't');
+});
+
+const NOT_OURS = (table: string) => new RegExp(`the schema's ${table} is not this module's table: name another schema in the schema setting, or drop that ${table}`);
+
+test("connect on a schema whose limits table has other columns is refused, naming the table, and so is a worker's next call after a column of it is dropped", { timeout: 60_000 }, async () => {
+  const schema = freshSchema();
+  psql(`create schema "${schema}"; create table "${schema}".limits (key text primary key, n integer); create table "${schema}".throttles (key text primary key, until_at double precision not null);`);
+  const foreign = await postgresLimiterProject(URL_GIVEN, { schema, cacheDir: CACHE, connect: false });
+  projects.push(foreign);
+  const refused = await foreign.run('connect', 'limiter=@lf/postgres', '--yes', '--setting', `url=${URL_GIVEN}`, '--setting', `schema=${schema}`);
+  console.log(`finding 9, another shape: connect exit ${refused.code}: ${refused.out.trim()}`);
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.match(refused.out, NOT_OURS('limits'));
+
+  const { at, schema: running } = await limiterProject();
+  const limiter = await oneBridge(at);
+  const request = ask([{ key: key('column'), calls: 600, perMs: 60_000 }]);
+  assert.ok((await limiter.acquire(request)).granted);
+  psql(`alter table "${running}".limits drop column held`);
+  const met = await limiter.acquire(request).then(
+    (answer) => `answered ${JSON.stringify(answer)}`,
+    (error: unknown) => messageOf(error),
+  );
+  assert.match(met, /SQLSTATE 42703/, met);
+  const next = await limiter.acquire(request).then(
+    (answer) => `answered ${JSON.stringify(answer)}`,
+    (error: unknown) => messageOf(error),
+  );
+  console.log(`finding 9, a column dropped: ${met}; then ${next}`);
+  assert.match(next, NOT_OURS('limits'));
+});
+
 test('case 5: a throttle committed while acquires queue behind a held row is seen by every one of them', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS + 1);
   const throttler = nth(limiters, CALLERS);

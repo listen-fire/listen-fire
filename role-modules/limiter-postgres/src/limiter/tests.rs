@@ -41,7 +41,7 @@ fn setup_file_statements() -> Vec<String> {
     statements.iter().map(|statement| statement.trim()).filter(|statement| !statement.is_empty()).map(str::to_string).collect()
 }
 
-const SETUP_IN_ORDER: [&str; 5] = [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT, READY, SET_UP, READY];
+const SETUP_IN_ORDER: [&str; 5] = [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT, TABLES, SET_UP, TABLES];
 
 #[test]
 fn acquire_is_acquire_sql_word_for_word() {
@@ -655,25 +655,30 @@ fn an_acquire_answered_with_no_row_two_rows_or_a_null_it_reads_is_an_error_never
 
 // ── setup, as the server sees it ─────────────────────────────────────────────
 
+/// A table the catalog check finds: its name, whether it is a table, and its columns.
+type Found = (&'static str, bool, &'static str);
+const OURS: [Found; 2] = [("limits", true, LIMITS_COLUMNS), ("throttles", true, THROTTLES_COLUMNS)];
+const NONE: [Found; 0] = [];
+
 /// What `session_settings` then `setup` send: the server answers each check with the next of
-/// `ready`, and setup's one statement as done, or refused with the SQLSTATE `set_up` gives.
-fn setup_played(ready: &[bool], set_up: Option<&str>) -> (Result<(), Refused>, Vec<Seen>) {
+/// `checks`, and setup's one statement as done, or refused with the SQLSTATE `set_up` gives.
+fn setup_played(checks: &[&[Found]], set_up: Option<&str>) -> (Result<(), Refused>, Vec<Seen>) {
     let tables = tables();
     played(
         async |server| {
             let mut seen = Vec::new();
-            let mut ready = ready.iter();
-            let mut checks = 0;
+            let mut checks = checks.iter().enumerate();
             loop {
                 let sent = statement(server).await;
                 let text = sent.text().to_string();
                 seen.push(sent);
-                if text == tables.sql(READY) {
-                    let answer = *ready.next().expect("a check the test gave no answer for");
-                    answer_in(server, &[("ready", Type::BOOL)], Some(vec![Some(vec![u8::from(answer)])]), "SELECT 1", b"I").await;
-                    checks += 1;
-                    // Setup ends at a check that finds the tables, or at its second.
-                    if answer || checks == 2 {
+                if text == TABLES {
+                    let (i, found) = checks.next().expect("a check the test gave no answer for");
+                    let rows = found.iter().map(|(name, is_table, columns)| vec![Some(name.as_bytes().to_vec()), Some(vec![u8::from(*is_table)]), Some(columns.as_bytes().to_vec())]).collect();
+                    let columns = [("name", Type::TEXT), ("is_table", Type::BOOL), ("columns", Type::TEXT)];
+                    answer_rows(server, &columns, rows, &format!("SELECT {}", found.len()), b"I").await;
+                    // Setup ends at a check that finds both tables ours, or one not ours, or at its second.
+                    if *found == OURS || found.iter().any(|table| !OURS.contains(table)) || i == 1 {
                         return seen;
                     }
                 } else if text == tables.sql(SET_UP) {
@@ -698,19 +703,19 @@ fn setup_played(ready: &[bool], set_up: Option<&str>) -> (Result<(), Refused>, V
 
 #[test]
 fn a_fresh_schema_is_set_up_by_the_trials_setup_sql_in_its_order() {
-    let (answer, seen) = setup_played(&[false, true], None);
+    let (answer, seen) = setup_played(&[&NONE, &OURS], None);
     answer.unwrap();
     let tables = tables();
     assert_eq!(seen.iter().map(Seen::text).collect::<Vec<_>>(), setup_file_statements().iter().map(|s| tables.sql(s)).collect::<Vec<_>>());
     assert_eq!(seen[3], Seen::Simple(tables.sql(SET_UP)), "the DDL is one statement, sent as a simple query");
-    assert_eq!(seen[2], Seen::Typed(tables.sql(READY), Vec::new()));
+    assert_eq!(seen[2], Seen::Typed(TABLES.into(), vec![Type::TEXT.oid()]));
 }
 
 /// LIMITER-ATTACK.md finding 4: a transaction of several statements left a client stopped between
 /// two of them holding the setup lock for as long as it stayed stopped.
 #[test]
 fn setup_sends_no_transaction_of_its_own_so_no_round_trip_to_the_client_falls_inside_one() {
-    let (answer, seen) = setup_played(&[false, true], None);
+    let (answer, seen) = setup_played(&[&NONE, &OURS], None);
     answer.unwrap();
     for sent in &seen {
         let text = sent.text().to_lowercase();
@@ -723,20 +728,20 @@ fn setup_sends_no_transaction_of_its_own_so_no_round_trip_to_the_client_falls_in
 
 #[test]
 fn a_schema_already_set_up_runs_no_ddl_and_takes_no_lock() {
-    let (answer, seen) = setup_played(&[true], None);
+    let (answer, seen) = setup_played(&[&OURS], None);
     answer.unwrap();
-    assert_eq!(seen.iter().map(Seen::text).collect::<Vec<_>>(), [SET_STATEMENT_TIMEOUT.to_string(), SET_LOCK_TIMEOUT.to_string(), tables().sql(READY)]);
+    assert_eq!(seen.iter().map(Seen::text).collect::<Vec<_>>(), [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT, TABLES]);
 }
 
 #[test]
 fn a_wait_for_another_workers_setup_that_runs_out_names_setup_and_quotes_nothing_the_server_said() {
-    let (answer, _) = setup_played(&[false], Some("55P03"));
+    let (answer, _) = setup_played(&[&NONE], Some("55P03"));
     let refused = answer.unwrap_err();
     assert_eq!(
         (refused.code, refused.message.as_str()),
         ("module_error", "setting the schema up: another worker was setting it up, and held it past this module's 9 s wait for it (SQLSTATE 55P03)")
     );
-    let (answer, _) = setup_played(&[false], Some("57014"));
+    let (answer, _) = setup_played(&[&NONE], Some("57014"));
     let refused = answer.unwrap_err();
     assert_eq!(refused.message, "setting the schema up: the database refused a statement: the statement ran past this module's 10 s limit, or was cancelled (SQLSTATE 57014)");
     assert_eq!(quotes_the_server(&refused.message), None);
@@ -744,9 +749,67 @@ fn a_wait_for_another_workers_setup_that_runs_out_names_setup_and_quotes_nothing
 
 #[test]
 fn tables_still_missing_after_setup_are_an_error() {
-    let (answer, _) = setup_played(&[false, false], None);
+    let (answer, _) = setup_played(&[&NONE, &OURS[..1]], None);
     let refused = answer.unwrap_err();
     assert_eq!((refused.code, refused.message.as_str()), ("module_error", "setting the schema up: its tables limits and throttles are not both there after this module created them"));
+}
+
+/// LIMITER-ATTACK.md finding 9: a schema holding a table of either name with other columns, or a
+/// view of that name, was answered as set up, and every call then failed.
+#[test]
+fn a_table_of_either_name_that_is_not_this_modules_is_refused_by_name_before_any_ddl() {
+    let other = [("limits", true, "key text, n integer"), ("throttles", true, THROTTLES_COLUMNS)];
+    let view = [("throttles", false, THROTTLES_COLUMNS)];
+    let dropped = [("limits", true, "key text, tokens double precision, at double precision, bucket double precision, bucket_seen double precision, rate double precision, rate_seen double precision"), OURS[1]];
+    for (found, name) in [(&other[..], "limits"), (&view[..], "throttles"), (&dropped[..], "limits")] {
+        let (answer, seen) = setup_played(&[found], None);
+        let refused = answer.unwrap_err();
+        let ours = if name == "limits" { LIMITS_COLUMNS } else { THROTTLES_COLUMNS };
+        assert_eq!(
+            (refused.code, refused.message),
+            ("bad_settings", format!("the schema's {name} is not this module's table: name another schema in the schema setting, or drop that {name} (this module's has the columns {ours})")),
+            "{found:?}"
+        );
+        assert!(!seen.iter().any(|sent| sent.text().starts_with("do ")), "no DDL: {found:?}");
+    }
+    // Found after setup's statement too: a table this module did not make.
+    let (answer, _) = setup_played(&[&NONE, &other], None);
+    assert_eq!(answer.unwrap_err().code, "bad_settings");
+}
+
+/// LIMITER-ATTACK.md finding 9: tables dropped under a running worker. A statement that meets a
+/// table or a column that is not there marks its refusal, so the loaded copy sets the schema up
+/// again on its next call (lib.rs); no other refusal does.
+#[test]
+fn a_statement_that_meets_a_missing_table_or_column_marks_its_refusal_to_set_up_again() {
+    for (code, marked) in [("42P01", true), ("42703", true), ("40P01", false), ("57014", false), ("55000", false)] {
+        let answer = acquire_played(0.0, async |server| {
+            statement(server).await;
+            refuses(server, code, SERVER_SAYS).await;
+        });
+        let refused = answer.unwrap_err();
+        assert_eq!((refused.code, refused.tables_changed), ("module_error", marked), "{code}");
+    }
+    let tables = tables();
+    let (released, ()) = played(
+        async |server| {
+            statement(server).await;
+            refuses(server, "42P01", SERVER_SAYS).await;
+        },
+        async |db| release(db, &tables, PERMIT).await,
+    );
+    assert!(released.unwrap_err().tables_changed);
+}
+
+#[test]
+fn the_columns_setup_checks_are_the_columns_it_creates() {
+    let set_up = SET_UP.split_whitespace().collect::<Vec<_>>().join(" ");
+    let named = |create: &str| {
+        let body = set_up.split(create).nth(1).unwrap().split(");").next().unwrap();
+        body.split(", ").map(|column| column.split_whitespace().take_while(|word| !["primary", "not", "default"].contains(word)).collect::<Vec<_>>().join(" ").replace("float8", "double precision")).collect::<Vec<_>>().join(", ")
+    };
+    assert_eq!(named("{s}.limits ("), LIMITS_COLUMNS);
+    assert_eq!(named("{s}.throttles ("), THROTTLES_COLUMNS);
 }
 
 // ── what stays from before ───────────────────────────────────────────────────

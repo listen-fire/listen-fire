@@ -33,9 +33,15 @@ pub const LOCK_TIMEOUT_MS: f64 = 500.0;
 pub const SET_STATEMENT_TIMEOUT: &str = "set statement_timeout = '10s'";
 pub const SET_LOCK_TIMEOUT: &str = "set lock_timeout = '500ms'";
 
-// Setup. The check, outside any transaction; then, only when it is false, one statement under the
-// advisory lock the Node limiter took too, and the check again.
-const READY: &str = "select to_regclass('{s}.limits') is not null and to_regclass('{s}.throttles') is not null as ready";
+// Setup. The check, outside any transaction: each of the two tables the schema holds, with its
+// columns from the catalog. Then, only when one is missing, one statement under the advisory lock
+// the Node limiter took too, and the check again. $1 is the bare schema.
+const TABLES: &str = "select c.relname::text as name, c.relkind = 'r' as is_table,
+  string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' order by a.attnum) as columns
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+where n.nspname = $1 and c.relname in ('limits', 'throttles')
+group by c.relname, c.relkind";
 // The check under the lock reads the catalog tables, as `to_regclass` and `if not exists` can
 // answer from this session's cache.
 const SET_UP: &str = "do $setup$
@@ -54,6 +60,9 @@ $setup$";
 /// How long setup waits for another worker's setup of the schema: the `9s` in SET_UP, under the
 /// 10 s statement limit, so that a wait that runs out is told apart from a statement that did.
 const SETUP_WAIT: &str = "9 s";
+/// Each table's columns as TABLES reads them, from SET_UP's `create table`.
+const LIMITS_COLUMNS: &str = "key text, tokens double precision, at double precision, bucket double precision, bucket_seen double precision, rate double precision, rate_seen double precision, held jsonb";
+const THROTTLES_COLUMNS: &str = "key text, until_at double precision";
 
 /// $1 keys, $2 buckets, $3 rates (tokens per ms), $4 concurrency, $5 cost, $6 throttle key,
 /// $7 permit, $8 hold ms, $9 each limit's window in ms; nulls for absent fields.
@@ -155,22 +164,41 @@ pub async fn session_settings(db: &Client) -> Result<(), Refused> {
 }
 
 /// Creates the tables if they are not there. Many hosts may do this at once: the advisory lock
-/// makes them take turns. Never an `alter table`, and nothing of the Node limiter's tables.
+/// makes them take turns. A table of either name that is not this module's is refused, before
+/// any DDL and after it, rather than answered as set up and failing every call
+/// (LIMITER-ATTACK.md finding 9). Never an `alter table`, and nothing of the Node limiter's tables.
 pub async fn setup(db: &Client, tables: &Tables) -> Result<(), Refused> {
-    if ready(db, tables).await? {
+    if both_ours(db, tables).await? {
         return Ok(());
     }
     db.batch_execute(&tables.sql(SET_UP)).await.map_err(|error| setup_refused(&error))?;
-    if ready(db, tables).await? {
+    if both_ours(db, tables).await? {
         return Ok(());
     }
     Err(Refused::module_error("setting the schema up: its tables limits and throttles are not both there after this module created them"))
 }
 
-async fn ready(db: &Client, tables: &Tables) -> Result<bool, Refused> {
-    let rows = query(db, &tables.sql(READY), &[]).await?;
-    let row = rows.first().ok_or_else(|| Refused::module_error("the database answered setup's check with no row"))?;
-    column(row, "ready")
+/// Whether the schema holds both tables. A table of either name that is not this module's (a
+/// view, or other columns) is refused by its name: the schema setting names the schema, so the
+/// text says which setting to change.
+async fn both_ours(db: &Client, tables: &Tables) -> Result<bool, Refused> {
+    let rows = query(db, TABLES, &[(&tables.schema, Type::TEXT)]).await?;
+    for row in &rows {
+        let name: String = column(row, "name")?;
+        let ours = match name.as_str() {
+            "limits" => LIMITS_COLUMNS,
+            "throttles" => THROTTLES_COLUMNS,
+            _ => return Err(Refused::module_error("the database answered setup's check with a table it did not ask for")),
+        };
+        let is_table: bool = column(row, "is_table")?;
+        let columns: Option<String> = column(row, "columns")?;
+        if !is_table || columns.as_deref() != Some(ours) {
+            return Err(Refused::bad_settings(format!(
+                "the schema's {name} is not this module's table: name another schema in the schema setting, or drop that {name} (this module's has the columns {ours})"
+            )));
+        }
+    }
+    Ok(rows.len() == 2)
 }
 
 /// Setup's statement refused. A wait for another worker's setup that ran out says so.

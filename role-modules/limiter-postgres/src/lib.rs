@@ -68,7 +68,7 @@ mod served {
         let (database, tables) = (&opened.database, &opened.tables);
         let params = &request.params;
         let text = |key: &str| params.get(key).and_then(Value::as_str).ok_or_else(|| Refused::bad_request(format!("{}: {key} is not a text", request.method)));
-        match method {
+        let answer = match method {
             Method::Manifest | Method::Open => Ok(Value::Null),
             Method::Acquire => {
                 let request = limiter::acquire_request(&Value::Object(params.clone()))?;
@@ -83,7 +83,11 @@ mod served {
                 let (key, for_ms) = limiter::throttle_request(&Value::Object(params.clone()))?;
                 database.with(async |db| limiter::throttle(db, tables, &key, for_ms).await).await.map(|()| Value::Null)
             }
+        };
+        if answer.as_ref().is_err_and(|refused| refused.tables_changed) {
+            OPEN.with_borrow_mut(Option::take);
         }
+        answer
     }
 
     /// The instance, open for the settings `request` carries: every method opens when the
@@ -92,7 +96,7 @@ mod served {
     async fn opened(request: &Request) -> Result<Rc<Opened>, Refused> {
         let open = OPEN.with_borrow(Option::clone);
         let Some(given) = settings::opening(&request.opening_settings())? else {
-            return open.ok_or_else(|| Refused { code: "missing_setting", message: "the url setting is not given".into(), retryable: false });
+            return open.ok_or_else(|| Refused { code: "missing_setting", message: "the url setting is not given".into(), retryable: false, tables_changed: false });
         };
         if let Some(open) = open
             && open.database.opening().given == given.given
@@ -114,6 +118,7 @@ mod served {
 use std::fmt;
 
 use serde_json::{Map, Value, json};
+use tokio_postgres::error::SqlState;
 
 /// The protocol the envelope is (adapter protocol 2): a number in the manifest, and a text in a
 /// request's envelope, as every host sends it (`PROTOCOL_VERSION` in engine-contracts and
@@ -143,25 +148,29 @@ pub struct Refused {
     pub message: String,
     /// As the Node limiter's wire said it: a refusal of the module's own is not, an error is.
     pub retryable: bool,
+    /// A statement met a table or a column that is not there (SQLSTATE 42P01, 42703): an operator
+    /// dropped or changed the tables under a running worker. Not sent: the loaded copy forgets
+    /// that it set the schema up, so its next call sets it up again (LIMITER-ATTACK.md finding 9).
+    pub tables_changed: bool,
 }
 
 impl Refused {
     pub fn bad_settings(message: impl Into<String>) -> Self {
-        Refused { code: "bad_settings", message: message.into(), retryable: false }
+        Refused { code: "bad_settings", message: message.into(), retryable: false, tables_changed: false }
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
-        Refused { code: "bad_request", message: message.into(), retryable: false }
+        Refused { code: "bad_request", message: message.into(), retryable: false, tables_changed: false }
     }
 
     /// The connection to the database failed: the client that met it is dropped, and the next
     /// call connects again.
     pub fn transport(what: impl fmt::Display) -> Self {
-        Refused { code: "transport", message: format!("the database: {what}"), retryable: true }
+        Refused { code: "transport", message: format!("the database: {what}"), retryable: true, tables_changed: false }
     }
 
     pub fn module_error(message: impl Into<String>) -> Self {
-        Refused { code: "module_error", message: message.into(), retryable: true }
+        Refused { code: "module_error", message: message.into(), retryable: true, tables_changed: false }
     }
 
     /// The driver's error, reduced to what cannot quote a setting: the kind tokio-postgres names
@@ -171,7 +180,10 @@ impl Refused {
     pub fn of_driver(error: &tokio_postgres::Error) -> Self {
         match error.as_db_error() {
             // A statement the server refused leaves the connection usable.
-            Some(_) => Refused::module_error(format!("the database refused a statement: {}", described(error))),
+            Some(db) => Refused {
+                tables_changed: [SqlState::UNDEFINED_TABLE, SqlState::UNDEFINED_COLUMN].contains(db.code()),
+                ..Refused::module_error(format!("the database refused a statement: {}", described(error)))
+            },
             None => Refused::transport(described(error)),
         }
     }
@@ -369,7 +381,7 @@ impl Request {
         let malformed = || Refused::bad_request("the request is not the protocol's envelope");
         let Ok(Value::Object(mut envelope)) = serde_json::from_str::<Value>(envelope) else { return Err(malformed()) };
         if envelope.get("protocolVersion").and_then(Value::as_str) != Some(ENVELOPE_VERSION) {
-            return Err(Refused { code: "protocol_version", message: format!("this module speaks protocol {PROTOCOL_VERSION}"), retryable: false });
+            return Err(Refused { code: "protocol_version", message: format!("this module speaks protocol {PROTOCOL_VERSION}"), retryable: false, tables_changed: false });
         }
         let mut object = |key: &str| match envelope.remove(key) {
             None | Some(Value::Null) => Ok(Map::new()),
@@ -419,7 +431,7 @@ impl Method {
 pub fn answer_text(answer: Result<Value, Refused>) -> String {
     match answer {
         Ok(result) => json!({ "ok": true, "result": result }),
-        Err(Refused { code, message, retryable }) => json!({ "ok": false, "error": { "code": code, "message": message, "retryable": retryable } }),
+        Err(Refused { code, message, retryable, .. }) => json!({ "ok": false, "error": { "code": code, "message": message, "retryable": retryable } }),
     }
     .to_string()
 }
@@ -590,7 +602,7 @@ pub(crate) mod tests {
     fn a_second_call_while_one_is_in_flight_is_answered_at_once_and_the_flag_is_let_go_however_a_call_ends() {
         let first = InFlight::take().unwrap();
         let second = InFlight::take().map(drop).unwrap_err();
-        assert_eq!(second, Refused { code: "module_error", message: ONE_CALL_AT_A_TIME.into(), retryable: true });
+        assert_eq!(second, Refused::module_error(ONE_CALL_AT_A_TIME));
         drop(first);
 
         // A call's future dropped part way drops its flag with it.

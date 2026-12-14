@@ -2,8 +2,15 @@
 set statement_timeout = '10s';
 set lock_timeout = '{lock_timeout}';
 
--- 1. The check, outside any transaction. True: setup ends here, with no DDL and no lock.
-select to_regclass('{s}.limits') is not null and to_regclass('{s}.throttles') is not null as ready;
+-- 1. The check, outside any transaction: each of the two tables the schema holds, with its columns.
+-- Both there, each with this module's columns: setup ends here, with no DDL and no lock. Either
+-- there with other columns, or not a table: refused, naming it. $1 = the bare schema.
+select c.relname::text as name, c.relkind = 'r' as is_table,
+  string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' order by a.attnum) as columns
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+where n.nspname = $1 and c.relname in ('limits', 'throttles')
+group by c.relname, c.relkind;
 
 -- 2. Only when the check is false: one statement, under the advisory lock the Node limiter takes too.
 -- One statement, so no round trip to the client falls inside its transaction: a client stopped part
@@ -24,5 +31,10 @@ begin
 end
 $setup$;
 
--- 3. The check of step 1 again: false here is an error.
-select to_regclass('{s}.limits') is not null and to_regclass('{s}.throttles') is not null as ready;
+-- 3. The check of step 1 again: a table still missing here is an error.
+select c.relname::text as name, c.relkind = 'r' as is_table,
+  string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' order by a.attnum) as columns
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+where n.nspname = $1 and c.relname in ('limits', 'throttles')
+group by c.relname, c.relkind;
