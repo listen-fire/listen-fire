@@ -1244,6 +1244,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return record === null ? undefined : stateIdIn(record.fields);
   };
 
+  const warnNotDeleted = (adapterType: string, stateId: string): void => {
+    log.warn(`the module "${shown(adapterType)}" is not registered: its kept values under state id "${shown(stateId)}" were not deleted`);
+  };
+
   /** The credential `connect` stores at `ref`, and the state it leaves behind
    *  when its id is not kept. The host makes the id, for every module (one
    *  that keeps no state today may later). A new OAuth sign in is a new
@@ -1268,9 +1272,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     for (const other of connections) {
       if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stored) return { fields, leftBehind: [] };
     }
-    if (current !== undefined && !modules.has(current.adapterType)) {
-      log.warn(`the module "${shown(current.adapterType)}" is not registered: its kept values under state id "${shown(stored)}" were not deleted`);
-    }
+    if (current !== undefined && !modules.has(current.adapterType)) warnNotDeleted(current.adapterType, stored);
     const packages = new Set([modules.get(current?.adapterType ?? '')?.statePackage, module.statePackage]);
     return { fields, leftBehind: [...packages].flatMap((statePackage) => (statePackage === undefined ? [] : [{ tenant, stateId: stored, module: statePackage }])) };
   };
@@ -1288,20 +1290,29 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const stateEndingWith = async (tenant: string, name: string): Promise<StateAt | undefined> => {
     const connections = await store.connections.list(tenant);
     const leaving = connections.find((connection) => connection.name === name);
-    const statePackage = leaving === undefined ? undefined : modules.get(leaving.adapterType)?.statePackage;
-    if (leaving?.credentialRef === undefined || statePackage === undefined) return undefined;
+    if (leaving?.credentialRef === undefined) return undefined;
+    const registered = modules.get(leaving.adapterType);
+    if (registered !== undefined && registered.statePackage === undefined) return undefined;
     const stateId = await storedStateId(leaving.credentialRef);
     if (stateId === undefined) return undefined;
     for (const other of connections) {
       if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stateId) return undefined;
     }
-    return { tenant, stateId, module: statePackage };
+    if (registered?.statePackage === undefined) {
+      warnNotDeleted(leaving.adapterType, stateId);
+      return undefined;
+    }
+    return { tenant, stateId, module: registered.statePackage };
   };
 
   const connectOrdered = async (tenant: string, { name, module, credential }: Parameters<EmbeddedHost['connect']>[1]): Promise<void> => {
     const stored: StoredConnection = { name, adapterType: module.manifest.adapterType };
     let leftBehind: StateAt[] = [];
-    if (credential !== undefined) {
+    if (credential === undefined) {
+      // A connect that drops the credential ends it, as a disconnect does; its vault record, and the id in it, stay.
+      const ending = await stateEndingWith(tenant, name);
+      if (ending !== undefined) leftBehind = [ending];
+    } else {
       if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
         throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
       }

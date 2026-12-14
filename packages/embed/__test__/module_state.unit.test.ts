@@ -122,6 +122,17 @@ function packageOf(module: AdapterModuleDefinition): string {
   return module === awaiter ? AWAITER : KEEPER;
 }
 
+/** A store object of its own over `raw`: the kit keeps one queue of writes for each store object, so a host given this has a queue of its own, as a host in another process has. */
+function processOf(raw: ModuleStateStore): ModuleStateStore {
+  return {
+    get: (at, key) => raw.get(at, key),
+    set: (at, key, value) => raw.set(at, key, value),
+    delete: (at, key) => raw.delete(at, key),
+    entries: (at, prefix, after) => raw.entries(at, prefix, after),
+    compareAndSet: (at, swap) => raw.compareAndSet(at, swap),
+  };
+}
+
 function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault; store?: EmbeddedHostStore; log?: Pick<ModuleLog, 'warn'>; builds?: { count: number } } = {}): Keeping {
   const raw = options.raw ?? memoryModuleState();
   const store = options.store ?? memoryEmbeddedHostStore();
@@ -130,7 +141,7 @@ function keeping(options: { modules?: readonly AdapterModuleDefinition[]; module
     modules: (options.modules ?? [keeper]).map((module) => ({ module, package: packageOf(module) })),
     store,
     secrets: vault,
-    moduleState: options.moduleState ?? raw,
+    moduleState: options.moduleState ?? processOf(raw),
     moduleHost: () => {
       if (options.builds !== undefined) options.builds.count += 1;
       return { log: SILENT };
@@ -1189,5 +1200,34 @@ describe('a connect that replaces a module that is no longer registered', () => 
     await later.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } });
     expect(warnings).toEqual([`the module "@lf/gone" is not registered: its kept values under state id "${oldId}" were not deleted`]);
     expect(await stateIdOf({ k: later, tenant: 'acme', name: 'k1' })).not.toBe(oldId);
+  });
+});
+
+describe('a disconnect of a connection whose module is no longer registered', () => {
+  it('says that the kept values were not deleted, naming the adapter type and state id, as a connect does', async () => {
+    const gone = keeperAs({ adapterType: '@lf/gone' });
+    const made = keeping({ modules: [gone] });
+    await made.host.connect('acme', { name: 'k1', module: gone, credential: { token: 'one' } });
+    const oldId = await stateIdOf({ k: made, tenant: 'acme', name: 'k1' });
+    const warnings: string[] = [];
+    const later = keeping({ store: made.store, vault: made.vault, raw: made.raw, log: { warn: (message) => warnings.push(message) } });
+    await later.host.disconnect('acme', 'k1');
+    expect(warnings).toEqual([`the module "@lf/gone" is not registered: its kept values under state id "${oldId}" were not deleted`]);
+    expect((await later.store.connections.list('acme')).map((connection) => connection.name)).toEqual([]);
+  });
+});
+
+describe('a connect that drops the credential', () => {
+  it("ends the credential's state then, so a disconnect after it has nothing left to miss", async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual(['reads']);
+    await k.host.connect('acme', { name: 'k1', module: keeper });
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
+    await k.host.disconnect('acme', 'k1');
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
   });
 });
