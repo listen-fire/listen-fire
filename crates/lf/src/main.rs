@@ -492,7 +492,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--kinds" => args.kinds = Some(value("--kinds")?),
             "--max-seconds" => {
                 let raw = value("--max-seconds")?;
-                args.max_seconds = Some(raw.parse().map_err(|_| format!("--max-seconds {raw}: a whole number of seconds"))?);
+                let seconds = raw.parse().map_err(|_| format!("--max-seconds {raw}: a whole number of seconds"))?;
+                // The drain's deadline is now plus these: a sum past the clock's range would panic there.
+                if std::time::Instant::now().checked_add(std::time::Duration::from_secs(seconds)).is_none() {
+                    return Err(format!("--max-seconds {raw}: more seconds than this machine's clock counts to"));
+                }
+                args.max_seconds = Some(seconds);
             }
             "--start-timeout" => {
                 let raw = value("--start-timeout")?;
@@ -980,6 +985,16 @@ mod arg_tests {
 
     fn parse(words: &[&str]) -> Result<(), String> {
         parse_args(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()).map(|_| ())
+    }
+
+    /// A flag is refused by name, never a panic: the drain's deadline is now plus these seconds.
+    #[test]
+    fn a_max_seconds_past_what_the_clock_counts_to_is_refused_by_name() {
+        assert!(parse(&["drain", "--max-seconds", "30"]).is_ok());
+        for absurd in ["18446744073709551615", "9300000000000000000"] {
+            let refused = parse(&["drain", "--max-seconds", absurd]).unwrap_err();
+            assert_eq!(refused, format!("--max-seconds {absurd}: more seconds than this machine's clock counts to"));
+        }
     }
 
     #[test]
