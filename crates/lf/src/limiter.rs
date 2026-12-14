@@ -440,8 +440,29 @@ pub struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if let Err(message) = self.limiter.release(&self.permit) {
-            eprintln!("listen-fire: the limiter did not release a permit: {message}");
+        release_dropped(self.limiter.clone(), std::mem::take(&mut self.permit), |message| eprintln!("listen-fire: the limiter did not release a permit: {message}"));
+    }
+}
+
+/// Releases `permit` for a drop, which cannot await. A limiter in this process answers at once,
+/// so it is asked here, and its waiters wake before the drop returns. Any other is handed to the
+/// runtime to send: against a silent limiter the dropping thread would otherwise stand still for
+/// the limiter's time limit. A release that fails is only logged, since the permit's place lapses
+/// at its `holdMs` anyway. With no runtime at hand, it is asked on this thread, under the
+/// limiter's own time limit; a release handed to a runtime that is shutting down may never be sent.
+pub fn release_dropped(limiter: Arc<dyn Limiter>, permit: String, failed: impl FnOnce(LimiterError) + Send + 'static) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) if limiter.released().is_none() => {
+            runtime.spawn(async move {
+                if let Err(error) = limiter.release_awaited(&permit).await {
+                    failed(error);
+                }
+            });
+        }
+        _ => {
+            if let Err(error) = limiter.release(&permit) {
+                failed(error);
+            }
         }
     }
 }

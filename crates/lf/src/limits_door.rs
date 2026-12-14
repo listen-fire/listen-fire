@@ -47,10 +47,9 @@ pub struct Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         let Some(open) = open().remove(&self.ticket) else { return };
-        for permit in &open.permits {
-            if let Err(message) = open.limiter.release(permit) {
-                eprintln!("listen-fire: the limiter did not release a permit \"{}\" left held: {message}", open.module);
-            }
+        for permit in open.permits {
+            let module = open.module.clone();
+            crate::limiter::release_dropped(open.limiter.clone(), permit, move |message| eprintln!("listen-fire: the limiter did not release a permit \"{module}\" left held: {message}"));
         }
     }
 }

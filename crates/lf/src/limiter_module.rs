@@ -378,6 +378,25 @@ pub(crate) mod tests {
         });
     }
 
+    /// A drop cannot await: a permit released from one against a silent limiter must not hold
+    /// the dropping thread for the limiter's time limit.
+    #[test]
+    fn dropping_a_permit_against_a_silent_limiter_module_returns_at_once() {
+        let (url, asked) = limiter_serving(|method| (method != "limiter.release").then(grant).map(Ok));
+        let limit = Duration::from_millis(1500);
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, limit)));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+            let held = crate::limiter::acquire(&limiter, &request).await.unwrap();
+            let dropping = std::time::Instant::now();
+            drop(held);
+            assert!(dropping.elapsed() < Duration::from_millis(200), "the drop returned after {:?}", dropping.elapsed());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        });
+        assert!(asked.lock().unwrap().iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p1")), "the release was still sent");
+    }
+
     #[test]
     fn a_throttle_past_what_an_instant_holds_is_refused_and_panics_nothing() {
         let (url, asked) = limiter_serving(|_| Some(Ok(Js::Null)));
