@@ -199,6 +199,41 @@ describe('the host alone says which state a call reaches', () => {
   });
 });
 
+describe('every call has a time limit', () => {
+  it('a call past its limit is answered so, its handle refuses the write it starts later, and the instance answers the next call', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const log = keptLog();
+    const component = await keeper({ callDeadlineMs: 1000, log });
+    const started = Date.now();
+    await expect(call(component, { op: 'late-set', key: 'late', afterMs: 1500, answerAfterMs: 2000 }, lend({ store, stateId: 's1' }))).rejects.toThrow(
+      'module "keeper" did not answer "handle" within 1s',
+    );
+    expect(Date.now() - started).toBeLessThan(1400);
+    await pause(2500 - (Date.now() - started));
+    expect(log.lines).toContain('late-set late: err:this call has ended');
+    expect(await keys(store, at('s1'))).toEqual([]);
+    expect(await call(component, { op: 'echo' }, lend({ store, stateId: 's1' }))).toBe('echo');
+  });
+
+  it('a component that keeps no state has the limit too', async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((done) => (answer = done));
+    const hanging = moduleContext({
+      tenant: TENANT,
+      credential: noCredential('no credential here'),
+      log: { debug: quiet, info: quiet, warn: quiet, error: quiet },
+      files: refusingFiles('no files here'),
+      kv: refusingKv('no kv here'),
+      validateResults: true,
+      fetch: async () => (await held, new Response('late')),
+    });
+    const hello = await loadComponent(helloWasm, { reaches: ['example.test'], callDeadlineMs: 500 });
+    await expect(hello.call(hanging, { envelope: { url: 'https://example.test/' } })).rejects.toThrow('module "hello" did not answer "handle" within 0.5s');
+    answer();
+    expect(await hello.call(ctx, { envelope: { echo: 'after' } })).toBe('after');
+  });
+});
+
 describe('handles and instances', () => {
   const original = stateHost.callScope;
 

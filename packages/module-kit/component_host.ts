@@ -59,6 +59,8 @@ export interface ComponentLoading {
   reaches?: readonly string[];
   /** What the module's package says (lf.name, lf.capabilities). Absent: it declares no capabilities. */
   declared?: { package: string; capabilities: readonly string[] };
+  /** Default 300000. */
+  callDeadlineMs?: number;
   /** Where the instance's log lines go. Default: warnings and errors to the console. */
   log?: ModuleLog;
 }
@@ -342,7 +344,7 @@ function loadingKey(source: ComponentSource, options: ComponentLoading): string 
     logId = logIds.get(log) ?? ++logsSeen;
     logIds.set(log, logId);
   }
-  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.declared ?? null, logId]);
+  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.declared ?? null, options.callDeadlineMs ?? null, logId]);
 }
 
 /**
@@ -400,6 +402,11 @@ interface Called {
 
 type Handle = (call: { tenant: string; envelope: string; lending: Lending }) => Called;
 
+type Outcome = { kind: 'answered'; answer: unknown } | { kind: 'timedOut' };
+
+/** As listen-fire's host gives each call (`Loading::call_deadline`). */
+const CALL_DEADLINE_MS = 300_000;
+
 /** The envelope as the component is handed it: never a setting the host keeps the state id in. */
 function withoutStateId(envelope: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
   const { settings } = envelope;
@@ -410,7 +417,7 @@ function withoutStateId(envelope: Readonly<Record<string, unknown>>): Readonly<R
 
 async function instantiated(source: ComponentSource, loading: ComponentLoading): Promise<LoadedComponent> {
   const { name, shown } = source;
-  const { declared, log } = loading;
+  const { declared, log, callDeadlineMs = CALL_DEADLINE_MS } = loading;
   const reaches = [...(loading.reaches ?? [])];
   const component = await transpile(source);
   const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
@@ -466,24 +473,41 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
       const envelope = JSON.stringify({ ...withoutStateId(request.envelope), [HOST_PART]: part });
       calls.running.set(id, { fetch: ctx.fetch });
       const called = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state') });
-      let answer: unknown;
-      try {
-        // No deadline: a module that never yields holds Node's main thread, as
-        // an in-process TypeScript adapter's loop would (listen-fire's host
-        // interrupts it).
-        answer = await called.answer;
-      } catch (trap) {
+      const crashed = (trap: unknown) => {
         // `handle` answers every module error as an envelope, so only a crash
         // rejects, and the instance it crashed goes with it.
         if (current === instance) current = undefined;
         ctx.log.error(`module "${name}" crashed during "${method}": ${traceOf(trap)}`);
+      };
+      // A module that never yields still holds Node's main thread past its
+      // limit, as an in-process TypeScript adapter's loop would (listen-fire's
+      // host interrupts it); one that waits is let go at its limit.
+      let timer: NodeJS.Timeout | undefined;
+      const limit = new Promise<Outcome>((done) => {
+        timer = setTimeout(() => done({ kind: 'timedOut' }), callDeadlineMs);
+      });
+      let outcome: Outcome;
+      try {
+        outcome = await Promise.race([called.answer.then((answer): Outcome => ({ kind: 'answered', answer })), limit]);
+      } catch (trap) {
+        crashed(trap);
         throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);
       } finally {
+        clearTimeout(timer);
         called.end();
         calls.running.delete(id);
       }
-      if (typeof answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
-      return answer;
+      switch (outcome.kind) {
+        case 'answered':
+          if (typeof outcome.answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
+          return outcome.answer;
+        case 'timedOut':
+          // Let go, as listen-fire's host lets a call go: the instance carries on unless the call later crashes it.
+          called.answer.catch(crashed);
+          throw new Error(`module "${name}" did not answer "${method}" within ${callDeadlineMs / 1000}s`);
+        default:
+          return outcome satisfies never;
+      }
     },
     async fetch(ctx, url) {
       let parsed: URL;
