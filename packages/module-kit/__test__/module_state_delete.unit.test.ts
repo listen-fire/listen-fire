@@ -118,3 +118,52 @@ describe('deleteState', () => {
     expect((await allEntries(raw, at('a'))).map((entry) => entry.key)).toEqual(['k3']);
   });
 });
+
+describe('deleteState when the store fails while the counts come down', () => {
+  async function neverBelow(raw: ModuleStateStore, states: StateAt[]) {
+    let tenantBytes = 0;
+    const perModule = new Map<string, number>();
+    for (const where of states) {
+      const found = await allEntries(raw, where);
+      const text = await raw.get(countsAt(), `state:${JSON.stringify([where.stateId, where.module])}`);
+      const held = text === undefined ? { keys: 0, bytes: 0 } : JSON.parse(text);
+      expect(held.keys).toBeGreaterThanOrEqual(found.length);
+      expect(held.bytes).toBeGreaterThanOrEqual(bytesOf(found));
+      perModule.set(where.module, (perModule.get(where.module) ?? 0) + bytesOf(found));
+      tenantBytes += bytesOf(found);
+    }
+    for (const [module, bytes] of perModule) expect(Number((await raw.get(countsAt(), `module:${module}`)) ?? 0)).toBeGreaterThanOrEqual(bytes);
+    expect(Number((await raw.get(countsAt(), 'tenant')) ?? 0)).toBeGreaterThanOrEqual(tenantBytes);
+  }
+
+  const failing = (raw: ModuleStateStore, where: (call: string, key: string) => boolean): ModuleStateStore => ({
+    get: (w, k) => raw.get(w, k),
+    set: (w, k, v) => raw.set(w, k, v),
+    entries: (w, p, a) => raw.entries(w, p, a),
+    delete: async (w, k) => {
+      if (where('delete', k)) throw new Error('delete failed');
+      return raw.delete(w, k);
+    },
+    compareAndSet: async (w, swap) => {
+      if (where('compareAndSet', swap.key)) throw new Error('compareAndSet failed');
+      return raw.compareAndSet(w, swap);
+    },
+  });
+
+  it.each([
+    ['the delete of the state count key', 'delete', 'state:'],
+    ['the lowering of the module count', 'compareAndSet', 'module:'],
+    ['the lowering of the tenant count', 'compareAndSet', 'tenant'],
+  ])('keeps every count at or above a recount when %s fails, and a repeat finishes', async (_label, call, keyStart) => {
+    const raw = memoryModuleState();
+    await limitedModuleState(raw).set(at('a'), 'k1', '"one"');
+    await limitedModuleState(raw).set(at('b'), 'k1', '"two"');
+    let armed = true;
+    const store = limitedModuleState(failing(raw, (c, k) => armed && c === call && k.startsWith(keyStart)));
+    await expect(store.deleteState(at('a'))).rejects.toThrow('failed');
+    await neverBelow(raw, [at('a'), at('b')]);
+    armed = false;
+    await store.deleteState(at('a'));
+    await neverBelow(raw, [at('a'), at('b')]);
+  });
+});

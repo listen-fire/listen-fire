@@ -113,6 +113,39 @@ describe('the value checks', () => {
   });
 });
 
+describe('what both hosts read the same', () => {
+  it('refuses a number that is not finite, and a lone surrogate, as not JSON', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    for (const text of ['1e999', '[1e999]', '{"a":-1e999}', '"\\ud800"', '"\\udc00"', '{"\\ud800":1}', '["\\ud83d"]', '"\ud800"']) {
+      await expect(store.set(at('a'), 'v', text)).rejects.toThrow('the value of "v" is not JSON');
+    }
+    for (const text of ['1e-999', '"\\ud83d\\ude00"', '1.7976931348623157e308', '"\u00e9"']) await store.set(at('a'), 'v', text);
+  });
+
+  it('reads a list cursor as decimal digits only', async () => {
+    const raw = memoryModuleState();
+    await raw.set(at('a'), 'k', '1');
+    for (const after of ['', '0x10', '1e1', '-1', '+1', '1.5', ' 1', '99999999999999999999']) {
+      await expect(raw.entries(at('a'), '', after)).rejects.toThrow(`"${after}" is not a cursor this module state gave`);
+    }
+    expect((await raw.entries(at('a'), '', '0')).entries).toHaveLength(1);
+  });
+
+  it('refuses the place the counts live in, as a host mistake', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    await expect(store.set(at('', ''), 'tenant', '1')).rejects.toThrow('the counts');
+    await expect(store.deleteState(at('', ''))).rejects.toThrow('the counts');
+    await store.set(at('', 'M'), 'tenant', '1');
+    await store.set(at('s', ''), 'tenant', '1');
+  });
+
+  it('gives up on a count the store never accepts', async () => {
+    const raw = memoryModuleState();
+    const store = limitedModuleState({ ...raw, get: (w, k) => raw.get(w, k), set: (w, k, v) => raw.set(w, k, v), delete: (w, k) => raw.delete(w, k), entries: (w, p, a) => raw.entries(w, p, a), compareAndSet: async () => false });
+    await expect(store.set(at('a'), 'k', '1')).rejects.toThrow('never accepted');
+  });
+});
+
 describe('the totals', () => {
   it('refuses a state past its keys, and past its bytes, with the exact text', async () => {
     const keys = limitedModuleState(memoryModuleState(), lowered({ stateKeys: 2 }));
@@ -155,63 +188,131 @@ describe('the totals', () => {
   });
 });
 
-describe('the counts equal a recount, in UTF-8 bytes', () => {
-  async function moduleAndTenantBytes(raw: ModuleStateStore) {
-    return [Number(await raw.get(countsAt(), 'module:@lf/keeper')), Number(await raw.get(countsAt(), 'tenant'))];
-  }
+async function moduleAndTenantBytes(raw: ModuleStateStore) {
+  return [Number((await raw.get(countsAt(), 'module:@lf/keeper')) ?? 0), Number((await raw.get(countsAt(), 'tenant')) ?? 0)];
+}
 
+async function check(raw: ModuleStateStore) {
+  expect(await counted(raw, at('a'))).toEqual(await recount(raw, at('a')));
+  const { bytes } = await recount(raw, at('a'));
+  expect(await moduleAndTenantBytes(raw)).toEqual([bytes, bytes]);
+}
+
+/** A count above a recount only refuses writes early; one below lets a limit be passed. */
+async function checkNeverBelow(raw: ModuleStateStore) {
+  const truth = await recount(raw, at('a'));
+  const state = await counted(raw, at('a'));
+  expect(state.keys).toBeGreaterThanOrEqual(truth.keys);
+  expect(state.bytes).toBeGreaterThanOrEqual(truth.bytes);
+  for (const held of await moduleAndTenantBytes(raw)) expect(held).toBeGreaterThanOrEqual(truth.bytes);
+}
+
+/** A store whose calls throw where `fail` says: before the call reaches `raw`, or after it did. */
+function failingStore(raw: ModuleStateStore, fail: (call: string, key: string) => 'before' | 'after' | undefined): ModuleStateStore {
+  const through = async <T>(call: string, key: string, run: () => Promise<T>): Promise<T> => {
+    const how = fail(call, key);
+    if (how === 'before') throw new Error(`${call} failed before`);
+    const answer = await run();
+    if (how === 'after') throw new Error(`${call} failed after`);
+    return answer;
+  };
+  return {
+    get: (where, key) => through('get', key, () => raw.get(where, key)),
+    set: (where, key, value) => through('set', key, () => raw.set(where, key, value)),
+    delete: (where, key) => through('delete', key, () => raw.delete(where, key)),
+    entries: (where, prefix, after) => raw.entries(where, prefix, after),
+    compareAndSet: (where, swap) => through('compareAndSet', swap.key, () => raw.compareAndSet(where, swap)),
+  };
+}
+
+describe('the counts equal a recount, in UTF-8 bytes', () => {
   it('after each kind of write', async () => {
     const raw = memoryModuleState();
     const store = limitedModuleState(raw, lowered({ stateKeys: 3 }));
-    const check = async () => {
-      expect(await counted(raw, at('a'))).toEqual(await recount(raw, at('a')));
-      const { bytes } = await recount(raw, at('a'));
-      expect(await moduleAndTenantBytes(raw)).toEqual([bytes, bytes]);
-    };
+    const check_ = () => check(raw);
     await store.set(at('a'), 'é', '"abc"');
-    await check();
+    await check_();
     await store.set(at('a'), 'é', '"abcdefgh"');
-    await check();
+    await check_();
     await store.set(at('a'), 'é', '"abcdefgh"');
-    await check();
+    await check_();
     await store.set(at('a'), 'é', '"a"');
-    await check();
+    await check_();
     await store.delete(at('a'), 'missing');
-    await check();
+    await check_();
     expect(await store.compareAndSet(at('a'), { key: 'é', expected: '"nope"', value: '"x"' })).toBe(false);
-    await check();
+    await check_();
     expect(await store.compareAndSet(at('a'), { key: 'é', expected: '"a"', value: '"xyz"' })).toBe(true);
-    await check();
+    await check_();
     await store.set(at('a'), 'b', '1');
     await store.set(at('a'), 'c', '1');
     await expect(store.set(at('a'), 'd', '1')).rejects.toThrow('would hold');
-    await check();
+    await check_();
     await store.delete(at('a'), 'b');
-    await check();
+    await check_();
   });
 
-  it('after a set the store throws on', async () => {
+  it('after a set the store throws on before it wrote, the counts stay high', async () => {
     const raw = memoryModuleState();
-    let thrown = false;
-    const flaky: ModuleStateStore = {
-      ...raw,
-      set: async (where, key, value) => {
-        if (!thrown) {
-          thrown = true;
-          throw new Error('disk full');
+    let armed = true;
+    const store = limitedModuleState(
+      failingStore(raw, (call) => {
+        if (call === 'set' && armed) {
+          armed = false;
+          return 'before';
         }
-        return raw.set(where, key, value);
-      },
-      get: (where, key) => raw.get(where, key),
-      delete: (where, key) => raw.delete(where, key),
-      entries: (where, prefix, after) => raw.entries(where, prefix, after),
-      compareAndSet: (where, swap) => raw.compareAndSet(where, swap),
-    };
-    const store = limitedModuleState(flaky);
-    await expect(store.set(at('a'), 'k', '"v"')).rejects.toThrow('disk full');
-    expect(await counted(raw, at('a'))).toEqual({ keys: 0, bytes: 0 });
+        return undefined;
+      }),
+    );
+    await expect(store.set(at('a'), 'k', '"v"')).rejects.toThrow('set failed before');
+    await checkNeverBelow(raw);
     await store.set(at('a'), 'k', '"v"');
-    expect(await counted(raw, at('a'))).toEqual(await recount(raw, at('a')));
+    await checkNeverBelow(raw);
+  });
+
+  it('after a set that wrote and then threw, the counts are not below a recount and the first error is thrown', async () => {
+    const raw = memoryModuleState();
+    let stateSwaps = 0;
+    const store = limitedModuleState(
+      failingStore(raw, (call, key) => {
+        if (call === 'set') return 'after';
+        if (call === 'compareAndSet' && key.startsWith('state:')) return ++stateSwaps === 2 ? 'before' : undefined;
+        return undefined;
+      }),
+    );
+    await expect(store.set(at('a'), 'k', '"v"')).rejects.toThrow('set failed after');
+    expect(await recount(raw, at('a'))).toEqual({ keys: 1, bytes: 4 });
+    await checkNeverBelow(raw);
+  });
+
+  it('after a write that grew a value and failed between two counts', async () => {
+    const raw = memoryModuleState();
+    await limitedModuleState(raw).set(at('a'), 'k', '"a"');
+    let armed = false;
+    const store = limitedModuleState(
+      failingStore(raw, (call, key) => (armed && call === 'compareAndSet' && key === 'tenant' ? 'before' : undefined)),
+    );
+    armed = true;
+    await expect(store.set(at('a'), 'k', '"abcdefgh"')).rejects.toThrow('compareAndSet failed before');
+    await checkNeverBelow(raw);
+  });
+
+  it('after a compare that answered false and one the store threw on', async () => {
+    const raw = memoryModuleState();
+    const store = limitedModuleState(raw);
+    await store.set(at('a'), 'k', '"a"');
+    expect(await store.compareAndSet(at('a'), { key: 'k', expected: '"a"', value: '"bigger"' })).toBe(true);
+    await check(raw);
+    const refusing: ModuleStateStore = {
+      get: (w, k) => raw.get(w, k),
+      set: (w, k, v) => raw.set(w, k, v),
+      delete: (w, k) => raw.delete(w, k),
+      entries: (w, p, a) => raw.entries(w, p, a),
+      compareAndSet: async (w, swap) => (swap.key === 'k' ? false : raw.compareAndSet(w, swap)),
+    };
+    const wrapped = limitedModuleState(refusing);
+    expect(await wrapped.compareAndSet(at('a'), { key: 'k', expected: '"bigger"', value: '"even bigger"' })).toBe(false);
+    await checkNeverBelow(raw);
   });
 
   it('with writes started together', async () => {

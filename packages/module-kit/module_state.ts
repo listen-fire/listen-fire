@@ -1,8 +1,9 @@
-// The store a Node host lends a module's state from. The embedder supplies
-// five calls over JSON text; `limitedModuleState` wraps them with the limits
-// `listen-fire` keeps (crates/lf/src/module_state.rs) and keeps the counts of
-// each state, module and tenant in the store itself, under the tenant's own
-// place `{ tenant, stateId: '', module: '' }`.
+// A module's state must hold the same limits and refuse the same texts whether
+// `listen-fire` (crates/lf/src/module_state.rs) or a Node host keeps it, because
+// one case file runs through both. An embedder supplies only five store calls
+// over JSON text; this file is where the limits and the counts they need come
+// from, so no embedder re-implements them. The counts live in the store itself,
+// under the tenant's own place `{ tenant, stateId: '', module: '' }`.
 
 import { sameJsonValue } from './kv_compare';
 
@@ -51,7 +52,7 @@ export interface StateLimits {
   tenantBytes: number;
 }
 
-export const STATE_LIMITS: StateLimits = { stateKeys: 10_000, stateBytes: 16_777_216, moduleBytes: 67_108_864, tenantBytes: 268_435_456 };
+export const STATE_LIMITS: Readonly<StateLimits> = Object.freeze({ stateKeys: 10_000, stateBytes: 16_777_216, moduleBytes: 67_108_864, tenantBytes: 268_435_456 });
 export const KEY_BYTES = 512;
 export const VALUE_BYTES = 262_144;
 export const CURSOR_BYTES = 64;
@@ -76,6 +77,12 @@ interface MemoryState {
   entries: Map<string, { value: string; place: number }>;
   nextPlace: number;
 }
+
+const I64_MAX = 9_223_372_036_854_775_807n;
+
+/** Decimal digits that fit an i64: the cursors Rust's `parse::<i64>` accepts,
+ *  less the signs, which no store gives. */
+const isCursor = (text: string): boolean => /^[0-9]+$/.test(text) && BigInt(text) <= I64_MAX;
 
 /** A store held in this process's memory, for tests and for an embedder with
  *  nothing better; it keeps nothing across restarts. */
@@ -108,8 +115,8 @@ export function memoryModuleState(): ModuleStateStore {
     },
     async entries(at, prefix, after) {
       const state = existing(at);
+      if (after !== undefined && !isCursor(after)) throw new Error(`"${after}" is not a cursor this module state gave`);
       const afterPlace = after === undefined ? 0 : Number(after);
-      if (!Number.isInteger(afterPlace)) throw new Error(`"${after}" is not a cursor this store gave`);
       const page: StateEntry[] = [];
       let bytes = 0;
       let last = 0;
@@ -155,13 +162,28 @@ function nestsTooDeep(text: string): boolean {
   return false;
 }
 
+/** With the `u` flag a pair reads as one code point, so only a lone one matches. */
+const hasLoneSurrogate = (text: string): boolean => /\p{Surrogate}/u.test(text);
+
+/** What `serde_json` refuses and JSON.parse accepts: a number past the double
+ *  range (it becomes Infinity) and a lone surrogate, as an escape or raw. */
+function readsOnlyInNode(value: unknown): boolean {
+  if (typeof value === 'number') return !Number.isFinite(value);
+  if (typeof value === 'string') return hasLoneSurrogate(value);
+  if (Array.isArray(value)) return value.some(readsOnlyInNode);
+  if (typeof value === 'object' && value !== null) return Object.entries(value).some(([key, held]) => hasLoneSurrogate(key) || readsOnlyInNode(held));
+  return false;
+}
+
 function checkJson(key: string, value: string): void {
   if (nestsTooDeep(value)) throw new Error(`the value of "${key}" is nested more than ${MAX_DEPTH} levels deep; a module state value may nest at most ${MAX_DEPTH}`);
+  let parsed: unknown;
   try {
-    JSON.parse(value);
+    parsed = JSON.parse(value);
   } catch {
     throw new Error(`the value of "${key}" is not JSON`);
   }
+  if (hasLoneSurrogate(value) || readsOnlyInNode(parsed)) throw new Error(`the value of "${key}" is not JSON`);
 }
 
 interface Usage {
@@ -191,13 +213,23 @@ const moduleCountKey = (module: string): string => `module:${module}`;
 const TENANT_COUNT_KEY = 'tenant';
 const countsAt = (tenant: string): StateAt => ({ tenant, stateId: '', module: '' });
 
+const SWAP_TRIES = 100;
+
 /** Writes `next(current)` to a count key as "write only if expected", again
  *  from a fresh read when another writer got there first. */
-async function swapCount(store: ModuleStateStore, at: StateAt, key: string, next: (current: string | undefined) => string): Promise<void> {
-  for (;;) {
-    const current = await store.get(at, key);
-    if (await store.compareAndSet(at, { key, expected: current, value: next(current) })) return;
+async function swapCount(store: ModuleStateStore, change: { at: StateAt; key: string; next: (current: string | undefined) => string }): Promise<void> {
+  for (let tries = 0; tries < SWAP_TRIES; tries += 1) {
+    const current = await store.get(change.at, change.key);
+    if (await store.compareAndSet(change.at, { key: change.key, expected: current, value: change.next(current) })) return;
   }
+  throw new Error(`the store never accepted the count "${change.key}" in ${SWAP_TRIES} tries`);
+}
+
+/** Rust keeps its counts in a table of their own, so an empty state id and an
+ *  empty module name cannot reach them there; here that pair would be the
+ *  counts' own place, and a key named `tenant` would be a count. */
+function checkPlace(at: StateAt): void {
+  if (at.stateId === '' && at.module === '') throw new Error('a state with an empty state id and an empty module name would share its place with the counts the host keeps');
 }
 
 /** One write queue per underlying store, so two wrappers of one store share it. */
@@ -212,10 +244,11 @@ function queueFor(store: ModuleStateStore): Map<string, Promise<void>> {
 }
 
 /** Wraps an embedder's store with the limits, and keeps the counts a state,
- *  a module and a tenant are held to. A write that grows a state adds to its
- *  counts before it writes and gives them back if the write fails, so a crash
- *  between the two leaves a count high, never low. */
-export function limitedModuleState(store: ModuleStateStore, limits: StateLimits = STATE_LIMITS): LimitedModuleState {
+ *  a module and a tenant are held to. A write that grows a state adds to all
+ *  three counts before it writes, and gives them back only when the store
+ *  answered that it did not write, so any failure leaves a count high, never
+ *  low. */
+export function limitedModuleState(store: ModuleStateStore, limits: Readonly<StateLimits> = STATE_LIMITS): LimitedModuleState {
   const queue = queueFor(store);
 
   function inQueue<T>(at: StateAt, work: () => Promise<T>): Promise<T> {
@@ -232,25 +265,38 @@ export function limitedModuleState(store: ModuleStateStore, limits: StateLimits 
     return result;
   }
 
-  const adjustCounts = async (at: StateAt, change: Usage, only: { state: boolean }): Promise<void> => {
+  /** `scope` 'state' moves the state's own count; 'share' moves its module's and its tenant's. */
+  const adjustCounts = async (at: StateAt, options: { change: Usage; scope: 'state' | 'share' }): Promise<void> => {
+    const { change, scope } = options;
     const counts = countsAt(at.tenant);
     const apply = (usage: Usage): Usage => ({ keys: Math.max(0, usage.keys + change.keys), bytes: Math.max(0, usage.bytes + change.bytes) });
-    if (only.state) await swapCount(store, counts, stateCountKey(at), (text) => JSON.stringify(apply(parseUsage(text))));
-    else {
-      await swapCount(store, counts, moduleCountKey(at.module), (text) => String(apply({ keys: 0, bytes: parseCount(text) }).bytes));
-      await swapCount(store, counts, TENANT_COUNT_KEY, (text) => String(apply({ keys: 0, bytes: parseCount(text) }).bytes));
+    const bytesOnly = (text: string | undefined): string => String(apply({ keys: 0, bytes: parseCount(text) }).bytes);
+    switch (scope) {
+      case 'state':
+        await swapCount(store, { at: counts, key: stateCountKey(at), next: (text) => JSON.stringify(apply(parseUsage(text))) });
+        return;
+      case 'share':
+        await swapCount(store, { at: counts, key: moduleCountKey(at.module), next: bytesOnly });
+        await swapCount(store, { at: counts, key: TENANT_COUNT_KEY, next: bytesOnly });
+        return;
+      default:
+        scope satisfies never;
     }
   };
 
   const growState = async (at: StateAt, change: Usage): Promise<void> => {
-    await swapCount(store, countsAt(at.tenant), stateCountKey(at), (text) => {
-      const usage = parseUsage(text);
-      const keys = usage.keys + change.keys;
-      const bytes = usage.bytes + change.bytes;
-      if (keys > limits.stateKeys || bytes > limits.stateBytes) {
-        throw new Error(`this credential's state for ${at.module} would hold ${keys} keys and ${bytes} bytes; one state may hold ${limits.stateKeys} keys and ${limits.stateBytes} bytes`);
-      }
-      return JSON.stringify({ keys, bytes });
+    await swapCount(store, {
+      at: countsAt(at.tenant),
+      key: stateCountKey(at),
+      next: (text) => {
+        const usage = parseUsage(text);
+        const keys = usage.keys + change.keys;
+        const bytes = usage.bytes + change.bytes;
+        if (keys > limits.stateKeys || bytes > limits.stateBytes) {
+          throw new Error(`this credential's state for ${at.module} would hold ${keys} keys and ${bytes} bytes; one state may hold ${limits.stateKeys} keys and ${limits.stateBytes} bytes`);
+        }
+        return JSON.stringify({ keys, bytes });
+      },
     });
   };
 
@@ -263,7 +309,8 @@ export function limitedModuleState(store: ModuleStateStore, limits: StateLimits 
   };
 
   /** One write of `value` to `key`, whose `perform` answers whether it wrote. */
-  const writeKey = async (at: StateAt, key: string, value: string, perform: () => Promise<boolean>): Promise<boolean> => {
+  const writeKey = async (at: StateAt, write: { key: string; value: string; perform: () => Promise<boolean> }): Promise<boolean> => {
+    const { key, value, perform } = write;
     const current = await store.get(at, key);
     const change: Usage = {
       keys: current === undefined ? 1 : 0,
@@ -272,25 +319,36 @@ export function limitedModuleState(store: ModuleStateStore, limits: StateLimits 
     if (change.bytes <= 0 && change.keys <= 0) {
       const wrote = await perform();
       if (wrote && change.bytes < 0) {
-        await adjustCounts(at, change, { state: true });
-        await adjustCounts(at, change, { state: false });
+        await adjustCounts(at, { change, scope: 'state' });
+        await adjustCounts(at, { change, scope: 'share' });
       }
       return wrote;
     }
     await growState(at, change);
-    let wrote = false;
     try {
       await checkShareAndTenant(at, change.bytes);
-      wrote = await perform();
-    } finally {
-      if (!wrote) await adjustCounts(at, { keys: -change.keys, bytes: -change.bytes }, { state: true });
+    } catch (refusal) {
+      // Nothing but the state count was added, and nothing was written; if giving
+      // it back fails too, the count stays high and the refusal is still the error.
+      await adjustCounts(at, { change: { keys: -change.keys, bytes: -change.bytes }, scope: 'state' }).catch(() => undefined);
+      throw refusal;
     }
-    if (wrote) await adjustCounts(at, change, { state: false });
+    await adjustCounts(at, { change, scope: 'share' });
+    // A throw out of `perform` is not given back: ModuleStateStore promises nothing
+    // about a call that throws (it may have written first), so only a plain
+    // `false` from compareAndSet is known not to have written.
+    const wrote = await perform();
+    if (!wrote) {
+      const back = { keys: -change.keys, bytes: -change.bytes };
+      await adjustCounts(at, { change: back, scope: 'state' });
+      await adjustCounts(at, { change: back, scope: 'share' });
+    }
     return wrote;
   };
 
-  const deleteState = (at: StateAt): Promise<{ keys: number }> =>
-    inQueue(at, async () => {
+  const deleteState = async (at: StateAt): Promise<{ keys: number }> => {
+    checkPlace(at);
+    return inQueue(at, async () => {
       const keys: string[] = [];
       for (let after: string | undefined; ; ) {
         const page = await store.entries(at, '', after);
@@ -303,46 +361,61 @@ export function limitedModuleState(store: ModuleStateStore, limits: StateLimits 
       const recorded = await store.get(counts, stateCountKey(at));
       if (recorded !== undefined) {
         // The count key goes before the module and tenant counts are lowered, so a
-        // failure between the two leaves them high, never lowered twice by a repeat.
+        // failure after it leaves them high (never low) and a repeat does not lower
+        // them twice, though it also never lowers them again.
         await store.delete(counts, stateCountKey(at));
         const { bytes } = parseUsage(recorded);
-        if (bytes > 0) await adjustCounts(at, { keys: 0, bytes: -bytes }, { state: false });
+        if (bytes > 0) await adjustCounts(at, { change: { keys: 0, bytes: -bytes }, scope: 'share' });
       }
       return { keys: keys.length };
     });
+  };
 
   return {
-    get: (at, key) => store.get(at, key),
-    entries: (at, prefix, after) => store.entries(at, prefix, after),
+    get: async (at, key) => {
+      checkPlace(at);
+      return store.get(at, key);
+    },
+    entries: async (at, prefix, after) => {
+      checkPlace(at);
+      return store.entries(at, prefix, after);
+    },
 
     async set(at, key, value) {
+      checkPlace(at);
       checkJson(key, value);
       return inQueue(at, async () => {
-        await writeKey(at, key, value, async () => {
-          await store.set(at, key, value);
-          return true;
+        await writeKey(at, {
+          key,
+          value,
+          perform: async () => {
+            await store.set(at, key, value);
+            return true;
+          },
         });
       });
     },
 
-    delete(at, key) {
+    async delete(at, key) {
+      checkPlace(at);
       return inQueue(at, async () => {
         const current = await store.get(at, key);
         if (current === undefined) return;
         await store.delete(at, key);
         const change = { keys: -1, bytes: -entryBytes(key, current) };
-        await adjustCounts(at, change, { state: true });
-        await adjustCounts(at, change, { state: false });
+        await adjustCounts(at, { change, scope: 'state' });
+        await adjustCounts(at, { change, scope: 'share' });
       });
     },
 
     async compareAndSet(at, swap) {
+      checkPlace(at);
       checkJson(swap.key, swap.value);
       return inQueue(at, async () => {
         const current = await store.get(at, swap.key);
         const matches = current === undefined || swap.expected === undefined ? current === swap.expected : sameJsonText(current, swap.expected);
         if (!matches) return false;
-        return writeKey(at, swap.key, swap.value, () => store.compareAndSet(at, swap));
+        return writeKey(at, { key: swap.key, value: swap.value, perform: () => store.compareAndSet(at, swap) });
       });
     },
 
