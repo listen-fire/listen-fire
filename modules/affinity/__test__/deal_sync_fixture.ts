@@ -622,7 +622,7 @@ export const OWNERS = ['daria@project-a.vc', 'oskar@project-a.vc'];
  *  field the deal sets already filled and both owners linked. */
 export function seedWorkspace(fake: FakeAffinity, ownerEmails: readonly string[] = OWNERS) {
   const owners = ownerEmails.map((email, i) => fake.person({ first: `Owner${i}`, last: 'Team', email }));
-  // Affinity's global dataset shares the name; the judge never adopts it here.
+  // Affinity's global dataset shares the name; a name alone never adopts it.
   fake.org({ name: 'Veltha Global Holdings', domain: 'veltha-holdings.example', global: true });
   return { owners };
 }

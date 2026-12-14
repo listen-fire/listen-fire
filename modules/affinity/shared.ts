@@ -304,27 +304,37 @@ export function createNoopTracer(): any {
 // `writable: false`, but we double-check here so a stale author config can't
 // push a write at one.
 
-export async function writeCustomFieldValues(
+/** A write's custom field values, each found among the workspace's fields
+ *  and checked, before anything is written. */
+export interface CheckedFieldValues {
+  entityType: 'organization' | 'person';
+  values: Array<{ key: string; fieldDef: AffinityFieldMeta; value: unknown }>;
+  /** The name each list scoped field is published under, by field id. */
+  displayNames?: Map<number, string>;
+}
+
+/** Find each custom field value's Affinity field and check the value, so a
+ *  write that cannot land fails before the record is created or changed: a
+ *  field the workspace does not have, a location given as text. */
+export async function checkCustomFieldValues(
   operations: AffinityOperations,
   options: {
-    entityId: number;
     entityType: 'organization' | 'person';
     /** Custom-field values keyed by the field's numeric id (as string). */
     fieldValues: Record<string, unknown>;
-    listEntryId?: number;
     listId?: number;
     /** The target list's own name, when this write lands on a list entry. It is
      *  what strips a list-scoped field's redundant `[<list>] ` prefix, so a
      *  value keyed by the name the per-list type publishes finds its field. */
     listName?: string;
   },
-): Promise<void> {
-  const { entityId, entityType, fieldValues, listEntryId, listId, listName } = options;
+): Promise<CheckedFieldValues> {
+  const { entityType, fieldValues, listId, listName } = options;
 
   const writable = Object.entries(fieldValues).filter(
     ([, v]) => v != null && v !== '',
   );
-  if (writable.length === 0) return;
+  if (writable.length === 0) return { entityType, values: [] };
 
   const client = operations.getClient();
   const fields = await client.getFields({
@@ -353,6 +363,35 @@ export async function writeCustomFieldValues(
     }
   }
 
+  const values = writable.map(([key, value]) => {
+    const fieldDef = fieldById.get(key) ?? fieldById.get(key.toLowerCase());
+    if (!fieldDef) {
+      // The checker guarantees every authored field exists on the variant, so
+      // a name that resolves to nothing here is drift between what `describe`
+      // published and what the workspace has — a bug, not a value to skip.
+      throw new Error(
+        `AffinityAdapter: no Affinity field named "${key}" on this ${listId != null ? 'list entry' : entityType} — ` +
+          `the published schema and the workspace disagree.`,
+      );
+    }
+    if (fieldDef.value_type === valueType.LOCATION) locationOf(value);
+    return { key, fieldDef, value };
+  });
+  return { entityType, values, ...(displayNames ? { displayNames } : {}) };
+}
+
+/** Write the checked custom field values onto the record (and the list entry,
+ *  for a list's own fields). */
+export async function writeCustomFieldValues(
+  operations: AffinityOperations,
+  checked: CheckedFieldValues,
+  options: { entityId: number; listEntryId?: number },
+): Promise<void> {
+  if (checked.values.length === 0) return;
+  const { entityType, displayNames } = checked;
+  const { entityId, listEntryId } = options;
+  const client = operations.getClient();
+
   const entityFieldValues = await client.getFieldValues(
     entityType === 'organization' ? { organization_id: entityId } : { person_id: entityId },
   );
@@ -367,17 +406,7 @@ export async function writeCustomFieldValues(
   const target = listEntryId ? `list entry ${listEntryId}` : `${entityType} ${entityId}`;
   const failed: string[] = [];
 
-  for (const [key, value] of writable) {
-    const fieldDef = fieldById.get(key) ?? fieldById.get(key.toLowerCase());
-    if (!fieldDef) {
-      // The checker guarantees every authored field exists on the variant, so
-      // a name that resolves to nothing here is drift between what `describe`
-      // published and what the workspace has — a bug, not a value to skip.
-      throw new Error(
-        `AffinityAdapter: no Affinity field named "${key}" on ${target} — ` +
-          `the published schema and the workspace disagree.`,
-      );
-    }
+  for (const { fieldDef, value } of checked.values) {
     if (fieldDef.list_id && !listEntryId) continue; // list field with no entry to hang it on
 
     // An existing value is UPDATED, never skipped: the engine decided what to
@@ -406,8 +435,9 @@ export async function writeCustomFieldValues(
       }
     } catch (err) {
       if (isAdapterCallCeilingExceeded(err)) throw err;
-      // `key` may be the internal id the adapter resolved the author's name
-      // to; the author wrote the field's name, so the failure names that.
+      // The value may be keyed by the internal id the adapter resolved the
+      // author's name to; the author wrote the field's name, so the failure
+      // names that.
       const label = displayNames?.get(fieldDef.id) ?? fieldDef.name;
       logger.warn(`[AffinityAdapter] writeCustomFieldValues: failed to write field "${label}"`, { err });
       failed.push(`"${label}" (${err instanceof Error ? err.message : String(err)})`);
@@ -562,8 +592,9 @@ export function readOrgBuiltins(fields: Record<string, unknown>): { name?: strin
   return { name: str(fields.name), domain: str(fields.domain) };
 }
 
-/** The person identity a write carries. `name`, the halves joined, is what
- *  MATCHING searches on; a CREATE writes the halves as the author gave them. */
+/** The person identity a write carries. `name` is what MATCHING searches on:
+ *  the halves joined by one space. A CREATE writes the halves as the author
+ *  gave them. */
 export function readPersonBuiltins(fields: Record<string, unknown>): {
   name?: string;
   firstName?: string;

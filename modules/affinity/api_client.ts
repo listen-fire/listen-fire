@@ -69,7 +69,7 @@ type SearchPage<T> = (pageSize: number, pageToken?: string) => Promise<{ records
  * answered.
  *
  * Affinity does not document how it orders a search, so 50 is never trusted
- * to hold a match a later rule (or the judge) would have found among 500. The
+ * to hold a match a later rule would have found among 500. The
  * first rule is safe to settle early on because the 50 are the first 50 of
  * the 500, in the same order: the record it picks there is the one it picks
  * there. A page token is only good for the page size that minted it, so the

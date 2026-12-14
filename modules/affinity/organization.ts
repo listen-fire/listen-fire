@@ -27,6 +27,7 @@ import {
   partitionFields,
   readCustomFieldCurrentValues,
   readOrgBuiltins,
+  checkCustomFieldValues,
   writeCustomFieldValues,
   type ReferenceHolderResolver,
   type WebUrlSource,
@@ -82,6 +83,9 @@ export async function createOrganization(input: {
     );
   }
 
+  // Every field is checked before the organisation is created or changed.
+  const fields = await checkCustomFieldValues(operations, { entityType: 'organization', fieldValues: custom });
+
   try {
     const result = await operations.createOrUpdateOrganisation({
       searchQuery: { name: name ?? '', domain: domain ?? null },
@@ -94,11 +98,7 @@ export async function createOrganization(input: {
     // no-ops / withheld `?:` set-if-empty fields, so whatever reaches the
     // adapter is meant to be written. A local `isNew` gate here would silently
     // refuse authored overwrites on existing records — exactly the bug.
-    await writeCustomFieldValues(operations, {
-      entityId: result.id,
-      entityType: 'organization',
-      fieldValues: custom,
-    });
+    await writeCustomFieldValues(operations, fields, { entityId: result.id });
 
     // The built-in employer association written from the person side.
     const employers = await linkParentPeople(operations, { write, orgId: result.id });

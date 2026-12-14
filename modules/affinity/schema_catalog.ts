@@ -17,7 +17,6 @@ import type {
   SchemaReferenceDescriptor,
   SchemaTypeDescriptor,
 } from 'movement-engine/public/catalog';
-import type { UniquenessConstraints } from 'movement-engine/public/adapter-support';
 
 import {
   AFFINITY_ADAPTER_TYPE,
@@ -97,14 +96,6 @@ const PERSON_BUILTINS: BuiltinField[] = [
   { fieldId: 'email', displayName: 'Email', kind: 'string', writable: true, description: 'Primary email — the natural key for person identity.' },
   { fieldId: 'emails', displayName: 'Emails', kind: 'string', cardinality: 'many', writable: false, description: 'All known email addresses for the person.' },
 ];
-
-/** The identity rules of the types that have them, by display name. */
-const NATIVE_IDENTITY: Partial<Record<AffinityEntity, UniquenessConstraints>> = {
-  organization: { any: [{ all: [{ field: 'Domain' }] }, { all: [{ field: 'Name', fuzzy: true }] }] },
-  person: {
-    any: [{ all: [{ field: 'Email' }] }, { all: [{ field: 'First name', fuzzy: true }, { field: 'Last name', fuzzy: true }] }],
-  },
-};
 
 const NOTE_BUILTINS: BuiltinField[] = [
   {
@@ -1140,16 +1131,20 @@ export async function describe(input: {
     (entity === 'list-entry' && listId != null)
       ? { deletable: true }
       : {}),
-    // Affinity's identity rules, by display name: the names the engine compares
-    // a candidate's data and the write's fields by. A rule the module applies
-    // (a domain it holds, an exact workspace name, an email, an exact full
-    // name) answers one candidate, which the engine takes when it is exact
-    // here. A near name answers every record the search found; the fuzzy key
-    // on the name sends them to the engine's judge, a single one included,
-    // so a near name is never taken without a judge.
-    uniquenessConstraints: NATIVE_IDENTITY[entity],
+    // Identity is the module's own: Affinity's domain/name (org) and email/name
+    // (person) natural keys are surfaced as fields, not declared as native
+    // uniqueness constraints. `resolveEntity` answers the one record its rules
+    // find, or none, so the engine takes that record or creates.
+    uniquenessConstraints: undefined,
+    // Org/person resolution runs through the module's own matching (a domain
+    // compared after normalising, an email among several, case ignored), not
+    // exact equality of the written fields, so the movement-language `FUZZY`
+    // uniqueness modifier is honestly supported on these types. The attached
+    // entities (list-entry/note/file) have no identity resolution.
     supportsFuzzyResolution: entity === 'organization' || entity === 'person',
-    // A program cannot write `unique by` here: identity is Affinity's own.
+    // Affinity decides org/person identity ITSELF, with a workspace-vs-global
+    // nuance a movement can't express. So `unique by` is NOT author-configurable
+    // here; the checker rejects it rather than letting it be silently ignored.
     ...(entity === 'organization' || entity === 'person'
       ? { uniquenessAuthorable: false }
       : {}),

@@ -132,7 +132,7 @@ describe('AffinityAPIClient root enumerations walk every page', () => {
 // else asks again exactly as before — 500, from the top, since a page token is
 // only good for the page size that minted it.
 
-import { findMatchingOrganisation, matchOrganisation } from '../common';
+import { findMatchingOrganisation } from '../common';
 import { findMatchingPersonWith } from './paging_people';
 
 /** Serve `records` as Affinity pages a search: `page_size` at a time, from the
@@ -189,19 +189,16 @@ describe('an identity search asks for 50', () => {
     expect(urls[1].searchParams.get('page_token')).toBeNull();
   });
 
-  // The engine's judge picks among the candidates, so they are the first 500,
-  // workspace and global records both.
-  it('the candidates are the workspace and the global records of a full answer, not 50 of them', async () => {
+  // A name no record holds exactly is looked for in the whole first answer,
+  // workspace and global records both, and finds none: the write creates.
+  it('a name with no exact record reads the full answer, not 50 of it, and finds none', async () => {
     const records = orgs(80, (i) => ({ id: i + 1, name: `Nova ${i}`, domain: null, global: i % 2 === 1 }));
     const { urls } = serveSearch('/organizations', records);
 
-    const match = await matchOrganisation(client(), { name: 'Nova' });
+    const match = await findMatchingOrganisation(client(), { name: 'Nova' });
 
     expect(sizes(urls)).toEqual(['50', '500']);
-    if (match.kind !== 'candidates') throw new Error('no rule decides a near name');
-    expect(match.organisations).toHaveLength(80);
-    expect(match.organisations.some((o) => o.global)).toBe(true);
-    expect(match.organisations.some((o) => !o.global)).toBe(true);
+    expect(match).toBeNull();
   });
 
   it('a person matched by email in the first 50 asks once; past it, asks for 500', async () => {

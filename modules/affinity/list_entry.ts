@@ -16,7 +16,7 @@ import type { UpdateInput, UpdateResult, WriteInput, WriteResult } from 'movemen
 
 import { containerAssociation, singleParentLink } from 'movement-engine/public/adapter';
 import { decodedFixedType, AFFINITY_ADAPTER_TYPE, type DecodedTypeId } from './types';
-import { createNoopTracer, writeCustomFieldValues } from './shared';
+import { checkCustomFieldValues, createNoopTracer, writeCustomFieldValues } from './shared';
 import { AFFINITY_LIST_NAME_FIELD } from './schema_catalog';
 
 export async function createListEntry(input: {
@@ -50,6 +50,22 @@ export async function createListEntry(input: {
     );
   }
 
+  // List-scoped custom fields hang off the entry. Write every one we are
+  // handed: the engine has already applied write semantics (`?:` set-if-empty,
+  // no-change suppression) against the entry's current values, so a local
+  // "only on a fresh entry" gate would drop authored values — and would invert
+  // a plain `:`, which is what it did. Same rule as person/organization. Every
+  // one is checked before the entry is created.
+  const custom = Object.fromEntries(
+    Object.entries(write.fields).filter(([, v]) => v != null && v !== ''),
+  );
+  const fields = await checkCustomFieldValues(operations, {
+    entityType,
+    fieldValues: custom,
+    listId,
+    listName: input.decoded.listName,
+  });
+
   const entryResult = await operations.createListEntry({
     listId,
     entityId,
@@ -58,23 +74,8 @@ export async function createListEntry(input: {
     tracer: createNoopTracer(),
   });
 
-  // List-scoped custom fields hang off the entry. Write every one we are
-  // handed: the engine has already applied write semantics (`?:` set-if-empty,
-  // no-change suppression) against the entry's current values, so a local
-  // "only on a fresh entry" gate would drop authored values — and would invert
-  // a plain `:`, which is what it did. Same rule as person/organization.
-  const custom = Object.fromEntries(
-    Object.entries(write.fields).filter(([, v]) => v != null && v !== ''),
-  );
-  if (entryResult && Object.keys(custom).length > 0) {
-    await writeCustomFieldValues(operations, {
-      entityId,
-      entityType,
-      fieldValues: custom,
-      listEntryId: entryResult.id,
-      listId,
-      listName: input.decoded.listName,
-    });
+  if (entryResult) {
+    await writeCustomFieldValues(operations, fields, { entityId, listEntryId: entryResult.id });
   }
 
   return {
@@ -119,16 +120,13 @@ export async function updateListEntry(input: {
       ([k, v]) => k !== AFFINITY_LIST_NAME_FIELD && v != null && v !== '',
     ),
   );
-  if (Object.keys(custom).length > 0) {
-    await writeCustomFieldValues(operations, {
-      entityId: entry.entityId,
-      entityType: entry.entityType,
-      fieldValues: custom,
-      listEntryId: entry.listEntryId,
-      listId: entry.listId,
-      listName: entry.listName,
-    });
-  }
+  const fields = await checkCustomFieldValues(operations, {
+    entityType: entry.entityType,
+    fieldValues: custom,
+    listId: entry.listId,
+    listName: entry.listName,
+  });
+  await writeCustomFieldValues(operations, fields, { entityId: entry.entityId, listEntryId: entry.listEntryId });
   return {
     adapterType: AFFINITY_ADAPTER_TYPE,
     externalId: String(entry.listEntryId),

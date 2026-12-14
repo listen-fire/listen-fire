@@ -209,23 +209,36 @@ Why: a module that asks a model cannot be an installed WebAssembly module, and a
 
 ### Which record a write lands on
 
-A write still names no `unique by`. The module decides by a rule first:
+A write still names no `unique by`. The module finds the record by its own rules, in this order:
 
 - A company is found by its domain, then by its exact name in the workspace.
 - A person is found by an email they hold, then by their exact first and last name.
+- Anything else creates a new record.
 
-When no rule decides, the module no longer picks the closest name. It hands every record its search found to the engine's judge. Each comes with what tells them apart: a company's name, its domains, and whether it is Affinity's global record or the workspace's; a person's name, emails and the companies they work at. The judge picks one or none.
-
-With no judge installed, the engine creates a new record and notes that the judge was unavailable. A program that wrote `{ Name: "Velth" }` used to land on the existing company `Veltha`. It now creates `Velth`, unless a judge picks `Veltha`.
-
-To land on an existing record without a judge, write what a rule finds:
+The domain is compared without its scheme, `www.` or a trailing slash, and with any of the company's domains. So `Domain: "https://www.veltha.example/"` finds the company that holds `veltha.example`:
 
 ```
-company = write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example" }
-founder = write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", Email: "ada@veltha.example" }
+company = write crm-[:Organization]-> { Name: "Veltha", Domain: "https://www.veltha.example/" }
 ```
 
-A company or person write now holds one lock over the whole type while it decides, since a near name may be the same record. Two such writes running at once wait for each other.
+An email is compared with each address the person holds, case ignored. So `ADA@veltha.example` finds Ada when it is her second address:
+
+```
+founder = write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", Email: "ADA@veltha.example" }
+```
+
+A company's name finds only a company in the workspace. A company of that name in Affinity's global data is not used, so the write creates the workspace's own.
+
+A name that only comes near makes a new record. Say the workspace holds `Acme Limited`. A write of `{ Name: "Acme Ltd" }` now creates a second company, `Acme Ltd`, where a model used to pick `Acme Limited`.
+
+A program that holds a messy name cleans it with extraction before the write (below). A program that must not create a record reads first and decides:
+
+```
+company = match crm-[:Organization]-> { Name: lead.company }
+if (company != null) {
+  write company-[:Notes]-> { Content: lead.summary }
+}
+```
 
 ### A name is searched as written
 
@@ -233,25 +246,23 @@ The module no longer strips a title or letters after a name. `Dr Ada Veltha PhD`
 
 ### A person is written by first and last name
 
-`Full name` is read only. A write that names it fails `listen-fire check`:
-
-```
-error MOV_WRITE_UNKNOWN_FIELD Person has no field 'Full name' — it has: First name, Last name, Email, LinkedIn URL
-```
+`Full name` is read only. A program reads it and filters by it. A write names `First name` and `Last name`, in what it sets and in what it matches by. `listen-fire check` refuses a set or a match that names `Full name` with the ordinary error for a field the type does not have.
 
 Before:
 
 ```
-write crm-[:Person]-> { `Full name`: "Ada Veltha" }
+write crm-[:Person]-> { `Full name`: "Jane Doe" }
+person = match crm-[:Person]-> { `Full name`: "Jane Doe" }
 ```
 
 After:
 
 ```
-write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha" }
+write crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
+person = match crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
 ```
 
-A read of `Full name` works as before.
+A program that holds one text splits it with extraction first (below). The module compares the two names joined by one space with the exact name of a person Affinity holds, so the write above updates the existing Jane Doe when no email finds another person.
 
 ### A location is a record
 
@@ -269,7 +280,7 @@ After:
 write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: { city: "London", country: "United Kingdom" } }
 ```
 
-The checker sees a location field as `json`, so text passes `listen-fire check`. The run refuses it when it writes, with a message that names the five keys.
+The checker sees a location field as `json`, so text passes `listen-fire check`. The run refuses it before it writes anything, with a message that names the five keys.
 
 ### Cleaning a name or a place before the write
 

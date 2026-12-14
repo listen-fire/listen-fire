@@ -26,6 +26,7 @@ import {
   partitionFields,
   readCustomFieldCurrentValues,
   readPersonBuiltins,
+  checkCustomFieldValues,
   writeCustomFieldValues,
   type ReferenceHolderResolver,
   type WebUrlSource,
@@ -79,6 +80,8 @@ export async function createPerson(input: {
   }
 
   const employerOrgId = await parentOrgId(operations, write);
+  // Every field is checked before the person is created or changed.
+  const fields = await checkCustomFieldValues(operations, { entityType: 'person', fieldValues: custom });
 
   try {
     const result = await operations.createOrUpdatePerson({
@@ -103,11 +106,7 @@ export async function createPerson(input: {
     // semantics (overwrite no-op suppression, `?:` set-if-empty) before the
     // values reached us, so a local `isNew` gate would wrongly drop authored
     // overwrites on existing people. See organization.ts for the full rationale.
-    await writeCustomFieldValues(operations, {
-      entityId: result.id,
-      entityType: 'person',
-      fieldValues: custom,
-    });
+    await writeCustomFieldValues(operations, fields, { entityId: result.id });
 
     // A Person/Organization-valued custom field on the PARENT pointing at this
     // person is set here (e.g. `write org -[:Champion]-> person`).

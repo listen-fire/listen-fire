@@ -3,9 +3,9 @@
 //   1. type-id codec round-trip + rejection of foreign/malformed ids.
 //   2. describe — built-in + custom field mapping, read-only (enrichment)
 //      fields surfaced writable:false, org↔person references.
-//   3. resolveEntity — a rule's match (domain, exact workspace name, email,
-//      exact full name) is the one candidate; otherwise every search result is
-//      a candidate for the engine's judge; bridge wins over search.
+//   3. resolveEntity — the record the module's rules find (domain, exact
+//      workspace name, email, exact full name) is the one candidate; no
+//      candidate otherwise; bridge wins over search.
 //   4. createRecord(organization) — built-in/custom field split + read-only
 //      custom field filtered from writes.
 //
@@ -99,11 +99,9 @@ describe('AffinityAdapter.describe', () => {
     // An enrichment-sourced reference is an edge like any other, and writable.
     expect(refsById.get('107')!.writable).toBe(true);
 
-    // The domain is an exact key; the name a fuzzy one, so a near name goes to
-    // the engine's judge and is never taken without one.
-    expect(descriptor!.uniquenessConstraints).toEqual({
-      any: [{ all: [{ field: 'Domain' }] }, { all: [{ field: 'Name', fuzzy: true }] }],
-    });
+    // Identity is the module's own: no key declared, so the engine takes the
+    // one record the module answers.
+    expect(descriptor!.uniquenessConstraints).toBeUndefined();
     expect(descriptor!.supportsFuzzyResolution).toBe(true);
     expect(descriptor!.uniquenessAuthorable).toBe(false);
   });
@@ -119,10 +117,8 @@ describe('AffinityAdapter.describe', () => {
     expect(descriptor!.references[0].fieldId).toBe('organizations');
     expect(descriptor!.references[0].targetTypeId).toBe('Organization');
     expect(descriptor!.supportsFuzzyResolution).toBe(true);
-    expect(descriptor!.uniquenessConstraints).toEqual({
-      any: [{ all: [{ field: 'Email' }] }, { all: [{ field: 'First name', fuzzy: true }, { field: 'Last name', fuzzy: true }] }],
-    });
-    // A program writes the halves; the joined name is read only.
+    expect(descriptor!.uniquenessConstraints).toBeUndefined();
+    // Read only, so the checker refuses a write or a match that names it.
     expect(byId.get('name')).toMatchObject({ displayName: 'Full name', writable: false });
     expect(byId.get('firstName')!.writable).toBe(true);
     expect(byId.get('lastName')!.writable).toBe(true);
@@ -1071,49 +1067,31 @@ describe('AffinityAdapter.resolveEntity', () => {
       constraints: { any: [] } as unknown as ResolveEntityInput['constraints'],
     });
 
-  it('(a) a domain hit is the one candidate: the organisation Affinity holds', async () => {
+  it('the organisation a rule finds is the one candidate: the organisation Affinity holds', async () => {
     const { adapter, calls } = makeAdapter({
-      orgMatch: { id: 42, name: 'Acme Incorporated', domain: 'acme.io', domains: ['acme.io', 'acme.com'], global: false },
+      orgMatch: { id: 42, name: 'Acme Incorporated', domain: 'acme.io', domains: ['acme.io', 'acme.com'] },
     });
     const result = await resolve(adapter, 'Organization', { Name: 'Acme', Domain: 'acme.com' });
-    expect(calls.matchOrganisation).toEqual([{ name: 'Acme', domain: 'acme.com' }]);
+    expect(calls.findMatchingOrganisation).toEqual([{ name: 'Acme', domain: 'acme.com' }]);
     // The system's values, not the asserted ones: this is the record the write
     // found (its handle's `@old`).
     expect(result.candidates).toEqual([
-      {
-        adapterType: 'affinity',
-        externalId: '42',
-        data: { Name: 'Acme Incorporated', Domain: 'acme.io', Domains: ['acme.io', 'acme.com'], Global: false },
-      },
+      { adapterType: 'affinity', externalId: '42', data: { Name: 'Acme Incorporated', Domain: 'acme.io', Domains: ['acme.io', 'acme.com'] } },
     ]);
   });
 
-  it('(c) several near names: every organisation the search found, each with what a judge needs', async () => {
-    const { adapter } = makeAdapter({
-      orgCandidates: [
-        { id: 10, name: 'Fyvie AI', domain: 'fyvie.ai', domains: ['fyvie.ai'], global: true },
-        { id: 13, name: 'Fyvie Labs', domain: null, domains: null, global: false },
-      ],
-    });
-    const result = await resolve(adapter, 'Organization', { Name: 'Fyvie' });
-    expect(result.candidates.map((c) => [c.externalId, c.data])).toEqual([
-      ['10', { Name: 'Fyvie AI', Domain: 'fyvie.ai', Domains: ['fyvie.ai'], Global: true }],
-      ['13', { Name: 'Fyvie Labs', Domain: null, Domains: null, Global: false }],
-    ]);
-  });
-
-  it('(d) no candidates when the search finds nothing (the engine then creates)', async () => {
-    const { adapter } = makeAdapter();
+  it('no candidate when no rule finds an organisation (the engine then creates)', async () => {
+    const { adapter } = makeAdapter({ orgMatch: null });
     const result = await resolve(adapter, 'Organization', { Name: 'Nobody' });
     expect(result.candidates).toHaveLength(0);
   });
 
-  it('(a) a person an email decides is the one candidate: the person Affinity holds', async () => {
+  it('the person a rule finds is the one candidate: the person Affinity holds', async () => {
     const { adapter, calls } = makeAdapter({
-      personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe', primary_email: 'JANE@acme.com', emails: ['jane@acme.com'], organization_ids: [7101] },
+      personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe', primary_email: 'JANE@acme.com', emails: ['jane@acme.com'] },
     });
     const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe', Email: 'jane@acme.com' });
-    expect(calls.matchPerson).toEqual([{ name: 'Jane Doe', email: 'jane@acme.com' }]);
+    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: 'jane@acme.com' }]);
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0].externalId).toBe('77');
     expect(result.candidates[0].data).toEqual({
@@ -1122,22 +1100,20 @@ describe('AffinityAdapter.resolveEntity', () => {
       'Full name': 'Jane Doe',
       Email: 'JANE@acme.com',
       Emails: ['jane@acme.com'],
-      'Organization ids': [7101],
     });
   });
 
-  it('(c) several near people: every person the search found, with names, emails and employers', async () => {
-    const { adapter } = makeAdapter({
-      personCandidates: [
-        { id: 3, first_name: 'Janet', last_name: 'Doe', primary_email: null, emails: [], organization_ids: [] },
-        { id: 4, first_name: 'Jane', last_name: 'Doe-Smith', primary_email: 'jds@acme.com', emails: ['jds@acme.com'], organization_ids: [7102] },
-      ],
-    });
+  it('the first and last name, with no email, search the two joined by one space', async () => {
+    const { adapter, calls } = makeAdapter({ personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe' } });
     const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe' });
-    expect(result.candidates.map((c) => [c.externalId, c.data['Full name'], c.data.Emails, c.data['Organization ids']])).toEqual([
-      ['3', 'Janet Doe', [], []],
-      ['4', 'Jane Doe-Smith', ['jds@acme.com'], [7102]],
-    ]);
+    expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: null }]);
+    expect(result.candidates.map((c) => c.externalId)).toEqual(['77']);
+  });
+
+  it('no candidate when no rule finds a person', async () => {
+    const { adapter } = makeAdapter({ personMatch: null });
+    const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe' });
+    expect(result.candidates).toHaveLength(0);
   });
 
   it('prefers a linked_object bridge over a natural-key search', async () => {
@@ -1158,7 +1134,7 @@ describe('AffinityAdapter.resolveEntity', () => {
       ],
       constraints: { any: [] } as unknown as ResolveEntityInput['constraints'],
     });
-    expect(calls.matchOrganisation).toHaveLength(0); // bridge short-circuits
+    expect(calls.findMatchingOrganisation).toHaveLength(0); // bridge short-circuits
     // The bridge candidate carries the external id; the KG node is no longer
     // surfaced per-candidate (the engine derives the bridge from externalId).
     expect(result.candidates[0].externalId).toBe('900');
@@ -1221,7 +1197,7 @@ describe('AffinityAdapter.updateRecord(person)', () => {
     });
     // The write was pinned to 12345 — NEVER routed through a name search that
     // could match a different person or create a duplicate.
-    expect(calls.matchPerson).toHaveLength(0);
+    expect(calls.findMatchingPerson).toHaveLength(0);
     expect(calls.createOrUpdatePerson).toHaveLength(1);
     expect(calls.createOrUpdatePerson[0].affinityId).toBe(12345);
     expect('notFound' in result).toBe(false);
