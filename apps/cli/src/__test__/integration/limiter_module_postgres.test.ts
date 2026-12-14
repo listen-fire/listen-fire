@@ -642,6 +642,59 @@ test("connect on a schema whose limits table has other columns is refused, namin
   assert.match(next, NOT_OURS('limits'));
 });
 
+// LIMITER-ATTACK.md finding 10: a throttle or a release that meets a row another session holds
+// waits for it as long as a statement may run, rather than acquire's 500 ms.
+test('a throttle that meets a row held 2 s by another session waits for it and is recorded', { timeout: 30_000 }, async () => {
+  const limiter = await oneBridge(main.at);
+  const throttled = key('held-throttle');
+  await limiter.throttle({ key: throttled, until: new Date(Date.now() + 1_000).toISOString() });
+  const holder = await Session.open();
+  try {
+    await holder.run(`begin; select 1 from "${main.schema}".throttles where key = '${throttled}' for update;`);
+    const letGo = sleep(2_000).then(() => holder.run('commit;'));
+    const asked = Date.now();
+    const [recorded] = await Promise.all([
+      limiter.throttle({ key: throttled, until: new Date(Date.now() + 60_000).toISOString() }).then(
+        () => 'recorded',
+        (error: unknown) => messageOf(error),
+      ),
+      letGo,
+    ]);
+    console.log(`finding 10: throttle ${recorded} after ${Date.now() - asked}ms`);
+    assert.equal(recorded, 'recorded');
+  } finally {
+    holder.close();
+  }
+  const heldFor = Number(one(`select until_at - extract(epoch from clock_timestamp()) * 1000 from "${main.schema}".throttles where key = '${throttled}'`));
+  assert.ok(heldFor > 50_000, `the throttle was recorded: held for ${heldFor} ms more`);
+  // The longer wait was the throttle statement's own: the connection's acquires still wait 500 ms.
+  await aHeldRowIsRefusedWithinASecond(limiter, main.schema);
+});
+
+test('a release that meets a row held 2 s by another session waits for it and lands', { timeout: 30_000 }, async () => {
+  const limiter = await oneBridge(main.at);
+  const place = key('held-release');
+  const grant = await limiter.acquire(ask([{ key: place, concurrent: 2 }]));
+  assert.ok(grant.granted);
+  const holder = await Session.open();
+  try {
+    await holder.run(`begin; select 1 from "${main.schema}".limits where key = '${place}' for update;`);
+    const letGo = sleep(2_000).then(() => holder.run('commit;'));
+    const [released] = await Promise.all([
+      limiter.release(grant.permit).then(
+        () => 'released',
+        (error: unknown) => messageOf(error),
+      ),
+      letGo,
+    ]);
+    console.log(`finding 10: release ${released}`);
+    assert.equal(released, 'released');
+  } finally {
+    holder.close();
+  }
+  assert.equal(one(`select held ? '${grant.permit}' from "${main.schema}".limits where key = '${place}'`), 'f', 'the permit was let go');
+});
+
 test('case 5: a throttle committed while acquires queue behind a held row is seen by every one of them', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS + 1);
   const throttler = nth(limiters, CALLERS);

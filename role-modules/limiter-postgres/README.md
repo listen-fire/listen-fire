@@ -20,7 +20,12 @@ A call that arrives while another is in flight is answered at once, without wait
 The connection sets two limits of its own, before its first statement:
 
 - `statement_timeout` of 10 s: a statement that runs longer fails the call.
-- `lock_timeout` of 500 ms: an acquire that waits longer for a row another session holds is refused, and asked again about half a second later. A release or a throttle that waits longer fails.
+- `lock_timeout` of 500 ms: an acquire that waits longer for a row another session holds is refused, and asked again about half a second later.
+
+A release or a throttle waits for a held row as long as its statement may run, 10 s, not 500 ms: each is rare beside an acquire, and losing one costs more than waiting. If even that wait runs out, the call fails, and what is lost is:
+
+- a lost throttle: the vendor's hold is not recorded, so every worker goes on calling a vendor that asked for a pause, until the vendor refuses again and the next throttle lands;
+- a lost release: the permit's place stays held until its `holdMs` lapses, so a concurrency limit admits one fewer call until then.
 
 ## What it stores
 

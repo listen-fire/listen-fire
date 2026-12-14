@@ -69,6 +69,15 @@ fn setup_and_the_connection_settings_are_the_trials_setup_sql_statement_for_stat
     assert_eq!(SET_LOCK_TIMEOUT, format!("set lock_timeout = '{LOCK_TIMEOUT_MS}ms'"), "the refusal after a lock timeout waits what the setting says");
 }
 
+/// LIMITER-ATTACK.md finding 10: a throttle or a release that met a held row was lost at 500 ms.
+#[test]
+fn a_release_and_a_throttle_wait_for_a_held_row_as_long_as_the_statement_may_run_and_an_acquire_does_not() {
+    let wait = "(select set_config('lock_timeout', '0', true))";
+    assert!(RELEASE.contains(wait) && THROTTLE.contains(wait));
+    assert!(!ACQUIRE.contains("set_config") && !INSERT.contains("set_config"));
+    assert_eq!(SET_STATEMENT_TIMEOUT, "set statement_timeout = '10s'", "what bounds the wait");
+}
+
 #[test]
 fn the_clock_read_after_a_lock_timeout_is_the_clock_the_statements_read() {
     let clock = CLOCK.strip_prefix("select ").unwrap();

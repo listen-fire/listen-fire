@@ -121,14 +121,23 @@ select key, coalesce(bucket, 0), (extract(epoch from clock_timestamp()) * 1000):
 from unnest($1::text[], $2::float8[], $3::float8[]) as w(key, bucket, rate) order by key collate "C"
 on conflict (key) do nothing"#;
 
+// Release and throttle wait for a row another session holds as long as the statement may run
+// (`statement_timeout`, 10 s), not acquire's 500 ms: each is rare beside acquire, and losing one
+// costs more than waiting (a lost throttle lets the fleet go on calling a vendor that said slow
+// down; a lost release holds a place until its `holdMs` lapses; LIMITER-ATTACK.md finding 10).
+// `set_config(…, true)` sets it for the statement's own transaction alone, before the statement
+// locks a row, so the session keeps acquire's 500 ms.
+
 /// $1 the permit.
-const RELEASE: &str = r#"with mine as (select key from {s}.limits where held ? $1 order by key collate "C" for update)
+const RELEASE: &str = r#"with wait as (select set_config('lock_timeout', '0', true)),
+mine as (select key from {s}.limits l, wait where held ? $1 order by key collate "C" for update of l)
 update {s}.limits l set held = l.held - $1 from mine where l.key = mine.key"#;
 
 /// $1 the key, $2 how long in ms, added to the database's clock here: the host's clock is not
 /// this one (LIMITER-ATTACK.md finding 2). A throttle row lives as long as the schema: acquire
 /// counts a missing one as missing, so that a throttle written while it waited is seen.
-const THROTTLE: &str = "insert into {s}.throttles (key, until_at) values ($1, (extract(epoch from clock_timestamp()) * 1000)::float8 + $2)
+const THROTTLE: &str = "insert into {s}.throttles (key, until_at)
+select $1, (extract(epoch from clock_timestamp()) * 1000)::float8 + $2 from (select set_config('lock_timeout', '0', true)) wait
 on conflict (key) do update set until_at = greatest({s}.throttles.until_at, excluded.until_at)";
 
 /// The database's clock, read after a lock timeout (DESIGN-token-bucket-3.md, section 1).
