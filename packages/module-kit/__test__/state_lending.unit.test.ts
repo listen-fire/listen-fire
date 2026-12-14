@@ -173,3 +173,22 @@ describe('where a call is made', () => {
     expect(seen).toEqual([{ kind: 'arrival' }, { kind: 'run', runId: 'r' }]);
   });
 });
+
+describe('an origin whose kind is not one of the three', () => {
+  // Parsed from text, as an embedder in plain JavaScript or one reading a queue message would have it.
+  const misspelt = ['{"kind":"operator"}', '{"kind":"Run","runId":"r"}', '{"kind":"arrival "}', '{}'].map((text): CallOrigin => JSON.parse(text));
+
+  it.each(misspelt)('is lent nothing, by the text for a call whose origin nobody gave: %j', (origin) => {
+    expect(refusedBecause(lend({ method: 'describe', origin }))).toBe('this host did not say where the "describe" call is made, so it lends no module state');
+    expect(refusedBecause(lend({ method: 'getRelated', origin }))).toBe('this host did not say where the "getRelated" call is made, so it lends no module state');
+  });
+
+  it.each(misspelt)('is refused where an origin is accepted: %j', (origin) => {
+    expect(() => inCallOrigin(origin, () => currentCallOrigin())).toThrow(/a call origin's kind is "run", "arrival" or "command"/);
+  });
+
+  it('a run origin without a run id is refused there too', () => {
+    const nameless: CallOrigin = JSON.parse('{"kind":"run"}');
+    expect(() => inCallOrigin(nameless, () => currentCallOrigin())).toThrow(/a run origin names its run/);
+  });
+});

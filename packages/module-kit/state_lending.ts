@@ -16,9 +16,25 @@ export type CallOrigin = { kind: 'run'; runId: string } | { kind: 'arrival' } | 
 
 const origins = new AsyncLocalStorage<CallOrigin>();
 
+/** The types hold an origin right at compile time; a value that reaches here from
+ *  plain JavaScript or from text is held to the same shape, and refused if it is not. */
+function checkedOrigin(origin: CallOrigin): CallOrigin {
+  switch (origin.kind) {
+    case 'run':
+      if (typeof origin.runId !== 'string') throw new Error('a run origin names its run: {"kind":"run","runId":"…"}');
+      return origin;
+    case 'arrival':
+    case 'command':
+      return origin;
+    default:
+      origin satisfies never;
+      throw new Error(`a call origin's kind is "run", "arrival" or "command"; this one is ${JSON.stringify(origin)}`);
+  }
+}
+
 /** Runs `call` with `origin` as where its calls are made, for everything it starts and awaits. */
 export function inCallOrigin<T>(origin: CallOrigin, call: () => T): T {
-  return origins.run(origin, call);
+  return origins.run(checkedOrigin(origin), call);
 }
 
 export function currentCallOrigin(): CallOrigin | undefined {
@@ -118,9 +134,11 @@ export function lendingFor(lending: LendingFor): Lending {
       case 'run':
         return use === 'readWrite';
       default:
-        return origin satisfies never;
+        origin satisfies never;
+        return 'unknown' as const;
     }
   })();
+  if (writes === 'unknown') return refused(`this host did not say where the "${method}" call is made, so it lends no module state`);
   if (writes === undefined) return refused('module state is not lent while an arrival is judged');
   if (credential === undefined) return refused('this call carries no credential, so it has no module state');
   if (credential.stateId === undefined || credential.stateId === '') {
