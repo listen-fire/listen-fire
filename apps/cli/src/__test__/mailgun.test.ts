@@ -50,20 +50,20 @@ interface Said {
 const HELLO: Said = { sender: 'ada@example.com', subject: 'Hello', body: 'Hi' };
 
 /** One message to `recipient`, posted to the module's door as Mailgun signs it. */
-function sentTo(dir: string, recipient: string, id = recipient, said: Said = HELLO): ReturnType<typeof lf> {
+function sentTo(dir: string, recipient: string, id = recipient, said: Said = HELLO, key = SIGNING_KEY): ReturnType<typeof lf> {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const token = `tok-${id}`;
-  const signature = createHmac('sha256', SIGNING_KEY).update(timestamp + token).digest('hex');
+  const signature = createHmac('sha256', key).update(timestamp + token).digest('hex');
   const form = new URLSearchParams({ sender: said.sender, recipient, To: recipient, subject: said.subject, 'body-plain': said.body, 'Message-Id': `<m-${id}>`, timestamp, token, signature, ...(said.through !== undefined ? { 'X-Forwarded-For': said.through } : {}) });
   const file = join(dir, 'mail.form');
   writeFileSync(file, form.toString());
   return lf(dir, 'run', '--webhook', 'mailgun', '--body', file, '--header', 'content-type:application/x-www-form-urlencoded');
 }
 
-async function intake(listens = INTAKE): Promise<string> {
+async function intake(listens = INTAKE, secret: string | null = SIGNING_KEY): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'lf-mailgun-'));
   assert.equal(lf(dir, 'init', dir).code, 0);
-  const connected = await ok(lfAsked(dir, ['connect', '@lf/mailgun', '--webhook-secret', SIGNING_KEY], { answers: [''] }));
+  const connected = await ok(lfAsked(dir, ['connect', '@lf/mailgun', ...(secret !== null ? ['--webhook-secret', secret] : [])], { answers: [''] }));
   assert.match(connected, /connected mailgun/);
   assert.match(connected, /works without a user credential/);
   writeFileSync(join(dir, 'movements/intake.mvt'), listens);
@@ -199,4 +199,18 @@ test("a message says which inboxes forwarded it, and who sent it, to the run it 
   const direct = sentTo(dir, 'inbox+deals@acme.test', 'direct');
   assert.equal(direct.code, 0, direct.out);
   assert.deepEqual(returned(direct.out), { through: [], sender: 'ada@example.com' });
+});
+
+test('a post signed with another key, or posted to a connection with no signing secret, runs nothing', async () => {
+  const dir = await intake();
+  const tampered = sentTo(dir, 'inbox+deals@acme.test', 'tampered', HELLO, 'another-signing-key');
+  assert.doesNotMatch(tampered.out, /returned/);
+  assert.match(tampered.out, /Webhook refused by its module for subscription mailgun/);
+  // The message itself was never lost: signed with the connection's key, it runs.
+  assert.match(sentTo(dir, 'inbox+deals@acme.test', 'tampered').out, /returned "deal: Hello"/);
+
+  const unsecured = await intake(INTAKE, null);
+  const refused = sentTo(unsecured, 'inbox+deals@acme.test', 'unsecured');
+  assert.doesNotMatch(refused.out, /returned/);
+  assert.match(refused.out, /Webhook refused by its module for subscription mailgun/);
 });
