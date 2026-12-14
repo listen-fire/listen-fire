@@ -3,8 +3,9 @@
 //! through its client's one calling thread, slot_client.rs); the module keeps one connection, and
 //! answers a call that arrives while another is in flight at once, with a fixed retryable error.
 //!
-//! Each test needs `LF_TEST_POSTGRES_URL` naming a throwaway Postgres 16 and the module built
-//! (`node role-modules/limiter-postgres/build.mjs`). Without the URL it says it is skipped past the
+//! Each test needs `LF_TEST_POSTGRES_URL` naming a throwaway Postgres 16 (its address ends
+//! `?sslmode=disable`: the module sends no plain text unless the address says so) and the module
+//! built (`node role-modules/limiter-postgres/build.mjs`). Without the URL it says it is skipped past the
 //! test harness's capture; with the URL and no module it fails. psql holds a row, reads
 //! `pg_stat_activity`, and cancels or ends the module's session.
 
@@ -144,6 +145,7 @@ fn a_call_that_arrives_while_another_is_in_flight_is_answered_at_once_that_the_m
         assert!(granted(&first), "the first acquire on {}: {first:?}", limit.key);
     }
 
+    let sessions = module_sessions(&url);
     let holder = Holder::hold(&url, &format!(r#"select 1 from "{schema}".limits where key = 'held' for update;"#));
     let sent = Instant::now();
     let ((first, first_took), (second, second_took)) = runtime.block_on(async {
@@ -160,6 +162,7 @@ fn a_call_that_arrives_while_another_is_in_flight_is_answered_at_once_that_the_m
     });
     holder.commit();
     let after = runtime.block_on(acquire_straight(&client, &acquire_on(&free)));
+    let sessions_after = module_sessions(&url);
     drop(client);
     psql(&url, &format!(r#"drop schema if exists "{schema}" cascade"#));
 
@@ -171,6 +174,7 @@ fn a_call_that_arrives_while_another_is_in_flight_is_answered_at_once_that_the_m
     assert_eq!((second.code.as_str(), second.message.as_str()), ("module_error", ONE_CALL_AT_A_TIME));
     assert!(second_took < first_took, "the second call was answered while the first was in flight ({second_took:?}, the first {first_took:?})");
     assert!(granted(&after), "the call after both: {after:?}");
+    assert_eq!(sessions_after, sessions, "the same database session after the first call's lock timeout");
 }
 
 /// The module's one connection is the same database session from call to call; a statement the
@@ -253,10 +257,14 @@ fn many_acquires_asked_at_once_in_one_process_are_each_answered_needs_lf_test_po
     let schema = fresh_schema();
     let limiter = ModuleLimiter::reach(kept_postgres(&url, &schema));
     let limits = [limit("one", 100), limit("two", 100_000)];
+    let asking_together = std::sync::Barrier::new(8);
     let answers: Vec<Result<Grant, String>> = std::thread::scope(|scope| {
         let askers: Vec<_> = (0..8).map(|n| {
-            let (limiter, request) = (&limiter, acquire_on(&limits[n % 2]));
-            scope.spawn(move || (0..25).map(|_| limiter.acquire(&request)).collect::<Vec<_>>())
+            let (limiter, request, asking_together) = (&limiter, acquire_on(&limits[n % 2]), &asking_together);
+            scope.spawn(move || {
+                asking_together.wait();
+                (0..25).map(|_| limiter.acquire(&request)).collect::<Vec<_>>()
+            })
         }).collect();
         askers.into_iter().flat_map(|asker| asker.join().unwrap()).collect()
     });

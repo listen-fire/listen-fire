@@ -4,8 +4,10 @@
 // is used only to see the rows, hold a row or a lock, and end a session, as the trial did.
 //
 // The database is `LF_TEST_POSTGRES_URL`, a throwaway Postgres 16 with nothing else in it; there is
-// no default. `LF_TEST_POSTGRES_CONTAINER` names its Docker container, for the cases that read its
-// log (started with `-c log_statement=ddl`) or restart it; without it they are skipped.
+// no default. It ends `?sslmode=disable`: the container has no TLS, and the module sends no plain
+// text unless the address says so. `LF_TEST_POSTGRES_CONTAINER` names its Docker container, for
+// the cases that read its log (started with `-c log_statement=ddl`) or restart it; without it they
+// are skipped.
 //
 // One bridge is one listen-fire process, which asks its module one call at a time; callers at once
 // are several bridges, each with its own instance of the module and its one connection. Calls
@@ -110,7 +112,8 @@ class Session {
 
 /** `watcher` is a session outside any transaction: one inside a transaction reads
  *  pg_stat_activity as it was when the transaction first read it. */
-async function moduleSessionsWaiting(watcher: Session, count: number, withinMs: number): Promise<void> {
+async function moduleSessionsWaiting(watcher: Session, options: { count: number; withinMs: number }): Promise<void> {
+  const { count, withinMs } = options;
   let waiting = 0;
   for (const started = Date.now(); waiting < count && Date.now() - started < withinMs; ) {
     waiting = Number(await watcher.run(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and wait_event_type = 'Lock';`));
@@ -165,6 +168,11 @@ function messageOf(error: unknown): string {
 
 function moduleSessions(): number {
   return Number(one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}'`));
+}
+
+/** The backend pids of the module's sessions: a count cannot tell a connection kept from one remade. */
+function moduleSessionPids(): string[] {
+  return psql(`select pid from pg_stat_activity where application_name = '${APPLICATION}' order by pid`).map((row) => nth(row, 0));
 }
 
 /** The container named by LF_TEST_POSTGRES_CONTAINER, once it is seen to publish the address
@@ -268,7 +276,7 @@ async function aHeldRowIsRefusedWithinASecond(limiter: RpcLimiter, schema: strin
   const held = key('held');
   const request = ask([{ key: held, calls: 600, perMs: 60_000 }]);
   assert.ok((await limiter.acquire(request)).granted);
-  const sessions = moduleSessions();
+  const sessions = moduleSessionPids();
   const holder = await Session.open();
   try {
     await holder.run(`begin; select 1 from "${schema}".limits where key = '${held}' for update;`);
@@ -286,7 +294,7 @@ async function aHeldRowIsRefusedWithinASecond(limiter: RpcLimiter, schema: strin
     holder.close();
   }
   assert.ok((await limiter.acquire(request)).granted, 'the connection serves the next call');
-  assert.equal(moduleSessions(), sessions, 'on the connections it had');
+  assert.deepEqual(moduleSessionPids(), sessions, 'on the connections it had');
 }
 
 /** The statement timeout's effect: a trigger the test adds to its own schema's limits table sleeps
@@ -296,7 +304,7 @@ async function aStatementPastTenSecondsFails(limiter: RpcLimiter, schema: string
   const slow = key('slow');
   const request = ask([{ key: slow, calls: 600, perMs: 60_000 }]);
   assert.ok((await limiter.acquire(request)).granted);
-  const sessions = moduleSessions();
+  const sessions = moduleSessionPids();
   psql(`create function "${schema}".sleep_eleven() returns trigger language plpgsql as $$ begin perform pg_sleep(11); return new; end $$;
         create trigger sleep_eleven before update on "${schema}".limits for each row when (new.key = '${slow}') execute function "${schema}".sleep_eleven();`);
   try {
@@ -307,13 +315,15 @@ async function aStatementPastTenSecondsFails(limiter: RpcLimiter, schema: string
     );
     const took = Date.now() - asked;
     console.log(`a statement past 10 s: after ${took}ms, ${failed}`);
+    assert.match(failed, /^limiter\.acquire: module_error — /, 'the module answers with its module_error code');
     assert.match(failed, /: the database refused a statement: the statement ran past this module's 10 s limit, or was cancelled \(SQLSTATE 57014\)$/);
-    assert.ok(took >= 9_900 && took < 11_000, `the statement ended after ${took}ms, not at the 10 s limit`);
+    // The trigger sleeps 11 s: an error at all shows the statement was cut, so only the lower bound is a time.
+    assert.ok(took >= 9_900, `the statement ended after ${took}ms, before the 10 s limit`);
   } finally {
     psql(`drop trigger sleep_eleven on "${schema}".limits; drop function "${schema}".sleep_eleven();`);
   }
   assert.ok((await limiter.acquire(request)).granted, 'the connection serves the next call');
-  assert.equal(moduleSessions(), sessions, 'on the connection it had');
+  assert.deepEqual(moduleSessionPids(), sessions, 'on the connection it had');
 }
 
 test("a row another session holds makes an acquire a refusal within about a second, and the module's connection serves the next call", { timeout: 30_000 }, async () => {
@@ -404,7 +414,7 @@ test('a statement cancelled while it runs (57014) fails its call, and the connec
   const held = key('cancelled');
   const request = ask([{ key: held, calls: 600, perMs: 60_000 }]);
   assert.ok((await limiter.acquire(request)).granted);
-  const sessions = moduleSessions();
+  const sessions = moduleSessionPids();
   const holder = await Session.open();
   const canceller = await Session.open();
   try {
@@ -425,7 +435,7 @@ test('a statement cancelled while it runs (57014) fails its call, and the connec
     canceller.close();
   }
   assert.ok((await limiter.acquire(request)).granted, 'the connection serves the next call');
-  assert.equal(moduleSessions(), sessions, 'on the connection it had');
+  assert.deepEqual(moduleSessionPids(), sessions, 'on the connection it had');
 });
 
 // psql's uncommitted `create schema` holds back both setups until it rolls back: the two are seen
@@ -441,7 +451,7 @@ test('case 7a: two setups at once on a fresh schema, held back together and let 
       await holder.run(`begin; create schema "${schema}";`);
       const pair = await bridges(at, 2);
       const answers = Promise.allSettled(pair.map((limiter) => limiter.acquire(ask([{ key: key('setup'), calls: 600, perMs: 60_000 }]))));
-      await moduleSessionsWaiting(watcher, 2, 10_000);
+      await moduleSessionsWaiting(watcher, { count: 2, withinMs: 10_000 });
       await holder.run('rollback;');
       for (const answer of await answers) {
         if (answer.status === 'rejected') (failed++, errors.add(messageOf(answer.reason)));
@@ -484,6 +494,7 @@ test("case 7c: a setup beside the Node limiter's tables does not wait for a Node
   const node = await Session.open();
   let besideNode: number;
   let behindLock: number;
+  let committing: number;
   try {
     await node.run(`begin; insert into "${schema}".buckets (key) values ('b'); delete from "${schema}".throttles where key = 'k' and until_at <= 2;`);
     const first = await oneBridge(at);
@@ -499,17 +510,18 @@ test("case 7c: a setup beside the Node limiter's tables does not wait for a Node
     // Timed when it answers, not when the test reads it after the commit.
     const waiting = second.acquire(ask([{ key: key('behind'), calls: 10, perMs: 1_000 }])).then((answer) => ({ answer, at: Date.now() }));
     await sleep(2_000);
+    committing = Date.now();
     await node.run('commit;');
     const { answer, at: answered } = await waiting;
     assert.ok(answer.granted);
     behindLock = answered - asked;
+    assert.ok(answered >= committing, `the setup answered ${committing - answered}ms before the lock was let go`);
   } finally {
     node.close();
   }
   console.log(`case 7c: setup beside a Node acquire ${besideNode}ms, behind a setup's lock ${behindLock}ms`);
   // The first call of a bridge also starts the module and connects.
   assert.ok(besideNode < 1_500, `beside a Node acquire: ${besideNode}ms`);
-  assert.ok(behindLock >= 1_900, `behind the lock: ${behindLock}ms, so it did not wait its turn`);
 });
 
 test('case 7d: a fresh setup logs DDL, and a second setup of the same schema logs none', { skip: NO_CONTAINER, timeout: 60_000 }, async () => {
@@ -539,7 +551,7 @@ test('case 5: a throttle committed while acquires queue behind a held row is see
       await holder.run(`begin; select 1 from "${main.schema}".limits where key = '${limit.key}' for update;`);
       const queued = limiters.slice(0, CALLERS).map((limiter) => limiter.acquire(ask([limit], { key: caller })));
       // Each gives up at the lock timeout, so the throttle and the commit come before that.
-      await moduleSessionsWaiting(watcher, CALLERS, 400);
+      await moduleSessionsWaiting(watcher, { count: CALLERS, withinMs: 400 });
       until = Date.now() + 60_000;
       await throttler.throttle({ key: caller, until: new Date(until).toISOString() });
       await holder.run('commit;');
@@ -578,7 +590,8 @@ test('case 6: 10,000 acquires, releases and throttles from callers at once, on t
             const answer = await limiter.acquire(ask(Math.random() < 0.5 ? [a, b] : [b, a], { key: pick(throttled), holdMs: 2_000 }));
             const took = Date.now() - asked;
             counts.longestAcquire = Math.max(counts.longestAcquire, took);
-            if (took >= LOCK_TIMEOUT_MS) counts.pastLockTimeout++;
+            // A wait that ran out the lock timeout ends in a refusal; a slow call that was granted waited for no row.
+            if (!answer.granted && took >= LOCK_TIMEOUT_MS) counts.pastLockTimeout++;
             if (answer.granted) (counts.granted++, permits.push(answer.permit));
           } else if (r < 0.85) {
             counts.release++;
@@ -758,6 +771,17 @@ test("connect with a url naming an address nothing listens on fails as the datab
   assert.ok(!refused.out.includes('lf-test'), 'the password is not shown');
   const secrets = join(at.dir, '.lf/secrets.yaml');
   assert.ok(!existsSync(secrets) || !readFileSync(secrets, 'utf8').includes('limiter_postgres'), 'no secrets entry');
+});
+
+test('connect with a url that has no sslmode is refused by a server without TLS, as verify-full is, and sends no password in plain text', { timeout: 60_000 }, async () => {
+  const at = await postgresLimiterProject(URL_GIVEN, { schema: freshSchema(), cacheDir: CACHE, connect: false });
+  projects.push(at);
+  for (const mode of ['', '?sslmode=verify-full']) {
+    const refused = await at.run('connect', 'limiter=@lf/postgres', '--yes', '--setting', `url=${URL_GIVEN.replace('?sslmode=disable', mode)}`);
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /limiter\.open: the database: the server does not offer TLS, and the url setting needs it: only sslmode=disable sends plain text/, `${mode}: ${refused.out}`);
+  }
+  assert.equal(moduleSessionPids().length, 0, 'no session was opened');
 });
 
 const TLS_URL = process.env.LF_TEST_POSTGRES_TLS_URL;
