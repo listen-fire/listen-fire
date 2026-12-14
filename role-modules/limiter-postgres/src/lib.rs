@@ -5,10 +5,10 @@
 //! kept in the database (limiter.rs), sized as every limiter sizes it (sizing.rs).
 //!
 //! What the module answers is built to hold no setting's value (the URL, its password, its host,
-//! the schema): a refusal of the settings is a fixed text, or names one of five options refused on purpose, or a count; an
-//! error from the driver is said by its kind and, for a server's refusal, its SQLSTATE, never by
-//! the driver's or the server's own text; and what listen-fire said is kept with the database's
-//! host and port taken out (`Refused`, `NetSaid`).
+//! the schema): a refusal of the settings is a fixed text, or names one of five options refused on
+//! purpose, or a count; an error from the driver is said by its kind and, for a server's refusal,
+//! its SQLSTATE, never by the driver's or the server's own text; and what listen-fire said is kept
+//! with the database's host and port taken out (`Refused`, `NetSaid`).
 
 pub mod limiter;
 pub mod settings;
@@ -304,7 +304,7 @@ pub(crate) fn described(error: &tokio_postgres::Error) -> String {
     }
     let cause = std::error::Error::source(error).map(ToString::to_string);
     match (kind.as_str(), cause.as_deref()) {
-        ("error performing TLS handshake", Some("server does not support TLS")) => "the server does not offer TLS, and the url setting's sslmode requires it".to_string(),
+        ("error performing TLS handshake", Some("server does not support TLS")) => "the server does not offer TLS, and the url setting needs it: only sslmode=disable sends plain text".to_string(),
         ("invalid configuration", Some("password missing")) => "the server asks for a password, and the url setting gives none".to_string(),
         _ => kind,
     }
@@ -476,7 +476,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn connecting_error(config: &str, serve: impl AsyncFnOnce(played::Server)) -> tokio_postgres::Error {
-        let config: tokio_postgres::Config = config.parse().unwrap();
+        connecting_error_with(config.parse().unwrap(), serve)
+    }
+
+    pub(crate) fn connecting_error_with(config: tokio_postgres::Config, serve: impl AsyncFnOnce(played::Server)) -> tokio_postgres::Error {
         let (client, server) = tokio::io::duplex(4096);
         let connecting = async { config.connect_raw(client, tokio_postgres::NoTls).await.map(drop) };
         let (connected, ()) = futures::executor::block_on(futures::future::join(connecting, serve(played::Server(server))));
@@ -490,7 +493,31 @@ pub(crate) mod tests {
             tokio::io::AsyncReadExt::read_exact(&mut server.0, &mut request).await.unwrap();
             tokio::io::AsyncWriteExt::write_all(&mut server.0, b"N").await.unwrap();
         });
-        assert_eq!(Refused::of_driver_connecting(&error).message, "the database: the server does not offer TLS, and the url setting's sslmode requires it");
+        assert_eq!(Refused::of_driver_connecting(&error).message, "the database: the server does not offer TLS, and the url setting needs it: only sslmode=disable sends plain text");
+    }
+
+    #[test]
+    fn an_address_with_no_sslmode_is_refused_by_a_server_that_does_not_offer_tls_as_verify_full_is_and_sends_nothing_more() {
+        let refusal = |url: &str| {
+            let settings = serde_json::json!({ "url": url }).as_object().cloned().unwrap();
+            let config = crate::settings::opening(&settings).unwrap().unwrap().config;
+            let after_refusal = std::cell::RefCell::new(Vec::new());
+            let error = connecting_error_with(config, async |mut server| {
+                let mut request = [0; 8];
+                tokio::io::AsyncReadExt::read_exact(&mut server.0, &mut request).await.unwrap();
+                tokio::io::AsyncWriteExt::write_all(&mut server.0, b"N").await.unwrap();
+                // Closed after the N, so a client that goes on in plain text meets the end of the stream
+                // rather than waiting for an answer for ever.
+                tokio::io::AsyncWriteExt::shutdown(&mut server.0).await.unwrap();
+                tokio::io::AsyncReadExt::read_to_end(&mut server.0, &mut after_refusal.borrow_mut()).await.unwrap();
+            });
+            assert_eq!(after_refusal.into_inner(), Vec::<u8>::new(), "{url}: nothing was sent in plain text");
+            Refused::of_driver_connecting(&error).message
+        };
+        let verified = refusal("postgres://alice:pw@db.example.com/x?sslmode=verify-full");
+        assert_eq!(refusal("postgres://alice:pw@db.example.com/x"), verified);
+        assert_eq!(refusal("postgres://alice:pw@db.example.com/x?application_name=x"), verified);
+        assert!(verified.contains("does not offer TLS"), "{verified}");
     }
 
     #[test]

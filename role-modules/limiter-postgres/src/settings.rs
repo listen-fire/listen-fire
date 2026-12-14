@@ -19,13 +19,12 @@ pub const APPLICATION_NAME: &str = "listen-fire limiter=@lf/postgres";
 /// full against the URL's host: listen-fire lends no way to skip that check.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Tls {
-    /// `sslmode=disable`.
+    /// `sslmode=disable`, the only way to plain text.
     Off,
-    /// No `sslmode`: TLS when the server offers it, plain text when it does not.
-    IfOffered,
-    /// `sslmode=prefer`, `require`, `verify-ca` or `verify-full`: a server that does not offer TLS
-    /// is refused. `prefer` is read as the Node limiter read it, so an operator moving from it
-    /// keeps what they had.
+    /// No `sslmode`, or `prefer`, `require`, `verify-ca` or `verify-full`: a server that does not
+    /// offer TLS is refused. No `sslmode` reads as `verify-full`, so a password is never sent in
+    /// plain text unless the URL says so; `prefer` is read as the Node limiter read it, so an
+    /// operator moving from it keeps what they had.
     Required,
 }
 
@@ -102,7 +101,6 @@ pub fn opening(settings: &Map<String, Value>) -> Result<Option<Opening>, Refused
     };
     config.ssl_mode(match tls {
         Tls::Off => SslMode::Disable,
-        Tls::IfOffered => SslMode::Prefer,
         Tls::Required => SslMode::Require,
     });
     config.application_name(APPLICATION_NAME);
@@ -128,9 +126,9 @@ fn without_sslmode(rest: &str) -> Result<(String, Tls), Refused> {
         return Err(Refused::bad_settings(AT_AFTER_PATH));
     }
     let after_credentials = rest.find('@').map_or(0, |at| at + 1);
-    let Some(at) = rest[after_credentials..].find('?').map(|at| after_credentials + at) else { return Ok((rest.to_string(), Tls::IfOffered)) };
+    let Some(at) = rest[after_credentials..].find('?').map(|at| after_credentials + at) else { return Ok((rest.to_string(), Tls::Required)) };
     let (base, query) = (&rest[..at], &rest[at + 1..]);
-    let mut tls = Tls::IfOffered;
+    let mut tls = Tls::Required;
     let mut kept: Vec<&str> = Vec::new();
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -248,17 +246,18 @@ mod tests {
     }
 
     #[test]
-    fn sslmode_disable_is_no_tls_none_is_tls_when_offered_and_every_other_mode_prefer_included_requires_it() {
+    fn only_sslmode_disable_is_no_tls_and_no_sslmode_and_every_other_mode_prefer_included_requires_it() {
         let tls = |mode: &str| opened(&format!("postgres://u:p@db.example.com/x{mode}")).tls;
         assert_eq!(tls("?sslmode=disable"), Tls::Off);
-        assert_eq!(tls(""), Tls::IfOffered);
+        assert_eq!(tls(""), Tls::Required, "no sslmode reads as verify-full");
         assert_eq!(tls("?sslmode=prefer"), Tls::Required, "prefer is read as the Node limiter read it");
         assert_eq!(tls("?sslmode=require"), Tls::Required);
         assert_eq!(tls("?sslmode=verify-ca"), Tls::Required);
         assert_eq!(tls("?application_name=x&sslmode=verify-full&connect_timeout=5"), Tls::Required);
         let mode = |url: &str| opened(url).config.get_ssl_mode();
         assert_eq!(mode("postgres://u:p@db.example.com/x?sslmode=disable"), SslMode::Disable);
-        assert_eq!(mode("postgres://u:p@db.example.com/x"), SslMode::Prefer);
+        assert_eq!(mode("postgres://u:p@db.example.com/x"), SslMode::Require);
+        assert_eq!(mode("postgres://u:p@db.example.com/x?application_name=x"), SslMode::Require);
         assert_eq!(mode("postgres://u:p@db.example.com/x?sslmode=prefer"), SslMode::Require);
         assert_eq!(mode("postgres://u:p@db.example.com/x?sslmode=verify-full"), SslMode::Require);
     }

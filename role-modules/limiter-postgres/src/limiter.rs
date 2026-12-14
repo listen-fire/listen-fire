@@ -150,9 +150,9 @@ pub async fn session_settings(db: &Client) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Creates the tables if they are not there. Many hosts may do this at once: the advisory lock makes them take turns, and the check is made again under it
-/// from the catalog tables, since `to_regclass` and `if not exists` can answer from this
-/// session's cache. Never an `alter table`, and nothing of the Node limiter's tables.
+/// Creates the tables if they are not there. Many hosts may do this at once: the advisory lock
+/// makes them take turns, and the check is made again under it from the catalog tables, since
+/// `to_regclass` and `if not exists` can answer from this session's cache. Never an `alter table`, and nothing of the Node limiter's tables.
 pub async fn setup(db: &Client, tables: &Tables) -> Result<(), Refused> {
     if ready(db, &tables.sql(READY), &[]).await? {
         return Ok(());
