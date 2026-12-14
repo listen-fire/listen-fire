@@ -42,14 +42,15 @@ import { LANGUAGE_VERSION } from 'movement-lang';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { z } from 'zod';
 
-import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext, ModuleLog } from './define';
+import type { AdapterModuleDefinition, AdapterModuleMethods, CredentialFields, ModuleContext, ModuleCreation, ModuleLog } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
 import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
 import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
-import { refusing, STATE_ID_FIELD, type Lending } from './state_lending';
+import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type Lending } from './state_lending';
+import { limitedModuleState } from './module_state';
 
 export interface ComponentLoading {
   /** The hosts the module's package declares (`lf.reaches`): reached over
@@ -87,7 +88,7 @@ const CREDENTIAL_BASE_URL_FIELD = 'baseUrl';
  *  user sets them, so a component's update to any is refused. listen-fire's
  *  host reads more (its install's overrides, its entries' owners); the
  *  embedder's own configuration is `ctx.config`, which no update reaches. */
-const CONFIGURATION_FIELDS: readonly string[] = [CREDENTIAL_BASE_URL_FIELD, CLIENT_ID_FIELD, CLIENT_SECRET_FIELD];
+const CONFIGURATION_FIELDS: readonly string[] = [CREDENTIAL_BASE_URL_FIELD, CLIENT_ID_FIELD, CLIENT_SECRET_FIELD, STATE_ID_FIELD];
 
 /** A component's one instance, called as a module whose context is `ctx`. */
 export interface LoadedComponent {
@@ -560,7 +561,7 @@ function loadingContext(): ModuleContext {
 /** The component's own manifest, checked as a served module's is. */
 async function readManifest(component: LoadedComponent): Promise<WireManifestResultShape> {
   const envelope = { protocolVersion: PROTOCOL_VERSION, method: 'manifest', cacheScopeId: '<manifest>', params: {} };
-  const body = answerOf(component.name, 'manifest', await component.call(loadingContext(), { envelope, method: 'manifest' }));
+  const body = answerOf(component.name, 'manifest', await component.call(loadingContext(), { envelope, method: 'manifest', lending: refusing('module state is not lent to a "manifest" call') }));
   if (!body.ok) throw new Error(`module "${component.name}" refused its manifest: ${body.error.code} — ${body.error.message}`);
   const standing = protocolStanding(body.result, { host: { name: '@listen-fire/module-kit', version: LANGUAGE_VERSION } });
   if (!standing.ok) throw new Error(`module "${component.name}" refused: ${standing.message}`);
@@ -624,7 +625,8 @@ function adapterDefinition(component: LoadedComponent, manifest: WireManifestRes
     ...(manifest.poll !== undefined ? { poll: manifest.poll } : {}),
     ...(manifest.periodic !== undefined ? { periodic: manifest.periodic } : {}),
     ...(manifest.protocolMinor !== undefined ? { protocolMinor: manifest.protocolMinor } : {}),
-    create: (ctx) => componentAdapter({ component, manifest, ctx }),
+    ...(component.keepsState && component.package !== undefined ? { statePackage: component.package } : {}),
+    create: (ctx, creation) => componentAdapter({ component, manifest, ctx, creation }),
   };
 }
 
@@ -744,9 +746,32 @@ type Answer<M extends MethodName> = M extends 'getFieldValue' | 'resolveFileRef'
             ? Returned<M>
             : Wire<M>;
 
+/** The credential a component is sent: never the field its host keeps the state id in, however it is cased. */
+function withoutStateIdField(fields: CredentialFields): CredentialFields {
+  return Object.fromEntries(Object.entries(fields).filter(([name]) => name.toLowerCase() !== STATE_ID_FIELD));
+}
+
+/** The names in a module's update to its credential that its host reads as its user's configuration, which only its user sets. */
+export function refusedUpdateFields(fields: CredentialFields): string[] {
+  return Object.keys(fields).filter((name) => CONFIGURATION_FIELDS.includes(name) || name.toLowerCase() === STATE_ID_FIELD);
+}
+
+/** Whether a credential update answered by a call is written: not when the call
+ *  was sent one state id and the credential now has another, since the
+ *  credential was signed in again while the call ran. */
+export function updateLands(ids: { sent: string | undefined; stored: string | undefined }): boolean {
+  const { sent, stored } = ids;
+  return sent === undefined || sent === '' || stored === undefined || stored === '' || sent === stored;
+}
+
 /** The adapter `create(ctx)` answers: each method one envelope to `handle`. */
-function componentAdapter(input: { component: LoadedComponent; manifest: WireManifestResultShape; ctx: ModuleContext }): AdapterModuleMethods {
-  const { component, manifest, ctx } = input;
+function componentAdapter(input: {
+  component: LoadedComponent;
+  manifest: WireManifestResultShape;
+  ctx: ModuleContext;
+  creation: ModuleCreation | undefined;
+}): AdapterModuleMethods {
+  const { component, manifest, ctx, creation } = input;
   const module = component.name;
   // This adapter instance is the run scope the module caches by.
   const cacheScopeId = randomUUID();
@@ -754,11 +779,17 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
   // When the provider's asked-for quiet ends: every call of this connection
   // waits it out, as the host's limiter holds a served module's callers.
   let quietUntil = 0;
+  // Once per adapter: the store the embedder gave, wrapped with the limits,
+  // and the module's name from the package the embedder declared.
+  const place =
+    creation?.moduleState === undefined || component.package === undefined
+      ? undefined
+      : { store: limitedModuleState(creation.moduleState), tenant: ctx.config.tenant, module: component.package };
 
   /** A module's update to its credential, refused when it carries a field
    *  this host reads as its user's configuration. */
   const ownFields = <F extends Record<string, string>>(fields: F): F => {
-    const carried = CONFIGURATION_FIELDS.filter((field) => Object.hasOwn(fields, field));
+    const carried = refusedUpdateFields(fields);
     if (carried.length > 0) {
       throw new Error(
         `module "${module}" answered an update to its credential's ${carried.join(', ')}: a WebAssembly module may not change what its host reads as its user's configuration, which only its user sets`,
@@ -768,9 +799,15 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
   };
 
   const send = async (method: MethodName, params: unknown) => {
+    // Read here, in the embedder's async context, before the call enters the
+    // component: once it has waited, the component's runtime resumes calls from
+    // one shared loop that no context follows (`component_imports.ts`).
+    const origin = currentCallOrigin();
     const quiet = quietUntil - Date.now();
     if (quiet > 0) await new Promise((done) => setTimeout(done, quiet));
-    const credential = ctx.credential.name === '' ? undefined : { name: ctx.credential.name, fields: await ctx.credential.fields() };
+    const stored = ctx.credential.name === '' ? undefined : await ctx.credential.fields();
+    const stateId = stored?.[STATE_ID_FIELD] === '' ? undefined : stored?.[STATE_ID_FIELD];
+    const credential = stored === undefined ? undefined : { name: ctx.credential.name, fields: withoutStateIdField(stored) };
     const settings = ctx.config.constructionArgs;
     const envelope = {
       protocolVersion: PROTOCOL_VERSION,
@@ -782,11 +819,27 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       ...(ctx.config.inboundUrl !== undefined ? { inbound: { url: ctx.config.inboundUrl } } : {}),
     };
     const baseUrl = credential?.fields[CREDENTIAL_BASE_URL_FIELD];
-    const body = answerOf(module, method, await component.call(ctx, { envelope, method, ...(baseUrl !== undefined ? { credentialBaseUrl: baseUrl } : {}) }));
+    const lending = component.keepsState
+      ? lendingFor({ method, origin, credential: credential === undefined ? undefined : { name: credential.name, stateId }, place })
+      : undefined;
+    const body = answerOf(
+      module,
+      method,
+      await component.call(ctx, {
+        envelope,
+        method,
+        ...(baseUrl !== undefined ? { credentialBaseUrl: baseUrl } : {}),
+        ...(lending !== undefined ? { lending } : {}),
+      }),
+    );
     // Stored on a failure too: a rotated refresh token must not be lost.
     if (body.credentialUpdate !== undefined) {
       if (body.credentialUpdate.name !== ctx.credential.name) throw new Error(`module "${module}" answered an update for credential "${body.credentialUpdate.name}", which it was not sent`);
-      await ctx.credential.update(ownFields(body.credentialUpdate.fields));
+      const fields = ownFields(body.credentialUpdate.fields);
+      // Only a call that was lent a state id can answer for a credential whose state has since changed.
+      const now = stateId === undefined ? undefined : (await ctx.credential.fields())[STATE_ID_FIELD];
+      if (updateLands({ sent: stateId, stored: now })) await ctx.credential.update(fields);
+      else ctx.log.warn(`credential "${ctx.credential.name}" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written`);
     }
     for (const line of body.cost ?? []) ctx.spend.charge(line);
     if (body.retryAfter !== undefined) quietUntil = Math.max(quietUntil, Date.now() + body.retryAfter * 1000);

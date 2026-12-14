@@ -33,6 +33,11 @@ import type { BrowserSlot } from 'module-runtime/browser';
 import type { ChatModelName } from 'engine-contracts';
 import type { PluginDeclaration } from 'engine-contracts';
 
+import type { ModuleStateStore } from './module_state';
+
+/** The credential field, and the setting name, the host keeps the state id in: a module never sees or chooses it. */
+export const STATE_ID_FIELD = 'lf_state_id';
+
 // ── The context a host hands a module ───────────────────────────────────────
 
 /** A credential's fields: strings, by the names the declaration gives them. */
@@ -299,6 +304,13 @@ interface Common {
   protocolMinor?: number;
 }
 
+/** What a host gives a module as it creates one, beside its context. A module
+ *  never sees this: a component loader builds the lending of each call from it. */
+export interface ModuleCreation {
+  /** The embedder's store, unwrapped. */
+  moduleState?: ModuleStateStore;
+}
+
 export interface AdapterModuleDefinition extends Common {
   kind: 'adapter';
   /** What the host's catalog, editor and checker read about the adapter. */
@@ -315,14 +327,17 @@ export interface AdapterModuleDefinition extends Common {
   poll?: { intervalSeconds: number };
   /** Housekeeping the host runs per install. */
   periodic?: ReadonlyArray<{ name: string; intervalSeconds: number }>;
-  create(ctx: ModuleContext): AdapterModuleMethods;
+  /** The package whose module state its calls are lent: set by a loader of a
+   *  component that keeps state, so a host can name the state it holds for it. */
+  statePackage?: string;
+  create(ctx: ModuleContext, creation?: ModuleCreation): AdapterModuleMethods;
 }
 
 export interface PluginModuleDefinition extends Common {
   kind: 'plugin';
   /** Each plugin's declaration: its signature, and whether it may cost money. */
   plugins: readonly PluginDeclaration[];
-  create(ctx: ModuleContext): PluginModuleMethods;
+  create(ctx: ModuleContext, creation?: ModuleCreation): PluginModuleMethods;
 }
 
 export type ModuleDefinition = AdapterModuleDefinition | PluginModuleDefinition;

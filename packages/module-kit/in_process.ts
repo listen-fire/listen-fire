@@ -16,6 +16,7 @@ import type {
   CredentialFields,
   ModuleDefinition,
   ModuleContext,
+  ModuleCreation,
   ModuleCredential,
   ModuleSpend,
   ModuleFiles,
@@ -34,6 +35,7 @@ import type {
 } from './define';
 
 import { keepingNoAnswers } from './host_plugins';
+import type { ModuleStateStore } from './module_state';
 import { refusingRecords } from './host_records';
 import { moduleManifest, type LoadedModule } from './manifest';
 
@@ -65,6 +67,9 @@ export interface ModuleHost {
   credentialRef?: string;
   /** Where the install's inbound requests reach the module, when the host serves its door. */
   inboundUrl?: string;
+  /** The store a module that keeps state is lent from, unwrapped. A module
+   *  never sees it: `create` is given it beside the context, which does not carry it. Default: none kept. */
+  moduleState?: ModuleStateStore;
   /** Check every answer against the protocol's result schema. */
   validateResults: boolean;
 }
@@ -197,9 +202,13 @@ function checkedManifest(loaded: LoadedModule): WireManifestResultShape {
   return manifest;
 }
 
+function creationOf(host: ModuleHost): ModuleCreation {
+  return host.moduleState !== undefined ? { moduleState: host.moduleState } : {};
+}
+
 /** Load an adapter module in process, over the host's context. */
 export function adapterInProcess(definition: AdapterModuleDefinition, host: ModuleHost): InProcessAdapterModule {
-  const instance = definition.create(moduleContext(host));
+  const instance = definition.create(moduleContext(host), creationOf(host));
   const manifest = checkedManifest({ kind: 'adapter', definition, instance });
   const check = <T>(method: MethodName, answer: T): T => (host.validateResults ? validated(definition.name, method, answer) : answer);
   const { poll, runPeriodic } = instance;
@@ -226,7 +235,7 @@ export interface InProcessPluginModule {
 
 /** Load a plugin module in process, over the host's context. */
 export function pluginsInProcess(definition: PluginModuleDefinition, host: ModuleHost): InProcessPluginModule {
-  const instance = definition.create(moduleContext(host));
+  const instance = definition.create(moduleContext(host), creationOf(host));
   const manifest = checkedManifest({ kind: 'plugin', definition, instance });
   return {
     manifest,

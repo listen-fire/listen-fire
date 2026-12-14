@@ -25,8 +25,7 @@ export function currentCallOrigin(): CallOrigin | undefined {
   return origins.getStore();
 }
 
-/** The credential field, and the setting name, the host keeps the state id in: a module never sees or chooses it. */
-export const STATE_ID_FIELD = 'lf_state_id';
+export { STATE_ID_FIELD } from './define';
 
 export type StateUse = 'nothing' | 'read' | 'readWrite';
 
