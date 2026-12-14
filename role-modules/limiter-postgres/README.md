@@ -11,7 +11,13 @@ The limiter role kept in Postgres, as a WebAssembly module written in Rust. Ever
 - `url` (secret): `postgres://user:password@host:port/database?sslmode=…`. One host, one port (5432 when none is given).
 - `schema` (optional): the schema holding the limiter's tables, created when the module opens. Default `lf_postgres_limiter`.
 
-Every connection it opens sets two limits of its own, before its first statement:
+## One call at a time
+
+listen-fire sends a kept limiter one call at a time: each acquire, release and throttle of a process goes through one calling thread, which waits for the answer before it sends the next. The module keeps one connection to the database, opened by the first call that needs it and kept across calls. A call that loses it (the server ended the session, or listen-fire closed it after a call ran past its time limit) fails, and the next call opens a new one; a call the server refused, as a statement past its time limit is, keeps it.
+
+A call that arrives while another is in flight is answered at once, without waiting, with a `module_error` that may be tried again: `limiter=@lf/postgres serves one call at a time, and another call is in flight`. listen-fire never sends one; the answer is a guard.
+
+The connection sets two limits of its own, before its first statement:
 
 - `statement_timeout` of 10 s: a statement that runs longer fails the call.
 - `lock_timeout` of 500 ms: an acquire that waits longer for a row another session holds is refused, and asked again about half a second later. A release or a throttle that waits longer fails.
@@ -56,7 +62,7 @@ The URL begins with `postgres://` or `postgresql://`; any other is refused. A re
 node role-modules/limiter-postgres/build.mjs
 ```
 
-It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its pool's bookkeeping and its reduction of errors are tested on the host, against a server played over a pipe:
+It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its keeping of its one connection, its answer to a second call while one is in flight, and its reduction of errors are tested on the host, against a server played over a pipe:
 
 ```
 cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --target-dir target --lib

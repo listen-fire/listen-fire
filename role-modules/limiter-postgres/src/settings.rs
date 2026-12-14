@@ -12,7 +12,7 @@ use crate::Refused;
 
 pub const DEFAULT_SCHEMA: &str = "lf_postgres_limiter";
 
-/// Every connection of the pool says so, which is how a database's own count finds them.
+/// The module's connection says so, which is how a database's own count finds them.
 pub const APPLICATION_NAME: &str = "listen-fire limiter=@lf/postgres";
 
 /// Whether a connection uses TLS. Whenever it does, the host checks the server's certificate in
@@ -29,7 +29,7 @@ pub enum Tls {
     Required,
 }
 
-/// What a pool opens connections to.
+/// What the module opens its connection to.
 #[derive(Clone)]
 pub struct Opening {
     /// The settings as given, to tell whether a request carries the ones the instance is open for.

@@ -14,8 +14,8 @@ pub mod limiter;
 pub mod settings;
 pub mod sizing;
 
+mod connection;
 mod lent;
-mod pool;
 
 #[cfg(target_arch = "wasm32")]
 wit_bindgen::generate!({ world: "limiter-component", path: "../../packages/module-kit/wit" });
@@ -35,18 +35,17 @@ impl exports::lf::module::limiter::Guest for Component {
     }
 }
 
-/// The instance: the pool it is open with, and the methods.
+/// The instance: the connection it is open with, and the methods.
 #[cfg(target_arch = "wasm32")]
 mod served {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use futures::lock::Mutex;
     use serde_json::Value;
 
+    use crate::connection::Database;
     use crate::limiter::{self, Tables};
-    use crate::pool::Database;
-    use crate::{Method, Refused, Request, manifest, settings};
+    use crate::{InFlight, Method, Refused, Request, manifest, settings};
 
     struct Opened {
         database: Database,
@@ -55,16 +54,16 @@ mod served {
 
     thread_local! {
         static OPEN: RefCell<Option<Rc<Opened>>> = const { RefCell::new(None) };
-        /// One opening at a time: a second request waits for the first's setup, then finds the
-        /// instance open for its settings.
-        static OPENING: Rc<Mutex<()>> = Rc::new(Mutex::new(()));
     }
 
     pub async fn answer(request: Request) -> Result<Value, Refused> {
+        // The manifest waits on nothing, so it is answered beside a call in flight: a session's
+        // open reads it while the client's calling thread may be serving a call.
         let method = match Method::of(&request)? {
             Method::Manifest => return Ok(manifest()),
             method => method,
         };
+        let _in_flight = InFlight::take()?;
         let opened = opened(&request).await?;
         let (database, tables) = (&opened.database, &opened.tables);
         let params = &request.params;
@@ -92,8 +91,6 @@ mod served {
     /// instance is not open for them (a fresh instance was never sent `limiter.open`), and opening
     /// sets the schema up. Settings with no `url` use what the instance is open with.
     async fn opened(request: &Request) -> Result<Rc<Opened>, Refused> {
-        let opening = OPENING.with(Rc::clone);
-        let _turn = opening.lock().await;
         let open = OPEN.with_borrow(Option::clone);
         let Some(given) = settings::opening(&request.opening_settings())? else {
             return open.ok_or_else(|| Refused { code: "missing_setting", message: "the url setting is not given".into(), retryable: false });
@@ -103,9 +100,8 @@ mod served {
         {
             return Ok(open);
         }
-        if let Some(was) = OPEN.with_borrow_mut(Option::take) {
-            was.database.close();
-        }
+        // Dropping the instance's last hold on the old opening closes its connection.
+        OPEN.with_borrow_mut(Option::take);
         let tables = Tables::of(&given.schema)?;
         let database = Database::new(given);
         // A failed setup is tried again by the next request, not remembered.
@@ -189,6 +185,35 @@ impl Refused {
     /// Whether the connection that met this is to be dropped.
     pub fn lost_connection(&self) -> bool {
         self.code == "transport"
+    }
+}
+
+/// The answer to a call that arrives while another is in flight.
+pub const ONE_CALL_AT_A_TIME: &str = "limiter=@lf/postgres serves one call at a time, and another call is in flight";
+
+thread_local! {
+    static IN_FLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held while a call is served. listen-fire sends a kept module one call at a time; a second call
+/// that came anyway is answered at once rather than made to wait, because a component-model task
+/// that sleeps on a waker another call's task holds traps under wit-bindgen 0.57.1. Let go when
+/// the call's future ends or is dropped. A panic aborts on wasm32-wasip2, which ends the loaded
+/// copy, flag and all: the host loads a fresh one.
+pub struct InFlight(());
+
+impl InFlight {
+    pub fn take() -> Result<InFlight, Refused> {
+        if IN_FLIGHT.replace(true) {
+            return Err(Refused::module_error(ONE_CALL_AT_A_TIME));
+        }
+        Ok(InFlight(()))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.set(false);
     }
 }
 
@@ -535,8 +560,39 @@ pub(crate) mod tests {
     /// `the_acquire_listen_fire_sends_a_limiter_module_is_the_shared_fixture` holds the host to them.
     const SENT_BY_LISTEN_FIRE: &str = include_str!("../../../packages/engine-contracts/conformance/limiter-acquire-request.json");
 
+    #[test]
+    fn a_second_call_while_one_is_in_flight_is_answered_at_once_and_the_flag_is_let_go_however_a_call_ends() {
+        let first = InFlight::take().unwrap();
+        let second = InFlight::take().map(drop).unwrap_err();
+        assert_eq!(second, Refused { code: "module_error", message: ONE_CALL_AT_A_TIME.into(), retryable: true });
+        drop(first);
+
+        // A call's future dropped part way drops its flag with it.
+        use std::future::Future as _;
+        let in_flight = futures::executor::block_on(futures::future::poll_fn(|cx| {
+            let mut call = Box::pin(async {
+                let _in_flight = InFlight::take().unwrap();
+                std::future::pending::<()>().await;
+            });
+            let _ = call.as_mut().poll(cx);
+            let held = InFlight::take().is_err();
+            drop(call);
+            std::task::Poll::Ready(held)
+        }));
+        assert!(in_flight, "the flag is held while the call waits");
+        drop(InFlight::take().unwrap());
+
+        // On the host target a panic unwinds, and lets the flag go too.
+        let panicked = std::panic::catch_unwind(|| {
+            let _in_flight = InFlight::take().unwrap();
+            panic!("a fault mid call");
+        });
+        assert!(panicked.is_err());
+        drop(InFlight::take().unwrap());
+    }
+
     /// Everything the module does with a request before it asks the host for a connection to the
-    /// address its settings give (pool.rs, wasm only).
+    /// address its settings give (connection.rs, wasm only).
     #[test]
     fn an_acquire_as_listen_fire_sends_it_is_read_as_far_as_the_connection_it_asks_for() {
         let request = Request::of(SENT_BY_LISTEN_FIRE).unwrap();

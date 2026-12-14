@@ -763,7 +763,7 @@ fn a_rollback_that_fails_makes_the_call_fail_as_transport_which_lets_the_client_
     );
     let refused = answer.unwrap_err();
     assert_eq!(refused.code, "transport");
-    assert!(refused.lost_connection(), "the pool lets a client whose rollback failed go");
+    assert!(refused.lost_connection(), "a client whose rollback failed is let go");
     assert!(refused.message.starts_with("the body failed; then the rollback failed"), "{refused:?}");
     assert_eq!(crate::a_run_of_three(&refused.message, "zq9x7wvk"), None, "{refused:?}");
 }

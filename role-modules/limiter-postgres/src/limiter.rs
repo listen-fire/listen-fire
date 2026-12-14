@@ -142,7 +142,7 @@ impl Tables {
 
 /// The two settings every new connection runs before its first call: a statement ends at 10 s,
 /// before the host's 30 s limit on a call; a wait for a row ends at 500 ms, so one held row
-/// costs a refusal rather than every client of the pool.
+/// costs a refusal rather than holding up every call after it.
 pub async fn session_settings(db: &Client) -> Result<(), Refused> {
     for setting in [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT] {
         db.batch_execute(setting).await.map_err(|e| Refused::of_driver(&e))?;
@@ -150,8 +150,7 @@ pub async fn session_settings(db: &Client) -> Result<(), Refused> {
     Ok(())
 }
 
-/// Creates the tables if they are not there. Many hosts, and two calls of one instance, may do
-/// this at once: the advisory lock makes them take turns, and the check is made again under it
+/// Creates the tables if they are not there. Many hosts may do this at once: the advisory lock makes them take turns, and the check is made again under it
 /// from the catalog tables, since `to_regclass` and `if not exists` can answer from this
 /// session's cache. Never an `alter table`, and nothing of the Node limiter's tables.
 pub async fn setup(db: &Client, tables: &Tables) -> Result<(), Refused> {
@@ -310,7 +309,7 @@ fn column<'a, T: tokio_postgres::types::FromSql<'a>>(row: &'a Row, name: &str) -
 
 /// `body` between `begin` and `commit`, or `rollback` when it fails. It ends with the client
 /// outside a transaction (a failed `commit` ends it too), or fails as `transport`, which lets the
-/// client go (pool.rs): a client whose rollback failed may still be inside its transaction.
+/// client go (connection.rs): a client whose rollback failed may still be inside its transaction.
 async fn transaction<T>(db: &Client, body: impl AsyncFnOnce(&Client) -> Result<T, Refused>) -> Result<T, Refused> {
     db.batch_execute(BEGIN).await.map_err(|e| Refused::of_driver(&e))?;
     match body(db).await {
