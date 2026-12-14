@@ -146,6 +146,7 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             Ok(json!({ "granted": true, "permit": format!("p-{n}") }))
         }
         "limiter.release" | "limiter.throttle" => Ok(Value::Null),
+        "probe.settings" => Ok(json!(settings.as_object().map(|sent| sent.keys().cloned().collect::<Vec<_>>()).unwrap_or_default())),
         "probe.state" => Ok(INSTANCE.with_borrow(|instance| json!({ "opened": instance.opened, "grants": instance.grants }))),
         "probe.connect" => {
             let connection = connect(params).await?;

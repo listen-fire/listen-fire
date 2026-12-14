@@ -586,7 +586,7 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
 /// The fields of an install a module is sent as its settings: none that proves listen-fire to it or to
 /// its platform (`outgoing_*`), nor the roots listen-fire checks its connections against.
 fn sent(fields: &BTreeMap<String, String>) -> impl Iterator<Item = (&String, &String)> {
-    fields.iter().filter(|(k, _)| !k.starts_with("outgoing_") && k.as_str() != crate::secrets::TLS_ROOTS_FIELD)
+    fields.iter().filter(|(k, _)| !k.starts_with("outgoing_") && !crate::externals::KEPT_SETTINGS.iter().any(|kept| k.eq_ignore_ascii_case(kept)))
 }
 
 /// An installed module that fills a role, kept for the process, as a client reaches it.
@@ -757,7 +757,7 @@ mod tests {
 
     #[test]
     fn the_settings_sent_to_a_module_leave_out_what_listen_fire_keeps_for_itself() {
-        let fields: BTreeMap<String, String> = [("url", "postgres://h/db"), ("lf_tls_roots", "roots.pem"), ("outgoing_token", "t")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let fields: BTreeMap<String, String> = [("url", "postgres://h/db"), ("lf_tls_roots", "roots.pem"), ("lf_state_id", "state-1"), ("outgoing_token", "t")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         assert_eq!(sent(&fields).map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["url"]);
     }
 

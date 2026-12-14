@@ -42,29 +42,26 @@ fn addresses(lending: &Lending<'_>) -> Result<Vec<Address>, Refusal> {
     for setting in lending.declared {
         let Some(of) = &setting.address else { continue };
         let Some(value) = lending.settings.get(setting.name.as_ref()).filter(|value| !value.is_empty()) else { continue };
-        let invalid = || Refusal {
+        let invalid = |why: &str| Refusal {
             code: "ADDRESS_SETTING_INVALID",
-            message: format!(
-                "{}: the setting \"{}\" gives the address it connects to, but its value is not a URL with a host (scheme://host[:port]/…). The value is not shown.",
-                lending.written,
-                shown(&setting.name)
-            ),
+            message: format!("{}: the setting \"{}\" gives the address it connects to, but {why}. The value is not shown.", lending.written, shown(&setting.name)),
         };
+        let not_a_host = || invalid("its value is not a URL with a host (scheme://host[:port]/…)");
         // The parser's own error may quote the value, so it is dropped.
-        let url = url::Url::parse(value).map_err(|_| invalid())?;
-        // The reader drops a port equal to a scheme's own (https and 443), so with such a scheme the
-        // port written cannot be told from none.
-        let mut bare = url.clone();
-        if bare.set_port(None).is_ok() && bare.port_or_known_default().is_some() {
-            return Err(invalid());
-        }
+        let url = url::Url::parse(value).map_err(|_| not_a_host())?;
         let host = match url.host() {
             Some(url::Host::Domain(name)) if !name.is_empty() => name.to_owned(),
             Some(url::Host::Ipv4(ip)) => ip.to_string(),
             // Without the brackets a URL writes it in.
             Some(url::Host::Ipv6(ip)) => ip.to_string(),
-            Some(url::Host::Domain(_)) | None => return Err(invalid()),
+            Some(url::Host::Domain(_)) | None => return Err(not_a_host()),
         };
+        // The reader drops a port equal to a scheme's own (https and 443), so with such a scheme the
+        // port written cannot be told from none; a scheme that takes no port (file) cannot carry one.
+        let mut bare = url.clone();
+        if bare.set_port(None).is_err() || bare.port_or_known_default().is_some() {
+            return Err(invalid("its scheme has a port of its own, which the address would not keep as written: write it as tcp://host:port, or in the module's own scheme"));
+        }
         addresses.push(Address { host, port: url.port().unwrap_or(of.default_port) });
     }
     Ok(addresses)
@@ -150,12 +147,12 @@ mod tests {
 
     #[test]
     fn a_url_whose_scheme_has_a_port_of_its_own_is_refused_because_its_reader_drops_that_port() {
-        for value in ["https://u:secret-word@h:443/db", "http://h:80", "ftp://h:21"] {
+        for value in ["https://u:secret-word@h:443/db", "http://h:80", "ftp://h:21", "file://h/x"] {
             let refused = lent(&[("url", value)]).unwrap_err();
             assert_eq!(refused.code, "ADDRESS_SETTING_INVALID", "{value}");
             assert_eq!(
                 refused.message,
-                "limiter=@lf/postgres: the setting \"url\" gives the address it connects to, but its value is not a URL with a host (scheme://host[:port]/…). The value is not shown."
+                "limiter=@lf/postgres: the setting \"url\" gives the address it connects to, but its scheme has a port of its own, which the address would not keep as written: write it as tcp://host:port, or in the module's own scheme. The value is not shown."
             );
             assert!(!refused.message.contains("secret-word") && !refused.message.contains("h:"), "{}", refused.message);
         }
