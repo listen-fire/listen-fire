@@ -649,6 +649,28 @@ test('after a hold on "900 a minute" ends, eight callers at once resume at the s
   assert.ok(within(5_000) >= rule5 - 3, `${within(5_000)} in the first five seconds after the hold: the steady rate did not resume`);
 });
 
+test('a shared bucket: after A\'s hold ends and B is granted once, eight callers as A resume at one token and the refill, not the bucket', { timeout: 60_000 }, async () => {
+  const limiters = await bridges(main.at, CALLERS);
+  const first = nth(limiters, 0);
+  const shared = { key: key('shared'), calls: 900, perMs: 60_000 };
+  const [held, other] = [key('held'), key('other')];
+  // One call leaves 212.75 tokens; the bucket is full again by the hold's end.
+  assert.ok((await first.acquire(ask([shared], { key: held }))).granted);
+  const until = Date.now() + 3_000;
+  await first.throttle({ key: held, until: new Date(until).toISOString() });
+  await sleep(until + 20 - Date.now());
+  assert.ok((await first.acquire(ask([shared], { key: other }))).granted, "B's one grant after A's hold ended");
+  const grants = await greedy(limiters, { request: () => ask([shared], { key: held }), end: until + 3_000 });
+  const { ratePerMs } = bucketOf(shared);
+  const within = (ms: number) => grants.filter((grant) => grant.after < until + ms).length;
+  const [rule1, rule3] = [Math.floor(1 + ratePerMs * 1_000), Math.floor(1 + ratePerMs * 3_000)];
+  console.log(`shared bucket: ${within(0)} before the hold's end; ${within(1_000)} in the first second (the rule: ${rule1}); ${within(3_000)} in three (the rule: ${rule3}); without the rule A takes the bucket, 212, at once`);
+  assert.equal(within(0), 0, 'a grant before the hold ended');
+  assert.ok(within(1_000) <= rule1 + 1, `${within(1_000)} in the first second after the hold, where the rule allows ${rule1}`);
+  assert.ok(within(3_000) <= rule3 + 1, `${within(3_000)} in the first three seconds after the hold, where the rule allows ${rule3}`);
+  assert.ok(within(3_000) >= rule3 - 3, `${within(3_000)} in the first three seconds after the hold: the steady rate did not resume`);
+});
+
 test('case 2: callers naming two limits in shuffled order, one short, meet no deadlock, and the short row spent a token for each grant', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS);
   const wide = { key: key('wide'), calls: 600, perMs: 60_000 };
