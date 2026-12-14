@@ -258,55 +258,144 @@ struct Summary {
     keeps_state: bool,
 }
 
-/// A module that fills a role, as the lock holds it. It is read from the lock and never started:
-/// this release has no contract to start it by.
+/// A module that fills a role, as the lock holds it. One whose role this release runs is started
+/// for its manifest, lent no connection, to say what it declares; any other is read from the lock
+/// alone, as this release has no contract to start it by.
 struct RoleModule {
     written: String,
     role: String,
     version: String,
     source: String,
     reaches: Vec<String>,
-    cannot_run: String,
+    standing: RoleStanding,
+}
+
+enum RoleStanding {
+    /// Why this release does not run it.
+    NotRun(String),
+    Runs(Declares),
+}
+
+/// What a module this release runs declares in its manifest answer, and whether it is set up here.
+struct Declares {
+    /// Its file imports the lent connection (its lock entry declares `connect`).
+    connects: bool,
+    /// What the module declared, or why it did not answer its manifest (as `shown`).
+    settings: Result<Vec<crate::core::Setting>, String>,
+    /// The secrets entry that holds its settings.
+    set_up: Option<String>,
+}
+
+impl Declares {
+    /// The settings whose addresses it may connect to: none when it does not connect.
+    fn address_settings(&self) -> Vec<&str> {
+        let (true, Ok(settings)) = (self.connects, &self.settings) else { return Vec::new() };
+        settings.iter().filter(|setting| setting.address.is_some()).map(|setting| setting.name.as_ref()).collect()
+    }
 }
 
 fn locked_role_module(project: &Project, reference: &str) -> Result<Option<RoleModule>, String> {
     let Ok(name) = crate::module_name::ModuleName::parse(reference) else { return Ok(None) };
     let Some(role) = name.role else { return Ok(None) };
     let Some(held) = crate::installed::installed_modules(&project.root)?.into_iter().find(|held| held.module == name) else { return Ok(None) };
-    let reaches = match crate::installed::ModuleManifest::parse(&held.locked.manifest)?.runs {
-        crate::installed::Runs::Component { reaches, .. } | crate::installed::Runs::Remote { reaches, .. } => reaches,
-        crate::installed::Runs::Mcp { .. } => Vec::new(),
+    let (reaches, capabilities) = match crate::installed::ModuleManifest::parse(&held.locked.manifest)?.runs {
+        crate::installed::Runs::Component { reaches, capabilities } => (reaches, capabilities),
+        crate::installed::Runs::Remote { reaches, .. } => (reaches, Vec::new()),
+        crate::installed::Runs::Mcp { .. } => (Vec::new(), Vec::new()),
     };
-    Ok(Some(RoleModule {
-        written: name.written(),
-        role: role.name().to_string(),
-        version: held.locked.version.clone(),
-        source: held.locked.source.to_string(),
-        reaches,
-        cannot_run: crate::module_name::role_not_supported(&name, crate::module_name::Doing::Run).message,
-    }))
+    let standing = match crate::role_contract::runs(role) {
+        None => RoleStanding::NotRun(crate::module_name::role_not_supported(&name, crate::module_name::Doing::Run).message),
+        Some(_) => RoleStanding::Runs(declared_by(project, &held, role, capabilities.contains(&crate::capabilities::Capability::Connect))?),
+    };
+    Ok(Some(RoleModule { written: name.written(), role: role.name().to_string(), version: held.locked.version.clone(), source: held.locked.source.to_string(), reaches, standing }))
+}
+
+/// Started under the settings its entry holds, as connect starts it, and asked only its manifest.
+fn declared_by(project: &Project, held: &crate::installed::Installed, role: crate::core::Slot, connects: bool) -> Result<Declares, String> {
+    let module = crate::core::CoreModule::installed(held, role);
+    let secrets = Secrets::open(project, &process_env())?;
+    let credentials = secrets.credentials();
+    let settings = crate::core::settings_of(credentials, &module)?;
+    let installed = crate::core::InstalledRole { module: held.module.clone(), installed: held.clone() };
+    let declared = crate::core::reach_installed(&installed, &settings, crate::core::Lends::Nothing).and_then(|reached| reached.declared_settings()).map_err(|why| crate::installed::shown(&why));
+    let set_up = crate::secrets::install_of(credentials, &held.module.written()).map(|entry| entry.name.clone());
+    Ok(Declares { connects, settings: declared, set_up })
 }
 
 impl RoleModule {
     fn to_text(&self) -> String {
         let reaches = if self.reaches.is_empty() { "nothing".to_string() } else { self.reaches.join(", ") };
-        let text = format!("{} ({} role module)\nversion {}, from {}\nreaches: {reaches}\n\n{}", self.written, self.role, self.version, self.source, self.cannot_run);
+        let head = format!("{} ({} role module)\nversion {}, from {}\nreaches: {reaches}", self.written, self.role, self.version, self.source);
+        let text = match &self.standing {
+            RoleStanding::NotRun(note) => format!("{head}\n\n{note}"),
+            RoleStanding::Runs(declares) => {
+                let connects = match (&declares.settings, declares.address_settings().as_slice()) {
+                    (Err(_), _) if declares.connects => "its lock entry says it may open connections; which settings give the addresses is not known without its manifest".to_string(),
+                    (_, []) => "nothing".to_string(),
+                    (_, [one]) => format!("the addresses in its setting {one}"),
+                    (_, several) => format!("the addresses in its settings {}", several.join(", ")),
+                };
+                let settings = match &declares.settings {
+                    Ok(declared) if declared.is_empty() => "none".to_string(),
+                    Ok(declared) => declared.iter().map(setting_named).collect::<Vec<_>>().join(", "),
+                    Err(why) => format!("the module did not answer its manifest: {why}"),
+                };
+                let set_up = match &declares.set_up {
+                    Some(entry) => format!("yes ({entry})"),
+                    None => format!("no: listen-fire connect {}", self.written),
+                };
+                format!("{head}\nfills the {} role\nconnects to: {connects}\nsettings: {settings}\nset up: {set_up}", self.role)
+            }
+        };
         movement_parser::util::form::external_text(&text).into_owned()
     }
 
     fn to_json(&self) -> String {
-        Js::Obj(obj! {
+        let mut facts = obj! {
             "module" => Js::str(&self.written),
             "role" => Js::str(&self.role),
             "kind" => Js::str("role module"),
             "version" => Js::str(&self.version),
             "source" => Js::str(&self.source),
             "reaches" => Js::strings(&self.reaches),
-            "runs" => Js::Bool(false),
-            "note" => Js::str(&self.cannot_run),
-        })
-        .to_json()
+        };
+        match &self.standing {
+            RoleStanding::NotRun(note) => {
+                facts.insert("runs".into(), Js::Bool(false));
+                facts.insert("note".into(), Js::str(note));
+            }
+            RoleStanding::Runs(declares) => {
+                facts.insert("runs".into(), Js::Bool(true));
+                facts.insert("connects".into(), Js::Bool(declares.connects));
+                match &declares.settings {
+                    Ok(declared) => {
+                        let settings = declared.iter().map(|setting| {
+                            Js::Obj(obj! { "name" => Js::str(setting.name.as_ref()), "secret" => Js::Bool(is_secret(setting)), "optional" => Js::Bool(setting.optional) })
+                        });
+                        facts.insert("addressSettings".into(), Js::strings(&declares.address_settings()));
+                        facts.insert("settings".into(), Js::Arr(settings.collect()));
+                    }
+                    Err(why) => {
+                        facts.insert("manifest_error".into(), Js::str(why));
+                    }
+                }
+                facts.insert("setUp".into(), Js::Bool(declares.set_up.is_some()));
+                facts.insert("install".into(), declares.set_up.as_ref().map_or(Js::Null, Js::str));
+            }
+        }
+        Js::Obj(facts).to_json()
     }
+}
+
+/// An address may hold a password, whatever the module declares, so connect asks for it as a secret and it is listed as one.
+fn is_secret(setting: &crate::core::Setting) -> bool {
+    setting.secret || setting.address.is_some()
+}
+
+/// A setting by its name and what connect asks of it; never its label, which the module chose, nor its value.
+fn setting_named(setting: &crate::core::Setting) -> String {
+    let marks: Vec<&str> = [(is_secret(setting), "secret"), (setting.optional, "optional")].into_iter().filter_map(|(holds, mark)| holds.then_some(mark)).collect();
+    if marks.is_empty() { setting.name.to_string() } else { format!("{} ({})", setting.name, marks.join(", ")) }
 }
 
 /// What a project holds by a module's name.
@@ -641,7 +730,7 @@ async fn folder_summary(module: &crate::module_argument::FolderModule, file: &st
     use crate::publish_cmd::{read_component_file, unreaching_component, ComponentAt};
     let bytes = read_component_file(&ComponentAt { folder: &module.folder, wasm: file }).map_err(|refusal| refusal.message)?;
     let declared = crate::publish_cmd::declared_capabilities(&module.name, module.package.get("lf").and_then(serde_json::Value::as_object)).map_err(|refusal| refusal.message)?;
-    crate::install_cmd::agrees_with_component(&bytes, crate::install_cmd::Agreeing { written: &module.name, role: None, declared: &declared }).map_err(|refusal| refusal.message)?;
+    crate::role_contract::component_agrees(&bytes, crate::role_contract::Declaring { written: &module.name, role: None, declared: &declared }).map_err(|refusal| refusal.message)?;
     let component = std::rc::Rc::new(unreaching_component(&bytes)?);
     let name = crate::connect::external_name_of(&module.name);
     let manifest: ExternalManifest = serde_yaml::from_str(&format!("name: {name}\ncomponent: {}\n", serde_json::Value::String(module.name.clone()))).map_err(|e| e.to_string())?;

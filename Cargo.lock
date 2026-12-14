@@ -1271,6 +1271,7 @@ dependencies = [
  "futures",
  "http",
  "tokio",
+ "tokio-rustls",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",

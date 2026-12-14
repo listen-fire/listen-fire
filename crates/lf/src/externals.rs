@@ -279,7 +279,7 @@ pub fn scan_externals(project: &Project) -> Result<Vec<External>, String> {
     let mut found: Vec<External> = folders.iter().filter(|e| e.manifest.kind != CORE_KIND).cloned().collect();
     let mut entries = EntryNames::default();
     // A built in part with no settings never writes an entry (crate::connect::connect_core).
-    for part in project.core.filled().into_iter().filter(|part| part.process.is_none() && !part.settings.is_empty()) {
+    for part in project.core.filled().into_iter().filter(|part| part.is_built_in() && !part.settings.is_empty()) {
         entries.take(&crate::connect::core_entry_name(part), part.written())?;
     }
     let mut unpointed = Vec::new();
@@ -391,7 +391,7 @@ pub fn core_modules_in(dir: &Path) -> Result<Vec<crate::core::CoreModule>, Strin
         .map(|e| crate::core::CoreModule {
             slot: e.manifest.slot.as_deref().and_then(crate::core::Slot::of).expect("a core manifest's slot is validated"),
             settings: std::borrow::Cow::Owned(e.manifest.settings),
-            process: Some(crate::core::ProcessModule { command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field) }),
+            fills: crate::core::Fills::Process(crate::core::ProcessModule { command: e.manifest.command.unwrap_or_default(), env: e.manifest.env, dir: e.dir, url: e.manifest.url, auth_field: e.manifest.auth.map(|a| a.field) }),
             name: std::borrow::Cow::Owned(e.manifest.name),
         })
         .collect())
@@ -658,13 +658,15 @@ pub fn plugin_entries(declared: Option<&Js>) -> Vec<(String, Js)> {
         .collect()
 }
 
-/// The names of the settings a manifest answer declares (`settings`). A
-/// setting is kept in the install's entry beside the state id, so a module may
-/// not name it: through its default it could choose the id.
+/// The settings a module may not declare: each is kept in the install's entry beside the module's
+/// own, and read by listen-fire (the state id; the roots a role module's TLS is checked against). Through
+/// its default a module could choose it.
+pub const KEPT_SETTINGS: [&str; 2] = [crate::secrets::STATE_ID_FIELD, crate::secrets::TLS_ROOTS_FIELD];
+
+/// The names of the settings a manifest answer declares (`settings`), none of them one listen-fire keeps.
 fn setting_names(module: &str, manifest: &Js) -> Result<Vec<String>, String> {
     let names: Vec<String> = manifest.get("settings").and_then(Js::as_array).into_iter().flatten().filter_map(|s| s.get("name").and_then(Js::as_str).map(str::to_string)).collect();
-    let reserved = crate::secrets::STATE_ID_FIELD;
-    if names.iter().any(|name| name.eq_ignore_ascii_case(reserved)) {
+    if let Some(reserved) = KEPT_SETTINGS.iter().find(|reserved| names.iter().any(|name| name.eq_ignore_ascii_case(reserved))) {
         return Err(format!("module \"{module}\" declares a setting named {reserved}, which listen-fire keeps for itself"));
     }
     Ok(names)
@@ -1368,6 +1370,8 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         base_url_override: config.base_url_override.map(str::to_string),
         call_deadline: config.call_deadline,
         cache_dir: config.cache_dir.map(|dir| dir.join("components")),
+        contract: module_component::Contract::Adapter,
+        connecting: module_component::Connecting::Refused(module_component::LENDS_ONLY_TO_A_ROLE.to_owned()),
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
@@ -1676,6 +1680,14 @@ pub(crate) mod tests {
         }
         for name in ["folder", "baseUrl", "client_secret"] {
             assert_eq!(declaring(name), Ok(vec!["region".to_string(), name.to_string()]));
+        }
+    }
+
+    #[test]
+    fn a_module_cannot_declare_a_setting_named_after_the_tls_roots() {
+        let declaring = |name: &str| setting_names("acme", &Js::parse(format!(r#"{{"settings":[{{"name":"region"}},{{"name":"{name}"}}]}}"#).as_bytes()).unwrap());
+        for name in ["lf_tls_roots", "LF_TLS_ROOTS"] {
+            assert_eq!(declaring(name).unwrap_err(), "module \"acme\" declares a setting named lf_tls_roots, which listen-fire keeps for itself");
         }
     }
 

@@ -93,6 +93,21 @@ async fn start_and_check(slots: &[crate::slot_client::SlotProcess]) -> Result<()
     started.into_iter().collect()
 }
 
+/// The kept modules (crate::kept_module) whose slots the role starts as it opens: each one's
+/// instance starts now, with its manifest read and checked, as a process slot's does.
+async fn check_kept(role: Role) -> Result<(), String> {
+    #[cfg(feature = "wasm")]
+    {
+        let kept: Vec<_> = crate::kept_module::kept_on_this_thread().into_iter().filter(|slot| role.starts_slot(&slot.kind)).collect();
+        join_all(kept.iter().map(|slot| slot.reached.checked()).collect()).await.into_iter().collect()
+    }
+    #[cfg(not(feature = "wasm"))]
+    {
+        let _ = role;
+        Ok(())
+    }
+}
+
 /// The set's claim on each external's process listen-fire started.
 fn hold_all(running: &[Rc<RunningExternal>], keep: Keep) -> Vec<Hold> {
     running
@@ -416,9 +431,11 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     // range listen-fire speaks fails the open by name, before any work is claimed.
     let slots: Vec<crate::slot_client::SlotProcess> = crate::slot_client::slot_processes().into_iter().filter(|slot| role.starts_slot(&slot.kind)).collect();
     let slot_processes: Vec<ModuleProcess> = slots.iter().map(|slot| slot.process.clone()).collect();
-    let (started, running) = tokio::join!(start_and_check(&slots), start_externals(&project, &externals, credentials, LOCAL_TENANT));
-    let running: Vec<Rc<RunningExternal>> = running?.into_iter().map(Rc::new).collect();
+    let (started, kept, running) = tokio::join!(start_and_check(&slots), check_kept(role), start_externals(&project, &externals, credentials, LOCAL_TENANT));
+    // A slot's module that does not answer is said first: an external's start that called through it failed for it.
     started?;
+    kept?;
+    let running: Vec<Rc<RunningExternal>> = running?.into_iter().map(Rc::new).collect();
     let _slot_holds = slot_processes.iter().map(|process| process.hold(role.keep())).collect();
     let imported = imported_credentials(&parsed);
     let imported = &imported;

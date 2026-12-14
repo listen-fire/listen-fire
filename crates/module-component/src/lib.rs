@@ -21,6 +21,14 @@
 //! instead, whose `handle` also takes the handle the host makes for that one
 //! call (`state`).
 //!
+//! A module that fills one of the host's roles exports that role's contract,
+//! `lf:module/<role>@0.1.0`, whose `handle` takes one slot request and
+//! answers it (`call_role`). Only such a module may be lent connections
+//! (`net`): loading an adapter that is offered some fails. An instance's
+//! connections are closed when one of its calls passes its deadline, when the
+//! instance ends, and when the module is dropped; making an instance is held to
+//! the call deadline too, as its start may wait on a connection.
+//!
 //! Everything here runs on the current-thread runtime listen-fire runs on: no
 //! call blocks the thread, and only a module state store's work goes to the
 //! runtime's blocking pool. A running guest yields to the runtime on every
@@ -33,7 +41,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -48,8 +56,13 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 
 pub use http::{HeaderName, HeaderValue};
 
+mod net;
 mod state;
 
+pub use net::{
+    Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
+    WRITE_BYTES, Within, shown,
+};
 pub use state::{
     BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, WAITING_PER_CALL,
     Swap, VALUE_BYTES, WRITES_PER_CALL, adapter_export_of, capabilities_of, check_key, check_value_size,
@@ -75,8 +88,9 @@ const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub enum ComponentError {
     /// The component could not be read, compiled, linked or instantiated.
     Load(String),
-    /// The instance failed mid-call: a trap, with wasmtime's whole account
-    /// of it (the guest's backtrace). A crashed module.
+    /// The instance failed mid-call: a trap, as the reason wasmtime gives for
+    /// it ("wasm trap: wasm unreachable instruction executed"), without the
+    /// guest's backtrace. A crashed module.
     Crashed(String),
     /// The call did not answer within its deadline.
     TimedOut(Duration),
@@ -128,6 +142,23 @@ impl Reaches {
     }
 }
 
+/// Which contract a component is loaded for: an adapter's (plain, or keeping
+/// state, as its imports say), or the role whose interface it exports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Contract {
+    Adapter,
+    Role { export: String },
+}
+
+impl Contract {
+    fn name(&self) -> &str {
+        match self {
+            Contract::Adapter => "adapter",
+            Contract::Role { export } => export,
+        }
+    }
+}
+
 /// How a component is loaded and run.
 #[derive(Debug, Clone)]
 pub struct Loading {
@@ -141,13 +172,24 @@ pub struct Loading {
     /// component's bytes and the engine's settings. None compiles on every
     /// load; a cache that cannot be used does too.
     pub cache_dir: Option<PathBuf>,
+    pub contract: Contract,
+    /// What the module is lent of `lf:module/net`. No default: every loader
+    /// says what it lends.
+    pub connecting: Connecting,
 }
 
 impl Loading {
-    /// Reaching `reaches`, with a served module's default `callTimeout` and
-    /// no cache.
+    /// An adapter reaching `reaches`, with a served module's default
+    /// `callTimeout`, no cache and no connection.
     pub fn new(reaches: Reaches) -> Self {
-        Self { reaches, base_url_override: None, call_deadline: Duration::from_secs(300), cache_dir: None }
+        Self {
+            reaches,
+            base_url_override: None,
+            call_deadline: Duration::from_secs(300),
+            cache_dir: None,
+            contract: Contract::Adapter,
+            connecting: Connecting::Refused(LENDS_ONLY_TO_A_ROLE.to_owned()),
+        }
     }
 }
 
@@ -162,6 +204,32 @@ struct Loaded {
     deadline: Duration,
     logs: Arc<Mutex<Vec<LogLine>>>,
     capabilities: Capabilities,
+    contract: Contract,
+    connecting: Arc<Connecting>,
+    tables: Mutex<Tables>,
+}
+
+/// The connection table of every instance still alive, so dropping the
+/// module closes their connections even when no instance's loop runs again;
+/// and whether it was dropped, so no instance starts after.
+#[derive(Default)]
+struct Tables {
+    alive: Vec<Weak<net::Table>>,
+    dropped: bool,
+}
+
+impl Loaded {
+    /// A new instance's table; none once the module was dropped.
+    fn table(&self) -> Option<Arc<net::Table>> {
+        let mut tables = self.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if tables.dropped {
+            return None;
+        }
+        let table = net::Table::new(self.connecting.clone());
+        tables.alive.retain(|table| table.strong_count() > 0);
+        tables.alive.push(Arc::downgrade(&table));
+        Some(table)
+    }
 }
 
 /// A compiled component and the one instance its calls share.
@@ -189,17 +257,34 @@ pub struct Calling<'a> {
     pub lending: Lending,
 }
 
-/// One call waiting for the instance.
-struct Job {
+/// What one call asks of the instance.
+struct Asked {
     tenant: String,
     envelope: String,
     header: Option<(HeaderName, HeaderValue)>,
     lending: Lending,
+}
+
+/// One call waiting for the instance.
+struct Job {
+    asked: Asked,
     answer: oneshot::Sender<Result<String, ComponentError>>,
+}
+
+fn utf8(envelope: &[u8]) -> Result<String, ComponentError> {
+    String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))
 }
 
 /// The headers of the calls in flight that were given one, by the id each was lent.
 type Lent = Arc<Mutex<HashMap<String, (HeaderName, HeaderValue)>>>;
+
+/// Every interface the component in `bytes` exports, by its whole name
+/// (compiling it, or reading it compiled from `cache_dir`).
+pub fn exports_of(bytes: &[u8], cache_dir: Option<&Path>) -> Result<Vec<String>, ComponentError> {
+    let engine = engine(cache_dir)?;
+    let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load("compiling the component", e))?;
+    Ok(component.component_type().exports(&engine).map(|(name, _)| name.to_owned()).collect())
+}
 
 /// The engine for components compiled into `cache_dir` (or none), its epoch
 /// ticked by one thread; one per directory for the whole program.
@@ -251,7 +336,11 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting } = loading;
+        match (&contract, &connecting) {
+            (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
+            (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
+        }
         let engine = engine(cache_dir.as_deref())?;
         let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
         let capabilities = state::capabilities_in(&engine, &component)?;
@@ -276,9 +365,46 @@ impl ComponentModule {
             })
             .map_err(|e| ComponentError::load("linking lf:module/host", e))?;
         state::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", state::CALL_SCOPE), e))?;
-        let loaded =
-            Loaded { engine, linker, component, reaches: Arc::new(reaches), base_url_override, deadline: call_deadline, logs: Arc::default(), capabilities };
+        net::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", net::NET), e))?;
+        let loaded = Loaded {
+            engine,
+            linker,
+            component,
+            reaches: Arc::new(reaches),
+            base_url_override,
+            deadline: call_deadline,
+            logs: Arc::default(),
+            capabilities,
+            contract,
+            connecting: Arc::new(connecting),
+            tables: Mutex::default(),
+        };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
+    }
+
+    /// The same compiled component, its instances lent `connecting`: a host that learns what to
+    /// lend only from what the module answers compiles it once. Instances of this module are not
+    /// shared with it; each is started at its first call.
+    pub fn lending(&self, connecting: Connecting) -> Result<Self, ComponentError> {
+        let loaded = &self.loaded;
+        match (&loaded.contract, &connecting) {
+            (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
+            (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
+        }
+        let lent = Loaded {
+            engine: loaded.engine.clone(),
+            linker: loaded.linker.clone(),
+            component: loaded.component.clone(),
+            reaches: loaded.reaches.clone(),
+            base_url_override: loaded.base_url_override.clone(),
+            deadline: loaded.deadline,
+            logs: Arc::default(),
+            capabilities: loaded.capabilities,
+            contract: loaded.contract.clone(),
+            connecting: Arc::new(connecting),
+            tables: Mutex::default(),
+        };
+        Ok(Self { loaded: Rc::new(lent), driver: RefCell::new(None) })
     }
 
     /// Calls `handle` once with one adapter-protocol envelope, on the
@@ -292,10 +418,33 @@ impl ComponentModule {
     /// `call`, whose requests carry `calling.header` when it has one, and
     /// whose handle reaches `calling.lending` when the component keeps state.
     pub async fn call_with(&self, calling: Calling<'_>) -> Result<Vec<u8>, ComponentError> {
+        match self.loaded.contract {
+            Contract::Adapter => {}
+            Contract::Role { .. } => return Err(self.loaded_for_another()),
+        }
         let Calling { tenant, envelope, header, lending } = calling;
-        let envelope = String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))?;
+        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending }).await
+    }
+
+    /// Calls the role's `handle` once with one slot request, on the module's
+    /// instance (started now if none is running), and answers the module's
+    /// answer. Must run inside a `LocalSet`.
+    pub async fn call_role(&self, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
+        match self.loaded.contract {
+            Contract::Adapter => return Err(self.loaded_for_another()),
+            Contract::Role { .. } => {}
+        }
+        let lending = Lending::refusing("a module that fills a role keeps no module state");
+        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending }).await
+    }
+
+    fn loaded_for_another(&self) -> ComponentError {
+        ComponentError::Load(format!("this module was loaded for the {} contract", self.loaded.contract.name()))
+    }
+
+    async fn send(&self, asked: Asked) -> Result<Vec<u8>, ComponentError> {
         let (answer, answered) = oneshot::channel();
-        self.instance().send(Job { tenant: tenant.to_owned(), envelope, header, lending, answer }).unwrap_or_else(|unsent| {
+        self.instance().send(Job { asked, answer }).unwrap_or_else(|unsent| {
             let _ = unsent.0.answer.send(Err(ComponentError::Crashed("the instance stopped".to_owned())));
         });
         match answered.await {
@@ -307,6 +456,11 @@ impl ComponentModule {
     /// What the component takes from its host, read from its imports.
     pub fn capabilities(&self) -> Capabilities {
         self.loaded.capabilities
+    }
+
+    /// Every interface the component exports, by its whole name, as `exports_of` reads them.
+    pub fn exports(&self) -> Vec<String> {
+        self.loaded.component.component_type().exports(&self.loaded.engine).map(|(name, _)| name.to_owned()).collect()
     }
 
     /// Whether the module could itself reach `uri` through `wasi:http`: an
@@ -335,6 +489,19 @@ impl ComponentModule {
         tokio::task::spawn_local(drive(self.loaded.clone(), queue));
         *driver = Some(jobs.clone());
         jobs
+    }
+}
+
+impl Drop for ComponentModule {
+    fn drop(&mut self) {
+        let alive = {
+            let mut tables = self.loaded.tables.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            tables.dropped = true;
+            std::mem::take(&mut tables.alive)
+        };
+        for table in alive.iter().filter_map(Weak::upgrade) {
+            table.close(Closed::Unloaded);
+        }
     }
 }
 
@@ -385,15 +552,17 @@ impl<F: Future> Future for Marking<F> {
 /// sender is gone.
 async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let Some(first) = queue.recv().await else { return };
-    let (mut store, entry) = match instantiate(&loaded).await {
+    let Some(table) = loaded.table() else {
+        return refuse_all(first, queue, ComponentError::Crashed("the module was dropped before its instance started".to_owned())).await;
+    };
+    // A start that waits on a host call is not stopped by the epoch check,
+    // which counts only a guest that keeps the thread.
+    let started = tokio::time::timeout(loaded.deadline, instantiate(&loaded, table.clone())).await.unwrap_or(Err(ComponentError::TimedOut(loaded.deadline)));
+    let (mut store, entry) = match started {
         Ok(started) => started,
         Err(error) => {
-            let _ = first.answer.send(Err(error.clone()));
-            queue.close();
-            while let Some(job) = queue.recv().await {
-                let _ = job.answer.send(Err(error.clone()));
-            }
-            return;
+            table.close(Closed::Unloaded);
+            return refuse_all(first, queue, error).await;
         }
     };
     // The answers owed, kept outside the instance's run so a failing run
@@ -406,8 +575,9 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let base_url_override = loaded.base_url_override.as_deref();
     let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
         true => ComponentError::TimedOut(deadline),
-        false => ComponentError::Crashed(format!("{trap:?}")),
+        false => ComponentError::Crashed(trap.root_cause().to_string()),
     };
+    let on_time_limit = table.clone();
     let run = {
         let owed = owed.clone();
         let failed = &failed;
@@ -416,7 +586,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 let mut next_id = 0u64;
                 let mut in_flight = FuturesUnordered::new();
                 let mut call = |job: Job| {
-                    let Job { tenant, envelope, header, lending, answer } = job;
+                    let Job { asked: Asked { tenant, envelope, header, lending }, answer } = job;
                     let id = next_id;
                     next_id += 1;
                     owed.borrow_mut().insert(id, answer);
@@ -431,8 +601,9 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         }
                         None => envelope,
                     };
+                    let table = on_time_limit.clone();
                     let opened = match entry {
-                        Entry::Plain(_) => None,
+                        Entry::Plain(_) | Entry::Role(_) => None,
                         Entry::Scoped(_) => handles.open(lending),
                     };
                     async move {
@@ -440,6 +611,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         // a dropped call to its end and drops its answer.
                         let called = match (entry, &opened) {
                             (Entry::Plain(handle), _) => tokio::time::timeout(deadline, handle.call_concurrent(accessor, (tenant, envelope))).await,
+                            (Entry::Role(handle), _) => tokio::time::timeout(deadline, handle.call_concurrent(accessor, (envelope,))).await,
                             (Entry::Scoped(handle), Some(opened)) => {
                                 tokio::time::timeout(deadline, handle.call_concurrent(accessor, (opened.handle(), tenant, envelope))).await
                             }
@@ -452,7 +624,10 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         let (answer, ended) = match called {
                             Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
                             Ok(Err(trap)) => (Err(failed(&trap)), Ended::Fatal),
-                            Err(_) => (Err(ComponentError::TimedOut(deadline)), Ended::Done),
+                            Err(_) => {
+                                table.close(Closed::TimeLimit);
+                                (Err(ComponentError::TimedOut(deadline)), Ended::Done)
+                            }
                         };
                         if let Some(owed) = owed.borrow_mut().remove(&id) {
                             let _ = owed.send(answer);
@@ -486,21 +661,33 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         Ok(()) => ComponentError::Crashed("an earlier call crashed the instance".to_owned()),
         Err(trap) => failed(&trap),
     };
+    table.close(Closed::Unloaded);
     for (_, owed) in owed.borrow_mut().drain() {
         let _ = owed.send(Err(why.clone()));
     }
 }
 
-/// The `handle` a component exports: the plain adapter's, or, for a
-/// component that keeps state, the one that also takes the call's handle.
+/// Answers `first` and every call queued behind it with `error`; no instance serves them.
+async fn refuse_all(first: Job, mut queue: mpsc::UnboundedReceiver<Job>, error: ComponentError) {
+    let _ = first.answer.send(Err(error.clone()));
+    queue.close();
+    while let Some(job) = queue.recv().await {
+        let _ = job.answer.send(Err(error.clone()));
+    }
+}
+
+/// The `handle` a component exports: the plain adapter's; for a component
+/// that keeps state, the one that also takes the call's handle; or a role's,
+/// which takes the slot request alone.
 #[derive(Clone, Copy)]
 enum Entry {
     Plain(TypedFunc<(String, String), (String,)>),
     Scoped(TypedFunc<(Resource<state::CallCtx>, String, String), (String,)>),
+    Role(TypedFunc<(String,), (String,)>),
 }
 
 /// A fresh instance with its own memory, and its `handle`.
-async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), ComponentError> {
+async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Guest>, Entry), ComponentError> {
     let guest = Guest {
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
@@ -511,6 +698,7 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), Component
         turns: Turns::now(),
         stopped: Arc::default(),
         handles: Arc::default(),
+        net,
     };
     let mut store = Store::new(&loaded.engine, guest);
     // Every tick a running guest yields to the runtime, so a module that
@@ -533,15 +721,20 @@ async fn instantiate(loaded: &Loaded) -> Result<(Store<Guest>, Entry), Component
         .instantiate_async(&mut store, &loaded.component)
         .await
         .map_err(|e| ComponentError::load("instantiating", e))?;
-    let exported = if loaded.capabilities.state { state::SCOPED_ADAPTER } else { ADAPTER };
+    let exported = match (&loaded.contract, loaded.capabilities.state) {
+        (Contract::Adapter, true) => state::SCOPED_ADAPTER,
+        (Contract::Adapter, false) => ADAPTER,
+        (Contract::Role { export }, _) => export.as_str(),
+    };
     let handle = instance
         .get_export_index(&mut store, None, exported)
         .and_then(|adapter| instance.get_export_index(&mut store, Some(&adapter), HANDLE))
         .ok_or_else(|| ComponentError::Load(format!("the component exports no {exported}#{HANDLE}")))?;
     let reading = |e| ComponentError::load(&format!("reading {exported}#{HANDLE}"), e);
-    let entry = match loaded.capabilities.state {
-        true => Entry::Scoped(instance.get_typed_func(&mut store, handle).map_err(reading)?),
-        false => Entry::Plain(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+    let entry = match (&loaded.contract, loaded.capabilities.state) {
+        (Contract::Adapter, true) => Entry::Scoped(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+        (Contract::Adapter, false) => Entry::Plain(instance.get_typed_func(&mut store, handle).map_err(reading)?),
+        (Contract::Role { .. }, _) => Entry::Role(instance.get_typed_func(&mut store, handle).map_err(reading)?),
     };
     Ok((store, entry))
 }
@@ -560,6 +753,8 @@ struct Guest {
     stopped: Arc<AtomicBool>,
     /// The handles of the calls in flight that keep state.
     handles: Arc<state::Handles>,
+    /// The instance's lent connections.
+    net: Arc<net::Table>,
 }
 
 impl WasiView for Guest {

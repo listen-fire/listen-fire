@@ -25,6 +25,10 @@ pub const ENV_PREFIX: &str = "LF_SECRET__";
 /// outlives a rename of the credential and a fresh sign-in can start it anew.
 pub const STATE_ID_FIELD: &str = "lf_state_id";
 
+/// The entry field naming a PEM file of the certificate authorities a role module's TLS
+/// connections are checked against (crate::lent_connections). Never sent to the module.
+pub const TLS_ROOTS_FIELD: &str = "lf_tls_roots";
+
 pub fn new_state_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }

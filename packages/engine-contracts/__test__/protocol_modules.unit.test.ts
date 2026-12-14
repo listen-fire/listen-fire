@@ -9,6 +9,7 @@ import {
   RpcRequest,
   RpcResponse,
   WireManifestResult,
+  WireModuleSetting,
   RETIRED_MANIFEST_KEYS,
   retiredEntryKey,
 } from '../index';
@@ -316,5 +317,20 @@ describe('a plugin module', () => {
     expect(METHODS.invokePlugin.result.parse(result)).toEqual(result);
     expect(METHODS.invokePlugin.result.parse({})).toEqual({});
     expect(METHODS.invokePlugin.result.safeParse({ costMicrodollars: -1 }).success).toBe(false);
+  });
+});
+
+describe('a setting that gives an address', () => {
+  it('validates with the port a URL that names none connects to, and without one', () => {
+    const url = { name: 'url', secret: true, address: { defaultPort: 5432 } };
+    expect(WireModuleSetting.parse(url)).toEqual(url);
+    expect(WireModuleSetting.parse({ name: 'schema', optional: true })).toEqual({ name: 'schema', optional: true });
+  });
+
+  it('is refused with a port that is not one', () => {
+    for (const defaultPort of [0, 65536, 5432.5]) {
+      expect(WireModuleSetting.safeParse({ name: 'url', address: { defaultPort } }).success).toBe(false);
+    }
+    expect(WireModuleSetting.safeParse({ name: 'url', address: {} }).success).toBe(false);
   });
 });

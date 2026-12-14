@@ -112,7 +112,10 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
             (false, false) => "ready with its defaults",
             (false, true) => "not set up",
         };
-        let how = if module.process.is_some() { "installed" } else { "built-in" };
+        let how = match module.fills {
+            crate::core::Fills::BuiltIn => "built-in",
+            crate::core::Fills::Process(_) | crate::core::Fills::Installed(_) => "installed",
+        };
         modules.push(KnownModule {
             line: format!("{written}  {how} {} module; {set_up} (listen-fire connect {written})", module.slot.name()),
             facts: obj! {
@@ -125,9 +128,14 @@ pub fn known_modules(project: &Project) -> Result<Vec<KnownModule>, String> {
             },
         });
     }
-    for (held, role) in crate::installed::installed_modules(&project.root)?.iter().filter_map(|held| Some((held, held.module.role?.name()))) {
+    for (held, role) in crate::installed::installed_modules(&project.root)?.iter().filter_map(|held| Some((held, held.module.role?))) {
+        let can = match crate::role_contract::runs(role) {
+            Some(_) => format!("{} (listen-fire connect {})", if install_of(&credentials, &held.name).is_some() { "set up" } else { "not set up" }, held.name),
+            None => "this release of listen-fire cannot run it yet".to_string(),
+        };
+        let role = role.name();
         modules.push(KnownModule {
-            line: format!("{}  installed {role} module; this release of listen-fire cannot run it yet", held.name),
+            line: format!("{}  installed {role} module; {can}", held.name),
             facts: obj! { "name" => Js::str(&held.name), "kind" => Js::str("role module"), "role" => Js::str(role), "state" => Js::str("installed") },
         });
     }
@@ -400,8 +408,8 @@ pub async fn connect_module(project: &Project, reference: &str, prompter: &mut P
     }
 }
 
-/// The part a written name asks for, when it asks for one: a built in part by `role=@builtin/name`.
-/// A name that fills a role but is no built in part, a built in part named without its role, and a
+/// The part a written name asks for, when it asks for one: a built in part by `role=@builtin/name`, or a module the lock
+/// holds under a role this release runs. Any other name that fills a role, a built in part named without its role, and a
 /// built in part's name from before 0.18 are told what they are called now, never connected.
 /// `command` is the command the refusal tells the person to run with the written name.
 pub(crate) fn named_module_part(project: &Project, reference: &str, command: &str) -> Result<Option<crate::core::CoreModule>, String> {
@@ -414,7 +422,12 @@ pub(crate) fn named_module_part(project: &Project, reference: &str, command: &st
                     None => Err(crate::core::not_found(crate::core::Missing { slot: role, value: &name.name(), installed_as: None })),
                 };
             }
-            (Some(_), false) => return Err(not_a_part(project, &name)?),
+            (Some(role), false) => {
+                return match crate::installed::installed_modules(&project.root)?.iter().find(|held| held.module == name) {
+                    Some(held) if crate::role_contract::runs(role).is_some() => Ok(Some(crate::core::CoreModule::installed(held, role))),
+                    Some(_) | None => Err(not_a_part(project, &name)?),
+                };
+            }
             (None, true) => {
                 return Err(match crate::core::builtin_in_any_role(&name.name()) {
                     Some(part) => part.needs_role(command),
@@ -721,7 +734,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(existing) = existing
         && (existing.origin.slot_ref.is_none() || !existing.origin.env_fields.is_empty())
     {
-        for line in crate::core::set_up(project, module, &settings)? {
+        for line in crate::core::set_up(module, crate::core::SettingUp { project, settings: &settings, reached: None })? {
             interview.prompter.print(&line);
         }
         interview.prompter.print(&format!("{written} is set up; its settings (\"{}\") come from the environment", existing.name));
@@ -734,16 +747,29 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     if let Some(other) = credentials.iter().find(|c| c.name == install_name && c.external != written) {
         return Err(format!("the secrets entry \"{install_name}\" belongs to {}; rename it, then run listen-fire connect {written} again", other.external).into());
     }
-    options.given.unknown_settings(&written, module.settings.iter().map(|s| s.name.as_ref()))?;
+    // An installed module declares its settings in its manifest answer, asked with what its entry holds now and
+    // lent no connection; they are kept with the module. Nothing is fetched: one the lock does not hold was
+    // refused before this. Its operator may also name the roots its TLS connections are checked against.
+    let (module, reading) = match &module.fills {
+        crate::core::Fills::Installed(role) => {
+            let reading = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?;
+            let declared = reading.declared_settings()?;
+            (std::borrow::Cow::Owned(crate::core::CoreModule { settings: std::borrow::Cow::Owned(declared), ..module.clone() }), Some(reading))
+        }
+        crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None),
+    };
+    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).collect();
+    options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
-    for setting in module.settings.iter() {
+    for setting in &asked {
         let label = if setting.label.is_empty() { &setting.name } else { &setting.label };
         let now = existing.and_then(|e| e.fields.get(setting.name.as_ref())).filter(|v| !v.is_empty()).cloned();
         let question = Question {
             text: format!("{label} (setting \"{}\")", setting.name),
             flag: format!("--setting {}=<value>", setting.name),
             given: options.given.setting(&setting.name),
-            ask: Ask { secret: setting.secret, optional: setting.optional, default: now.as_deref(), flag: None },
+            // An address may hold a password, whatever the module declares.
+            ask: Ask { secret: setting.secret || setting.address.is_some(), optional: setting.optional, default: now.as_deref(), flag: None },
         };
         let answer = interview.answer(question).await?;
         if !answer.is_empty() {
@@ -752,7 +778,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     }
     interview.finish(&written)?;
     let settings = fields.iter().cloned().collect();
-    for line in crate::core::set_up(project, module, &settings)? {
+    // The module already compiled, lent the addresses these settings give once it answers again under them.
+    let reached = reading.map(|reading| reading.kept_again(&settings, crate::core::Lends::AfterManifest { project_root: project.root.clone() })).transpose()?;
+    for line in crate::core::set_up(&module, crate::core::SettingUp { project, settings: &settings, reached })? {
         interview.prompter.print(&line);
     }
     // Nothing to keep (a module with no settings, or every one left at its
@@ -780,6 +808,17 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         interview.prompter.print(&format!("to use it, name it in lf.yaml: core: {{ {}: \"{}\" }}", module.slot.name(), module.name));
     }
     Ok(())
+}
+
+/// The question an installed module that fills a role is asked beside its own settings.
+fn tls_roots_setting() -> crate::core::Setting {
+    crate::core::Setting {
+        name: std::borrow::Cow::Borrowed(crate::secrets::TLS_ROOTS_FIELD),
+        label: std::borrow::Cow::Borrowed("a PEM file of the certificate authorities this module's TLS connections are checked against, in place of the usual web ones (empty: the web ones)"),
+        secret: false,
+        optional: true,
+        address: None,
+    }
 }
 
 /// The entry a core module's settings are kept under: a built in part's role
@@ -878,7 +917,7 @@ mod tests {
         use crate::core::{builtin, CoreModule, ProcessModule, Slot, POSTGRES_STORE};
         assert_eq!(core_entry_name(builtin(Slot::Store, POSTGRES_STORE).unwrap()), "store_postgres");
         let process = ProcessModule { dir: "/p/externals/acme_vault".into(), command: vec![], env: Default::default(), url: None, auth_field: None };
-        let vault = CoreModule { name: "acme_vault".into(), slot: Slot::Secrets, settings: Vec::new().into(), process: Some(process) };
+        let vault = CoreModule { name: "acme_vault".into(), slot: Slot::Secrets, settings: Vec::new().into(), fills: crate::core::Fills::Process(process) };
         assert_eq!(core_entry_name(&vault), "acme_vault");
     }
 

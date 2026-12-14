@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::core::{CoreModule, ProcessModule};
+use crate::core::{CoreModule, Fills, ProcessModule};
 use crate::json::{Js, Obj};
 use crate::obj;
 use crate::project::Project;
@@ -596,7 +596,11 @@ pub fn installed() -> Option<Rc<dyn SecretsStore>> {
 /// The module lf.yaml's `core: { secrets: … }` names, reached with its own settings.
 pub fn of_project(project: &Project, env: &[(String, String)]) -> Result<Rc<dyn SecretsStore>, String> {
     let module = &project.core.secrets;
-    let Some(process) = &module.process else { return Ok(Rc::new(FileSecretsModule::of_project(project, env))) };
+    let process = match &module.fills {
+        Fills::Process(process) => process,
+        Fills::BuiltIn => return Ok(Rc::new(FileSecretsModule::of_project(project, env))),
+        Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+    };
     let key = (project.root.clone(), module.name.to_string());
     if let Some(started) = STARTED.with(|started| started.borrow().get(&key).cloned()) {
         return Ok(started);
@@ -627,7 +631,11 @@ pub fn refuse_unbootstrapped(project: &Project, env: &[(String, String)]) -> Res
 /// settings it requires that neither the environment nor the secrets file
 /// holds refuse the project. `not_from` names where they cannot come from.
 pub(crate) fn refuse_unbootstrapped_module(project: &Project, env: &[(String, String)], module: &CoreModule, not_from: &str) -> Result<(), String> {
-    let Some(process) = &module.process else { return Ok(()) };
+    let process = match &module.fills {
+        Fills::Process(process) => process,
+        Fills::BuiltIn => return Ok(()),
+        Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
+    };
     let needs = module.settings.iter().any(|s| !s.optional) || process.auth_field.is_some();
     if !needs || install_of(&local_credentials(project, env)?, &module.name).is_some() {
         return Ok(());

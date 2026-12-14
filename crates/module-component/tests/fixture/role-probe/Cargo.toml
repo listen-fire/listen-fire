@@ -1,0 +1,22 @@
+[package]
+# A module that fills the limiter role, for the module runtime's tests
+# (tests/role.rs). Built only by build.mjs, never by a test.
+name = "role-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.57.1", features = ["async-spawn"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+# Its own workspace: the repository's does not build for wasm32-wasip2.
+[workspace]

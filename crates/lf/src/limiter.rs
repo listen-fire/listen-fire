@@ -11,7 +11,7 @@
 //! again), so a limiter shared by many hosts is just another module filling
 //! the slot. Every request carries the limits it is under, so no limiter
 //! reads a manifest. listen-fire's built-in, `limiter=@builtin/memory`, keeps them in
-//! process (MemoryLimiter); a process module is crate::limiter_module.
+//! process (MemoryLimiter); a module, run as a process or installed, is crate::limiter_module.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
@@ -20,6 +20,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use crate::json::Js;
+use crate::limiter_module::ModuleLimiter;
 
 /// What a declared limit is counted per (protocol.ts `LIMIT_SCOPES`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,12 +365,19 @@ pub fn install(limiter: Arc<dyn Limiter>) {
 /// The limiter the project's slot names, opened with its settings.
 pub fn of_project(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Arc<dyn Limiter>, String> {
     let module = &project.core.limiter;
-    match &module.process {
-        Some(process) => {
+    match &module.fills {
+        crate::core::Fills::Process(process) => {
             let settings = crate::core::settings_of(credentials, module)?;
-            Ok(Arc::new(crate::limiter_module::ProcessLimiter::reach(&module.name, process, &settings)?))
+            Ok(Arc::new(ModuleLimiter::reach(ModuleLimiter::process_client(&module.name, process, &settings)?)))
         }
-        None => Ok(Arc::new(MemoryLimiter::default())),
+        // Compiled now, so a file that does not load fails the command's open; its manifest is read, and the
+        // addresses its settings give are lent, at the first call (crate::slot_client).
+        crate::core::Fills::Installed(role) => {
+            let settings = crate::core::settings_of(credentials, module)?;
+            let lends = crate::core::Lends::AfterManifest { project_root: project.root.clone() };
+            Ok(Arc::new(ModuleLimiter::reach(crate::core::reach_installed(role, &settings, lends)?)))
+        }
+        crate::core::Fills::BuiltIn => Ok(Arc::new(MemoryLimiter::default())),
     }
 }
 

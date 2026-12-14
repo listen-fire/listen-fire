@@ -123,19 +123,23 @@ impl Lending {
 pub struct Capabilities {
     /// It imports `lf:module/call-scope`: it keeps module state.
     pub state: bool,
+    /// It imports `lf:module/net`: it asks to be lent connections.
+    pub connect: bool,
 }
 
 impl Capabilities {
     /// What a component importing `imports` and exporting `exports` takes.
     fn of<'a>(imports: impl IntoIterator<Item = &'a str>, exports: impl IntoIterator<Item = &'a str>) -> Result<Capabilities, String> {
-        let state = imports.into_iter().any(|name| name == CALL_SCOPE);
+        let imports: Vec<&str> = imports.into_iter().collect();
+        let state = imports.contains(&CALL_SCOPE);
+        let connect = imports.contains(&super::net::NET);
         if state && exports.into_iter().any(|name| name == super::ADAPTER) {
             return Err(format!(
                 "the component imports {CALL_SCOPE} and also exports {}; a module that keeps state exports only {SCOPED_ADAPTER}",
                 super::ADAPTER
             ));
         }
-        Ok(Capabilities { state })
+        Ok(Capabilities { state, connect })
     }
 }
 
@@ -460,8 +464,9 @@ mod tests {
 
     #[test]
     fn state_is_what_the_component_imports() {
-        assert_eq!(Capabilities::of([HOST, CALL_SCOPE], [SCOPED_ADAPTER]), Ok(Capabilities { state: true }));
-        assert_eq!(Capabilities::of([HOST], [ADAPTER]), Ok(Capabilities { state: false }));
+        assert_eq!(Capabilities::of([HOST, CALL_SCOPE], [SCOPED_ADAPTER]), Ok(Capabilities { state: true, connect: false }));
+        assert_eq!(Capabilities::of([HOST], [ADAPTER]), Ok(Capabilities { state: false, connect: false }));
+        assert_eq!(Capabilities::of([HOST, "lf:module/net@0.1.0"], ["lf:module/limiter@0.1.0"]), Ok(Capabilities { state: false, connect: true }));
     }
 
     /// A store whose `get` holds its thread until the test opens the gate.
@@ -538,7 +543,15 @@ mod tests {
             store.open();
             let answered = tokio::time::timeout(Duration::from_secs(5), read(other.rep)).await;
             assert_eq!(answered, Ok(Ok(None)), "a read through another handle got a turn");
-            assert_eq!(store.in_store(), 2 * BLOCKING_AT_ONCE + 1, "the queued reads were let in and ran without being polled");
+            // The other read needed only one of the queued reads to end; the
+            // rest may still be starting on the blocking pool.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while store.in_store() < 2 * BLOCKING_AT_ONCE + 1 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the queued reads were let in and ran without being polled");
             tokio::time::timeout(Duration::from_secs(5), async {
                 while BLOCKING.available_permits() < BLOCKING_AT_ONCE {
                     tokio::task::yield_now().await;

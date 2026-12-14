@@ -73,6 +73,9 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
         return Err(match crate::core::builtin_written(&written) {
             Some(_) => format!("{written} is built into listen-fire and takes no user credential: listen-fire connect {written} sets it up"),
             None if name.is_builtin() => crate::core::not_found(crate::core::Missing { slot: role, value: &name.name(), installed_as: None }),
+            None if crate::role_contract::runs(role).is_some() && crate::installed::installed_modules(&project.root).map_err(|refusal| refusal.to_string())?.iter().any(|held| held.module == name) => {
+                format!("{written} fills the {} role and takes no user credential: listen-fire connect {written} sets it up", role.name())
+            }
             None => crate::connect::not_a_part(project, &name)?,
         }
         .into());
@@ -523,7 +526,7 @@ fn parse(argv: &[String]) -> Result<Line, String> {
             "--client-secret" => line.client_secret = Some(value("--client-secret")?),
             "--setting" => {
                 let given = value("--setting")?;
-                let (name, setting) = given.split_once('=').filter(|(name, _)| !name.is_empty()).ok_or_else(|| format!("--setting takes <name>=<value>, not \"{given}\""))?;
+                let (name, setting) = given.split_once('=').filter(|(name, _)| !name.is_empty()).ok_or_else(|| "--setting takes <name>=<value>; the argument given has no name before an equals sign (it is not shown)".to_string())?;
                 line.settings.push((name.to_string(), setting.to_string()));
             }
             "--list" => line.list = Some(value("--list")?),
@@ -757,6 +760,15 @@ mod tests {
     fn an_installed_component_that_answers_with_plugins_is_told_to_import_its_package_not_to_connect() {
         let running = crate::externals::tests::dictionary_started_as_installed();
         assert_eq!(plugin_package(&running.external, &running.manifest_answer).as_deref(), Some("@acme/dictionary"));
+    }
+
+    #[test]
+    fn a_mistyped_setting_is_refused_without_the_text_typed() {
+        for given in ["tcp://u:made-up-pw@h", "=made-up-pw"] {
+            let refused = parse(&["--setting".to_string(), given.to_string()]).err().unwrap();
+            assert!(refused.starts_with("--setting takes <name>=<value>"), "{refused}");
+            assert!(!refused.contains("made-up-pw") && !refused.contains("tcp://"), "{refused}");
+        }
     }
 
     #[cfg(feature = "wasm")]
