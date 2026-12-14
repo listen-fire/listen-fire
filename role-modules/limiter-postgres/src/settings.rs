@@ -245,6 +245,19 @@ mod tests {
         assert_eq!(refused(json!({ "url": url })).message, "the url setting names 0 hosts; this module connects to one");
     }
 
+    /// LIMITER-ATTACK.md finding 6: `disable` percent encoded is read as `disable`, as the driver
+    /// reads it; the docs once said only the plain spelling sent plain text.
+    #[test]
+    fn sslmode_disable_percent_encoded_in_its_name_or_its_value_is_plain_text_and_so_is_nothing_else() {
+        let tls = |query: &str| opened(&format!("postgres://u:p@db.example.com/x?{query}")).tls;
+        assert_eq!(tls("%73slmode=disable"), Tls::Off, "the name encoded");
+        assert_eq!(tls("sslmode=%64isable"), Tls::Off, "the value encoded");
+        assert_eq!(tls("%73%73%6C%6D%6F%64%65=%64%69%73%61%62%6C%65"), Tls::Off, "both, every letter");
+        assert_eq!(tls("sslmode=%72equire"), Tls::Required);
+        assert_eq!(tls("%73slmode=require"), Tls::Required);
+        assert_eq!(opened("postgres://u:p@db.example.com/x?%73slmode=%64isable").config.get_ssl_mode(), SslMode::Disable);
+    }
+
     #[test]
     fn only_sslmode_disable_is_no_tls_and_no_sslmode_and_every_other_mode_prefer_included_requires_it() {
         let tls = |mode: &str| opened(&format!("postgres://u:p@db.example.com/x{mode}")).tls;

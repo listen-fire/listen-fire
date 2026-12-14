@@ -61,7 +61,7 @@ The statements are in `sql/`, as a trial ran them against Postgres 16, with the 
 | any other `sslmode` value | nothing: refused as `no-verify` is | | differs: Node used TLS, checked in full |
 | `ssl=true` | nothing: the settings are refused, the refusal naming the option `ssl` | | differs: Node used TLS, checked in full |
 
-Only `sslmode=disable`, written out, sends plain text: a password is never sent in plain text unless the URL says so. A database without TLS needs `?sslmode=disable`.
+Plain text is sent only when `sslmode` is `disable`, written plainly or percent encoded (`%73slmode=%64isable` is read as `sslmode=disable`, as the driver reads it): a password is never sent in plain text unless the URL says so. A database without TLS needs `?sslmode=disable`.
 
 A URL that gives `sslmode` twice takes the last, as the Node limiter's parser did.
 
