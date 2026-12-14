@@ -938,6 +938,18 @@ mod tests {
             assert_eq!(store.get(&c, &key).unwrap().as_deref() == Some("\"swapped\""), same, "case {i}");
         }
 
+        // An expected text the parser refuses matches nothing, as in the Node kit
+        // (`module_state.unit.test.ts`): `1e400` once matched a stored `null` there.
+        let unreadable = at(&crate::store::uuid(), "@acme/unreadable");
+        let too_deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
+        let pairs = [("null", "1e400"), ("[null]", "[1e400]"), ("{\"a\":null}", "{\"a\":-1e999}"), ("\"x\"", "\"\\ud800\""), ("[[1]]", too_deep.as_str()), ("1", "{")];
+        for (i, (stored, expected)) in pairs.into_iter().enumerate() {
+            let key = format!("pair-{i}");
+            store.set(&unreadable, &key, stored).unwrap();
+            assert!(!store.compare_and_set(&unreadable, Swap { key: &key, expected: Some(expected), value: "\"swapped\"" }).unwrap(), "stored {stored}, expected {expected}");
+            assert_eq!(store.get(&unreadable, &key).unwrap().as_deref(), Some(stored));
+        }
+
         let l = at(&crate::store::uuid(), "@acme/limits");
         assert_eq!(store.set(&l, "", "1").refused(), "a module state key is 1 to 512 bytes; this one is 0");
         assert_eq!(store.set(&l, &"k".repeat(513), "1").refused(), "a module state key is 1 to 512 bytes; this one is 513");
