@@ -7,7 +7,8 @@
 // connect there. It is built before the tests, never by them.
 
 import assert from 'node:assert/strict';
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,6 +16,7 @@ import { after, test } from 'node:test';
 import { RpcLimiter } from 'movement-engine/services/limiter/rpc_limiter';
 
 import { startFakeRegistry, type FakeRegistry } from './fake_registry';
+import { project } from './example';
 import { lf } from './interactive';
 import { lfBinary } from './lf_bin';
 import { roleModuleProject, type RoleModuleProject } from './role_module';
@@ -397,4 +399,23 @@ test('add of a limiter says it may open connections, and its last line is the co
   assert.match(added.out, /^It fills the limiter role\.$/m);
   assert.match(added.out, /^It may open connections, only to addresses you give it in its settings\.$/m);
   assert.equal(added.out.trim().split('\n').at(-1), 'next: listen-fire connect limiter=@acme/probe');
+});
+
+test('a project that still names the Node limiter postgres_limiter is refused by name, by check and by run, before any module starts', () => {
+  const dir = project();
+  const started = join(dir, 'started');
+  mkdirSync(join(dir, 'externals', 'postgres_limiter'), { recursive: true });
+  writeFileSync(
+    join(dir, 'externals', 'postgres_limiter', 'lf-external.yaml'),
+    ['name: postgres_limiter', 'kind: core', 'slot: limiter', `command: [sh, -c, ${JSON.stringify(`date > ${started}`)}]`, ''].join('\n'),
+  );
+  appendFileSync(join(dir, 'lf.yaml'), '\ncore:\n  limiter: postgres_limiter\n');
+  const refusal =
+    'core.limiter: postgres_limiter is the Postgres limiter that ran as a Node process before listen-fire 0.18. It is now an installed module: run listen-fire add limiter=@lf/postgres, then listen-fire connect limiter=@lf/postgres, and write core: { limiter: "@lf/postgres" }. (LIMITER_NODE_RETIRED)';
+  for (const args of [['check'], ['run', '--event', 'events/company_created.json']]) {
+    const refused = spawnSync(lfBinary(), args, { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+    assert.equal(refused.status, 1, `${args[0]}: ${refused.stdout}${refused.stderr}`);
+    assert.ok(refused.stderr.includes(refusal), `${args[0]}: ${refused.stdout}${refused.stderr}`);
+  }
+  assert.equal(existsSync(started), false, 'the refused project started its module');
 });

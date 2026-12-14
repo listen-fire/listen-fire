@@ -354,6 +354,15 @@ pub const RETIRED: &[Retired] = &[
     Retired { old: "@lf/folder-movements", slot: Slot::Movements, name: FOLDER_MOVEMENTS },
 ];
 
+/// The Postgres limiter that ran as a Node process before 0.18, kept only to refuse a project's module of that name.
+pub const RETIRED_NODE_LIMITER: &str = "postgres_limiter";
+
+fn limiter_node_retired(at: &str) -> String {
+    format!(
+        "{at}: core.limiter: {RETIRED_NODE_LIMITER} is the Postgres limiter that ran as a Node process before listen-fire 0.18. It is now an installed module: run listen-fire add limiter=@lf/postgres, then listen-fire connect limiter=@lf/postgres, and write core: {{ limiter: \"@lf/postgres\" }}. (LIMITER_NODE_RETIRED)"
+    )
+}
+
 pub fn retired(old: &str) -> Option<&'static Retired> {
     RETIRED.iter().find(|r| r.old == old)
 }
@@ -484,6 +493,9 @@ impl CoreChoice {
                 return Err(old.in_lf_yaml(at, slot_name));
             }
             let found = builtin(slot, module_name).or_else(|| project_modules.iter().find(|m| m.name == *module_name));
+            if slot == Slot::Limiter && found.is_some_and(|module| module.name == RETIRED_NODE_LIMITER && matches!(module.fills, Fills::Process(_))) {
+                return Err(limiter_node_retired(at));
+            }
             let module = match (found, installed_as_role) {
                 (Some(module), _) if module.slot != slot => {
                     return Err(format!("{at}: core.{slot_name}: {module_name} fills the {} slot, not {slot_name}", module.slot.name()));
@@ -1026,6 +1038,17 @@ mod tests {
         assert_eq!(choice.limiter, project_modules[2]);
         assert_eq!(choice.files, project_modules[3]);
         assert!(CoreChoice::of(&named(&[("models", "acme_store")]), choosing(&project_modules, &[])).unwrap_err().contains("fills the store slot"));
+    }
+
+    #[test]
+    fn the_node_limiter_of_before_0_18_is_refused_under_the_limiter_role_only() {
+        let project_modules = [process_module(RETIRED_NODE_LIMITER, Slot::Limiter)];
+        assert_eq!(
+            CoreChoice::of(&named(&[("limiter", RETIRED_NODE_LIMITER)]), choosing(&project_modules, &[])).unwrap_err(),
+            "lf.yaml: core.limiter: postgres_limiter is the Postgres limiter that ran as a Node process before listen-fire 0.18. It is now an installed module: run listen-fire add limiter=@lf/postgres, then listen-fire connect limiter=@lf/postgres, and write core: { limiter: \"@lf/postgres\" }. (LIMITER_NODE_RETIRED)"
+        );
+        let secrets = [process_module(RETIRED_NODE_LIMITER, Slot::Secrets)];
+        assert_eq!(CoreChoice::of(&named(&[("secrets", RETIRED_NODE_LIMITER)]), choosing(&secrets, &[])).unwrap().secrets, secrets[0]);
     }
 
     fn entry(name: &str, external: &str, binding: Binding, fields: &[(&str, &str)]) -> Credential {
