@@ -7879,7 +7879,7 @@ snapshots:
 
   '@types/pg@8.11.9':
     dependencies:
-      '@types/node': 22.19.15
+      '@types/node': 20.16.5
       pg-protocol: 1.6.1
       pg-types: 4.0.2
 
