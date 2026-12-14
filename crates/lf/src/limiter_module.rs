@@ -96,9 +96,10 @@ impl ModuleLimiter {
         self.client.call(method, params).map_err(|error| self.coded_error(method, error))
     }
 
-    /// A bad request goes on in the module's words, as the slot's caller would have had them.
+    /// A bad request goes on in the module's words, as the slot's caller would have had them. One
+    /// that `limiter.open` answers is the operator's settings, not the caller's request.
     fn coded_error(&self, method: &str, error: crate::slot_client::SlotError) -> LimiterError {
-        if error.code == "bad_request" { LimiterError::BadRequest(error.message) } else { LimiterError::Failed(self.client.text(method, error)) }
+        if error.code == "bad_request" && method != "limiter.open" { LimiterError::BadRequest(error.message) } else { LimiterError::Failed(self.client.text(method, error)) }
     }
 
     /// None for a hold already ended: nothing is sent.
@@ -501,6 +502,16 @@ pub(crate) mod tests {
         let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
         let waited = runtime.block_on(async { tokio::time::timeout(Duration::from_millis(500), crate::limiter::acquire(&limiter, &request)).await });
         assert!(waited.is_err(), "still waiting, about 285,000 years from now");
+    }
+
+    /// The review of ruling D: the operator's settings refused at `limiter.open` are not the caller's
+    /// bad request, and keep the text and code they had before.
+    #[test]
+    fn a_bad_request_at_open_is_the_limiters_failure_not_the_callers() {
+        let (url, _) = limiter_serving(|method| Some(if method == "limiter.open" { Err(("bad_request", "url: not a Postgres URL".to_string())) } else { Ok(grant()) }));
+        let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
+        let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+        assert_eq!(limiter.acquire(&request), Err(LimiterError::Failed("the limiter module acme_limits: limiter.open: url: not a Postgres URL".into())));
     }
 
     /// A drop cannot await: a permit released from one against a silent limiter must not hold
