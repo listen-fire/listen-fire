@@ -470,6 +470,7 @@ answer: PricedAnswer<{
 ```
 
 - `judgeUnavailable` is author-facing: the write notes "judge unavailable: <message>; created rather than merged". A host that could not ask answers `{ index: null, judgeUnavailable }`, never a throw.
+- An `index` that names no candidate offered (past the end, negative, fractional, not a number) is a judge that could not say: the engine creates and notes it the same way, whatever the host answered beside it.
 - **Persist:** usage rows. **Retry:** the host's own.
 
 ### `park.sink`

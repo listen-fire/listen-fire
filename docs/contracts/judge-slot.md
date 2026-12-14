@@ -11,7 +11,7 @@ A judge module settles the identity question an engine's rules cannot settle alo
 | `judge.arbitrate` | `{ asserted, candidates, recordType, constraints, languageVersion }` | `{ index, judgeUnavailable?, cost }` |
 
 - **`candidates`** are the search's answers as the adapter gave them; **`constraints`** the write's uniqueness (`{ any: [{ all: [{ field, fuzzy? }] }] }`); **`languageVersion`** the asking run's (whether a blank key is a key).
-- **`index`** names the candidate the record is, or `null` to create a new one.
+- **`index`** names the candidate the record is, by its place in `candidates` from 0, or `null` to create a new one. Any other answer (past the end, negative, fractional, not a number) is a judge that could not say: the write creates, and notes why as for `judgeUnavailable`.
 - **`judgeUnavailable`** says why the judge could not be asked (its own call failed), with `index: null`, so the write reads as not asked rather than as a considered decline. A host that cannot reach the module answers the same way.
 - **`cost`** as [the models slot's](models-slot.md#methods).
 - **A refusal**: `bad_request` when `candidates` is not a list.
