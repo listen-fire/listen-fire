@@ -180,8 +180,11 @@ async function greedy(options: { limiter: MemoryLimiter; at(ms: number): void; r
 }
 
 describe('MemoryLimiter', () => {
+  // In virtual time: the cases sleep against the clock, and in real time a loaded machine moved
+  // their measured instants (two failed once beside a build). The wire limiters run them in real
+  // time in apps/cli.
   for (const contractCase of limiterContractCases) {
-    it(contractCase.name, () => contractCase.run(new MemoryLimiter({ random: () => 0 })), contractCase.timeoutMs);
+    it(contractCase.name, () => inVirtualTime(() => contractCase.run(new MemoryLimiter({ random: () => 0 }))));
   }
 
   it('sizes every bucket in the shared table as the table says', () => {
@@ -436,15 +439,17 @@ describe('MemoryLimiter', () => {
     expect(await fifth(() => 0.999)).toBe(1_158);
   });
 
-  it('wakes a waiter as soon as a permit is released', async () => {
-    const limiter = new MemoryLimiter();
-    const request = limitRequest({ module: '@acme/crm', team: 't' }, [{ scope: 'module', concurrent: 1 }]);
-    const first = await acquireOrWait(limiter, request);
-    const started = Date.now();
-    setTimeout(() => void first.release(), 30);
-    await acquireOrWait(limiter, request);
-    expect(Date.now() - started).toBeLessThan(500);
-  });
+  it('wakes a waiter as soon as a permit is released', () =>
+    inVirtualTime(async () => {
+      const limiter = new MemoryLimiter();
+      const request = limitRequest({ module: '@acme/crm', team: 't' }, [{ scope: 'module', concurrent: 1 }]);
+      const first = await acquireOrWait(limiter, request);
+      const started = Date.now();
+      setTimeout(() => void first.release(), 30);
+      await acquireOrWait(limiter, request);
+      // A refusal of a place names a second on: a waiter that slept it out did not wake on the release.
+      expect(Date.now() - started).toBeLessThan(500);
+    }));
 
   it('counts a credential limit per credential, and a module limit across them', () => {
     const alice = { module: '@acme/crm', install: 'crm', credential: 'alice', team: 't' };
