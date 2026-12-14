@@ -165,7 +165,7 @@ A module that keeps state (`lf.capabilities: ["state"]`) keeps it for each conne
 
 The store does the counting. Its `write` checks a key's change against the limits and makes it in one step, so two processes that share the store cannot pass a state's limits between them. The kit ships two stores and a check for your own:
 
-- `postgresModuleState({ query: (text, params) => pool.query(text, params) })` keeps state in Postgres, in tables it makes on its first call. Pass a pool, never a connection inside a transaction you opened, and set a `statement_timeout` on the pool.
+- `postgresModuleState({ connect: () => pool.connect() })` keeps state in Postgres, in tables it makes on its first call. Lend a pool's connections, never one inside a transaction you opened, and set a `statement_timeout` on the pool. It was tested on Postgres 16, without a pooler.
 - `memoryModuleState()` keeps it in memory, for tests.
 - `checkModuleStateStore({ open })` drives a store of your own through every rule and answers what it got wrong. Give each of its two opens its own connection.
 
