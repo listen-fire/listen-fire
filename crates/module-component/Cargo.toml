@@ -28,8 +28,9 @@ wasmtime-wasi-http = { version = "51.0.1", default-features = false, features = 
 # The instance's own task, its queue and each call's deadline, on the
 # caller's runtime (a `LocalSet`).
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+# Reads a module state value as every store must: `check_value`, `same_json`.
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 
 [dev-dependencies]
-# Reads the cases the Node host runs too (packages/module-kit/__test__/fixtures/keeper/cases.json).
-serde_json = "1"
 tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "time", "sync"] }

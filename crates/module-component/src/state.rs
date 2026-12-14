@@ -56,8 +56,8 @@ pub trait StateStore: Send + Sync {
     /// The entries whose key starts with `prefix`, in the order their keys
     /// were first written, after the cursor `after`.
     fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String>;
-    /// Writes `change.value` only when the key holds `change.expected`
-    /// (`None`: the key is unset); whether it wrote.
+    /// Writes `change.value` only when the key holds `change.expected` as
+    /// `same_json` compares them (`None`: the key is unset); whether it wrote.
     fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String>;
 }
 
@@ -343,6 +343,95 @@ pub fn check_value_size(key: &str, value: &str) -> Result<(), String> {
     match value.len() {
         0..=VALUE_BYTES => Ok(()),
         n => Err(format!("the value of \"{key}\" is {n} bytes; a module state value may be at most {VALUE_BYTES} bytes")),
+    }
+}
+
+/// How deep a value may nest: the parser recurses once per level.
+pub const VALUE_DEPTH: usize = 128;
+
+/// A value the store would refuse: one past `VALUE_BYTES`, one that is not
+/// JSON, or one nested past `VALUE_DEPTH`.
+pub fn check_value(key: &str, value: &str) -> Result<(), String> {
+    check_value_size(key, value)?;
+    match parse_json(value) {
+        Ok(_) => Ok(()),
+        Err(Unreadable::TooDeep) => Err(format!("the value of \"{key}\" is nested more than {VALUE_DEPTH} levels deep; a module state value may nest at most {VALUE_DEPTH}")),
+        Err(Unreadable::NotJson) => Err(format!("the value of \"{key}\" is not JSON")),
+    }
+}
+
+enum Unreadable {
+    TooDeep,
+    NotJson,
+}
+
+fn parse_json(text: &str) -> Result<serde_json::Value, Unreadable> {
+    if nests_too_deep(text) {
+        return Err(Unreadable::TooDeep);
+    }
+    // The parser's own limit is 127, not 128, and its refusal reads only as a
+    // message; with depth already bounded above, it is lifted so 128 is the one limit.
+    let mut parser = serde_json::Deserializer::from_str(text);
+    parser.disable_recursion_limit();
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(&mut parser).map_err(|_| Unreadable::NotJson)?;
+    parser.end().map_err(|_| Unreadable::NotJson)?;
+    Ok(value)
+}
+
+/// Whether the text opens more than `VALUE_DEPTH` arrays or objects inside one
+/// another, reading strings as the parser does, so it never undercounts what
+/// the parser would enter before it stops.
+fn nests_too_deep(text: &str) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if in_string {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                (false, _) => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > VALUE_DEPTH {
+                    return true;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether two JSON texts hold the same value, as the module kit's
+/// `sameJsonValue` judges it: objects are equal whatever the order of their
+/// keys, and numbers are the doubles they read as (`1.0` is `1`, `-0` is `0`).
+/// A text the parser refuses (`{`, `1e400`, a lone surrogate) equals nothing.
+/// A store's `compare_and_set` compares by this.
+pub fn same_json(stored: &str, expected: &str) -> bool {
+    match (parse_json(stored), parse_json(expected)) {
+        (Ok(stored), Ok(expected)) => same_value(&stored, &expected),
+        (Err(_), _) | (_, Err(_)) => false,
+    }
+}
+
+fn same_value(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b))),
+        (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_), _) => false,
     }
 }
 

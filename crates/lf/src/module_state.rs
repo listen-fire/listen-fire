@@ -15,10 +15,8 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap, check_key, check_value_size};
+use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap, check_key, check_value, same_json};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
-use serde::Deserialize;
-use serde_json::Value;
 
 use crate::backend::StoreSpec;
 
@@ -27,8 +25,6 @@ use crate::backend::StoreSpec;
 const PAGE_BYTES: usize = 1_048_576;
 /// Rows read from the database at a time while a page fills.
 const PAGE_BATCH: usize = 256;
-/// How deep a value may nest: the parser recurses once per level.
-const MAX_DEPTH: usize = 128;
 /// A SQLite state file has one tenant.
 const LOCAL_TENANT: &str = "local";
 
@@ -350,87 +346,6 @@ struct Write<'a> {
 
 fn entry_bytes(key: &str, value: &str) -> i64 {
     i64::try_from(key.len() + value.len()).unwrap_or(i64::MAX)
-}
-
-fn check_value(key: &str, value: &str) -> Result<(), String> {
-    check_value_size(key, value)?;
-    match parse(value) {
-        Ok(_) => Ok(()),
-        Err(Unreadable::TooDeep) => Err(format!("the value of \"{key}\" is nested more than {MAX_DEPTH} levels deep; a module state value may nest at most {MAX_DEPTH}")),
-        Err(Unreadable::NotJson) => Err(format!("the value of \"{key}\" is not JSON")),
-    }
-}
-
-enum Unreadable {
-    TooDeep,
-    NotJson,
-}
-
-fn parse(text: &str) -> Result<Value, Unreadable> {
-    if nests_too_deep(text) {
-        return Err(Unreadable::TooDeep);
-    }
-    // The parser's own limit is 127, not 128, and its refusal reads only as a
-    // message; with depth already bounded above, it is lifted so 128 is the one limit.
-    let mut parser = serde_json::Deserializer::from_str(text);
-    parser.disable_recursion_limit();
-    let value = Value::deserialize(&mut parser).map_err(|_| Unreadable::NotJson)?;
-    parser.end().map_err(|_| Unreadable::NotJson)?;
-    Ok(value)
-}
-
-/// Whether the text opens more than `MAX_DEPTH` arrays or objects inside one
-/// another, reading strings as the parser does, so it never undercounts what
-/// the parser would enter before it stops.
-fn nests_too_deep(text: &str) -> bool {
-    let mut depth = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for byte in text.bytes() {
-        if in_string {
-            match (escaped, byte) {
-                (true, _) => escaped = false,
-                (false, b'\\') => escaped = true,
-                (false, b'"') => in_string = false,
-                (false, _) => {}
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_string = true,
-            b'[' | b'{' => {
-                depth += 1;
-                if depth > MAX_DEPTH {
-                    return true;
-                }
-            }
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    false
-}
-
-/// Whether two JSON texts hold the same value, as the module kit's
-/// `sameJsonValue` judges it: objects are equal whatever the order of their
-/// keys, and numbers are the doubles they read as (`1.0` is `1`, `-0` is `0`).
-pub fn same_json(stored: &str, expected: &str) -> bool {
-    match (parse(stored), parse(expected)) {
-        (Ok(stored), Ok(expected)) => same_value(&stored, &expected),
-        (Err(_), _) | (_, Err(_)) => false,
-    }
-}
-
-fn same_value(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
-        (Value::String(a), Value::String(b)) => a == b,
-        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b)),
-        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b))),
-        (Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_), _) => false,
-    }
 }
 
 impl StateStore for ModuleStateStore {
@@ -876,6 +791,7 @@ mod tests {
     use super::*;
     use module_component::{StateAt, StateStore, Swap};
     use std::collections::HashMap;
+    use serde_json::Value;
     use serde_json::value::RawValue;
 
     fn at(state_id: &str, module: &str) -> StateAt {
@@ -1001,7 +917,7 @@ mod tests {
         store.set(&l, "deep", &format!("[\"\\\"{}\"]", "[".repeat(200))).unwrap();
         store.set(&l, "deep", &format!("{{\"a\":\"\\\\\",\"b\":{}}}", nested(127))).unwrap();
         assert_eq!(store.set(&l, "deep", &format!("{{\"a\":\"\\\\\",\"b\":{}}}", nested(128))).unwrap_err(), too_deep);
-        assert!(serde_json::from_str::<Value>(&nested(128)).is_err(), "the parser's own limit is below 128, as `parse` says");
+        assert!(serde_json::from_str::<Value>(&nested(128)).is_err(), "the parser's own limit is below 128, as `check_value` says");
 
         let full = at(&crate::store::uuid(), "@acme/full");
         for i in 0..10_000 {

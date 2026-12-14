@@ -65,7 +65,12 @@ impl StateStore for Memory {
 
     fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String> {
         let present = self.get(at, change.key)?;
-        if present.as_deref() != change.expected {
+        let found = match (present.as_deref(), change.expected) {
+            (None, None) => true,
+            (Some(stored), Some(expected)) => module_component::same_json(stored, expected),
+            (None, Some(_)) | (Some(_), None) => false,
+        };
+        if !found {
             return Ok(false);
         }
         self.set(at, change.key, change.value).map(|()| true)
