@@ -350,11 +350,12 @@ impl std::fmt::Debug for Request {
 }
 
 impl Request {
-    /// The envelope's rules, as the Node limiter's wire (`answerSlotRequest`) holds them.
+    /// The envelope's rules, as listen-fire's slot server (`slot_server.rs`) holds them: a
+    /// `protocolVersion` other than the text "2", or none, is another protocol's.
     pub fn of(envelope: &str) -> Result<Request, Refused> {
         let malformed = || Refused::bad_request("the request is not the protocol's envelope");
         let Ok(Value::Object(mut envelope)) = serde_json::from_str::<Value>(envelope) else { return Err(malformed()) };
-        if envelope.get("protocolVersion").is_some_and(|version| version.as_str() != Some(ENVELOPE_VERSION)) {
+        if envelope.get("protocolVersion").and_then(Value::as_str) != Some(ENVELOPE_VERSION) {
             return Err(Refused { code: "protocol_version", message: format!("this module speaks protocol {PROTOCOL_VERSION}"), retryable: false });
         }
         let mut object = |key: &str| match envelope.remove(key) {
@@ -495,7 +496,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_envelope_gives_its_method_params_and_settings_and_another_protocol_is_refused() {
+    fn an_envelope_gives_its_method_params_and_settings_and_another_protocol_or_none_is_refused() {
         let request = Request::of(r#"{"protocolVersion":"2","method":"limiter.release","cacheScopeId":"<slot>","params":{"permit":"p"},"settings":{"url":"x"},"hostRelease":"0.18.0"}"#).unwrap();
         assert_eq!(request.method, "limiter.release");
         assert_eq!(request.params["permit"], "p");
@@ -507,6 +508,10 @@ pub(crate) mod tests {
         for other in [r#""3""#, "3", "2"] {
             let refused = Request::of(&format!(r#"{{"protocolVersion":{other},"method":"limiter.release","params":{{}}}}"#)).unwrap_err();
             assert_eq!((refused.code, refused.message.as_str(), refused.retryable), ("protocol_version", "this module speaks protocol 2", false), "{other}");
+        }
+        for unversioned in [r#"{"method":"limiter.release","params":{}}"#, r#"{"protocolVersion":null,"method":"limiter.release"}"#] {
+            let refused = Request::of(unversioned).unwrap_err();
+            assert_eq!((refused.code, refused.message.as_str(), refused.retryable), ("protocol_version", "this module speaks protocol 2", false), "{unversioned}");
         }
         for malformed in ["not json", "[]", r#"{"protocolVersion":"2"}"#, r#"{"protocolVersion":"2","method":"m","params":[]}"#] {
             let refused = Request::of(malformed).unwrap_err();
