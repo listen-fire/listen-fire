@@ -120,8 +120,11 @@ fn an_acquire_is_read_with_each_limits_rate_burst_and_concurrency() {
     );
 }
 
+/// As both built in limiters refuse it, with their text. The statement could not grant it: it
+/// counts one locked row per key, so against Postgres 16 it answers `missing` before and after
+/// the insert, and the call would fail.
 #[test]
-fn a_limit_named_twice_is_refused_since_the_statement_counts_one_row_per_key() {
+fn a_limit_named_twice_is_refused_as_the_built_in_limiters_refuse_it() {
     let refused = acquire_of(json!({ "key": "k", "cost": 1, "limits": [{ "key": "b", "concurrent": 1 }, { "key": "b", "concurrent": 1 }], "holdMs": 1 })).unwrap_err();
     assert_eq!((refused.code, refused.message.as_str()), ("bad_request", r#"limiter.acquire: limits[1].key: "b" is named twice"#));
 }
@@ -223,25 +226,108 @@ impl Seen {
 }
 
 async fn statement(server: &mut Server) -> Seen {
+    bound(server).await.0
+}
+
+/// A parameter's value as Bind carried it, read by the type Parse declared for it.
+#[derive(Debug, PartialEq)]
+enum Param {
+    Null,
+    Text(String),
+    Float8(f64),
+    Texts(Vec<Option<String>>),
+    Float8s(Vec<Option<f64>>),
+}
+
+fn text_param(text: &str) -> Param {
+    Param::Text(text.to_string())
+}
+
+/// A statement the client sent, with the values Bind gave its parameters, in their order.
+async fn bound(server: &mut Server) -> (Seen, Vec<Param>) {
     let (tag, body) = tagged(server).await;
     let text_at = |body: &[u8], from: usize| {
         let end = from + body[from..].iter().position(|b| *b == 0).unwrap();
         (String::from_utf8(body[from..end].to_vec()).unwrap(), end + 1)
     };
     match tag {
-        b'Q' => Seen::Simple(text_at(&body, 0).0),
+        b'Q' => (Seen::Simple(text_at(&body, 0).0), Vec::new()),
         b'P' => {
             let (_, after_name) = text_at(&body, 0);
             let (text, at) = text_at(&body, after_name);
             let count = usize::try_from(i16::from_be_bytes([body[at], body[at + 1]])).unwrap();
-            let oids = (0..count).map(|i| u32::from_be_bytes(body[at + 2 + 4 * i..at + 6 + 4 * i].try_into().unwrap())).collect();
-            for then in [b'B', b'D', b'E', b'S'] {
+            let oids: Vec<u32> = (0..count).map(|i| u32::from_be_bytes(body[at + 2 + 4 * i..at + 6 + 4 * i].try_into().unwrap())).collect();
+            let (tag, bind) = tagged(server).await;
+            assert_eq!(tag, b'B');
+            let params = bind_values(&bind).into_iter().zip(&oids).map(|(value, oid)| param_of(*oid, value.as_deref())).collect();
+            for then in [b'D', b'E', b'S'] {
                 assert_eq!(tagged(server).await.0, then);
             }
-            Seen::Typed(text, oids)
+            (Seen::Typed(text, oids), params)
         }
         other => panic!("a message {}", other as char),
     }
+}
+
+/// Bind's parameter values: after the portal's and the statement's names and the formats (every
+/// one binary, as tokio-postgres sends them).
+fn bind_values(body: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let mut at = 0;
+    for _ in 0..2 {
+        at += body[at..].iter().position(|b| *b == 0).unwrap() + 1;
+    }
+    let i16_at = |at: &mut usize| {
+        let n = i16::from_be_bytes([body[*at], body[*at + 1]]);
+        *at += 2;
+        n
+    };
+    let formats = i16_at(&mut at);
+    for _ in 0..formats {
+        assert_eq!(i16_at(&mut at), 1, "a parameter sent as text");
+    }
+    let count = i16_at(&mut at);
+    (0..count)
+        .map(|_| {
+            let length = i32::from_be_bytes(body[at..at + 4].try_into().unwrap());
+            at += 4;
+            let length = usize::try_from(length).ok()?;
+            at += length;
+            Some(body[at - length..at].to_vec())
+        })
+        .collect()
+}
+
+fn param_of(oid: u32, value: Option<&[u8]>) -> Param {
+    let Some(bytes) = value else { return Param::Null };
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+    let float8 = |bytes: &[u8]| f64::from_be_bytes(bytes.try_into().unwrap());
+    match oid {
+        oid if oid == Type::TEXT.oid() => Param::Text(text(bytes)),
+        oid if oid == Type::FLOAT8.oid() => Param::Float8(float8(bytes)),
+        oid if oid == Type::TEXT_ARRAY.oid() => Param::Texts(array_elements(bytes).into_iter().map(|e| e.map(text)).collect()),
+        oid if oid == Type::FLOAT8_ARRAY.oid() => Param::Float8s(array_elements(bytes).into_iter().map(|e| e.map(float8)).collect()),
+        other => panic!("a parameter of type {other}"),
+    }
+}
+
+/// A one dimensional array's elements, in Postgres's binary array format.
+fn array_elements(bytes: &[u8]) -> Vec<Option<&[u8]>> {
+    let word = |at: usize| i32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+    let dimensions = word(0);
+    if dimensions == 0 {
+        return Vec::new();
+    }
+    assert_eq!(dimensions, 1);
+    let mut at = 20;
+    (0..word(12))
+        .map(|_| {
+            let length = word(at);
+            at += 4;
+            let length = usize::try_from(length).ok()?;
+            at += length;
+            Some(&bytes[at - length..at])
+        })
+        .collect()
 }
 
 async fn done(server: &mut Server, tag: &str, status: &[u8]) {
@@ -252,6 +338,11 @@ async fn done(server: &mut Server, tag: &str, status: &[u8]) {
 /// The answer to a typed statement: its columns (name, type) and one row of binary values, or
 /// no columns and no row; then ReadyForQuery with `status` (`I` idle, `T` in a transaction).
 async fn answer_in(server: &mut Server, columns: &[(&str, Type)], row: Option<Vec<Option<Vec<u8>>>>, tag: &str, status: &[u8]) {
+    answer_rows(server, columns, row.into_iter().collect(), tag, status).await;
+}
+
+/// `answer_in` with any number of rows.
+async fn answer_rows(server: &mut Server, columns: &[(&str, Type)], rows: Vec<Vec<Option<Vec<u8>>>>, tag: &str, status: &[u8]) {
     server.send(b'1', b"").await;
     server.send(b'2', b"").await;
     server.send(b't', &0i16.to_be_bytes()).await;
@@ -270,7 +361,7 @@ async fn answer_in(server: &mut Server, columns: &[(&str, Type)], row: Option<Ve
         }
         server.send(b'T', &description).await;
     }
-    if let Some(values) = row {
+    for values in rows {
         let mut data = i16::try_from(values.len()).unwrap().to_be_bytes().to_vec();
         for value in values {
             match value {
@@ -313,7 +404,7 @@ fn request() -> LimitRequest {
 }
 
 fn acquiring(request: &LimitRequest, random: f64) -> Acquiring<'_> {
-    Acquiring { request, permit: "0123456789abcdef0123456789abcdef".into(), random }
+    Acquiring { request, permit: PERMIT.into(), random }
 }
 
 /// The acquire's answer, the server played by `serve`.
@@ -444,19 +535,123 @@ fn any_other_refusal_of_the_server_is_said_by_its_sqlstate_and_quotes_nothing_th
     }
 }
 
+// ── what each statement is bound to ───────────────────────────────────────────
+
+const PERMIT: &str = "0123456789abcdef0123456789abcdef";
+
+/// `request()`'s limits, in its order: "r" 900 a minute (bucket 213.75, refill 641.25 a minute),
+/// "c" two at once.
+fn request_arrays() -> (Param, Param, Param) {
+    (
+        Param::Texts(vec![Some("r".into()), Some("c".into())]),
+        Param::Float8s(vec![Some(213.75), None]),
+        Param::Float8s(vec![Some(641.25 / 60_000.0), None]),
+    )
+}
+
+#[test]
+fn the_acquire_and_the_insert_are_bound_to_the_requests_values_in_their_places() {
+    let (keys, buckets, rates) = request_arrays();
+    let acquire_values = vec![
+        keys,
+        buckets,
+        rates,
+        Param::Float8s(vec![None, Some(2.0)]),
+        Param::Float8(1.0),
+        text_param("k"),
+        text_param(PERMIT),
+        Param::Float8(60_000.0),
+        Param::Float8s(vec![Some(60_000.0), None]),
+    ];
+    let (keys, buckets, rates) = request_arrays();
+    let insert_values = vec![keys, buckets, rates, text_param("k")];
+    let answer = acquire_played(0.0, async |server| {
+        assert_eq!(bound(server).await.1, acquire_values, "the acquire");
+        acquire_answers(server, None, true, NOW).await;
+        assert_eq!(bound(server).await.1, insert_values, "the insert");
+        answer(server, &[], None, "INSERT 0 2").await;
+        assert_eq!(bound(server).await.1, acquire_values, "the acquire again");
+        acquire_answers(server, None, false, NOW).await;
+    });
+    assert_eq!(answer.unwrap()["granted"], true);
+}
+
+#[test]
+fn a_release_is_bound_to_its_permit_and_a_throttle_to_its_key_and_instant() {
+    let tables = tables();
+    let (released, seen) = played(
+        async |server| {
+            let seen = bound(server).await;
+            answer(server, &[], None, "UPDATE 0").await;
+            seen
+        },
+        async |db| release(db, &tables, PERMIT).await,
+    );
+    released.unwrap();
+    assert_eq!(seen, (Seen::Typed(tables.sql(RELEASE), vec![Type::TEXT.oid()]), vec![text_param(PERMIT)]));
+
+    let (throttled, seen) = played(
+        async |server| {
+            let seen = bound(server).await;
+            answer(server, &[], None, "INSERT 0 1").await;
+            seen
+        },
+        async |db| throttle(db, &tables, "k", 1_893_456_000_001.0).await,
+    );
+    throttled.unwrap();
+    assert_eq!(seen, (Seen::Typed(tables.sql(THROTTLE), vec![Type::TEXT.oid(), Type::FLOAT8.oid()]), vec![text_param("k"), Param::Float8(1_893_456_000_001.0)]));
+}
+
+#[test]
+fn setups_lock_and_recheck_are_bound_to_the_lock_key_and_the_bare_schema() {
+    let (answer, seen) = setup_played_bound(false, false);
+    answer.unwrap();
+    let values_of = |text: &str| seen.iter().find(|(sent, _)| sent.text() == text).map(|(_, values)| values).unwrap();
+    assert_eq!(values_of(SETUP_LOCK), &vec![text_param("lf-postgres-limiter:lf_postgres_limiter")]);
+    // $1 is sent and unread; $2 is the schema as the catalog names it, not quoted.
+    assert_eq!(values_of(READY_UNDER_LOCK), &vec![text_param("lf-postgres-limiter:lf_postgres_limiter"), text_param("lf_postgres_limiter")]);
+}
+
+#[test]
+fn an_acquire_answered_with_no_row_two_rows_or_a_null_it_reads_is_an_error_never_a_grant() {
+    let columns = [("retry_at", Type::FLOAT8), ("missing", Type::BOOL), ("now", Type::FLOAT8)];
+    let granting = || vec![None, Some(vec![0]), Some(NOW.to_be_bytes().to_vec())];
+    let cases: [(Vec<Vec<Option<Vec<u8>>>>, &str); 4] = [
+        (Vec::new(), "the database answered an acquire with 0 rows, where it answers one"),
+        (vec![granting(), granting()], "the database answered an acquire with 2 rows, where it answers one"),
+        (vec![vec![None, None, Some(NOW.to_be_bytes().to_vec())]], "the database's answer has no missing this module reads"),
+        (vec![vec![None, Some(vec![0]), None]], "the database's answer has no now this module reads"),
+    ];
+    for (rows, said) in cases {
+        let tag = format!("SELECT {}", rows.len());
+        let answer = acquire_played(0.0, async |server| {
+            statement(server).await;
+            answer_rows(server, &columns, rows, &tag, b"I").await;
+        });
+        let refused = answer.unwrap_err();
+        assert_eq!((refused.code, refused.message.as_str()), ("module_error", said));
+    }
+}
+
 // ── setup, as the server sees it ─────────────────────────────────────────────
 
 /// What `session_settings` then `setup` send, the server answering setup's two checks with
 /// `ready` and `ready_under_lock`.
 fn setup_played(ready: bool, ready_under_lock: bool) -> (Result<(), Refused>, Vec<Seen>) {
+    let (answer, seen) = setup_played_bound(ready, ready_under_lock);
+    (answer, seen.into_iter().map(|(sent, _)| sent).collect())
+}
+
+/// `setup_played`, with the values each statement was bound to.
+fn setup_played_bound(ready: bool, ready_under_lock: bool) -> (Result<(), Refused>, Vec<(Seen, Vec<Param>)>) {
     let tables = tables();
     played(
         async |server| {
             let mut seen = Vec::new();
             let mut in_transaction = false;
             loop {
-                let sent = statement(server).await;
-                let text = sent.text().to_string();
+                let sent = bound(server).await;
+                let text = sent.0.text().to_string();
                 seen.push(sent);
                 let status: &[u8] = if in_transaction { b"T" } else { b"I" };
                 match text.as_str() {

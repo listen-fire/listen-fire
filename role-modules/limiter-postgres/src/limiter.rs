@@ -3,8 +3,12 @@
 //! at, by the database's own clock), the bucket and rate it was last sent, and its live permits.
 //! `{schema}.throttles` holds each throttled key's instant.
 //!
-//! Every method is one statement, or two, and no lock outlives a statement: acquire locks the rows
-//! it names in one order, decides and writes in that statement. The statements are the ones a
+//! Acquire, release and throttle run outside any transaction, so no row lock they take outlives
+//! its statement: acquire locks the rows it names in one order, decides and writes in that
+//! statement (and, when a row is missing, inserts it and asks again; after a lock timeout it reads
+//! the clock). Setup is the exception: one transaction of several statements, which holds the
+//! advisory lock `lf-postgres-limiter:{schema}`, and the locks its DDL takes, until it commits or
+//! rolls back. The statements are the ones a
 //! trial ran against Postgres 16 (sql/, copied word for word from it; the tests below pin each
 //! text here to its file). `{s}` in a text is the quoted schema.
 //!
@@ -226,7 +230,10 @@ pub async fn acquire(db: &Client, tables: &Tables, acquiring: &Acquiring<'_>) ->
             Err(error) if lock_timed_out(&error) => return lock_refusal(db, *random).await,
             Err(error) => return Err(Refused::of_driver(&error)),
         };
-        let row = rows.first().ok_or_else(|| Refused::module_error("the database answered an acquire with no row"))?;
+        // Two rows are never read as a grant: the statement answers one, whatever it decided.
+        let [row] = rows.as_slice() else {
+            return Err(Refused::module_error(format!("the database answered an acquire with {} rows, where it answers one", rows.len())));
+        };
         match verdict_of(column(row, "retry_at")?, column(row, "missing")?, column(row, "now")?) {
             Verdict::Granted => return Ok(json!({ "granted": true, "permit": permit })),
             Verdict::Refused(refusal) => return Ok(refused(sizing::retry_at(refusal, *random))),

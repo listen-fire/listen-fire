@@ -8,11 +8,17 @@
 //! closed by the host, so the next call on that instance, if it is kept, meets a closed
 //! connection, drops it, and the call after connects again.
 //!
-//! `Pool` is the bookkeeping, apart from Postgres so that it is tested on the host;
-//! `Database` is the pool of Postgres clients over lent connections.
+//! `Pool` is the bookkeeping, apart from Postgres so that it is tested on the host; `Kept` is a
+//! client with its connection's driver, over any stream, so that it is tested on the host too;
+//! `Database` is the pool of them over lent connections.
 
 use std::cell::RefCell;
+use std::pin::Pin;
 use std::task::{Poll, Waker};
+
+use futures::future::{Either, select};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_postgres::{Client, Connection};
 
 use crate::Refused;
 
@@ -124,37 +130,58 @@ impl<C: Pooled> Pool<C> {
     }
 }
 
+/// A client and the driver of its connection, kept between calls.
+pub struct Kept<S, T> {
+    client: Client,
+    driving: Pin<Box<Connection<S, T>>>,
+}
+
+impl<S, T> Pooled for Kept<S, T> {
+    fn is_closed(&self) -> bool {
+        self.client.is_closed()
+    }
+}
+
+impl<S, T> Kept<S, T>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    /// A new connection, its two session settings sent before any call uses it
+    /// (limiter::session_settings). A connection whose settings fail is dropped here, never kept.
+    pub async fn settled(client: Client, connection: Connection<S, T>) -> Result<Self, Refused> {
+        let mut kept = Kept { client, driving: Box::pin(connection) };
+        kept.drive(async |db| crate::limiter::session_settings(db).await).await?;
+        Ok(kept)
+    }
+
+    /// `work` while the connection's driver is polled: the driver sends what the client queues and
+    /// reads the answers.
+    pub async fn drive<R>(&mut self, work: impl AsyncFnOnce(&Client) -> Result<R, Refused>) -> Result<R, Refused> {
+        let work = std::pin::pin!(work(&self.client));
+        match select(work, self.driving.as_mut()).await {
+            Either::Left((answer, _)) => answer,
+            Either::Right((Ok(()), _)) => Err(Refused::transport("the server ended the connection")),
+            Either::Right((Err(error), _)) => Err(Refused::of_driver_connecting(&error)),
+        }
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub use database::Database;
 
 #[cfg(target_arch = "wasm32")]
 mod database {
-    use std::pin::Pin;
-
-    use futures::future::{Either, select};
-    use tokio_postgres::{Client, Connection};
-
-    use super::{Pool, Pooled};
+    use super::{Kept, Pool};
     use crate::Refused;
     use crate::lent::{Address, HostTls, Lent};
     use crate::lf::module::net;
     use crate::settings::Opening;
 
-    pub struct Kept {
-        client: Client,
-        driving: Pin<Box<Connection<Lent, Lent>>>,
-    }
-
-    impl Pooled for Kept {
-        fn is_closed(&self) -> bool {
-            self.client.is_closed()
-        }
-    }
-
     /// The Postgres clients of one opening.
     pub struct Database {
         opening: Opening,
-        clients: Pool<Kept>,
+        clients: Pool<Kept<Lent, Lent>>,
     }
 
     impl Database {
@@ -171,32 +198,18 @@ mod database {
         }
 
         /// Runs `work` on a kept client, or a new one, while its connection's driver is polled.
-        pub async fn with<T>(&self, work: impl AsyncFnOnce(&Client) -> Result<T, Refused>) -> Result<T, Refused> {
-            self.clients.with(async || connect(&self.opening).await, async move |kept| drive(kept, work).await).await
+        pub async fn with<T>(&self, work: impl AsyncFnOnce(&tokio_postgres::Client) -> Result<T, Refused>) -> Result<T, Refused> {
+            self.clients.with(async || connect(&self.opening).await, async move |kept| kept.drive(work).await).await
         }
     }
 
-    async fn connect(opening: &Opening) -> Result<Kept, Refused> {
+    async fn connect(opening: &Opening) -> Result<Kept<Lent, Lent>, Refused> {
         // Whether TLS is used is the config's sslmode (settings::Tls); when it is, HostTls asks the host.
         let Opening { config, host, port, .. } = opening;
         let address = Address { host: host.clone(), port: *port };
         let conn = net::connect(host.clone(), *port).await.map_err(|text| Refused::transport(address.said(text)))?;
         let (client, connection) = config.connect_raw(Lent::new(conn, address), HostTls).await.map_err(|e| Refused::of_driver_connecting(&e))?;
-        let mut kept = Kept { client, driving: Box::pin(connection) };
-        // A connection whose settings failed is dropped here, never kept.
-        drive(&mut kept, async |db| crate::limiter::session_settings(db).await).await?;
-        Ok(kept)
-    }
-
-    /// `work` while the connection's driver is polled: the driver sends what the client queues and
-    /// reads the answers.
-    async fn drive<T>(kept: &mut Kept, work: impl AsyncFnOnce(&Client) -> Result<T, Refused>) -> Result<T, Refused> {
-        let work = std::pin::pin!(work(&kept.client));
-        match select(work, kept.driving.as_mut()).await {
-            Either::Left((answer, _)) => answer,
-            Either::Right((Ok(()), _)) => Err(Refused::transport("the server ended the connection")),
-            Either::Right((Err(error), _)) => Err(Refused::of_driver_connecting(&error)),
-        }
+        Kept::settled(client, connection).await
     }
 }
 
@@ -263,6 +276,71 @@ mod tests {
         assert_eq!((idle(&pool), pool.state.borrow().live), (Vec::new(), 0));
         block_on(pool.with(async || Ok(Client(2)), async |_| Ok(()))).unwrap();
         assert_eq!((idle(&pool), pool.state.borrow().live), (Vec::new(), 0));
+    }
+
+    /// A connection to a server played over a pipe, settled: what it was sent, and whether the
+    /// settlement kept it. The server refuses the setting `refused` names; once the call is over,
+    /// it reads on, so a connection that was let go is seen to end.
+    fn settled_played(refused: Option<&str>) -> (Vec<String>, Result<(), Refused>, Option<Vec<u8>>) {
+        use crate::tests::played::Server;
+        let config: tokio_postgres::Config = "postgres://alice@db.example.com/x?sslmode=disable".parse().unwrap();
+        let (client_end, server_end) = tokio::io::duplex(1 << 16);
+        let mut server = Server(server_end);
+        block_on(async {
+            let handshake = async {
+                server.startup().await;
+                server.send(b'R', &0i32.to_be_bytes()).await;
+                server.send(b'Z', b"I").await;
+            };
+            let (connected, ()) = futures::future::join(config.connect_raw(client_end, tokio_postgres::NoTls), handshake).await;
+            let (client, connection) = connected.unwrap();
+            let serve = async {
+                let mut seen = Vec::new();
+                // A connection let go after its first setting failed sends no second one.
+                while seen.len() < 2 && (seen.is_empty() || seen.last().map(String::as_str) != refused) {
+                    let body = server.message().await;
+                    let text = String::from_utf8(body.strip_suffix(b"\0").unwrap().to_vec()).unwrap();
+                    if refused == Some(text.as_str()) {
+                        server.send(b'E', b"SERROR\0C42501\0Mpermission denied to set parameter\0\0").await;
+                    } else {
+                        server.send(b'C', b"SET\0").await;
+                    }
+                    server.send(b'Z', b"I").await;
+                    seen.push(text);
+                }
+                seen
+            };
+            let (kept, seen) = futures::future::join(Kept::settled(client, connection), serve).await;
+            let kept_open = kept.as_ref().is_ok_and(|kept| !kept.is_closed());
+            let answer = kept.map(drop);
+            let after = if kept_open {
+                None
+            } else {
+                let mut rest = Vec::new();
+                tokio::io::AsyncReadExt::read_to_end(&mut server.0, &mut rest).await.unwrap();
+                Some(rest)
+            };
+            (seen, answer, after)
+        })
+    }
+
+    #[test]
+    fn a_new_connection_is_sent_both_settings_before_it_is_kept() {
+        let (seen, answer, after) = settled_played(None);
+        assert_eq!(seen, [crate::limiter::SET_STATEMENT_TIMEOUT, crate::limiter::SET_LOCK_TIMEOUT]);
+        assert_eq!(answer, Ok(()));
+        assert_eq!(after, None, "the connection is kept open");
+    }
+
+    #[test]
+    fn a_connection_whose_settings_fail_is_dropped_and_its_connection_ends() {
+        for refused in [crate::limiter::SET_STATEMENT_TIMEOUT, crate::limiter::SET_LOCK_TIMEOUT] {
+            let (seen, answer, after) = settled_played(Some(refused));
+            assert_eq!(answer.unwrap_err().code, "module_error", "{refused}");
+            assert_eq!(seen.last().map(String::as_str), Some(refused));
+            // Nothing more is sent: the pipe's end is reached, the client gone with its connection.
+            assert_eq!(after, Some(Vec::new()), "{refused}");
+        }
     }
 
     #[test]
