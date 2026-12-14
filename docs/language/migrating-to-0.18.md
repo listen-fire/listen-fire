@@ -1,6 +1,108 @@
 # Migrating to 0.18
 
-## Google Sheets is part of Google Drive
+0.18.0 opens a new compatibility key: it reads pins of `0.18.x` only. A project pinned to `0.17.x` is refused by name until it is upgraded, and keeps running on a 0.17 engine until then.
+
+Most of what 0.18 changes is in the modules a program connects, not in the language:
+
+- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`, and the Telegram module's linked identities. Each removed module's records live on in another module, or the section says what replaces it.
+- **Renamed:** the parts built into listen-fire, which are now named for the role they fill, and the Slack module's three environment variables, which are now settings.
+- **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules.
+
+## Contents
+
+- [1. How the pin moves](#1-how-the-pin-moves)
+- [2. Email is one module per provider](#2-email-is-one-module-per-provider)
+- [3. Google Sheets is part of Google Drive](#3-google-sheets-is-part-of-google-drive)
+- [4. The forms module is removed](#4-the-forms-module-is-removed)
+- [5. Telegram without linked identities](#5-telegram-without-linked-identities)
+- [6. The built in parts are named for their role](#6-the-built-in-parts-are-named-for-their-role)
+- [7. Slack's lookup settings and exports](#7-slacks-lookup-settings-and-exports)
+- [8. Affinity asks no model](#8-affinity-asks-no-model)
+
+## 1. How the pin moves
+
+`listen-fire check` and `listen-fire run` refuse a project pinned to 0.17, with this message:
+
+```
+listen-fire: lf.yaml pins engine 0.17.2, which this listen-fire (0.18.0) does not read; run `listen-fire upgrade`
+```
+
+A project pinned to a later key, such as `0.19.0`, is refused with the remedy to upgrade listen-fire.
+
+- `listen-fire upgrade --check` lists every line that must change, and writes nothing. Each change in this guide is made by hand, and each section says what to write.
+- `listen-fire upgrade` moves the pin (`engine:` in `lf.yaml`) to `0.18.0` once every file checks clean. Nothing is moved by an ordinary edit.
+- A retired built in name in `lf.yaml` is refused before the pin is read (section 6). Change those names first.
+- A run that is waiting when you upgrade keeps the pin it parked under, and 0.18 refuses to resume it by name (`MOVENG_LANGUAGE_VERSION`). Let waiting runs finish on 0.17 before you move the project.
+
+## 2. Email is one module per provider
+
+0.18 removes the `@lf/email` module. Mail received through Resend comes from `@lf/resend`, and mail received through Mailgun comes from `@lf/mailgun`.
+
+### What a program writes now
+
+A program connects the module of its provider. Nothing else in it changes:
+
+- The `Emails` edge, and a listen's `WHERE e.Key == "…"`, keep their meaning.
+- The `Email` record keeps its fields: `Message Id`, `Key`, `Subject`, `From`, `To`, `HTML Body`, `Plain Body`, `Body` and `Forwarded Through`.
+- The `Attachments` edge and the `Attachment` record keep their names and fields.
+
+Before:
+
+```
+inbox = connect `@lf/email`
+```
+
+After, for mail received through Resend:
+
+```
+inbox = connect `@lf/resend` using mail
+```
+
+After, for mail received through Mailgun:
+
+```
+inbox = connect `@lf/mailgun`
+```
+
+`mail` is the name of the Resend credential. Resend's webhook carries only a message's id, so the module fetches each message with the credential's API key. Mailgun posts the whole message, so receiving needs no credential.
+
+A program that still names `@lf/email` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the change above.
+
+A short name was never a way to connect an installed module, so `connect email`, `connect resend` and `connect mailgun` fail too. With `@lf/resend` installed, `connect resend` is refused with the package name as the fix. With nothing installed, the error says there is no adapter of that name.
+
+### Connecting the module again
+
+The project's `email` connection and its credential do not carry over. For Resend:
+
+```
+listen-fire add @lf/resend
+listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
+listen-fire credential add --module resend mail
+```
+
+The Resend credential asks for `apiKey`, a Resend API key, and `baseUrl`, left empty for Resend's own API. They were `resendApiKey` and `resendBaseUrl` in the `email` credential, so a stored `email` credential is not read.
+
+For Mailgun:
+
+```
+listen-fire add @lf/mailgun
+listen-fire connect @lf/mailgun --webhook-secret <your HTTP webhook signing key>
+listen-fire credential add --module mailgun mail
+```
+
+The Mailgun credential is for attachments. It asks for `apiKey` (it was `mailgunApiKey`) and `sendingDomain` (it was `mailgunSendingDomain`), the domain the mail is received on. Leave both empty when the program reads no attachments, and skip the last command.
+
+Then point the provider at the new connection: the webhook in Resend, or the route in Mailgun, sends to the address `listen-fire serve` prints for it.
+
+A project that received mail from both providers at one door now has two connections, each with its own door and secret. Each module refuses a request signed by the other provider.
+
+### What else changes
+
+- Neither module reads the process environment. A deployment that set `INBOUND_EMAIL_ADDRESS`, `RESEND_API_KEY`, `MAILGUN_API_KEY`, `MAILGUN_SENDING_DOMAIN` or `OUTBOUND_EMAIL_FROM` for email puts the keys in the connection's credential and its webhook secret instead. A module's description no longer shows a deployment's own address.
+- The code that sent mail is removed, with the credential fields only it read (`mailgunBaseUrl`, `from`, `fromName`). No program could call it.
+- Runs and deliveries kept under `email` are not moved. A kept run still names `email`, so an attachment it holds is not fetched by the new module. Mail that arrives after the change is not affected.
+
+## 3. Google Sheets is part of Google Drive
 
 0.18 removes the `@lf/google-sheets` module. The `@lf/google-drive` module now reads and writes spreadsheets too. One connection to Google Drive reaches Drive's folders and files and the spreadsheets granted to it.
 
@@ -61,9 +163,100 @@ What changes for Drive:
 
 A base URL that sends the module to a fake now names one root for Drive and for Sheets. The fake in `packages/fake-channels` serves both from its root.
 
-## Slack's lookup settings and exports
+## 4. The forms module is removed
+
+0.18 removes the `@lf/forms` module. A project that connects it stops at `listen-fire check`, which says the module is not installed.
+
+Why: it was an experiment that was never used. Embedders build their own page, and modules for existing form products can come instead.
+
+Replace it with buttons on a message, or with a module of your own that serves a page (`docs/writing-a-module.md`). The texts of `MOV_CALLBACK_RETIRED` and of `listen-fire call` now point at those two, where they pointed at a form. The codes keep their names.
+
+## 5. Telegram without linked identities
+
+0.18 removes the linked identities from the Telegram module. A direct message is now written to a chat id.
+
+Why: the linking handshake and the table it filled belong to the hosted platform, and every host in this repository refused the door that reads the table. A host that keeps such a table can offer it in a module of its own.
+
+### What is removed
+
+- The `Linked User` type and the `Linked Users` collection.
+- A message's `Sender` edge, which led to its Linked User.
+- A message's `Sender Email` field, the address the sender had linked.
+- Writing a message along a Linked User's `Messages` edge.
+
+A message keeps `Sender Id`, `Sender Username` and `Sender First Name`. A program that names a removed type, edge or field fails `listen-fire check` with the ordinary error for a name the module does not have. There is no special message for it.
+
+### What a program writes now
+
+A direct message names its chat in `Chat Id`, written on the connection's own `Messages` edge. A private chat's id is the person's Telegram user id.
+
+Before:
+
+```
+person = only(tg-[u:`Linked Users` WHERE u.Email == "ops@example.com"]->)
+write person-[:Messages]-> { Text: "The nightly run finished clean." }
+```
+
+After:
+
+```
+write tg-[:Messages]-> { `Chat Id`: "42", Text: "The nightly run finished clean." }
+```
+
+A message that arrived shows the chat id in its `Chat Id`. Telegram delivers to a private chat only once that person has started the bot, and refuses the message otherwise.
+
+A reply is written as before, `write m-[:Replies]-> { Text: "…" }`, and takes its chat from the message. A reply that names a `Chat Id` is refused.
+
+A program that read `Sender Email`, or passed it to a team check, needs another way to say who the sender is. Compare `Sender Id` with the ids you expect, or look the person up in a store of your own.
+
+## 6. The built in parts are named for their role
+
+A module that fills a role is now written `role=@scope/name`, and the parts built into listen-fire have new names under `@builtin/`. No program changes. The names to change are in `lf.yaml` and in stored secrets.
+
+Why: a module that fills a role is now named for it, so an adapter can take a name such as `@lf/anthropic`, and a name under `@builtin/` cannot be installed.
+
+The roles are `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` and `movements`. Under `core:` in `lf.yaml` the key is the role, as before, and the value is the plain name. Everywhere else the role leads the name and `=` joins them: `listen-fire connect store=@builtin/postgres`, a key in `lf.lock`, a folder under `lf-modules/`, a secrets entry's `module:`.
+
+| before 0.18 | under `core:` | written form |
+|---|---|---|
+| `@lf/anthropic` | `models: "@builtin/anthropic"` | `models=@builtin/anthropic` |
+| `@lf/judge` | `judge: "@builtin/none"` | `judge=@builtin/none` |
+| `@lf/sqlite-store` | `store: "@builtin/sqlite"` | `store=@builtin/sqlite` |
+| `@lf/postgres-store` | `store: "@builtin/postgres"` | `store=@builtin/postgres` |
+| `@lf/local-files` | `files: "@builtin/local"` | `files=@builtin/local` |
+| `@lf/memory-limiter` | `limiter: "@builtin/memory"` | `limiter=@builtin/memory` |
+| `@lf/file-secrets` | `secrets: "@builtin/file"` | `secrets=@builtin/file` |
+| `@lf/folder-movements` | `movements: "@builtin/folder"` | `movements=@builtin/folder` |
+
+### An old name is refused with its new one
+
+Nothing is read under an old name in silence.
+
+- In `lf.yaml`, a project whose file says `core: { store: "@lf/postgres-store" }` stops at load. `check` and `run` print: `lf.yaml: core.store: "@lf/postgres-store" was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: write core: { store: "@builtin/postgres" }. (BUILTIN_NAME_RETIRED)`. The fix is that line of `lf.yaml`.
+- A secrets entry that names an old name is refused when that part reads its settings (`BUILTIN_NAME_RETIRED`), and `listen-fire check` counts it as an error. A deployment that sets `LF_SECRET__POSTGRES_STORE__EXTERNAL=@lf/postgres-store` gets: `the secrets entry "postgres_store" names @lf/postgres-store, the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: change the entry's external: to store=@builtin/postgres (in the environment, LF_SECRET__POSTGRES_STORE__EXTERNAL=store=@builtin/postgres).` Change the value of the entry's `module:` or `external:` field to the written form; in the environment that is `LF_SECRET__<ENTRY>__MODULE` or `LF_SECRET__<ENTRY>__EXTERNAL`. The entry keeps its own name and its other fields.
+- `listen-fire connect @lf/postgres-store` is refused with the new name (`BUILTIN_NAME_RETIRED`), and `listen-fire connect @builtin/postgres` with the written form (`BUILTIN_NEEDS_ROLE`). `credential add --module` and `modules show` give the same two refusals when no module of that name is installed. `modules show` and `modules test` refuse an old built in name before they look at the release's own folder. `modules test` takes no adapter installed in a project by its name: test an adapter by giving its folder. An adapter that really is named `@lf/anthropic`, with credentials that say `module: "@lf/anthropic"`, is untouched.
+
+`connect` now writes a built in part's entry under its role and name, such as `store_postgres`. This repository's example deployment (`deploy/lf`) names its entry `STORE_POSTGRES` for that reason.
+
+### What else a project can meet
+
+- A value under `core:` that names the role is refused: `core: { limiter: "limiter=@lf/postgres" }` gives `lf.yaml: core.limiter: write "@lf/postgres": the key gives the role. (MODULE_NAME_INVALID)`. Write `core: { limiter: "@lf/postgres" }`.
+- In a settings file under `externals/`, a `name:` that starts with `@` must be a module name, `@scope/name` (`MODULE_NAME_INVALID`). A `name:`, `module:` or `component:` under `@builtin/` is refused (`MODULE_NAME_RESERVED`). A `name:` or `module:` with white space at its start or end is refused.
+- Two modules that would read one secrets entry are refused when the project loads (`MODULE_NAME_TAKEN`). A project with its own module `externals/postgres` and the installed adapter `@lf/postgres` is one: both read the entry `postgres`. Rename the project's own module.
+- A modules list entry's `name` is the plain name, and `role` is its own field. An entry whose `name` is `limiter=@lf/postgres` is refused (`MODULES_LIST_ENTRY_INVALID`).
+- `add`, `install` and `modules publish` refuse a name under `@builtin/` (`MODULE_NAME_RESERVED`), and so does a registry entry whose manifest names one, when it is added. A lock key or a manifest under it is refused when the lock is read.
+- A name starting `@lf/` grants nothing. A module shares the one Node host because it comes from the release's own folder, or because its `lf-external.yaml` says `trusted: true`.
+- `add` fetches a module, and `connect` never does. For a module that is not installed, `connect` prints the `add` command.
+- Every command that writes `lf.lock` writes format 2. 0.18 still reads format 1, which holds no role key, and `@listen-fire/embed` reads both. `listen-fire install --frozen` installs from a format 1 lock that differs from what would be written only in its format number, and leaves the file as it is. A 0.17 release refuses a format 2 lock by name (`LOCK_FORMAT_UNKNOWN`).
+- A module whose manifest says `role` has the folder `lf-modules/<role>=@<scope>/<name>/`, and its entry in the modules list is `list/<role>=@<scope>/<name>.json`. A package says it with `"lf": { "role": "limiter" }`. This release can add and store such a module. It cannot run or publish one: `docs/contracts/module-lock.md` says which commands refuse it and how.
+
+`docs/core-slots.md`, `docs/contracts/modules-list.md` and `docs/writing-a-module.md` have the rest.
+
+## 7. Slack's lookup settings and exports
 
 0.18 moves three environment variables of the Slack module into module settings, and removes two exports. No movement program changes.
+
+Why: a module built as a WebAssembly file has no environment to read, and a client held for the whole process could not take the host's fetch.
 
 ### The settings
 
@@ -89,7 +282,7 @@ A program that embeds listen-fire and imports `getSlackClient` or `slackLookupSe
 
 ### Retries
 
-The module no longer uses `@slack/web-api`; every call is a form POST through the host's fetch. What changes for a host:
+The module no longer uses `@slack/web-api`. Every call is a form POST through the host's fetch, so a host that counts or limits requests sees them all. What changes for a host:
 
 - A read that failed with a server error or a lost connection is tried up to 4 times in all, and all the waiting adds up to at most 20 seconds. The library tried up to 10 times over about half an hour, and it also retried a status such as 403, which now fails at once.
 - A 429 waits the `Retry-After` Slack states when it is at most 120 seconds, up to 3 times in one call. Slack answers near 60 seconds on the methods that read a channel's history and a thread's replies. A longer `Retry-After`, or a fourth rate limit, fails the call at once, and the error names the method and the wait. One call's worst case is 3 waits of 120 seconds plus the 20 seconds above, under the 600 seconds a host gives one module call by default (`callTimeout` in `lf.yaml`). A program that reads many pages of history in one call can still pass that limit.
@@ -97,111 +290,7 @@ The module no longer uses `@slack/web-api`; every call is a form POST through th
 - The calls for a delivery's lookups keep their rules: a time limit, no retries unless `lookup_retries` says so (a retry follows any status other than 200 or 429, as before), a rate limit fails at once, and a failure is remembered for `lookup_failure_cache_ms`.
 - The text of an error that is not Slack's own may differ from the library's.
 
-## Email is one module per provider
-
-0.18 removes the `@lf/email` module. Mail received through Resend comes from `@lf/resend`, and mail received through Mailgun from `@lf/mailgun`.
-
-### What a program writes now
-
-A program connects the module of its provider. Nothing else in it changes:
-
-- The `Emails` edge, and a listen's `WHERE e.Key == "…"`, keep their meaning.
-- The `Email` record keeps its fields: `Message Id`, `Key`, `Subject`, `From`, `To`, `HTML Body`, `Plain Body`, `Body` and `Forwarded Through`.
-- The `Attachments` edge and the `Attachment` record keep their names and fields.
-
-Before:
-
-```
-inbox = connect `@lf/email`
-```
-
-After, for mail received through Resend:
-
-```
-inbox = connect `@lf/resend` using mail
-```
-
-After, for mail received through Mailgun:
-
-```
-inbox = connect `@lf/mailgun`
-```
-
-`mail` is the name of the Resend credential. Resend's webhook carries only a message's id, so the module fetches each message with the credential's API key. Mailgun posts the whole message, so receiving needs no credential.
-
-A program that still names `@lf/email` fails `listen-fire check` with the ordinary error for a module that is not installed. There is no special message for it. The fix is the change above. A short name was never a way to connect an installed module, so `connect email`, `connect resend` and `connect mailgun` fail too: with `@lf/resend` installed, `connect resend` is refused with the package name as the fix, and with nothing installed the name is "no adapter here".
-
-### Connecting the module again
-
-The project's `email` connection and its credential do not carry over. For Resend:
-
-```
-listen-fire add @lf/resend
-listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
-listen-fire credential add --module resend mail
-```
-
-The credential asks for `apiKey`, a Resend API key, and `baseUrl`, left empty for Resend's own API.
-
-For Mailgun:
-
-```
-listen-fire add @lf/mailgun
-listen-fire connect @lf/mailgun --webhook-secret <your HTTP webhook signing key>
-listen-fire credential add --module mailgun mail
-```
-
-The Mailgun credential is for attachments. It asks for `apiKey` and `sendingDomain`, the domain the mail is received on. Leave both empty when the program reads no attachments, and skip the last command.
-
-Then point the provider at the new connection: the webhook in Resend, or the route in Mailgun, sends to the address `listen-fire serve` prints for it.
-
-A project that received mail from both providers at one door now has two connections, each with its own door and secret. Each module refuses a request signed by the other provider.
-
-### What else changes
-
-- Neither module reads the process environment. A deployment that set `INBOUND_EMAIL_ADDRESS`, `RESEND_API_KEY`, `MAILGUN_API_KEY`, `MAILGUN_SENDING_DOMAIN` or `OUTBOUND_EMAIL_FROM` for email puts the keys in the connection's credential and its webhook secret instead.
-- The code that sent mail is removed. No program could call it.
-- Runs and deliveries kept under `email` are not moved. An attachment that a kept run holds is not fetched by the new module. Mail that arrives after the change is not affected.
-
-## Telegram without linked identities
-
-0.18 removes the linked identities from the Telegram module. A direct message is now written to a chat id.
-
-### What is removed
-
-- The `Linked User` type and the `Linked Users` collection.
-- A message's `Sender` edge, which led to its Linked User.
-- A message's `Sender Email` field, the address the sender had linked.
-- Writing a message along a Linked User's `Messages` edge.
-
-A message keeps `Sender Id`, `Sender Username` and `Sender First Name`. A program that names a removed type, edge or field fails `listen-fire check` with the ordinary error for a name the module does not have. There is no special message for it.
-
-Why: the linking handshake and the table it filled belong to the hosted platform, and every host in this repository refused the door that reads the table. A host that keeps such a table can offer it in a module of its own.
-
-### What a program writes now
-
-A direct message names its chat in `Chat Id`, written on the connection's own `Messages` edge. A private chat's id is the person's Telegram user id.
-
-Before:
-
-```
-person = only(tg-[u:`Linked Users` WHERE u.Email == "ops@example.com"]->)
-write person-[:Messages]-> { Text: "The nightly run finished clean." }
-```
-
-After:
-
-```
-write tg-[:Messages]-> { `Chat Id`: "42", Text: "The nightly run finished clean." }
-```
-
-A message that arrived shows the chat id in its `Chat Id`. Telegram delivers to a private chat only once that person has started the bot, and refuses the message otherwise.
-
-A reply is written as before, `write m-[:Replies]-> { Text: "…" }`, and takes its chat from the message. A reply that names a `Chat Id` is refused.
-
-A program that read `Sender Email`, or passed it to a team check, needs another way to say who the sender is. Compare `Sender Id` with the ids you expect, or look the person up in a store of your own.
-
-## Affinity asks no model
+## 8. Affinity asks no model
 
 0.18 removes every model call from the Affinity module. The module no longer guesses which company or person a write means, and no longer reshapes a name or an address.
 
@@ -215,7 +304,7 @@ A write still names no `unique by`. The module finds the record by its own rules
 - A person is found by an email they hold, then by their exact first and last name.
 - Anything else creates a new record.
 
-The domain is compared without its scheme, `www.` or a trailing slash, and with any of the company's domains. So `Domain: "https://www.veltha.example/"` finds the company that holds `veltha.example`:
+The domain is compared without its scheme, `www.` or a trailing slash, and with each of the company's domains. So `Domain: "https://www.veltha.example/"` finds the company that holds `veltha.example`:
 
 ```
 company = write crm-[:Organization]-> { Name: "Veltha", Domain: "https://www.veltha.example/" }

@@ -12,7 +12,7 @@ The handbook teaches the language itself: [`packages/handbook`](../packages/hand
 
 ## Upgrading a project
 
-- [`language/migrating-to-0.18.md`](language/migrating-to-0.18.md): move a project from 0.17 to 0.18, where Google Sheets is part of the Google Drive module.
+- [`language/migrating-to-0.18.md`](language/migrating-to-0.18.md): move a project from 0.17 to 0.18, where email is one module per provider, Google Sheets is part of the Google Drive module, `@lf/forms` and Telegram's linked identities are removed, the built in parts are named for their role, and Affinity asks no model.
 - [`language/migrating-to-0.17.md`](language/migrating-to-0.17.md): move a project from 0.16 to 0.17, where the standard library is named per type, `ai(…)` is removed, an edge says how many records it holds, and a list is never one value.
 - [`language/migrating-to-0.16.md`](language/migrating-to-0.16.md): move a project from 0.15 to 0.16, where `Actor` and `@user_*`/`@actor_*` are retired and Slack's `drop_own_messages` becomes `` NOT m.`Sent By This App` ``.
 - [`language/migrating-to-0.15.md`](language/migrating-to-0.15.md): move a project from 0.14 to 0.15, where `coalesce` is typed as `a ?? b` and Airtable and Google Sheets cells that can be empty are `T | null`.
