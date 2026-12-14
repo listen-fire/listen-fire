@@ -2,7 +2,7 @@
 //! `lf:module/limiter@0.1.0` (one slot request in, one answer out: docs/contracts/limiter-slot.md)
 //! and speaks Postgres, through tokio-postgres, over byte connections listen-fire lends it to the
 //! address its `url` setting gives (`lf:module/net@0.1.0`). Its tables and statements are the Node
-//! limiter's (`modules/postgres-limiter`).
+//! limiter's (a Node process, removed from this repository).
 //!
 //! What the module answers is built to hold no setting's value (the URL, its password, its host,
 //! the schema): a refusal of the settings is a fixed text, or names one of five options refused on purpose, or a count; an

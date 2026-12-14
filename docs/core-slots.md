@@ -17,7 +17,7 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 | `models` | which AI models answer `extract(…)` | `@builtin/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
 | `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
 | `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model |
-| `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `@listen-fire/postgres-limiter`: one count for all your workers |
+| `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `limiter=@lf/postgres`: one count for all your workers |
 | `ocr` | the text of a scanned PDF or an image, for `extract(…)`, `File.read` and a plugin's `ctx.ocr` ([ocr-slot.md](contracts/ocr-slot.md)) | empty: a file with no text can't be read, and the error says the slot is empty | `@listen-fire/document-ai` (Google Document AI), or `@listen-fire/models` on Gemini |
 | `wake` | starting a worker as soon as work is due ([wake-slot.md](contracts/wake-slot.md)) | empty: work waits for the next scheduled `listen-fire drain` | `@listen-fire/wake-cloud-tasks`, which starts a Cloud Run job through Google Cloud Tasks ([its README](../modules/wake-cloud-tasks/README.md)) |
 | `secrets` | where credentials are kept: the ones your programs use, each module's install, and each slot module's settings | `@builtin/file`: the secrets file, plain or SOPS, and its lock file | a vault module, such as the platform's credential store or a cloud secret manager |
@@ -91,7 +91,7 @@ Every call to a module and every model request waits until the limiter lets it t
 
 - When a provider's answer carries `retryAfter` (in seconds), every call with that credential waits that long.
 - `@builtin/anthropic` sends at most 8 requests at once for each credential. A request keeps its place through its retries.
-- `@builtin/memory` counts inside one listen-fire process, so two workers draining one store each keep their own count. `@listen-fire/postgres-limiter` keeps one count in Postgres for all of them ([deploy/lf](../deploy/lf/README.md) installs it as `postgres_limiter`). A module of your own speaks [the limiter's wire](contracts/limiter-slot.md).
+- `@builtin/memory` counts inside one listen-fire process, so two workers draining one store each keep their own count. `limiter=@lf/postgres` keeps one count in Postgres for all of them (`listen-fire add limiter=@lf/postgres`; [deploy/lf](../deploy/lf/README.md) shows the settings). A module of your own speaks [the limiter's wire](contracts/limiter-slot.md).
 - A limiter changes how long a call waits, never what a program does.
 
 ## OCR

@@ -19,7 +19,7 @@ RUN cargo build --release --locked -p listen-fire \
   && cp target/release/listen-fire /listen-fire
 
 # The built-in modules run under node (serve-module): install only the module
-# kit's, dealroom's, web's, pdf's, s3-files's, postgres-limiter's, models's, document-ai's and
+# kit's, dealroom's, web's, pdf's, s3-files's, models's, document-ai's and
 # wake-cloud-tasks's closure of the workspace (web brings file-text; document-ai the platform's
 # Document AI reader).
 FROM node:24.23.0-slim AS modules-build
@@ -29,7 +29,7 @@ WORKDIR /srv/lf
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages packages
 COPY modules modules
-RUN pnpm install --frozen-lockfile --filter "@listen-fire/dealroom..." --filter "@listen-fire/web..." --filter "@listen-fire/pdf..." --filter "@listen-fire/module-kit..." --filter "@listen-fire/s3-files..." --filter "@listen-fire/postgres-limiter..." --filter "@listen-fire/models..." --filter "@listen-fire/document-ai..." --filter "@listen-fire/wake-cloud-tasks..."
+RUN pnpm install --frozen-lockfile --filter "@listen-fire/dealroom..." --filter "@listen-fire/web..." --filter "@listen-fire/pdf..." --filter "@listen-fire/module-kit..." --filter "@listen-fire/s3-files..." --filter "@listen-fire/models..." --filter "@listen-fire/document-ai..." --filter "@listen-fire/wake-cloud-tasks..."
 
 FROM node:24.23.0-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \

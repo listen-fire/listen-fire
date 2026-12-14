@@ -1,6 +1,6 @@
 //! The limiter kept in Postgres, so every host sharing the database shares one count. Every
 //! statement, the schema, the advisory lock's key and the meaning of a permit are those of the
-//! Node limiter (`modules/postgres-limiter/limiter.ts` and `schema.ts`), so a fleet running both
+//! Node limiter's (a process removed from this repository), so a fleet running both
 //! during an upgrade shares one count. Each acquire is one transaction that locks the rows of the
 //! buckets it names (in a fixed order, so two acquires cannot deadlock), reads the database's own
 //! clock, decides (windowing.rs) and writes the result before any other acquire on those buckets
@@ -37,7 +37,7 @@ impl Tables {
         Ok(Tables { schema: schema.to_string(), s: schema_identifier(schema)? })
     }
 
-    /// `schemaStatements` in `schema.ts`. Every statement here can run again, and from many hosts
+    /// the Node limiter's `schemaStatements`. Every statement here can run again, and from many hosts
     /// at once.
     pub fn schema_statements(&self) -> Vec<String> {
         let s = &self.s;

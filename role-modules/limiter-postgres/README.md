@@ -4,14 +4,14 @@ The limiter role kept in Postgres, as a WebAssembly module written in Rust. Ever
 
 - It exports `lf:module/limiter@0.1.0`: one slot request in, one answer out ([the limiter slot's methods](../../docs/contracts/limiter-slot.md)).
 - It speaks Postgres through tokio-postgres, over byte connections listen-fire lends it (`lf:module/net@0.1.0`). listen-fire lends a connection only to the host and port its `url` setting gives.
-- Its schema, tables, statements and advisory lock are those of the Node limiter it replaces (`modules/postgres-limiter`). A fleet that runs both during an upgrade shares one count.
+- Its schema, tables, statements and advisory lock are those of the Node limiter it replaced (a process, removed from this repository). A fleet that runs both during an upgrade shares one count.
 
 ## Settings
 
 - `url` (secret): `postgres://user:password@host:port/database?sslmode=…`. One host, one port (5432 when none is given).
 - `schema` (optional): the schema holding the limiter's tables, created when the module opens. Default `lf_postgres_limiter`.
 
-`sslmode` in the URL, and what each did in the Node limiter (`modules/postgres-limiter`, pg 8.12):
+`sslmode` in the URL, and what each did in the Node limiter (pg 8.12):
 
 | In the URL | On the wire | The server's certificate | Beside the Node limiter |
 |---|---|---|---|

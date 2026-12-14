@@ -8,18 +8,19 @@ externals: externals
 #   LF_SECRET__STORE_POSTGRES__URL=postgres://…?sslmode=verify-full
 core:
   store: "@builtin/postgres"
-# Two more slot modules are in the image, off by default. To keep documents in an
-# S3-interface bucket and to share rate limits across workers, set:
+# One more slot module is in the image, off by default. To keep documents in an
+# S3-interface bucket, set:
 #   core:
 #     store: "@builtin/postgres"
 #     files: s3_files
-#     limiter: postgres_limiter
-# with their settings from the environment, never this file:
+# with its settings from the environment, never this file:
 #   LF_SECRET__S3_FILES__EXTERNAL=s3_files
 #   LF_SECRET__S3_FILES__BUCKET=… __REGION=… (and __ENDPOINT, __PATH_STYLE,
 #   __ACCESS_KEY_ID, __SECRET_ACCESS_KEY as the service needs)
-#   LF_SECRET__POSTGRES_LIMITER__EXTERNAL=postgres_limiter
-#   LF_SECRET__POSTGRES_LIMITER__URL=postgres://…?sslmode=verify-full
+# To share rate limits across workers, install the Postgres limiter module
+# (`listen-fire add limiter=@lf/postgres`, at image build or on the project) and
+# give it its settings from the environment:
+#   LF_SECRET__LIMITER_POSTGRES__URL=postgres://…?sslmode=verify-full
 # Models on another vendor than Anthropic, and reading scanned PDFs and images
 # (the ocr slot, empty by default: a scanned file is refused, saying so). On
 # Gemini, through Google Cloud's own identity where the container has one:

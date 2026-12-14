@@ -25,7 +25,7 @@ settings:                      # optional; prompted by `listen-fire connect acme
   - { name: url, label: the Redis URL, secret: true }
 ```
 
-- `modules/postgres-limiter` (`@listen-fire/postgres-limiter`) is one such module: the limits kept in Postgres, in a schema of its own (setting `schema`, default `lf_postgres_limiter`, created when it is opened), so every worker sharing the database shares one count. Its `url` setting is secret. It reads the database's clock, so hosts with drifting clocks agree.
+- `limiter=@lf/postgres` (`role-modules/limiter-postgres`) is one such module: the limits kept in Postgres, in a schema of its own (setting `schema`, default `lf_postgres_limiter`, created when it is opened), so every worker sharing the database shares one count. Its `url` setting is secret. It reads the database's clock, so hosts with drifting clocks agree.
 - lf.yaml names it for the slot: `core: { limiter: acme_limits }`.
 - `listen-fire connect acme_limits` asks its settings and opens it once.
 
@@ -63,7 +63,7 @@ No method waits. A refusal says when to ask again; the host does the waiting.
 ## Changes
 
 - **2026-10-23** (within adapter protocol 2): a vendor's exhausted budget, reported on a success, throttles the caller's key until its reset (`vendorBudget`, `budgetAfter`). The Anthropic module and listen-fire's Anthropic client do it. The slot's methods are unchanged.
-- **2026-10-22** (within adapter protocol 2): `calls` per `perMs` is a rolling window in every limiter (listen-fire's built-in, the engine's in process limiter, `@listen-fire/postgres-limiter`), not a token bucket; `retryAt` is when enough of the oldest calls leave the window. The contract suite holds a limiter to it (`a rolling window never holds more than the declared calls`). The slot's methods are unchanged.
+- **2026-10-22** (within adapter protocol 2): `calls` per `perMs` is a rolling window in every limiter (listen-fire's built-in, the engine's in process limiter, the Postgres limiter), not a token bucket; `retryAt` is when enough of the oldest calls leave the window. The contract suite holds a limiter to it (`a rolling window never holds more than the declared calls`). The slot's methods are unchanged.
 - **2026-10-22** (within adapter protocol 2): `throttle` is named as the intake for a vendor's wait, and the key's granularity is the caller's. The Anthropic module, `@lf/affinity` and `@lf/web` throttle on a 429. The slot's methods are unchanged.
 - **2026-10-20** (within adapter protocol 2): a module that declares `hostLimits` is counted per provider request at the host's limits door, not per call. The slot's methods are unchanged.
 - **2026-10-19** (within adapter protocol 2): the methods ride adapter protocol 2's HTTP; the stdin/stdout JSON-RPC wire is retired.
