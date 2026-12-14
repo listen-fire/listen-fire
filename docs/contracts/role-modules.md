@@ -94,6 +94,7 @@ One request goes in as a JSON text and one answer comes out, as [the limiter slo
 - **The secrets entry** for `limiter=@lf/postgres` is `limiter_postgres`, and its `module:` is `limiter=@lf/postgres`. In the environment each field is `LF_SECRET__LIMITER_POSTGRES__<FIELD>`, and the entry's module is `LF_SECRET__LIMITER_POSTGRES__MODULE=limiter=@lf/postgres`.
 - `listen-fire connect limiter=@lf/postgres` asks the module's settings, writes the entry and opens the module once. It fetches nothing: a module that is not added answers `limiter=@lf/postgres is not installed here: listen-fire add limiter=@lf/postgres`.
 - A value that is not an address, or a `lf_tls_roots` that cannot be read, is refused by `connect` and by `check` (`ADDRESS_SETTING_INVALID`, `TLS_ROOTS_INVALID`).
+- **Running `connect` again keeps every setting it is not given.** Each question is asked with the value the entry holds now: enter keeps it, and so does `--yes`. Example: `listen-fire connect limiter=@lf/postgres --yes --setting url=…` keeps the `schema` given before, and the module still counts in that schema. To clear one, give it empty: `listen-fire connect limiter=@lf/postgres --yes --setting schema=` writes the entry without `schema`, so the module counts in `lf_postgres_limiter` again. This holds for every setting of every role module, and for `lf_tls_roots`.
 
 ## Which roles run
 

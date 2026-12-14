@@ -920,6 +920,22 @@ test('the connection is kept: 20 acquires and releases through one bridge use on
 
 // The module takes the database's host and port out of what it answers (its settings hold the
 // password beside them), so the refusal says "the database's address", not 127.0.0.1:1.
+// LIMITER-ATTACK.md finding 11: a setting left out of a second connect is kept, and one given
+// empty is cleared. The rule is connect's, for every role module (docs/contracts/role-modules.md).
+test('connect again without the schema setting keeps it, and --setting schema= clears it', { timeout: 60_000 }, async () => {
+  const { at, schema } = await limiterProject();
+  const secrets = join(at.dir, '.lf/secrets.yaml');
+  const schemaKept = () => readFileSync(secrets, 'utf8').includes(schema);
+  assert.ok(schemaKept(), 'the first connect wrote the schema');
+  const again = await at.run('connect', 'limiter=@lf/postgres', '--yes', '--setting', `url=${URL_GIVEN}`);
+  assert.equal(again.code, 0, again.out);
+  assert.ok(schemaKept(), `connect without the schema setting kept it: ${again.out.trim()}`);
+  const cleared = await at.run('connect', 'limiter=@lf/postgres', '--yes', '--setting', 'schema=');
+  assert.equal(cleared.code, 0, cleared.out);
+  assert.ok(!schemaKept(), `--setting schema= cleared it: ${cleared.out.trim()}`);
+  assert.ok(readFileSync(secrets, 'utf8').includes('127.0.0.1'), 'the url was kept');
+});
+
 test("connect with a url naming an address nothing listens on fails as the database's address refused, and shows neither the address nor the password, and writes no secrets entry", { timeout: 60_000 }, async () => {
   const at = await postgresLimiterProject(URL_GIVEN, { schema: freshSchema(), cacheDir: CACHE, connect: false });
   projects.push(at);
