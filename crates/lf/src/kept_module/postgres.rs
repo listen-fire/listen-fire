@@ -8,11 +8,12 @@
 //! built (`node role-modules/limiter-postgres/build.mjs`). Without the URL it says it is skipped past the
 //! test harness's capture; with the URL and no module it fails. psql holds a row, reads
 //! `pg_stat_activity`, and cancels or ends the module's session.
-//! Run them one at a time (`-- --test-threads=1`): each counts the sessions of the module by their
-//! application name, which every test's module shares.
+//! The tests take turns (`take_turn`): each counts the module's sessions by application name in a
+//! database they share.
 
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -28,6 +29,13 @@ const HOLDER: &str = "lf-kept-module-postgres-holder";
 /// The module's answer to a call that arrives while another is in flight
 /// (role-modules/limiter-postgres, lib.rs).
 const ONE_CALL_AT_A_TIME: &str = "limiter=@lf/postgres serves one call at a time, and another call is in flight";
+
+static TURN: Mutex<()> = Mutex::new(());
+
+/// A test that panicked while holding the turn must not fail the others for that.
+fn take_turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Written to the process's own stderr, not through `eprintln!`, which the harness captures from a
 /// passing test: a run without a database must not read as a pass.
@@ -137,6 +145,7 @@ fn granted(answer: &Result<Js, SlotError>) -> bool {
 /// nothing traps, and the call after both is served.
 #[test]
 fn a_call_that_arrives_while_another_is_in_flight_is_answered_at_once_that_the_module_serves_one_at_a_time_needs_lf_test_postgres_url() {
+    let _turn = take_turn();
     let Some(url) = database() else { return };
     let schema = fresh_schema();
     let client = kept_postgres(&url, &schema);
@@ -184,6 +193,7 @@ fn a_call_that_arrives_while_another_is_in_flight_is_answered_at_once_that_the_m
 /// server ends fails the call that meets it, and the next call opens a new one.
 #[test]
 fn the_one_connection_is_kept_across_calls_and_opened_again_after_it_is_lost_needs_lf_test_postgres_url() {
+    let _turn = take_turn();
     let Some(url) = database() else { return };
     let schema = fresh_schema();
     let client = kept_postgres(&url, &schema);
@@ -255,6 +265,7 @@ fn the_one_connection_is_kept_across_calls_and_opened_again_after_it_is_lost_nee
 /// in the host (one calling thread per client), and each is answered; none traps.
 #[test]
 fn many_acquires_asked_at_once_in_one_process_are_each_answered_needs_lf_test_postgres_url() {
+    let _turn = take_turn();
     let Some(url) = database() else { return };
     let schema = fresh_schema();
     let limiter = ModuleLimiter::reach(kept_postgres(&url, &schema));
@@ -284,6 +295,7 @@ fn many_acquires_asked_at_once_in_one_process_are_each_answered_needs_lf_test_po
 /// slowdown shows. Asserts only that each is granted.
 #[test]
 fn one_acquire_on_a_kept_copy_takes_needs_lf_test_postgres_url() {
+    let _turn = take_turn();
     let Some(url) = database() else { return };
     let schema = fresh_schema();
     let limiter = ModuleLimiter::reach(kept_postgres(&url, &schema));
