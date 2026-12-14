@@ -25,9 +25,14 @@ company = write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example"
 founder = write crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha", Email: "ada@veltha.example" }
 \`\`\`
 
-A company is found by its domain, then by its exact name in the workspace; a person by an email they hold, then by their exact first and last name. When none of those finds one, the records whose names come near are handed to the judge, which picks one or none. With no judge installed, the write creates a new record.
+The module finds the record by its own rules, in order: a company by its domain, then by its exact name in the workspace; a person by an email they hold, then by their exact first and last name. Anything else creates a new record.
 
-A person is written by \`First name\` and \`Last name\`; \`Full name\` is read only. A name is searched as written, so a title or letters after it make it a different name. A location field takes a record of \`street_address\`, \`city\`, \`state\`, \`country\` and \`continent\`, each optional: \`HQ: { city: "London", country: "United Kingdom" }\`.
+- A domain is compared without its scheme, \`www.\` or a trailing slash, and with each of the company's domains: \`Domain: "https://www.veltha.example/"\` finds the company that holds \`veltha.example\`.
+- An email is compared with each address the person holds, case ignored.
+- A company of the same name in Affinity's global data is not used; the write creates the workspace's own.
+- A name that only comes near makes a new record: with \`Acme Limited\` in the workspace, \`{ Name: "Acme Ltd" }\` creates a second company.
+
+A person is written by \`First name\` and \`Last name\`; a write that names \`Full name\` is refused when the run writes it, and a match by \`Full name\` finds the person. A name is searched as written, so a title or letters after it make it a different name. A location field takes a record of \`street_address\`, \`city\`, \`state\`, \`country\` and \`continent\`, each optional: \`HQ: { city: "London", country: "United Kingdom" }\`; text is refused before anything is written.
 
 A name or a place that arrives as loose text is cleaned by extraction before the write:
 
@@ -39,6 +44,15 @@ node PersonName: "the person's name, without titles or letters after it" {
 
 name = extractOne([message.Body], PersonName)
 write crm-[:Person]-> { \`First name\`: name?.first ?? "", \`Last name\`: name?.last ?? "" }
+\`\`\`
+
+A program that must not create a record reads first and decides:
+
+\`\`\`
+company = match crm-[:Organization]-> { Name: lead.company }
+if (company != null) {
+  write company-[:Notes]-> { Content: lead.summary }
+}
 \`\`\`
 
 Adding a company to a list is a write along that company's \`List Entries\` edge, with the list named in the body. Naming it is what decides everything else: a list's own fields — a stage, a score, whoever looks after it — belong to that list and to no other, so the list you name is the surface the rest of the write is checked against.
@@ -76,7 +90,7 @@ d-[o:owners]-> {
 
 \`entry\` is the handle the write above handed back, and it stands on the list it named — so that list's own relationships (\`Owners\`, \`Scouted By\`) are reachable from it for \`match\` and \`link\`, and nothing else's are. A walk that reads one (\`entry-[:Owners]->.Name\`) fails the run, since Affinity's custom references cannot be walked yet.
 
-Affinity decides who a person is itself, so the \`match\` body is only what it looks them up by: nobody is created, and nothing about the person found is changed. A near name goes to the judge, as for a write. Somebody who cannot be found is absent, so guard the link (\`if (owner != null)\`); walking a list of names then attaches the ones that resolve. \`unlink\` takes one back off; severing what was never there does nothing.
+Affinity decides who a person is itself, so the \`match\` body is only what it looks them up by: nobody is created, and nothing about the person found is changed. A near name finds nobody, as for a write. Somebody who cannot be found is absent, so guard the link (\`if (owner != null)\`); walking a list of names then attaches the ones that resolve. \`unlink\` takes one back off; severing what was never there does nothing.
 
 ### listening-to-a-list
 
