@@ -157,8 +157,10 @@ async function findMatchingOrganisation(
   const orgByName = theOneFitting(
     orgsByName.filter(named),
     (count) =>
-      `${count} organisations in Affinity are named "${name}", so the write cannot tell which one to change. ` +
-      'Write the Domain of the one you mean, and the write finds it by its domain.',
+      writtenHost
+        ? `${count} organisations in Affinity are named "${name}" and none holds the written domain; write a domain one of them holds.`
+        : `${count} organisations in Affinity are named "${name}", so the write cannot tell which one to change. ` +
+          'Write the Domain of the one you mean, and the write finds it by its domain.',
   );
   return orgByName ? found('exact workspace name', orgByName) : found(null, null);
 }

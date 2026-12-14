@@ -129,6 +129,16 @@ describe('findMatchingOrganisation finds a record only by its rules', () => {
     expect(await findMatchingOrganisation(clientWith([]).client, { name: 'Fyvie' })).toBeNull();
   });
 
+  it('two same named records and a written domain none holds: refused, saying none holds the written domain', async () => {
+    const A: Org = { id: 30, name: 'Fyvie', domain: 'fyvie.com', domains: ['fyvie.com'], global: false };
+    const B: Org = { id: 31, name: 'Fyvie', domain: 'fyvie.io', domains: ['fyvie.io'], global: false };
+    const { client } = clientWith([A, B]);
+
+    await expect(findMatchingOrganisation(client, { name: 'Fyvie', domain: 'fyvie.example' })).rejects.toThrow(
+      '2 organisations in Affinity are named "Fyvie" and none holds the written domain; write a domain one of them holds.',
+    );
+  });
+
   it('a write with a domain and no name does not search by an empty name', async () => {
     const { client, findManyOrganisations } = clientWith([VELTHA]);
 
@@ -167,6 +177,20 @@ describe('findMatchingOrganisation by a host', () => {
     const client = answeringAll([Y_PAGES]);
 
     expect(await findMatchingOrganisation(client, { name: 'X Pages', domain: 'x.github.io' })).toBeNull();
+  });
+
+  it('x.github.io does not find the company holding github.io', async () => {
+    const GITHUB: Org = { id: 24, name: 'GitHub Pages Host', domain: 'github.io', domains: ['github.io'], global: false };
+    const client = answeringAll([GITHUB]);
+
+    expect(await findMatchingOrganisation(client, { name: 'X Pages', domain: 'x.github.io' })).toBeNull();
+  });
+
+  it('x.github.io finds the company holding x.github.io', async () => {
+    const X_PAGES: Org = { id: 25, name: 'X Site', domain: 'x.github.io', domains: ['x.github.io'], global: false };
+    const client = answeringAll([Y_PAGES, X_PAGES]);
+
+    expect(await findMatchingOrganisation(client, { name: 'Unrelated', domain: 'x.github.io' })).toEqual(X_PAGES);
   });
 
   it('the written host itself is preferred over its parent', async () => {
