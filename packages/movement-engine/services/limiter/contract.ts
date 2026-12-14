@@ -265,6 +265,59 @@ export const limiterContractCases: LimiterContractCase[] = [
     },
   },
   {
+    // "2 per 2 s": a bucket of 1, a token back every 2 s. One call empties it; the caller then
+    // idles 2.2 s, so the bucket is whole again, and a hold of 0.4 s follows. A hold's end
+    // leaves the bucket what it holds anyway, capped at one token: the one call goes within
+    // 100 ms of the hold's end, where a limiter that took the bucket as it stood at the last
+    // grant (empty) would make the caller wait the 2 s for a token.
+    name: 'a bucket that refilled before a short hold grants one call at the hold\'s end',
+    timeoutMs: 20_000,
+    async run(limiter) {
+      const rate = { key: key('idle-hold'), calls: 2, perMs: 2_000 };
+      const caller = key('held');
+      permitOf(await limiter.acquire(request([rate], { key: caller })));
+      await sleep(2_200);
+      const until = Date.now() + 400;
+      await limiter.throttle({ key: caller, until: new Date(until).toISOString() });
+      await sleep(until + 100 - Date.now());
+      permitOf(await limiter.acquire(request([rate], { key: caller })));
+    },
+  },
+  {
+    // "100 per 2 s": a bucket of 23.75, 35.6 tokens a second. Callers A and B name one bucket.
+    // A is held for 1.5 s, which the bucket refills through. When the hold ends B is granted
+    // once, and then A's callers ask as fast as they can for 0.5 s: B's grant does not lift A's
+    // cap, so A gets one token and the 0.5 s of refill (18), not the 22 a full bucket holds.
+    name: 'a shared bucket is capped when the held caller asks, whatever another caller did since the hold ended',
+    timeoutMs: 20_000,
+    async run(limiter) {
+      const shared = { key: key('shared'), calls: 100, perMs: 2_000 };
+      const held = key('held');
+      const other = key('other');
+      permitOf(await limiter.acquire(request([shared], { key: held })));
+      const until = Date.now() + 1_500;
+      await limiter.throttle({ key: held, until: new Date(until).toISOString() });
+      await sleep(until + 20 - Date.now());
+      permitOf(await limiter.acquire(request([shared], { key: other })));
+      const windowEnd = until + 500;
+      let grants = 0;
+      const ask = async (): Promise<void> => {
+        const at = request([shared], { key: held });
+        while (Date.now() < windowEnd) {
+          const grant = await limiter.acquire(at);
+          if (grant.granted) {
+            if (Date.now() < windowEnd) grants++;
+          } else await sleep(Math.min(Date.parse(grant.retryAt), windowEnd) - Date.now());
+        }
+      };
+      await Promise.all([ask(), ask(), ask()]);
+      const { ratePerMs } = bucketOf(shared);
+      const most = Math.floor(1 + ratePerMs * (500 + 20)) + 1;
+      assert.ok(grants <= most, `${grants} grants in the 0.5 s after the hold's end, where one token and the refill allow ${most - 1}`);
+      assert.ok(grants >= 1, 'no grant after the hold ended');
+    },
+  },
+  {
     // 10 a minute: a bucket of 2.375, so two calls and no third.
     name: 'a refused call spends nothing in its other limits',
     async run(limiter) {

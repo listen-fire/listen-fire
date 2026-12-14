@@ -274,16 +274,22 @@ function readRequest(request: LimitRequest): KeptLimit[] {
   });
 }
 
-/** Where a bucket's refill starts. After a vendor's hold that ended since the bucket's last
- *  grant, from the hold's end, holding at most one token: so the one retry the vendor invited
- *  goes at once and the rest at the steady rate, and a hold never creates a token. Otherwise
- *  from the last grant, as it stood. The same in every limiter (docs/contracts/limiter-slot.md). */
-function reckon({ tokens, at, until, now }: { tokens: number; at: number; until: number | undefined; now: number }): { base: number; since: number } {
-  if (until !== undefined && until > at && until <= now) return { base: Math.min(1, tokens), since: until };
-  return { base: tokens, since: at };
+/** What a bucket holds when its key's hold has ended: at most one token, and what a
+ *  steady refill since the hold's end has made, so the one retry the vendor invited goes at
+ *  once and the rest at the steady rate. A minimum with what the bucket holds anyway, so a hold
+ *  never creates a token. The same in every limiter (docs/contracts/limiter-slot.md). */
+function capAfterHold({ tokens, ratePerMs, until, now }: { tokens: number; ratePerMs: number; until: number | undefined; now: number }): number {
+  if (until === undefined || until > now) return tokens;
+  return Math.min(tokens, 1 + ratePerMs * (now - until));
 }
 
 // ── limiter=@builtin/memory ────────────────────────────────────────────────
+
+/** A hold is kept this long after it ends, then forgotten, so a process that sees many keys
+ *  held over its life does not keep them all. The cap fades once a bucket has refilled from one
+ *  token, which a week covers for every limit but a bucket nearly the size of `calls` refilling
+ *  over days; a bucket's size is not known where holds are kept, so a fixed time stands in. */
+export const FORGET_HOLD_MS = 7 * 86_400_000;
 
 /** How soon a call refused for concurrency asks again, if no release wakes
  *  it first (a permit lapsing frees a place with no release). */
@@ -327,7 +333,8 @@ export class MemoryLimiter implements Limiter {
     this.lapsePermits(now);
     let earliest: number | undefined;
     const later = (at: number) => (earliest = earliest === undefined ? at : Math.max(earliest, at));
-    // Kept after it ends: the next acquire reckons each bucket from the hold's end (`reckon`).
+    this.forgetOldHolds(now);
+    // Kept after it ends, until forgotten: the next acquire caps each bucket (`capAfterHold`).
     const until = this.throttles.get(request.key);
     if (until !== undefined && until > now) later(until);
     const spends: Array<{ state: BucketState; tokens: number; at: number }> = [];
@@ -336,8 +343,8 @@ export class MemoryLimiter implements Limiter {
       if (limit.rate !== undefined) {
         const { bucket, ratePerMs } = bucketOf(limit.rate);
         const at = Math.max(state.at, now);
-        const { base, since } = reckon({ tokens: state.tokens ?? bucket, at: state.at, until, now });
-        const tokens = Math.min(bucket, base + ratePerMs * Math.max(0, now - since));
+        const refilled = Math.min(bucket, (state.tokens ?? bucket) + ratePerMs * Math.max(0, now - state.at));
+        const tokens = capAfterHold({ tokens: refilled, ratePerMs, until, now });
         // A call costing more than the bucket waits for a full one, and empties it.
         const need = Math.min(request.cost, bucket);
         if (tokens < need) later(at + (need - tokens) / ratePerMs);
@@ -373,11 +380,21 @@ export class MemoryLimiter implements Limiter {
     this.throttles.set(key, Math.max(this.throttles.get(key) ?? at, at));
   }
 
+  holdsKept(): number {
+    return this.throttles.size;
+  }
+
   released(): { wait: Promise<void>; stop(): void } {
     let wake: () => void = () => {};
     const wait = new Promise<void>((resolve) => (wake = resolve));
     this.waiters.add(wake);
     return { wait, stop: () => this.waiters.delete(wake) };
+  }
+
+  private forgetOldHolds(now: number): void {
+    for (const [key, until] of this.throttles) {
+      if (until + FORGET_HOLD_MS <= now) this.throttles.delete(key);
+    }
   }
 
   private bucket(key: string, now: number): BucketState {
