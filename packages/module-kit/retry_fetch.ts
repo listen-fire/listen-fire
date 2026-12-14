@@ -18,7 +18,8 @@
 // reached the vendor. A caller's own `mayRetry` replaces the standard entirely.
 //
 // An error carrying `POLICY_REFUSAL_CODE` is a refusal, not a network error,
-// and is thrown at once.
+// and is thrown at once. So is an error named `AbortError`: an aborted request
+// ends the retries.
 //
 // Wrap `ctx.fetch`, not the global one: each retry then asks the host's limits
 // door again (a module that declares `hostLimits`), and a 429 or 503 the
