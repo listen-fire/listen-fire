@@ -8,7 +8,7 @@
 //! (crate::limiter::acquire) is unchanged by it.
 
 use crate::json::{Js, Obj};
-use crate::limiter::{Acquire, Bucket, Grant, Limiter, Rate};
+use crate::limiter::{Acquire, Bucket, Grant, Limiter, LimiterError, Rate};
 use crate::obj;
 use crate::slot_client::SlotClient;
 use crate::store::iso_at;
@@ -49,33 +49,40 @@ impl ModuleLimiter {
         ModuleLimiter { client, opened: std::sync::OnceLock::new() }
     }
 
-    fn open(&self) -> Result<(), String> {
+    fn open(&self) -> Result<(), LimiterError> {
         if self.opened.get().is_some() {
             return Ok(());
         }
-        self.client.call_text("limiter.open", obj! { "settings" => Js::from(self.client.settings()) })?;
+        self.coded("limiter.open", obj! { "settings" => Js::from(self.client.settings()) })?;
         let _ = self.opened.set(());
         Ok(())
     }
 
-    fn call(&self, method: &str, params: Obj) -> Result<Js, String> {
+    fn call(&self, method: &str, params: Obj) -> Result<Js, LimiterError> {
         self.open()?;
-        self.client.call_text(method, params)
+        self.coded(method, params)
+    }
+
+    /// One method, the module's `bad_request` kept apart from every other failure.
+    fn coded(&self, method: &str, params: Obj) -> Result<Js, LimiterError> {
+        // A bad request goes on in the module's words, as the slot's caller would have had them.
+        self.client.call(method, params).map_err(|error| if error.code == "bad_request" { LimiterError::BadRequest(error.message) } else { LimiterError::Failed(self.client.text(method, error)) })
     }
 }
 
 impl Limiter for ModuleLimiter {
-    fn acquire(&self, request: &Acquire) -> Result<Grant, String> {
+    fn acquire(&self, request: &Acquire) -> Result<Grant, LimiterError> {
         let answer = self.call("limiter.acquire", acquire_params(request))?;
-        grant_of(&answer).ok_or_else(|| format!("{}: limiter.acquire answered {}, not a grant", self.client.label, answer.to_json()))
+        grant_of(&answer).ok_or_else(|| LimiterError::Failed(format!("{}: limiter.acquire answered {}, not a grant", self.client.label, answer.to_json())))
     }
 
-    fn release(&self, permit: &str) -> Result<(), String> {
+    fn release(&self, permit: &str) -> Result<(), LimiterError> {
         self.call("limiter.release", obj! { "permit" => Js::str(permit) }).map(|_| ())
     }
 
-    fn throttle(&self, key: &str, until_ms: i64) -> Result<(), String> {
-        let until = crate::store::iso_in_range(until_ms).ok_or_else(|| format!("{}: limiter.throttle: {until_ms} is not an instant within the years -9999 to 9999", self.client.label))?;
+    fn throttle(&self, key: &str, until_ms: i64) -> Result<(), LimiterError> {
+        let until = crate::store::iso_in_range(until_ms)
+            .ok_or_else(|| LimiterError::BadRequest(format!("{}: limiter.throttle: {until_ms} is not an instant within the years -9999 to 9999", self.client.label)))?;
         self.call("limiter.throttle", obj! { "key" => Js::str(key), "until" => Js::Str(until) }).map(|_| ())
     }
 }
@@ -146,11 +153,7 @@ pub fn acquire_of(params: &Js) -> Result<Acquire, String> {
             Ok(Bucket { key, rate: rate.map(|(calls, per_ms)| Rate { calls, per_ms, burst }), concurrent })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let hold_ms = match params.get("holdMs") {
-        None | Some(Js::Null) => crate::limiter::HOLD_MS,
-        Some(Js::Num(n)) => n.as_u64().ok_or("holdMs: expected a whole number")?,
-        Some(_) => return Err("holdMs: expected a whole number".to_string()),
-    };
+    let hold_ms = whole(Field { of: params, at: "", key: "holdMs" })?.unwrap_or(crate::limiter::HOLD_MS);
     let request = Acquire { key, cost, limits, hold_ms };
     crate::limiter::check_request(&request)?;
     Ok(request)
@@ -180,8 +183,9 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     /// A limiter module at a url: each request's method and params are recorded, and `answer` says
-    /// what comes back (`None` leaves the request unanswered for a while).
-    pub(crate) fn limiter_serving(answer: impl Fn(&str) -> Option<Result<Js, String>> + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<(String, Js)>>>) {
+    /// what comes back, a refusal as its code and message (`None` leaves the request unanswered for
+    /// a while).
+    pub(crate) fn limiter_serving(answer: impl Fn(&str) -> Option<Result<Js, (&'static str, String)>> + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<(String, Js)>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -217,7 +221,7 @@ pub(crate) mod tests {
                     };
                     let envelope = match outcome {
                         Some(Ok(result)) => obj! { "ok" => Js::Bool(true), "result" => result },
-                        Some(Err(message)) => obj! { "ok" => Js::Bool(false), "error" => Js::from(obj! { "code" => Js::str("module_error"), "message" => Js::str(&message) }) },
+                        Some(Err((code, message))) => obj! { "ok" => Js::Bool(false), "error" => Js::from(obj! { "code" => Js::str(code), "message" => Js::str(&message) }) },
                         None => {
                             std::thread::sleep(Duration::from_secs(3));
                             return;
@@ -269,13 +273,13 @@ pub(crate) mod tests {
             "limiter.open" => {
                 let mut opens = counted.lock().unwrap();
                 *opens += 1;
-                Some(if *opens == 1 { Err("not ready".into()) } else { Ok(Js::from(Obj::new())) })
+                Some(if *opens == 1 { Err(("module_error", "not ready".into())) } else { Ok(Js::from(Obj::new())) })
             }
             _ => Some(Ok(grant())),
         });
         let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
         let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
-        assert!(limiter.acquire(&request).unwrap_err().contains("not ready"));
+        assert!(limiter.acquire(&request).unwrap_err().to_string().contains("not ready"));
         assert_eq!(limiter.acquire(&request), Ok(Grant::Granted { permit: "p1".into() }));
         assert_eq!(*opens.lock().unwrap(), 2);
     }
@@ -288,8 +292,8 @@ pub(crate) mod tests {
         });
         let limiter = ModuleLimiter::reach(client_at(url, Duration::from_millis(300)));
         let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
-        assert!(limiter.acquire(&request).unwrap_err().contains("did not answer within"));
-        assert!(limiter.throttle("k", 0).unwrap_err().contains("so it was not asked"));
+        assert!(limiter.acquire(&request).unwrap_err().to_string().contains("did not answer within"));
+        assert!(limiter.throttle("k", 0).unwrap_err().to_string().contains("so it was not asked"));
         assert_eq!(limiter.release("p1"), Ok(()));
         assert_eq!(asked.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["limiter.open", "limiter.acquire", "limiter.release"]);
     }

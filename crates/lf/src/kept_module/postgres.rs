@@ -271,7 +271,7 @@ fn many_acquires_asked_at_once_in_one_process_are_each_answered_needs_lf_test_po
     let limiter = ModuleLimiter::reach(kept_postgres(&url, &schema));
     let limits = [limit("one", 100), limit("two", 100_000)];
     let asking_together = std::sync::Barrier::new(8);
-    let answers: Vec<Result<Grant, String>> = std::thread::scope(|scope| {
+    let answers: Vec<Result<Grant, crate::limiter::LimiterError>> = std::thread::scope(|scope| {
         let askers: Vec<_> = (0..8).map(|n| {
             let (limiter, request, asking_together) = (&limiter, acquire_on(&limits[n % 2]), &asking_together);
             scope.spawn(move || {
@@ -283,7 +283,7 @@ fn many_acquires_asked_at_once_in_one_process_are_each_answered_needs_lf_test_po
     });
     drop(limiter);
     psql(&url, &format!(r#"drop schema if exists "{schema}" cascade"#));
-    let failed: Vec<&String> = answers.iter().filter_map(|answer| answer.as_ref().err()).collect();
+    let failed: Vec<&crate::limiter::LimiterError> = answers.iter().filter_map(|answer| answer.as_ref().err()).collect();
     let granted = answers.iter().filter(|answer| matches!(answer, Ok(Grant::Granted { .. }))).count();
     eprintln!("many at once: {} answers, {granted} granted, {} failed, first failure {:?}", answers.len(), failed.len(), failed.first());
     assert_eq!(answers.len(), 200);

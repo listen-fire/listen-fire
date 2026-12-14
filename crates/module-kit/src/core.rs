@@ -967,7 +967,8 @@ impl Limit {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireLimit {
-    key: String,
+    /// Read as any value, so a key that is not a text is refused in the contract's words.
+    key: serde_json::Value,
     calls: Option<f64>,
     per_ms: Option<f64>,
     burst: Option<serde_json::Value>,
@@ -978,6 +979,7 @@ impl TryFrom<WireLimit> for Limit {
     type Error = String;
 
     fn try_from(WireLimit { key, calls, per_ms, burst, concurrent }: WireLimit) -> Result<Limit, String> {
+        let serde_json::Value::String(key) = key else { return Err(".key: expected a string".into()) };
         for (name, n) in [("calls", calls), ("perMs", per_ms), ("concurrent", concurrent)] {
             if n.is_some_and(|n| counted(n).is_none()) {
                 return Err(format!(".{name}: {WHOLE_NUMBER}"));
@@ -1005,16 +1007,23 @@ fn cost_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D
     counted(f64::deserialize(deserializer)?).ok_or_else(|| serde::de::Error::custom(format!("cost: {WHOLE_NUMBER}")))
 }
 
+/// `limiter.acquire`'s `holdMs`, a number the limiter counts.
+fn hold_ms_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    // Counted, so a whole number within the safe integers: the cast is exact.
+    counted(f64::deserialize(deserializer)?).map(|ms| ms as i64).ok_or_else(|| serde::de::Error::custom(format!("holdMs: {WHOLE_NUMBER}")))
+}
+
 /// `limiter.acquire`'s `limits`, each refusal naming the limit by its place,
 /// as the contract's texts do (`limits[1].burst: …`): each key named once,
 /// and each number the limiter counts a whole number from 1.
 fn limits_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Limit>, D::Error> {
     let mut read: Vec<Limit> = Vec::new();
     for (i, limit) in Vec::<WireLimit>::deserialize(deserializer)?.into_iter().enumerate() {
+        let limit = Limit::try_from(limit).map_err(|m| serde::de::Error::custom(format!("limits[{i}]{m}")))?;
         if read.iter().any(|earlier| earlier.key == limit.key) {
             return Err(serde::de::Error::custom(format!("limits[{i}].key: {} is named twice", serde_json::Value::from(limit.key))));
         }
-        read.push(Limit::try_from(limit).map_err(|m| serde::de::Error::custom(format!("limits[{i}]{m}")))?);
+        read.push(limit);
     }
     Ok(read)
 }
@@ -1133,7 +1142,7 @@ slot! {
         /// Granted only when every limit has room and `key` is not throttled;
         /// then the call counts in all of them at once. A permit never
         /// released lapses after `hold_ms`.
-        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, #[serde(deserialize_with = "cost_read")] cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, hold_ms: i64 }) -> Grant;
+        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, #[serde(deserialize_with = "cost_read")] cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, #[serde(deserialize_with = "hold_ms_read")] hold_ms: i64 }) -> Grant;
         /// A permit released twice, or never given, changes nothing.
         "limiter.release" => fn release(LimiterRelease { permit: String }) -> ();
         /// No call on `key` before `until`.

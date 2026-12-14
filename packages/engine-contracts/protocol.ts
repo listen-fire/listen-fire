@@ -1202,11 +1202,13 @@ export const WireLimitDuration = z.string().regex(/^[1-9][0-9]*(ms|s|m|h|d)$/, '
  *  least one call of refill in a window (`burst` ≤ 95% of `calls` − 1). Every
  *  reader and every limiter answers by this rule; it is reckoned in whole
  *  numbers, so none disagrees at the edge. */
-export function burstRefusal(limit: { calls?: number; burst?: number }): string | undefined {
+export function burstRefusal(limit: { calls?: number; burst?: unknown }): string | undefined {
   const { calls, burst } = limit;
   if (burst === undefined) return undefined;
   if (calls === undefined) return 'burst: goes with `calls` and `per`';
-  if (!Number.isSafeInteger(burst) || burst < 1) return `burst: expected a whole number above 0, got ${burst}`;
+  // A whole number past the safe integers is still read as one, so it is refused as above the
+  // most, as listen-fire's reader (a u64) refuses it; the value is shown as JSON, as there.
+  if (typeof burst !== 'number' || !Number.isInteger(burst) || burst < 1 || burst >= 2 ** 64) return `burst: expected a whole number above 0, got ${JSON.stringify(burst)}`;
   if (!Number.isSafeInteger(calls) || calls < 1) return `calls: expected a whole number above 0, got ${calls}`;
   const most = (95n * BigInt(calls) - 100n) / 100n;
   if (most < 1n) return `burst: a limit of 1 or 2 calls takes no burst, and this one has ${calls}`;

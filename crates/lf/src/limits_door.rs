@@ -118,7 +118,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
                 let wait = u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0);
                 (200, Js::Obj(obj! { "outcome" => Js::str("wait"), "retryAfterMs" => Js::Num(wait.into()) }))
             }
-            Err(message) => failed(message),
+            Err(error) => failed(error.to_string()),
         },
         Some("release") => {
             let Some(permit) = body.get("permit").and_then(Js::as_str) else { return bad("release: expected `permit`") };
@@ -129,7 +129,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
             }
             match limiter.release(permit) {
                 Ok(()) => (200, Js::Obj(obj! {})),
-                Err(message) => failed(message),
+                Err(error) => failed(error.to_string()),
             }
         }
         Some("throttle") => {
@@ -139,7 +139,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
             };
             match limiter.throttle(&request.key, wait_ends(now_ms(), after)) {
                 Ok(()) => (200, Js::Obj(obj! {})),
-                Err(message) => failed(message),
+                Err(error) => failed(error.to_string()),
             }
         }
         _ => bad("expected `op`"),

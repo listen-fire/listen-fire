@@ -24,7 +24,11 @@ const RefusedRequests = z.object({
         key: z.string(),
         cost: z.number(),
         holdMs: z.number(),
-        limits: z.array(z.object({ key: z.string(), calls: z.number().optional(), perMs: z.number().optional(), burst: z.number().optional(), concurrent: z.number().optional() })),
+        // A limit's key and burst are what the table gives, a number for a key or a text for a
+        // burst included: the table holds malformed requests, sent as they are to every limiter.
+        limits: z.array(
+          z.object({ key: z.custom<string>(() => true), calls: z.number().optional(), perMs: z.number().optional(), burst: z.custom<number>(() => true).optional(), concurrent: z.number().optional() }),
+        ),
       }),
       refusal: z.string(),
     }),
@@ -377,11 +381,11 @@ export const limiterContractCases: LimiterContractCase[] = [
     },
   },
   {
-    name: 'a number that is not a whole number above 0, within the safe integers, is refused as bad_request, and so is a rate half given, a key named twice and a burst the contract refuses',
+    name: 'a number that is not a whole number above 0, within the safe integers, is refused as bad_request, and so is a rate half given, a key named twice, a key that is not a text, a holdMs below 1 and a burst the contract refuses',
     async run(limiter) {
       for (const { what, request: refused } of limiterRefusedRequests) {
         // Keys of this run's own, a key named twice still named twice.
-        const own = new Map(refused.limits.map((limit) => [limit.key, key(limit.key)]));
+        const own = new Map(refused.limits.map((limit) => [limit.key, typeof limit.key === 'string' ? key(limit.key) : limit.key]));
         const limits = refused.limits.map((limit) => ({ ...limit, key: own.get(limit.key) ?? limit.key }));
         await refusedAsBadRequest(limiter.acquire({ ...refused, key: key(refused.key), limits }), what);
       }

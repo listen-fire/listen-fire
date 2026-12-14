@@ -292,12 +292,35 @@ pub enum Grant {
     Refused { retry_at_ms: i64 },
 }
 
+/// Why a limiter did not answer a call.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LimiterError {
+    /// The request is not one a limiter keeps (the slot's `bad_request`): asking again is no use.
+    BadRequest(String),
+    /// The limiter failed; asking again may serve.
+    Failed(String),
+}
+
+impl std::fmt::Display for LimiterError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LimiterError::BadRequest(message) | LimiterError::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<LimiterError> for String {
+    fn from(error: LimiterError) -> String {
+        error.to_string()
+    }
+}
+
 /// The slot's contract. No method waits: a refusal says when to ask again.
 pub trait Limiter: Send + Sync {
-    fn acquire(&self, request: &Acquire) -> Result<Grant, String>;
-    fn release(&self, permit: &str) -> Result<(), String>;
+    fn acquire(&self, request: &Acquire) -> Result<Grant, LimiterError>;
+    fn release(&self, permit: &str) -> Result<(), LimiterError>;
     /// The provider asked for no call on `key` before `until_ms`.
-    fn throttle(&self, key: &str, until_ms: i64) -> Result<(), String>;
+    fn throttle(&self, key: &str, until_ms: i64) -> Result<(), LimiterError>;
     /// Notified when a permit is released, for a limiter in this process: a
     /// waiter then asks again before its `retry_at`.
     fn released(&self) -> Option<&Notify> {
@@ -390,7 +413,7 @@ pub fn vendor_budget(header: &dyn Fn(&str) -> Option<String>, now_ms: i64) -> Op
 /// clients, stale when read), so it never reshapes that bucket.
 pub fn budget_after(limiter: &dyn Limiter, key: &str, budget: Option<VendorBudget>, now_ms: i64) -> Result<(), String> {
     match budget {
-        Some(budget) if budget.remaining == 0 && budget.reset_at_ms > now_ms => limiter.throttle(key, budget.reset_at_ms),
+        Some(budget) if budget.remaining == 0 && budget.reset_at_ms > now_ms => Ok(limiter.throttle(key, budget.reset_at_ms)?),
         _ => Ok(()),
     }
 }
@@ -688,12 +711,12 @@ impl MemoryLimiter {
 }
 
 impl Limiter for MemoryLimiter {
-    fn acquire(&self, request: &Acquire) -> Result<Grant, String> {
-        check_request(request)?;
+    fn acquire(&self, request: &Acquire) -> Result<Grant, LimiterError> {
+        check_request(request).map_err(LimiterError::BadRequest)?;
         Ok(self.acquire_at(request, now_ms()))
     }
 
-    fn release(&self, permit: &str) -> Result<(), String> {
+    fn release(&self, permit: &str) -> Result<(), LimiterError> {
         let freed = self.state.lock().unwrap_or_else(|p| p.into_inner()).free(permit);
         if freed {
             self.released.notify_waiters();
@@ -701,7 +724,7 @@ impl Limiter for MemoryLimiter {
         Ok(())
     }
 
-    fn throttle(&self, key: &str, until_ms: i64) -> Result<(), String> {
+    fn throttle(&self, key: &str, until_ms: i64) -> Result<(), LimiterError> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let until = state.throttles.entry(key.to_string()).or_insert(until_ms);
         *until = (*until).max(until_ms);
@@ -889,7 +912,7 @@ mod tests {
     fn the_limiter_refuses_a_bucket_named_twice() {
         let bucket = Bucket { key: "b".into(), rate: None, concurrent: Some(1) };
         let request = Acquire { key: "k".into(), cost: 1, hold_ms: 1_000, limits: vec![bucket.clone(), bucket] };
-        assert_eq!(MemoryLimiter::default().acquire(&request).unwrap_err(), r#"limits[1].key: "b" is named twice"#);
+        assert_eq!(MemoryLimiter::default().acquire(&request).unwrap_err().to_string(), r#"limits[1].key: "b" is named twice"#);
     }
 
     #[test]
@@ -908,7 +931,7 @@ mod tests {
     fn a_number_that_is_not_a_whole_number_above_0_is_refused_by_the_limiter_in_the_wire_readers_words() {
         let read = |limit: &str| crate::limiter_module::acquire_of(&Js::parse(format!(r#"{{"key":"k","cost":1,"holdMs":1000,"limits":[{limit}]}}"#).as_bytes()).unwrap()).map(|_| ());
         assert!(read(r#"{"key":"b","calls":20,"perMs":60000,"burst":null,"concurrent":null}"#).is_ok(), "a null is an absent field");
-        let at = |rate: Option<Rate>, concurrent: Option<u64>, cost: u64| MemoryLimiter::default().acquire(&ask(Ask { rate, concurrent, cost })).unwrap_err();
+        let at = |rate: Option<Rate>, concurrent: Option<u64>, cost: u64| MemoryLimiter::default().acquire(&ask(Ask { rate, concurrent, cost })).unwrap_err().to_string();
         assert_eq!(at(Some(per(0, 60_000)), None, 1), format!("limits[0].calls: {WHOLE_NUMBER}"));
         assert_eq!(at(Some(per(20, 0)), None, 1), format!("limits[0].perMs: {WHOLE_NUMBER}"));
         assert_eq!(at(None, Some(0), 1), format!("limits[0].concurrent: {WHOLE_NUMBER}"));

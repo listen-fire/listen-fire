@@ -255,8 +255,10 @@ function wholeNumber(field: string, value: number | null | undefined): number | 
 function readRequest(request: LimitRequest): KeptLimit[] {
   if (wholeNumber('cost', request.cost) === undefined) throw badRequest(`cost: ${WHOLE_NUMBER}`);
   const seen = new Set<string>();
-  return request.limits.map((limit, i): KeptLimit => {
+  const limits = request.limits.map((limit, i): KeptLimit => {
     const at = `limits[${i}]`;
+    // A request from another process is read, not trusted to its type.
+    if (typeof limit.key !== 'string') throw badRequest(`${at}.key: expected a string`);
     if (seen.has(limit.key)) throw badRequest(`${at}.key: ${JSON.stringify(limit.key)} is named twice`);
     seen.add(limit.key);
     const calls = wholeNumber(`${at}.calls`, limit.calls);
@@ -272,6 +274,8 @@ function readRequest(request: LimitRequest): KeptLimit[] {
       ...(concurrent !== undefined ? { concurrent } : {}),
     };
   });
+  if (wholeNumber('holdMs', request.holdMs) === undefined) throw badRequest(`holdMs: ${WHOLE_NUMBER}`);
+  return limits;
 }
 
 /** What a bucket holds when its key's hold has ended: at most one token, and what a

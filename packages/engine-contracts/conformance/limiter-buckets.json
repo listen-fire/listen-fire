@@ -54,6 +54,13 @@
     { "what": "burst 1.5", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "n", "calls": 900, "perMs": 60000, "burst": 1.5 }] }, "refusal": "limits[0].burst: expected a whole number above 0, got 1.5" },
     { "what": "a burst on 2 calls", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "n", "calls": 2, "perMs": 60000, "burst": 1 }] }, "refusal": "limits[0].burst: a limit of 1 or 2 calls takes no burst, and this one has 2" },
     { "what": "a burst on 1 call", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "n", "calls": 1, "perMs": 60000, "burst": 1 }] }, "refusal": "limits[0].burst: a limit of 1 or 2 calls takes no burst, and this one has 1" },
-    { "what": "a burst without calls", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "n", "concurrent": 1, "burst": 1 }] }, "refusal": "limits[0].burst: goes with `calls` and `per`" }
+    { "what": "a burst without calls", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "n", "concurrent": 1, "burst": 1 }] }, "refusal": "limits[0].burst: goes with `calls` and `per`" },
+    { "what": "holdMs 0", "params": { "key": "k", "cost": 1, "holdMs": 0, "limits": [{ "key": "n", "calls": 900, "perMs": 60000 }] }, "refusal": "holdMs: expected a whole number from 1 to 9007199254740991" },
+    { "what": "holdMs -5", "params": { "key": "k", "cost": 1, "holdMs": -5, "limits": [{ "key": "n", "calls": 900, "perMs": 60000 }] }, "refusal": "holdMs: expected a whole number from 1 to 9007199254740991" },
+    { "what": "holdMs 1.5", "params": { "key": "k", "cost": 1, "holdMs": 1.5, "limits": [{ "key": "n", "calls": 900, "perMs": 60000 }] }, "refusal": "holdMs: expected a whole number from 1 to 9007199254740991" },
+    { "what": "holdMs 1e300", "params": { "key": "k", "cost": 1, "holdMs": 1e300, "limits": [{ "key": "n", "calls": 900, "perMs": 60000 }] }, "refusal": "holdMs: expected a whole number from 1 to 9007199254740991" },
+    { "what": "a limit's key a number", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": 5, "concurrent": 1 }] }, "refusal": "limits[0].key: expected a string" },
+    { "what": "burst 2^53 on 900", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "n", "calls": 900, "perMs": 60000, "burst": 9007199254740992 }] }, "refusal": "limits[0].burst: 9007199254740992 is above 854, the most a limit of 900 calls takes (95% of calls, less one)" },
+    { "what": "burst a text", "params": { "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "n", "calls": 900, "perMs": 60000, "burst": "5" }] }, "refusal": "limits[0].burst: expected a whole number above 0, got \"5\"" }
   ]
 }

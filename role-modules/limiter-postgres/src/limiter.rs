@@ -342,7 +342,7 @@ pub fn new_permit() -> Result<String, Refused> {
 /// named twice; and `holdMs` a whole number from 1.
 pub fn acquire_request(params: &Value) -> Result<LimitRequest, Refused> {
     let wrong = |what: &str| Refused::bad_request(format!("limiter.acquire: {what}"));
-    let text = |value: &Value, at: &str| value.as_str().map(str::to_string).ok_or_else(|| wrong(&format!("{at} is not a text")));
+    let text = |value: &Value, at: &str| value.as_str().map(str::to_string).ok_or_else(|| wrong(&format!("{at}: expected a string")));
     let counted = |value: Option<&Value>, at: &str| match value {
         None | Some(Value::Null) => Ok(None),
         Some(value) => whole_number(value).filter(|n| *n >= 1.0).map(Some).ok_or_else(|| wrong(&format!("{at}: {WHOLE_NUMBER}"))),
@@ -365,7 +365,7 @@ pub fn acquire_request(params: &Value) -> Result<LimitRequest, Refused> {
         let rate = calls.zip(per_ms).map(|(calls, per_ms)| sizing::Rate { calls, per_ms, burst });
         read.push(sizing::Limit { key, rate, concurrent });
     }
-    let hold_ms = whole_number(&params["holdMs"]).filter(|n| *n >= 1.0).ok_or_else(|| wrong("holdMs is not a whole number from 1"))?;
+    let hold_ms = whole_number(&params["holdMs"]).filter(|n| *n >= 1.0).ok_or_else(|| wrong(&format!("holdMs: {WHOLE_NUMBER}")))?;
     Ok(LimitRequest { key: text(&params["key"], "key")?, cost, limits: read, hold_ms })
 }
 

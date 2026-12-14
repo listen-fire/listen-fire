@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::json::Js;
-use crate::limiter::Limiter;
+use crate::limiter::{Limiter, LimiterError};
 use crate::limiter_module::{acquire_of, grant_wire};
 use crate::slot_server::{Listen, Refusal};
 
@@ -27,14 +27,47 @@ fn answer(limiter: &dyn Limiter, method: &str, params: &Js) -> Result<Js, Refusa
         "limiter.open" => Ok(Js::Null),
         "limiter.acquire" => {
             let request = acquire_of(params).map_err(|m| Refusal::bad_request(format!("{method}: {m}")))?;
-            limiter.acquire(&request).map(|g| grant_wire(&g)).map_err(Refusal::failed)
+            limiter.acquire(&request).map(|g| grant_wire(&g)).map_err(refusal)
         }
-        "limiter.release" => limiter.release(text("permit")?).map(|()| Js::Null).map_err(Refusal::failed),
+        "limiter.release" => limiter.release(text("permit")?).map(|()| Js::Null).map_err(refusal),
         "limiter.throttle" => {
             let key = text("key")?;
             let until = crate::units::ms_of(text("until")?).ok_or_else(|| Refusal::bad_request(format!("{method}: until: expected an instant")))?;
-            limiter.throttle(key, until).map(|()| Js::Null).map_err(Refusal::failed)
+            limiter.throttle(key, until).map(|()| Js::Null).map_err(refusal)
         }
         other => Err(Refusal::unknown(other)),
+    }
+}
+
+/// A limiter's failure as the slot says it: a bad request as the limiter said it, any other a
+/// fault that may be tried again.
+fn refusal(error: LimiterError) -> Refusal {
+    match error {
+        LimiterError::BadRequest(message) => Refusal::bad_request(message),
+        LimiterError::Failed(message) => Refusal::failed(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::limiter_module::ModuleLimiter;
+    use crate::limiter_module::tests::{client_at, limiter_serving};
+
+    /// LIMITER-ATTACK.md finding 7: a limiter module's own `bad_request` is not a fault worth
+    /// asking again, and the bridge passes it on as it came.
+    #[test]
+    fn a_bad_request_a_limiter_module_answers_reaches_the_caller_as_bad_request() {
+        let (url, _) = limiter_serving(|method| match method {
+            "limiter.acquire" => Some(Err(("bad_request", "limiter.acquire: not one I keep".into()))),
+            "limiter.release" => Some(Err(("module_error", "the database is away".into()))),
+            _ => Some(Ok(Js::Null)),
+        });
+        let limiter = ModuleLimiter::reach(client_at(url, std::time::Duration::from_secs(5)));
+        let acquire = Js::parse(br#"{"key":"k","cost":1,"holdMs":1000,"limits":[]}"#).unwrap();
+        let refused = answer(&limiter, "limiter.acquire", &acquire).unwrap_err();
+        assert_eq!((refused.code.as_str(), refused.message.as_str()), ("bad_request", "limiter.acquire: not one I keep"));
+        let failed = answer(&limiter, "limiter.release", &Js::parse(br#"{"permit":"p1"}"#).unwrap()).unwrap_err();
+        assert_eq!(failed.code, "module_error", "any other failure may be tried again");
     }
 }

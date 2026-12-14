@@ -549,7 +549,8 @@ impl SlotClient {
         self.reached.send(method, self.body(method, params)).await.map_err(|e| self.named(method, e))
     }
 
-    fn text(&self, method: &str, error: SlotError) -> String {
+    /// A failure as one message: the module's own, after the module and the method.
+    pub(crate) fn text(&self, method: &str, error: SlotError) -> String {
         if error.stands_alone() { error.message } else { format!("{}: {method}: {}", self.label, error.message) }
     }
 
