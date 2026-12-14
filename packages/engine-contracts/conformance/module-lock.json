@@ -1687,6 +1687,62 @@
       "expect": {"modules": {"@lf/postgres": "ready"}}
     },
     {
+      "case": "a component manifest declaring capabilities [\"state\"] is ready, and declares state",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["state"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/postgres/lf-module.json": {"json": {"capabilities": ["state"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/postgres": "ready"}, "capabilities": {"@lf/postgres": ["state"]}}
+    },
+    {
+      "case": "a component manifest declaring capabilities [] is ready, and declares none",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": [], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/postgres/lf-module.json": {"json": {"capabilities": [], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/postgres": "ready"}, "capabilities": {"@lf/postgres": []}}
+    },
+    {
+      "case": "a component manifest declaring state twice is ready, and declares it once",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["state", "state"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@lf/postgres/lf-module.json": {"json": {"capabilities": ["state", "state"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}},
+        "lf-modules/@lf/postgres/module.wasm": {"text": "the bytes of @acme/crm's component"}
+      },
+      "expect": {"modules": {"@lf/postgres": "ready"}, "capabilities": {"@lf/postgres": ["state"]}}
+    },
+    {
+      "case": "a component manifest whose capabilities is not a list is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": "state", "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@lf/postgres"}
+    },
+    {
+      "case": "a component manifest whose capabilities holds a number is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": [1], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@lf/postgres"}
+    },
+    {
+      "case": "a component manifest declaring a capability no host knows is unreadable",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["files"], "name": "@lf/postgres", "protocol": 2, "reaches": [], "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}}
+      },
+      "expect": {"lock": "LOCK_UNREADABLE", "naming": "@lf/postgres"}
+    },
+    {
+      "case": "a remote manifest's capabilities are not read: it is refused by its kind",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 2, "modules": {"@acme/crm": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"capabilities": ["files"], "name": "@acme/crm", "protocol": 2, "runs": "remote", "url": "https://crm.example.com", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"capabilities": ["files"], "name": "@acme/crm", "protocol": 2, "runs": "remote", "url": "https://crm.example.com", "version": "0.14.1"}}
+      },
+      "expect": {"modules": {"@acme/crm": "MODULE_KIND_NOT_INSTALLABLE"}}
+    },
+    {
       "case": "a format 1 lock holding a written role key is unreadable",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"limiter=@lf/postgres": {"checksum": "sha256:e0505afd0cb7bf266038446c248034c829d1057382c6764a909efcc4a2e343d4", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@lf/postgres", "protocol": 2, "reaches": [], "role": "limiter", "runs": "component", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},

@@ -29,7 +29,7 @@ interface ModuleLockCase {
   files?: Record<string, CaseFile>;
   folders?: string[];
   links?: Record<string, string>;
-  expect: { lock: string; naming?: string } | { modules: Record<string, string>; reaches?: Record<string, string[]> };
+  expect: { lock: string; naming?: string } | { modules: Record<string, string>; reaches?: Record<string, string[]>; capabilities?: Record<string, string[]> };
 }
 
 interface ModuleLockCases {
@@ -100,6 +100,10 @@ describe('the shared lock cases', () => {
     if (expected.reaches !== undefined) {
       const reaches = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, [...verdict.ready.reaches]]] : [])));
       expect(reaches).toEqual(expected.reaches);
+    }
+    if (expected.capabilities !== undefined) {
+      const capabilities = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, [...verdict.ready.capabilities]]] : [])));
+      expect(capabilities).toEqual(expected.capabilities);
     }
   });
 
