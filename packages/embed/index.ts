@@ -1584,19 +1584,17 @@ type IdStep = { hasStateId: boolean; version?: string | undefined };
  *  stored writes: a write made at the version the load holds is the load's own
  *  doing (a token refresh), so only another writer's change makes it stale. */
 function followingOwnWrites(backend: SecretsBackend, record: { version: string | undefined }): SecretsBackend {
-  const following = (store: SecretsBackend): SecretsBackend => {
-    const { exclusive, assertWritable } = store;
-    return {
-      resolve: (ref) => store.resolve(ref),
-      writeBack: async (ref, fields, expectedVersion) => {
-        const outcome = await store.writeBack(ref, fields, expectedVersion);
-        if (outcome.kind === 'written' && expectedVersion === record.version) record.version = outcome.record.version;
-        return outcome;
-      },
-      ...(assertWritable !== undefined ? { assertWritable: (ref: string) => assertWritable.call(store, ref) } : {}),
-      ...(exclusive !== undefined ? { exclusive: <T>(ref: string, body: (view: SecretsBackend) => Promise<T>) => exclusive.call(store, ref, (view) => body(following(view))) } : {}),
-    };
-  };
+  const following = (store: SecretsBackend): SecretsBackend => ({
+    resolve: (ref) => store.resolve(ref),
+    writeBack: async (ref, fields, expectedVersion) => {
+      const outcome = await store.writeBack(ref, fields, expectedVersion);
+      if (outcome.kind === 'written' && expectedVersion === record.version) record.version = outcome.record.version;
+      return outcome;
+    },
+    assertWritable: async (ref) => store.assertWritable?.(ref),
+    // A store with no lock of its own is the family's single flight, which `body(store)` is too.
+    exclusive: (ref, body) => (store.exclusive === undefined ? body(store) : store.exclusive(ref, (view) => body(following(view)))),
+  });
   return following(backend);
 }
 
