@@ -26,12 +26,12 @@ export type ModelsCallBlockShape = z.infer<typeof ModelsCallBlock>;
 export const ModelsCallRequest = HostModelRequest.extend({
   /** The extraction keyword's tiers reach `xhigh`; the door's own callers do not. */
   effort: z.enum(['low', 'medium', 'high', 'xhigh']).optional(),
-  /** The answer's output ceiling, in tokens; absent: the module's own. The host always sends it. */
+  /** The output ceiling for one request, in tokens; absent: the module's own. The host always sends it; it does not mean "do not continue". */
   maxTokens: z.number().int().positive().optional(),
-  /** The user message as blocks, which concatenated are `userMessage`; a request may carry either or both. */
+  /** The user message as blocks, which concatenated are `userMessage`; the host sends both with the same text, and a module uses `blocks` when present, else `userMessage`. */
   userMessage: z.string().optional(),
   blocks: z.array(ModelsCallBlock).optional(),
-  /** The most turns a module may add to continue a reply the ceiling cut off; absent: the module's own. */
+  /** How many times a module may continue a reply the ceiling cut off; the host always sends it. Absent (an older host): the module's own rule. */
   maxContinuations: z.number().int().nonnegative().optional(),
 }).refine((request) => request.userMessage !== undefined || request.blocks !== undefined, {
   message: 'a request carries userMessage or blocks',

@@ -856,25 +856,53 @@ mod tests {
             .await;
     }
 
+    /// What a models module is sent as `maxTokens` and `maxContinuations` for `request`.
+    async fn sent_ceiling_and_continuations(request: ModelRequest) -> (Option<u64>, Option<u64>) {
+        let (module, _, seen) = models_module_seeing(answered(10), None).await;
+        answer_by_module(&module, &request, &Meter::new(None)).await.ok().unwrap();
+        let seen = seen.lock().unwrap();
+        let sent = |key: &str| seen[0].get(key).and_then(|n| if let Js::Num(n) = n { n.as_u64() } else { None });
+        (sent("maxTokens"), sent("maxContinuations"))
+    }
+
+    // The built in client continues a cut off reply EXTRACTION_MAX_CONTINUATIONS times
+    // with the guard on and MAX_CHAT_CONTINUATIONS with it off, whatever ceiling the
+    // caller named (`output_budget` alone picks the count), so a module is sent the same.
     #[tokio::test]
-    async fn a_models_module_is_always_sent_the_extraction_ceiling_and_its_continuations() {
+    async fn a_module_is_sent_the_extraction_ceiling_and_five_continuations_with_the_guard_off() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let (module, _, seen) = models_module_seeing(answered(10), None).await;
-                let meter = Meter::new(None);
+                let sent = sent_ceiling_and_continuations(module_request("u")).await;
+                assert_eq!(sent, (Some(EXTRACTION_MAX_TOKENS), Some(u64::from(MAX_CHAT_CONTINUATIONS))));
+                assert_eq!(sent.1, Some(5));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_module_is_sent_the_sized_ceiling_and_one_continuation_with_the_guard_on() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
                 let mut on = module_request("u");
                 on.output_budget = true;
+                let ceiling = extraction_max_tokens("", &on.user);
+                assert_eq!(sent_ceiling_and_continuations(on).await, (Some(ceiling), Some(u64::from(EXTRACTION_MAX_CONTINUATIONS))));
+                assert_eq!(ceiling, EXTRACTION_MIN_TOKENS);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_module_is_sent_the_callers_own_ceiling_and_the_continuations_the_built_in_client_makes_beside_it() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
                 let mut named = module_request("u");
                 named.max_tokens = Some(50);
-                for request in [&module_request("u"), &on, &named] {
-                    answer_by_module(&module, request, &meter).await.ok().unwrap();
-                }
-                let seen = seen.lock().unwrap();
-                let sent = |i: usize, key: &str| seen[i].get(key).and_then(|n| if let Js::Num(n) = n { n.as_u64() } else { None });
-                assert_eq!((sent(0, "maxTokens"), sent(0, "maxContinuations")), (Some(EXTRACTION_MAX_TOKENS), Some(u64::from(MAX_CHAT_CONTINUATIONS))), "guard off");
-                assert_eq!((sent(1, "maxTokens"), sent(1, "maxContinuations")), (Some(extraction_max_tokens("", &on.user)), Some(1)), "guard on");
-                assert_eq!(sent(1, "maxTokens"), Some(EXTRACTION_MIN_TOKENS));
-                assert_eq!(sent(2, "maxTokens"), Some(50), "the caller's own ceiling wins");
+                assert_eq!(sent_ceiling_and_continuations(named).await, (Some(50), Some(5)), "guard off");
+                let mut named_on = module_request("u");
+                named_on.max_tokens = Some(50);
+                named_on.output_budget = true;
+                assert_eq!(sent_ceiling_and_continuations(named_on).await, (Some(50), Some(1)), "guard on");
             })
             .await;
     }

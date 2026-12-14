@@ -3,7 +3,10 @@
 // the socket listen-fire names (`MODULE_SOCKET`). It answers every call with the
 // same extraction record (a `Line` holding its answer), priced at 2500
 // microdollars, and the tokens it spent; with `ACME_LLM_NO_USAGE` set it leaves
-// the tokens out, as a module must not.
+// the tokens out, as a module must not. `ACME_LLM_TRUNCATED` makes it answer that
+// it is still cut off after `ACME_LLM_CONTINUATIONS` continuations (default 0);
+// with only `ACME_LLM_CONTINUATIONS` it answers that it continued that many
+// times and finished.
 
 import { serveSlot } from 'movement-engine/public/module-wire';
 
@@ -15,6 +18,8 @@ void serveSlot({
   answer: async (method) => {
     if (method !== 'models.call') throw new Error(`no method "${method}"`);
     const usage = process.env.ACME_LLM_NO_USAGE ? {} : { usage: { inputTokens: 12, outputTokens: 7 } };
-    return { text: JSON.stringify({ record: { Line: { value: ACME_LLM_ANSWER, evidence: { item: 0, quote: 'Vireo Robotics' } } } }), cost: [{ label: 'acme_llm/small', microdollars: 2500 }], ...usage };
+    const continuations = Number(process.env.ACME_LLM_CONTINUATIONS ?? 0);
+    const widened = { ...(process.env.ACME_LLM_TRUNCATED ? { truncated: true } : {}), ...(continuations > 0 ? { continuations } : {}) };
+    return { ...widened, text: JSON.stringify({ record: { Line: { value: ACME_LLM_ANSWER, evidence: { item: 0, quote: 'Vireo Robotics' } } } }), cost: [{ label: 'acme_llm/small', microdollars: 2500 }], ...usage };
   },
 });

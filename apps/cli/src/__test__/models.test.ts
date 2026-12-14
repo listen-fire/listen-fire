@@ -246,6 +246,26 @@ test('listen-fire run: a models module fills the models slot; its cost is the ru
   assert.ok(!companies(capped).includes(ACME_LLM_ANSWER), companies(capped).join(', '));
 });
 
+test('listen-fire run: a models module that answers truncated fails the call with the built in client\'s text, and its tokens are charged', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_TRUNCATED: '1', ACME_LLM_CONTINUATIONS: '5' });
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /Extraction '[^']+' produced no complete answer: the model hit the 32000-token output ceiling and was still truncated after 5 continuations \(EXTRACTION_OUTPUT_BUDGET off\)\./);
+  assert.ok(!companies(dir).includes(ACME_LLM_ANSWER), companies(dir).join(', '));
+});
+
+// The Rust engine's run trace records no `continuations` for the built in client either, so
+// the count is observable at the host's answer (llm_calls.rs tests), not in the run.
+test('listen-fire run: a models module that continued twice and finished passes, as one that did not continue does', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_CONTINUATIONS: '2' });
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  assert.ok(companies(dir).includes(ACME_LLM_ANSWER), `${companies(dir).join(', ')}\n${run.out}`);
+});
+
 test('listen-fire run: a models module answer without its token usage is refused', async () => {
   const dir = project();
   withModelsModule(dir, { ACME_LLM_NO_USAGE: '1' });

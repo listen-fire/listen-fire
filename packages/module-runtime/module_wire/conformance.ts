@@ -172,6 +172,17 @@ export const modelsSlotCases: SlotConformanceCase[] = [
     },
   },
   {
+    name: 'models: a module continues a cut off reply no more times than maxContinuations allows',
+    async run(client) {
+      const answer = await client.read(
+        'models.call',
+        { label: 'conformance.continuations', system: 'Answer at length.', userMessage: 'Tell a long story.', model: 'sonnet', maxTokens: 16, maxContinuations: 0 },
+        ModelsCallAnswer,
+      );
+      assert.equal(answer.continuations ?? 0, 0, 'a module allowed no continuations makes none');
+    },
+  },
+  {
     name: 'models: a schema asks for the reply as data',
     async run(client) {
       const schema = { type: 'object', properties: { greeting: { type: 'string' } }, required: ['greeting'] };

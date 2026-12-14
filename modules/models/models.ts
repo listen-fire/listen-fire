@@ -177,7 +177,8 @@ export async function callModel(install: ModelsInstall, request: ModelsCallReque
     recordUsage: async (usage) => void spent.push(usage),
     logFields: () => ({ module: 'models', vendor: install.vendor }),
   });
-  const userMessage = request.userMessage ?? (request.blocks ?? []).map((block) => block.text).join('');
+  // The host sends both, with the same text; blocks win, and the cache breakpoints they carry are not used here.
+  const userMessage = request.blocks !== undefined ? request.blocks.map((block) => block.text).join('') : (request.userMessage ?? '');
   const maxTokens = request.maxTokens ?? DEFAULT_MAX_TOKENS;
   const answer = async (): Promise<{ text: string; data?: unknown }> => {
     if (request.schema !== undefined) {
@@ -199,11 +200,12 @@ export async function callModel(install: ModelsInstall, request: ModelsCallReque
       model,
       maxTokens,
       label: request.label,
-      // A ceiling the caller named is the answer's whole room: no continuation past it.
-      noContinue: request.maxTokens !== undefined,
+      // A host that names no `maxContinuations` (an older one) took a named ceiling as the answer's whole room.
+      noContinue: request.maxContinuations === undefined && request.maxTokens !== undefined,
+      ...(request.maxContinuations !== undefined ? { maxContinuations: request.maxContinuations } : {}),
       ...(request.effort !== undefined ? { effort: request.effort } : {}),
     });
-    return { text: reply.text };
+    return { text: reply.text, ...(reply.truncated ? { truncated: true } : {}), ...(reply.continuations > 0 ? { continuations: reply.continuations } : {}) };
   };
   return { ...(await answer()), ...priced(spent) };
 }

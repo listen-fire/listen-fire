@@ -7,7 +7,7 @@ import { MODELS_METHODS, ModelsCallAnswer, ModelsPricesAnswer } from 'engine-con
 import { SlotClient, SlotRefused, commonSlotCases, modelsSlotCases, serveSlot, type ServedSlot } from 'module-runtime/module-wire';
 
 import { MODELS_MANIFEST, modelsAnswer } from '../models';
-import { FAKE_TEXT, fakeGemini, fakeOpenAi, type FakeVendor } from './fake_vendors';
+import { FAKE_TEXT, fakeCutOffOpenAi, fakeGemini, fakeOpenAi, type FakeVendor } from './fake_vendors';
 
 let served: ServedSlot;
 
@@ -126,6 +126,66 @@ describe('openai', () => {
     expect(api.received[0]?.headers.authorization).toBe('Bearer test-key');
     // gpt-5-mini is $0.25 in, $2 out: 10 * 0.25 + 3 * 2.
     expect(answer.cost).toEqual([{ label: 'openai/gpt-5-mini', microdollars: 9 }]);
+  });
+});
+
+describe('a reply the output ceiling cuts off', () => {
+  let api: FakeVendor | undefined;
+  afterEach(async () => {
+    await api?.close();
+  });
+  const call = async (cuts: number, request: Record<string, unknown>) => {
+    api = await fakeCutOffOpenAi(cuts);
+    const client = new SlotClient(served.address, { vendor: 'openai', api_key: 'test-key', base_url: api.url });
+    return client.read('models.call', { ...ask, model: 'haiku', ...request }, ModelsCallAnswer);
+  };
+
+  it('is continued up to maxContinuations beside a named maxTokens, and answers how many continuations it used', async () => {
+    const answer = await call(2, { maxTokens: 100, maxContinuations: 5 });
+    expect(api?.received).toHaveLength(3);
+    expect(answer.text).toBe('part0.part1.done');
+    expect(answer.continuations).toBe(2);
+    expect(answer.truncated).toBeUndefined();
+  });
+
+  it('answers truncated once the continuations are spent', async () => {
+    const answer = await call(Infinity, { maxTokens: 100, maxContinuations: 5 });
+    expect(api?.received).toHaveLength(6);
+    expect(answer).toMatchObject({ truncated: true, continuations: 5 });
+  });
+
+  it('is not continued when maxContinuations is 0, and answers truncated', async () => {
+    const answer = await call(2, { maxTokens: 100, maxContinuations: 0 });
+    expect(api?.received).toHaveLength(1);
+    expect(answer).toMatchObject({ text: 'part0.', truncated: true });
+    expect(answer.continuations ?? 0).toBe(0);
+  });
+
+  it('is not continued past a named maxTokens by a host that names no maxContinuations, as before', async () => {
+    const answer = await call(2, { maxTokens: 100 });
+    expect(api?.received).toHaveLength(1);
+    expect(answer.text).toBe('part0.');
+  });
+
+  it('is continued by a host that names neither, as before', async () => {
+    const answer = await call(2, {});
+    expect(api?.received).toHaveLength(3);
+    expect(answer.text).toBe('part0.part1.done');
+  });
+});
+
+describe('a request that carries both blocks and a user message', () => {
+  it('is read from the blocks', async () => {
+    const api = await fakeOpenAi();
+    try {
+      const client = new SlotClient(served.address, { vendor: 'openai', api_key: 'test-key', base_url: api.url });
+      await client.read('models.call', { ...ask, userMessage: 'from the user message', blocks: [{ text: 'from ', cacheBreakpoint: true }, { text: 'the blocks' }], model: 'haiku' }, ModelsCallAnswer);
+      const sent = JSON.stringify(api.received[0]?.body);
+      expect(sent).toContain('from the blocks');
+      expect(sent).not.toContain('from the user message');
+    } finally {
+      await api.close();
+    }
   });
 });
 
