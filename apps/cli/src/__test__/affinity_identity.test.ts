@@ -314,6 +314,20 @@ test('a program that must not create reads first: a match by name finds the comp
   }
 });
 
+test('a match of a person by a name two people share fails the run with the refusal', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { people: [{ first: 'Ada', last: 'Veltha' }] });
+  try {
+    const program = movement(`  person = match crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
+  return person != null`);
+    const refused = lf(affinityProject(fake, program), 'run', 'Deal Date');
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /2 people in Affinity are named "Ada Veltha", so the write cannot tell which one to change\. Write the person's Email/);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
 test('a messy name or a free text place is cleaned by the program with extraction before the write', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
