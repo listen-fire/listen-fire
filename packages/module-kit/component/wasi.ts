@@ -80,3 +80,8 @@ declare module 'lf:module/host@0.1.0' {
   export function log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   export function baseUrlOverride(): string | undefined;
 }
+
+// Only the component that tests a host's refusal of both kinds of entry imports it by name.
+declare module 'lf:module/call-scope@0.1.0' {
+  export class CallCtx {}
+}
