@@ -50,7 +50,6 @@ import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } fr
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
 import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type CallOrigin, type Lending } from './state_lending';
-import { limitedModuleState } from './module_state';
 
 export interface ComponentLoading {
   /** The hosts the module's package declares (`lf.reaches`): reached over
@@ -789,12 +788,12 @@ function componentAdapter(input: {
   // When the provider's asked-for quiet ends: every call of this connection
   // waits it out, as the host's limiter holds a served module's callers.
   let quietUntil = 0;
-  // Once per adapter: the store the embedder gave, wrapped with the limits,
-  // and the module's name from the package the embedder declared.
+  // Once per adapter: the store the embedder gave, already wrapped with the
+  // limits, and the module's name from the package the embedder declared.
   const place =
     creation?.moduleState === undefined || component.package === undefined
       ? undefined
-      : { store: limitedModuleState(creation.moduleState), tenant: ctx.config.tenant, module: component.package };
+      : { store: creation.moduleState, tenant: ctx.config.tenant, module: component.package };
 
   /** A module's update to its credential, refused when it carries a field
    *  this host reads as its user's configuration. */

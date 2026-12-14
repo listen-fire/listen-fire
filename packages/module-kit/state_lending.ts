@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import type { MethodName } from 'engine-contracts';
 
-import type { ModuleStateStore, StateAt } from './module_state';
+import type { ModuleStateCalls, StateAt } from './module_state';
 
 /** Where a call is made: inside a run (by its row), while an arrival is judged,
  *  or by a command outside a run. */
@@ -89,7 +89,7 @@ export function stateUse(method: string): StateUse {
 }
 
 export interface StatePlace {
-  store: ModuleStateStore;
+  store: ModuleStateCalls;
   at: StateAt;
 }
 
@@ -112,8 +112,8 @@ export interface LendingFor {
   method: string;
   origin: CallOrigin | undefined;
   credential: { name: string; stateId: string | undefined } | undefined;
-  /** Absent: the host lends no store. `store` is already wrapped by limitedModuleState. */
-  place: { store: ModuleStateStore; tenant: string; module: string } | undefined;
+  /** Absent: the host lends no store. `store` is the embedder's, wrapped by limitedModuleState. */
+  place: { store: ModuleStateCalls; tenant: string; module: string } | undefined;
 }
 
 export function lendingFor(lending: LendingFor): Lending {

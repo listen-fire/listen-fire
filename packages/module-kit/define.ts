@@ -33,7 +33,7 @@ import type { BrowserSlot } from 'module-runtime/browser';
 import type { ChatModelName } from 'engine-contracts';
 import type { PluginDeclaration } from 'engine-contracts';
 
-import type { ModuleStateStore } from './module_state';
+import type { ModuleStateCalls } from './module_state';
 
 /** The credential field, and the setting name, the host keeps the state id in: a module never sees or chooses it. */
 export const STATE_ID_FIELD = 'lf_state_id';
@@ -307,10 +307,11 @@ interface Common {
 /** What a host gives a module as it creates one, beside its context. A
  *  component never sees this: its loader builds the lending of each call from
  *  it. An in-process TypeScript definition that sets `statePackage` is handed
- *  it as it is, the whole store of every tenant, and runs with the host's rights. */
+ *  it as it is, the whole store of every tenant held to the limits, and runs
+ *  with the host's rights. */
 export interface ModuleCreation {
-  /** The embedder's store, unwrapped. */
-  moduleState?: ModuleStateStore;
+  /** The embedder's store, wrapped by limitedModuleState. */
+  moduleState?: ModuleStateCalls;
 }
 
 export interface AdapterModuleDefinition extends Common {

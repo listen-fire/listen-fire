@@ -35,7 +35,7 @@ import type {
 } from './define';
 
 import { keepingNoAnswers } from './host_plugins';
-import type { ModuleStateStore } from './module_state';
+import type { ModuleStateCalls } from './module_state';
 import { refusingRecords } from './host_records';
 import { moduleManifest, type LoadedModule } from './manifest';
 
@@ -67,9 +67,12 @@ export interface ModuleHost {
   credentialRef?: string;
   /** Where the install's inbound requests reach the module, when the host serves its door. */
   inboundUrl?: string;
-  /** The store a module that keeps state is lent from, unwrapped. A module
-   *  never sees it: `create` is given it beside the context, which does not carry it. Default: none kept. */
-  moduleState?: ModuleStateStore;
+  /** The store a module that keeps state is lent from, the embedder's wrapped
+   *  by limitedModuleState: the raw store would let a definition written in
+   *  TypeScript pass any limit, or keep a key a component is refused. A
+   *  module never sees it: `create` is given it beside the context, which
+   *  does not carry it. Default: none kept. */
+  moduleState?: ModuleStateCalls;
   /** Check every answer against the protocol's result schema. */
   validateResults: boolean;
 }

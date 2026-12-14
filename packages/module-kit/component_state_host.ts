@@ -3,9 +3,11 @@
 // bounds and the texts are those of `crates/module-component/src/state.rs`; the
 // order in each method is too: sizes, ended, the lending's refusal and the
 // count, a turn among the call's, a turn among the process's, ended, the store.
+// The kit's wrapper the store is reached through checks the same sizes again,
+// for the callers that do not come through a handle.
 
 import type { ModuleLog } from './define';
-import { CALL_ENDED, CURSOR_BYTES, KEY_BYTES, StateRefusal, utf8Bytes, VALUE_BYTES, whileCallLasts } from './module_state';
+import { CALL_ENDED, cursorRefusal, expectedRefusal, keyRefusal, prefixRefusal, StateRefusal, valueSizeRefusal, whileCallLasts } from './module_state';
 import type { StatePage, StateSwap } from './module_state';
 import type { Lending, StatePlace } from './state_lending';
 
@@ -164,17 +166,43 @@ class CallEntry {
         this.#waiting -= 1;
       }
     }
+    let processTurn = false;
     try {
       if (this.#over()) throw ENDED;
       if (!processTurns.tryTake()) await this.#waitFor(processTurns);
-      try {
-        if (this.#over()) throw ENDED;
-        return await whileCallLasts(() => this.#over(), () => this.#fromStore(work, place));
-      } finally {
-        processTurns.give();
-      }
-    } finally {
+      processTurn = true;
+      if (this.#over()) throw ENDED;
+    } catch (refused) {
+      if (processTurn) processTurns.give();
       this.#turns.give();
+      throw refused;
+    }
+    const running = whileCallLasts(() => this.#over(), () => this.#fromStore(work, place));
+    // Both turns are held until the store settles, even after the module is
+    // answered at its time limit: a statement still running holds one of the
+    // process's connections, and a turn handed on meanwhile would start
+    // another, past the process's four.
+    void running
+      .catch(() => undefined)
+      .finally(() => {
+        processTurns.give();
+        this.#turns.give();
+      });
+    return this.#untilEnded(running);
+  }
+
+  /** The module's answer: the store's, or "this call has ended" at the call's time limit, whichever comes first. */
+  async #untilEnded<R>(running: Promise<R>): Promise<R> {
+    let stop: (() => void) | undefined;
+    const ended = new Promise<never>((_resolve, reject) => {
+      const end = () => reject(ENDED);
+      const timer = this.deadlineAt === undefined ? undefined : setTimeout(end, Math.max(0, this.deadlineAt - Date.now()));
+      stop = () => clearTimeout(timer);
+    });
+    try {
+      return await Promise.race([running, ended]);
+    } finally {
+      stop?.();
     }
   }
 }
@@ -188,29 +216,8 @@ async function answered<R>(call: () => Promise<R>): Promise<R> {
   }
 }
 
-function checkKey(key: string): void {
-  const n = utf8Bytes(key);
-  if (n < 1 || n > KEY_BYTES) throw `a module state key is 1 to ${KEY_BYTES} bytes; this one is ${n}`;
-}
-
-function checkValueSize(key: string, value: string): void {
-  const n = utf8Bytes(value);
-  if (n > VALUE_BYTES) throw `the value of "${key}" is ${n} bytes; a module state value may be at most ${VALUE_BYTES} bytes`;
-}
-
-function checkPrefix(prefix: string): void {
-  const n = utf8Bytes(prefix);
-  if (n > KEY_BYTES) throw `a module state prefix is at most ${KEY_BYTES} bytes; this one is ${n}`;
-}
-
-function checkCursor(after: string | undefined): void {
-  const n = after === undefined ? 0 : utf8Bytes(after);
-  if (n > CURSOR_BYTES) throw `a module state cursor is at most ${CURSOR_BYTES} bytes; this one is ${n}`;
-}
-
-function checkExpected(key: string, expected: string | undefined): void {
-  const n = expected === undefined ? 0 : utf8Bytes(expected);
-  if (n > VALUE_BYTES) throw `the expected value of "${key}" is ${n} bytes; a module state value may be at most ${VALUE_BYTES} bytes`;
+function refuse(refusal: string | undefined): void {
+  if (refusal !== undefined) throw refusal;
 }
 
 /** What jco's import `lf:module/call-scope` names `call-ctx`: the object a module is lent for one call. A refusal is thrown as its text. */
@@ -223,30 +230,30 @@ export class CallCtx {
 
   async get(key: string): Promise<string | undefined> {
     return answered(async () => {
-      checkKey(key);
+      refuse(keyRefusal(key));
       return this.#entry.through('read', ({ store, at }) => store.get(at, key));
     });
   }
 
   async set(key: string, value: string): Promise<void> {
     return answered(async () => {
-      checkKey(key);
-      checkValueSize(key, value);
+      refuse(keyRefusal(key));
+      refuse(valueSizeRefusal(key, value));
       return this.#entry.through('write', ({ store, at }) => store.set(at, key, value));
     });
   }
 
   async delete(key: string): Promise<void> {
     return answered(async () => {
-      checkKey(key);
+      refuse(keyRefusal(key));
       return this.#entry.through('write', ({ store, at }) => store.delete(at, key));
     });
   }
 
   async entries(prefix: string, after: string | undefined): Promise<StatePage> {
     return answered(async () => {
-      checkPrefix(prefix);
-      checkCursor(after);
+      refuse(prefixRefusal(prefix));
+      refuse(cursorRefusal(after));
       // Only the documented fields: an embedder's page may carry more, and none of it is the module's.
       const page = await this.#entry.through('read', ({ store, at }) => store.entries(at, prefix, after));
       return { entries: page.entries.map(({ key, value }) => ({ key, value })), next: page.next };
@@ -255,9 +262,9 @@ export class CallCtx {
 
   async compareAndSet(key: string, expected: string | undefined, value: string): Promise<boolean> {
     return answered(async () => {
-      checkKey(key);
-      checkExpected(key, expected);
-      checkValueSize(key, value);
+      refuse(keyRefusal(key));
+      refuse(expectedRefusal(key, expected));
+      refuse(valueSizeRefusal(key, value));
       const swap: StateSwap = { key, expected, value };
       return this.#entry.through('write', ({ store, at }) => store.compareAndSet(at, swap));
     });
@@ -277,15 +284,6 @@ export interface CallScope {
   open(lending: Lending, deadlineAt?: number): OpenHandle;
 }
 
-export const EMPTY_STATE_ID = 'this call was lent a state with no state id, so it has no module state';
-
-/** The store keeps its counts under the empty state id, so no call is lent that place. */
-function placeable(lending: Lending): Lending {
-  const { state } = lending;
-  if (state.kind === 'refused' || state.place.at.stateId !== '') return lending;
-  return { state: { kind: 'refused', why: EMPTY_STATE_ID }, run: lending.run };
-}
-
 /** One per instance. A handle is held as the object itself, never as a number,
  *  and its entry ends when the call does, whether or not the module still holds it. */
 export function callScope(options: { log?: Pick<ModuleLog, 'error'> } = {}): CallScope {
@@ -293,7 +291,7 @@ export function callScope(options: { log?: Pick<ModuleLog, 'error'> } = {}): Cal
   return {
     imports: { CallCtx },
     open(lending, deadlineAt) {
-      const entry = new CallEntry(placeable(lending), log, deadlineAt);
+      const entry = new CallEntry(lending, log, deadlineAt);
       return { handle: new CallCtx(entry), close: () => entry.close() };
     },
   };

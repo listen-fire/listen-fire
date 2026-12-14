@@ -31,7 +31,6 @@ import {
   type ModuleHost,
   type ModuleLog,
   type ModuleStateStore,
-  type StateAt,
 } from 'module-kit';
 import { buildCatalogSnapshot, type CatalogAdapterInput } from 'movement-engine/public/catalog';
 import { MovementEngineError, inProcessHost, introspectAdapter, type InProcessHostOptions } from 'movement-engine/public/embed';
@@ -360,7 +359,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const store = options.store ?? memoryEmbeddedHostStore({ now: () => now().getTime() });
   const vault = options.secrets ?? createMemoryVault();
   const moduleState = options.moduleState ?? memoryModuleState();
-  // The host's own deletes share the write queue of the adapters' wrappers over the same store.
+  // What every module is lent, and the host's own deletes, through the same checks.
   const keptState = limitedModuleState(moduleState);
   const registered = options.modules.map((entry) => ('package' in entry ? entry : { module: entry, package: undefined }));
   const modules = new Map<string, AdapterModuleDefinition>();
@@ -542,7 +541,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       ...options.moduleHost?.({ tenant, connection: connection.name }),
       tenant,
       credential,
-      moduleState,
+      moduleState: keptState,
     });
     return { entry: { module, instance }, hasStateId, record };
   };
@@ -1244,23 +1243,17 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return record === null ? undefined : stateIdIn(record.fields);
   };
 
-  const warnNotDeleted = (adapterType: string, stateId: string): void => {
-    log.warn(`the module "${shown(adapterType)}" is not registered: its kept values under state id "${shown(stateId)}" were not deleted`);
-  };
-
-  /** The credential `connect` stores at `ref`, and the state it leaves behind
-   *  when its id is not kept. The host makes the id, for every module (one
-   *  that keeps no state today may later). A new OAuth sign in is a new
-   *  account, so it gets a new id. A static credential keeps the id stored
-   *  at its ref only while a live connection of that name holds the ref and
-   *  is a connection of this same module: a vault record outlives its
-   *  connection, and its id may then have values written under it that no
-   *  delete has seen; and state is kept per package under the id, so a
-   *  different module's connection would hand them to the next one. What is
-   *  left behind is the old id's state under the package of the module the
-   *  old connection was for and of this one, unless another connection of
-   *  the tenant holds the id. */
-  const withStateId = async (input: { tenant: string; name: string; module: AdapterModuleDefinition; ref: string; credential: SecretFields }): Promise<{ fields: SecretFields; leftBehind: StateAt[] }> => {
+  /** The credential `connect` stores at `ref`, and the state id it leaves
+   *  behind when its id is not kept. The host makes the id, for every module
+   *  (one that keeps no state today may later). A new OAuth sign in is a new
+   *  account, so it gets a new id. A static credential keeps the id stored at
+   *  its ref only while a live connection of that name holds the ref and is a
+   *  connection of this same module: a vault record outlives its connection,
+   *  and its id may then have values written under it that no delete has
+   *  seen; and a different module's connection would hand them to the next
+   *  one. The old id is left behind, under every module (as listen-fire's
+   *  host deletes a state id), unless another connection of the tenant holds it. */
+  const withStateId = async (input: { tenant: string; name: string; module: AdapterModuleDefinition; ref: string; credential: SecretFields }): Promise<{ fields: SecretFields; leftBehind: string | undefined }> => {
     const { tenant, name, module, ref, credential } = input;
     const stored = await storedStateId(ref);
     const connections = await store.connections.list(tenant);
@@ -1268,26 +1261,24 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const live = module.credentials[0]?.kind !== 'oauth2' && current?.credentialRef === ref && current.adapterType === module.manifest.adapterType;
     const kept = live ? stored : undefined;
     const fields = { ...credential, [STATE_ID_FIELD]: kept ?? randomUUID() };
-    if (kept !== undefined || stored === undefined) return { fields, leftBehind: [] };
+    if (kept !== undefined || stored === undefined) return { fields, leftBehind: undefined };
     for (const other of connections) {
-      if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stored) return { fields, leftBehind: [] };
+      if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stored) return { fields, leftBehind: undefined };
     }
-    if (current !== undefined && !modules.has(current.adapterType)) warnNotDeleted(current.adapterType, stored);
-    const packages = new Set([modules.get(current?.adapterType ?? '')?.statePackage, module.statePackage]);
-    return { fields, leftBehind: [...packages].flatMap((statePackage) => (statePackage === undefined ? [] : [{ tenant, stateId: stored, module: statePackage }])) };
+    return { fields, leftBehind: stored };
   };
 
-  /** Deletes `at`'s state; a failure names the state it leaves, which no stored credential names any more. */
-  const deleteLeft = async (at: StateAt, consequence: string): Promise<void> => {
+  /** Deletes every module's state under the id; a failure names the id, which no stored credential names any more. */
+  const deleteLeft = async (left: { tenant: string; stateId: string }, consequence: string): Promise<void> => {
     try {
-      await keptState.deleteState(at);
+      await keptState.deleteState(left);
     } catch (cause) {
-      throw new Error(`deleting the module state of "${at.module}" under state id "${at.stateId}" failed: ${consequence}`, { cause });
+      throw new Error(`deleting the module state under state id "${left.stateId}" failed: ${consequence}`, { cause });
     }
   };
 
-  /** The state a connection's credential reaches, unless another connection of the tenant holds the same id. */
-  const stateEndingWith = async (tenant: string, name: string): Promise<StateAt | undefined> => {
+  /** The state id a connection's credential reaches, unless another connection of the tenant holds the same id. */
+  const stateEndingWith = async (tenant: string, name: string): Promise<string | undefined> => {
     const connections = await store.connections.list(tenant);
     const leaving = connections.find((connection) => connection.name === name);
     if (leaving?.credentialRef === undefined) return undefined;
@@ -1298,20 +1289,15 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     for (const other of connections) {
       if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stateId) return undefined;
     }
-    if (registered?.statePackage === undefined) {
-      warnNotDeleted(leaving.adapterType, stateId);
-      return undefined;
-    }
-    return { tenant, stateId, module: registered.statePackage };
+    return stateId;
   };
 
   const connectOrdered = async (tenant: string, { name, module, credential }: Parameters<EmbeddedHost['connect']>[1]): Promise<void> => {
     const stored: StoredConnection = { name, adapterType: module.manifest.adapterType };
-    let leftBehind: StateAt[] = [];
+    let leftBehind: string | undefined;
     if (credential === undefined) {
       // A connect that drops the credential ends it, as a disconnect does; its vault record, and the id in it, stay.
-      const ending = await stateEndingWith(tenant, name);
-      if (ending !== undefined) leftBehind = [ending];
+      leftBehind = await stateEndingWith(tenant, name);
     } else {
       if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
         throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
@@ -1324,13 +1310,13 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     await store.connections.put(tenant, stored);
     forget(tenant, name);
     // After the new sign in is stored: a delete that fails leaves the old state under an id nothing reaches.
-    for (const at of leftBehind) await deleteLeft(at, `connection "${name}" stands, and the old values were not deleted`);
+    if (leftBehind !== undefined) await deleteLeft({ tenant, stateId: leftBehind }, `connection "${name}" stands, and the old values were not deleted`);
   };
 
   const disconnectOrdered = async (tenant: string, name: string): Promise<void> => {
     // Before the connection goes: a delete that fails leaves the connection, and its state, as they were.
     const ending = await stateEndingWith(tenant, name);
-    if (ending !== undefined) await deleteLeft(ending, `connection "${name}" stays, and its values were not deleted`);
+    if (ending !== undefined) await deleteLeft({ tenant, stateId: ending }, `connection "${name}" stays, and its values were not deleted`);
     await store.connections.remove(tenant, name);
     forget(tenant, name);
   };
