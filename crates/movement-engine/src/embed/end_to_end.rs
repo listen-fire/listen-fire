@@ -741,6 +741,37 @@ fn a_judge_that_declines_or_is_unavailable_leaves_the_write_creating() {
     }
 }
 
+/// A judge that names a candidate it was not offered could not say: the
+/// write creates, and its record notes why, through both routes; so does
+/// one whose index is not a candidate's number, on the JSON route.
+#[test]
+fn a_judge_that_names_no_offered_candidate_leaves_the_write_creating_with_a_note() {
+    let source = movement("", FUZZY);
+    let note = |ran: &RunResult| ran.writes.first().and_then(|w| w.get("note")).and_then(Data::as_text).map(String::from);
+    let (mut world, mut judge) = (World { candidates: candidates(), ..World::default() }, Judging(Verdict { index: Some(7), judge_unavailable: None, cost: vec![] }, 0));
+    let typed = block_on(run(&mut Hosts::new().adapters(&mut world).judge(&mut judge), &input(&source))).unwrap();
+    assert_eq!(titles(&world), vec!["Dragon"], "{typed:?}");
+    assert!(world.updated.is_empty());
+    assert_eq!(
+        note(&finished(Ok(typed.clone()))).as_deref(),
+        Some("judge unavailable: the judge answered candidate 7, which was not offered (2 were, numbered from 0); created rather than merged")
+    );
+    let mut json = Wire::new(WireWorld { candidates: candidates(), ..WireWorld::default() }, |label, _| (label == "llm.arbitrateEntities").then(|| json!({ "index": 7 })));
+    let (mut served, mut unused) = (World::default(), Judging(Verdict { index: None, judge_unavailable: None, cost: vec![] }, 0));
+    assert_eq!(typed, json.drive(&input(&source), Entry::Run, &mut Hosts::new().adapters(&mut served).judge(&mut unused)));
+
+    for (index, said) in [(json!("0"), "\"0\""), (json!(-1), "-1"), (json!(0.5), "0.5")] {
+        let mut json = Wire::new(WireWorld { candidates: candidates(), ..WireWorld::default() }, move |label, _| (label == "llm.arbitrateEntities").then(|| json!({ "index": index.clone() })));
+        let (mut served, mut unused) = (World::default(), Judging(Verdict { index: None, judge_unavailable: None, cost: vec![] }, 0));
+        let ran = finished(Ok(json.drive(&input(&source), Entry::Run, &mut Hosts::new().adapters(&mut served).judge(&mut unused))));
+        assert_eq!(
+            note(&ran).as_deref(),
+            Some(format!("judge unavailable: the judge answered {said}, which is not a candidate's number; created rather than merged").as_str()),
+            "{said}"
+        );
+    }
+}
+
 struct Library {
     read: Vec<FileRef>,
     rendered: Vec<(String, String)>,

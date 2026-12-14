@@ -16,14 +16,19 @@ const JudgeQuestion = z.object({
 });
 export type JudgeQuestion = z.infer<typeof JudgeQuestion>;
 
-/** Installs the judge in `dir`, answering `pick` (a candidate's index), null,
- *  or with `'fails'` an error for every question; the questions it was asked,
- *  as a judge module receives them. */
-export function withJudgeModule(dir: string, pick?: number | 'fails'): () => JudgeQuestion[] {
+/** What the test judge answers every question with: a candidate's index
+ *  (`pick`), null when absent; `{ index }` for any value as the index, a
+ *  wrong one included; `'fails'` or `{ fails }` for an error, the test's own
+ *  message or the one given. */
+export type JudgeAnswer = number | 'fails' | { index: unknown } | { fails: string };
+
+/** Installs the judge in `dir`, answering as `answer` says; the questions it
+ *  was asked, as a judge module receives them. */
+export function withJudgeModule(dir: string, answer?: JudgeAnswer): () => JudgeQuestion[] {
   const log = join(dir, 'judge.log');
   mkdirSync(join(dir, 'externals/acme_judge'), { recursive: true });
   const command = [process.execPath, '--conditions=movement-engine-internals', '--require', require.resolve('tsx/cjs'), SERVE];
-  const env = { JUDGE_LOG: log, ...(pick === undefined ? {} : pick === 'fails' ? { JUDGE_FAILS: '1' } : { JUDGE_PICK: String(pick) }) };
+  const env = { JUDGE_LOG: log, ...answerEnv(answer) };
   writeFileSync(
     join(dir, 'externals/acme_judge/lf-external.yaml'),
     [
@@ -44,4 +49,12 @@ export function withJudgeModule(dir: string, pick?: number | 'fails'): () => Jud
           .filter((line) => line !== '')
           .map((line) => JudgeQuestion.parse(JSON.parse(line)))
       : [];
+}
+
+function answerEnv(answer: JudgeAnswer | undefined): Record<string, string> {
+  if (answer === undefined) return {};
+  if (answer === 'fails') return { JUDGE_FAILS: 'the test judge fails every question' };
+  if (typeof answer === 'number') return { JUDGE_INDEX: JSON.stringify(answer) };
+  if ('fails' in answer) return { JUDGE_FAILS: answer.fails };
+  return { JUDGE_INDEX: JSON.stringify(answer.index) };
 }

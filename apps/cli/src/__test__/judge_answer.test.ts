@@ -103,13 +103,72 @@ test("the judge's pick is the record written: candidate 0 is updated and nothing
 
 test('the judge picks none: the company is created, and no note says the judge was unavailable', () => {
   const dir = companiesProject();
-  const asked = withJudgeModule(dir);
+  const asked = withJudgeModule(dir, { index: null });
   const { runId } = ran(dir);
-  assert.equal(asked().length, 1);
+  const [question, ...more] = asked();
+  assert.deepEqual(more, []);
+  assert.deepEqual(question!.asserted, { Name: 'Acme', Domain: 'acme.example' });
+  assert.deepEqual(
+    question!.candidates.map((c) => c.externalId),
+    ['co-1', 'co-2'],
+  );
+  assert.deepEqual(question!.constraints, { any: [{ all: [{ field: 'Name', fuzzy: true }] }] });
   assert.deepEqual(calls(dir), [['createRecord', 'co-3']]);
   const shown = lf(dir, 'runs', 'show', runId);
   assert.equal(shown.code, 0, shown.out);
-  assert.doesNotMatch(shown.out, /judge unavailable/);
+  assert.match(shown.out, /create companies Company co-3: /);
+  assert.doesNotMatch(shown.out, /judge unavailable|created rather than merged/);
+});
+
+/** The one write's line in `runs show`, and its note in the run's record. */
+function shownWrite(dir: string, runId: string): { line: string; note: unknown } {
+  const shown = lf(dir, 'runs', 'show', runId);
+  assert.equal(shown.code, 0, shown.out);
+  const line = shown.out.split('\n').find((l) => l.includes('create companies Company co-3'));
+  assert.ok(line !== undefined, shown.out);
+  const json = lf(dir, 'runs', 'show', runId, '--json');
+  assert.equal(json.code, 0, json.out);
+  const doc = JSON.parse(json.out) as { run: { writeRecords: Array<{ note?: unknown }> } };
+  assert.equal(doc.run.writeRecords.length, 1, json.out);
+  return { line, note: doc.run.writeRecords[0]!.note };
+}
+
+test('a judge that answers a candidate it was not offered could not say: the company is created, and the note says so', () => {
+  const dir = companiesProject();
+  const asked = withJudgeModule(dir, 7);
+  const { runId } = ran(dir);
+  assert.equal(asked()[0]!.candidates.length, 2);
+  assert.deepEqual(calls(dir), [['createRecord', 'co-3']]);
+  const { line } = shownWrite(dir, runId);
+  assert.match(line, /\(judge unavailable: the judge answered candidate 7, which was not offered \(2 were, numbered from 0\); created rather than merged\)$/);
+});
+
+for (const [index, shown] of [
+  ['0', '"0"'],
+  [-1, '-1'],
+  [0.5, '0.5'],
+] as const) {
+  test(`a judge that answers ${shown} as its index could not say: the company is created, and the note says so`, () => {
+    const dir = companiesProject();
+    withJudgeModule(dir, { index });
+    const { runId } = ran(dir);
+    assert.deepEqual(calls(dir), [['createRecord', 'co-3']]);
+    const { line } = shownWrite(dir, runId);
+    const escaped = shown.replace(/[.]/g, '\\.');
+    assert.match(line, new RegExp(`\\(judge unavailable: the judge answered ${escaped}, which is not a candidate's number; created rather than merged\\)$`));
+  });
+}
+
+test("a judge's long error is cut in the run's record as a written value is", () => {
+  const dir = companiesProject();
+  withJudgeModule(dir, { fails: `the test judge says ${'x'.repeat(10 * 1024)}` });
+  const { runId } = ran(dir);
+  assert.deepEqual(calls(dir), [['createRecord', 'co-3']]);
+  const { line, note } = shownWrite(dir, runId);
+  assert.ok(typeof note === 'string', `the note: ${JSON.stringify(note)?.slice(0, 200)}`);
+  assert.match(note, /^judge unavailable: [^\n]*the test judge says x+… \[cut from \d+ bytes\]$/);
+  assert.ok(Buffer.byteLength(note) < 2 * 1024 + 64, `${Buffer.byteLength(note)} bytes kept`);
+  assert.ok(line.length < 1024, `the line runs ${line.length} characters`);
 });
 
 test("with no judge installed the company is created, and the run's record says the judge was unavailable", () => {
