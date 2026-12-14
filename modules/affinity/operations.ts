@@ -8,6 +8,7 @@ import {
   normalizeEmail,
   ownsEmail,
   splitNameByLastToken,
+  theOneFitting,
   type AffinityOrganisation,
 } from './common';
 import { logger } from 'movement-engine/public/log';
@@ -40,7 +41,10 @@ export class AffinityOperations {
   /** The person one of the module's rules finds, as fetched, or null, and the
    *  write creates. The rules, in order: an email the person holds, primary or
    *  not, case and padding ignored; then the exact full name, `first last`,
-   *  compared as written. The name is searched as written. */
+   *  compared as written, of a person who holds no email when the write
+   *  carries one (a person whose emails all differ from the written one is
+   *  someone else). More than one person fitting the name refuses the write.
+   *  The name is searched as written. */
   async findMatchingPerson({ name, email }: { name: string; email?: string | null }): Promise<AffinityPersonRecord | null> {
     const found = (rule: 'email' | 'exact name' | null, person: AffinityPersonRecord | null) => {
       logger.info('[affinity.findMatchingPerson] decided', { rule, personId: person?.id ?? null });
@@ -60,9 +64,21 @@ export class AffinityOperations {
     }
 
     if (!name.trim()) return found(null, null);
-    const named = (person: AffinityPersonRecord) => `${person.first_name} ${person.last_name}` === name;
-    const people = await this.client.findManyPeople({ search: name, enough: named });
-    const person = people.find(named);
+    // Reached with an email only when nobody holds it, so a named person who
+    // holds any email holds a different one.
+    const holdsNoEmail = (person: AffinityPersonRecord) =>
+      !normalizeEmail(person.primary_email) && !(person.emails ?? []).some((candidate) => normalizeEmail(candidate));
+    const named = (person: AffinityPersonRecord) =>
+      `${person.first_name} ${person.last_name}` === name && (!wanted || holdsNoEmail(person));
+    // No early stop on the first page: a second person of that name further
+    // on refuses.
+    const people = await this.client.findManyPeople({ search: name });
+    const person = theOneFitting(
+      people.filter(named),
+      (count) =>
+        `${count} people in Affinity are named "${name}", so the write cannot tell which one to change. ` +
+        "Write the person's Email, and the write finds them by their email.",
+    );
     return person ? found('exact name', person) : found(null, null);
   }
 

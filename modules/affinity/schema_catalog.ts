@@ -1136,11 +1136,12 @@ export async function describe(input: {
     // uniqueness constraints. `resolveEntity` answers the one record its rules
     // find, or none, so the engine takes that record or creates.
     uniquenessConstraints: undefined,
-    // Org/person resolution runs through the module's own matching (a domain
+    // Org/person resolution runs through the module's own rules (a domain
     // compared after normalising, an email among several, case ignored), not
-    // exact equality of the written fields, so the movement-language `FUZZY`
-    // uniqueness modifier is honestly supported on these types. The attached
-    // entities (list-entry/note/file) have no identity resolution.
+    // exact equality of the written fields. A program cannot write `unique by`
+    // for Affinity, so it never names `FUZZY` here: the module decides
+    // identity by its rules. The attached entities (list-entry/note/file) have
+    // no identity resolution.
     supportsFuzzyResolution: entity === 'organization' || entity === 'person',
     // Affinity decides org/person identity ITSELF, with a workspace-vs-global
     // nuance a movement can't express. So `unique by` is NOT author-configurable

@@ -1862,7 +1862,7 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
 
   ```
   POST {listen-fire}/api/public/adapter/{adapterType}/models
-  { "label": "affinity.formatLocation", "system": "…", "userMessage": "…", "model": "claude-sonnet-5" }
+  { "label": "crm.summariseNote", "system": "…", "userMessage": "…", "model": "claude-sonnet-5" }
   → { "text": "…", "cost": [{ "microdollars": 812, "label": "anthropic/claude-sonnet-5" }] }
   ```
 

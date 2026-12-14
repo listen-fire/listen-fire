@@ -14,7 +14,7 @@ import type { AffinityAPIClient } from '../api_client';
 
 import { AffinityOperations } from '../operations';
 import { normalizeEmail, ownsEmail } from '../common';
-import { resolveFieldValue } from '../shared';
+import { checkCustomFieldValues } from '../shared';
 import { valueType } from '../api_client';
 
 const STORED = 'b.smith@acme.example';
@@ -133,10 +133,25 @@ describe('AffinityOperations.findMatchingPerson — the name, when no email deci
   const JANET = { id: 3, first_name: 'Janet', last_name: 'Doe', primary_email: null, emails: [], organization_ids: [] };
   const JANE_DOE_SMITH = { id: 4, first_name: 'Jane', last_name: 'Doe-Smith', primary_email: null, emails: [], organization_ids: [7102] };
 
-  it('the exact full name is the answer', async () => {
+  it('the exact full name is the answer when the write carries no email', async () => {
     const { operations } = operationsWith([JANET, JANE]);
 
-    expect(await operations.findMatchingPerson({ name: 'Jane Doe', email: 'new@elsewhere.example' })).toEqual(JANE);
+    expect(await operations.findMatchingPerson({ name: 'Jane Doe' })).toEqual(JANE);
+  });
+
+  // A write that names John Smith with an address nobody holds is not the
+  // John Smith whose own addresses all differ.
+  it('a person of that name who holds a different email is not the person: the write creates', async () => {
+    const { operations } = operationsWith([JANET, JANE]);
+
+    expect(await operations.findMatchingPerson({ name: 'Jane Doe', email: 'new@elsewhere.example' })).toBeNull();
+  });
+
+  it('a person of that name who holds no email is the person, whatever email the write carries', async () => {
+    const noEmail = { ...JANE, primary_email: null, emails: [] };
+    const { operations } = operationsWith([noEmail]);
+
+    expect(await operations.findMatchingPerson({ name: 'Jane Doe', email: 'new@elsewhere.example' })).toEqual(noEmail);
   });
 
   it('near names find nothing, one or many', async () => {
@@ -155,6 +170,35 @@ describe('AffinityOperations.findMatchingPerson — the name, when no email deci
 
   it('nothing found: nothing', async () => {
     expect(await operationsWith([]).operations.findMatchingPerson({ name: 'Jane Doe' })).toBeNull();
+  });
+});
+
+// The search's order is not documented, so the first of two people with one
+// name could be either: two runs might change two different people.
+describe('AffinityOperations.findMatchingPerson — two people fit the name', () => {
+  const JANE = { id: 2, first_name: 'Jane', last_name: 'Doe', primary_email: 'jane@acme.example', emails: ['jane@acme.example'], organization_ids: [] };
+  const OTHER_JANE = { id: 5, first_name: 'Jane', last_name: 'Doe', primary_email: 'jd@beta.example', emails: ['jd@beta.example'], organization_ids: [] };
+  const JANE_NO_EMAIL = { id: 6, first_name: 'Jane', last_name: 'Doe', primary_email: null, emails: [], organization_ids: [] };
+
+  it('refuses, saying how many and to write the email', async () => {
+    const { operations } = operationsWith([JANE, OTHER_JANE]);
+
+    await expect(operations.findMatchingPerson({ name: 'Jane Doe' })).rejects.toThrow(
+      '2 people in Affinity are named "Jane Doe", so the write cannot tell which one to change. ' +
+        "Write the person's Email, and the write finds them by their email.",
+    );
+  });
+
+  it('an email one of them holds decides', async () => {
+    const { operations } = operationsWith([JANE, OTHER_JANE]);
+
+    expect(await operations.findMatchingPerson({ name: 'Jane Doe', email: 'JD@beta.example' })).toEqual(OTHER_JANE);
+  });
+
+  it('people whose emails differ from the written one do not count', async () => {
+    const { operations } = operationsWith([JANE, OTHER_JANE, JANE_NO_EMAIL]);
+
+    expect(await operations.findMatchingPerson({ name: 'Jane Doe', email: 'new@elsewhere.example' })).toEqual(JANE_NO_EMAIL);
   });
 });
 
@@ -233,7 +277,6 @@ describe('AffinityOperations.createPerson — the first/last pair Affinity requi
 // same rules, and creates one when none finds it, as before 0.18 when the
 // model found no match.
 describe('a Person valued field written by name', () => {
-  const PERSON_FIELD = { value_type: valueType.PERSON };
   const ADA = { id: 5, first_name: 'Ada', last_name: 'Veltha', primary_email: null, emails: [] };
 
   function operationsOver(people: Person[]) {
@@ -245,17 +288,39 @@ describe('a Person valued field written by name', () => {
     return { operations: new AffinityOperations(client), createPerson };
   }
 
+  const FOUNDERS = { id: 300, name: 'Founders', list_id: null, enrichment_source: 'none', value_type: valueType.PERSON, allows_multiple: true, dropdown_options: [] };
+  const checkedFounders = (operations: AffinityOperations, name: string) => {
+    Object.assign(operations.getClient(), { getFields: jest.fn(async () => [FOUNDERS]) });
+    return checkCustomFieldValues(operations, { entityType: 'organization', fieldValues: { Founders: name } });
+  };
+
   it('the exact full name is the person', async () => {
     const { operations, createPerson } = operationsOver([ADA]);
 
-    expect(await resolveFieldValue(operations, PERSON_FIELD, 'Ada Veltha')).toBe(5);
+    expect((await checkedFounders(operations, 'Ada Veltha')).values[0].reference).toEqual(expect.objectContaining({ id: 5 }));
     expect(createPerson).not.toHaveBeenCalled();
   });
 
-  it('a near name creates a person', async () => {
+  it('a near name finds no person, so the write creates one', async () => {
     const { operations, createPerson } = operationsOver([ADA]);
 
-    expect(await resolveFieldValue(operations, PERSON_FIELD, 'Ada Velt')).toBe(88);
-    expect(createPerson).toHaveBeenCalledWith(expect.objectContaining({ firstName: 'Ada', lastName: 'Velt' }));
+    expect((await checkedFounders(operations, 'Ada Velt')).values[0].reference).toBeNull();
+    expect(createPerson).not.toHaveBeenCalled();
+  });
+
+  it('a name two people have refuses before anything is written, naming the field', async () => {
+    const TWIN = { ...ADA, id: 6 };
+    const { operations, createPerson } = operationsOver([ADA, TWIN]);
+    const FOUNDERS = { id: 300, name: 'Founders', list_id: null, enrichment_source: 'none', value_type: valueType.PERSON, allows_multiple: true, dropdown_options: [] };
+    const getFields = jest.fn(async () => [FOUNDERS]);
+    Object.assign(operations.getClient(), { getFields });
+
+    await expect(
+      checkCustomFieldValues(operations, { entityType: 'organization', fieldValues: { Founders: 'Ada Veltha' } }),
+    ).rejects.toThrow(
+      '2 people in Affinity are named "Ada Veltha", so the field "Founders" cannot tell which one to point at. ' +
+        "Write the person with their Email and link them through the field's edge.",
+    );
+    expect(createPerson).not.toHaveBeenCalled();
   });
 });

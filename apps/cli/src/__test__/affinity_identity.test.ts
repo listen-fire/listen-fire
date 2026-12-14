@@ -5,8 +5,9 @@
 //
 // The module asks no model and no judge. Its own rules decide: an
 // organisation by its domain, then its exact workspace name; a person by an
-// email, then the exact full name. The record a rule finds is the one the
-// engine writes. Anything else creates a new record.
+// email, then the exact full name unless the emails disagree. The record a
+// rule finds is the one the engine writes. More than one record fitting the
+// rule that decides refuses the write. Anything else creates a new record.
 
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -29,6 +30,7 @@ listen to manual-[:Invocations]-> fire \`Deal Date\`
 `;
 
 const created = (requests: string[], path: string) => requests.filter((r) => r.startsWith(`POST ${path}`)).length;
+const changes = (requests: string[]) => requests.filter((r) => !r.startsWith('GET '));
 
 test('a domain written with www. finds the organisation that holds it: the run updates it and creates nothing', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
@@ -36,9 +38,63 @@ test('a domain written with www. finds the organisation that holds it: the run u
     const dir = affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha Labs", Domain: "https://www.veltha.example/" }'));
     const ran = lf(dir, 'run', 'Deal Date');
     assert.equal(ran.code, 0, ran.out);
-    assert.match(ran.out, /update affinity Organization 5003: \{"Name":"Veltha Labs"/);
+    assert.match(ran.out, /update affinity Organization 5003/);
     assert.doesNotMatch(ran.out, /create affinity Organization/);
     assert.equal(created(fake.requests(), '/organizations'), 0, fake.requests().join('\n'));
+    const counted = lf(affinityProject(fake, movement('  return count(crm-[:Organization]->)')), 'run', 'Deal Date');
+    assert.equal(counted.code, 0, counted.out);
+    assert.match(counted.out, /returned 1\b/);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a person of the written name whose emails differ from the written one is someone else: the run creates a person', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { founderEmails: ['ada@veltha.example'] });
+  try {
+    const dir = affinityProject(
+      fake,
+      movement('  write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", Email: "ada@elsewhere.example" }'),
+    );
+    const ran = lf(dir, 'run', 'Deal Date');
+    assert.equal(ran.code, 0, ran.out);
+    assert.match(ran.out, /create affinity Person \d+: \{"First name":"Ada","Last name":"Veltha","Email":"ada@elsewhere.example"\}/);
+    assert.doesNotMatch(ran.out, /affinity Person 5004/);
+    assert.equal(created(fake.requests(), '/persons'), 1, fake.requests().join('\n'));
+    assert.ok(!fake.requests().includes('PUT /persons/5004'), fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('two organisations of the written name and no domain written: the run fails with the refusal and writes nothing', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { organisations: [{ name: 'Veltha' }] });
+  try {
+    const refused = lf(affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha", HQ: { city: "London" } }')), 'run', 'Deal Date');
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /2 organisations in Affinity are named "Veltha", so the write cannot tell which one to change\. Write the Domain of the one you mean/);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
+
+    const byDomain = lf(affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example" }')), 'run', 'Deal Date');
+    assert.equal(byDomain.code, 0, byDomain.out);
+    assert.match(byDomain.out, /noop affinity Organization 5003/);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('two people of the written name and no email written: the run fails with the refusal and writes nothing', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { people: [{ first: 'Ada', last: 'Veltha' }] });
+  try {
+    const refused = lf(
+      affinityProject(fake, movement('  write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", `LinkedIn URL`: "https://www.linkedin.com/in/ada-v" }')),
+      'run',
+      'Deal Date',
+    );
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /2 people in Affinity are named "Ada Veltha", so the write cannot tell which one to change\. Write the person's Email/);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }
@@ -188,15 +244,39 @@ test('a location is the record Affinity takes', async () => {
   }
 });
 
-test('a location given as text is refused, naming the keys, before anything is written', async () => {
+test('a location given as text is refused, naming the keys, before the write creates anything', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
     const text = affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Nova Holdings", HQ: "London, UK" }'));
     const refused = lf(text, 'run', 'Deal Date');
     assert.notEqual(refused.code, 0, refused.out);
     assert.match(refused.out, /a location field takes a record with any of street_address, city, state, country and continent/);
-    const changes = fake.requests().filter((r) => !r.startsWith('GET '));
-    assert.deepEqual(changes, [], fake.requests().join('\n'));
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a location given as text on an update, and on a person, is refused before that write changes anything', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { personLocation: true });
+  try {
+    const update = lf(
+      affinityProject(fake, movement('  write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: "London, UK" }')),
+      'run',
+      'Deal Date',
+    );
+    assert.notEqual(update.code, 0, update.out);
+    assert.match(update.out, /a location field takes a record with any of street_address, city, state, country and continent/);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
+
+    const person = lf(
+      affinityProject(fake, movement('  write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", `Based in`: "London" }')),
+      'run',
+      'Deal Date',
+    );
+    assert.notEqual(person.code, 0, person.out);
+    assert.match(person.out, /a location field takes a record with any of street_address, city, state, country and continent/);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }
@@ -229,6 +309,20 @@ test('a program that must not create reads first: a match by name finds the comp
     assert.equal(near.code, 0, near.out);
     assert.match(near.out, /returned "nothing"/);
     assert.equal(created(fake.requests(), '/organizations'), 0, fake.requests().join('\n'));
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a match of a person by a name two people share fails the run with the refusal', async () => {
+  const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')), { people: [{ first: 'Ada', last: 'Veltha' }] });
+  try {
+    const program = movement(`  person = match crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
+  return person != null`);
+    const refused = lf(affinityProject(fake, program), 'run', 'Deal Date');
+    assert.notEqual(refused.code, 0, refused.out);
+    assert.match(refused.out, /2 people in Affinity are named "Ada Veltha", so the write cannot tell which one to change\. Write the person's Email/);
+    assert.deepEqual(changes(fake.requests()), [], fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }

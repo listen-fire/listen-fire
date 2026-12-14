@@ -300,11 +300,20 @@ Why: a module that asks a model cannot be an installed WebAssembly module, and a
 
 A write still names no `unique by`. The module finds the record by its own rules, in this order:
 
-- A company is found by its domain, then by its exact name in the workspace.
-- A person is found by an email they hold, then by their exact first and last name.
+- A domain finds the company that holds it, or the company that holds its parent domain, compared without scheme, `www.`, trailing slash or case. So `https://www.acme.com/` and `app.acme.com` find the company holding `acme.com`.
+- A domain never finds a company through another site on the same host. So `acme.substack.com` does not find the company holding `other.substack.com`, and `x.github.io` does not find the one holding `y.github.io`.
+- A name finds a company in the workspace whose name is exactly the written one, case ignored, spaces and punctuation counted. So `acme` finds `Acme`, and `Acme Ltd` does not find `Acme Ltd.`.
+- An email finds the person who holds it, case ignored.
+- A first and last name find the person of exactly that name, unless the write carries an email and that person holds only other emails. So `Ada` `Veltha` with `ada@new.example` does not find an Ada Veltha who holds `ada@veltha.example`, and the write creates.
+- More than one record fitting the rule that decides refuses the write, saying how many records have that name and what to add. So two companies named `Acme` refuse `{ Name: "Acme" }`; write the domain of the one you mean. For two people, write the email.
+- A `match` by a name that more than one record has fails the run with the same refusal. Add the domain, or for a person the email, so one is found.
+- When two companies hold the same domain, the write lands on whichever one Affinity's search returns first.
+- The name search reads the first 500 results Affinity returns for a name.
 - Anything else creates a new record.
 
-The domain is compared without its scheme, `www.` or a trailing slash, and with each of the company's domains. So `Domain: "https://www.veltha.example/"` finds the company that holds `veltha.example`:
+A Person or Organization valued field written by name follows the same rules.
+
+A domain is compared with each of the company's domains. So `Domain: "https://www.veltha.example/"` finds the company that holds `veltha.example`:
 
 ```
 company = write crm-[:Organization]-> { Name: "Veltha", Domain: "https://www.veltha.example/" }
@@ -369,7 +378,7 @@ After:
 write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: { city: "London", country: "United Kingdom" } }
 ```
 
-The checker sees a location field as `json`, so text passes `listen-fire check`. The run refuses it before it writes anything, with a message that names the five keys.
+The checker sees a location field as `json`, so text passes `listen-fire check`. The run refuses it before that write changes anything, with a message that names the five keys. Earlier writes of the run stand.
 
 ### Cleaning a name or a place before the write
 

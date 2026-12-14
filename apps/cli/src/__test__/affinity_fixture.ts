@@ -19,7 +19,18 @@ export interface Fake {
   stop(): Promise<void>;
 }
 
-export async function fakeAffinity(dir: string, options: { twinPersons?: boolean; opportunityList?: boolean; founderEmails?: string[] } = {}): Promise<Fake> {
+export interface FakeAffinityOptions {
+  twinPersons?: boolean;
+  opportunityList?: boolean;
+  founderEmails?: string[];
+  /** Further workspace records, after the seeded deal. */
+  organisations?: Array<{ name: string; domain?: string }>;
+  people?: Array<{ first: string; last: string; email?: string }>;
+  /** A person location field, `Based in`. */
+  personLocation?: boolean;
+}
+
+export async function fakeAffinity(dir: string, options: FakeAffinityOptions = {}): Promise<Fake> {
   const plan = join(dir, 'plan.json');
   const log = join(dir, 'requests.log');
   writeFileSync(

@@ -42,6 +42,7 @@ const FIELD = {
   diverse: 316,
   sourcing: 317,
   hq: 318,
+  basedIn: 319,
   linkedin: 320,
   ownership: 330,
   dealStage: 340,
@@ -88,6 +89,8 @@ const FIELDS = [
   // A location: the record Affinity takes for an address.
   field(FIELD.hq, 'HQ', 1, 5),
 ];
+/** A person's location, served only to a fake built with it. */
+const PERSON_LOCATION_FIELDS = [field(FIELD.basedIn, 'Based in', 0, 5)];
 const PORTFOLIO_FIELDS = [field(FIELD.ownership, `[${PORTFOLIO_LIST.name}] Ownership %`, 1, 6, { listId: PORTFOLIO_LIST.id })];
 const DEALS_FIELDS = [field(FIELD.dealStage, `[${DEALS_LIST.name}] Deal Stage`, 8, 6, { listId: DEALS_LIST.id })];
 
@@ -146,13 +149,18 @@ export class FakeAffinity {
   private readonly lists: { id: number; name: string; type: number }[];
   private readonly fields: ReturnType<typeof field>[];
 
-  constructor(options: { portfolio?: boolean; opportunityList?: boolean } = {}) {
+  constructor(options: { portfolio?: boolean; opportunityList?: boolean; personLocation?: boolean } = {}) {
     this.lists = [
       { id: LIST_ID, name: LIST_NAME, type: 1 },
       ...(options.portfolio ? [{ ...PORTFOLIO_LIST, type: 1 }] : []),
       ...(options.opportunityList ? [{ ...DEALS_LIST, type: 8 }] : []),
     ];
-    this.fields = [...FIELDS, ...(options.portfolio ? PORTFOLIO_FIELDS : []), ...(options.opportunityList ? DEALS_FIELDS : [])];
+    this.fields = [
+      ...FIELDS,
+      ...(options.portfolio ? PORTFOLIO_FIELDS : []),
+      ...(options.opportunityList ? DEALS_FIELDS : []),
+      ...(options.personLocation ? PERSON_LOCATION_FIELDS : []),
+    ];
   }
 
   /** How many search results Affinity puts on a page when the request names
