@@ -93,3 +93,18 @@ it('with no models door, declines and says why rather than reading as a consider
     await lonely.close();
   }
 });
+
+// The question exactly as `listen-fire run` sends it to a judge module, recorded
+// from the judge log of apps/cli/src/__test__/judge_answer.test.ts (a fuzzy
+// write of the company "Acme" whose search found two near names).
+const RECORDED_FROM_LISTEN_FIRE = JSON.parse(
+  '{"asserted":["o",[["Name","Acme"],["Domain","acme.example"]]],"candidates":["l",[["o",[["adapterType","companies"],["externalId","co-1"],["data",["o",[["Name","Acme Holdings"],["Domain","acme-holdings.example"]]]]]],["o",[["adapterType","companies"],["externalId","co-2"],["data",["o",[["Name","Acme Industries"],["Domain","acme.example"]]]]]]]],"recordType":"Company","constraints":["o",[["any",["l",[["o",[["all",["l",[["o",[["field","Name"],["fuzzy",true]]]]]]]]]]]]],"languageVersion":"0.17.0"}',
+) as Record<string, unknown>;
+
+it('reads the question as listen-fire sends it, and answers its pick', async () => {
+  const answer = await new SlotClient(served.address, {}).read('judge.arbitrate', RECORDED_FROM_LISTEN_FIRE, JudgeArbitrateAnswer);
+  expect(answer).toEqual({ index: 1, cost: [{ label: 'gemini/gemini-3.8-flash', microdollars: 45 }] });
+  const prompt = JSON.stringify(door.asked[0]?.body);
+  expect(prompt).toContain('Acme Holdings');
+  expect(prompt).toContain('Acme Industries');
+});
