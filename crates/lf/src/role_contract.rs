@@ -261,6 +261,23 @@ mod tests {
         }
     }
 
+    /// limiter=@lf/postgres (role-modules/limiter-postgres), as its folder and built file say.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn the_postgres_limiter_module_offers_the_limiter_contract_imports_the_connection_and_agrees_with_its_package() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/limiter-postgres");
+        let wasm = folder.join("limiter-postgres.wasm");
+        let bytes = std::fs::read(&wasm).unwrap_or_else(|e| panic!("{} is not built (node role-modules/limiter-postgres/build.mjs): {e}", wasm.display()));
+        let module = crate::publish_cmd::read_module_folder(&folder).unwrap();
+        assert_eq!((module.name.as_str(), module.role, module.written()), ("@lf/postgres", Some(Slot::Limiter), "limiter=@lf/postgres".to_string()));
+
+        let exports = module_component::exports_of(&bytes, None).unwrap();
+        assert_eq!(offered(&exports), Offered::Role { slot: Slot::Limiter, export: "lf:module/limiter@0.1.0".into() });
+        assert_eq!(module_component::capabilities_of(&bytes, None).unwrap(), module_component::Capabilities { state: false, connect: true });
+        let written = module.written();
+        assert_eq!(component_agrees(&bytes, Declaring { written: &written, role: module.role, declared: &module.capabilities }), Ok(()));
+    }
+
     #[test]
     fn this_release_runs_installed_modules_only_in_the_limiter_role() {
         assert_eq!(runs(Slot::Limiter).map(|c| c.call_deadline), Some(Duration::from_secs(30)));
