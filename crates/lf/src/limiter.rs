@@ -514,32 +514,24 @@ struct Refusal {
     now: i64,
 }
 
-/// A bucket as last reckoned, its key's hold, and the instant it is asked at.
-struct Reckon {
-    tokens: f64,
-    at: i64,
-    until: Option<i64>,
-    now: i64,
-}
-
-/// The tokens a bucket's refill starts from, and the instant it starts at.
-struct Reckoned {
-    base: f64,
-    since: i64,
-}
-
-/// Where a bucket's refill starts. After a vendor's hold that ended since the bucket's last
-/// grant, from the hold's end, holding at most one token: so the one retry the vendor invited
-/// goes at once and the rest at the steady rate, and a hold never creates a token. Otherwise from
-/// the last grant, as it stood. The same as the TypeScript limiter's `reckon`.
-fn reckon(Reckon { tokens, at, until, now }: Reckon) -> Reckoned {
+/// What a bucket holds when its key's hold has ended: at most one token, and what a steady
+/// refill since the hold's end has made, so the one retry the vendor invited goes at once and
+/// the rest at the steady rate. A minimum with what the bucket holds anyway, so a hold never
+/// creates a token. The same as the TypeScript limiter's `capAfterHold`.
+fn cap_after_hold(tokens: f64, rate_per_ms: f64, until: Option<i64>, now: i64) -> f64 {
     match until {
-        Some(until) if until > at && until <= now => Reckoned { base: tokens.min(1.0), since: until },
-        _ => Reckoned { base: tokens, since: at },
+        Some(until) if until <= now => tokens.min(1.0 + rate_per_ms * (now - until) as f64),
+        _ => tokens,
     }
 }
 
 // ── limiter=@builtin/memory ────────────────────────────────────────────────
+
+/// A hold is kept this long after it ends, then forgotten, so a process that sees many keys
+/// held over its life does not keep them all. The cap fades once a bucket has refilled from one
+/// token, which a week covers for every limit but a bucket nearly the size of `calls` refilling
+/// over days; a bucket's size is not known where holds are kept, so a fixed time stands in.
+pub const FORGET_HOLD_MS: i64 = 7 * 86_400_000;
 
 /// How soon a call refused for concurrency asks again, if no release wakes
 /// it first (a permit lapsing frees a slot with no release).
@@ -635,7 +627,8 @@ impl MemoryLimiter {
         state.lapse_permits(now);
         let mut earliest: Option<f64> = None;
         let mut later = |at: f64| earliest = Some(earliest.map_or(at, |e| e.max(at)));
-        // Kept after it ends: the next acquire reckons each bucket from the hold's end (`reckon`).
+        state.throttles.retain(|_, until| until.saturating_add(FORGET_HOLD_MS) > now);
+        // Kept after it ends, until forgotten: the next acquire caps each bucket (`cap_after_hold`).
         let until = state.throttles.get(&request.key).copied();
         if let Some(until) = until.filter(|until| *until > now) {
             later(until as f64);
@@ -647,8 +640,8 @@ impl MemoryLimiter {
             if let Some(rate) = &limit.rate {
                 let sized = bucket_of(rate);
                 let at = bucket.at.max(now);
-                let Reckoned { base, since } = reckon(Reckon { tokens: bucket.tokens.unwrap_or(sized.bucket), at: bucket.at, until, now });
-                let tokens = sized.bucket.min(base + sized.rate_per_ms * (now - since).max(0) as f64);
+                let refilled = sized.bucket.min(bucket.tokens.unwrap_or(sized.bucket) + sized.rate_per_ms * (now - bucket.at).max(0) as f64);
+                let tokens = cap_after_hold(refilled, sized.rate_per_ms, until, now);
                 // A call costing more than the bucket waits for a full one, and empties it.
                 let need = (request.cost as f64).min(sized.bucket);
                 if tokens < need {
@@ -1019,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_set_while_the_bucket_is_empty_grants_nothing_at_its_end_until_the_refill_makes_a_token() {
+    fn a_hold_set_while_the_bucket_is_nearly_empty_still_lets_one_call_through_at_its_end_for_the_bucket_refilled_meanwhile() {
         let limiter = unspread();
         // 20 per 6 s: a bucket of 4.75; four calls leave 0.75, and a token refills every 421.05 ms.
         let rate = ask(Ask { rate: Some(per(20, 6_000)), ..CALL });
@@ -1028,10 +1021,99 @@ mod tests {
         }
         limiter.throttle("caller", 3_000).unwrap();
         assert_eq!(limiter.acquire_at(&rate, 1_000), Grant::Refused { retry_at_ms: 3_000 });
-        // At the hold's end the bucket holds the 0.75 it had; the last quarter refills from then: 105.3 ms.
-        assert_eq!(limiter.acquire_at(&rate, 3_000), Grant::Refused { retry_at_ms: 3_106 });
-        assert!(granted(&limiter.acquire_at(&rate, 3_106)));
-        assert_eq!(limiter.acquire_at(&rate, 3_106), Grant::Refused { retry_at_ms: 3_527 });
+        // At the hold's end the bucket has refilled to 4.75, and the hold caps it at 1 + 0.
+        assert!(granted(&limiter.acquire_at(&rate, 3_000)));
+        assert_eq!(limiter.acquire_at(&rate, 3_000), Grant::Refused { retry_at_ms: 3_422 });
+    }
+
+    #[test]
+    fn an_idle_full_bucket_and_then_a_short_hold_grants_one_call_at_the_holds_end_not_zero() {
+        let limiter = unspread();
+        // "10 a second": a bucket of 2.375, 7.125 refilled a second. Two calls leave 0.375, then ten idle seconds.
+        let rate = ask(Ask { rate: Some(per(10, 1_000)), ..CALL });
+        for _ in 0..2 {
+            assert!(granted(&limiter.acquire_at(&rate, 0)));
+        }
+        limiter.throttle("caller", 10_050).unwrap();
+        assert_eq!(limiter.acquire_at(&rate, 10_000), Grant::Refused { retry_at_ms: 10_050 });
+        assert!(granted(&limiter.acquire_at(&rate, 10_050)));
+        // One token, and 7.125 a second from then: the next one is 140.35 ms on.
+        assert_eq!(limiter.acquire_at(&rate, 10_050), Grant::Refused { retry_at_ms: 10_191 });
+    }
+
+    #[test]
+    fn holds_every_100_ms_for_3_s_on_10_a_second_with_no_grant_between_leave_a_grant_possible_at_the_end() {
+        let limiter = unspread();
+        let rate = ask(Ask { rate: Some(per(10, 1_000)), ..CALL });
+        for _ in 0..2 {
+            assert!(granted(&limiter.acquire_at(&rate, 0)));
+        }
+        for at in (0..3_000).step_by(100) {
+            limiter.throttle("caller", at + 100).unwrap();
+            assert_eq!(limiter.acquire_at(&rate, at), Grant::Refused { retry_at_ms: at + 100 });
+        }
+        assert!(granted(&limiter.acquire_at(&rate, 3_000)));
+        assert!(!granted(&limiter.acquire_at(&rate, 3_000)));
+    }
+
+    #[test]
+    fn a_shared_bucket_after_as_hold_ends_and_b_is_granted_once_a_asks_as_fast_as_it_can_and_gets_one_plus_the_refill_not_the_bucket() {
+        let limiter = unspread();
+        // One bucket of "900 a minute" (213.75, 10.6875 a second) named by two callers.
+        let named = |key: &str| Acquire { key: key.into(), ..ask(Ask { rate: Some(per(900, 60_000)), ..CALL }) };
+        for _ in 0..50 {
+            assert!(granted(&limiter.acquire_at(&named("B"), 0)));
+        }
+        limiter.throttle("A", 60_000).unwrap();
+        assert!(granted(&limiter.acquire_at(&named("B"), 60_000)));
+        let a = named("A");
+        let grants = greedy(Greedy { limiter: &limiter, request: &a, from: 60_000, to: 120_000, callers: 8 });
+        assert_eq!(grants.first(), Some(&60_000));
+        assert_eq!(grants.iter().filter(|at| **at < 61_000).count(), 11);
+        assert_eq!(grants.len(), 642);
+    }
+
+    #[test]
+    fn a_hold_never_raises_the_tokens_a_bucket_holds_the_answer_at_its_end_is_the_one_it_would_give_with_no_hold() {
+        let held = unspread();
+        let free = unspread();
+        // 20 per 6 s: four calls leave 0.75; at 100 ms the bucket holds 0.9875, short of a token.
+        let rate = ask(Ask { rate: Some(per(20, 6_000)), ..CALL });
+        for limiter in [&held, &free] {
+            for _ in 0..4 {
+                assert!(granted(&limiter.acquire_at(&rate, 0)));
+            }
+        }
+        held.throttle("caller", 100).unwrap();
+        assert_eq!(held.acquire_at(&rate, 100), Grant::Refused { retry_at_ms: 106 });
+        assert_eq!(free.acquire_at(&rate, 100), Grant::Refused { retry_at_ms: 106 });
+    }
+
+    #[test]
+    fn a_hold_long_past_changes_nothing_the_bucket_is_whole_again_pins_the_bound_only_and_passes_without_the_cap() {
+        let limiter = unspread();
+        let request = ask(Ask { rate: Some(per(900, 60_000)), ..CALL });
+        limiter.throttle("caller", 0).unwrap();
+        let mut grants = 0;
+        while granted(&limiter.acquire_at(&request, 60_000)) {
+            grants += 1;
+        }
+        assert_eq!(grants, 213);
+    }
+
+    #[test]
+    fn a_hold_is_forgotten_a_week_after_it_ends_and_not_before() {
+        let limiter = unspread();
+        let request = ask(Ask { rate: Some(per(900, 60_000)), ..CALL });
+        limiter.throttle("caller", 1_000).unwrap();
+        limiter.throttle("other", 2_000).unwrap();
+        let kept = || limiter.state.lock().unwrap().throttles.len();
+        limiter.acquire_at(&request, 1_000 + FORGET_HOLD_MS - 1);
+        assert_eq!(kept(), 2);
+        limiter.acquire_at(&request, 1_000 + FORGET_HOLD_MS);
+        assert_eq!(kept(), 1);
+        limiter.acquire_at(&request, 2_000 + FORGET_HOLD_MS);
+        assert_eq!(kept(), 0);
     }
 
     /// Callers asking as fast as each refusal allows, from `from` until `to`: the instants granted.
@@ -1077,7 +1159,7 @@ mod tests {
     }
 
     #[test]
-    fn many_short_holds_in_a_row_never_raise_the_total_over_any_windows_bound() {
+    fn many_short_holds_in_a_row_never_raise_the_total_over_any_windows_bound_pins_the_bound_only_and_passes_without_the_cap() {
         for random in [0.0, 0.5] {
             let limiter = MemoryLimiter::with_random(move || random);
             // "10 per 2 s": a bucket of 2.375, refilled 7.125 every 2 s; no 2 s may pass 9.
@@ -1111,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_on_a_key_with_only_a_concurrency_part_changes_nothing_at_its_end() {
+    fn a_hold_on_a_key_with_only_a_concurrency_part_changes_nothing_at_its_end_pins_that_only_and_passes_without_the_cap() {
         let limiter = unspread();
         let request = ask(Ask { concurrent: Some(2), ..CALL });
         limiter.throttle("caller", 1_000).unwrap();
