@@ -153,6 +153,25 @@ export const modelsSlotCases: SlotConformanceCase[] = [
     },
   },
   {
+    name: 'models: blocks beside the user message, and a continuation ceiling, are accepted',
+    async run(client) {
+      const answer = await client.read(
+        'models.call',
+        {
+          label: 'conformance.blocks',
+          system: 'Answer briefly.',
+          userMessage: 'Say hello.',
+          blocks: [{ text: 'Say ', cacheBreakpoint: true }, { text: 'hello.' }],
+          maxContinuations: 1,
+          model: 'sonnet',
+        },
+        ModelsCallAnswer,
+      );
+      assert.ok(answer.text.length > 0, 'the answer carries text');
+      assert.ok(answer.truncated !== true, 'a short answer is not reported truncated');
+    },
+  },
+  {
     name: 'models: a schema asks for the reply as data',
     async run(client) {
       const schema = { type: 'object', properties: { greeting: { type: 'string' } }, required: ['greeting'] };

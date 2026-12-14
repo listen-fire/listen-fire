@@ -119,10 +119,15 @@ impl ModelsModule {
 pub struct ModelCall<'a> {
     pub label: &'a str,
     pub system: &'a str,
+    /// The user message as one text, always sent: a module that reads no
+    /// blocks is answered as before.
     pub user_message: String,
+    /// The same message in pieces, when the prompt has them.
+    pub blocks: Option<&'a [crate::anthropic::UserBlock]>,
     pub model: &'a str,
     pub effort: Option<&'a str>,
-    pub max_tokens: Option<u64>,
+    pub max_tokens: u64,
+    pub max_continuations: u32,
     /// The run the call is made for, when it is made inside one.
     pub run_id: Option<&'a str>,
 }
@@ -133,6 +138,10 @@ pub struct ModelAnswer {
     pub text: String,
     pub cost: Vec<(String, i64)>,
     pub usage: crate::models::TokenCounts,
+    /// Still cut off after the module's own continuations.
+    pub truncated: bool,
+    pub continuations: u32,
+    pub effort_stepped_down: Option<(String, String)>,
 }
 
 /// One `models.call`.
@@ -146,8 +155,20 @@ pub async fn call_model(client: &SlotClient, call: &ModelCall<'_>) -> Result<Mod
     if let Some(effort) = call.effort {
         params.insert("effort".into(), Js::str(effort));
     }
-    if let Some(max_tokens) = call.max_tokens {
-        params.insert("maxTokens".into(), Js::Num(max_tokens.into()));
+    params.insert("maxTokens".into(), Js::Num(call.max_tokens.into()));
+    params.insert("maxContinuations".into(), Js::Num(call.max_continuations.into()));
+    if let Some(blocks) = call.blocks {
+        let blocks = blocks
+            .iter()
+            .map(|block| {
+                let mut piece = obj! { "text" => Js::str(&block.text) };
+                if block.cache_breakpoint {
+                    piece.insert("cacheBreakpoint".into(), Js::Bool(true));
+                }
+                Js::Obj(piece)
+            })
+            .collect();
+        params.insert("blocks".into(), Js::Arr(blocks));
     }
     if let Some(run_id) = call.run_id {
         params.insert("runId".into(), Js::str(run_id));
@@ -157,7 +178,19 @@ pub async fn call_model(client: &SlotClient, call: &ModelCall<'_>) -> Result<Mod
     let text = answer.get("text").and_then(Js::as_str).ok_or_else(shape)?;
     // Required, so a run's usage counts a third-party model as the built-in one.
     let usage = answer.get("usage").and_then(usage_of).ok_or_else(shape)?;
-    Ok(ModelAnswer { text: text.to_string(), cost: cost_lines(answer.get("cost")), usage })
+    let continuations = match answer.get("continuations") {
+        Some(Js::Num(n)) => n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+        _ => 0,
+    };
+    let effort_stepped_down = answer.get("effortSteppedDown").and_then(|step| Some((step.get("from")?.as_str()?.to_string(), step.get("to")?.as_str()?.to_string())));
+    Ok(ModelAnswer {
+        text: text.to_string(),
+        cost: cost_lines(answer.get("cost")),
+        usage,
+        truncated: answer.get("truncated") == Some(&Js::Bool(true)),
+        continuations,
+        effort_stepped_down,
+    })
 }
 
 /// `{ inputTokens, outputTokens, cacheReadTokens?, cacheCreationTokens? }`.

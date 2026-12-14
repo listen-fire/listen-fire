@@ -28,7 +28,7 @@ import {
   refuseUnsupportedParkStateVersion,
   tenantIdOf,
 } from '../index';
-import { ModelsCallRequest } from '../slots';
+import { ModelsCallAnswer, ModelsCallRequest } from '../slots';
 import { CALLBACK_BODY_RETIRED, HOST_RECORDING_VERSION, hostRecordingSchema } from '../conformance';
 
 describe('the tenant id', () => {
@@ -316,6 +316,38 @@ describe('the host model request', () => {
 
   it('refuses a run id that is not a string', () => {
     expect(HostModelRequest.safeParse({ ...request, runId: 7 }).success).toBe(false);
+  });
+});
+
+describe('the models slot widened (optional fields inside adapter protocol 2)', () => {
+  const request = { label: 'x', system: 's', userMessage: 'u' };
+  const answer = { text: 't', cost: [], usage: { inputTokens: 1, outputTokens: 1 } };
+
+  it('reads a request that sends none of the new fields exactly as before', () => {
+    expect(ModelsCallRequest.parse(request)).toEqual(request);
+    expect(ModelsCallAnswer.parse(answer)).toEqual(answer);
+  });
+
+  it('carries blocks with their cache breakpoints, and a ceiling on continuations', () => {
+    const blocks = [{ text: 'a', cacheBreakpoint: true }, { text: 'b' }];
+    expect(ModelsCallRequest.parse({ ...request, blocks, maxContinuations: 5, maxTokens: 8000 })).toEqual({ ...request, blocks, maxContinuations: 5, maxTokens: 8000 });
+  });
+
+  it('accepts blocks in place of userMessage, and refuses a request with neither', () => {
+    const { userMessage: _, ...without } = request;
+    expect(ModelsCallRequest.safeParse({ ...without, blocks: [{ text: 'a' }] }).success).toBe(true);
+    expect(ModelsCallRequest.safeParse(without).success).toBe(false);
+  });
+
+  it('refuses a continuation count that is not a whole number of zero or more', () => {
+    expect(ModelsCallRequest.safeParse({ ...request, maxContinuations: -1 }).success).toBe(false);
+    expect(ModelsCallRequest.safeParse({ ...request, maxContinuations: 1.5 }).success).toBe(false);
+  });
+
+  it('carries what the answer reports: truncation, continuations, a lowered effort', () => {
+    const reported = { ...answer, truncated: true, continuations: 2, effortSteppedDown: { from: 'xhigh', to: 'high' } };
+    expect(ModelsCallAnswer.parse(reported)).toEqual(reported);
+    expect(ModelsCallAnswer.safeParse({ ...answer, effortSteppedDown: { from: 'xhigh' } }).success).toBe(false);
   });
 });
 

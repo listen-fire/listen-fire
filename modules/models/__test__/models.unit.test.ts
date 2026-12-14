@@ -63,6 +63,14 @@ describe('gemini', () => {
     expect(answer.usage).toMatchObject({ inputTokens: 10, outputTokens: 4 });
   });
 
+  it('reads a request that carries blocks in place of its user message, and answers one that sends none of the widened fields as before', async () => {
+    const { userMessage: _, ...noMessage } = ask;
+    const blocks = await client().read('models.call', { ...noMessage, blocks: [{ text: 'Say ', cacheBreakpoint: true }, { text: 'hello.' }], maxContinuations: 1, model: 'sonnet' }, ModelsCallAnswer);
+    const plain = await client().read('models.call', { ...ask, model: 'sonnet' }, ModelsCallAnswer);
+    expect(blocks).toEqual(plain);
+    expect(plain.truncated).toBeUndefined();
+  });
+
   it('routes a name the install maps elsewhere, as the platform map does, and prices it at that model', async () => {
     const answer = await client({ model_map: '{"claude-opus-5": "gemini/gemini-3.1-pro-preview"}' }).read('models.call', { ...ask, model: 'opus5' }, ModelsCallAnswer);
     expect(api.received[0]?.path).toMatch(/\/models\/gemini-3\.1-pro-preview:/);

@@ -177,12 +177,13 @@ export async function callModel(install: ModelsInstall, request: ModelsCallReque
     recordUsage: async (usage) => void spent.push(usage),
     logFields: () => ({ module: 'models', vendor: install.vendor }),
   });
+  const userMessage = request.userMessage ?? (request.blocks ?? []).map((block) => block.text).join('');
   const maxTokens = request.maxTokens ?? DEFAULT_MAX_TOKENS;
   const answer = async (): Promise<{ text: string; data?: unknown }> => {
     if (request.schema !== undefined) {
       const data = await client.anthropicChatStructured({
         system: request.system,
-        userMessage: request.userMessage,
+        userMessage,
         model,
         maxTokens,
         label: request.label,
@@ -194,7 +195,7 @@ export async function callModel(install: ModelsInstall, request: ModelsCallReque
     }
     const reply = await client.anthropicChatDetailed({
       system: request.system,
-      userMessage: request.userMessage,
+      userMessage,
       model,
       maxTokens,
       label: request.label,

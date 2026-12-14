@@ -285,10 +285,7 @@ async fn answer(request: &ModelRequest, credentials: &Credentials, meter: &Meter
     }
     let key = models::provider_key(credentials).map_err(ChatError::Failed)?;
     let provider = Provider::new(key);
-    // The caller's own ceiling wins where it named one.
-    let max_tokens = request.max_tokens.unwrap_or_else(|| {
-        if request.output_budget { extraction_max_tokens(&request.system, &request.user) } else { EXTRACTION_MAX_TOKENS }
-    });
+    let max_tokens = output_ceiling(request);
     let options = ChatOptions {
         system: request.system.clone(),
         user: match &request.user {
@@ -300,7 +297,7 @@ async fn answer(request: &ModelRequest, credentials: &Credentials, meter: &Meter
         model: request.wire_model.to_string(),
         max_tokens,
         effort: request.effort.clone(),
-        max_continuations: if request.output_budget { EXTRACTION_MAX_CONTINUATIONS } else { MAX_CHAT_CONTINUATIONS },
+        max_continuations: max_continuations(request),
     };
     let reply = provider.chat_detailed(&options, &|| meter.open()).await;
     // Charged as the call returns, truncated or not: the tokens were spent.
@@ -311,12 +308,7 @@ async fn answer(request: &ModelRequest, credentials: &Credentials, meter: &Meter
     // A truncated body still parses and the damage would land as silently
     // nulled fields: fail loudly instead.
     if reply.truncated {
-        return Err(ChatError::Failed(format!(
-            "Extraction '{}' produced no complete answer: {} (EXTRACTION_OUTPUT_BUDGET {}).",
-            request.label,
-            describe_truncation(&reply, max_tokens),
-            if request.output_budget { "on" } else { "off" }
-        )));
+        return Err(truncation_failure(request, &describe_truncation(&reply, max_tokens)));
     }
     let mut out = Obj::new();
     out.insert("parsedJson".into(), parse_json_reply(&reply.text));
@@ -360,19 +352,26 @@ async fn answer_by_module(models: &crate::remote_slots::ModelsModule, request: &
         UserMessage::Text(text) => text.clone(),
         UserMessage::Blocks(blocks) => blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(""),
     };
+    let ceiling = output_ceiling(request);
     let call = crate::remote_slots::ModelCall {
         label: &request.label,
         system: &request.system,
         user_message,
+        blocks: match &request.user {
+            UserMessage::Text(_) => None,
+            UserMessage::Blocks(blocks) => Some(blocks.as_slice()),
+        },
         model: request.wire_model,
         effort: request.effort.as_deref(),
-        max_tokens: request.max_tokens,
+        max_tokens: ceiling,
+        max_continuations: max_continuations(request),
         run_id: request.run_id.as_deref(),
     };
     let answered = crate::remote_slots::call_model(module, &call).await.map_err(ChatError::Failed)?;
     let spent = answered.usage;
     let tokens = spent.input + spent.output + spent.cache_read + spent.cache_creation;
     let charged: i64 = answered.cost.iter().map(|(_, microdollars)| microdollars).sum();
+    let (truncated, continuations, stepped_down) = (answered.truncated, answered.continuations, answered.effort_stepped_down.clone());
     // Refused rather than let through with a warning: a call the cap counts
     // as free is a cap that no longer holds, and a module that prices
     // nothing would otherwise be found out on the vendor's bill.
@@ -385,9 +384,20 @@ async fn answer_by_module(models: &crate::remote_slots::ModelsModule, request: &
     for (label, microdollars) in answered.cost {
         meter.charge(label, microdollars);
     }
+    // Charged first, as the built in client's is: the tokens were spent.
+    if truncated {
+        let spent = format!("{continuations} continuation{}", if continuations == 1 { "" } else { "s" });
+        return Err(truncation_failure(request, &format!("the model hit the {ceiling}-token output ceiling and was still truncated after {spent}")));
+    }
     let mut out = Obj::new();
     out.insert("parsedJson".into(), parse_json_reply(&answered.text));
     out.insert("rawText".into(), Js::Str(answered.text));
+    if let Some((from, to)) = &stepped_down {
+        out.insert("effortSteppedDown".into(), Js::Obj(obj! { "from" => Js::str(from), "to" => Js::str(to) }));
+    }
+    if continuations > 0 {
+        out.insert("continuations".into(), Js::Num(continuations.into()));
+    }
     if request.reports_usage {
         let usage = answered.usage;
         out.insert(
@@ -420,6 +430,23 @@ fn charge_to_run(meter: &Meter, wire_model: &str, usage: TokenCounts) {
         Some(microdollars) => meter.charge(format!("model:{wire_model}"), microdollars),
         None => models::warn_unpriced_once(&key),
     }
+}
+
+/// The caller's own ceiling where it named one, else the extraction's.
+fn output_ceiling(request: &ModelRequest) -> u64 {
+    request.max_tokens.unwrap_or_else(|| if request.output_budget { extraction_max_tokens(&request.system, &request.user) } else { EXTRACTION_MAX_TOKENS })
+}
+
+fn max_continuations(request: &ModelRequest) -> u32 {
+    if request.output_budget { EXTRACTION_MAX_CONTINUATIONS } else { MAX_CHAT_CONTINUATIONS }
+}
+
+fn truncation_failure(request: &ModelRequest, description: &str) -> ChatError {
+    ChatError::Failed(format!(
+        "Extraction '{}' produced no complete answer: {description} (EXTRACTION_OUTPUT_BUDGET {}).",
+        request.label,
+        if request.output_budget { "on" } else { "off" }
+    ))
 }
 
 /// `describeTruncation`.
@@ -789,6 +816,110 @@ mod tests {
                 let seen = seen.lock().unwrap();
                 assert_eq!(seen[0].get("runId").and_then(Js::as_str), Some("run_42"));
                 assert!(seen[1].get("runId").is_none(), "a call outside a run names none: {}", seen[1].to_json());
+            })
+            .await;
+    }
+
+    fn answered_with(extra: &str) -> Js {
+        Js::parse(format!(r#"{{"text":"hi","cost":[{{"label":"acme/small","microdollars":10}}],"usage":{{"inputTokens":12,"outputTokens":7}},{extra}}}"#).as_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_models_module_is_sent_the_prompts_blocks_whole_with_their_breakpoints() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, _, seen) = models_module_seeing(answered(10), None).await;
+                let mut request = module_request("");
+                request.user = UserMessage::Blocks(vec![
+                    UserBlock { text: "stable ".into(), cache_breakpoint: true },
+                    UserBlock { text: "varying".into(), cache_breakpoint: false },
+                ]);
+                answer_by_module(&module, &request, &Meter::new(None)).await.ok().unwrap();
+                let sent = seen.lock().unwrap()[0].clone();
+                assert_eq!(sent.get("blocks").unwrap().to_json(), r#"[{"text":"stable ","cacheBreakpoint":true},{"text":"varying"}]"#);
+                // A module that reads no blocks still has the prompt, as before.
+                assert_eq!(sent.get("userMessage").and_then(Js::as_str), Some("stable varying"));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_text_prompt_is_sent_as_text_only() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, _, seen) = models_module_seeing(answered(10), None).await;
+                answer_by_module(&module, &module_request("u"), &Meter::new(None)).await.ok().unwrap();
+                let sent = seen.lock().unwrap()[0].clone();
+                assert!(sent.get("blocks").is_none(), "{}", sent.to_json());
+                assert_eq!(sent.get("userMessage").and_then(Js::as_str), Some("u"));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_models_module_is_always_sent_the_extraction_ceiling_and_its_continuations() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, _, seen) = models_module_seeing(answered(10), None).await;
+                let meter = Meter::new(None);
+                let mut on = module_request("u");
+                on.output_budget = true;
+                let mut named = module_request("u");
+                named.max_tokens = Some(50);
+                for request in [&module_request("u"), &on, &named] {
+                    answer_by_module(&module, request, &meter).await.ok().unwrap();
+                }
+                let seen = seen.lock().unwrap();
+                let sent = |i: usize, key: &str| seen[i].get(key).and_then(|n| if let Js::Num(n) = n { n.as_u64() } else { None });
+                assert_eq!((sent(0, "maxTokens"), sent(0, "maxContinuations")), (Some(EXTRACTION_MAX_TOKENS), Some(u64::from(MAX_CHAT_CONTINUATIONS))), "guard off");
+                assert_eq!((sent(1, "maxTokens"), sent(1, "maxContinuations")), (Some(extraction_max_tokens("", &on.user)), Some(1)), "guard on");
+                assert_eq!(sent(1, "maxTokens"), Some(EXTRACTION_MIN_TOKENS));
+                assert_eq!(sent(2, "maxTokens"), Some(50), "the caller's own ceiling wins");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_truncated_module_answer_fails_the_call_as_the_built_in_client_does() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, _) = models_module(answered_with(r#""truncated":true,"continuations":1"#), None).await;
+                let mut on = module_request("u");
+                on.output_budget = true;
+                let Err(ChatError::Failed(message)) = answer_by_module(&module, &on, &Meter::new(None)).await else { panic!("expected a failure") };
+                assert_eq!(message, "Extraction 'test' produced no complete answer: the model hit the 8000-token output ceiling and was still truncated after 1 continuation (EXTRACTION_OUTPUT_BUDGET on).");
+                let (module, _) = models_module(answered_with(r#""truncated":true"#), None).await;
+                let meter = Meter::new(None);
+                let Err(ChatError::Failed(message)) = answer_by_module(&module, &module_request("u"), &meter).await else { panic!("expected a failure") };
+                assert!(message.ends_with("(EXTRACTION_OUTPUT_BUDGET off)."), "{message}");
+                // The tokens were spent, so the run is charged all the same.
+                assert_eq!(meter.spent.get(), 10);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn continuations_and_a_lowered_effort_the_module_reports_are_passed_on() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, _) = models_module(answered_with(r#""continuations":2,"effortSteppedDown":{"from":"xhigh","to":"high"}"#), None).await;
+                let out = answer_by_module(&module, &module_request("u"), &Meter::new(None)).await.ok().unwrap();
+                assert_eq!(out.get("continuations"), Some(&Js::Num(2.into())));
+                assert_eq!(out.get("effortSteppedDown").unwrap().to_json(), r#"{"from":"xhigh","to":"high"}"#);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_module_that_reports_none_of_the_widened_fields_is_answered_as_before() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, _) = models_module(answered(10), None).await;
+                let meter = Meter::new(None);
+                let out = answer_by_module(&module, &module_request("u"), &meter).await.ok().unwrap();
+                assert!(out.get("continuations").is_none() && out.get("effortSteppedDown").is_none());
+                assert_eq!(out.get("rawText"), Some(&Js::str("hi")));
+                assert_eq!(meter.spent.get(), 10);
             })
             .await;
     }
