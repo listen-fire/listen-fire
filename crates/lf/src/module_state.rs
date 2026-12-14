@@ -683,20 +683,32 @@ mod pg {
         fn sum(&self, sql: &str, params: &Params<'_>) -> Result<i64, String> {
             Ok(self.query(sql, params)?.first().map_or(0, |row| row.get(0)))
         }
+
+        /// A delete of the states whose usage rows it locked first, in one order every delete takes, so
+        /// each writer of them has committed or waits for it. One statement, so one snapshot: a state
+        /// whose first write commits meanwhile is left whole, its row and its keys, for a later delete.
+        /// In two, the first write could commit between them and keep a row counting a key the second took.
+        fn deleted(&self, sql: &str, params: &Params<'_>) -> Result<Deleted, String> {
+            let rows = self.query(sql, params)?;
+            let row = rows.first().ok_or("the module state store returned no count from its delete")?;
+            let count = |n: i64| u64::try_from(n).map_err(|_| format!("the module state store counted {n} deleted rows"));
+            Ok(Deleted { keys: count(row.get(0))?, states: count(row.get(1))? })
+        }
     }
 
     impl Rows for PgRows<'_> {
         fn usage(&self, at: &StateAt) -> Result<Usage, String> {
-            // The row exists before it is locked, so two first writes of one state take turns.
-            self.execute(
-                "insert into lf.module_state_usage (team_id, state_id, module, keys, bytes, next_place) values ($1::text::uuid, $2::text, $3::text, 0, 0, 1) on conflict do nothing",
-                &[&self.tenant, &at.state_id, &at.module],
-            )?;
+            // One statement that locks the row whether it makes it or finds it, and waits out a delete
+            // under way: made first and locked after, a row a delete takes between the two is no
+            // longer locked, and a second writer makes a fresh one beside this writer's count.
             let rows = self.query(
-                "select keys, bytes, next_place from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text for update",
+                "insert into lf.module_state_usage as u (team_id, state_id, module, keys, bytes, next_place) values ($1::text::uuid, $2::text, $3::text, 0, 0, 1)
+                 on conflict (team_id, state_id, module) do update set next_place = u.next_place
+                 returning u.keys, u.bytes, u.next_place",
                 &[&self.tenant, &at.state_id, &at.module],
             )?;
-            Ok(rows.first().map_or(Usage::EMPTY, |row| Usage { keys: row.get(0), bytes: row.get(1), next_place: row.get(2) }))
+            let row = rows.first().ok_or("the module state store returned no usage row from its upsert")?;
+            Ok(Usage { keys: row.get(0), bytes: row.get(1), next_place: row.get(2) })
         }
 
         fn save_usage(&self, at: &StateAt, usage: &Usage) -> Result<(), String> {
@@ -772,16 +784,37 @@ mod pg {
         }
 
         fn delete_state(&self, state_id: &str) -> Result<Deleted, String> {
-            // The usage row first, as a writer takes it: the other order could deadlock with one.
-            let states = self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
-            let keys = self.execute("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text", &[&self.tenant, &state_id])?;
-            Ok(Deleted { keys, states })
+            let locked = self.query(
+                "select module from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text order by state_id, module for update",
+                &[&self.tenant, &state_id],
+            )?;
+            let modules: Vec<String> = locked.iter().map(|row| row.get(0)).collect();
+            self.deleted(
+                "with gone_keys as (
+                   delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = any($3::text[]) returning 1
+                 ), gone_states as (
+                   delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = any($3::text[]) returning 1
+                 )
+                 select (select count(*) from gone_keys)::int8, (select count(*) from gone_states)::int8",
+                &[&self.tenant, &state_id, &modules],
+            )
         }
 
         fn delete_module(&self, module: &str) -> Result<Deleted, String> {
-            let states = self.execute("delete from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])?;
-            let keys = self.execute("delete from lf.module_state where team_id = $1::text::uuid and module = $2::text", &[&self.tenant, &module])?;
-            Ok(Deleted { keys, states })
+            let locked = self.query(
+                "select state_id from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text order by state_id, module for update",
+                &[&self.tenant, &module],
+            )?;
+            let state_ids: Vec<String> = locked.iter().map(|row| row.get(0)).collect();
+            self.deleted(
+                "with gone_keys as (
+                   delete from lf.module_state where team_id = $1::text::uuid and module = $2::text and state_id = any($3::text[]) returning 1
+                 ), gone_states as (
+                   delete from lf.module_state_usage where team_id = $1::text::uuid and module = $2::text and state_id = any($3::text[]) returning 1
+                 )
+                 select (select count(*) from gone_keys)::int8, (select count(*) from gone_states)::int8",
+                &[&self.tenant, &module, &state_ids],
+            )
         }
     }
 }
@@ -1232,6 +1265,213 @@ mod tests {
                 assert_eq!(usage, recount, "round {round}");
                 assert_eq!(recount, (0, 0), "round {round}");
             }
+        });
+    }
+
+    /// Each round a state's id is deleted while two writers write it: one
+    /// module of it already has a usage row, the other is written for the
+    /// first time, and the writers take the two in opposite orders.
+    fn race_deletes_against_writes(stores: &[ModuleStateStore; 3], drift: impl Fn() -> Vec<String>) {
+        let barrier = std::sync::Barrier::new(3);
+        for round in 0..300 {
+            let state_id = crate::store::uuid();
+            let (held, fresh) = (at(&state_id, "@acme/held"), at(&state_id, "@acme/fresh"));
+            stores[0].set(&held, "before", "1").unwrap();
+            std::thread::scope(|scope| {
+                let (held, fresh, barrier, state_id) = (&held, &fresh, &barrier, &state_id);
+                scope.spawn(move || {
+                    barrier.wait();
+                    stores[0].delete_state(state_id).unwrap();
+                });
+                for (writer, order) in [(1, [held, fresh]), (2, [fresh, held])] {
+                    scope.spawn(move || {
+                        // Different sizes, so a key counted twice shows in the bytes too.
+                        let value = format!("\"{}\"", "x".repeat(10 + writer * 7));
+                        barrier.wait();
+                        for place in order {
+                            stores[writer].set(place, &format!("by-{writer}"), &value).unwrap();
+                        }
+                    });
+                }
+            });
+            assert_eq!(drift(), Vec::<String>::new(), "round {round}");
+        }
+    }
+
+    /// Every way a tenant's usage rows can disagree with its keys: a row
+    /// whose counts are not its keys' (keys with no usage row included), two
+    /// keys of a state at one place, a key at or past its state's next place.
+    const DRIFT: [&str; 3] = [
+        "select 'counts ' || coalesce(u.state_id, s.state_id) || ' ' || coalesce(u.module, s.module) from
+           (select * from {usage} where team_id = {tenant}) u
+           full join (select state_id, module, count(*) as keys, sum({bytes}(key) + {bytes}(value)) as bytes from {keys} where team_id = {tenant} group by state_id, module) s
+           on u.state_id = s.state_id and u.module = s.module
+         where coalesce(u.keys, 0) <> coalesce(s.keys, 0) or coalesce(u.bytes, 0) <> coalesce(s.bytes, 0)",
+        "select 'place ' || state_id || ' ' || module || ' ' || place from {keys} where team_id = {tenant} group by state_id, module, place having count(*) > 1",
+        "select 'next place ' || s.state_id || ' ' || s.module || ' ' || s.key from {keys} s join {usage} u
+           on u.team_id = s.team_id and u.state_id = s.state_id and u.module = s.module
+         where s.team_id = {tenant} and s.place >= u.next_place",
+    ];
+
+    /// How one database spells what `DRIFT` reads.
+    struct Spelling<'a> {
+        usage: &'a str,
+        keys: &'a str,
+        tenant: &'a str,
+        /// The function that counts a text's UTF-8 bytes.
+        bytes: &'a str,
+    }
+
+    fn drift_sql(spelling: Spelling<'_>) -> impl Iterator<Item = String> {
+        DRIFT
+            .map(|sql| sql.replace("{usage}", spelling.usage).replace("{keys}", spelling.keys).replace("{tenant}", spelling.tenant).replace("{bytes}", spelling.bytes))
+            .into_iter()
+    }
+
+    #[test]
+    fn a_state_deleted_while_it_is_written_in_sqlite_keeps_its_usage_rows_true() {
+        let spec = temp_spec();
+        let stores = [(); 3].map(|()| ModuleStateStore::open(&spec).unwrap());
+        let StoreSpec::Sqlite(path) = &spec else { unreachable!() };
+        let db = Connection::open(path).unwrap();
+        race_deletes_against_writes(&stores, || {
+            drift_sql(Spelling { usage: "module_state_usage", keys: "module_state", tenant: "'local'", bytes: "length" })
+                .flat_map(|sql| db.prepare(&sql).unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap())
+                .collect()
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_state_deleted_while_it_is_written_in_postgres_keeps_its_usage_rows_true() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let stores = [(); 3].map(|()| postgres_store(&url, &tenants[0], Limits::default()));
+            let client = sql(&url);
+            race_deletes_against_writes(&stores, || postgres_drift(&client, &tenants[0]));
+        });
+    }
+
+    #[cfg(feature = "postgres")]
+    fn postgres_drift(client: &tokio_postgres::Client, tenant: &str) -> Vec<String> {
+        drift_sql(Spelling { usage: "lf.module_state_usage", keys: "lf.module_state", tenant: "$1::text::uuid", bytes: "octet_length" })
+            .flat_map(|sql| crate::pg_store::block_on(client.query(&sql, &[&tenant])).unwrap())
+            .map(|row| row.get::<_, String>(0))
+            .collect()
+    }
+
+    /// A connection of the test's own that holds locks to stop a store's
+    /// statement where an interleaving needs it.
+    #[cfg(feature = "postgres")]
+    struct Holder {
+        client: tokio_postgres::Client,
+        pid: i32,
+    }
+
+    #[cfg(feature = "postgres")]
+    impl Holder {
+        fn open(url: &str) -> Holder {
+            let client = sql(url);
+            let pid = crate::pg_store::block_on(client.query_one("select pg_backend_pid()", &[])).unwrap().get(0);
+            Holder { client, pid }
+        }
+
+        fn run(&self, statement: &str, params: &[&(dyn tokio_postgres::types::ToSql + Sync)]) {
+            crate::pg_store::block_on(self.client.execute(statement, params)).unwrap();
+        }
+    }
+
+    /// The connections that wait for a lock one of `pids` holds.
+    #[cfg(feature = "postgres")]
+    fn blocked_by(observer: &tokio_postgres::Client, pids: &[i32]) -> Vec<i32> {
+        crate::pg_store::block_on(observer.query("select pid from pg_stat_activity where pg_blocking_pids(pid) && $1::int4[]", &[&pids]))
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    }
+
+    /// Waits until a connection waits for a lock one of `pids` holds, or `done`; the connections waiting.
+    #[cfg(feature = "postgres")]
+    fn until_blocked(observer: &tokio_postgres::Client, pids: &[i32], done: impl Fn() -> bool) -> Vec<i32> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let waiting = blocked_by(observer, pids);
+            if !waiting.is_empty() || done() {
+                return waiting;
+            }
+            assert!(std::time::Instant::now() < deadline, "no connection waited for {pids:?}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A writer whose state's usage row is deleted after it made sure the row
+    /// exists must still lock the row it then counts in, or a second writer
+    /// makes a fresh row beside it and both keys take place 1.
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_writer_whose_usage_row_is_deleted_under_it_in_postgres_still_holds_the_row_it_counts_in() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let tenant = &tenants[0];
+            let stores = [(); 2].map(|()| postgres_store(&url, tenant, Limits::default()));
+            let (deleter, key_holder, observer) = (Holder::open(&url), Holder::open(&url), sql(&url));
+            let held = at(&crate::store::uuid(), "@acme/held");
+            stores[0].set(&held, "before", "1").unwrap();
+            let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [tenant, &held.state_id, &held.module];
+            deleter.run("begin", &[]);
+            deleter.run("select 1 from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text for update", &params);
+            std::thread::scope(|scope| {
+                let first = scope.spawn(|| stores[0].set(&held, "first", "\"one\"").unwrap());
+                until_blocked(&observer, &[deleter.pid], || false);
+                // The first writer's key, begun and not committed, stops it again once it has read its usage.
+                key_holder.run("begin", &[]);
+                key_holder.run("insert into lf.module_state (team_id, state_id, module, key, value, place) values ($1::text::uuid, $2::text, $3::text, 'first', '0', 0)", &params);
+                deleter.run("delete from lf.module_state where team_id = $1::text::uuid and state_id = $2::text and module = $3::text", &params);
+                deleter.run("delete from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text", &params);
+                deleter.run("commit", &[]);
+                let first_writer = until_blocked(&observer, &[key_holder.pid], || false);
+                let second = scope.spawn(|| stores[1].set(&held, "second", "\"two\"").unwrap());
+                // The second writer either finishes beside the first or waits for the first's usage row.
+                until_blocked(&observer, &first_writer, || second.is_finished());
+                key_holder.run("rollback", &[]);
+                first.join().unwrap();
+                second.join().unwrap();
+            });
+            assert_eq!(postgres_drift(&observer, tenant), Vec::<String>::new());
+        });
+    }
+
+    /// A delete that removes the usage rows and the keys in two statements
+    /// lets a state's first write commit between them: its key goes, its
+    /// usage row stays and counts it.
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_first_write_committed_while_its_state_is_deleted_in_postgres_is_kept_or_deleted_whole() {
+        let url = postgres_url();
+        with_tenants(&url, 1, |tenants| {
+            let tenant = &tenants[0];
+            let stores = [(); 2].map(|()| postgres_store(&url, tenant, Limits::default()));
+            let (holder, observer) = (Holder::open(&url), sql(&url));
+            let state_id = crate::store::uuid();
+            let (held, fresh) = (at(&state_id, "@acme/held"), at(&state_id, "@acme/fresh"));
+            stores[0].set(&held, "before", "1").unwrap();
+            holder.run("begin", &[]);
+            holder.run(
+                "select 1 from lf.module_state_usage where team_id = $1::text::uuid and state_id = $2::text and module = $3::text for update",
+                &[tenant, &held.state_id, &held.module],
+            );
+            std::thread::scope(|scope| {
+                let delete = scope.spawn(|| stores[0].delete_state(&state_id).unwrap());
+                until_blocked(&observer, &[holder.pid], || false);
+                stores[1].set(&fresh, "k", "1").unwrap();
+                holder.run("commit", &[]);
+                delete.join().unwrap();
+            });
+            assert_eq!(postgres_drift(&observer, tenant), Vec::<String>::new());
         });
     }
 
