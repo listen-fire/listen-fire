@@ -235,6 +235,10 @@ const countsAt = (tenant: string): StateAt => ({ tenant, stateId: '', module: ''
 
 const SWAP_TRIES = 100;
 
+/** A count's compare and set answered false every time: no store error, and
+ *  nothing written, so what a caller added before it can be given back. */
+class SwapGaveUp extends Error {}
+
 /** The three counts a write moves. A module's and a tenant's hold bytes only. */
 type Level = 'tenant' | 'module' | 'state';
 
@@ -297,7 +301,8 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
     return result;
   }
 
-  const overLimit = (at: StateAt, level: Level, held: Usage): string | undefined => {
+  const overLimit = (at: StateAt, check: { level: Level; held: Usage }): string | undefined => {
+    const { level, held } = check;
     switch (level) {
       case 'state':
         if (held.keys <= limits.stateKeys && held.bytes <= limits.stateBytes) return undefined;
@@ -323,16 +328,16 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
     for (let tries = 0; tries < SWAP_TRIES; tries += 1) {
       const current = await store.get(counts, key);
       const held = plus(readCount(move.level, current), move.change);
-      const refusal = move.limited ? overLimit(at, move.level, held) : undefined;
+      const refusal = move.limited ? overLimit(at, { level: move.level, held }) : undefined;
       if (refusal !== undefined) return refusal;
       if (await store.compareAndSet(counts, { key, expected: current, value: writeCount(move.level, held) })) return undefined;
     }
-    throw new Error(`the store never accepted the count "${key}" in ${SWAP_TRIES} tries`);
+    throw new SwapGaveUp(`the store never accepted the count "${key}" in ${SWAP_TRIES} tries`);
   };
 
   /** Lowers `levels` by `freed`, from the state outward. */
-  const lower = async (at: StateAt, freed: Usage, levels: readonly Level[] = NARROWEST_FIRST): Promise<void> => {
-    for (const level of levels) await moveCount(at, { level, change: minus(freed), limited: false });
+  const lower = async (at: StateAt, lowering: { freed: Usage; levels?: readonly Level[] }): Promise<void> => {
+    for (const level of lowering.levels ?? NARROWEST_FIRST) await moveCount(at, { level, change: minus(lowering.freed), limited: false });
   };
 
   /** Rust checks the state, then the module's share, then the tenant, so when
@@ -340,10 +345,11 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
   const narrowestRefusal = async (at: StateAt, refused: { level: Level; text: string; grown: Usage }): Promise<string> => {
     for (const level of NARROWEST_FIRST) {
       if (level === refused.level) break;
-      const text = await store.get(countsAt(at.tenant), COUNT_KEYS[level](at)).then(
-        (current) => overLimit(at, level, plus(readCount(level, current), refused.grown)),
-        () => undefined,
-      );
+      // A count that cannot be read must not replace the refusal already in hand.
+      const text = await store
+        .get(countsAt(at.tenant), COUNT_KEYS[level](at))
+        .then((current) => overLimit(at, { level, held: plus(readCount(level, current), refused.grown) }))
+        .catch(() => undefined);
       if (text !== undefined) return text;
     }
     return refused.text;
@@ -351,17 +357,22 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
 
   /** Adds a growth to the counts before it is written. A refusal gives back
    *  what was added (a give back that fails leaves a count high, and the
-   *  refusal is still the error); a store error gives back nothing, because
-   *  the store promises nothing about a call that throws. */
+   *  refusal is still the error), and so does a count that never accepted a
+   *  swap, which wrote nothing; a store error gives back nothing, because the
+   *  store promises nothing about a call that throws. */
   const reserve = async (at: StateAt, grown: Usage): Promise<void> => {
     const added: Level[] = [];
+    const giveBack = () => lower(at, { freed: grown, levels: NARROWEST_FIRST.filter((each) => added.includes(each)) }).catch(() => undefined);
     for (const level of WIDEST_FIRST) {
-      const refusal = await moveCount(at, { level, change: grown, limited: true });
+      const refusal = await moveCount(at, { level, change: grown, limited: true }).catch(async (error: unknown) => {
+        if (error instanceof SwapGaveUp) await giveBack();
+        throw error;
+      });
       if (refusal === undefined) {
         added.push(level);
         continue;
       }
-      await lower(at, grown, NARROWEST_FIRST.filter((each) => added.includes(each))).catch(() => undefined);
+      await giveBack();
       throw new Error(await narrowestRefusal(at, { level, text: refusal, grown }));
     }
   };
@@ -380,8 +391,8 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
     // about a call that throws (it may have written first), so only a plain
     // `false` from compareAndSet is known not to have written.
     const wrote = await perform();
-    if (wrote && change.bytes < 0) await lower(at, minus(change));
-    if (!wrote && grows) await lower(at, change);
+    if (wrote && change.bytes < 0) await lower(at, { freed: minus(change) });
+    if (!wrote && grows) await lower(at, { freed: change });
     return wrote;
   };
 
@@ -404,7 +415,7 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
         // does not lower them twice, though it also never lowers them again.
         await store.delete(counts, stateCountKey(at));
         const { bytes } = parseUsage(recorded);
-        if (bytes > 0) await lower(at, { keys: 0, bytes }, ['module', 'tenant']);
+        if (bytes > 0) await lower(at, { freed: { keys: 0, bytes }, levels: ['module', 'tenant'] });
       }
       return { keys: keys.length };
     });
@@ -441,7 +452,7 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
         const current = await store.get(at, key);
         if (current === undefined) return;
         await store.delete(at, key);
-        await lower(at, { keys: 1, bytes: entryBytes(key, current) });
+        await lower(at, { freed: { keys: 1, bytes: entryBytes(key, current) } });
       });
     },
 

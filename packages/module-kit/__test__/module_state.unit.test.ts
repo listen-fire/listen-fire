@@ -338,6 +338,24 @@ describe('the counts equal a recount, in UTF-8 bytes', () => {
     await checkNeverBelow(raw);
   });
 
+  it('after a count that never accepts a swap, what was added at wider levels is given back', async () => {
+    const raw = memoryModuleState();
+    const never: ModuleStateStore = {
+      ...raw,
+      get: (w, k) => raw.get(w, k),
+      compareAndSet: async (w, swap) => (swap.key.startsWith('state:') ? false : raw.compareAndSet(w, swap)),
+    };
+    await expect(limitedModuleState(never).set(at('a'), 'k', '"v"')).rejects.toThrow('never accepted');
+    expect(await moduleAndTenantBytes(raw)).toEqual([0, 0]);
+  });
+
+  it('names the limit a write passes even when reading a narrower count throws', async () => {
+    const raw = memoryModuleState();
+    await raw.set(countsAt(), 'module:@lf/keeper', 'not a number');
+    const store = limitedModuleState(raw, lowered({ tenantBytes: 10 }));
+    await expect(store.set(at('a'), 'k', '"1234567890"')).rejects.toThrow("this tenant's module state would hold 13 bytes; it may hold 10");
+  });
+
   it('with writes started together', async () => {
     const raw = memoryModuleState();
     const store = limitedModuleState(raw);

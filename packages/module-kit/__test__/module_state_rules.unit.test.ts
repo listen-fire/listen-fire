@@ -65,7 +65,9 @@ async function brokenRules(raw: ModuleStateStore, exact: boolean): Promise<strin
   return broken;
 }
 
-const SCRIPT: Array<{ name: string; run: (store: LimitedModuleState) => Promise<unknown> }> = [
+type Script = Array<{ name: string; run: (store: LimitedModuleState) => Promise<unknown> }>;
+
+const SCRIPT: Script = [
   { name: 'new key a in s1/M', run: (s) => s.set(at('s1', 'M'), 'a', '"one"') },
   { name: 'new key b in s1/M', run: (s) => s.set(at('s1', 'M'), 'b', '[1,2,3]') },
   { name: 'new key a in s2/M', run: (s) => s.set(at('s2', 'M'), 'a', '"x"') },
@@ -80,6 +82,26 @@ const SCRIPT: Array<{ name: string; run: (store: LimitedModuleState) => Promise<
   { name: 'new key c in s1/M', run: (s) => s.set(at('s1', 'M'), 'c', '"after"') },
   { name: 'deleteModuleState N', run: (s) => s.deleteModuleState({ tenant: TENANT, module: 'N' }) },
   { name: 'delete of a missing key', run: (s) => s.delete(at('s1', 'M'), 'missing') },
+];
+
+const LOWERED: StateLimits = { stateKeys: 3, stateBytes: 60, moduleBytes: 50, tenantBytes: 80 };
+
+/** Refused by the state's keys, its bytes, the module's share and the tenant's total in turn, each after writes that were counted. */
+const REFUSING_SCRIPT: Script = [
+  { name: 'new key a in s1/M', run: (s) => s.set(at('s1', 'M'), 'a', '"one"') },
+  { name: 'new key b in s1/M', run: (s) => s.set(at('s1', 'M'), 'b', '[1,2,3]') },
+  { name: 'new key c in s1/M', run: (s) => s.set(at('s1', 'M'), 'c', '1') },
+  { name: 'a fourth key in s1/M passes the state keys', run: (s) => s.set(at('s1', 'M'), 'd', '1') },
+  { name: 'a grows past the state bytes', run: (s) => s.set(at('s1', 'M'), 'a', JSON.stringify('x'.repeat(60))) },
+  { name: 'new key a in s2/M', run: (s) => s.set(at('s2', 'M'), 'a', '"0123456789012345678901"') },
+  { name: 'b in s2/M passes the module share', run: (s) => s.set(at('s2', 'M'), 'b', '"0123456789012345678"') },
+  { name: 'z in s1/N passes the tenant total', run: (s) => s.set(at('s1', 'N'), 'z', JSON.stringify('0'.repeat(40))) },
+  { name: 'z in s1/N, small', run: (s) => s.set(at('s1', 'N'), 'z', '"ab"') },
+  { name: 'a compare that passes the state bytes', run: (s) => s.compareAndSet(at('s1', 'M'), { key: 'c', expected: '1', value: JSON.stringify('y'.repeat(60)) }) },
+  { name: 'b deleted', run: (s) => s.delete(at('s1', 'M'), 'b') },
+  { name: 'deleteState s2/M', run: (s) => s.deleteState(at('s2', 'M')) },
+  { name: 'new key in s2/M, now within the share', run: (s) => s.set(at('s2', 'M'), 'b', '"0123456789012345678"') },
+  { name: 'deleteModuleState N', run: (s) => s.deleteModuleState({ tenant: TENANT, module: 'N' }) },
 ];
 
 type Failure = { kind: 'none' } | { kind: 'throw before' | 'throw after' | 'false 100 times'; at: number };
@@ -112,32 +134,59 @@ function failingStore(raw: ModuleStateStore, failure: Failure) {
   return { store, calls: () => calls };
 }
 
-/** Runs the script, going on past an operation that throws; answers the rules broken after each step. */
-async function runScript(failure: Failure) {
+/** Runs the script, going on past an operation that throws; answers the rules broken after each step and each error thrown. */
+async function runScript(failure: Failure, run: { script: Script; limits?: StateLimits } = { script: SCRIPT }) {
   const raw = memoryModuleState();
   const failing = failingStore(raw, failure);
-  const store = limitedModuleState(failing.store);
+  const store = limitedModuleState(failing.store, run.limits);
   const broken: string[] = [];
-  for (const step of SCRIPT) {
-    await step.run(store).catch(() => undefined);
+  const errors: string[] = [];
+  for (const step of run.script) {
+    await step.run(store).catch((error: unknown) => errors.push(error instanceof Error ? error.message : String(error)));
     for (const rule of await brokenRules(raw, failure.kind === 'none')) broken.push(`${step.name}: ${rule}`);
   }
-  return { broken, calls: failing.calls() };
+  return { broken, errors, calls: failing.calls() };
 }
 
+const SCRIPTS = [
+  { label: 'the plain script', run: { script: SCRIPT } },
+  { label: 'the script with lowered limits', run: { script: REFUSING_SCRIPT, limits: LOWERED } },
+];
+
 describe('the counts, at every step of a script', () => {
-  it('equal a recount when no store call fails (R2)', async () => {
-    expect((await runScript({ kind: 'none' })).broken).toEqual([]);
+  it.each(SCRIPTS)('equal a recount when no store call fails (R2): $label', async ({ run }) => {
+    expect((await runScript({ kind: 'none' }, run)).broken).toEqual([]);
   });
 
-  it.each(['throw before', 'throw after', 'false 100 times'] as const)('are never below a recount when the k-th store call fails, for every k: %s (R1)', async (kind) => {
-    const { calls } = await runScript({ kind: 'none' });
-    const broken: string[] = [];
-    for (let k = 1; k <= calls; k += 1) {
-      for (const rule of (await runScript({ kind, at: k })).broken) broken.push(`k=${k} ${rule}`);
-    }
-    expect(broken).toEqual([]);
-  }, 60_000);
+  it('the lowered script is refused at each of the four limits', async () => {
+    const { errors } = await runScript({ kind: 'none' }, SCRIPTS[1].run);
+    expect(errors.map((text) => text.replace(/\d+/g, 'N'))).toEqual([
+      "this credential's state for M would hold N keys and N bytes; one state may hold N keys and N bytes",
+      "this credential's state for M would hold N keys and N bytes; one state may hold N keys and N bytes",
+      "M would hold N bytes of this tenant's module state; one module may hold N",
+      "this tenant's module state would hold N bytes; it may hold N",
+      "this credential's state for M would hold N keys and N bytes; one state may hold N keys and N bytes",
+    ]);
+  });
+
+  describe.each(SCRIPTS)('$label', ({ run }) => {
+    it.each(['throw before', 'throw after', 'false 100 times'] as const)(
+      'are never below a recount when the k-th store call fails, for every k: %s (R1), and a refusal is never replaced by a failed give back',
+      async (kind) => {
+        const { calls } = await runScript({ kind: 'none' }, run);
+        const broken: string[] = [];
+        for (let k = 1; k <= calls; k += 1) {
+          const ran = await runScript({ kind, at: k }, run);
+          for (const rule of ran.broken) broken.push(`k=${k} ${rule}`);
+          for (const text of ran.errors) {
+            if (!/^call \d+ failed|^the store never accepted|would hold/.test(text)) broken.push(`k=${k} an error that is neither the injected failure nor a refusal: ${text}`);
+          }
+        }
+        expect(broken).toEqual([]);
+      },
+      60_000,
+    );
+  });
 });
 
 /** A store whose every call waits a turn of the event loop, so two writes interleave. */
