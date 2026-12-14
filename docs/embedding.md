@@ -161,6 +161,8 @@ Loading checks every file against `lf.lock`. When a file has changed, loading fa
 
 `host.connect(tenant, { name, module, credential })` connects one module for one customer. `name` is what the customer's program writes after `using`. The host keeps the credential in its secrets, under an id only that customer's runs can use, and loads the module once for each connection. Connecting again under the same name replaces the connection. `host.disconnect(tenant, name)` removes it.
 
+A module that keeps state (`lf.capabilities: ["state"]`) keeps it for each connection, in the store you give as `moduleState`. `connect` adds the field `lf_state_id` to the stored credential: connecting a static credential again over the same module keeps the values, and any other connect, or `disconnect`, deletes them. [module-state.md](contracts/module-state.md#the-node-host) has the rest, including what your vault and store must do.
+
 ### Saving
 
 `host.save(tenant, { name, source })` checks the program against the customer's connections and fields. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.
@@ -248,7 +250,8 @@ A customer's programs are checked and run against their catalog: the record type
 | `engine` | none | AI models (`llm`), files, write locks (`locks`) and a trace (section 4). |
 | `limits` | the engine's defaults | Each run's limits and cost cap (section 5). |
 | `now` | the wall clock | The clock runs read, and that timers fall due by. |
-| `moduleHost` | a log of warnings and errors, no files, state in memory | What a loaded module gets besides its customer and credential. |
+| `moduleState` | in memory | Where modules that keep state keep it: a store with five calls, each naming the customer (section 2, Connecting). |
+| `moduleHost` | a log of warnings and errors, no files | What a loaded module gets besides its customer and credential. |
 | `log` | the console's warnings | Where the host says what ran nothing. |
 
 The engine's own log lines go to stderr, never stdout. `routeEngineLogsTo` (`public/log`) sends them to your logger instead.
