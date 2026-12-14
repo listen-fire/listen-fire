@@ -6,7 +6,6 @@
 import {
   CALL_SCOPE,
   CALL_SCOPE_VERSION,
-  EMPTY_STATE_ID,
   IN_FLIGHT_PER_CALL,
   READS_PER_CALL,
   STORE_CALLS_AT_ONCE,
@@ -24,9 +23,10 @@ import type { Lending } from '../state_lending';
 const TENANT = 't1';
 const at = (stateId: string): StateAt => ({ tenant: TENANT, stateId, module: '@lf/keeper' });
 
-const readWrite = (store: ModuleStateStore, stateId = 's1'): Lending => ({ state: { kind: 'readWrite', place: { store, at: at(stateId) } }, run: undefined });
+/** A lending of the embedder's `store`, wrapped as a loader wraps it. */
+const readWrite = (store: ModuleStateStore, stateId = 's1'): Lending => ({ state: { kind: 'readWrite', place: { store: limitedModuleState(store), at: at(stateId) } }, run: undefined });
 const readOnly = (store: ModuleStateStore): Lending => ({
-  state: { kind: 'read', place: { store, at: at('s1') }, writesRefused: 'module state is read only in a "describe" call' },
+  state: { kind: 'read', place: { store: limitedModuleState(store), at: at('s1') }, writesRefused: 'module state is read only in a "describe" call' },
   run: undefined,
 });
 
@@ -50,10 +50,10 @@ function gatedStore(raw: ModuleStateStore = memoryModuleState()) {
         seen.inStore -= 1;
       }
     },
-    set: (where, key, value) => (seen.writes++, raw.set(where, key, value)),
-    delete: (where, key) => (seen.writes++, raw.delete(where, key)),
     entries: (where, prefix, after) => raw.entries(where, prefix, after),
-    compareAndSet: (where, swap) => (seen.writes++, raw.compareAndSet(where, swap)),
+    write: (where, change) => (seen.writes++, raw.write(where, change)),
+    deleteState: (of) => raw.deleteState(of),
+    deleteModule: (of) => raw.deleteModule(of),
   };
   return {
     store,
@@ -162,7 +162,7 @@ describe('a store that fails', () => {
     const fail = async (): Promise<never> => {
       throw failure;
     };
-    return { get: fail, set: fail, delete: fail, entries: fail, compareAndSet: fail };
+    return { get: fail, entries: fail, write: fail, deleteState: fail, deleteModule: fail };
   };
 
   it('tells the module only that it failed, whatever it threw, and gives its text to the log', async () => {
@@ -181,7 +181,7 @@ describe('a store that fails', () => {
 
   it("still tells the module a refusal of the kit's own limits wrapper in its own words, and logs nothing", async () => {
     const logged: string[] = [];
-    const { handle } = callScope({ log: { error: (message) => logged.push(message) } }).open(readWrite(limitedModuleState(memoryModuleState())));
+    const { handle } = callScope({ log: { error: (message) => logged.push(message) } }).open(readWrite(memoryModuleState()));
     expect(await thrown(handle.set('k', 'not json'))).toBe('the value of "k" is not JSON');
     expect(logged).toEqual([]);
   });
@@ -239,15 +239,6 @@ describe('sizes are UTF-8 bytes, checked before anything else', () => {
     expect(await thrown(handle.delete(atLimit))).toBeUndefined();
     expect(await thrown(handle.delete(`${atLimit}k`))).toBe(keyText(513));
     expect(await thrown(handle.delete(''))).toBe(keyText(0));
-  });
-
-  it('a lending whose state id is empty is refused, and its store is never asked', async () => {
-    const gated = gatedStore();
-    gated.open();
-    const { handle } = callScope().open({ state: { kind: 'readWrite', place: { store: gated.store, at: at('') } }, run: undefined });
-    expect(await thrown(handle.get('k'))).toBe(EMPTY_STATE_ID);
-    expect(await thrown(handle.set('k', '1'))).toBe(EMPTY_STATE_ID);
-    expect(gated.seen).toMatchObject({ gets: 0, writes: 0 });
   });
 
   it('a refused size reaches neither the count nor the store', async () => {
@@ -386,34 +377,65 @@ describe('a handle at the end of its call', () => {
   });
 });
 
-describe('a write waiting in the kit queue when its call ends', () => {
-  const ended = 'this call has ended';
-
-  it('is refused, and nothing is stored for it', async () => {
+describe('the second write of a compareAndSet when its call ends (I4)', () => {
+  it('is not made: the module is told the call ended, and the store saw one write', async () => {
     const raw = memoryModuleState();
+    await limitedModuleState(raw).set(at('s1'), 'k', '{ "a": 1 }');
     let release: (() => void) | undefined;
-    // Another process's wrapper over the same store, as the kit's queue is per store object.
+    const writes: string[] = [];
     const slow: ModuleStateStore = {
-      get: (...a) => raw.get(...a),
-      delete: (...a) => raw.delete(...a),
-      entries: (...a) => raw.entries(...a),
-      compareAndSet: (...a) => raw.compareAndSet(...a),
-      set: async (where, key, value) => {
-        if (key === 'first') await new Promise<void>((resolve) => (release = resolve));
-        return raw.set(where, key, value);
+      ...raw,
+      write: async (where, change) => {
+        writes.push(change.key);
+        const answer = await raw.write(where, change);
+        // The first write answers `changed`, and its answer arrives after the call ended.
+        if (writes.length === 1) await new Promise<void>((resolve) => (release = resolve));
+        return answer;
       },
     };
-    const open = callScope({ log: { error: () => undefined } }).open(readWrite(limitedModuleState(slow)));
-    const first = thrown(open.handle.set('first', '1'));
-    await tick(10);
-    const second = thrown(open.handle.set('second', '2'));
+    const open = callScope({ log: { error: () => undefined } }).open(readWrite(slow));
+    const swapped = thrown(open.handle.compareAndSet('k', '{"a":1}', '"late"'));
     await tick(10);
     open.close();
-    expect(await thrown(open.handle.set('third', '3'))).toBe(ended);
     release?.();
-    expect(await first).toBeUndefined();
-    expect(await second).toBe(ended);
-    expect(await raw.get(at('s1'), 'second')).toBeUndefined();
+    expect(await swapped).toBe('this call has ended');
+    expect(writes).toEqual(['k']);
+    expect(await raw.get(at('s1'), 'k')).toBe('{ "a": 1 }');
+  });
+});
+
+describe('a store call still running at its call deadline', () => {
+  it('answers the module at the deadline, and holds its process turn until the store settles, so no fifth statement starts', async () => {
+    const gated = gatedStore();
+    const scope = callScope();
+    const late = scope.open(readWrite(gated.store, 'a'), Date.now() + 40);
+    const reads = Array.from({ length: 4 }, (_, each) => thrown(late.handle.get(`k${each}`)));
+    await tick(20);
+    expect(gated.seen.inStore).toBe(STORE_CALLS_AT_ONCE);
+    expect(await Promise.race([Promise.all(reads), tick(500).then(() => 'not answered at the deadline')])).toEqual(Array(4).fill('this call has ended'));
+    const other = scope.open(readWrite(gated.store, 'b'));
+    const waiting = thrown(other.handle.get('k'));
+    await tick(30);
+    expect(gated.seen.gets).toBe(4);
+    gated.open();
+    expect(await waiting).toBeUndefined();
+    expect(gated.seen.gets).toBe(5);
+    expect(gated.seen.mostInStore).toBe(STORE_CALLS_AT_ONCE);
+    expect(await thrown(late.handle.set('k', '1'))).toBe('this call has ended');
+    expect(gated.seen.writes).toBe(0);
+  });
+});
+
+describe('a key the store could not hold', () => {
+  it('is refused before the call is counted or the store asked', async () => {
+    const gated = gatedStore();
+    gated.open();
+    const { handle } = callScope().open(readWrite(gated.store));
+    for (const key of ['a\u0000b', 'a\ud800']) {
+      expect(await thrown(handle.set(key, '1'))).toBe('a module state key may not hold U+0000 or a lone surrogate');
+      expect(await thrown(handle.get(key))).toBe('a module state key may not hold U+0000 or a lone surrogate');
+    }
+    expect(gated.seen).toMatchObject({ gets: 0, writes: 0 });
   });
 });
 

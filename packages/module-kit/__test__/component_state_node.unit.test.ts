@@ -14,7 +14,7 @@ import * as stateHost from '../component_state_host';
 import type { ModuleLog } from '../define';
 import { moduleContext, noCredential, refusingFiles, refusingKv } from '../in_process';
 import { limitedModuleState, memoryModuleState } from '../module_state';
-import type { ModuleStateStore, StateAt } from '../module_state';
+import type { ModuleStateCalls, StateAt } from '../module_state';
 import { lendingFor, refusing } from '../state_lending';
 import type { Lending } from '../state_lending';
 
@@ -43,7 +43,7 @@ function keptLog(): ModuleLog & { lines: string[] } {
 
 const at = (stateId: string, module = MODULE): StateAt => ({ tenant: TENANT, stateId, module });
 
-function lend(input: { store: ModuleStateStore; stateId: string; method?: string }): Lending {
+function lend(input: { store: ModuleStateCalls; stateId: string; method?: string }): Lending {
   return lendingFor({
     method: input.method ?? 'resolveEntity',
     origin: { kind: 'run', runId: 'r1' },
@@ -55,7 +55,7 @@ function lend(input: { store: ModuleStateStore; stateId: string; method?: string
 const call = (component: LoadedComponent, options: { asked: Record<string, unknown>; lending?: Lending }) =>
   component.call(ctx, { envelope: options.asked, ...(options.lending !== undefined ? { lending: options.lending } : {}) });
 
-const keys = async (store: ModuleStateStore, where: StateAt) => (await store.entries(where, '', undefined)).entries.map((entry) => entry.key);
+const keys = async (store: ModuleStateCalls, where: StateAt) => (await store.entries(where, '', undefined)).entries.map((entry) => entry.key);
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
@@ -189,16 +189,6 @@ describe('the host alone says which state a call reaches', () => {
     const answer = await call(await keeper(), { asked: { op: 'envelope', settings: { lf_state_id: 'x', LF_State_Id: 'y', region: 'eu' } }, lending: refusing('none') });
     const handed: { settings?: unknown } = JSON.parse(answer);
     expect(handed.settings).toEqual({ region: 'eu' });
-  });
-
-  it('a lending whose state id is empty is refused before the store is touched', async () => {
-    const raw = memoryModuleState();
-    const store = limitedModuleState(raw);
-    const empty: Lending = { state: { kind: 'readWrite', place: { store, at: at('') } }, run: undefined };
-    const answer = await call(await keeper(), { asked: { op: 'set', key: 'k', value: '1' }, lending: empty });
-    expect(answer).toBe('err:this call was lent a state with no state id, so it has no module state');
-    expect(await keys(raw, at(''))).toEqual([]);
-    expect(await keys(raw, at('', ''))).toEqual([]);
   });
 });
 

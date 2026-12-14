@@ -73,34 +73,35 @@ function oauthKeeper(): AdapterModuleDefinition {
   };
 }
 
-/** A store over `inner` whose `delete` throws while `failing` says so. */
+/** A store over `inner` whose deletes throw while `failing` says so. */
 function failingDeletes(inner: ModuleStateStore): { store: ModuleStateStore; failing: { on: boolean }; deletes: () => number } {
   const failing = { on: false };
   let deletes = 0;
+  const deleting = async <T>(work: () => Promise<T>): Promise<T> => {
+    deletes += 1;
+    if (failing.on) throw new Error('the store is down');
+    return work();
+  };
   return {
     failing,
     deletes: () => deletes,
     store: {
       get: (at, key) => inner.get(at, key),
-      set: (at, key, value) => inner.set(at, key, value),
       entries: (at, prefix, after) => inner.entries(at, prefix, after),
-      compareAndSet: (at, swap) => inner.compareAndSet(at, swap),
-      delete: async (at, key) => {
-        deletes += 1;
-        if (failing.on) throw new Error('the store is down');
-        return inner.delete(at, key);
-      },
+      write: (at, change) => inner.write(at, change),
+      deleteState: (of) => deleting(() => inner.deleteState(of)),
+      deleteModule: (of) => deleting(() => inner.deleteModule(of)),
     },
   };
 }
 
 /** What a connect says when the delete of an old id's state fails, and what a disconnect says. */
 function connectLeft(options: { name: string; id: string }): string {
-  return `deleting the module state of "${KEEPER}" under state id "${options.id}" failed: connection "${options.name}" stands, and the old values were not deleted`;
+  return `deleting the module state under state id "${options.id}" failed: connection "${options.name}" stands, and the old values were not deleted`;
 }
 
 function disconnectLeft(options: { name: string; id: string }): string {
-  return `deleting the module state of "${KEEPER}" under state id "${options.id}" failed: connection "${options.name}" stays, and its values were not deleted`;
+  return `deleting the module state under state id "${options.id}" failed: connection "${options.name}" stays, and its values were not deleted`;
 }
 
 /** One connection of a tenant, on a host. */
@@ -122,14 +123,14 @@ function packageOf(module: AdapterModuleDefinition): string {
   return module === awaiter ? AWAITER : KEEPER;
 }
 
-/** A store object of its own over `raw`: the kit keeps one queue of writes for each store object, so a host given this has a queue of its own, as a host in another process has. */
+/** A store object of its own over `raw`, as a host in another process has. */
 function processOf(raw: ModuleStateStore): ModuleStateStore {
   return {
     get: (at, key) => raw.get(at, key),
-    set: (at, key, value) => raw.set(at, key, value),
-    delete: (at, key) => raw.delete(at, key),
     entries: (at, prefix, after) => raw.entries(at, prefix, after),
-    compareAndSet: (at, swap) => raw.compareAndSet(at, swap),
+    write: (at, change) => raw.write(at, change),
+    deleteState: (of) => raw.deleteState(of),
+    deleteModule: (of) => raw.deleteModule(of),
   };
 }
 
@@ -236,16 +237,17 @@ describe('module state through the embedded host', () => {
     expect((await storedFields({ k, tenant: 'acme', name: 'crm' })).access_token).toBe('fake');
   });
 
-  it('a module that keeps no state is asked to delete none: a new id for it deletes nothing, even from a store whose delete throws', async () => {
+  it('a disconnect of a module that keeps no state asks no delete; a later connect deletes the id it leaves behind, under every module', async () => {
     const raw = memoryModuleState();
     const deleting = failingDeletes(raw);
     const k = keeping({ modules: [airtable], raw, moduleState: deleting.store });
     await k.host.connect('acme', { name: 'crm', module: airtable, credential: { access_token: 'one' } });
     await k.host.disconnect('acme', 'crm');
-    deleting.failing.on = true;
-    await k.host.connect('acme', { name: 'crm', module: airtable, credential: { access_token: 'two' } });
-    await k.host.disconnect('acme', 'crm');
     expect(deleting.deletes()).toBe(0);
+    await k.host.connect('acme', { name: 'crm', module: airtable, credential: { access_token: 'two' } });
+    expect(deleting.deletes()).toBe(1);
+    await k.host.disconnect('acme', 'crm');
+    expect(deleting.deletes()).toBe(1);
   });
 
   it('a connection made while its module kept no state is lent state under the same id once the module does, with no new connect', async () => {
@@ -699,6 +701,16 @@ listen to book-[:Note]-> fire reply
     expect(woken.map(({ origin }) => origin)).toEqual(woken.map(() => ({ kind: 'run', runId: fired?.runId })));
   });
 
+  /** Where a write through what a definition was handed lands: the store it wraps. */
+  async function landsIn(creation: unknown, stores: Record<string, ModuleStateStore>): Promise<string[]> {
+    const lent = Reflect.get(Object(creation), 'moduleState');
+    const at = { tenant: 'acme', stateId: 'probe', module: '@lf/notes' };
+    await Reflect.apply(Reflect.get(Object(lent), 'set'), lent, [at, 'landed', '1']);
+    const found: string[] = [];
+    for (const [name, store] of Object.entries(stores)) if ((await store.get(at, 'landed')) === '1') found.push(name);
+    return found;
+  }
+
   it("the store goes to a module that keeps state only beside its context, never inside it, and a module host's own fields cannot replace it", async () => {
     const made: Array<{ ctx: ModuleContext; creation: unknown }> = [];
     const notes = recorder([], made);
@@ -707,7 +719,10 @@ listen to book-[:Note]-> fire reply
     await host.connect('acme', { name: 'north', module: notes, credential: { book: 'b' } });
     await host.catalog('acme');
     expect(made).toHaveLength(1);
-    expect(made[0]?.creation).toEqual({ moduleState: given });
+    // Wrapped with the limits, so the definition is handed the calls a module makes, never the raw store.
+    expect(Object.keys(Object(made[0]?.creation))).toEqual(['moduleState']);
+    expect(Reflect.get(Object(made[0]?.creation), 'moduleState')).not.toBe(given);
+    expect(await landsIn(made[0]?.creation, { given })).toEqual(['given']);
     expect(reaches({ value: made[0]?.ctx, target: given, visited: new Set() })).toBe(false);
   });
 
@@ -722,7 +737,7 @@ listen to book-[:Note]-> fire reply
     await host.connect('acme', { name: 'north', module: notes, credential: { book: 'b' } });
     await host.catalog('acme');
     expect(made).toHaveLength(1);
-    expect(Reflect.get(Object(made[0]?.creation), 'moduleState')).toBe(given);
+    expect(await landsIn(made[0]?.creation, { given, smuggled })).toEqual(['given']);
     expect(reaches({ value: made[0]?.ctx, target: smuggled, visited: new Set() })).toBe(false);
   });
 
@@ -1020,17 +1035,17 @@ function conflictingVault(inner: MemoryVault, options: { conflicts: number; winn
   return { vault, offered };
 }
 
-/** A store over `inner` that notes the state ids calls were made under; the kit's own usage counts live under the empty id and are left out. */
+/** A store over `inner` that notes the state ids calls were made under. */
 function notingIds(inner: ModuleStateStore): { store: ModuleStateStore; ids: { get(): string[] } } {
   const ids = new Set<string>();
   return {
-    ids: { get: () => [...ids].filter((id) => id !== '') },
+    ids: { get: () => [...ids] },
     store: {
       get: (at, key) => (ids.add(at.stateId), inner.get(at, key)),
-      set: (at, key, value) => (ids.add(at.stateId), inner.set(at, key, value)),
       entries: (at, prefix, after) => (ids.add(at.stateId), inner.entries(at, prefix, after)),
-      compareAndSet: (at, swap) => (ids.add(at.stateId), inner.compareAndSet(at, swap)),
-      delete: (at, key) => (ids.add(at.stateId), inner.delete(at, key)),
+      write: (at, change) => (ids.add(at.stateId), inner.write(at, change)),
+      deleteState: (of) => (ids.add(of.stateId), inner.deleteState(of)),
+      deleteModule: (of) => inner.deleteModule(of),
     },
   };
 }
@@ -1190,29 +1205,33 @@ describe('a cached load follows the vault record it was built from', () => {
 });
 
 describe('a connect that replaces a module that is no longer registered', () => {
-  it('says once that the old values were not deleted, naming the old adapter type and state id', async () => {
+  it('deletes the old values all the same: a delete is by state id, across modules, so it needs no module registered', async () => {
     const gone = keeperAs({ adapterType: '@lf/gone' });
     const made = keeping({ modules: [gone] });
     await made.host.connect('acme', { name: 'k1', module: gone, credential: { token: 'one' } });
     const oldId = await stateIdOf({ k: made, tenant: 'acme', name: 'k1' });
+    await limitedModuleState(made.raw).set({ tenant: 'acme', stateId: oldId, module: '@lf/gone' }, 'kept', '1');
     const warnings: string[] = [];
     const later = keeping({ store: made.store, vault: made.vault, raw: made.raw, log: { warn: (message) => warnings.push(message) } });
     await later.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } });
-    expect(warnings).toEqual([`the module "@lf/gone" is not registered: its kept values under state id "${oldId}" were not deleted`]);
+    expect(warnings).toEqual([]);
+    expect(await keysIn(made.raw, { tenant: 'acme', stateId: oldId, module: '@lf/gone' })).toEqual([]);
     expect(await stateIdOf({ k: later, tenant: 'acme', name: 'k1' })).not.toBe(oldId);
   });
 });
 
 describe('a disconnect of a connection whose module is no longer registered', () => {
-  it('says that the kept values were not deleted, naming the adapter type and state id, as a connect does', async () => {
+  it('deletes the kept values all the same, as a connect does', async () => {
     const gone = keeperAs({ adapterType: '@lf/gone' });
     const made = keeping({ modules: [gone] });
     await made.host.connect('acme', { name: 'k1', module: gone, credential: { token: 'one' } });
     const oldId = await stateIdOf({ k: made, tenant: 'acme', name: 'k1' });
+    await limitedModuleState(made.raw).set({ tenant: 'acme', stateId: oldId, module: '@lf/gone' }, 'kept', '1');
     const warnings: string[] = [];
     const later = keeping({ store: made.store, vault: made.vault, raw: made.raw, log: { warn: (message) => warnings.push(message) } });
     await later.host.disconnect('acme', 'k1');
-    expect(warnings).toEqual([`the module "@lf/gone" is not registered: its kept values under state id "${oldId}" were not deleted`]);
+    expect(warnings).toEqual([]);
+    expect(await keysIn(made.raw, { tenant: 'acme', stateId: oldId, module: '@lf/gone' })).toEqual([]);
     expect((await later.store.connections.list('acme')).map((connection) => connection.name)).toEqual([]);
   });
 });

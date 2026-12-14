@@ -1,35 +1,27 @@
-// Deleting one state, or every state kept for a module, from the five store calls.
+// Deleting a state id, or every state kept for a module: each is one store call.
 
-import { limitedModuleState, memoryModuleState, utf8Bytes } from '../module_state';
-import type { ModuleStateStore, StateAt } from '../module_state';
+import { limitedModuleState, memoryModuleState, STATE_LIMITS } from '../module_state';
+import type { ModuleStateStore, StateAt, StateLimits } from '../module_state';
 
 const at = (stateId: string, module = 'A', tenant = 't1'): StateAt => ({ tenant, stateId, module });
-const countsAt = (tenant = 't1'): StateAt => ({ tenant, stateId: '', module: '' });
+const NO_ROOM: StateLimits = { stateKeys: 0, stateBytes: 0, moduleBytes: 0, tenantBytes: 0 };
 
-async function allEntries(store: ModuleStateStore, where: StateAt, prefix = '') {
+async function allEntries(store: Pick<ModuleStateStore, 'entries'>, where: StateAt) {
   const found: Array<{ key: string; value: string }> = [];
   for (let after: string | undefined; ; ) {
-    const page = await store.entries(where, prefix, after);
+    const page = await store.entries(where, '', after);
     found.push(...page.entries);
     if (page.next === undefined) return found;
     after = page.next;
   }
 }
 
-const bytesOf = (found: Array<{ key: string; value: string }>) => found.reduce((sum, entry) => sum + utf8Bytes(entry.key) + utf8Bytes(entry.value), 0);
-
-async function expectCountsEqualRecount(raw: ModuleStateStore, states: StateAt[], tenant = 't1') {
-  let tenantBytes = 0;
-  const perModule = new Map<string, number>();
-  for (const where of states) {
-    const found = await allEntries(raw, where);
-    const text = await raw.get(countsAt(tenant), `state:${JSON.stringify([where.stateId, where.module])}`);
-    expect(text === undefined ? { keys: 0, bytes: 0 } : JSON.parse(text)).toEqual({ keys: found.length, bytes: bytesOf(found) });
-    perModule.set(where.module, (perModule.get(where.module) ?? 0) + bytesOf(found));
-    tenantBytes += bytesOf(found);
-  }
-  for (const [module, bytes] of perModule) expect(Number((await raw.get(countsAt(tenant), `module:${module}`)) ?? 0)).toBe(bytes);
-  expect(Number((await raw.get(countsAt(tenant), 'tenant')) ?? 0)).toBe(tenantBytes);
+/** The module's and the tenant's totals, read by a write each refuses at exactly that total. */
+async function totals(raw: ModuleStateStore, where: StateAt) {
+  const module = await raw.write(where, { key: 'probe', value: '0', only: undefined, limits: { ...STATE_LIMITS, moduleBytes: 0 } });
+  const tenant = await raw.write(where, { key: 'probe', value: '0', only: undefined, limits: { ...STATE_LIMITS, tenantBytes: 0 } });
+  if (module.kind !== 'refused' || tenant.kind !== 'refused') throw new Error('the probes were written');
+  return { module: module.bytes - 6, tenant: tenant.bytes - 6 };
 }
 
 async function seeded() {
@@ -53,117 +45,40 @@ describe('deleteModuleState', () => {
     for (const id of ['a', 'b', 'c']) expect(await allEntries(raw, at(id))).toEqual([]);
     expect(await allEntries(raw, at('a', 'B'))).toEqual(beforeB);
     expect(await allEntries(raw, at('a', 'A', 't2'))).toEqual(beforeT2);
-    await expectCountsEqualRecount(raw, [at('a'), at('b'), at('c'), at('a', 'B')]);
-    await expectCountsEqualRecount(raw, [at('a', 'A', 't2')], 't2');
+    expect(await totals(raw, at('a'))).toEqual({ module: 0, tenant: 16 });
     expect(await store.deleteModuleState({ tenant: 't1', module: 'A' })).toEqual({ keys: 0, states: 0 });
   });
 
   it('counts a state whose keys were all deleted earlier', async () => {
-    const { raw, store } = await seeded();
+    const { store } = await seeded();
     await store.delete(at('c'), 'x');
     expect(await store.deleteModuleState({ tenant: 't1', module: 'A' })).toEqual({ keys: 3, states: 3 });
-    await expectCountsEqualRecount(raw, [at('a'), at('b'), at('c'), at('a', 'B')]);
-  });
-
-  it('finishes on a second call after the store failed part way', async () => {
-    const raw = memoryModuleState();
-    let deletes = 0;
-    const flaky: ModuleStateStore = {
-      get: (where, key) => raw.get(where, key),
-      set: (where, key, value) => raw.set(where, key, value),
-      entries: (where, prefix, after) => raw.entries(where, prefix, after),
-      compareAndSet: (where, swap) => raw.compareAndSet(where, swap),
-      delete: async (where, key) => {
-        deletes += 1;
-        if (deletes === 3) throw new Error('store went away');
-        return raw.delete(where, key);
-      },
-    };
-    const store = limitedModuleState(flaky);
-    await store.set(at('a'), 'k1', '"one"');
-    await store.set(at('a'), 'k2', '2');
-    await store.set(at('b'), 'k1', '"two"');
-    await store.set(at('a', 'B'), 'k1', '"kept"');
-    await expect(store.deleteModuleState({ tenant: 't1', module: 'A' })).rejects.toThrow('store went away');
-    await store.deleteModuleState({ tenant: 't1', module: 'A' });
-    expect(await allEntries(raw, at('a'))).toEqual([]);
-    expect(await allEntries(raw, at('b'))).toEqual([]);
-    await expectCountsEqualRecount(raw, [at('a'), at('b'), at('a', 'B')]);
   });
 });
 
 describe('deleteState', () => {
-  it('answers 0 and writes nothing for an id with nothing under it', async () => {
-    const { raw, store } = await seeded();
-    const keysBefore = (await allEntries(raw, countsAt())).map((entry) => entry.key);
-    const valuesBefore = await allEntries(raw, countsAt());
-    expect(await store.deleteState(at('nothing'))).toEqual({ keys: 0 });
-    expect((await allEntries(raw, countsAt())).map((entry) => entry.key)).toEqual(keysBefore);
-    expect(await allEntries(raw, countsAt())).toEqual(valuesBefore);
+  it('answers 0 for an id with nothing under it', async () => {
+    const { store } = await seeded();
+    expect(await store.deleteState({ tenant: 't1', stateId: 'nothing' })).toEqual({ keys: 0 });
   });
 
-  it('deletes one state and leaves the others', async () => {
+  it('deletes the id in every module of the tenant, as Rust deletes a state id, and leaves the other ids and tenants', async () => {
     const { raw, store } = await seeded();
-    expect(await store.deleteState(at('a'))).toEqual({ keys: 2 });
+    expect(await store.deleteState({ tenant: 't1', stateId: 'a' })).toEqual({ keys: 3 });
+    expect(await allEntries(raw, at('a'))).toEqual([]);
+    expect(await allEntries(raw, at('a', 'B'))).toEqual([]);
     expect(await allEntries(raw, at('b'))).toHaveLength(1);
-    await expectCountsEqualRecount(raw, [at('a'), at('b'), at('c'), at('a', 'B')]);
+    expect(await allEntries(raw, at('a', 'A', 't2'))).toHaveLength(1);
+    expect(await totals(raw, at('a'))).toEqual({ module: 12, tenant: 12 });
   });
 
-  it('queues behind a write of the same state', async () => {
+  it('is one store call, so a write started with it lands wholly before or wholly after it', async () => {
     const raw = memoryModuleState();
     const store = limitedModuleState(raw);
     await store.set(at('a'), 'k1', '"one"');
-    await Promise.all([store.set(at('a'), 'k2', '"two"'), store.deleteState(at('a')), store.set(at('a'), 'k3', '"three"')]);
-    await expectCountsEqualRecount(raw, [at('a')]);
-    expect((await allEntries(raw, at('a'))).map((entry) => entry.key)).toEqual(['k3']);
-  });
-});
-
-describe('deleteState when the store fails while the counts come down', () => {
-  async function neverBelow(raw: ModuleStateStore, states: StateAt[]) {
-    let tenantBytes = 0;
-    const perModule = new Map<string, number>();
-    for (const where of states) {
-      const found = await allEntries(raw, where);
-      const text = await raw.get(countsAt(), `state:${JSON.stringify([where.stateId, where.module])}`);
-      const held = text === undefined ? { keys: 0, bytes: 0 } : JSON.parse(text);
-      expect(held.keys).toBeGreaterThanOrEqual(found.length);
-      expect(held.bytes).toBeGreaterThanOrEqual(bytesOf(found));
-      perModule.set(where.module, (perModule.get(where.module) ?? 0) + bytesOf(found));
-      tenantBytes += bytesOf(found);
-    }
-    for (const [module, bytes] of perModule) expect(Number((await raw.get(countsAt(), `module:${module}`)) ?? 0)).toBeGreaterThanOrEqual(bytes);
-    expect(Number((await raw.get(countsAt(), 'tenant')) ?? 0)).toBeGreaterThanOrEqual(tenantBytes);
-  }
-
-  const failing = (raw: ModuleStateStore, where: (call: string, key: string) => boolean): ModuleStateStore => ({
-    get: (w, k) => raw.get(w, k),
-    set: (w, k, v) => raw.set(w, k, v),
-    entries: (w, p, a) => raw.entries(w, p, a),
-    delete: async (w, k) => {
-      if (where('delete', k)) throw new Error('delete failed');
-      return raw.delete(w, k);
-    },
-    compareAndSet: async (w, swap) => {
-      if (where('compareAndSet', swap.key)) throw new Error('compareAndSet failed');
-      return raw.compareAndSet(w, swap);
-    },
-  });
-
-  it.each([
-    ['the delete of the state count key', 'delete', 'state:'],
-    ['the lowering of the module count', 'compareAndSet', 'module:'],
-    ['the lowering of the tenant count', 'compareAndSet', 'tenant'],
-  ])('keeps every count at or above a recount when %s fails, and a repeat finishes', async (_label, call, keyStart) => {
-    const raw = memoryModuleState();
-    await limitedModuleState(raw).set(at('a'), 'k1', '"one"');
-    await limitedModuleState(raw).set(at('b'), 'k1', '"two"');
-    let armed = true;
-    const store = limitedModuleState(failing(raw, (c, k) => armed && c === call && k.startsWith(keyStart)));
-    await expect(store.deleteState(at('a'))).rejects.toThrow('failed');
-    await neverBelow(raw, [at('a'), at('b')]);
-    armed = false;
-    await store.deleteState(at('a'));
-    await neverBelow(raw, [at('a'), at('b')]);
+    await Promise.all([store.set(at('a'), 'k2', '"two"'), store.deleteState({ tenant: 't1', stateId: 'a' }), store.set(at('a'), 'k3', '"three"')]);
+    const held = (await allEntries(raw, at('a'))).map((entry) => entry.key);
+    const answer = await raw.write(at('a'), { key: 'probe', value: '0', only: undefined, limits: NO_ROOM });
+    expect(answer).toMatchObject({ kind: 'refused', limit: 'state', keys: held.length + 1 });
   });
 });

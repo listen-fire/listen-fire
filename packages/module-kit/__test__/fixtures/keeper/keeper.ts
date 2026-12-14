@@ -50,6 +50,13 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
       await ctx.kv.set('note/cas', `swapped=${swapped} stored=${String(await ctx.kv.get('cas'))}`);
       return;
     }
+    case 'respelled': {
+      // A swap whose expected value is the stored one spelled otherwise (its members in another order): both hosts compare as JSON, so it lands.
+      await ctx.kv.set('respelled', { b: 1, a: 2 });
+      const swapped = await ctx.kv.compareAndSet('respelled', { a: 2, b: 1 }, 'second');
+      await ctx.kv.set('note/respelled', `swapped=${swapped} stored=${String(await ctx.kv.get('respelled'))}`);
+      return;
+    }
     case 'many':
       for (let at = 0; at < count; at++) await ctx.kv.set(`many/${at}`, at);
       return;

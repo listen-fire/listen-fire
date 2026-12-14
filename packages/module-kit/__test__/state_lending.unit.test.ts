@@ -7,7 +7,7 @@ import { join } from 'node:path';
 
 import { currentCallOrigin, inCallOrigin, lendingFor, refusing, STATE_USE, stateUse } from '../state_lending';
 import type { CallOrigin, Lending } from '../state_lending';
-import { memoryModuleState } from '../module_state';
+import { limitedModuleState, memoryModuleState } from '../module_state';
 
 interface LendingCase {
   method: string;
@@ -38,7 +38,7 @@ function readCases(): LendingCase[] {
   });
 }
 
-const store = memoryModuleState();
+const store = limitedModuleState(memoryModuleState());
 const place = { store, tenant: 't1', module: '@lf/keeper' };
 const STATE_ID = '3f1c2b8e-0000-4000-8000-000000000001';
 

@@ -18,7 +18,7 @@ import type { CredentialFields, ModuleCredential, ModuleLog } from '../define';
 import { defineModule } from '../define';
 import type { AdapterModuleDefinition, ModuleContext, ModuleCreation } from '../define';
 import { adapterInProcess, pluginsInProcess, refusingFiles, refusingKv } from '../in_process';
-import { memoryModuleState } from '../module_state';
+import { limitedModuleState, memoryModuleState } from '../module_state';
 import type { ModuleStateStore } from '../module_state';
 import * as stateLending from '../state_lending';
 import { inCallOrigin } from '../state_lending';
@@ -84,6 +84,8 @@ async function adapterOver(setup: Setup = {}) {
   const definition = await loadComponentModule(keeperWasm, options);
   const fields = setup.fields ?? new Map([['token', 't'], ['lf_state_id', 's1']]);
   const raw = setup.moduleState === null ? undefined : (setup.moduleState ?? memoryModuleState());
+  // As a host lends it: wrapped with the limits.
+  const lent = raw === undefined ? undefined : limitedModuleState(raw);
   const { adapter } = adapterInProcess(definition, {
     tenant: TENANT,
     credential: setup.credential ?? credentialOver(fields, setup.credentialName),
@@ -92,9 +94,9 @@ async function adapterOver(setup: Setup = {}) {
     kv: refusingKv('no kv here'),
     validateResults: true,
     ...(setup.constructionArgs !== undefined ? { constructionArgs: setup.constructionArgs } : {}),
-    ...(raw !== undefined ? { moduleState: raw } : {}),
+    ...(lent !== undefined ? { moduleState: lent } : {}),
   });
-  return { adapter, log, options, definition, raw };
+  return { adapter, log, options, definition, raw, lent };
 }
 
 const lastNote = (related: ReadonlyArray<{ position: SourcePosition }>) => {
@@ -388,7 +390,7 @@ describe('the state id a credential holds', () => {
 
 describe('the store is handed only to a definition that keeps state', () => {
   async function created(statePackage: string | undefined) {
-    const { definition, raw } = await adapterOver();
+    const { definition, lent } = await adapterOver();
     const create = jest.fn(definition.create);
     const shown: AdapterModuleDefinition = { ...definition, create };
     if (statePackage === undefined) Reflect.deleteProperty(shown, 'statePackage');
@@ -399,14 +401,14 @@ describe('the store is handed only to a definition that keeps state', () => {
       files: refusingFiles('no files here'),
       kv: refusingKv('no kv here'),
       validateResults: true,
-      ...(raw !== undefined ? { moduleState: raw } : {}),
+      ...(lent !== undefined ? { moduleState: lent } : {}),
     });
-    return { creation: create.mock.calls[0]?.[1], raw };
+    return { creation: create.mock.calls[0]?.[1], lent };
   }
 
   it('a definition with a package is handed it', async () => {
-    const { creation, raw } = await created(MODULE);
-    expect(creation).toEqual({ moduleState: raw });
+    const { creation, lent } = await created(MODULE);
+    expect(creation).toEqual({ moduleState: lent });
   });
 
   it('a definition without one is handed none', async () => {
@@ -431,7 +433,7 @@ describe('the store is handed only to a definition that keeps state', () => {
       files: refusingFiles('no files here'),
       kv: refusingKv('no kv here'),
       validateResults: true,
-      moduleState: memoryModuleState(),
+      moduleState: limitedModuleState(memoryModuleState()),
     });
 
     it('a plugin definition is handed none, though its host has a store', () => {

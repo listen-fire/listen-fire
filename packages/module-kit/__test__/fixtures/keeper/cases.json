@@ -391,6 +391,50 @@
     ]
   },
   {
+    "name": "a compareAndSet whose expected value is the stored value spelled otherwise lands",
+    "steps": [
+      {
+        "method": "createRecord",
+        "params": {
+          "recordType": "Note",
+          "fields": {
+            "Text": "respelled:1"
+          },
+          "mutationContext": {
+            "source": {},
+            "occurredAt": "2026-01-01T00:00:00Z"
+          }
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {}
+      },
+      {
+        "method": "getRelated",
+        "params": {
+          "position": {
+            "adapterType": "keeper",
+            "recordType": "meta",
+            "identity": {
+              "kind": "stable",
+              "recordId": "root"
+            }
+          },
+          "fieldId": "Notes",
+          "direction": "outgoing"
+        },
+        "lent": "readWrite",
+        "stateId": "s1",
+        "expect": {
+          "texts": [
+            "swapped=true stored=second",
+            "reads=1"
+          ]
+        }
+      }
+    ]
+  },
+  {
     "name": "a compareAndSet write under a read lending is refused with the lender's text for its method",
     "steps": [
       {
