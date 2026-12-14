@@ -380,7 +380,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const manualUnit = modules.has(MANUAL) ? undefined : manualAdapter();
   type Loaded = { module: AdapterModuleDefinition; instance: InProcessAdapterModule };
   /** A load, and the version of the vault record it was built from: a record another process stored again no longer matches it. */
-  type Built = { entry: Loaded; hasStateId: boolean; recordVersion: string | undefined };
+  type Built = { entry: Loaded; hasStateId: boolean; record: { version: string | undefined } };
   const loaded = new Map<string, Promise<Built>>();
   // Work on one connection's credential record runs one at a time: a load making its state id, a connect, a disconnect.
   const queues = new Map<string, Promise<unknown>>();
@@ -440,31 +440,33 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  so a record another process changed (or gave an id first) is not
    *  overwritten: the id it holds is the one used. Returns false when no id
    *  could be stored; the load goes on without one and the module's calls that
-   *  need state are refused. */
-  const ensureStateId = (tenant: string, connection: StoredConnection, module: AdapterModuleDefinition): Promise<boolean> => {
+   *  need state are refused. `version` is the record's version as this step
+   *  last read or wrote it, so the load need not read it again; absent when the
+   *  step did not read the record. */
+  const ensureStateId = (tenant: string, connection: StoredConnection, module: AdapterModuleDefinition): Promise<IdStep> => {
     const { credentialRef: ref } = connection;
-    if (ref === undefined || module.statePackage === undefined) return Promise.resolve(true);
+    if (ref === undefined || module.statePackage === undefined) return Promise.resolve({ hasStateId: true });
     const key = connectionKey(tenant, connection.name);
     return ordered(key, async () => {
       try {
-        if (!(await store.connections.list(tenant)).some((held) => held.name === connection.name && held.credentialRef === ref)) return true;
+        if (!(await store.connections.list(tenant)).some((held) => held.name === connection.name && held.credentialRef === ref)) return { hasStateId: true };
         for (let attempt = 0; attempt < STATE_ID_WRITE_ATTEMPTS; attempt += 1) {
           const record = await vault.resolve(ref);
-          if (record === null) return true;
+          if (record === null) return { hasStateId: true };
           if (stateIdIn(record.fields) !== undefined) {
             warnedNoStateId.delete(key);
-            return true;
+            return { hasStateId: true, version: record.version };
           }
           const outcome = await vault.writeBack(ref, { [STATE_ID_FIELD]: randomUUID() }, record.version);
           switch (outcome.kind) {
             case 'written':
               warnedNoStateId.delete(key);
-              return true;
+              return { hasStateId: true, version: outcome.record.version };
             case 'conflict':
             case 'missing':
               continue;
             case 'not_persisted':
-              return warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault keeps the write for this process only' });
+              return { hasStateId: warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault keeps the write for this process only' }) };
             default: {
               const unreachable: never = outcome;
               throw new Error(`unhandled write outcome ${JSON.stringify(unreachable)}`);
@@ -475,12 +477,12 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         const last = await vault.resolve(ref);
         if (last === null || stateIdIn(last.fields) !== undefined) {
           warnedNoStateId.delete(key);
-          return true;
+          return { hasStateId: true, ...(last !== null ? { version: last.version } : {}) };
         }
-        return warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault kept changing the record' });
+        return { hasStateId: warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault kept changing the record' }) };
       } catch {
         // The vault's error text may quote an address or a key: only its kind is said.
-        return warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault rejected the write' });
+        return { hasStateId: warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault rejected the write' }) };
       }
     });
   };
@@ -501,7 +503,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const known = loaded.get(key);
     if (known !== undefined) {
       const built = await known;
-      if (built.recordVersion === (await recordVersion(connection.credentialRef))) return built.entry;
+      if (built.record.version === (await recordVersion(connection.credentialRef))) return built.entry;
       // A load that raced this one may already have replaced it.
       if (loaded.get(key) === known) loaded.delete(key);
       return load(tenant, connection);
@@ -517,9 +519,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   const build = async (tenant: string, connection: StoredConnection): Promise<Built> => {
     const module = moduleOf(connection.adapterType);
-    const hasStateId = await ensureStateId(tenant, connection, module);
+    const idStep = await ensureStateId(tenant, connection, module);
+    const { hasStateId } = idStep;
     // After the id step, which may store the record again; before the family reads it.
-    const builtOn = await recordVersion(connection.credentialRef);
+    const record = { version: 'version' in idStep ? idStep.version : await recordVersion(connection.credentialRef) };
     const declared = module.credentials[0];
     const credential =
       connection.credentialRef === undefined || declared === undefined
@@ -528,7 +531,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
             name: declared.name,
             ref: connection.credentialRef,
             // Its own per load: a family caches what it read, and a connect stores a new credential (and state id) under the same ref.
-            secrets: createSecretsFamily({ backend: vault }),
+            secrets: createSecretsFamily({ backend: followingOwnWrites(vault, record) }),
             ...(declared.kind === 'oauth2' ? { oauth2: { declaration: declared } } : {}),
           });
     const instance = adapterInProcess(module, {
@@ -541,7 +544,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       credential,
       moduleState,
     });
-    return { entry: { module, instance }, hasStateId, recordVersion: builtOn };
+    return { entry: { module, instance }, hasStateId, record };
   };
 
   // Outside any run: a module's calls here may read its state, never write it.
@@ -1573,6 +1576,29 @@ function namesOf(run: EmbeddedRun): Pick<EmbeddedRunOutcome, 'runId' | 'tenant' 
 
 /** How many times a load tries to store a state id over a record that changed under it. */
 const STATE_ID_WRITE_ATTEMPTS = 3;
+
+/** What the id step of a load found: whether the connection has a state id. */
+type IdStep = { hasStateId: boolean; version?: string | undefined };
+
+/** A view of `backend` that moves `record.version` along with this process's own
+ *  stored writes: a write made at the version the load holds is the load's own
+ *  doing (a token refresh), so only another writer's change makes it stale. */
+function followingOwnWrites(backend: SecretsBackend, record: { version: string | undefined }): SecretsBackend {
+  const following = (store: SecretsBackend): SecretsBackend => {
+    const { exclusive, assertWritable } = store;
+    return {
+      resolve: (ref) => store.resolve(ref),
+      writeBack: async (ref, fields, expectedVersion) => {
+        const outcome = await store.writeBack(ref, fields, expectedVersion);
+        if (outcome.kind === 'written' && expectedVersion === record.version) record.version = outcome.record.version;
+        return outcome;
+      },
+      ...(assertWritable !== undefined ? { assertWritable: (ref: string) => assertWritable.call(store, ref) } : {}),
+      ...(exclusive !== undefined ? { exclusive: <T>(ref: string, body: (view: SecretsBackend) => Promise<T>) => exclusive.call(store, ref, (view) => body(following(view))) } : {}),
+    };
+  };
+  return following(backend);
+}
 
 /** The state id a credential's fields hold: a non-empty text, else none. */
 function stateIdIn(fields: Readonly<Record<string, unknown>>): string | undefined {

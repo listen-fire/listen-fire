@@ -1129,6 +1129,46 @@ describe('a cached load follows the vault record it was built from', () => {
     expect(builds.count).toBe(1);
   });
 
+  it('a token refresh this process stored does not make its next run rebuild the module; a write by another host does', async () => {
+    const builds = { count: 0 };
+    const module = oauthKeeper();
+    const refreshes: string[] = [];
+    const tokenEndpoint = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      refreshes.push('refreshed');
+      return new Response(JSON.stringify({ access_token: 'second', expires_in: 3600, refresh_token: 'refresh-two' }), { headers: { 'content-type': 'application/json' } });
+    });
+    try {
+      const a = keeping({ modules: [module] });
+      await a.host.connect('acme', { name: 'k1', module, credential: { ...TOKENS, client_id: 'app', client_secret: 'app-secret' } });
+      await saveLook({ k: a, tenant: 'acme', name: 'k1' });
+      // Saving loaded the module here; the token is about to expire only for the host under test.
+      a.vault.put(await refOf({ k: a, tenant: 'acme', name: 'k1' }), { ...(await storedFields({ k: a, tenant: 'acme', name: 'k1' })), expires_at: new Date(Date.now() + 5_000).toISOString() });
+      const first = keeping({ modules: [module], store: a.store, vault: a.vault, raw: a.raw, builds });
+      await first.host.run('acme', { program: 'look_k1' });
+      expect(refreshes.length).toBeGreaterThan(0);
+      const refreshed = refreshes.length;
+      expect((await storedFields({ k: first, tenant: 'acme', name: 'k1' })).access_token).toBe('second');
+      await first.host.run('acme', { program: 'look_k1' });
+      await first.host.run('acme', { program: 'look_k1' });
+      expect(builds.count).toBe(1);
+      expect(refreshes.length).toBe(refreshed);
+      const ref = await refOf({ k: first, tenant: 'acme', name: 'k1' });
+      const seen = await a.vault.resolve(ref);
+      expect((await a.vault.writeBack(ref, { region: 'eu' }, seen?.version ?? '')).kind).toBe('written');
+      await first.host.run('acme', { program: 'look_k1' });
+      expect(builds.count).toBe(2);
+    } finally {
+      tokenEndpoint.mockRestore();
+    }
+  });
+
+  it("a load that made its record's state id reads the vault record once, not once more for its version", async () => {
+    const { later, watch } = await olderConnection();
+    await later.host.run('acme', { program: 'look_k1' });
+    // The id step's read, the credential's own first read, and the version check of the run's second resolve: the build makes no read of its own.
+    expect(watch.reads.count).toBe(3);
+  });
+
   it('a run that reuses a load makes one vault read for the check', async () => {
     const { first, watch } = await twoHosts({ builds: { count: 0 } });
     await first.host.run('acme', { program: 'look_k1' });
