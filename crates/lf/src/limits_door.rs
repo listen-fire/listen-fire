@@ -78,47 +78,81 @@ fn door_url(host: Option<&str>, module: &str, base_url: &str) -> Option<String> 
     Some(format!("{}/api/public/adapter/{segment}/{DOOR_VERB}", host.trim_end_matches('/')))
 }
 
+const NO_CALL: &str = "no call holds this ticket (its call has answered)";
+
+fn refused(status: u16, error: &str, message: String) -> (u16, Js) {
+    (status, Js::Obj(obj! { "error" => Js::str(error), "message" => Js::Str(message) }))
+}
+
+/// One acquire at the door, and where its answer goes.
+struct Acquiring {
+    module: String,
+    ticket: String,
+    limiter: Arc<dyn Limiter>,
+    request: Acquire,
+    told: tokio::sync::oneshot::Sender<(u16, Js)>,
+}
+
+/// The acquire, and the permit it grants kept on its ticket, or released at once when nobody is
+/// left to be told of it.
+async fn acquiring(acquiring: Acquiring) {
+    let Acquiring { module, ticket, limiter, request, told } = acquiring;
+    let answer = match limiter.acquire_awaited(&request).await {
+        Ok(Grant::Granted { permit }) => {
+            let kept = !told.is_closed() && open().get_mut(&ticket).map(|call| call.permits.push(permit.clone())).is_some();
+            let unheard = match kept {
+                true => told.send((200, Js::Obj(obj! { "outcome" => Js::str("granted"), "permit" => Js::str(&permit) }))).is_err(),
+                // The asker went away, or the call answered meanwhile: nobody would release it.
+                false => {
+                    let _ = told.send(refused(401, "unauthorized", NO_CALL.into()));
+                    true
+                }
+            };
+            if unheard {
+                if let Some(call) = open().get_mut(&ticket) {
+                    call.permits.retain(|held| *held != permit);
+                }
+                if let Err(error) = limiter.release_awaited(&permit).await {
+                    eprintln!("listen-fire: the limiter did not release a permit \"{module}\" was granted after it stopped asking: {error}");
+                }
+            }
+            return;
+        }
+        Ok(Grant::Refused { retry_at_ms }) => {
+            let wait = u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0);
+            (200, Js::Obj(obj! { "outcome" => Js::str("wait"), "retryAfterMs" => Js::Num(wait.into()) }))
+        }
+        Err(error) => refused(502, "limiter_failed", error.to_string()),
+    };
+    let _ = told.send(answer);
+}
+
 /// The door's answer to `body`, presented with `bearer` at the door of
 /// `module` (the path's, decoded): its status and JSON.
 pub async fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
-    let refuse = |status: u16, error: &str, message: String| (status, Js::Obj(obj! { "error" => Js::str(error), "message" => Js::Str(message) }));
-    let bad = |message: &str| refuse(400, "bad_request", format!("{message} (a limits door request is {{ op: acquire }}, {{ op: release, permit }} or {{ op: throttle, retryAfterMs }})"));
+    let bad = |message: &str| refused(400, "bad_request", format!("{message} (a limits door request is {{ op: acquire }}, {{ op: release, permit }} or {{ op: throttle, retryAfterMs }})"));
     let Some(ticket) = bearer.and_then(|b| b.strip_prefix("Bearer ")) else {
-        return refuse(401, "unauthorized", "the door takes the call's ticket as its bearer".into());
+        return refused(401, "unauthorized", "the door takes the call's ticket as its bearer".into());
     };
     // Held only to read the call: a limiter that is a module is not asked under the lock.
     let (request, limiter) = {
         let open = open();
         match open.get(ticket) {
             Some(call) if call.module == module => (call.request.clone(), call.limiter.clone()),
-            Some(call) => return refuse(401, "unauthorized", format!("this ticket is for module \"{}\", not \"{module}\"", call.module)),
-            None => return refuse(401, "unauthorized", "no call holds this ticket (its call has answered)".into()),
+            Some(call) => return refused(401, "unauthorized", format!("this ticket is for module \"{}\", not \"{module}\"", call.module)),
+            None => return refused(401, "unauthorized", NO_CALL.into()),
         }
     };
-    let failed = |message: String| refuse(502, "limiter_failed", message);
+    let failed = |message: String| refused(502, "limiter_failed", message);
     match body.get("op").and_then(Js::as_str) {
-        Some("acquire") => match limiter.acquire_awaited(&request).await {
-            Ok(Grant::Granted { permit }) => {
-                let held = match open().get_mut(ticket) {
-                    Some(call) => {
-                        call.permits.push(permit.clone());
-                        true
-                    }
-                    None => false,
-                };
-                if !held {
-                    // The call answered meanwhile: nobody would release it.
-                    let _ = limiter.release_awaited(&permit).await;
-                    return refuse(401, "unauthorized", "no call holds this ticket (its call has answered)".into());
-                }
-                (200, Js::Obj(obj! { "outcome" => Js::str("granted"), "permit" => Js::Str(permit) }))
-            }
-            Ok(Grant::Refused { retry_at_ms }) => {
-                let wait = u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0);
-                (200, Js::Obj(obj! { "outcome" => Js::str("wait"), "retryAfterMs" => Js::Num(wait.into()) }))
-            }
-            Err(error) => failed(error.to_string()),
-        },
+        Some("acquire") => {
+            // Run to its end in a task of its own: a module that closes its connection while it asks
+            // drops this answer, and a permit granted after that would stay held, by nobody, until
+            // its holdMs lapsed (a module could hold a limit's places that way on purpose).
+            let (told, heard) = tokio::sync::oneshot::channel();
+            tokio::spawn(acquiring(Acquiring { module: module.to_string(), ticket: ticket.to_string(), limiter, request, told }));
+            heard.await.unwrap_or_else(|_| failed("the acquire ended before it answered".into()))
+        }
         Some("release") => {
             let Some(permit) = body.get("permit").and_then(Js::as_str) else { return bad("release: expected `permit`") };
             let held = open().get_mut(ticket).and_then(|call| call.permits.iter().position(|p| p == permit).map(|at| call.permits.swap_remove(at))).is_some();
@@ -249,6 +283,33 @@ mod tests {
             let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{refused}}}"#));
             assert_eq!((answer.0, answer.1.get("error").and_then(Js::as_str)), (400, Some("bad_request")), "{refused}");
         }
+    }
+
+    /// The review of ruling C: a module closes its connection to the door while its acquire is on its
+    /// way. The permit the limiter then grants must not stay held, by nobody, until its `holdMs` lapses.
+    #[test]
+    fn a_permit_granted_to_an_asker_that_has_gone_is_released_at_once() {
+        use crate::limiter_module::{ModuleLimiter, tests::{client_at, limiter_serving}};
+        let (url, asked) = limiter_serving(|method| match method {
+            "limiter.acquire" => {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Some(Ok(Js::from(obj! { "granted" => Js::Bool(true), "permit" => Js::str("p-gone") })))
+            }
+            _ => Some(Ok(Js::Null)),
+        });
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, std::time::Duration::from_secs(5))));
+        let limits = [DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(1) }];
+        let (_ticket, bearer) = ticket_for(&limits, limiter);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let acquire = Js::parse(br#"{"op":"acquire"}"#).unwrap();
+        runtime.block_on(async {
+            let asking = answer(MODULE, Some(&bearer), &acquire);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(100), asking).await.is_err(), "the asker went away before the answer");
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        });
+        let asked = asked.lock().unwrap();
+        let released = asked.iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p-gone"));
+        assert!(released, "the permit was released while its ticket is still open: {asked:?}");
     }
 
     #[test]
