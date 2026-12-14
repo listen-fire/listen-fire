@@ -408,7 +408,7 @@ interface Called {
   end(): void;
 }
 
-type Handle = (call: { tenant: string; envelope: string; lending: Lending }) => Called;
+type Handle = (call: { tenant: string; envelope: string; lending: Lending; deadlineAt: number }) => Called;
 
 type Outcome = { kind: 'answered'; answer: unknown } | { kind: 'timedOut' };
 
@@ -452,8 +452,8 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
     }
     if (isObject(instance) && Reflect.get(instance, 'adapter') !== undefined) throw new Error(BOTH_EXPORTS);
     const handle = callable(member(instance, 'scopedAdapter', what), 'handle', `${what}'s scopedAdapter`);
-    return ({ tenant, envelope, lending }) => {
-      const opened = scope.open(lending);
+    return ({ tenant, envelope, lending, deadlineAt }) => {
+      const opened = scope.open(lending, deadlineAt);
       return { answer: (async () => handle(opened.handle, tenant, envelope))(), end: () => opened.close() };
     };
   };
@@ -489,16 +489,20 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
       };
       // A module that never yields still holds Node's main thread past its
       // limit, as an in-process TypeScript adapter's loop would (listen-fire's
-      // host interrupts it); one that waits is let go at its limit.
+      // host interrupts it); one that waits is let go at its limit. Either way
+      // its handle refuses from the limit on, and an answer after it is the limit's.
       let timer: NodeJS.Timeout | undefined;
+      const deadlineAt = Date.now() + callDeadlineMs;
       const limit = new Promise<Outcome>((done) => {
         timer = setTimeout(() => done({ kind: 'timedOut' }), callDeadlineMs);
       });
       let outcome: Outcome;
       try {
-        const started = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state') });
+        const started = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state'), deadlineAt });
         called = started;
         outcome = await Promise.race([started.answer.then((answer): Outcome => ({ kind: 'answered', answer })), limit]);
+        // The answer of a module that never waited settles before the timer's turn: it came after the limit all the same.
+        if (outcome.kind === 'answered' && Date.now() >= deadlineAt) outcome = { kind: 'timedOut' };
       } catch (trap) {
         crashed(trap);
         throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);

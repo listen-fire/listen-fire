@@ -225,6 +225,23 @@ describe('every call has a time limit', () => {
     expect(await call(component, { asked: { op: 'echo' }, lending: lend({ store, stateId: 's1' }) })).toBe('echo');
   });
 
+  it('a module that never waits is answered the time limit, not its late answer, and the write it makes after the limit is refused', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const component = await keeper({ callDeadlineMs: 300 });
+    await expect(call(component, { asked: { op: 'busy', key: 'after-busy', afterMs: 1000 }, lending: lend({ store, stateId: 's1' }) })).rejects.toThrow(
+      'module "keeper" did not answer "handle" within 0.3s',
+    );
+    expect(await keys(store, at('s1'))).toEqual([]);
+    expect(await call(component, { asked: { op: 'echo' }, lending: lend({ store, stateId: 's1' }) })).toBe('echo');
+  });
+
+  it('a module that computes past its limit without waiting, then answers, is answered the time limit', async () => {
+    const component = await keeper({ callDeadlineMs: 300 });
+    await expect(call(component, { asked: { op: 'spin', afterMs: 1000 }, lending: lend({ store: limitedModuleState(memoryModuleState()), stateId: 's1' }) })).rejects.toThrow(
+      'module "keeper" did not answer "handle" within 0.3s',
+    );
+  });
+
   it('refuses a time limit that is not a whole number of milliseconds at load, from loadComponentModule as from loadComponent', async () => {
     for (const bad of [0, 1.5, 2_147_483_648]) {
       await expect(loadComponentModule(kitKeeperWasm, { declared: { package: MODULE, capabilities: ['state'] }, callDeadlineMs: bad })).rejects.toThrow(
@@ -261,8 +278,8 @@ describe('handles and instances', () => {
       const scope = original();
       return {
         imports: scope.imports,
-        open: (lending) => {
-          const handle = scope.open(lending);
+        open: (lending, deadlineAt) => {
+          const handle = scope.open(lending, deadlineAt);
           opened.push(handle);
           return handle;
         },
@@ -294,10 +311,10 @@ describe('handles and instances', () => {
       const scope = original();
       return {
         imports: scope.imports,
-        open: (lending) => {
+        open: (lending, deadlineAt) => {
           opens += 1;
           if (opens === 1) throw new Error('no handle could be made');
-          return scope.open(lending);
+          return scope.open(lending, deadlineAt);
         },
       };
     });

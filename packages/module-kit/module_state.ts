@@ -5,6 +5,8 @@
 // from, so no embedder re-implements them. The counts live in the store itself,
 // under the tenant's own place `{ tenant, stateId: '', module: '' }`.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { sameJsonValue } from './kv_compare';
 
 export interface StateAt {
@@ -274,6 +276,18 @@ function checkPlace(at: StateAt): void {
   if (at.stateId === '' && at.module === '') throw new StateRefusal('a state with an empty state id and an empty module name would share its place with the counts the host keeps');
 }
 
+/** What a module is told for a function it uses after its call ended. */
+export const CALL_ENDED = 'this call has ended';
+
+const callEnds = new AsyncLocalStorage<() => boolean>();
+
+/** Runs `work` as part of a call that `ended` tells the end of: a write it
+ *  makes that is still waiting in this file's queue when the call ends is
+ *  refused, not written. */
+export function whileCallLasts<T>(ended: () => boolean, work: () => T): T {
+  return callEnds.run(ended, work);
+}
+
 /** One write queue per underlying store, so two wrappers of one store share it. */
 const WRITE_QUEUES = new WeakMap<ModuleStateStore, Map<string, Promise<void>>>();
 
@@ -293,7 +307,12 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
 
   function inQueue<T>(at: StateAt, work: () => Promise<T>): Promise<T> {
     const id = JSON.stringify([at.tenant, at.stateId, at.module]);
-    const result = (queue.get(id) ?? Promise.resolve()).then(work);
+    const ended = callEnds.getStore();
+    const result = (queue.get(id) ?? Promise.resolve()).then(() => {
+      // Checked when the work's turn comes, which can be long after it was asked for.
+      if (ended?.()) throw new StateRefusal(CALL_ENDED);
+      return work();
+    });
     const tail = result.then(
       () => undefined,
       () => undefined,

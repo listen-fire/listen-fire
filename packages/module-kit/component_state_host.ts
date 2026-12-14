@@ -5,7 +5,7 @@
 // count, a turn among the call's, a turn among the process's, ended, the store.
 
 import type { ModuleLog } from './define';
-import { CURSOR_BYTES, KEY_BYTES, StateRefusal, utf8Bytes, VALUE_BYTES } from './module_state';
+import { CALL_ENDED, CURSOR_BYTES, KEY_BYTES, StateRefusal, utf8Bytes, VALUE_BYTES, whileCallLasts } from './module_state';
 import type { StatePage, StateSwap } from './module_state';
 import type { Lending, StatePlace } from './state_lending';
 
@@ -21,7 +21,7 @@ export const STORE_CALLS_AT_ONCE = 4;
 export const CALL_SCOPE = 'lf:module/call-scope';
 export const CALL_SCOPE_VERSION = '0.1.0';
 
-const ENDED = 'this call has ended';
+const ENDED = CALL_ENDED;
 /** What a module is told when the store fails; the store's own error goes to the host's log. */
 export const STORE_FAILED = 'the module state store failed';
 
@@ -89,7 +89,13 @@ class CallEntry {
   constructor(
     private readonly lending: Lending,
     private readonly log: Pick<ModuleLog, 'error'>,
+    private readonly deadlineAt: number | undefined,
   ) {}
+
+  /** The call has ended, or its time limit has passed: a module that never waits holds Node's thread past the limit, and no timer can close the handle meanwhile. */
+  #over(): boolean {
+    return this.ended || (this.deadlineAt !== undefined && Date.now() >= this.deadlineAt);
+  }
 
   close(): void {
     this.ended = true;
@@ -147,7 +153,7 @@ class CallEntry {
 
   /** `work` at the call's place, after a turn among the call's store calls and one among the process's; a call that ended meanwhile is refused. */
   async through<R>(using: Use, work: (place: StatePlace) => Promise<R>): Promise<R> {
-    if (this.ended) throw ENDED;
+    if (this.#over()) throw ENDED;
     const place = this.#place(using);
     if (!this.#turns.tryTake()) {
       if (this.#waiting >= WAITING_PER_CALL) throw `more than ${WAITING_PER_CALL} module state calls are waiting in this call`;
@@ -159,11 +165,11 @@ class CallEntry {
       }
     }
     try {
-      if (this.ended) throw ENDED;
+      if (this.#over()) throw ENDED;
       if (!processTurns.tryTake()) await this.#waitFor(processTurns);
       try {
-        if (this.ended) throw ENDED;
-        return await this.#fromStore(work, place);
+        if (this.#over()) throw ENDED;
+        return await whileCallLasts(() => this.#over(), () => this.#fromStore(work, place));
       } finally {
         processTurns.give();
       }
@@ -267,7 +273,8 @@ export interface OpenHandle {
 export interface CallScope {
   /** jco's import object for the instance: `{ CallCtx }`. */
   readonly imports: Record<string, unknown>;
-  open(lending: Lending): OpenHandle;
+  /** `deadlineAt` is the instant (`Date.now()`) the call's time limit passes. */
+  open(lending: Lending, deadlineAt?: number): OpenHandle;
 }
 
 export const EMPTY_STATE_ID = 'this call was lent a state with no state id, so it has no module state';
@@ -285,8 +292,8 @@ export function callScope(options: { log?: Pick<ModuleLog, 'error'> } = {}): Cal
   const { log = { error: (message: string) => console.error(message) } } = options;
   return {
     imports: { CallCtx },
-    open(lending) {
-      const entry = new CallEntry(placeable(lending), log);
+    open(lending, deadlineAt) {
+      const entry = new CallEntry(placeable(lending), log, deadlineAt);
       return { handle: new CallCtx(entry), close: () => entry.close() };
     },
   };

@@ -386,6 +386,51 @@ describe('a handle at the end of its call', () => {
   });
 });
 
+describe('a write waiting in the kit queue when its call ends', () => {
+  const ended = 'this call has ended';
+
+  it('is refused, and nothing is stored for it', async () => {
+    const raw = memoryModuleState();
+    let release: (() => void) | undefined;
+    // Another process's wrapper over the same store, as the kit's queue is per store object.
+    const slow: ModuleStateStore = {
+      get: (...a) => raw.get(...a),
+      delete: (...a) => raw.delete(...a),
+      entries: (...a) => raw.entries(...a),
+      compareAndSet: (...a) => raw.compareAndSet(...a),
+      set: async (where, key, value) => {
+        if (key === 'first') await new Promise<void>((resolve) => (release = resolve));
+        return raw.set(where, key, value);
+      },
+    };
+    const open = callScope({ log: { error: () => undefined } }).open(readWrite(limitedModuleState(slow)));
+    const first = thrown(open.handle.set('first', '1'));
+    await tick(10);
+    const second = thrown(open.handle.set('second', '2'));
+    await tick(10);
+    open.close();
+    expect(await thrown(open.handle.set('third', '3'))).toBe(ended);
+    release?.();
+    expect(await first).toBeUndefined();
+    expect(await second).toBe(ended);
+    expect(await raw.get(at('s1'), 'second')).toBeUndefined();
+  });
+});
+
+describe('a handle past its call deadline', () => {
+  it('refuses every function once the instant has passed, though its call has not been closed', async () => {
+    const gated = gatedStore();
+    gated.open();
+    const { handle } = callScope().open(readWrite(gated.store), Date.now() + 40);
+    expect(await thrown(handle.set('k', '1'))).toBeUndefined();
+    await tick(80);
+    expect(await thrown(handle.get('k'))).toBe('this call has ended');
+    expect(await thrown(handle.set('k', '2'))).toBe('this call has ended');
+    expect(await thrown(handle.compareAndSet('k', undefined, '2'))).toBe('this call has ended');
+    expect(gated.seen.writes).toBe(1);
+  });
+});
+
 describe('the version a component imports', () => {
   it('names the interface, the version asked and the version lent', () => {
     expect(CALL_SCOPE).toBe('lf:module/call-scope');
