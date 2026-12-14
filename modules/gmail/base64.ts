@@ -53,11 +53,6 @@ function encode(bytes: Uint8Array, options: { alphabet: Uint8Array; padded: bool
   return new TextDecoder().decode(out);
 }
 
-/** Standard base64, padded. */
-export function encodeBase64(bytes: Uint8Array): string {
-  return encode(bytes, { alphabet: STANDARD_CODES, padded: true, lines: false });
-}
-
 /** Url safe base64, without padding: what Gmail's `raw` field takes. */
 export function encodeBase64Url(bytes: Uint8Array): string {
   return encode(bytes, { alphabet: URL_SAFE_CODES, padded: false, lines: false });

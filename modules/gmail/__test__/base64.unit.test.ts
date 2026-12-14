@@ -1,8 +1,10 @@
-// The module's own base64 is pinned against Node's Buffer: the same text for
+// The base64 the module sends is pinned against Node's Buffer: the same text for
 // the same bytes, at every length from 0 to 200 and at 1 MiB, in the standard
 // and the url safe alphabet, with and without lines of 76 columns.
 
-import { decodeBase64, encodeBase64, encodeBase64Lines, encodeBase64Url } from '../base64';
+import { toBase64 } from 'module-kit/hashing';
+
+import { decodeBase64, encodeBase64Lines, encodeBase64Url } from '../base64';
 
 /** The same bytes every run: a linear congruential generator, not a clock. */
 function bytesOfLength(length: number, seed: number): Uint8Array {
@@ -21,20 +23,25 @@ describe('encoding gives what Buffer gives', () => {
   it.each(lengths)('standard, url safe and in lines, for %i bytes', (length) => {
     const bytes = bytesOfLength(length, length + 1);
     const buffer = Buffer.from(bytes);
-    expect(encodeBase64(bytes)).toBe(buffer.toString('base64'));
+    expect(toBase64(bytes)).toBe(buffer.toString('base64'));
     expect(encodeBase64Url(bytes)).toBe(buffer.toString('base64url'));
     expect(encodeBase64Lines(bytes)).toBe((buffer.toString('base64').match(/.{1,76}/g) ?? []).join('\r\n'));
   });
 
   it('every byte value, so both alphabets use every character', () => {
     const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
-    expect(encodeBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
+    expect(toBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
     expect(encodeBase64Url(bytes)).toBe(Buffer.from(bytes).toString('base64url'));
+  });
+
+  it.each(['', 'a', 'Ünïcödé', 'Réunion € 😀'])('the text of a header (%j), as its UTF-8 bytes', (text) => {
+    const bytes = new TextEncoder().encode(text);
+    expect(toBase64(bytes)).toBe(Buffer.from(text, 'utf8').toString('base64'));
   });
 
   it('a view onto part of a larger buffer is encoded from its own start', () => {
     const whole = bytesOfLength(100, 7);
-    expect(encodeBase64(whole.subarray(13, 50))).toBe(Buffer.from(whole.subarray(13, 50)).toString('base64'));
+    expect(toBase64(whole.subarray(13, 50))).toBe(Buffer.from(whole.subarray(13, 50)).toString('base64'));
   });
 });
 

@@ -12,7 +12,9 @@
 // hundred lines with no configuration surface. A dependency here would be
 // carrying a whole SMTP client to format four headers.
 
-import { encodeBase64, encodeBase64Lines, encodeBase64Url } from './base64';
+import { toBase64 } from 'module-kit/hashing';
+
+import { encodeBase64Lines, encodeBase64Url } from './base64';
 
 const CRLF = '\r\n';
 
@@ -62,7 +64,7 @@ function isAscii(value: string): boolean {
 /** RFC 2047 encoded-word. Only reached for a value that is not plain ASCII —
  *  encoding an ASCII header would make it unreadable for no gain. */
 function encodedWord(value: string): string {
-  return `=?UTF-8?B?${encodeBase64(utf8(value))}?=`;
+  return `=?UTF-8?B?${toBase64(utf8(value))}?=`;
 }
 
 function headerText(value: string): string {
