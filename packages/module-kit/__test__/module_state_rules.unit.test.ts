@@ -106,12 +106,23 @@ const REFUSING_SCRIPT: Script = [
 
 type Failure = { kind: 'none' } | { kind: 'throw before' | 'throw after' | 'false 100 times'; at: number };
 
+/** What a count records, as one number: its bytes, and its keys for a state's. */
+const held = (count: string): number => {
+  const parsed: unknown = JSON.parse(count);
+  if (typeof parsed === 'number') return parsed;
+  const { keys, bytes } = Object(parsed);
+  return Number(keys) + Number(bytes);
+};
+
 /** A store that counts its calls and fails as `failure` says. */
 function failingStore(raw: ModuleStateStore, failure: Failure) {
   let calls = 0;
   let falsesLeft = 100;
-  const through = async <T>(run: () => Promise<T>): Promise<T> => {
+  /** Whether the n-th call (from 1) lowered a count: a give back. */
+  const lowered: boolean[] = [];
+  const through = async <T>(run: () => Promise<T>, lowers = false): Promise<T> => {
     calls += 1;
+    lowered[calls] = lowers;
     if (failure.kind === 'throw before' && calls === failure.at) throw new Error(`call ${calls} failed before`);
     const answer = await run();
     if (failure.kind === 'throw after' && calls === failure.at) throw new Error(`call ${calls} failed after`);
@@ -129,9 +140,9 @@ function failingStore(raw: ModuleStateStore, failure: Failure) {
           return false;
         }
         return raw.compareAndSet(where, swap);
-      }),
+      }, where.stateId === '' && swap.expected !== undefined && held(swap.value) < held(swap.expected)),
   };
-  return { store, calls: () => calls };
+  return { store, calls: () => calls, gaveBack: (call: number) => lowered[call] === true };
 }
 
 /** Runs the script, going on past an operation that throws; answers the rules broken after each step and each error thrown. */
@@ -141,11 +152,22 @@ async function runScript(failure: Failure, run: { script: Script; limits?: State
   const store = limitedModuleState(failing.store, run.limits);
   const broken: string[] = [];
   const errors: string[] = [];
+  const byStep = new Map<string, string>();
+  const stepOfCall = new Map<number, string>();
   for (const step of run.script) {
-    await step.run(store).catch((error: unknown) => errors.push(error instanceof Error ? error.message : String(error)));
+    const before = failing.calls();
+    const recordCalls = () => {
+      for (let call = before + 1; call <= failing.calls(); call += 1) stepOfCall.set(call, step.name);
+    };
+    await step.run(store).catch((error: unknown) => {
+      const text = error instanceof Error ? error.message : String(error);
+      errors.push(text);
+      byStep.set(step.name, text);
+    });
+    recordCalls();
     for (const rule of await brokenRules(raw, failure.kind === 'none')) broken.push(`${step.name}: ${rule}`);
   }
-  return { broken, errors, calls: failing.calls() };
+  return { broken, errors, byStep, stepOfCall, gaveBack: failing.gaveBack, calls: failing.calls() };
 }
 
 const SCRIPTS = [
@@ -159,7 +181,9 @@ describe('the counts, at every step of a script', () => {
   });
 
   it('the lowered script is refused at each of the four limits', async () => {
-    const { errors } = await runScript({ kind: 'none' }, SCRIPTS[1].run);
+    const { errors, broken } = await runScript({ kind: 'none' }, SCRIPTS[1].run);
+    // each refused write was given back: the counts equal a recount after it
+    expect(broken).toEqual([]);
     expect(errors.map((text) => text.replace(/\d+/g, 'N'))).toEqual([
       "this credential's state for M would hold N keys and N bytes; one state may hold N keys and N bytes",
       "this credential's state for M would hold N keys and N bytes; one state may hold N keys and N bytes",
@@ -173,13 +197,20 @@ describe('the counts, at every step of a script', () => {
     it.each(['throw before', 'throw after', 'false 100 times'] as const)(
       'are never below a recount when the k-th store call fails, for every k: %s (R1), and a refusal is never replaced by a failed give back',
       async (kind) => {
-        const { calls } = await runScript({ kind: 'none' }, run);
+        const { calls, byStep: refusals, stepOfCall, gaveBack } = await runScript({ kind: 'none' }, run);
         const broken: string[] = [];
         for (let k = 1; k <= calls; k += 1) {
           const ran = await runScript({ kind, at: k }, run);
           for (const rule of ran.broken) broken.push(`k=${k} ${rule}`);
           for (const text of ran.errors) {
             if (!/^call \d+ failed|^the store never accepted|would hold/.test(text)) broken.push(`k=${k} an error that is neither the injected failure nor a refusal: ${text}`);
+          }
+          // A failure of a give back after a refusal must leave that refusal as the error.
+          const step = stepOfCall.get(k);
+          const refusal = step === undefined ? undefined : refusals.get(step);
+          if (step !== undefined && refusal !== undefined && gaveBack(k)) {
+            const under = ran.byStep.get(step);
+            if (under !== refusal) broken.push(`k=${k} step "${step}" was refused "${refusal}" without failures, and answered "${under}" when its give back failed`);
           }
         }
         expect(broken).toEqual([]);

@@ -55,10 +55,10 @@ const originOf = (origin: LendingCase['origin']): CallOrigin => {
   }
 };
 
-const lend = (method: string, origin: CallOrigin | undefined, options: { stateId?: string | undefined; credential?: boolean; place?: typeof place | undefined } = {}): Lending =>
+const lend = (options: { method: string; origin: CallOrigin | undefined; stateId?: string | undefined; credential?: boolean; place?: typeof place | undefined }): Lending =>
   lendingFor({
-    method,
-    origin,
+    method: options.method,
+    origin: options.origin,
     credential: options.credential === false ? undefined : { name: 'k1', stateId: 'stateId' in options ? options.stateId : STATE_ID },
     place: 'place' in options ? options.place : place,
   });
@@ -76,7 +76,7 @@ describe('the cases both hosts read', () => {
   });
 
   it.each(cases.map((each) => [`${each.method} under ${each.origin}, credential ${each.credential}`, each] as const))('%s', (_label, each) => {
-    const lending = lend(each.method, originOf(each.origin), { credential: each.credential === 'with-id' });
+    const lending = lend({ method: each.method, origin: originOf(each.origin), credential: each.credential === 'with-id' });
     switch (each.lent) {
       case 'readWrite':
         expect(lending.state.kind).toBe('readWrite');
@@ -96,33 +96,33 @@ describe('the cases both hosts read', () => {
 
 describe('what only Node says', () => {
   it('a call whose origin nobody gave is lent nothing, by name', () => {
-    expect(refusedBecause(lend('getRelated', undefined))).toBe('this host did not say where the "getRelated" call is made, so it lends no module state');
+    expect(refusedBecause(lend({ method: 'getRelated', origin: undefined }))).toBe('this host did not say where the "getRelated" call is made, so it lends no module state');
   });
 
   it('a method lent nothing is refused as that first, even with no origin', () => {
-    expect(refusedBecause(lend('checkInbound', undefined))).toBe('module state is not lent to a "checkInbound" call');
+    expect(refusedBecause(lend({ method: 'checkInbound', origin: undefined }))).toBe('module state is not lent to a "checkInbound" call');
   });
 
   it('a credential with no state id is named, with where its id comes from', () => {
-    expect(refusedBecause(lend('getRelated', { kind: 'run', runId: 'run-1' }, { stateId: undefined }))).toBe(
+    expect(refusedBecause(lend({ method: 'getRelated', origin: { kind: 'run', runId: 'run-1' }, stateId: undefined }))).toBe(
       'credential "k1" has no state id, so it keeps no module state: the host that keeps the credential gives it one, in its field lf_state_id',
     );
-    expect(refusedBecause(lend('getRelated', { kind: 'run', runId: 'run-1' }, { stateId: '' }))).toContain('has no state id');
+    expect(refusedBecause(lend({ method: 'getRelated', origin: { kind: 'run', runId: 'run-1' }, stateId: '' }))).toContain('has no state id');
   });
 
   it('a host that keeps no store lends none', () => {
-    expect(refusedBecause(lend('getRelated', { kind: 'run', runId: 'run-1' }, { place: undefined }))).toBe('this host keeps no module state');
+    expect(refusedBecause(lend({ method: 'getRelated', origin: { kind: 'run', runId: 'run-1' }, place: undefined }))).toBe('this host keeps no module state');
   });
 
   it('a refusal inside a run still names the run, and one outside names none', () => {
-    expect(lend('checkInbound', { kind: 'run', runId: 'run-1' }).run).toBe('run-1');
-    expect(lend('checkInbound', { kind: 'arrival' }).run).toBeUndefined();
+    expect(lend({ method: 'checkInbound', origin: { kind: 'run', runId: 'run-1' } }).run).toBe('run-1');
+    expect(lend({ method: 'checkInbound', origin: { kind: 'arrival' } }).run).toBeUndefined();
     expect(refusing('no').run).toBeUndefined();
     expect(refusedBecause(refusing('no'))).toBe('no');
   });
 
   it('read and write binds the tenant, the state id, the module and the run', () => {
-    const lending = lend('createRecord', { kind: 'run', runId: 'run-1' });
+    const lending = lend({ method: 'createRecord', origin: { kind: 'run', runId: 'run-1' } });
     if (lending.state.kind !== 'readWrite') throw new Error(`lent ${lending.state.kind}`);
     expect(lending.state.place.at).toEqual({ tenant: 't1', stateId: STATE_ID, module: '@lf/keeper' });
     expect(lending.state.place.store).toBe(store);
@@ -130,7 +130,7 @@ describe('what only Node says', () => {
   });
 
   it('read only binds the same place', () => {
-    const lending = lend('describe', { kind: 'command' });
+    const lending = lend({ method: 'describe', origin: { kind: 'command' } });
     if (lending.state.kind !== 'read') throw new Error(`lent ${lending.state.kind}`);
     expect(lending.state.place.at).toEqual({ tenant: 't1', stateId: STATE_ID, module: '@lf/keeper' });
     expect(lending.run).toBeUndefined();
@@ -144,6 +144,10 @@ describe('the table', () => {
     expect(stateUse('getRelated')).toBe('readWrite');
     expect(stateUse('describe')).toBe('read');
     expect(Object.keys(STATE_USE)).toHaveLength(31);
+  });
+
+  it('lends nothing to runPeriodic, a method Node has and listen-fire does not', () => {
+    expect(stateUse('runPeriodic')).toBe('nothing');
   });
 });
 
