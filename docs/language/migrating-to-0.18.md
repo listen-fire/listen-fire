@@ -306,6 +306,9 @@ A write still names no `unique by`. The module finds the record by its own rules
 - An email finds the person who holds it, case ignored.
 - A first and last name find the person of exactly that name, unless the write carries an email and that person holds only other emails. So `Ada` `Veltha` with `ada@new.example` does not find an Ada Veltha who holds `ada@veltha.example`, and the write creates.
 - More than one record fitting the rule that decides refuses the write, saying how many records have that name and what to add. So two companies named `Acme` refuse `{ Name: "Acme" }`; write the domain of the one you mean. For two people, write the email.
+- A `match` by a name that more than one record has fails the run with the same refusal. Add the domain, or for a person the email, so one is found.
+- When two companies hold the same domain, the write lands on whichever one Affinity's search returns first.
+- The name search reads the first 500 results Affinity returns for a name.
 - Anything else creates a new record.
 
 A Person or Organization valued field written by name follows the same rules.

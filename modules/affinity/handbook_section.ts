@@ -33,6 +33,9 @@ The module finds the record by its own rules, in this order:
 - An email finds the person who holds it, case ignored.
 - A first and last name find the person of exactly that name, unless the write carries an email and that person holds only other emails: then the write creates.
 - More than one record fitting the rule that decides refuses the write, saying what to add: two companies named \`Acme\` refuse \`{ Name: "Acme" }\`, so write the domain; for two people, write the email.
+- A \`match\` by a name that more than one record has fails the run with the same refusal: add the domain, or for a person the email, so one is found.
+- When two companies hold the same domain, the write lands on whichever one Affinity's search returns first.
+- The name search reads the first 500 results Affinity returns for a name.
 - Anything else creates a new record: with \`Acme Limited\` in the workspace, \`{ Name: "Acme Ltd" }\` creates a second company. A company of the same name in Affinity's global data is not used either.
 
 \`Full name\` is read only: a program reads it and filters by it, and a write names \`First name\` and \`Last name\`, in what it sets and in what it matches by (\`\`write crm-[:Person]-> { \`First name\`: "Jane", \`Last name\`: "Doe" }\`\`). A name is searched as written, so a title or letters after it make it a different name. A location field takes a record of \`street_address\`, \`city\`, \`state\`, \`country\` and \`continent\`, each optional: \`HQ: { city: "London", country: "United Kingdom" }\`; text is refused before that write changes anything, and earlier writes of the run stand.
