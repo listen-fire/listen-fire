@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { RELEASE_RE } from './release';
+import { RELEASE, RELEASE_RE } from './release';
 import { lf, lfCommand, project } from './example';
 
 function version(env: Record<string, string>): string[] {
@@ -44,4 +44,40 @@ test('a project pinned to 0.12 is refused by name and upgrade moves its pin to t
   assert.match(checked.out, new RegExp(String.raw`lf\.yaml pins engine 0\.12\.13, which this listen-fire \(${RELEASE_RE}\) does not read; run \`listen-fire upgrade\``));
   assert.equal(lf(dir, 'upgrade').code, 0);
   assert.match(readFileSync(join(dir, 'lf.yaml'), 'utf8'), new RegExp(String.raw`^engine: ${RELEASE_RE}$`, 'm'));
+});
+
+// The keys either side of this release, from its own version, so the test
+// follows every release bump: a pin of the key before is refused by `check`
+// and `run` and moved by `upgrade`; a pin of the key after is refused and
+// left alone.
+const [major, minor] = RELEASE.split('.').map(Number);
+const previousKey = major === 0 ? `0.${minor - 1}.9` : `${major - 1}.9.0`;
+const nextKey = major === 0 ? `0.${minor + 1}.0` : `${major + 1}.0.0`;
+const escaped = (version: string): string => version.replace(/\./g, '\\.');
+
+test('a project pinned to the key before this release is refused by check and run, and upgrade moves its pin', () => {
+  const dir = project();
+  writeFileSync(join(dir, 'lf.yaml'), readFileSync(join(dir, 'lf.yaml'), 'utf8').replace(/^engine: .*$/m, `engine: ${previousKey}`));
+  const refusal = new RegExp(String.raw`lf\.yaml pins engine ${escaped(previousKey)}, which this listen-fire \(${RELEASE_RE}\) does not read; run \`listen-fire upgrade\``);
+  for (const args of [['check'], ['run', 'companies']]) {
+    const refused = lf(dir, ...args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, refusal);
+  }
+  const upgraded = lf(dir, 'upgrade');
+  assert.equal(upgraded.code, 0, upgraded.out);
+  assert.match(upgraded.out, new RegExp(String.raw`lf\.yaml: engine: ${RELEASE_RE} \(was ${escaped(previousKey)}\)`));
+  assert.equal(lf(dir, 'check').code, 0);
+});
+
+test('a project pinned to the key after this release is refused by check, run and upgrade, which say to upgrade listen-fire', () => {
+  const dir = project();
+  writeFileSync(join(dir, 'lf.yaml'), readFileSync(join(dir, 'lf.yaml'), 'utf8').replace(/^engine: .*$/m, `engine: ${nextKey}`));
+  const refusal = new RegExp(String.raw`lf\.yaml pins engine ${escaped(nextKey)}, newer than this listen-fire \(${RELEASE_RE}\); upgrade listen-fire`);
+  for (const args of [['check'], ['run', 'companies'], ['upgrade']]) {
+    const refused = lf(dir, ...args);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, refusal);
+  }
+  assert.match(readFileSync(join(dir, 'lf.yaml'), 'utf8'), new RegExp(String.raw`^engine: ${escaped(nextKey)}$`, 'm'));
 });
