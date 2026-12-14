@@ -60,7 +60,7 @@ The tables of the Node limiter that came before it (`buckets`, `calls` and `perm
 
 The statements are in `sql/`, as a trial ran them against Postgres 16, with the cap after a vendor's hold added since; the module's tests fail if its own texts differ from those files.
 
-`sslmode` in the URL, and what each did in the Node limiter (pg 8.12):
+`sslmode` in the URL is read as listen-fire's Postgres store reads it (one rule for both addresses: no `sslmode` reads as `verify-full`; every mode but `disable` requires TLS and checks the certificate's chain and host name; any other value is refused by name). What each did in the Node limiter (pg 8.12):
 
 | In the URL | On the wire | The server's certificate | Beside the Node limiter |
 |---|---|---|---|

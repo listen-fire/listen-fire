@@ -44,6 +44,8 @@ LF_SECRET__STORE_POSTGRES__URL=postgres://…?sslmode=verify-full
 
 `listen-fire --store <state.db | postgres://…>` uses another store for one command.
 
+An address's `sslmode` is read one way, for the store and for the Postgres limiter: no `sslmode` reads as `verify-full`; `prefer`, `require`, `verify-ca` and `verify-full` all require TLS and check the certificate's chain and host name; plain text is sent only when the address says `sslmode=disable`; any other value is refused by name. A database without TLS needs `?sslmode=disable`. The store's address also takes `sslrootcert=/path/ca.pem` to verify against your own certificate authority.
+
 Each slot takes only a module made for it. `listen-fire check` and `listen-fire run` refuse any other, and say which slot it is for.
 
 You can write a module for any slot. Its `lf-external.yaml` says `kind: core`, and listen-fire starts it from its `command` or reaches it at its `url`. [The contracts](contracts/README.md) give each slot's wire, such as [the store's](contracts/store-slot.md), [the files slot's](contracts/files-slot.md) and [the wake's](contracts/wake-slot.md).

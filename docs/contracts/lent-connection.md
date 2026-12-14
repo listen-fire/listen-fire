@@ -74,7 +74,7 @@ The module asks the host to upgrade a connection with `start-tls(server-name)`. 
 - **`lf_tls_roots` is listen-fire's.** It is never sent to the module as a setting, and a module that declares a setting of that name in any case is refused: `module "{module}" declares a setting named lf_tls_roots, which listen-fire keeps for itself`.
 - **The name checked is the module's.** The host checks against the `server-name` the module gives, not against the address in the settings. `limiter=@lf/postgres` gives the URL's host.
 - A handshake takes at most 10 seconds. A connection whose handshake failed is closed.
-- **`sslmode`.** The store built into listen-fire (`store=@builtin/postgres`) reads `sslmode=require` as the Postgres client library does: the connection is encrypted and the certificate is not checked. `limiter=@lf/postgres` reads a URL with no `sslmode` as `verify-full`, and checks the certificate in full for every `sslmode` it accepts but `disable`: plain text is sent only when `sslmode` is `disable`, written plainly or percent encoded. Its README has the table.
+- **`sslmode`.** An address's `sslmode` is read one way, for the store built into listen-fire (`store=@builtin/postgres`) and for `limiter=@lf/postgres`: no `sslmode` reads as `verify-full`; `prefer`, `require`, `verify-ca` and `verify-full` all require TLS and check the certificate's chain and host name; plain text is sent only when the address says `sslmode=disable`; any other value is refused by name. A database without TLS needs `?sslmode=disable`. The limiter refuses `sslrootcert`: its roots are the install field `lf_tls_roots`, and the store's address takes `sslrootcert=/path/ca.pem` instead. Its README has the table.
 
 ## What each refusal says
 
