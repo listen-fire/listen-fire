@@ -107,9 +107,10 @@ on conflict (key) do nothing"#;
 const RELEASE: &str = r#"with mine as (select key from {s}.limits where held ? $1 order by key collate "C" for update)
 update {s}.limits l set held = l.held - $1 from mine where l.key = mine.key"#;
 
-/// $1 the key, $2 the instant. A throttle row lives as long as the schema: acquire counts a
-/// missing one as missing, so that a throttle written while it waited is seen.
-const THROTTLE: &str = "insert into {s}.throttles (key, until_at) values ($1, $2)
+/// $1 the key, $2 how long in ms, added to the database's clock here: the host's clock is not
+/// this one (LIMITER-ATTACK.md finding 2). A throttle row lives as long as the schema: acquire
+/// counts a missing one as missing, so that a throttle written while it waited is seen.
+const THROTTLE: &str = "insert into {s}.throttles (key, until_at) values ($1, (extract(epoch from clock_timestamp()) * 1000)::float8 + $2)
 on conflict (key) do update set until_at = greatest({s}.throttles.until_at, excluded.until_at)";
 
 /// The database's clock, read after a lock timeout (DESIGN-token-bucket-3.md, section 1).
@@ -238,7 +239,7 @@ pub async fn acquire(db: &Client, tables: &Tables, acquiring: &Acquiring<'_>) ->
         };
         match verdict_of(column(row, "retry_at")?, column(row, "missing")?, column(row, "now")?) {
             Verdict::Granted => return Ok(json!({ "granted": true, "permit": permit })),
-            Verdict::Refused(refusal) => return Ok(refused(sizing::retry_at(refusal, *random))),
+            Verdict::Refused(refusal) => return Ok(refused(sizing::retry_at(refusal, *random), refusal.now)),
             // An operator's delete or truncate between the two: not looped on.
             Verdict::Missing if inserted => return Err(Refused::module_error("a limit's row was missing again after this module made it")),
             Verdict::Missing => {
@@ -282,7 +283,7 @@ async fn lock_refusal(db: &Client, random: f64) -> Result<Value, Refused> {
     let rows = query(db, CLOCK, &[]).await?;
     let row = rows.first().ok_or_else(|| Refused::module_error("the database gave no time"))?;
     let now: f64 = row.try_get(0).map_err(|_| Refused::module_error("the database gave no time"))?;
-    Ok(refused(sizing::retry_at(Refusal { earliest: now + LOCK_TIMEOUT_MS, now }, random)))
+    Ok(refused(sizing::retry_at(Refusal { earliest: now + LOCK_TIMEOUT_MS, now }, random), now))
 }
 
 /// The server gave up waiting for a row's lock (`lock_timeout`).
@@ -294,8 +295,8 @@ pub async fn release(db: &Client, tables: &Tables, permit: &str) -> Result<(), R
     query(db, &tables.sql(RELEASE), &[(&permit, Type::TEXT)]).await.map(drop)
 }
 
-pub async fn throttle(db: &Client, tables: &Tables, key: &str, until: f64) -> Result<(), Refused> {
-    query(db, &tables.sql(THROTTLE), &[(&key, Type::TEXT), (&until, Type::FLOAT8)]).await.map(drop)
+pub async fn throttle(db: &Client, tables: &Tables, key: &str, for_ms: f64) -> Result<(), Refused> {
+    query(db, &tables.sql(THROTTLE), &[(&key, Type::TEXT), (&for_ms, Type::FLOAT8)]).await.map(drop)
 }
 
 async fn query(db: &Client, statement: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Result<Vec<Row>, Refused> {
@@ -324,8 +325,10 @@ async fn transaction<T>(db: &Client, body: impl AsyncFnOnce(&Client) -> Result<T
     }
 }
 
-fn refused(retry_at: f64) -> Value {
-    json!({ "granted": false, "retryAt": iso_instant(retry_at.ceil()) })
+/// A refusal as the wire says it: how long from `now`, the clock that decided, until `retry_at`,
+/// rounded up so it is never early. The host turns it into an instant by its own clock.
+fn refused(retry_at: f64, now: f64) -> Value {
+    json!({ "granted": false, "retryAfterMs": (retry_at - now).ceil().max(0.0) as u64 })
 }
 
 /// A permit: 32 lower case hex characters, from the system's random source.
@@ -369,110 +372,22 @@ pub fn acquire_request(params: &Value) -> Result<LimitRequest, Refused> {
     Ok(LimitRequest { key: text(&params["key"], "key")?, cost, limits: read, hold_ms })
 }
 
+/// `limiter.throttle`'s params: `key` a text, and `forMs`, how long the hold lasts, a whole number
+/// from 1. A throttle without `forMs` is the wire of before 0.18.0, never read as a hold of none.
+pub fn throttle_request(params: &Value) -> Result<(String, f64), Refused> {
+    let wrong = |what: String| Refused::bad_request(format!("limiter.throttle: {what}"));
+    let key = params.get("key").and_then(Value::as_str).ok_or_else(|| wrong("key: expected a string".into()))?;
+    let hold = params.get("forMs").ok_or_else(|| wrong("forMs: missing: the host speaks the limiter slot's wire of before 0.18.0 (until, an instant) and must be upgraded to 0.18.0".into()))?;
+    let for_ms = whole_number(hold).filter(|n| *n >= 1.0).ok_or_else(|| wrong(format!("forMs: {WHOLE_NUMBER}, got {hold}")))?;
+    Ok((key.to_string(), for_ms))
+}
+
 /// listen-fire's and the engine's text for a number a limiter counts.
 const WHOLE_NUMBER: &str = "expected a whole number from 1 to 9007199254740991";
 
 /// A JSON number that is a whole number, as zod's `int()` reads one (so `2.0` is 2).
 fn whole_number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite() && n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0)
-}
-
-const MS_PER_DAY: i64 = 86_400_000;
-
-/// `new Date(ms).toISOString()`.
-pub fn iso_instant(ms: f64) -> String {
-    let ms = ms as i64;
-    let (days, of_day) = (ms.div_euclid(MS_PER_DAY), ms.rem_euclid(MS_PER_DAY));
-    let (year, month, day) = civil_of_days(days);
-    let year = if (0..=9999).contains(&year) { format!("{year:04}") } else { format!("{}{:06}", if year < 0 { '-' } else { '+' }, year.abs()) };
-    let (hour, minute, second, milli) = (of_day / 3_600_000, of_day / 60_000 % 60, of_day / 1_000 % 60, of_day % 1_000);
-    format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{milli:03}Z")
-}
-
-/// The epoch milliseconds of an ISO 8601 instant, as `Date.parse` reads the forms
-/// `Date.toISOString` writes: a date, or a date and time with `Z` or an offset.
-pub fn instant_of(text: &str) -> Option<f64> {
-    let digits = |part: &str, count: usize| (part.len() == count && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<i64>().ok()).flatten();
-    let (date, time) = match text.split_once('T') {
-        Some((date, time)) => (date, Some(time)),
-        None => (text, None),
-    };
-    let mut parts = date.split('-');
-    let (year, month, day) = (digits(parts.next()?, 4)?, digits(parts.next()?, 2)?, digits(parts.next()?, 2)?);
-    if parts.next().is_some() || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
-    let days = days_of_civil(year, month, day);
-    let Some(time) = time else { return Some((days * MS_PER_DAY) as f64) };
-    // A date and time with no offset is local time to `Date.parse`; a module has no local time.
-    let (clock, offset_minutes) = if let Some(clock) = time.strip_suffix('Z') {
-        (clock, 0)
-    } else {
-        let at = time.rfind(['+', '-'])?;
-        let (clock, offset) = time.split_at(at);
-        let (hours, minutes) = offset[1..].split_once(':')?;
-        let (hours, minutes) = (digits(hours, 2)?, digits(minutes, 2)?);
-        if hours > 23 || minutes > 59 {
-            return None;
-        }
-        let sign = if offset.starts_with('-') { -1 } else { 1 };
-        (clock, sign * (hours * 60 + minutes))
-    };
-    let (clock, milli) = match clock.split_once('.') {
-        Some((clock, fraction)) if (1..=9).contains(&fraction.len()) && fraction.bytes().all(|b| b.is_ascii_digit()) => {
-            (clock, format!("{fraction:0<3}")[..3].parse::<i64>().ok()?)
-        }
-        Some(_) => return None,
-        None => (clock, 0),
-    };
-    let mut fields = clock.split(':');
-    let (hour, minute) = (digits(fields.next()?, 2)?, digits(fields.next()?, 2)?);
-    let second = match fields.next() {
-        Some(second) => digits(second, 2)?,
-        None => 0,
-    };
-    if fields.next().is_some() || minute > 59 || second > 59 || hour > 24 || (hour == 24 && (minute, second, milli) != (0, 0, 0)) {
-        return None;
-    }
-    let ms = days * MS_PER_DAY + ((hour * 60 + minute - offset_minutes) * 60 + second) * 1_000 + milli;
-    Some(ms as f64)
-}
-
-fn is_leap(year: i64) -> bool {
-    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        2 if is_leap(year) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-/// Days since 1970-01-01 of a date in the proleptic Gregorian calendar (Howard Hinnant's
-/// `days_from_civil`).
-fn days_of_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The date `days` after 1970-01-01 (`civil_from_days`).
-fn civil_of_days(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day_of_era = days - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
-    (year_of_era + era * 400 + i64::from(month <= 2), month, day)
 }
 
 #[cfg(test)]

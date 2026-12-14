@@ -80,9 +80,8 @@ mod served {
                 database.with(async |db| limiter::release(db, tables, permit).await).await.map(|()| Value::Null)
             }
             Method::Throttle => {
-                let (key, until) = (text("key")?, text("until")?);
-                let until = limiter::instant_of(until).ok_or_else(|| Refused::bad_request(format!("throttle until {}: not an instant", Value::from(until))))?;
-                database.with(async |db| limiter::throttle(db, tables, key, until).await).await.map(|()| Value::Null)
+                let (key, for_ms) = limiter::throttle_request(&Value::Object(params.clone()))?;
+                database.with(async |db| limiter::throttle(db, tables, &key, for_ms).await).await.map(|()| Value::Null)
             }
         }
     }

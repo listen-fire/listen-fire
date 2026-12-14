@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use crate::json::Js;
 use crate::limiter::{Limiter, LimiterError};
-use crate::limiter_module::{acquire_of, grant_wire};
+use crate::limiter::now_ms;
+use crate::limiter_module::{acquire_of, grant_wire, hold_until};
 use crate::slot_server::{Listen, Refusal};
 
 pub const LIMITER_METHODS: &[&str] = &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"];
@@ -32,12 +33,12 @@ async fn answer(limiter: &dyn Limiter, method: &str, params: &Js) -> Result<Js, 
         "limiter.open" => Ok(Js::Null),
         "limiter.acquire" => {
             let request = acquire_of(params).map_err(|m| Refusal::bad_request(format!("{method}: {m}")))?;
-            limiter.acquire_awaited(&request).await.map(|g| grant_wire(&g)).map_err(refusal)
+            limiter.acquire_awaited(&request).await.map(|g| grant_wire(&g, now_ms())).map_err(refusal)
         }
         "limiter.release" => limiter.release_awaited(text("permit")?).await.map(|()| Js::Null).map_err(refusal),
         "limiter.throttle" => {
             let key = text("key")?;
-            let until = crate::units::ms_of(text("until")?).ok_or_else(|| Refusal::bad_request(format!("{method}: until: expected an instant")))?;
+            let until = hold_until(params, now_ms()).map_err(|m| Refusal::bad_request(format!("{method}: {m}")))?;
             limiter.throttle_awaited(key, until).await.map(|()| Js::Null).map_err(refusal)
         }
         other => Err(Refusal::unknown(other)),

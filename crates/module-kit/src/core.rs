@@ -1013,6 +1013,11 @@ fn hold_ms_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64
     counted(f64::deserialize(deserializer)?).map(|ms| ms as i64).ok_or_else(|| serde::de::Error::custom(format!("holdMs: {WHOLE_NUMBER}")))
 }
 
+fn for_ms_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+    let given = serde_json::Value::deserialize(deserializer)?;
+    given.as_f64().and_then(counted).map(|ms| ms as i64).ok_or_else(|| serde::de::Error::custom(format!("forMs: {WHOLE_NUMBER}, got {given}")))
+}
+
 /// `limiter.acquire`'s `limits`, each refusal naming the limit by its place,
 /// as the contract's texts do (`limits[1].burst: …`): each key named once,
 /// and each number the limiter counts a whole number from 1.
@@ -1112,8 +1117,9 @@ pub fn bucket_of(rate: &Rate) -> BucketSize {
 #[derive(Debug, Clone)]
 pub enum Grant {
     Granted { permit: String },
-    /// Ask again at this instant.
-    Refused { retry_at: String },
+    /// Ask again after this many milliseconds. A length of time, not an instant: the host
+    /// turns it into one by its own clock, which may not be this module's.
+    Refused { retry_after_ms: u64 },
 }
 
 impl Serialize for Grant {
@@ -1124,9 +1130,9 @@ impl Serialize for Grant {
                 map.serialize_entry("granted", &true)?;
                 map.serialize_entry("permit", permit)?;
             }
-            Grant::Refused { retry_at } => {
+            Grant::Refused { retry_after_ms } => {
                 map.serialize_entry("granted", &false)?;
-                map.serialize_entry("retryAt", retry_at)?;
+                map.serialize_entry("retryAfterMs", retry_after_ms)?;
             }
         }
         map.end()
@@ -1145,8 +1151,9 @@ slot! {
         "limiter.acquire" => fn acquire(LimiterAcquire { key: String, #[serde(deserialize_with = "cost_read")] cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, #[serde(deserialize_with = "hold_ms_read")] hold_ms: i64 }) -> Grant;
         /// A permit released twice, or never given, changes nothing.
         "limiter.release" => fn release(LimiterRelease { permit: String }) -> ();
-        /// No call on `key` before `until`.
-        "limiter.throttle" => fn throttle(LimiterThrottle { key: String, until: String }) -> ();
+        /// No call on `key` for the next `for_ms` milliseconds, from the module's own clock:
+        /// the host sends how long, never an instant, as the two clocks may differ.
+        "limiter.throttle" => fn throttle(LimiterThrottle { key: String, #[serde(deserialize_with = "for_ms_read")] for_ms: i64 }) -> ();
     }
 }
 
@@ -1282,6 +1289,19 @@ mod tests {
             let error = read.err().unwrap_or_else(|| panic!("{}: read", case["what"]));
             let said = format!("limiter.acquire: {} at line 1 column ", case["refusal"].as_str().unwrap());
             assert!(error.code == "bad_request" && error.message.starts_with(&said), "{}: {} {}", case["what"], error.code, error.message);
+        }
+    }
+
+    /// A throttle says how long, not until when: the host's clock is not the limiter's.
+    #[test]
+    fn a_throttle_is_read_as_how_long_and_one_of_the_wire_before_0_18_0_is_refused() {
+        let read = |params: Value| from_js::<LimiterThrottle>("limiter.throttle", &Js::parse(params.to_string().as_bytes()).unwrap());
+        assert_eq!(read(json!({ "key": "k", "forMs": 30_000 })).unwrap().for_ms, 30_000);
+        let old = read(json!({ "key": "k", "until": "2026-10-21T12:00:30.000Z" })).err().unwrap();
+        assert!(old.code == "bad_request" && old.message.contains("forMs"), "{} {}", old.code, old.message);
+        for hold in [json!(0), json!(-5), json!(1.5), json!("5")] {
+            let refused = read(json!({ "key": "k", "forMs": hold })).err().unwrap();
+            assert!(refused.code == "bad_request" && refused.message.contains(&format!("forMs: {WHOLE_NUMBER}")), "{hold}: {}", refused.message);
         }
     }
 

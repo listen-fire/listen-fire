@@ -14,7 +14,7 @@ The engine knows nothing of limits. Only the host asks.
 
 ## Installing one
 
-A limiter shared by every worker is `limiter=@lf/postgres`, an installed module (`role-modules/limiter-postgres`). It keeps the limits in Postgres, in a schema of its own, so every worker sharing the database shares one count. It reads the database's clock, so hosts with drifting clocks agree. Three steps, in the project:
+A limiter shared by every worker is `limiter=@lf/postgres`, an installed module (`role-modules/limiter-postgres`). It keeps the limits in Postgres, in a schema of its own, so every worker sharing the database shares one count. It reckons buckets, holds and waits by the database's clock, and the wire carries lengths of time, not instants, so a host whose clock is off the database's holds and waits as long as one whose clock is right. Three steps, in the project:
 
 ```
 listen-fire add limiter=@lf/postgres
@@ -50,14 +50,17 @@ The store slot's envelope ([store-slot.md](store-slot.md#the-envelope)): adapter
 
 ## Methods
 
-No method waits. A refusal says when to ask again; the host does the waiting.
+No method waits. A refusal says how long until it is worth asking again; the host does the waiting.
 
 | method | params | result |
 |---|---|---|
 | `limiter.open` | `{ settings: { [name]: string } }` | `null` |
-| `limiter.acquire` | `{ key, cost, limits: [{ key, calls?, perMs?, burst?, concurrent? }], holdMs }` | `{ granted: true, permit }`, or `{ granted: false, retryAt }` |
+| `limiter.acquire` | `{ key, cost, limits: [{ key, calls?, perMs?, burst?, concurrent? }], holdMs }` | `{ granted: true, permit }`, or `{ granted: false, retryAfterMs }` |
 | `limiter.release` | `{ permit }` | `null`; a permit released twice, or never given, changes nothing |
-| `limiter.throttle` | `{ key, until }` | `null` |
+| `limiter.throttle` | `{ key, forMs }` | `null` |
+
+- **Lengths of time, not instants, cross the wire.** A limiter module may keep another clock than its host's: `limiter=@lf/postgres` reads the database's. An instant read by the other side's clock moves a hold or a wait by the gap between the two clocks. So a throttle says how long (`forMs`) and a refusal says how long (`retryAfterMs`), both whole numbers of milliseconds, and each side turns one into an instant by its own clock. A limiter in the host's own process (listen-fire's built in limiter, the engine's `MemoryLimiter`, the contract cases) keeps instants: one clock.
+- **A limiter or a host of the wire before 0.18.0 is refused by name.** It sent instants (`retryAt`, `until`). A host refuses a refusal with no `retryAfterMs`: `a refusal with no retryAfterMs: the limiter speaks the limiter slot's wire of before 0.18.0 (retryAt, an instant) and must be rebuilt for 0.18.0`. A limiter refuses a throttle with no `forMs` as `bad_request`: `forMs: missing: the host speaks the limiter slot's wire of before 0.18.0 (until, an instant) and must be upgraded to 0.18.0`. Neither is ever read as no wait. The slot has no version of its own: this is how either side tells.
 
 - **`acquire`** is granted only when every one of `limits` has room and `key` is not throttled. Then the call counts in all of them at once. A refused call counts in none, so it spends no quota anywhere.
 - **`limits[].key`** names the bucket a limit counts in. The host makes it from the module, the limit's scope and the scope's value (which credential, install or team). A limiter treats it as opaque.
@@ -73,11 +76,11 @@ No method waits. A refusal says when to ask again; the host does the waiting.
 - **`burst`** is how many calls may go at once: a whole number, at least 1, sent only with `calls`, and at most 95% of `calls` less one (reckoned in whole numbers: `100 × burst ≤ 95 × calls − 100`), so at least one call refills in each window. A limit of 1 or 2 calls takes no `burst`. A limiter refuses any other `burst` as `bad_request` (`burstRefusal` in `@listen-fire/engine-contracts`). A request without `burst` is sized by the default share, as a host that predates `burst` sends.
 - **`limits[].key`** appears once in a request. A limiter refuses a request that names one bucket twice as `bad_request`.
 - **Whole numbers.** `cost`, `calls`, `perMs` and `concurrent` are whole numbers from 1 to 9007199254740991 (the largest a float holds exactly). A limiter refuses any other as `bad_request`, with a fixed text naming the field (`limits[0].calls: expected a whole number from 1 to 9007199254740991`), as it refuses `calls` without `perMs`, or `perMs` without `calls`. A `calls`, `perMs`, `burst` or `concurrent` of `null` is read as absent.
-- **`retryAt`** on a refusal is the earliest instant the call could be granted: for a rate limit, when the bucket holds enough tokens (now plus the tokens lacking over the refill rate); for a throttle, its end; for a concurrency limit, the soonest lapse of a permit holding a place in that bucket, or a second on when no release wakes the caller first. Where several refuse, the latest stands. A limiter then moves it later by up to a tenth of the wait, at random (`RETRY_SPREAD` is 0.1), so callers refused together do not all ask again at one instant. It is rounded up to the millisecond, and is at least a millisecond after the request. It is advice: a call asked again then may meet calls granted meanwhile.
+- **`retryAfterMs`** on a refusal is how long from the limiter's now until the earliest instant the call could be granted, a whole number from 0 to 9007199254740991. That instant is: for a rate limit, when the bucket holds enough tokens (now plus the tokens lacking over the refill rate); for a throttle, its end; for a concurrency limit, the soonest lapse of a permit holding a place in that bucket, or a second on when no release wakes the caller first. Where several refuse, the latest stands. A limiter then moves it later by up to a tenth of the wait, at random (`RETRY_SPREAD` is 0.1), so callers refused together do not all ask again at one instant. It is rounded up to the millisecond, and is at least a millisecond after the request. Nothing else bounds it: a host waits what the limiter says. It is advice: a call asked again then may meet calls granted meanwhile.
 - **`concurrent`**: at most that many permits held at once in the bucket.
 - **`key`** (the request's own) is who the call is made as: where a provider's throttle lands.
 - **`holdMs`**: a permit never released lapses after this long, so a crashed host frees its places.
-- **`throttle`**: the provider asked for no call on `key` before `until`.
+- **`throttle`**: the provider asked for no call on `key` for `forMs` milliseconds, a whole number from 1 to 9007199254740991. A host sends at most 120 s for a wait a vendor or a module named (`vendorWaitMs`, and listen-fire's `wait_ends`), and sends nothing for a hold that has already ended. The limiter holds the key until its own now plus `forMs` (`until` below).
   - **What it does.** Every `acquire` naming `key` is refused until then.
   - **How a vendor's wait reaches the limiter.** A caller that meets a 429 throttles its own key for the wait the vendor asked, and releases its permit rather than sleeping on it. The waiting is the host's, as for any refusal.
   - **Where the wait is read from.** The vendor's `Retry-After` (seconds or an HTTP date) or Google's `RetryInfo`, which `vendorWaitMs` in `@listen-fire/engine/public/limiter` reads, clamped to 1 to 120 s. Else the caller's own default (`throttleAfter`).
@@ -144,6 +147,7 @@ During an upgrade a fleet runs two kinds of worker for a while, and they count i
 
 ## Changes
 
+- **0.18.0** (within adapter protocol 2): lengths of time, not instants, cross the wire. `limiter.throttle` takes `{ key, forMs }` where it took `{ key, until }`, and a refusal is `{ granted: false, retryAfterMs }` where it was `{ granted: false, retryAt }`, because a limiter module may keep another clock than its host's. A host refuses a refusal with no `retryAfterMs`, and a limiter refuses a throttle with no `forMs`, each naming the wire of before 0.18.0. A limiter module of the earlier wire must be rebuilt.
 - **Unreleased** (within adapter protocol 2): `calls` per `perMs` is a token bucket, not a rolling window, in listen-fire's built in limiter and the engine's (and the Postgres limiter, `limiter=@lf/postgres`): 95% of `calls` usable, a bucket of `burst` or a quarter of that, the rest refilled evenly over each `perMs`. `limits[].burst` is added (a module declares it beside `calls` and `per`), and a limiter refuses a `burst` out of bounds, a bucket named twice, or a `cost`, `calls`, `perMs`, `concurrent` or `holdMs` that is not a whole number above 0, or a limit's `key` that is not a text, as `bad_request`. `retryAt` gains up to a tenth of its wait at random, rounded up to the millisecond. After a vendor's hold ends, a bucket holds at most `1 + rate × (now − until)` tokens when the held key asks. The built in limiters forget a hold seven days after its end. The contract suite has 17 cases, eight new and two replaced ([the cases](#the-contract-suite)), so a limiter that passed the earlier cases fails these. The Postgres limiter that ran as a Node process is replaced by `limiter=@lf/postgres`, an installed module that counts the same bucket and the same rule after a hold; it leaves the old limiter's tables in place ([Running a fleet on it](#running-a-fleet-on-it)). The slot's methods are unchanged.
 - **2026-10-23** (within adapter protocol 2): a vendor's exhausted budget, reported on a success, throttles the caller's key until its reset (`vendorBudget`, `budgetAfter`). The Anthropic module and listen-fire's Anthropic client do it. The slot's methods are unchanged.
 - **2026-10-22** (within adapter protocol 2; replaced by the token bucket above): `calls` per `perMs` is a rolling window in every limiter (listen-fire's built-in, the engine's in process limiter, and the Postgres limiter that then ran as a Node process), not a token bucket; `retryAt` is when enough of the oldest calls leave the window. The contract suite holds a limiter to it (`a rolling window never holds more than the declared calls`). The slot's methods are unchanged.

@@ -267,9 +267,11 @@ test('one acquire, one release and one throttle: typed arrays with nulls and the
   const throttled = key('throttled');
   const until = new Date(Date.now() + 60_000).toISOString();
   await limiter.throttle({ key: throttled, until });
-  assert.equal(Number(one(`select until_at from "${main.schema}".throttles where key = '${throttled}'`)), Date.parse(until));
+  // The wire carries how long, which the module adds to the database's clock: 60 s from its now.
+  const heldFor = Number(one(`select until_at - extract(epoch from clock_timestamp()) * 1000 from "${main.schema}".throttles where key = '${throttled}'`));
+  assert.ok(heldFor > 58_000 && heldFor <= 60_000, `held for ${heldFor} ms more`);
   const refused = await limiter.acquire(ask([], { key: throttled }));
-  assert.ok(!refused.granted && Date.parse(refused.retryAt) >= Date.parse(until), JSON.stringify(refused));
+  assert.ok(!refused.granted && Date.parse(refused.retryAt) >= Date.parse(until) - 2_000, JSON.stringify(refused));
 });
 
 /** The lock timeout's effect: an acquire on a row psql holds is refused within about a second,

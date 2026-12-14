@@ -11,7 +11,6 @@ use crate::json::{Js, Obj};
 use crate::limiter::{Acquire, Awaited, Bucket, Grant, Limiter, LimiterError, Rate};
 use crate::obj;
 use crate::slot_client::SlotClient;
-use crate::store::iso_at;
 
 pub struct ModuleLimiter {
     client: SlotClient,
@@ -94,14 +93,14 @@ impl ModuleLimiter {
         if error.code == "bad_request" { LimiterError::BadRequest(error.message) } else { LimiterError::Failed(self.client.text(method, error)) }
     }
 
-    fn throttle_params(&self, key: &str, until_ms: i64) -> Result<Obj, LimiterError> {
-        let until = crate::store::iso_in_range(until_ms)
-            .ok_or_else(|| LimiterError::BadRequest(format!("{}: limiter.throttle: {until_ms} is not an instant within the years -9999 to 9999", self.client.label)))?;
-        Ok(obj! { "key" => Js::str(key), "until" => Js::Str(until) })
+    /// None for a hold already ended: nothing is sent.
+    fn throttle_params(&self, key: &str, until_ms: i64) -> Result<Option<Obj>, LimiterError> {
+        let for_ms = hold_for_ms(until_ms, crate::limiter::now_ms()).map_err(|m| LimiterError::BadRequest(format!("{}: limiter.throttle: {m}", self.client.label)))?;
+        Ok(for_ms.map(|ms| obj! { "key" => Js::str(key), "forMs" => Js::Num(ms.into()) }))
     }
 
     fn granted(&self, answer: &Js) -> Result<Grant, LimiterError> {
-        grant_of(answer).ok_or_else(|| LimiterError::Failed(format!("{}: limiter.acquire answered {}, not a grant", self.client.label, answer.to_json())))
+        grant_of(answer, crate::limiter::now_ms()).map_err(|m| LimiterError::Failed(format!("{}: limiter.acquire: {m}", self.client.label)))
     }
 }
 
@@ -116,7 +115,12 @@ impl Limiter for ModuleLimiter {
     }
 
     fn throttle(&self, key: &str, until_ms: i64) -> Result<(), LimiterError> {
-        self.call("limiter.throttle", self.throttle_params(key, until_ms)?).map(|_| ())
+        // Opened before the length of time is read, so an open's own wait does not lengthen it.
+        self.open()?;
+        match self.throttle_params(key, until_ms)? {
+            Some(params) => self.coded("limiter.throttle", params).map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     fn acquire_awaited<'a>(&'a self, request: &'a Acquire) -> Awaited<'a, Grant> {
@@ -131,7 +135,13 @@ impl Limiter for ModuleLimiter {
     }
 
     fn throttle_awaited<'a>(&'a self, key: &'a str, until_ms: i64) -> Awaited<'a, ()> {
-        Box::pin(async move { self.call_awaited("limiter.throttle", self.throttle_params(key, until_ms)?).await.map(|_| ()) })
+        Box::pin(async move {
+            self.open_awaited().await?;
+            match self.throttle_params(key, until_ms)? {
+                Some(params) => self.coded_awaited("limiter.throttle", params).await.map(|_| ()),
+                None => Ok(()),
+            }
+        })
     }
 }
 
@@ -207,19 +217,68 @@ pub fn acquire_of(params: &Js) -> Result<Acquire, String> {
     Ok(request)
 }
 
-pub fn grant_wire(grant: &Grant) -> Js {
-    Js::from(match grant {
-        Grant::Granted { permit } => obj! { "granted" => Js::Bool(true), "permit" => Js::str(permit) },
-        Grant::Refused { retry_at_ms } => obj! { "granted" => Js::Bool(false), "retryAt" => Js::str(iso_at(*retry_at_ms)) },
-    })
-}
+// ── Lengths of time on the wire ──────────────────────────────────────────────
+//
+// A limiter module may keep another clock than the host's (`limiter=@lf/postgres` reads the
+// database's), and an instant read by the other side's clock moves a hold or a wait by the gap
+// between the two (LIMITER-ATTACK.md finding 2). So only lengths of time cross the wire, and each
+// side turns one into an instant by its own clock here and nowhere else: the host in
+// `hold_for_ms` and `grant_of`, the side that serves a limiter in `hold_until` and `grant_wire`.
 
-fn grant_of(answer: &Js) -> Option<Grant> {
-    match answer.get("granted") {
-        Some(Js::Bool(true)) => Some(Grant::Granted { permit: answer.get("permit")?.as_str()?.to_string() }),
-        Some(Js::Bool(false)) => Some(Grant::Refused { retry_at_ms: crate::units::ms_of(answer.get("retryAt")?.as_str()?)? }),
+/// The most milliseconds a length of time on the wire holds: a whole number a float holds exactly.
+const MOST_WIRE_MS: u64 = 9_007_199_254_740_991;
+
+const OLD_LIMITER: &str = "a refusal with no retryAfterMs: the limiter speaks the limiter slot's wire of before 0.18.0 (retryAt, an instant) and must be rebuilt for 0.18.0";
+const OLD_HOST: &str = "forMs: missing: the host speaks the limiter slot's wire of before 0.18.0 (until, an instant) and must be upgraded to 0.18.0";
+
+fn wire_ms(value: &Js, least: u64) -> Option<u64> {
+    match value {
+        Js::Num(n) => n.as_u64().filter(|ms| (least..=MOST_WIRE_MS).contains(ms)),
         _ => None,
     }
+}
+
+/// The host's side: a hold ending at `until_ms`, as the throttle's `forMs`; None once it has
+/// ended, when nothing is left to hold.
+pub fn hold_for_ms(until_ms: i64, now_ms: i64) -> Result<Option<u64>, String> {
+    let left = i128::from(until_ms) - i128::from(now_ms);
+    if left < 1 {
+        return Ok(None);
+    }
+    u64::try_from(left).ok().filter(|ms| *ms <= MOST_WIRE_MS).map(Some).ok_or_else(|| format!("a hold of {left} ms is past what the wire carries ({MOST_WIRE_MS} ms)"))
+}
+
+/// The host's side: an answer to `limiter.acquire`, a refusal's `retryAfterMs` read as the instant
+/// it ends. A refusal without one is the wire of before 0.18.0, never a wait of none.
+pub fn grant_of(answer: &Js, now_ms: i64) -> Result<Grant, String> {
+    match answer.get("granted") {
+        Some(Js::Bool(true)) => answer.get("permit").and_then(Js::as_str).map(|permit| Grant::Granted { permit: permit.to_string() }).ok_or_else(|| format!("answered {}, a grant with no permit", answer.to_json())),
+        Some(Js::Bool(false)) => {
+            let wait = answer.get("retryAfterMs").ok_or(OLD_LIMITER)?;
+            let ms = wire_ms(wait, 0).ok_or_else(|| format!("retryAfterMs: expected a whole number from 0 to {MOST_WIRE_MS}, got {}", wait.to_json()))?;
+            Ok(Grant::Refused { retry_at_ms: now_ms.saturating_add_unsigned(ms) })
+        }
+        _ => Err(format!("answered {}, not a grant", answer.to_json())),
+    }
+}
+
+/// The serving side: a throttle's `forMs`, as the instant the hold ends. A throttle without one
+/// is the wire of before 0.18.0, never a hold of none.
+pub fn hold_until(params: &Js, now_ms: i64) -> Result<i64, String> {
+    let hold = params.get("forMs").ok_or(OLD_HOST)?;
+    let ms = wire_ms(hold, 1).ok_or_else(|| format!("forMs: {}, got {}", crate::limiter::WHOLE_NUMBER, hold.to_json()))?;
+    Ok(now_ms.saturating_add_unsigned(ms))
+}
+
+/// The serving side: a grant as the wire says it, a refusal as how long until it may be granted.
+pub fn grant_wire(grant: &Grant, now_ms: i64) -> Js {
+    Js::from(match grant {
+        Grant::Granted { permit } => obj! { "granted" => Js::Bool(true), "permit" => Js::str(permit) },
+        Grant::Refused { retry_at_ms } => {
+            let wait = u64::try_from(retry_at_ms.saturating_sub(now_ms)).unwrap_or(0).min(MOST_WIRE_MS);
+            obj! { "granted" => Js::Bool(false), "retryAfterMs" => Js::Num(wait.into()) }
+        }
+    })
 }
 
 #[cfg(test)]
@@ -341,7 +400,7 @@ pub(crate) mod tests {
         let limiter = ModuleLimiter::reach(client_at(url, Duration::from_millis(300)));
         let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
         assert!(limiter.acquire(&request).unwrap_err().to_string().contains("did not answer within"));
-        assert!(limiter.throttle("k", 0).unwrap_err().to_string().contains("so it was not asked"));
+        assert!(limiter.throttle("k", crate::limiter::now_ms() + 30_000).unwrap_err().to_string().contains("so it was not asked"));
         assert_eq!(limiter.release("p1"), Ok(()));
         assert_eq!(asked.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["limiter.open", "limiter.acquire", "limiter.release"]);
     }
@@ -398,12 +457,68 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_throttle_past_what_an_instant_holds_is_refused_and_panics_nothing() {
+    fn a_throttle_past_what_the_wire_carries_is_refused_one_already_ended_is_not_sent_and_neither_panics() {
         let (url, asked) = limiter_serving(|_| Some(Ok(Js::Null)));
         let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
-        for until in [i64::MAX, 253_402_300_800_000, i64::MIN] {
-            assert!(limiter.throttle("k", until).is_err(), "{until}");
+        assert!(matches!(limiter.throttle("k", i64::MAX), Err(LimiterError::BadRequest(_))));
+        for ended in [i64::MIN, crate::limiter::now_ms() - 1] {
+            assert!(limiter.throttle("k", ended).is_ok(), "{ended}");
         }
         assert!(asked.lock().unwrap().iter().all(|(method, _)| method != "limiter.throttle"), "nothing reached the module");
+    }
+
+    #[test]
+    fn a_throttle_tells_the_module_how_long() {
+        let (url, asked) = limiter_serving(|_| Some(Ok(Js::Null)));
+        let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
+        limiter.throttle("k", crate::limiter::now_ms() + 30_000).unwrap();
+        let asked = asked.lock().unwrap();
+        let (_, params) = asked.iter().find(|(method, _)| method == "limiter.throttle").unwrap();
+        let Some(Js::Num(for_ms)) = params.get("forMs") else { panic!("no forMs: {}", params.to_json()) };
+        let for_ms = for_ms.as_u64().unwrap();
+        assert!((29_000..=30_000).contains(&for_ms), "{}", params.to_json());
+        assert!(params.get("until").is_none(), "{}", params.to_json());
+    }
+
+    /// LIMITER-ATTACK.md finding 2: a host an hour behind or ahead of the limiter's clock. Each
+    /// side reads a length of time by its own clock, so a 30 s hold holds 30 s and a refusal 94 ms
+    /// from a token is waited 94 ms, whatever the gap.
+    #[test]
+    fn a_hosts_clock_an_hour_off_the_limiters_moves_neither_a_hold_nor_a_wait() {
+        const HOUR: i64 = 3_600_000;
+        let limiter_now = 1_792_584_000_000;
+        for skew in [-HOUR, 0, HOUR] {
+            let host_now = limiter_now + skew;
+            let for_ms = hold_for_ms(host_now + 30_000, host_now).unwrap().unwrap();
+            let sent = Js::from(obj! { "key" => Js::str("k"), "forMs" => Js::Num(for_ms.into()) });
+            assert_eq!(hold_until(&sent, limiter_now), Ok(limiter_now + 30_000), "skew {skew}");
+            let refusal = grant_wire(&Grant::Refused { retry_at_ms: limiter_now + 94 }, limiter_now);
+            assert_eq!(refusal.to_json(), r#"{"granted":false,"retryAfterMs":94}"#);
+            assert_eq!(grant_of(&refusal, host_now), Ok(Grant::Refused { retry_at_ms: host_now + 94 }), "skew {skew}");
+        }
+    }
+
+    #[test]
+    fn a_limiter_or_a_host_of_the_wire_before_0_18_0_is_refused_by_name_never_read_as_zero() {
+        let old_refusal = Js::parse(br#"{"granted":false,"retryAt":"2026-10-21T12:00:00.094Z"}"#).unwrap();
+        let refused = grant_of(&old_refusal, 0).unwrap_err();
+        assert_eq!(refused, "a refusal with no retryAfterMs: the limiter speaks the limiter slot's wire of before 0.18.0 (retryAt, an instant) and must be rebuilt for 0.18.0");
+        for wait in ["-1", "1.5", "1e300", r#""5""#, "null"] {
+            let answer = Js::parse(format!(r#"{{"granted":false,"retryAfterMs":{wait}}}"#).as_bytes()).unwrap();
+            let given = answer.get("retryAfterMs").unwrap().to_json();
+            assert_eq!(grant_of(&answer, 0), Err(format!("retryAfterMs: expected a whole number from 0 to 9007199254740991, got {given}")), "{wait}");
+        }
+        assert_eq!(grant_of(&Js::parse(br#"{"granted":false,"retryAfterMs":0}"#).unwrap(), 5), Ok(Grant::Refused { retry_at_ms: 5 }));
+
+        let old_throttle = Js::parse(br#"{"key":"k","until":"2026-10-21T12:00:30.000Z"}"#).unwrap();
+        assert_eq!(
+            hold_until(&old_throttle, 0),
+            Err("forMs: missing: the host speaks the limiter slot's wire of before 0.18.0 (until, an instant) and must be upgraded to 0.18.0".to_string())
+        );
+        for hold in ["0", "-5", "1.5", "1e300", r#""5""#, "null"] {
+            let params = Js::parse(format!(r#"{{"key":"k","forMs":{hold}}}"#).as_bytes()).unwrap();
+            let given = params.get("forMs").unwrap().to_json();
+            assert_eq!(hold_until(&params, 0), Err(format!("forMs: {}, got {given}", crate::limiter::WHOLE_NUMBER)), "{hold}");
+        }
     }
 }

@@ -215,11 +215,14 @@ mod tests {
         assert!(matches!(limiter.acquire(&caller().request(&[])).unwrap(), Grant::Refused { .. }));
     }
 
-    /// How long the last throttle a module limiter was sent holds, from `from`.
-    fn held_from(asked: &std::sync::Mutex<Vec<(String, Js)>>, from: i64) -> i64 {
+    /// The `forMs` of each throttle a module limiter was sent, in order.
+    fn holds_sent(asked: &std::sync::Mutex<Vec<(String, Js)>>) -> Vec<i64> {
         let asked = asked.lock().unwrap();
-        let (_, params) = asked.iter().rev().find(|(method, _)| method == "limiter.throttle").expect("a throttle reached the module");
-        crate::units::ms_of(params.get("until").and_then(Js::as_str).unwrap()).unwrap() - from
+        let hold = |params: &Js| match params.get("forMs") {
+            Some(Js::Num(ms)) => ms.as_i64().expect("a whole number"),
+            _ => panic!("a throttle with no forMs: {}", params.to_json()),
+        };
+        asked.iter().filter(|(method, _)| method == "limiter.throttle").map(|(_, params)| hold(params)).collect()
     }
 
     /// The attack's sequence (LIMITER-ATTACK.md, findings 1 and 3): a module names a wait past what
@@ -235,12 +238,13 @@ mod tests {
             let from = now_ms();
             let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{wait}}}"#));
             assert_eq!(answer.0, 200, "{wait}: {}", answer.1.to_json());
-            let held = held_from(&asked, from);
-            assert!((120_000..=120_000 + (now_ms() - from)).contains(&held), "{wait} held {held} ms");
+            let held = *holds_sent(&asked).last().expect("a throttle reached the module");
+            assert!((120_000 - (now_ms() - from)..=120_000).contains(&held), "{wait} held {held} ms");
         }
-        let from = now_ms();
+        let before = holds_sent(&asked).len();
         assert_eq!(ask(&bearer, r#"{"op":"throttle","retryAfterMs":1}"#).0, 200);
-        assert!(held_from(&asked, from) <= 1 + (now_ms() - from), "a wait within the bound is kept as named");
+        // A hold of 1 ms may have ended before it is sent, and one that has is not sent.
+        assert!(holds_sent(&asked)[before..].iter().all(|held| *held <= 1), "a wait within the bound is kept as named");
         for refused in ["0", "-5", "1.5", "1e300", "\"5\"", "null"] {
             let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{refused}}}"#));
             assert_eq!((answer.0, answer.1.get("error").and_then(Js::as_str)), (400, Some("bad_request")), "{refused}");

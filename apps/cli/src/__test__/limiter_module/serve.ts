@@ -8,11 +8,21 @@
 // database stopped answering does.
 
 import { MemoryLimiter } from 'movement-engine/services/limiter/limiter';
-import { serveSlot } from 'movement-engine/public/module-wire';
+import { heldUntil, wireGrant } from 'movement-engine/services/limiter/rpc_limiter';
+import { SlotRefusal, serveSlot } from 'movement-engine/public/module-wire';
 
 const limiter = new MemoryLimiter();
 const silent = process.argv.includes('--silent');
 let opened = false;
+
+/** A throttle this module cannot read is the slot's `bad_request`, in the reader's words. */
+function asBadRequest<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    throw new SlotRefusal('bad_request', `limiter.throttle: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 
 void serveSlot({
   manifest: { protocolVersion: 2, name: 'acme_limits', kind: 'core', slot: 'limiter', methods: ['limiter.open', 'limiter.acquire', 'limiter.release', 'limiter.throttle'] },
@@ -26,12 +36,12 @@ void serveSlot({
     if (!opened) throw new Error('open me with limiter.open first');
     switch (method) {
       case 'limiter.acquire':
-        return limiter.acquire(params as never);
+        return wireGrant(await limiter.acquire(params as never));
       case 'limiter.release':
         await limiter.release(String(params.permit));
         return null;
       case 'limiter.throttle':
-        await limiter.throttle({ key: String(params.key), until: String(params.until) });
+        await limiter.throttle(asBadRequest(() => heldUntil(params)));
         return null;
       default:
         throw new Error(`no method "${method}"`);

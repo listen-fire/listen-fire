@@ -430,20 +430,20 @@ fn a_grant_answers_the_permit_and_the_acquire_goes_once_with_its_types() {
 }
 
 #[test]
-fn a_refusal_names_the_statements_instant_rounded_up_and_spread_by_the_random_number() {
-    for (random, retry_at) in [(0.0, "1970-01-01T00:16:40.401Z"), (0.5, "1970-01-01T00:16:40.421Z")] {
+fn a_refusal_names_how_long_from_the_statements_clock_rounded_up_and_spread_by_the_random_number() {
+    for (random, retry_after_ms) in [(0.0, 401), (0.5, 421)] {
         let answer = acquire_played(random, async |server| {
             statement(server).await;
             acquire_answers(server, Some(1_000_400.2), false, NOW).await;
         });
-        assert_eq!(answer, Ok(json!({ "granted": false, "retryAt": retry_at })), "random {random}");
+        assert_eq!(answer, Ok(json!({ "granted": false, "retryAfterMs": retry_after_ms })), "random {random}");
     }
     // The bucket short by a rounding error: never the instant asked.
     let answer = acquire_played(0.0, async |server| {
         statement(server).await;
         acquire_answers(server, Some(NOW), false, NOW).await;
     });
-    assert_eq!(answer, Ok(json!({ "granted": false, "retryAt": "1970-01-01T00:16:40.002Z" })), "1,000,000.25 + 1, rounded up");
+    assert_eq!(answer, Ok(json!({ "granted": false, "retryAfterMs": 2 })), "1,000,000.25 + 1, rounded up, less the statement's now, rounded up");
 }
 
 #[test]
@@ -502,7 +502,7 @@ fn a_lock_timeout_on_the_acquire_or_the_insert_is_a_refusal_half_a_second_on_by_
     });
     for answer in [on_acquire, on_insert] {
         let answer = answer.unwrap();
-        assert_eq!(answer, json!({ "granted": false, "retryAt": "1970-01-01T00:16:40.501Z" }));
+        assert_eq!(answer, json!({ "granted": false, "retryAfterMs": 501 }));
         assert_eq!(quotes_the_server(&answer.to_string()), None);
     }
 }
@@ -574,7 +574,7 @@ fn the_acquire_and_the_insert_are_bound_to_the_requests_values_in_their_places()
 }
 
 #[test]
-fn a_release_is_bound_to_its_permit_and_a_throttle_to_its_key_and_instant() {
+fn a_release_is_bound_to_its_permit_and_a_throttle_to_its_key_and_length_of_time() {
     let tables = tables();
     let (released, seen) = played(
         async |server| {
@@ -593,10 +593,29 @@ fn a_release_is_bound_to_its_permit_and_a_throttle_to_its_key_and_instant() {
             answer(server, &[], None, "INSERT 0 1").await;
             seen
         },
-        async |db| throttle(db, &tables, "k", 1_893_456_000_001.0).await,
+        async |db| throttle(db, &tables, "k", 30_000.0).await,
     );
     throttled.unwrap();
-    assert_eq!(seen, (Seen::Typed(tables.sql(THROTTLE), vec![Type::TEXT.oid(), Type::FLOAT8.oid()]), vec![text_param("k"), Param::Float8(1_893_456_000_001.0)]));
+    assert_eq!(seen, (Seen::Typed(tables.sql(THROTTLE), vec![Type::TEXT.oid(), Type::FLOAT8.oid()]), vec![text_param("k"), Param::Float8(30_000.0)]));
+}
+
+/// The hold is a length of time, added to the database's clock in the statement that writes it
+/// (LIMITER-ATTACK.md finding 2); a host of the wire before 0.18.0 sends an instant, refused by name.
+#[test]
+fn a_throttle_is_read_as_how_long_and_one_of_the_wire_before_0_18_0_is_refused_by_name() {
+    assert!(THROTTLE.contains("clock_timestamp()") && THROTTLE.contains("+ $2"), "{THROTTLE}");
+    assert_eq!(throttle_request(&json!({ "key": "k", "forMs": 30_000 })), Ok(("k".to_string(), 30_000.0)));
+    let old = throttle_request(&json!({ "key": "k", "until": "2026-10-21T12:00:30.000Z" })).unwrap_err();
+    assert_eq!(
+        (old.code, old.message.as_str()),
+        ("bad_request", "limiter.throttle: forMs: missing: the host speaks the limiter slot's wire of before 0.18.0 (until, an instant) and must be upgraded to 0.18.0")
+    );
+    for hold in [json!(0), json!(-5), json!(1.5), json!(1e300), json!("5"), Value::Null] {
+        let refused = throttle_request(&json!({ "key": "k", "forMs": hold })).unwrap_err();
+        assert_eq!((refused.code, refused.message), ("bad_request", format!("limiter.throttle: forMs: {WHOLE_NUMBER}, got {hold}")), "{hold}");
+    }
+    let refused = throttle_request(&json!({ "key": 5, "forMs": 30_000 })).unwrap_err();
+    assert_eq!(refused.message, "limiter.throttle: key: expected a string");
 }
 
 #[test]
@@ -724,27 +743,9 @@ fn a_permit_is_32_lower_case_hex_characters_and_two_differ() {
 }
 
 #[test]
-fn an_instant_is_written_as_to_iso_string_writes_it() {
-    assert_eq!(iso_instant(0.0), "1970-01-01T00:00:00.000Z");
-    assert_eq!(iso_instant(951_782_400_000.0), "2000-02-29T00:00:00.000Z");
-    assert_eq!(iso_instant(1_893_456_000_001.0), "2030-01-01T00:00:00.001Z");
-    assert_eq!(iso_instant(4_102_444_799_999.0), "2099-12-31T23:59:59.999Z");
-    assert_eq!(refused(1_000_000.2)["retryAt"], "1970-01-01T00:16:40.001Z", "a refusal's instant is rounded up, as Math.ceil");
-    assert_eq!(refused(1_000_000.2)["granted"], false);
-}
-
-#[test]
-fn an_instant_is_read_as_date_parse_reads_what_to_iso_string_writes() {
-    assert_eq!(instant_of("2030-01-01T00:00:00.000Z"), Some(1_893_456_000_000.0));
-    assert_eq!(instant_of("2030-01-01T00:00:00.001Z"), Some(1_893_456_000_001.0));
-    assert_eq!(instant_of("2030-01-01T00:00:00Z"), Some(1_893_456_000_000.0));
-    assert_eq!(instant_of("2030-01-01T01:00:00+01:00"), Some(1_893_456_000_000.0));
-    assert_eq!(instant_of("2029-12-31T23:00:00.000-01:00"), Some(1_893_456_000_000.0));
-    assert_eq!(instant_of("2030-01-01"), Some(1_893_456_000_000.0));
-    assert_eq!(instant_of("2000-02-29T12:30:15.5Z"), Some(951_827_415_500.0));
-    for not in ["next tuesday", "2030-01-01T00:00:00", "2030-13-01T00:00:00Z", "2030-02-30T00:00:00Z", "", "2030-01-01T24:01:00Z"] {
-        assert_eq!(instant_of(not), None, "{not}");
-    }
+fn a_refusals_length_of_time_is_rounded_up_never_early_and_never_below_none() {
+    assert_eq!(refused(1_000_001.0, 1_000_000.2), json!({ "granted": false, "retryAfterMs": 1 }));
+    assert_eq!(refused(1_000_000.0, 1_000_000.2), json!({ "granted": false, "retryAfterMs": 0 }));
 }
 
 /// A client connected to a server played over a pipe: it answers `begin` and fails `rollback`.

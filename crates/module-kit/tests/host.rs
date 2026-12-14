@@ -96,7 +96,7 @@ impl Limiter for OnePermit {
     }
 
     async fn acquire(&self, _: &Ctx, _: module_kit::core::LimiterAcquire) -> Answer<Grant> {
-        Ok(if self.held.replace(true) { Grant::Refused { retry_at: "2026-10-19T00:00:01.000Z".into() } } else { Grant::Granted { permit: "p-1".into() } })
+        Ok(if self.held.replace(true) { Grant::Refused { retry_after_ms: 1000 } } else { Grant::Granted { permit: "p-1".into() } })
     }
 
     async fn release(&self, _: &Ctx, _: module_kit::core::LimiterRelease) -> Answer<()> {
@@ -175,7 +175,7 @@ async fn over_tcp_each_module_answers_at_its_own_path() {
             let (_, body) = post(tcp().await, "/one_permit", Some("sesame"), &call("limiter.acquire", r#"{"key":"k","cost":1,"limits":[],"holdMs":1000}"#)).await;
             assert_eq!(body, r#"{"ok":true,"result":{"granted":true,"permit":"p-1"}}"#);
             let (_, body) = post(tcp().await, "/one_permit", Some("sesame"), &call("limiter.acquire", r#"{"key":"k","cost":1,"limits":[],"holdMs":1000}"#)).await;
-            assert_eq!(body, r#"{"ok":true,"result":{"granted":false,"retryAt":"2026-10-19T00:00:01.000Z"}}"#);
+            assert_eq!(body, r#"{"ok":true,"result":{"granted":false,"retryAfterMs":1000}}"#);
             let (_, body) = post(tcp().await, "/one_permit", Some("sesame"), &call("manifest", "{}")).await;
             assert!(body.contains(r#""protocolMinor":0,"kind":"core","adapterType":"one_permit""#) && body.contains(r#""slot":"limiter""#), "{body}");
 

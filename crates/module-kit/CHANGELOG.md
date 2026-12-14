@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Breaking (listen-fire 0.18.0): the limiter slot's wire carries lengths of time, not instants, because a limiter may keep another clock than its host's. `Grant::Refused { retry_at }` (an instant) becomes `Grant::Refused { retry_after_ms }`, how long from your clock until it is worth asking again. `LimiterThrottle { key, until }` becomes `LimiterThrottle { key, for_ms }`, how long to hold the key from your clock. A `limiter.throttle` with no `forMs` (a host before 0.18.0) is refused as `bad_request` before your `throttle` runs. Rebuild a limiter module against this release; listen-fire 0.18.0 refuses a refusal that has no `retryAfterMs`.
+
 - Breaking (listen-fire 0.18.0): a limiter's `Limit` gains `burst`, the bucket's size in calls where the module declared one, and every limiter counts a rate with a token bucket. `core::bucket_of(&Rate)` sizes it as listen-fire's own limiters do (`usable`, `bucket`, `refill`, `rate_per_ms`), with `HEADROOM`, `BURST_SHARE` and `RETRY_SPREAD`; `Limit::rate` gives a limit's `Rate`. A `limiter.acquire` whose `burst` is not a whole number from 1 to 95% of `calls` less one, or comes without `calls`, is refused as `bad_request` before your `acquire` runs (`core::burst_bound`). Code that writes `Limit { … }` out adds `burst: None`.
 
 - A record a module answers to `get_related` may come with the fields the program reads: `GetRelated` gains `fields` (the names asked for) and `GetRelated::related(position)` builds the record with each named value its data holds, `null` for a name the data lacks. The engine then reads those values with no `get_field_value` call. Use it where your `get_field_value` is the kit's default (it reads the record's data); leave a field out if you would ask your system for it.

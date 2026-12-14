@@ -180,7 +180,7 @@ fn a_call_that_arrives_while_another_is_in_flight_is_answered_at_once_that_the_m
     eprintln!("first {first:?} after {first_took:?}; second {second:?} after {second_took:?}; the call after both {after:?}");
     let first = first.expect("the first call is answered as usual");
     assert_eq!(first.get("granted"), Some(&Js::Bool(false)), "the first call waited on the held row and was refused: {}", first.to_json());
-    assert!(first.get("retryAt").is_some(), "the refusal names when to ask again: {}", first.to_json());
+    assert!(matches!(first.get("retryAfterMs"), Some(Js::Num(_))), "the refusal names how long until it asks again: {}", first.to_json());
     let second = second.expect_err("the second call is refused");
     assert_eq!((second.code.as_str(), second.message.as_str()), ("module_error", ONE_CALL_AT_A_TIME));
     assert!(second_took < first_took, "the second call was answered while the first was in flight ({second_took:?}, the first {first_took:?})");
