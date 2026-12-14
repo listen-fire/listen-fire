@@ -378,7 +378,20 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const limits = options.limits ?? {};
   // The run host's `manual` unit, unless a module of that type replaces it.
   const manualUnit = modules.has(MANUAL) ? undefined : manualAdapter();
-  const loaded = new Map<string, { module: AdapterModuleDefinition; instance: InProcessAdapterModule }>();
+  type Loaded = { module: AdapterModuleDefinition; instance: InProcessAdapterModule };
+  const loaded = new Map<string, Promise<Loaded>>();
+  // Work on one connection's credential record runs one at a time: a load making its state id, a connect, a disconnect.
+  const queues = new Map<string, Promise<unknown>>();
+  const ordered = <T>(key: string, body: () => Promise<T>): Promise<T> => {
+    const run = (queues.get(key) ?? Promise.resolve()).then(body);
+    const tail = run.catch(() => undefined);
+    queues.set(key, tail);
+    // A queue nothing waits on is dropped.
+    void tail.then(() => queues.get(key) === tail && queues.delete(key));
+    return run;
+  };
+  // The connections a warning was given for since their last good load or connect.
+  const warnedNoStateId = new Set<string>();
   const catalogs = new Map<string, Promise<CatalogSnapshot>>();
   // A run's first segment takes no lease: each step holds its arrival mark
   // here instead, so a tick's sweep keeps what it may yet read.
@@ -417,12 +430,77 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return module;
   };
 
-  /** The connection's module, loaded once per connection for its tenant. */
-  const load = (tenant: string, connection: StoredConnection) => {
+  /** Gives a connection of an earlier release its state id the first load
+   *  of a module that keeps state finds none: the host makes it here and
+   *  nowhere else, and stores it on the record with the record's other fields
+   *  kept. Ordered with `connect` and `disconnect` of the same connection, and
+   *  skipped once the connection is gone. The write names the version it read,
+   *  so a record another process changed (or gave an id first) is not
+   *  overwritten: the id it holds is the one used. Returns false when no id
+   *  could be stored; the load goes on without one and the module's calls that
+   *  need state are refused. */
+  const ensureStateId = (tenant: string, connection: StoredConnection, module: AdapterModuleDefinition): Promise<boolean> => {
+    const { credentialRef: ref } = connection;
+    if (ref === undefined || module.statePackage === undefined) return Promise.resolve(true);
+    const key = connectionKey(tenant, connection.name);
+    return ordered(key, async () => {
+      if (!(await store.connections.list(tenant)).some((held) => held.name === connection.name && held.credentialRef === ref)) return true;
+      try {
+        for (let attempt = 0; attempt < STATE_ID_WRITE_ATTEMPTS; attempt += 1) {
+          const record = await vault.resolve(ref);
+          if (record === null) return true;
+          if (stateIdIn(record.fields) !== undefined) {
+            warnedNoStateId.delete(key);
+            return true;
+          }
+          const outcome = await vault.writeBack(ref, { [STATE_ID_FIELD]: randomUUID() }, record.version);
+          switch (outcome.kind) {
+            case 'written':
+              warnedNoStateId.delete(key);
+              return true;
+            case 'conflict':
+            case 'missing':
+              continue;
+            case 'not_persisted':
+              return warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault keeps the write for this process only' });
+            default: {
+              const unreachable: never = outcome;
+              throw new Error(`unhandled write outcome ${JSON.stringify(unreachable)}`);
+            }
+          }
+        }
+        return warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault kept changing the record' });
+      } catch {
+        // The vault's error text may quote an address or a key: only its kind is said.
+        return warnNoStateId(key, { tenant, name: connection.name, kind: 'the vault rejected the write' });
+      }
+    });
+  };
+
+  const warnNoStateId = (key: string, input: { tenant: string; name: string; kind: string }): false => {
+    if (warnedNoStateId.has(key)) return false;
+    warnedNoStateId.add(key);
+    log.warn(`${shown(input.tenant)}'s connection "${shown(input.name)}" has no state id and none could be stored (${input.kind}): a module that keeps state is refused on it, and the next load tries again`);
+    return false;
+  };
+
+  /** The connection's module, loaded once per connection for its tenant; one
+   *  that could not be given its state id is not kept, so the next load tries again. */
+  const load = (tenant: string, connection: StoredConnection): Promise<Loaded> => {
     const key = connectionKey(tenant, connection.name);
     const known = loaded.get(key);
     if (known !== undefined) return known;
+    const building = build(tenant, connection);
+    const entry = building.then((built) => built.entry);
+    loaded.set(key, entry);
+    const dropIfHeld = () => loaded.get(key) === entry && loaded.delete(key);
+    building.then((built) => built.hasStateId || dropIfHeld(), dropIfHeld);
+    return entry;
+  };
+
+  const build = async (tenant: string, connection: StoredConnection): Promise<{ entry: Loaded; hasStateId: boolean }> => {
     const module = moduleOf(connection.adapterType);
+    const hasStateId = await ensureStateId(tenant, connection, module);
     const declared = module.credentials[0];
     const credential =
       connection.credentialRef === undefined || declared === undefined
@@ -444,9 +522,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       credential,
       moduleState,
     });
-    const entry = { module, instance };
-    loaded.set(key, entry);
-    return entry;
+    return { entry: { module, instance }, hasStateId };
   };
 
   // Outside any run: a module's calls here may read its state, never write it.
@@ -456,7 +532,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const connections = await store.connections.list(tenant);
     const adapters = new Map<string, CatalogAdapterInput & { schemas: NonNullable<CatalogAdapterInput['schemas']> }>();
     for (const connection of connections) {
-      const { module, instance } = load(tenant, connection);
+      const { module, instance } = await load(tenant, connection);
       const { schema } = await introspectAdapter(instance.adapter, module.manifest);
       const installedFrom = packages.get(connection.adapterType);
       const entry = adapters.get(connection.adapterType) ?? { manifest: module.manifest, schemas: {}, ...(installedFrom !== undefined ? { package: installedFrom } : {}) };
@@ -489,6 +565,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   const forget = (tenant: string, name: string): void => {
     loaded.delete(connectionKey(tenant, name));
+    warnedNoStateId.delete(connectionKey(tenant, name));
     catalogs.delete(tenant);
   };
 
@@ -500,7 +577,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const connection =
       credentialsId !== undefined ? ofType.find((c) => c.credentialRef === credentialsId) : ofType.length === 1 && ofType[0].credentialRef === undefined ? ofType[0] : undefined;
     if (connection === undefined) throw new Error(`tenant ${tenant} has no "${adapterType}" connection${credentialsId !== undefined ? ` holding ${credentialsId}` : ' without a credential'}`);
-    return load(tenant, connection).instance.adapter;
+    return (await load(tenant, connection)).instance.adapter;
   };
 
   /** The host one run's segments run against: its tenant's connections, and
@@ -588,7 +665,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     if (adapterType === MANUAL && manualUnit !== undefined) return manualUnit;
     const ofType = (await store.connections.list(tenant)).filter((c) => c.adapterType === adapterType);
     const connection = ofType.find((c) => c.name === name) ?? ofType[0];
-    return connection === undefined ? undefined : load(tenant, connection).instance.adapter;
+    return connection === undefined ? undefined : (await load(tenant, connection)).instance.adapter;
   };
 
   /** The waits a delivery opens for the runs it starts, as listen-fire's door
@@ -1141,8 +1218,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   /** The state id kept in the credential stored at `ref`; absent or empty is none. */
   const storedStateId = async (ref: string): Promise<string | undefined> => {
-    const id = (await vault.resolve(ref))?.fields[STATE_ID_FIELD];
-    return id === undefined || id === '' ? undefined : id;
+    const record = await vault.resolve(ref);
+    return record === null ? undefined : stateIdIn(record.fields);
   };
 
   /** The credential `connect` stores at `ref`, and the state it leaves behind
@@ -1185,35 +1262,41 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return { tenant, stateId, module: statePackage };
   };
 
+  const connectOrdered = async (tenant: string, { name, module, credential }: Parameters<EmbeddedHost['connect']>[1]): Promise<void> => {
+    const stored: StoredConnection = { name, adapterType: module.manifest.adapterType };
+    let leftBehind: StateAt | undefined;
+    if (credential !== undefined) {
+      if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
+        throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
+      }
+      stored.credentialRef = connectionKey(tenant, name);
+      const kept = await withStateId({ tenant, name, module, ref: stored.credentialRef, credential });
+      leftBehind = kept.leftBehind;
+      await vault.put(stored.credentialRef, kept.fields);
+    }
+    await store.connections.put(tenant, stored);
+    forget(tenant, name);
+    // After the new sign in is stored: a delete that fails leaves the old state under an id nothing reaches.
+    if (leftBehind !== undefined) await deleteLeft(leftBehind, `connection "${name}" stands, and the old values were not deleted`);
+  };
+
+  const disconnectOrdered = async (tenant: string, name: string): Promise<void> => {
+    // Before the connection goes: a delete that fails leaves the connection, and its state, as they were.
+    const ending = await stateEndingWith(tenant, name);
+    if (ending !== undefined) await deleteLeft(ending, `connection "${name}" stays, and its values were not deleted`);
+    await store.connections.remove(tenant, name);
+    forget(tenant, name);
+  };
+
   return {
-    async connect(tenant, { name, module, credential }) {
-      if (modules.get(module.manifest.adapterType) !== module) {
-        throw new Error(`module ${module.name} is not among the host's modules: add it to createEmbeddedHost({ modules })`);
+    async connect(tenant, options) {
+      if (modules.get(options.module.manifest.adapterType) !== options.module) {
+        throw new Error(`module ${options.module.name} is not among the host's modules: add it to createEmbeddedHost({ modules })`);
       }
-      const stored: StoredConnection = { name, adapterType: module.manifest.adapterType };
-      let leftBehind: StateAt | undefined;
-      if (credential !== undefined) {
-        if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
-          throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
-        }
-        stored.credentialRef = connectionKey(tenant, name);
-        const kept = await withStateId({ tenant, name, module, ref: stored.credentialRef, credential });
-        leftBehind = kept.leftBehind;
-        await vault.put(stored.credentialRef, kept.fields);
-      }
-      await store.connections.put(tenant, stored);
-      forget(tenant, name);
-      // After the new sign in is stored: a delete that fails leaves the old state under an id nothing reaches.
-      if (leftBehind !== undefined) await deleteLeft(leftBehind, `connection "${name}" stands, and the old values were not deleted`);
+      await ordered(connectionKey(tenant, options.name), () => connectOrdered(tenant, options));
     },
 
-    async disconnect(tenant, name) {
-      // Before the connection goes: a delete that fails leaves the connection, and its state, as they were.
-      const ending = await stateEndingWith(tenant, name);
-      if (ending !== undefined) await deleteLeft(ending, `connection "${name}" stays, and its values were not deleted`);
-      await store.connections.remove(tenant, name);
-      forget(tenant, name);
-    },
+    disconnect: (tenant, name) => ordered(connectionKey(tenant, name), () => disconnectOrdered(tenant, name)),
 
     schemaChanged(tenant) {
       catalogs.delete(tenant);
@@ -1453,6 +1536,15 @@ function messageOf(error: unknown): string {
 
 function namesOf(run: EmbeddedRun): Pick<EmbeddedRunOutcome, 'runId' | 'tenant' | 'program' | 'movement'> {
   return { runId: run.runId, tenant: run.tenant, program: run.program, movement: run.movement };
+}
+
+/** How many times a load tries to store a state id over a record that changed under it. */
+const STATE_ID_WRITE_ATTEMPTS = 3;
+
+/** The state id a credential's fields hold: a non-empty text, else none. */
+function stateIdIn(fields: Readonly<Record<string, unknown>>): string | undefined {
+  const id = fields[STATE_ID_FIELD];
+  return typeof id === 'string' && id !== '' ? id : undefined;
 }
 
 /** One tenant's connection, as a key no other tenant's can share. */

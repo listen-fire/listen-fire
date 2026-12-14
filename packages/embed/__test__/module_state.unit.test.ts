@@ -122,7 +122,7 @@ function packageOf(module: AdapterModuleDefinition): string {
   return module === awaiter ? AWAITER : KEEPER;
 }
 
-function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault; store?: EmbeddedHostStore } = {}): Keeping {
+function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault; store?: EmbeddedHostStore; log?: Pick<ModuleLog, 'warn'> } = {}): Keeping {
   const raw = options.raw ?? memoryModuleState();
   const store = options.store ?? memoryEmbeddedHostStore();
   const vault = options.vault ?? createMemoryVault();
@@ -132,6 +132,7 @@ function keeping(options: { modules?: readonly AdapterModuleDefinition[]; module
     secrets: vault,
     moduleState: options.moduleState ?? raw,
     moduleHost: () => ({ log: SILENT }),
+    ...(options.log !== undefined ? { log: options.log } : {}),
   });
   return { host, store, vault, raw };
 }
@@ -430,21 +431,6 @@ describe('module state through the embedded host', () => {
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: shared })).toEqual([]);
   });
 
-  it('a connection whose vault record has no state id (made by an earlier release) is refused state by name until it is connected again', async () => {
-    const k = keeping();
-    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    await saveLook({ k, tenant: 'acme', name: 'k1' });
-    k.vault.put(await refOf({ k, tenant: 'acme', name: 'k1' }), { token: 'one' });
-    // A host started afterwards, as a program that embeds this one would be: the first reads the credential once.
-    const later = keeping({ store: k.store, vault: k.vault, raw: k.raw });
-    await expect(later.host.run('acme', { program: 'look_k1' })).rejects.toThrow(
-      'credential "token" has no state id, so it keeps no module state: the host that keeps the credential gives it one, in its field lf_state_id',
-    );
-    await later.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    expect(await stateIdOf({ k: later, tenant: 'acme', name: 'k1' })).toMatch(/^[0-9a-f-]{36}$/);
-    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
-  });
-
   it('two hosts of different tenants over one store, their vaults seeded with one id, never see each other\'s state', async () => {
     const raw = memoryModuleState();
     const acme = keeping({ raw });
@@ -736,5 +722,185 @@ describe('an installed module that keeps state', () => {
 
   it('declaring connect reads ready, and the loader refuses it by name', async () => {
     await expect(loadInstalledModules(installed(['connect']))).rejects.toThrow('lf.capabilities names "connect", which this module-kit does not lend (it lends: state)');
+  });
+});
+
+/** A wait a test opens by hand: `reached` settles once something is holding on it. */
+function gate(): { reached: Promise<void>; open: () => void; hold: () => Promise<void> } {
+  let open = () => {};
+  let reach = () => {};
+  const opened = new Promise<void>((done) => (open = done));
+  const reached = new Promise<void>((done) => (reach = done));
+  return {
+    reached,
+    open,
+    hold: () => {
+      reach();
+      return opened;
+    },
+  };
+}
+
+/** A vault over `inner` that counts the refs it was asked to write, can hold
+ *  or refuse a write, and can hold its first read. */
+function watchedVault(inner: MemoryVault): {
+  vault: MemoryVault;
+  writes: string[];
+  refuse: { on: boolean };
+  holdWrite: { gate?: ReturnType<typeof gate> };
+  holdFirstRead: { gate?: ReturnType<typeof gate> };
+} {
+  const writes: string[] = [];
+  const refuse = { on: false };
+  const holdWrite: { gate?: ReturnType<typeof gate> } = {};
+  const holdFirstRead: { gate?: ReturnType<typeof gate> } = {};
+  const vault: MemoryVault = {
+    put: (ref, fields) => inner.put(ref, fields),
+    resolve: async (ref) => {
+      const first = holdFirstRead.gate;
+      holdFirstRead.gate = undefined;
+      if (first !== undefined) await first.hold();
+      return inner.resolve(ref);
+    },
+    writeBack: async (ref, fields, expectedVersion) => {
+      writes.push(ref);
+      if (holdWrite.gate !== undefined) await holdWrite.gate.hold();
+      if (refuse.on) throw new Error('connect to vault.internal.example:5432 failed');
+      return inner.writeBack(ref, fields, expectedVersion);
+    },
+  };
+  return { vault, writes, refuse, holdWrite, holdFirstRead };
+}
+
+const NO_STATE_ID = 'credential "token" has no state id, so it keeps no module state: the host that keeps the credential gives it one, in its field lf_state_id';
+
+/** A keeper connection made by an earlier release (its vault record has no
+ *  state id), and a host started afterwards over the same store, as a program
+ *  that embeds this one would start it. */
+async function olderConnection(options: { module?: AdapterModuleDefinition; credential?: Record<string, string>; tenant?: string; name?: string } = {}): Promise<{ made: Keeping; watch: ReturnType<typeof watchedVault>; warnings: string[]; later: Keeping; ref: string }> {
+  const { module = keeper, credential = { token: 'one' }, tenant = 'acme', name = 'k1' } = options;
+  const made = keeping({ modules: [module] });
+  await made.host.connect(tenant, { name, module, credential });
+  if (module !== airtable) await saveLook({ k: made, tenant, name });
+  const ref = await refOf({ k: made, tenant, name });
+  made.vault.put(ref, credential);
+  const watch = watchedVault(made.vault);
+  const warnings: string[] = [];
+  const later = keeping({ modules: [module], store: made.store, vault: watch.vault, raw: made.raw, log: { warn: (message) => warnings.push(message) } });
+  return { made, watch, warnings, later, ref };
+}
+
+describe('a connection made before module state is given its state id when a module that keeps state is loaded on it', () => {
+  it('the first run is lent state; the record keeps its other fields and holds one id; a second host sees the values under that id', async () => {
+    const { later, watch, made } = await olderConnection({ credential: { token: 'one', region: 'eu' } });
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const fields = await storedFields({ k: later, tenant: 'acme', name: 'k1' });
+    expect(fields).toEqual({ token: 'one', region: 'eu', lf_state_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(watch.writes).toHaveLength(1);
+    const again = keeping({ store: made.store, vault: watch.vault, raw: made.raw });
+    expect(await reads({ k: again, tenant: 'acme', name: 'k1' })).toBe('reads=4');
+    expect((await storedFields({ k: again, tenant: 'acme', name: 'k1' })).lf_state_id).toBe(fields.lf_state_id);
+    expect(watch.writes).toHaveLength(1);
+  });
+
+  it('an OAuth connection keeps its tokens and is asked for no sign in', async () => {
+    const oauth = oauthKeeper();
+    const tokens = { access_token: 'first', refresh_token: 'refresh-one', expires_at: '2999-01-01T00:00:00.000Z' };
+    const { later } = await olderConnection({ module: oauth, credential: tokens });
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const { lf_state_id: id, ...rest } = await storedFields({ k: later, tenant: 'acme', name: 'k1' });
+    expect(rest).toEqual(tokens);
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('two runs started at once make one id between them', async () => {
+    const { later, watch } = await olderConnection();
+    watch.holdWrite.gate = undefined;
+    const ran = await Promise.all([reads({ k: later, tenant: 'acme', name: 'k1' }), reads({ k: later, tenant: 'acme', name: 'k1' })]);
+    expect(watch.writes).toHaveLength(1);
+    expect(ran.sort()).toEqual(['reads=2', 'reads=4']);
+  });
+
+  it('a connect that lands while a load makes its id leaves the connect record, and the id the connect wrote', async () => {
+    const { later, watch } = await olderConnection();
+    const held = gate();
+    watch.holdWrite.gate = held;
+    const running = later.host.run('acme', { program: 'look_k1' });
+    await held.reached;
+    const connecting = later.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } });
+    held.open();
+    await Promise.all([running, connecting]);
+    const fields = await storedFields({ k: later, tenant: 'acme', name: 'k1' });
+    expect(fields.token).toBe('two');
+    expect(fields.lf_state_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(watch.writes).toHaveLength(1);
+  });
+
+  it('a disconnect ahead of a load leaves no id for the connection that is gone', async () => {
+    const { later, watch, ref } = await olderConnection();
+    const held = gate();
+    watch.holdFirstRead.gate = held;
+    const disconnecting = later.host.disconnect('acme', 'k1');
+    await held.reached;
+    const running = later.host.run('acme', { program: 'look_k1' }).catch(() => []);
+    held.open();
+    await Promise.all([disconnecting, running]);
+    expect((await later.store.connections.list('acme')).map((connection) => connection.name)).toEqual([]);
+    expect(watch.writes).toEqual([]);
+    expect((await watch.vault.resolve(ref))?.fields.lf_state_id).toBeUndefined();
+  });
+
+  it('a vault whose write rejects: the stateful call is refused by name, one warning that names no vault text, and the next load tries again', async () => {
+    const { later, watch, warnings } = await olderConnection();
+    watch.refuse.on = true;
+    await expect(later.host.run('acme', { program: 'look_k1' })).rejects.toThrow(NO_STATE_ID);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('k1');
+    expect(warnings[0]).not.toContain('vault.internal.example');
+    expect(warnings[0]).not.toContain('5432');
+    await expect(later.host.run('acme', { program: 'look_k1' })).rejects.toThrow(NO_STATE_ID);
+    expect(warnings).toHaveLength(1);
+    watch.refuse.on = false;
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+  });
+
+  it('a module that keeps no state: its older connection record is not written', async () => {
+    const { later, watch, ref } = await olderConnection({ module: airtable, credential: { access_token: 'fake' }, name: 'crm' });
+    await later.host.catalog('acme');
+    expect(watch.writes).toEqual([]);
+    expect(await watch.vault.resolve(ref).then((record) => record?.fields)).toEqual({ access_token: 'fake' });
+  });
+
+  it('two hosts of different tenants over one vault each write only their own tenant record', async () => {
+    const acme = keeping();
+    const globex = keeping({ vault: acme.vault, raw: acme.raw });
+    await acme.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await globex.host.connect('globex', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook({ k: acme, tenant: 'acme', name: 'k1' });
+    await saveLook({ k: globex, tenant: 'globex', name: 'k1' });
+    const acmeRef = await refOf({ k: acme, tenant: 'acme', name: 'k1' });
+    const globexRef = await refOf({ k: globex, tenant: 'globex', name: 'k1' });
+    acme.vault.put(acmeRef, { token: 'one' });
+    acme.vault.put(globexRef, { token: 'one' });
+    const watch = watchedVault(acme.vault);
+    const acmeLater = keeping({ store: acme.store, vault: watch.vault, raw: acme.raw });
+    const globexLater = keeping({ store: globex.store, vault: watch.vault, raw: acme.raw });
+    await reads({ k: acmeLater, tenant: 'acme', name: 'k1' });
+    expect(watch.writes).toEqual([acmeRef]);
+    expect((await acme.vault.resolve(globexRef))?.fields.lf_state_id).toBeUndefined();
+    await reads({ k: globexLater, tenant: 'globex', name: 'k1' });
+    expect(watch.writes).toEqual([acmeRef, globexRef]);
+    expect((await acme.vault.resolve(globexRef))?.fields.lf_state_id).not.toBe((await acme.vault.resolve(acmeRef))?.fields.lf_state_id);
+  });
+
+  it.each([
+    ['an empty text', '{"token":"one","lf_state_id":""}'],
+    ['a number', '{"token":"one","lf_state_id":5}'],
+  ])('%s in the id field is no id', async (_, record) => {
+    const { later, watch, ref } = await olderConnection();
+    watch.vault.put(ref, JSON.parse(record));
+    expect(await reads({ k: later, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect((await storedFields({ k: later, tenant: 'acme', name: 'k1' })).lf_state_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(watch.writes).toHaveLength(1);
   });
 });
