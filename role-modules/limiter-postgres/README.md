@@ -31,7 +31,7 @@ Two tables in the schema, created the first time a host opens it, under the advi
 
 Instants are milliseconds by the database's clock, so hosts with drifting clocks agree. Nothing is deleted: a row stays as long as the schema.
 
-The tables of the Node limiter that came before it (`buckets`, `calls` and `permits`) are left where they are, unread and unchanged. Its `throttles` table has the same shape and is kept.
+The tables of the Node limiter that came before it (`buckets`, `calls` and `permits`) are left where they are, unread and unchanged. Its `throttles` table has the same shape and is kept. Once every worker runs this module, an operator may drop the three: `drop table lf_postgres_limiter.buckets, lf_postgres_limiter.calls, lf_postgres_limiter.permits;` (with the `schema` setting's name in place of `lf_postgres_limiter`, if it is set). The module's own `limits` and `throttles` are in the same schema, so the schema is not dropped. The Node limiter's counts do not carry over: it counted a rolling window in `calls`, and this module counts a bucket in `limits`; the two share only `throttles` ([the fleet notes](../../docs/contracts/limiter-slot.md#running-a-fleet-on-it)).
 
 The statements are in `sql/`, as a trial ran them against Postgres 16, with the cap after a vendor's hold added since; the module's tests fail if its own texts differ from those files.
 

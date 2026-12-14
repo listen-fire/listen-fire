@@ -1832,7 +1832,7 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   declares `plugins`.
 - **Settings.** Construction arguments the install supplies (an Airtable
   `base`, a Sheets `spreadsheet`) are declared, each
-  `{ name, label?, secret?, optional? }`:
+  `{ name, label?, secret?, optional?, address? }`:
 
   ```json
   "settings": [{ "name": "base", "label": "The Airtable base id" }]
@@ -1841,6 +1841,10 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   The host asks for them when the module is set up (`listen-fire connect`, the
   platform's install screen) and sends them on every request as
   `"settings": { "base": "app123" }`.
+  `address` is `{ "defaultPort": 5432 }`. It marks a setting whose value is a
+  URL. A module that fills a role is lent connections to the URL's host and port, or to `defaultPort` when the URL names
+  none; no other module is lent one ([which addresses](lent-connection.md#which-addresses)). A setting named
+  `lf_tls_roots` is refused: listen-fire keeps it for itself.
 - **One credential.** A request carries `credential`, the one the connection
   names, under the declared alternative it fills. Read it from
   `ctx.credential`; `ctx.credential.name` says which alternative it is. One
@@ -2510,6 +2514,7 @@ Later runs of `modules test` hold the fake to those shapes whenever the file exi
 
 ## Changes
 
+- **A manifest's setting may declare `address`** (within version 2, no bump; additive; listen-fire 0.18). `{ "defaultPort": 5432 }` marks a setting whose value is a URL that a module that fills a role may connect to ([the lent connection](lent-connection.md)). A setting named `lf_tls_roots` is refused. A host that does not lend connections ignores it.
 - **Records may come with the fields the program reads** (within version 2, no bump; additive). The request for a step's records (`getRelated`, `iterateRelatedPage`) may carry `fields`, the fields the program reads from those records, and each record answered may carry their values in `fields` ([Fields with a record](#fields-with-a-record)). The engine reads a value that came with a record and calls `getFieldValue` only for one that did not. A module that ignores the member works as before. Why: reading one field of 2,500 records was 2,500 calls, each answered from data the module already held, and each counted against the run's limit on calls.
 - **An edge's count is enforced** (within version 2, no bump; listen-fire 0.17.0). A reference's `cardinality` was declared and never checked, and `neverEmpty` is new. The engine now fails a run where a module answers more records than a `"one"` edge holds, or none for a `neverEmpty` edge, naming the record, the edge and the module. A module whose declaration was loose fails runs it did not fail before. A writable field's `functions` are read by the checker, which accepts a call of one only as that field's value. Why: the count types a program's reads (a list over many, a value that may be absent over one), so a wrong count would give a wrong type.
 - **Adapter protocol 2.11: two kinds of failed write** (within version 2; listen-fire 0.16.6; additive). A module answers a failed write with `write_not_applied` or `write_may_have_applied`, and `listen-fire` reports which in the run's JSON (`writeFailed`, [lf-json.md](../lf-json.md)). The Node engine reads either code as a failed write and does not record which. Why: a person deciding whether running again is safe needs to know. An older host fails the run with the message as before. A host behaviour: a module states no minor for it, because an older host reads either code as a plain failure.

@@ -17,7 +17,7 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 | `models` | which AI models answer `extract(…)` | `@builtin/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
 | `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
 | `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model |
-| `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `limiter=@lf/postgres`: one count for all your workers |
+| `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `limiter=@lf/postgres`: one count for all your workers, an installed module ([below](#a-slot-filled-by-an-installed-module)) |
 | `ocr` | the text of a scanned PDF or an image, for `extract(…)`, `File.read` and a plugin's `ctx.ocr` ([ocr-slot.md](contracts/ocr-slot.md)) | empty: a file with no text can't be read, and the error says the slot is empty | `@listen-fire/document-ai` (Google Document AI), or `@listen-fire/models` on Gemini |
 | `wake` | starting a worker as soon as work is due ([wake-slot.md](contracts/wake-slot.md)) | empty: work waits for the next scheduled `listen-fire drain` | `@listen-fire/wake-cloud-tasks`, which starts a Cloud Run job through Google Cloud Tasks ([its README](../modules/wake-cloud-tasks/README.md)) |
 | `secrets` | where credentials are kept: the ones your programs use, each module's install, and each slot module's settings | `@builtin/file`: the secrets file, plain or SOPS, and its lock file | a vault module, such as the platform's credential store or a cloud secret manager |
@@ -66,7 +66,7 @@ listen-fire connect store=@builtin/postgres   # elsewhere, role=@scope/name
 - A module that fills a role and an adapter can have the same scope and name: `limiter=@acme/postgres` and `@acme/postgres` can be in one project.
 - A module of your own in the externals folder (`kind: core` in its `lf-external.yaml`) keeps its plain name, as `models` and `judge_llm` are named above. Its `name:` is a bare word or a module name, `@scope/name`, and is never under `@builtin/` (`MODULE_NAME_RESERVED`). A `name:` that starts with `@` and is not a module name is `MODULE_NAME_INVALID`.
 - Two modules that would read one secrets entry are refused when the project loads (`MODULE_NAME_TAKEN`). A module of your own named `postgres` and the installed adapter `@lf/postgres` are two such modules, so rename yours.
-- A module can be added under a role, and is stored under its written name. This release cannot run or publish one ([Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
+- A module can be added under a role, and is stored under its written name. This release runs and publishes one in the limiter role only ([A module that fills a role](contracts/role-modules.md), [Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
 
 ## Models from another vendor
 
@@ -91,8 +91,28 @@ Every call to a module and every model request waits until the limiter lets it t
 
 - When a provider's answer carries `retryAfter` (in seconds), every call with that credential waits that long.
 - `@builtin/anthropic` sends at most 8 requests at once for each credential. A request keeps its place through its retries.
-- `@builtin/memory` counts inside one listen-fire process, so two workers draining one store each keep their own count. `limiter=@lf/postgres` keeps one count in Postgres for all of them (`listen-fire add limiter=@lf/postgres`; [deploy/lf](../deploy/lf/README.md) shows the settings). A module of your own speaks [the limiter's wire](contracts/limiter-slot.md).
+- `@builtin/memory` counts inside one listen-fire process, so two workers draining one store each keep their own count. `limiter=@lf/postgres` keeps one count in Postgres for all of them ([below](#a-slot-filled-by-an-installed-module); [deploy/lf](../deploy/lf/README.md) shows the settings). A module of your own speaks [the limiter's wire](contracts/limiter-slot.md).
+- A limit of `calls` per `per` is a token bucket, in every limiter. For "900 a minute", 95% of the calls are usable (855). A quarter of those go at once (213.75), and the rest refill steadily (641.25 a minute), so no minute passes more than 854. A module may set how many go at once with `burst`. [The limiter's contract](contracts/limiter-slot.md#running-a-fleet-on-it) has the rules, and what to do when workers on two releases run together.
 - A limiter changes how long a call waits, never what a program does.
+
+## A slot filled by an installed module
+
+The limiter is the one slot this release fills with a module you install from the registry. The module is a WebAssembly file, so listen-fire keeps it in its own process and needs no Node for it.
+
+```
+listen-fire add limiter=@lf/postgres        # fetches it into lf-modules/ and pins it in lf.lock
+listen-fire connect limiter=@lf/postgres    # asks for url (and schema, lf_tls_roots), writes the entry limiter_postgres, creates its tables
+```
+
+```yaml
+core:
+  limiter: "@lf/postgres"
+```
+
+- The module reaches your database over a connection listen-fire lends it, and only to the address in its `url` setting ([the lent connection](contracts/lent-connection.md)).
+- In containers and CI, set the entry from the environment: `LF_SECRET__LIMITER_POSTGRES__MODULE=limiter=@lf/postgres` and `LF_SECRET__LIMITER_POSTGRES__URL=postgres://…?sslmode=verify-full`.
+- A project that still names the Node limiter, `core: { limiter: postgres_limiter }`, is refused with these two commands (`LIMITER_NODE_RETIRED`).
+- What the module declares, how it is checked, loaded and kept, and every refusal: [A module that fills a role](contracts/role-modules.md).
 
 ## OCR
 
