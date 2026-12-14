@@ -240,8 +240,8 @@ A product that runs listen-fire inside its own Node process runs a module that k
 | a static credential after `disconnect`, or over a connection of another module | a new id | deleted |
 | an OAuth credential (a new sign in), always | a new id | deleted |
 
-- **Old values are deleted after the new credential is stored,** for the module of the old connection and for the module of the new one, unless another connection of the tenant holds the same id. When deleting fails, `connect` rejects with `deleting the module state of "{package}" under state id "{old id}" failed: connection "{name}" stands, and the old values were not deleted`. The new connection stands and starts empty. The old values stay under an id nothing reaches.
-- **`disconnect` deletes the connection's values first,** unless another connection of the tenant holds the same id. When deleting fails, `disconnect` rejects with `deleting the module state of "{package}" under state id "{old id}" failed: connection "{name}" stays, and its values were not deleted`. The connection stays, and calling `disconnect` again retries.
+- **Old values are deleted after the new credential is stored,** under every module of the tenant, as `listen-fire` deletes a state id, unless another connection of the tenant holds the same id. A module that is no longer registered needs nothing: the delete names only the id. When deleting fails, `connect` rejects with `deleting the module state under state id "{old id}" failed: connection "{name}" stands, and the old values were not deleted`. The new connection stands and starts empty. The old values stay under an id nothing reaches.
+- **`disconnect` deletes the connection's values first,** unless another connection of the tenant holds the same id, or the connection's module is registered and keeps no state. When deleting fails, `disconnect` rejects with `deleting the module state under state id "{old id}" failed: connection "{name}" stays, and its values were not deleted`. The connection stays, and calling `disconnect` again retries.
 - **A connection made by an earlier release** gets its id the first time a module that keeps state is loaded on it. It needs no reconnect and no new sign in, and its other credential fields stay as they are. When the vault's write fails, calls that need state are refused with the "has no state id" text below, one warning names the connection, and the next load tries again.
 - **Several processes** may share one vault. A `connect` made by any of them reaches the others at their next run: each run reads the record's version, and a process that finds it changed stops using the credential it remembered. A token refresh the process stored itself does not count as a change. A run already under way finishes on the credential it started with. Two processes that give one older connection its id at the same moment end with one id, and no values are kept under the other.
 - **Where each call comes from.** A call a run makes is in that run. A call that judges a delivery is in an arrival. A call that builds the catalog is in a command. A delivery that reaches a host whose catalog is not built yet builds it inside the arrival, so that call is in a command and a module may read its state there; nothing it reads reaches the sender. [When a call gets state](#when-a-call-gets-state) says what each gets.
@@ -249,22 +249,82 @@ A product that runs listen-fire inside its own Node process runs a module that k
 ### What your program supplies, and must not do
 
 - **Values are not encrypted, and the store is not a place for secrets.** The module gives your store JSON text and your store keeps it as it is. Keep a token in the credential.
-- **The store:** an object with the five calls `get`, `set`, `delete`, `entries` and `compareAndSet`, over JSON text. Each call names the tenant, the state id and the module (`{ tenant, stateId, module }`). `entries` answers keys in the order they were first written and pages by 1,048,576 bytes, and `compareAndSet` writes only when the key holds a value equal as JSON to `expected` (none means unset). `memoryModuleState()` is one to test against.
+- **The store,** which counts and checks the limits itself: [The store](#the-store) below. `memoryModuleState()` and `postgresModuleState()` are two the kit ships.
 - **A vault whose `writeBack` honours the version it is given:** it writes only when the record is unchanged since that version, and answers `conflict` otherwise. That is how two processes end with one state id. `createMemoryVault()` does this; a vault of your own must, and `writeBack` must answer `written` with the new record's version, because the host uses it to tell its own writes from another process's.
-- **A store whose errors stay with your program.** When a store call throws, the module is answered `the module state store failed`, and the error's own text goes to the `log` given at load, as an error. The limits of `limitedModuleState` are answered to the module in their own words.
+- **A store whose errors stay with your program.** When a store call throws, the module is answered `the module state store failed`, and the error's own text goes to the `log` given at load, as an error. A `StateRefusal` the store throws is answered to the module in its own words, and so are the limits.
+- **A store whose calls end.** A call's turn at the store is held until the store answers, even after the module was answered at its time limit, so a store call that never ends holds one of the process's four turns for good. The kit's Postgres store bounds its lock waits; bound the rest (see [The Postgres store](#the-postgres-store)).
 - **Keep `lf_state_id` in the credentials your vault stores, lists and edits.** Copying a credential with it to another connection makes the two share state.
 - **Never name `lf_state_id` in a credential you pass to `connect`, in any letter case.** The host makes the id, and `connect` refuses the credential: `the credential for connection "{name}" names lf_state_id, which this host makes itself`.
 - **`moduleHost` cannot supply the store.** Pass it as `moduleState`.
+
+### The store
+
+The store is an object with five calls. Each names the tenant, the state id and the module as `at`: `{ tenant, stateId, module }`.
+
+| Call | Does |
+|---|---|
+| `get(at, key)` | the value's text, or `undefined` |
+| `entries(at, prefix, after)` | one page of keys that start with `prefix`, in the order they were first written, after the cursor `after` |
+| `write(at, { key, value, only, limits })` | one change to one key, checked against `limits` in the same step; `value: undefined` removes the key |
+| `deleteState({ tenant, stateId })` | every key and count under the state id, in every module of the tenant |
+| `deleteModule({ tenant, module })` | every key and count of the module in the tenant, under every state id |
+
+**A write is one step, and the store does the counting.** The kit keeps no counts. Two hosts that each counted beside the store, in calls of their own, would drift apart once they share it. So `write` reads the key, checks the limits and writes in one step that no other write to the same state can enter, and answers what it did:
+
+- `{ kind: 'written' }`. A removal of a key that is not there is written, and leaves no state behind.
+- `{ kind: 'changed', current }` when `only` is given and the key does not hold exactly the text `only.expected` (`undefined` is unset). Nothing is written. The kit compares JSON itself, so a module's `compareAndSet` whose expected value is spelled otherwise makes one more write, with the stored text.
+- `{ kind: 'refused', limit: 'state', keys, bytes }` when the state would hold more than `limits.stateKeys` keys or `limits.stateBytes` bytes. This is checked on every write that sets a value, one that makes the state smaller too.
+- `{ kind: 'refused', limit: 'module' | 'tenant', bytes }`, checked only when the write grows the state: the module's bytes across its states in this tenant, then the tenant's across its modules.
+
+A refused or changed write changes nothing. A size is the UTF-8 bytes of the key plus those of the value. A store whose database has no transactions must still make a write one step, or it fails the check below.
+
+**Pages.** A page holds at most 1,048,576 bytes, unless its first entry alone is larger. `prefix` is text, not a pattern: `%` and `_` are themselves. A cursor is a decimal number, as `listen-fire` reads one, and a listing by its cursor neither skips nor repeats a key that stays while others are removed. A store refuses any other text with `throw new StateRefusal(notACursor(after))`. The kit keeps only the entries that start with the prefix, and answers a page over 1,048,576 bytes as a store failure.
+
+**The guarantee.** With a store that passes the check, what a state counts is what it holds, whatever writes and deletes race, from one process or several. One state's limits are exact. A module's and a tenant's totals may each be passed by one value for each write in flight to another state, as in `listen-fire`. Writes a module starts without waiting for each other may land in either order. `listen-fire`'s own store has one known difference until it is fixed: a delete of a state racing writes to it can leave that state's count wrong.
+
+**The check.** `checkModuleStateStore({ open, rounds })` drives the store through every rule above and answers what it found wrong, an empty list when nothing. It calls `open` twice and uses the two stores as two processes, so give each its own connection, as `postgresModuleState` over two pools. It writes under tenants of its own and deletes them after. Run it against your store before it serves a module.
+
+### The Postgres store
+
+`postgresModuleState({ query, schema })` is the kit's store over Postgres. `query` is your pool's: `(text, params) => pool.query(text, params)`. `schema` is lower case letters, digits and underscores, `lf_module_state` by default. The kit has no Postgres driver of its own.
+
+- **Setup.** The first call of a store checks for its tables and routines and makes what is missing, under an advisory lock, so several processes may start at once. It needs a database whose encoding is UTF8, and a role that may create the schema the first time.
+- **The tables.** `module_state` has one row for each key. `module_state_usage` has one row for each state, with its key count, its bytes and the place the next new key gets.
+- **A write** is one call of the procedure `write_v1`. It locks the state's usage row, reads the key, checks the limits and writes in one transaction, and rolls back a refusal, a changed answer and a removal of nothing.
+- **A delete** locks the usage rows of the states it deletes, then removes their keys and rows in one statement. A state made after the lock is left whole for the next delete.
+- **Round trips.** Each call is one statement: one for a `get`, a page, a write and a delete. A module's `set`, `delete` and `compareAndSet` are one write each, and a `compareAndSet` whose expected value is spelled otherwise is two. The first call of each store object adds one statement when the tables are there, and three when it makes them.
+- **Never inside your transaction.** Pass a pool's `query`. A call made on a connection inside a transaction you opened is refused, and changes nothing: `module state was called inside a transaction the caller opened: …`.
+- **Bounds.** Each lock wait is at most 2 seconds. A function cannot bound the statement it runs in, so set a `statement_timeout` on the pool, and a client side timeout for a database that stops answering.
+
+What each database error becomes:
+
+| Error | Becomes |
+|---|---|
+| a lock wait past 2 seconds (`55P03`), a statement timeout or cancel (`57014`), a serialisation failure (`40001`), a deadlock (`40P01`) | a refusal the module reads: `the module state store was busy and changed nothing; try again` |
+| a cursor that is not one (`LFC01`, raised by the page function) | the refusal `"{cursor}" is not a cursor this module state gave` |
+| a call inside your transaction (`2D000`) | an error that says so, which the module reads as `the module state store failed` |
+| a lost connection, and any other | the error itself, logged; the module reads `the module state store failed` |
+
+### A store of your own
+
+A store of your own, the hosted platform's among them, must:
+
+- answer the five calls as [The store](#the-store) says, and pass `checkModuleStateStore` with its two stores on separate connections;
+- make each write one step that checks the limits and writes, and change nothing when it refuses;
+- bound every call, a wait on a lock included, because a call that never ends holds one of four turns of the process;
+- throw `StateRefusal` only for what the module should read, and anything else as an ordinary error, which the host logs.
+
+`listen-fire` does not call the kit's statements: its own store keeps the same rules in Rust.
 
 ### A host built on the module kit
 
 A host that loads components with `loadComponentModule` or `loadComponentBytes` supplies what `@listen-fire/embed` supplies:
 
 - **At load,** `declared: { package, capabilities }`, taken from the module's `package.json`. A component whose imports differ from `capabilities` is refused with the text in [What a module declares](#what-a-module-declares). A name other than `state` is refused: `lf.capabilities names "{x}", which this module-kit does not lend (it lends: state)`.
-- **The store,** wrapped once with `limitedModuleState(store)`. The wrapper checks every limit on this page and keeps the counts the totals need in the store itself. Wrappers of one store share one queue of writes. In one process the counts equal what the store holds and every limit is exact, except that a store call that throws can leave a count high. Several processes writing one store at the same moment can leave a count high or low (two deletes of one key each lower it), so the limits are then about.
+- **The store,** wrapped with `limitedModuleState(store)`, and the wrapped one handed to `adapterInProcess` as `moduleState`. The wrapper checks what a module sends before the store sees it, makes the refusal texts from the store's answers, and keeps no counts: the store does.
 - **The call's origin,** by running the call inside `inCallOrigin({ kind: 'run', runId } | { kind: 'arrival' } | { kind: 'command' }, call)`. A call made outside one is refused: `this host did not say where the "{method}" call is made, so it lends no module state`. An origin of another kind is refused by `inCallOrigin`, by name.
 - **A state id** in the field `lf_state_id` of each credential, new for each sign in and never used twice.
-- **Deleting.** `deleteState({ tenant, stateId, module })` deletes one credential's state for one module. `deleteModuleState({ tenant, module })` deletes every state kept for a module under every credential, and answers how many keys and states it deleted. Call `deleteModuleState` for each tenant before a module is removed, or updated to a version that declares no state, and stop loading the module only when it succeeds. A Node host has no `remove` command, so nothing else deletes. Call `deleteState` when a credential ends.
+- **Deleting.** The wrapper's `deleteState({ tenant, stateId })` deletes one credential's state under every module, and answers how many keys it deleted. `deleteModuleState({ tenant, module })` deletes every state kept for a module under every credential, and answers how many keys and states it deleted. Call `deleteModuleState` for each tenant before a module is removed, or updated to a version that declares no state, and stop loading the module only when it succeeds. A Node host has no `remove` command, so nothing else deletes. Call `deleteState` when a credential ends.
 
 ### Refusals only the Node host gives
 
@@ -275,14 +335,21 @@ A host that loads components with `loadComponentModule` or `loadComponentBytes` 
 | the host gave no store | `this host keeps no module state` |
 | the module's handle is of another version | `imports lf:module/call-scope at version {v}, and this host lends it at version 0.1.0 (the one module-kit's world imports): build it against the module-kit this host is from` |
 | a call runs past the time limit | `module "{name}" did not answer "{method}" within {seconds}s` |
+| a key holds U+0000 or a lone surrogate, which a Postgres text column cannot keep | `a module state key may not hold U+0000 or a lone surrogate` |
+| the store gave up on a write and changed nothing (a lock or statement timeout, a serialisation failure or a deadlock, in the kit's Postgres store) | `the module state store was busy and changed nothing; try again` |
+| the store failed in any other way | `the module state store failed` |
+
+A prefix or an `expected` value that holds U+0000 or a lone surrogate is not refused: no key can start with it or hold it, so the page is empty and the compare is false.
 
 ### The time limit
 
-Every call to a component in a Node host has a time limit of 300 seconds, for a module that keeps state or not. A call that runs past it fails with the last text above, and its handle closes at that moment. Node cannot interrupt a module that never waits: it holds the host for as long as it computes, and from the limit on its handle refuses what it starts and its answer is the limit's, not the module's.
+Every call to a component in a Node host has a time limit of 300 seconds, for a module that keeps state or not. Set another with `callDeadlineMs` when loading, a whole number of milliseconds from 1 to 2,147,483,647. A call that runs past it fails with the time limit's text above, and its handle closes at that moment. Node cannot interrupt a module that never waits: it holds the host for as long as it computes, and from the limit on its handle refuses what it starts and its answer is the limit's, not the module's.
+
+A store call still running at the limit is answered `this call has ended` at the limit. Nothing the call started makes a new store write after it, a `compareAndSet`'s second write included. The store call itself runs on: its turn is given to another call only when the store answers.
 
 ### One copy of a module serves every tenant
 
-A module's one loaded copy serves every tenant and connection that uses it. The host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's. An embedder that needs more loads its own copy of the module per tenant. Set another with `callDeadlineMs` when loading, a whole number of milliseconds from 1 to 2,147,483,647.
+A module's one loaded copy serves every tenant and connection that uses it. The host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's. An embedder that needs more loads its own copy of the module per tenant.
 
 ### `serve-module`
 
@@ -292,3 +359,4 @@ A module's one loaded copy serves every tenant and connection that uses it. The 
 
 - **The release that ships module state:** first version. An addition: a module that declares nothing, and a credential entry written before it, behave as they did. `credential add` now writes one more field, `lf_state_id`, into the entry.
 - **The Node host:** a host built on `@listen-fire/module-kit` or `@listen-fire/embed` runs a module that keeps state, with a time limit of 300 seconds on every call.
+- **The Node store counts:** the store an embedder gives checks the limits inside each write, and the kit keeps no counts. A store is now five calls (`get`, `entries`, `write`, `deleteState`, `deleteModule`) in place of five that the kit counted around, so a store written for the earlier calls must be rewritten. The kit ships `postgresModuleState` and `checkModuleStateStore`. A key that holds U+0000 or a lone surrogate is refused. A state id is deleted under every module, so the delete failure texts of `connect` and `disconnect` no longer name a module.
