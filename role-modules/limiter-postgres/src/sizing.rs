@@ -1,28 +1,82 @@
-//! The limiter's decision, apart from the database that holds its state: given the calls in each
-//! rate limit's window and the instant, is a call granted, and if not, when to ask again. Ported
-//! from the Node limiter's `windowing.ts`, and with it the engine's `inWindow`, `windowCost` and
-//! `windowRetryAt`, so this module means what every other limiter means by `calls`/`perMs`.
-//! Numbers are `f64` because they are JavaScript numbers on the wire and in the Node limiter.
+//! How a declared rate becomes a token bucket, and the instant a refusal names: the rules every
+//! limiter keeps (docs/contracts/limiter-slot.md), here as listen-fire's own limiter keeps them
+//! (`bucket_of`, `burst_bound` and `spread_retry_at` in crates/lf/src/limiter.rs), in the same
+//! order of floating point operations, so the three limiters agree to the bit. The database
+//! keeps the bucket and decides (limiter.rs); this is what the module sends it and how it reads
+//! the answer. No bindings: tested on the host target.
 
-use std::collections::HashMap;
+use serde_json::Value;
 
-/// How soon a call refused for concurrency asks again if nothing frees a place sooner (a release
-/// carries no wake-up across hosts).
-pub const CONCURRENCY_RECHECK_MS: f64 = 1_000.0;
+/// The share of a declared `calls` left unused: margin for the vendor's clock and the network's delay.
+pub const HEADROOM: f64 = 0.05;
+/// The share of the usable calls that may go at once, where a limit declares no `burst`.
+pub const BURST_SHARE: f64 = 0.25;
+/// A refusal's `retryAt` comes up to this share of its wait later, at random, so the callers it
+/// refused do not all ask again at one instant.
+pub const RETRY_SPREAD: f64 = 0.1;
+
+/// At most `calls` in any `per_ms`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    pub calls: u64,
+    pub per_ms: u64,
+    /// The bucket's size in calls, where the module declared one (`burst_bound`).
+    pub burst: Option<u64>,
+}
+
+/// A rate's bucket: what may go at once, what refills over one window, and so how fast.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BucketSize {
+    pub bucket: f64,
+    pub refill: f64,
+    pub rate_per_ms: f64,
+}
+
+/// 95% of `calls` are usable; the bucket is `burst`, else a quarter of them, and at least one
+/// token, or a call costing one could never pass; the rest refill over each `per_ms`, at least
+/// one, so a limit always refills. Fractions are kept.
+pub fn bucket_of(rate: &Rate) -> BucketSize {
+    let calls = rate.calls as f64;
+    let usable = calls - calls * HEADROOM;
+    let bucket = rate.burst.map_or_else(|| (usable * BURST_SHARE).max(1.0), |burst| burst as f64);
+    let refill = (usable - bucket).max(1.0);
+    BucketSize { bucket, refill, rate_per_ms: refill / rate.per_ms as f64 }
+}
+
+/// A limit's `burst` as the wire gives it beside its `calls`, held to `burst_bound`, with the
+/// texts of listen-fire's `burst_of`.
+pub fn burst_of(calls: Option<u64>, burst: Option<&Value>) -> Result<Option<u64>, String> {
+    let burst = match burst {
+        None | Some(Value::Null) => return Ok(None),
+        Some(burst) => burst,
+    };
+    let Some(calls) = calls else { return Err("burst: goes with `calls` and `per`".into()) };
+    let burst = burst.as_u64().ok_or_else(|| format!("burst: expected a whole number above 0, got {burst}"))?;
+    burst_bound(calls, burst)?;
+    Ok(Some(burst))
+}
+
+/// A `burst` leaves at least one call of refill in a window: at most 95% of `calls` less one,
+/// reckoned in whole numbers so every limiter agrees at the edge.
+pub fn burst_bound(calls: u64, burst: u64) -> Result<(), String> {
+    if burst < 1 {
+        return Err(format!("burst: expected a whole number above 0, got {burst}"));
+    }
+    let most = (95 * u128::from(calls)).saturating_sub(100) / 100;
+    if most < 1 {
+        return Err(format!("burst: a limit of 1 or 2 calls takes no burst, and this one has {calls}"));
+    }
+    if u128::from(burst) > most {
+        return Err(format!("burst: {burst} is above {most}, the most a limit of {calls} calls takes (95% of calls, less one)"));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Limit {
     pub key: String,
-    pub calls: Option<f64>,
-    pub per_ms: Option<f64>,
+    pub rate: Option<Rate>,
     pub concurrent: Option<f64>,
-}
-
-impl Limit {
-    /// `calls` per `per_ms`, when the limit gives both.
-    pub fn rate(&self) -> Option<(f64, f64)> {
-        Some((self.calls?, self.per_ms?))
-    }
 }
 
 /// `limiter.acquire`'s params.
@@ -34,230 +88,88 @@ pub struct LimitRequest {
     pub hold_ms: f64,
 }
 
-/// One call counted in a rate limit's window: when it was granted, and for how much.
+/// A refusal reckoned by the database's clock: the earliest instant a grant could come, and the
+/// instant the statement ran.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct WindowCall {
-    pub at: f64,
-    pub cost: f64,
-}
-
-/// The permits live in a bucket: how many, and when the first lapses.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeldState {
-    pub count: f64,
-    pub soonest_lapse: f64,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Counted {
-    pub bucket: String,
-    pub call: WindowCall,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Decision {
-    Refused { retry_at: f64 },
-    Granted {
-        /// The calls to store, one per rate limit the call counts in.
-        counted: Vec<Counted>,
-        /// The buckets the permit holds a place in.
-        holds: Vec<String>,
-    },
-}
-
-pub struct Deciding<'a> {
-    pub request: &'a LimitRequest,
-    /// Each rate limit's calls, oldest first.
-    pub windows: &'a HashMap<String, Vec<WindowCall>>,
-    pub held: &'a HashMap<String, HeldState>,
+pub struct Refusal {
+    pub earliest: f64,
     pub now: f64,
 }
 
-/// What one call counts for in a window of `calls`: a call costing more than the whole window
-/// takes all of it, so it waits for an empty one.
-fn window_cost(cost: f64, calls: f64) -> f64 {
-    cost.min(calls)
+/// The instant a refusal names, in whole epoch milliseconds: the earliest a grant could come,
+/// moved later by `random` (in [0, 1)) of RETRY_SPREAD of the wait, rounded up so it is never
+/// early, and at least a millisecond after the statement ran: a token short by a rounding error
+/// would otherwise name the instant it was asked, and its caller would ask again at once.
+pub fn retry_at(Refusal { earliest, now }: Refusal, random: f64) -> f64 {
+    let spread = earliest + random * RETRY_SPREAD * (earliest - now).max(0.0);
+    spread.max(now + 1.0).ceil()
 }
 
-/// The calls still in the window at `now`: a call granted at `at` leaves it at `at + per_ms`.
-fn in_window(calls: &[WindowCall], per_ms: f64, now: f64) -> Vec<WindowCall> {
-    calls.iter().copied().filter(|call| call.at + per_ms > now).collect()
+/// A number in [0, 1) from the system's random source; 0 (no spread) if it gives none.
+pub fn random_unit() -> f64 {
+    let mut word = [0u8; 8];
+    match getrandom::fill(&mut word) {
+        Ok(()) => (u64::from_le_bytes(word) >> 11) as f64 / (1u64 << 53) as f64,
+        Err(_) => 0.0,
+    }
 }
 
-/// When a call costing `cost` fits a window of `calls` per `per_ms` already holding `window`
-/// (oldest first): None if it fits now, else the instant enough of the oldest calls have left.
-fn window_retry_at(window: &[WindowCall], (calls, per_ms): (f64, f64), cost: f64) -> Option<f64> {
-    let mut held: f64 = window.iter().map(|call| call.cost).sum();
-    let needed = window_cost(cost, calls);
-    if held + needed <= calls {
-        return None;
-    }
-    for call in window {
-        held -= call.cost;
-        if held + needed <= calls {
-            return Some(call.at + per_ms);
-        }
-    }
-    // Unreachable while every call in the window costs at most `calls`.
-    None
-}
-
-pub fn decide(deciding: Deciding<'_>) -> Decision {
-    let Deciding { request, windows, held, now } = deciding;
-    let mut retry_at: Option<f64> = None;
-    let mut later = |at: f64| retry_at = Some(retry_at.map_or(at, |was| was.max(at)));
-
-    for limit in &request.limits {
-        if let Some((calls, per_ms)) = limit.rate() {
-            let window = in_window(windows.get(&limit.key).map_or(&[][..], Vec::as_slice), per_ms, now);
-            if let Some(room) = window_retry_at(&window, (calls, per_ms), request.cost) {
-                later(room);
-            }
-        }
-        if let (Some(concurrent), Some(held)) = (limit.concurrent, held.get(&limit.key))
-            && held.count >= concurrent
-        {
-            later(held.soonest_lapse.min(now + CONCURRENCY_RECHECK_MS));
-        }
-    }
-    if let Some(retry_at) = retry_at {
-        return Decision::Refused { retry_at };
-    }
-
-    let mut counted = Vec::new();
-    let mut holds = Vec::new();
-    for limit in &request.limits {
-        if let Some((calls, _)) = limit.rate() {
-            counted.push(Counted { bucket: limit.key.clone(), call: WindowCall { at: now, cost: window_cost(request.cost, calls) } });
-        }
-        if limit.concurrent.is_some() {
-            holds.push(limit.key.clone());
-        }
-    }
-    Decision::Granted { counted, holds }
-}
-
-/// Ported one for one from the Node limiter's `__test__/windowing.unit.test.ts`, with its numbers.
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const NOW: f64 = 1_000_000.0;
-
-    fn limit(key: &str) -> Limit {
-        Limit { key: key.into(), calls: None, per_ms: None, concurrent: None }
+    /// The table every limiter sizes its buckets by: listen-fire's tests, the module kit's and
+    /// the TypeScript limiter's read it too.
+    fn shared_sizes() -> Value {
+        serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/limiter-buckets.json")).unwrap()
     }
 
-    fn rate(key: &str, calls: f64, per_ms: f64) -> Limit {
-        Limit { calls: Some(calls), per_ms: Some(per_ms), ..limit(key) }
-    }
-
-    fn concurrent(key: &str, concurrent: f64) -> Limit {
-        Limit { concurrent: Some(concurrent), ..limit(key) }
-    }
-
-    #[derive(Default)]
-    struct Options {
-        windows: Vec<(&'static str, Vec<WindowCall>)>,
-        held: Vec<(&'static str, HeldState)>,
-        cost: Option<f64>,
-    }
-
-    fn run(limits: Vec<Limit>, options: Options) -> Decision {
-        let request = LimitRequest { key: "caller".into(), cost: options.cost.unwrap_or(1.0), limits, hold_ms: 60_000.0 };
-        let windows = options.windows.into_iter().map(|(key, calls)| (key.to_string(), calls)).collect();
-        let held = options.held.into_iter().map(|(key, state)| (key.to_string(), state)).collect();
-        decide(Deciding { request: &request, windows: &windows, held: &held, now: NOW })
-    }
-
-    fn calls(ats: &[f64]) -> Vec<WindowCall> {
-        ats.iter().map(|&at| WindowCall { at, cost: 1.0 }).collect()
-    }
-
-    fn granted(counted: &[(&str, f64, f64)], holds: &[&str]) -> Decision {
-        Decision::Granted {
-            counted: counted.iter().map(|&(bucket, at, cost)| Counted { bucket: bucket.into(), call: WindowCall { at, cost } }).collect(),
-            holds: holds.iter().map(|hold| hold.to_string()).collect(),
+    #[test]
+    fn every_bucket_in_the_shared_table_is_sized_as_the_table_says() {
+        let table = shared_sizes();
+        assert_eq!((table["headroom"].as_f64(), table["burstShare"].as_f64()), (Some(HEADROOM), Some(BURST_SHARE)));
+        let sizes = table["sizes"].as_array().unwrap();
+        assert!(sizes.len() >= 10);
+        for size in sizes {
+            let rate = Rate { calls: size["calls"].as_u64().unwrap(), per_ms: size["perMs"].as_u64().unwrap(), burst: size["burst"].as_u64() };
+            let sized = bucket_of(&rate);
+            assert!((sized.bucket - size["bucket"].as_f64().unwrap()).abs() < 1e-9, "{size}: bucket {}", sized.bucket);
+            assert!((sized.refill - size["refill"].as_f64().unwrap()).abs() < 1e-9, "{size}: refill {}", sized.refill);
+            assert_eq!(sized.rate_per_ms, sized.refill / rate.per_ms as f64, "{size}");
+            assert_eq!((sized.bucket + sized.refill).ceil() - 1.0, size["mostInWindow"].as_f64().unwrap(), "{size}");
         }
     }
 
-    fn held(count: f64, soonest_lapse: f64) -> HeldState {
-        HeldState { count, soonest_lapse }
-    }
-
-    // rate windows
-
     #[test]
-    fn rate_windows_an_empty_window_grants_and_counts_the_call_now() {
-        assert_eq!(run(vec![rate("r", 4.0, 1_000.0)], Options::default()), granted(&[("r", NOW, 1.0)], &[]));
-    }
-
-    #[test]
-    fn rate_windows_a_full_window_refuses_until_its_oldest_call_leaves() {
-        let windows = vec![("r", calls(&[NOW - 900.0, NOW - 100.0, NOW - 50.0, NOW]))];
-        assert_eq!(run(vec![rate("r", 4.0, 1_000.0)], Options { windows, ..Options::default() }), Decision::Refused { retry_at: NOW + 100.0 });
+    fn every_burst_in_the_shared_table_is_refused_as_the_table_says() {
+        for case in shared_sizes()["bursts"].as_array().unwrap() {
+            let refused = case["refused"].as_bool().unwrap();
+            assert_eq!(burst_of(case["calls"].as_u64(), Some(&case["burst"])).is_err(), refused, "{case}");
+        }
+        assert_eq!(burst_of(Some(900), None), Ok(None));
+        assert_eq!(burst_of(Some(900), Some(&Value::Null)), Ok(None));
+        assert_eq!(burst_of(None, Some(&Value::from(3))).unwrap_err(), "burst: goes with `calls` and `per`");
     }
 
     #[test]
-    fn rate_windows_a_call_that_has_left_the_window_counts_for_nothing() {
-        let windows = vec![("r", calls(&[NOW - 1_000.0, NOW - 100.0, NOW - 50.0, NOW]))];
-        assert!(matches!(run(vec![rate("r", 4.0, 1_000.0)], Options { windows, ..Options::default() }), Decision::Granted { .. }));
+    fn a_refusal_names_the_earliest_grant_rounded_up_and_never_less_than_a_millisecond_on() {
+        assert_eq!(retry_at(Refusal { earliest: 1_000_400.2, now: 1_000_000.0 }, 0.0), 1_000_401.0);
+        // A token short by a rounding error: the earliest grant is the instant asked.
+        assert_eq!(retry_at(Refusal { earliest: 1_000_000.0, now: 1_000_000.0 }, 0.0), 1_000_001.0);
+        assert_eq!(retry_at(Refusal { earliest: 1_000_000.3, now: 1_000_000.25 }, 0.0), 1_000_002.0, "at least now + 1, rounded up");
+        // An instant already past (a throttle read late) is never named.
+        assert_eq!(retry_at(Refusal { earliest: 999_000.0, now: 1_000_000.0 }, 0.9), 1_000_001.0);
     }
 
     #[test]
-    fn rate_windows_a_cost_waits_until_enough_of_the_oldest_calls_have_left() {
-        let windows = vec![("r", calls(&[NOW - 900.0, NOW - 600.0, NOW - 300.0]))];
-        assert_eq!(run(vec![rate("r", 4.0, 1_000.0)], Options { windows, cost: Some(3.0), ..Options::default() }), Decision::Refused { retry_at: NOW + 400.0 });
-    }
-
-    #[test]
-    fn rate_windows_a_cost_above_the_whole_window_waits_for_an_empty_one_then_takes_it_all() {
-        let windows = vec![("r", calls(&[NOW - 900.0, NOW - 200.0]))];
-        assert_eq!(run(vec![rate("r", 4.0, 1_000.0)], Options { cost: Some(10.0), windows, ..Options::default() }), Decision::Refused { retry_at: NOW + 800.0 });
-        let empty = run(vec![rate("r", 4.0, 1_000.0)], Options { cost: Some(10.0), ..Options::default() });
-        assert!(matches!(&empty, Decision::Granted { counted, .. } if counted == &[Counted { bucket: "r".into(), call: WindowCall { at: NOW, cost: 4.0 } }]), "{empty:?}");
-    }
-
-    // concurrency
-
-    #[test]
-    fn concurrency_room_under_the_limit_grants_and_holds_a_place_in_the_bucket() {
-        let decision = run(vec![concurrent("c", 2.0)], Options { held: vec![("c", held(1.0, NOW + 5.0))], ..Options::default() });
-        assert!(matches!(&decision, Decision::Granted { holds, .. } if holds == &["c"]), "{decision:?}");
-    }
-
-    #[test]
-    fn concurrency_a_full_bucket_refuses_until_the_first_permit_lapses() {
-        let decision = run(vec![concurrent("c", 2.0)], Options { held: vec![("c", held(2.0, NOW + 300.0))], ..Options::default() });
-        assert_eq!(decision, Decision::Refused { retry_at: NOW + 300.0 });
-    }
-
-    #[test]
-    fn concurrency_a_lapse_further_off_than_the_recheck_interval_is_not_waited_for() {
-        let decision = run(vec![concurrent("c", 2.0)], Options { held: vec![("c", held(2.0, NOW + 60_000.0))], ..Options::default() });
-        assert_eq!(decision, Decision::Refused { retry_at: NOW + 1_000.0 });
-    }
-
-    // several limits at once
-
-    #[test]
-    fn several_limits_a_refusal_counts_the_call_in_none_of_them() {
-        let decision = run(vec![rate("r", 5.0, 1_000.0), concurrent("c", 1.0)], Options { held: vec![("c", held(1.0, NOW + 100.0))], ..Options::default() });
-        assert!(matches!(decision, Decision::Refused { .. }), "{decision:?}");
-    }
-
-    #[test]
-    fn several_limits_the_latest_retry_among_the_refusals_stands() {
-        let decision = run(
-            vec![rate("r", 1.0, 1_000.0), concurrent("c", 1.0)],
-            Options { windows: vec![("r", calls(&[NOW]))], held: vec![("c", held(1.0, NOW + 100.0))], ..Options::default() },
-        );
-        assert_eq!(decision, Decision::Refused { retry_at: NOW + 1_000.0 });
-    }
-
-    #[test]
-    fn several_limits_a_grant_counts_in_every_limit() {
-        let decision = run(vec![rate("r", 5.0, 1_000.0), concurrent("c", 1.0)], Options::default());
-        assert_eq!(decision, granted(&[("r", NOW, 1.0)], &["c"]));
+    fn a_refusals_retry_at_gains_up_to_a_tenth_of_its_wait_at_random() {
+        let refusal = Refusal { earliest: 1_001_000.0, now: 1_000_000.0 };
+        assert_eq!(retry_at(refusal, 0.0), 1_001_000.0);
+        assert_eq!(retry_at(refusal, 0.5), 1_001_050.0);
+        assert_eq!(retry_at(refusal, 0.999), 1_001_100.0);
+        for _ in 0..100 {
+            let random = random_unit();
+            assert!((0.0..1.0).contains(&random), "{random}");
+        }
     }
 }

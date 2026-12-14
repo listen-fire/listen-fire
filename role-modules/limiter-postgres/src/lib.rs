@@ -1,8 +1,8 @@
 //! limiter=@lf/postgres: the limiter role kept in Postgres, as a WebAssembly module. It exports
 //! `lf:module/limiter@0.1.0` (one slot request in, one answer out: docs/contracts/limiter-slot.md)
 //! and speaks Postgres, through tokio-postgres, over byte connections listen-fire lends it to the
-//! address its `url` setting gives (`lf:module/net@0.1.0`). Its tables and statements are the Node
-//! limiter's (a Node process, removed from this repository).
+//! address its `url` setting gives (`lf:module/net@0.1.0`). Each declared rate is a token bucket
+//! kept in the database (limiter.rs), sized as every limiter sizes it (sizing.rs).
 //!
 //! What the module answers is built to hold no setting's value (the URL, its password, its host,
 //! the schema): a refusal of the settings is a fixed text, or names one of five options refused on purpose, or a count; an
@@ -12,7 +12,7 @@
 
 pub mod limiter;
 pub mod settings;
-pub mod windowing;
+pub mod sizing;
 
 mod lent;
 mod pool;
@@ -83,8 +83,9 @@ mod served {
         match method {
             Method::Open => Ok(Value::Null),
             Method::Acquire => {
-                let acquire = limiter::acquire_request(&Value::Object(params.clone()))?;
-                database.with(async |db| limiter::acquire(db, tables, &acquire).await).await
+                let request = limiter::acquire_request(&Value::Object(params.clone()))?;
+                let acquiring = limiter::Acquiring { request: &request, permit: limiter::new_permit()?, random: crate::sizing::random_unit() };
+                database.with(async |db| limiter::acquire(db, tables, &acquiring).await).await
             }
             Method::Release => {
                 let permit = text("permit")?;
@@ -316,6 +317,8 @@ fn sqlstate_meaning(code: &str) -> Option<&'static str> {
         "42501" => "the user lacks a permission",
         "53300" => "the server has too many connections",
         "57P01" | "57P02" | "57P03" => "the server is shutting down or starting",
+        "55P03" => "a row stayed locked by another session past this module's wait for it",
+        "57014" => "the statement ran past this module's 10 s limit, or was cancelled",
         _ => return None,
     })
 }

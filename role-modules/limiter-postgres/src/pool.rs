@@ -182,7 +182,10 @@ mod database {
         let address = Address { host: host.clone(), port: *port };
         let conn = net::connect(host.clone(), *port).await.map_err(|text| Refused::transport(address.said(text)))?;
         let (client, connection) = config.connect_raw(Lent::new(conn, address), HostTls).await.map_err(|e| Refused::of_driver_connecting(&e))?;
-        Ok(Kept { client, driving: Box::pin(connection) })
+        let mut kept = Kept { client, driving: Box::pin(connection) };
+        // A connection whose settings failed is dropped here, never kept.
+        drive(&mut kept, async |db| crate::limiter::session_settings(db).await).await?;
+        Ok(kept)
     }
 
     /// `work` while the connection's driver is polled: the driver sends what the client queues and

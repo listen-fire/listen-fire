@@ -1,32 +1,116 @@
-//! The limiter kept in Postgres, so every host sharing the database shares one count. Every
-//! statement, the schema, the advisory lock's key and the meaning of a permit are those of the
-//! Node limiter's (a process removed from this repository), so a fleet running both
-//! during an upgrade shares one count. Each acquire is one transaction that locks the rows of the
-//! buckets it names (in a fixed order, so two acquires cannot deadlock), reads the database's own
-//! clock, decides (windowing.rs) and writes the result before any other acquire on those buckets
-//! can read.
+//! The limiter kept in Postgres, so every host sharing the database shares one count. Each limit
+//! is one row of `{schema}.limits`: its token bucket (tokens, and the instant they were reckoned
+//! at, by the database's own clock), the bucket and rate it was last sent, and its live permits.
+//! `{schema}.throttles` holds each throttled key's instant.
 //!
-//! Every parameter is sent with the type it is declared with here. The Node limiter sent its
-//! values untyped and the server inferred these same types; declaring them pins what this driver
-//! encodes, and the statement's text is unchanged.
-
-use std::collections::{BTreeSet, HashMap};
+//! Every method is one statement, or two, and no lock outlives a statement: acquire locks the rows
+//! it names in one order, decides and writes in that statement. The statements are the ones a
+//! trial ran against Postgres 16 (sql/, copied word for word from it; the tests below pin each
+//! text here to its file). `{s}` in a text is the quoted schema.
+//!
+//! Every parameter is sent with the type it is declared with here, so what this driver encodes
+//! is pinned too.
 
 use serde_json::{Value, json};
-use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{ToSql, Type};
+use tokio_postgres::{Client, Row};
 
 use crate::Refused;
 use crate::settings::schema_identifier;
-use crate::windowing::{Decision, Deciding, HeldState, Limit, LimitRequest, WindowCall, decide};
+use crate::sizing::{self, LimitRequest, Refusal, bucket_of};
 
-/// Epoch milliseconds by the database's clock: every host shares one time, so a host with a
-/// drifting clock cannot hold or free capacity early.
-const NOW_MS: &str = "(extract(epoch from clock_timestamp()) * 1000)::float8";
+/// How long a statement waits for a row another session holds, before it gives up with
+/// `55P03`. The 500 in `SET_LOCK_TIMEOUT`.
+pub const LOCK_TIMEOUT_MS: f64 = 500.0;
+
+// Every new connection, once.
+pub const SET_STATEMENT_TIMEOUT: &str = "set statement_timeout = '10s'";
+pub const SET_LOCK_TIMEOUT: &str = "set lock_timeout = '500ms'";
+
+// Setup. The check, outside any transaction; then, only when it is false, one transaction under
+// the advisory lock the Node limiter took too.
+const READY: &str = "select to_regclass('{s}.limits') is not null and to_regclass('{s}.throttles') is not null as ready";
+const BEGIN: &str = "begin";
+const SETUP_LOCK_TIMEOUT: &str = "set local lock_timeout = '10s'";
+const SETUP_LOCK: &str = "select pg_advisory_xact_lock(hashtext($1))";
+const READY_UNDER_LOCK: &str = "select count(*) = 2 as ready from pg_class c join pg_namespace n on n.oid = c.relnamespace
+ where n.nspname = $2 and c.relname in ('limits', 'throttles') and c.relkind = 'r'";
+const CREATE_SCHEMA: &str = "create schema if not exists {s}";
+const CREATE_LIMITS: &str = "create table if not exists {s}.limits (key text primary key, tokens float8 not null, at float8 not null,
+  bucket float8, bucket_seen float8, rate float8, rate_seen float8, held jsonb not null default '{}')";
+const CREATE_THROTTLES: &str = "create table if not exists {s}.throttles (key text primary key, until_at double precision not null)";
+const COMMIT: &str = "commit";
+
+/// $1 keys, $2 buckets, $3 rates (tokens per ms), $4 concurrency, $5 cost, $6 throttle key,
+/// $7 permit, $8 hold ms, $9 each limit's window in ms; nulls for absent fields.
+const ACQUIRE: &str = r#"with want as (
+  select * from unnest($1::text[], $2::float8[], $3::float8[], $4::float8[], $9::float8[]) as w(key, bucket, rate, concurrent, per)),
+locked as (
+  select key, tokens, at, bucket, bucket_seen, rate, rate_seen, held from {s}.limits
+  where key = any($1::text[]) order by key collate "C" for update),
+clock as (
+  select (extract(epoch from clock_timestamp()) * 1000)::float8 as t
+  from (select count(*) from locked) after_locks),
+throttle as (
+  select th.until_at from {s}.throttles th, clock where th.key = $6 for share of th),
+state as (
+  select w.key, w.concurrent, c.t, greatest(l.at, c.t) as ts, r.bucket, r.bucket_seen, r.rate, r.rate_seen,
+         least(r.bucket, l.tokens + r.rate * greatest(0, c.t - l.at)) as tokens,
+         least($5::float8, r.bucket) as need,
+         h.live, h.live_count, h.soonest
+  from want w join locked l using (key) cross join clock c
+  -- A smaller bucket or rate that another release of the module sent within the last window stands.
+  cross join lateral (select
+      l.bucket < w.bucket and c.t - l.bucket_seen < w.per as keep_bucket,
+      l.rate < w.rate and c.t - l.rate_seen < w.per as keep_rate) k
+  cross join lateral (select
+      case when w.rate is null then null when k.keep_bucket then l.bucket else w.bucket end as bucket,
+      case when k.keep_bucket then l.bucket_seen else c.t end as bucket_seen,
+      case when w.rate is null then null when k.keep_rate then l.rate else w.rate end as rate,
+      case when k.keep_rate then l.rate_seen else c.t end as rate_seen) r
+  cross join lateral (select coalesce(jsonb_object_agg(p, v), '{}') as live, count(*) as live_count, min(v::float8) as soonest
+      from jsonb_each(l.held) e(p, v) where v::float8 > c.t) h),
+verdict as (
+  select (select count(*) from locked) < cardinality($1::text[]) or not exists (select from throttle) as missing,
+         greatest(
+           (select max(case when tokens < need then ts + (need - tokens) / rate end) from state),
+           (select max(case when live_count >= concurrent then least(soonest, t + 1000) end) from state),
+           (select until_at from throttle, clock where until_at > clock.t)) as retry_at),
+taken as (
+  update {s}.limits l set
+    tokens = coalesce(s.tokens - s.need, l.tokens),
+    at     = case when s.rate is null then l.at else s.ts end,
+    bucket = s.bucket, bucket_seen = s.bucket_seen,
+    rate   = s.rate,   rate_seen   = s.rate_seen,
+    held   = case when s.concurrent is null then l.held else s.live || jsonb_build_object($7::text, s.t + $8::float8) end
+  from state s, verdict v
+  where l.key = s.key and v.retry_at is null and not v.missing)
+select v.retry_at, v.missing, (select t from clock) as now from verdict v"#;
+
+/// Only after ACQUIRE answered `missing`. $1 keys, $2 buckets, $3 rates, $4 throttle key.
+const INSERT: &str = r#"with throttle_row as (
+  insert into {s}.throttles (key, until_at) values ($4, 0) on conflict (key) do nothing)
+insert into {s}.limits (key, tokens, at, bucket, bucket_seen, rate, rate_seen)
+select key, coalesce(bucket, 0), (extract(epoch from clock_timestamp()) * 1000)::float8, bucket, 0, rate, 0
+from unnest($1::text[], $2::float8[], $3::float8[]) as w(key, bucket, rate) order by key collate "C"
+on conflict (key) do nothing"#;
+
+/// $1 the permit.
+const RELEASE: &str = r#"with mine as (select key from {s}.limits where held ? $1 order by key collate "C" for update)
+update {s}.limits l set held = l.held - $1 from mine where l.key = mine.key"#;
+
+/// $1 the key, $2 the instant. A throttle row lives as long as the schema: acquire counts a
+/// missing one as missing, so that a throttle written while it waited is seen.
+const THROTTLE: &str = "insert into {s}.throttles (key, until_at) values ($1, $2)
+on conflict (key) do update set until_at = greatest({s}.throttles.until_at, excluded.until_at)";
+
+/// The database's clock, read after a lock timeout (DESIGN-token-bucket-3.md, section 1).
+const CLOCK: &str = "select (extract(epoch from clock_timestamp()) * 1000)::float8";
 
 /// The tables of one schema.
 pub struct Tables {
-    /// The schema's name, as the advisory lock's key names it.
+    /// The schema's name, as the advisory lock's key and the catalog check name it.
     schema: String,
     /// The schema's name quoted for SQL.
     s: String,
@@ -37,20 +121,9 @@ impl Tables {
         Ok(Tables { schema: schema.to_string(), s: schema_identifier(schema)? })
     }
 
-    /// the Node limiter's `schemaStatements`. Every statement here can run again, and from many hosts
-    /// at once.
-    pub fn schema_statements(&self) -> Vec<String> {
-        let s = &self.s;
-        vec![
-            format!("create schema if not exists {s}"),
-            format!("create table if not exists {s}.buckets (key text primary key)"),
-            format!("alter table {s}.buckets drop column if exists tokens, drop column if exists filled_at"),
-            format!("create table if not exists {s}.calls (bucket text not null, at double precision not null, cost double precision not null)"),
-            format!("create index if not exists calls_bucket_at on {s}.calls (bucket, at)"),
-            format!("create table if not exists {s}.permits (permit text not null, bucket text not null, lapses_at double precision not null, primary key (permit, bucket))"),
-            format!("create index if not exists permits_bucket_lapses on {s}.permits (bucket, lapses_at)"),
-            format!("create table if not exists {s}.throttles (key text primary key, until_at double precision not null)"),
-        ]
+    /// A statement's text with its schema put in.
+    fn sql(&self, text: &str) -> String {
+        text.replace("{s}", &self.s)
     }
 
     /// The advisory lock every setup of this schema takes, whichever limiter (this module or the
@@ -60,168 +133,179 @@ impl Tables {
     }
 }
 
-/// Create the tables if they are not there; many hosts, and two calls of one instance, may do
-/// this at once: the advisory lock makes them take turns.
+/// The two settings every new connection runs before its first call: a statement ends at 10 s,
+/// before the host's 30 s limit on a call; a wait for a row ends at 500 ms, so one held row
+/// costs a refusal rather than every client of the pool.
+pub async fn session_settings(db: &Client) -> Result<(), Refused> {
+    for setting in [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT] {
+        db.batch_execute(setting).await.map_err(|e| Refused::of_driver(&e))?;
+    }
+    Ok(())
+}
+
+/// Creates the tables if they are not there. Many hosts, and two calls of one instance, may do
+/// this at once: the advisory lock makes them take turns, and the check is made again under it
+/// from the catalog tables, since `to_regclass` and `if not exists` can answer from this
+/// session's cache. Never an `alter table`, and nothing of the Node limiter's tables.
 pub async fn setup(db: &Client, tables: &Tables) -> Result<(), Refused> {
+    if ready(db, &tables.sql(READY), &[]).await? {
+        return Ok(());
+    }
+    let key = tables.setup_lock_key();
     transaction(db, async |db| {
-        query(db, "select pg_advisory_xact_lock(hashtext($1))", &[(&tables.setup_lock_key(), Type::TEXT)]).await?;
-        for statement in tables.schema_statements() {
-            db.batch_execute(&statement).await.map_err(|e| Refused::of_driver(&e))?;
+        // Setup may wait for another host's setup longer than a call waits for a row.
+        db.batch_execute(SETUP_LOCK_TIMEOUT).await.map_err(|e| Refused::of_driver(&e))?;
+        query(db, SETUP_LOCK, &[(&key, Type::TEXT)]).await?;
+        // $1 is sent though the text reads only $2: the trial's file numbers the schema $2.
+        if ready(db, READY_UNDER_LOCK, &[(&key, Type::TEXT), (&tables.schema, Type::TEXT)]).await? {
+            return Ok(());
+        }
+        for ddl in [CREATE_SCHEMA, CREATE_LIMITS, CREATE_THROTTLES] {
+            db.batch_execute(&tables.sql(ddl)).await.map_err(|e| Refused::of_driver(&e))?;
         }
         Ok(())
     })
     .await
 }
 
-pub async fn acquire(db: &Client, tables: &Tables, request: &LimitRequest) -> Result<Value, Refused> {
-    let s = &tables.s;
-    transaction(db, async |db| {
-        // One row per distinct bucket, locked in key order; the upsert both creates a missing
-        // bucket and takes the lock, so no read-then-write gap.
-        for key in in_lock_order(request.limits.iter().map(|limit| limit.key.as_str())) {
-            query(db, &format!("insert into {s}.buckets (key) values ($1) on conflict (key) do update set key = excluded.key"), &[(&key, Type::TEXT)]).await?;
-        }
+async fn ready(db: &Client, statement: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Result<bool, Refused> {
+    let rows = query(db, statement, params).await?;
+    let row = rows.first().ok_or_else(|| Refused::module_error("the database answered setup's check with no row"))?;
+    column(row, "ready")
+}
 
-        // After the locks: waiting for them must not age the instant decided on.
-        let now = now(db).await?;
-        let throttle = query(db, &format!("select until_at from {s}.throttles where key = $1"), &[(&request.key, Type::TEXT)]).await?;
-        if let Some(row) = throttle.first() {
-            let until: f64 = row.try_get("until_at").map_err(|e| Refused::of_driver(&e))?;
-            if until > now {
-                return Ok(refused(until));
-            }
-            query(db, &format!("delete from {s}.throttles where key = $1 and until_at <= $2"), &[(&request.key, Type::TEXT), (&now, Type::FLOAT8)]).await?;
-        }
+/// One acquire, as `limiter.acquire` asks it, with the permit it grants and a number in [0, 1)
+/// for the spread of a refusal's instant.
+pub struct Acquiring<'a> {
+    pub request: &'a LimitRequest,
+    pub permit: String,
+    pub random: f64,
+}
 
-        let concurrent: Vec<&str> = request.limits.iter().filter(|limit| limit.concurrent.is_some()).map(|limit| limit.key.as_str()).collect();
-        let mut held = HashMap::new();
-        if !concurrent.is_empty() {
-            query(db, &format!("delete from {s}.permits where bucket = any($1::text[]) and lapses_at <= $2"), &[(&concurrent, Type::TEXT_ARRAY), (&now, Type::FLOAT8)]).await?;
-            let counts = query(
-                db,
-                &format!("select bucket, count(*) as count, min(lapses_at) as soonest from {s}.permits where bucket = any($1::text[]) group by bucket"),
-                &[(&concurrent, Type::TEXT_ARRAY)],
-            )
-            .await?;
-            for row in counts {
-                let bucket: String = row.try_get("bucket").map_err(|e| Refused::of_driver(&e))?;
-                let count: i64 = row.try_get("count").map_err(|e| Refused::of_driver(&e))?;
-                let soonest: f64 = row.try_get("soonest").map_err(|e| Refused::of_driver(&e))?;
-                held.insert(bucket, HeldState { count: count as f64, soonest_lapse: soonest });
-            }
-        }
+/// What ACQUIRE answered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Verdict {
+    Granted,
+    Refused(Refusal),
+    /// A row it needs is not there; nothing was written.
+    Missing,
+}
 
-        let windows = windows(db, tables, request, now).await?;
-        let (counted, holds) = match decide(Deciding { request, windows: &windows, held: &held, now }) {
-            Decision::Refused { retry_at } => return Ok(refused(retry_at)),
-            Decision::Granted { counted, holds } => (counted, holds),
+/// ACQUIRE's one row read: `missing` first, since a statement that found a row missing wrote
+/// nothing whatever else it reckoned.
+pub fn verdict_of(retry_at: Option<f64>, missing: bool, now: f64) -> Verdict {
+    match (missing, retry_at) {
+        (true, _) => Verdict::Missing,
+        (false, Some(earliest)) => Verdict::Refused(Refusal { earliest, now }),
+        (false, None) => Verdict::Granted,
+    }
+}
+
+pub async fn acquire(db: &Client, tables: &Tables, acquiring: &Acquiring<'_>) -> Result<Value, Refused> {
+    let Acquiring { request, permit, random } = acquiring;
+    let sent = Sent::of(request);
+    let (acquire, insert) = (tables.sql(ACQUIRE), tables.sql(INSERT));
+    let acquire_params: [(&(dyn ToSql + Sync), Type); 9] = [
+        (&sent.keys, Type::TEXT_ARRAY),
+        (&sent.buckets, Type::FLOAT8_ARRAY),
+        (&sent.rates, Type::FLOAT8_ARRAY),
+        (&sent.concurrents, Type::FLOAT8_ARRAY),
+        (&request.cost, Type::FLOAT8),
+        (&request.key, Type::TEXT),
+        (permit, Type::TEXT),
+        (&request.hold_ms, Type::FLOAT8),
+        (&sent.pers, Type::FLOAT8_ARRAY),
+    ];
+    let insert_params: [(&(dyn ToSql + Sync), Type); 4] =
+        [(&sent.keys, Type::TEXT_ARRAY), (&sent.buckets, Type::FLOAT8_ARRAY), (&sent.rates, Type::FLOAT8_ARRAY), (&request.key, Type::TEXT)];
+
+    let mut inserted = false;
+    loop {
+        let rows = match db.query_typed(&acquire, &acquire_params).await {
+            Ok(rows) => rows,
+            Err(error) if lock_timed_out(&error) => return lock_refusal(db, *random).await,
+            Err(error) => return Err(Refused::of_driver(&error)),
         };
+        let row = rows.first().ok_or_else(|| Refused::module_error("the database answered an acquire with no row"))?;
+        match verdict_of(column(row, "retry_at")?, column(row, "missing")?, column(row, "now")?) {
+            Verdict::Granted => return Ok(json!({ "granted": true, "permit": permit })),
+            Verdict::Refused(refusal) => return Ok(refused(sizing::retry_at(refusal, *random))),
+            // An operator's delete or truncate between the two: not looped on.
+            Verdict::Missing if inserted => return Err(Refused::module_error("a limit's row was missing again after this module made it")),
+            Verdict::Missing => {
+                match db.query_typed(&insert, &insert_params).await {
+                    Ok(_) => inserted = true,
+                    Err(error) if lock_timed_out(&error) => return lock_refusal(db, *random).await,
+                    Err(error) => return Err(Refused::of_driver(&error)),
+                }
+            }
+        }
+    }
+}
 
-        if !counted.is_empty() {
-            let buckets: Vec<&str> = counted.iter().map(|counted| counted.bucket.as_str()).collect();
-            let ats: Vec<f64> = counted.iter().map(|counted| counted.call.at).collect();
-            let costs: Vec<f64> = counted.iter().map(|counted| counted.call.cost).collect();
-            query(
-                db,
-                &format!("insert into {s}.calls (bucket, at, cost) select * from unnest($1::text[], $2::float8[], $3::float8[])"),
-                &[(&buckets, Type::TEXT_ARRAY), (&ats, Type::FLOAT8_ARRAY), (&costs, Type::FLOAT8_ARRAY)],
-            )
-            .await?;
+/// ACQUIRE's arrays, one place per limit, as the trial's driver built them.
+struct Sent<'a> {
+    keys: Vec<&'a str>,
+    buckets: Vec<Option<f64>>,
+    rates: Vec<Option<f64>>,
+    concurrents: Vec<Option<f64>>,
+    pers: Vec<Option<f64>>,
+}
+
+impl<'a> Sent<'a> {
+    fn of(request: &'a LimitRequest) -> Self {
+        let mut sent = Sent { keys: Vec::new(), buckets: Vec::new(), rates: Vec::new(), concurrents: Vec::new(), pers: Vec::new() };
+        for limit in &request.limits {
+            let sized = limit.rate.as_ref().map(bucket_of);
+            sent.keys.push(&limit.key);
+            sent.buckets.push(sized.map(|sized| sized.bucket));
+            sent.rates.push(sized.map(|sized| sized.rate_per_ms));
+            sent.concurrents.push(limit.concurrent);
+            sent.pers.push(limit.rate.map(|rate| rate.per_ms as f64));
         }
-        let permit = new_permit()?;
-        if !holds.is_empty() {
-            let distinct: Vec<&str> = holds.iter().map(String::as_str).collect::<BTreeSet<_>>().into_iter().collect();
-            let lapses_at = now + request.hold_ms;
-            query(
-                db,
-                &format!("insert into {s}.permits (permit, bucket, lapses_at) select $1, bucket, $3 from unnest($2::text[]) as bucket"),
-                &[(&permit, Type::TEXT), (&distinct, Type::TEXT_ARRAY), (&lapses_at, Type::FLOAT8)],
-            )
-            .await?;
-        }
-        Ok(json!({ "granted": true, "permit": permit }))
-    })
-    .await
+        sent
+    }
+}
+
+/// A row held past the lock timeout: refused, to ask again once the timeout has passed, by the
+/// database's clock. Never an error, since the host fails a call whose limiter errs.
+async fn lock_refusal(db: &Client, random: f64) -> Result<Value, Refused> {
+    let rows = query(db, CLOCK, &[]).await?;
+    let row = rows.first().ok_or_else(|| Refused::module_error("the database gave no time"))?;
+    let now: f64 = row.try_get(0).map_err(|_| Refused::module_error("the database gave no time"))?;
+    Ok(refused(sizing::retry_at(Refusal { earliest: now + LOCK_TIMEOUT_MS, now }, random)))
+}
+
+/// The server gave up waiting for a row's lock (`lock_timeout`).
+fn lock_timed_out(error: &tokio_postgres::Error) -> bool {
+    error.code() == Some(&SqlState::LOCK_NOT_AVAILABLE)
 }
 
 pub async fn release(db: &Client, tables: &Tables, permit: &str) -> Result<(), Refused> {
-    query(db, &format!("delete from {}.permits where permit = $1", tables.s), &[(&permit, Type::TEXT)]).await.map(drop)
+    query(db, &tables.sql(RELEASE), &[(&permit, Type::TEXT)]).await.map(drop)
 }
 
 pub async fn throttle(db: &Client, tables: &Tables, key: &str, until: f64) -> Result<(), Refused> {
-    let s = &tables.s;
-    // The later of two throttles stands; lapsed ones of other keys are swept here.
-    transaction(db, async |db| {
-        query(
-            db,
-            &format!(
-                "insert into {s}.throttles (key, until_at) values ($1, $2)
-         on conflict (key) do update set until_at = greatest({s}.throttles.until_at, excluded.until_at)"
-            ),
-            &[(&key, Type::TEXT), (&until, Type::FLOAT8)],
-        )
-        .await?;
-        query(db, &format!("delete from {s}.throttles where until_at <= {NOW_MS}"), &[]).await?;
-        Ok(())
-    })
-    .await
+    query(db, &tables.sql(THROTTLE), &[(&key, Type::TEXT), (&until, Type::FLOAT8)]).await.map(drop)
 }
 
-/// The calls in each rate limit's window at `now`, oldest first; the calls that have left those
-/// windows are deleted.
-async fn windows(db: &Client, tables: &Tables, request: &LimitRequest, now: f64) -> Result<HashMap<String, Vec<WindowCall>>, Refused> {
-    let s = &tables.s;
-    let mut windows: HashMap<String, Vec<WindowCall>> = HashMap::new();
-    let rated: Vec<(&str, f64)> = request.limits.iter().filter_map(|limit| limit.rate().map(|(_, per_ms)| (limit.key.as_str(), now - per_ms))).collect();
-    if rated.is_empty() {
-        return Ok(windows);
-    }
-    let keys: Vec<&str> = rated.iter().map(|(key, _)| *key).collect();
-    let sinces: Vec<f64> = rated.iter().map(|(_, since)| *since).collect();
-    query(
-        db,
-        &format!("delete from {s}.calls c using unnest($1::text[], $2::float8[]) as w(bucket, since) where c.bucket = w.bucket and c.at <= w.since"),
-        &[(&keys, Type::TEXT_ARRAY), (&sinces, Type::FLOAT8_ARRAY)],
-    )
-    .await?;
-    let rows = query(db, &format!("select bucket, at, cost from {s}.calls where bucket = any($1::text[]) order by bucket, at"), &[(&keys, Type::TEXT_ARRAY)]).await?;
-    for row in rows {
-        let bucket: String = row.try_get("bucket").map_err(|e| Refused::of_driver(&e))?;
-        let at: f64 = row.try_get("at").map_err(|e| Refused::of_driver(&e))?;
-        let cost: f64 = row.try_get("cost").map_err(|e| Refused::of_driver(&e))?;
-        windows.entry(bucket).or_default().push(WindowCall { at, cost });
-    }
-    Ok(windows)
-}
-
-/// Each distinct key once, in the order every acquire locks its buckets: the Node limiter's
-/// `.sort()`, which compares UTF-16 code units. Two limiters sharing a database that ordered keys
-/// differently could each hold one bucket and wait for the other's.
-pub fn in_lock_order<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut keys: Vec<&str> = keys.collect();
-    keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    keys.dedup();
-    keys
-}
-
-async fn now(db: &Client) -> Result<f64, Refused> {
-    let rows = query(db, &format!("select {NOW_MS} as now"), &[]).await?;
-    let row = rows.first().ok_or_else(|| Refused::module_error("the database gave no time"))?;
-    row.try_get("now").map_err(|e| Refused::of_driver(&e))
-}
-
-async fn query(db: &Client, statement: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Result<Vec<tokio_postgres::Row>, Refused> {
+async fn query(db: &Client, statement: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Result<Vec<Row>, Refused> {
     db.query_typed(statement, params).await.map_err(|e| Refused::of_driver(&e))
+}
+
+/// A column of an answer, by its name in the statement; the driver's own reason is not passed on.
+fn column<'a, T: tokio_postgres::types::FromSql<'a>>(row: &'a Row, name: &str) -> Result<T, Refused> {
+    row.try_get(name).map_err(|_| Refused::module_error(format!("the database's answer has no {name} this module reads")))
 }
 
 /// `body` between `begin` and `commit`, or `rollback` when it fails. It ends with the client
 /// outside a transaction (a failed `commit` ends it too), or fails as `transport`, which lets the
 /// client go (pool.rs): a client whose rollback failed may still be inside its transaction.
 async fn transaction<T>(db: &Client, body: impl AsyncFnOnce(&Client) -> Result<T, Refused>) -> Result<T, Refused> {
-    db.batch_execute("begin").await.map_err(|e| Refused::of_driver(&e))?;
+    db.batch_execute(BEGIN).await.map_err(|e| Refused::of_driver(&e))?;
     match body(db).await {
         Ok(answer) => {
-            db.batch_execute("commit").await.map_err(|e| Refused::of_driver(&e))?;
+            db.batch_execute(COMMIT).await.map_err(|e| Refused::of_driver(&e))?;
             Ok(answer)
         }
         Err(refused) => match db.batch_execute("rollback").await {
@@ -242,33 +326,28 @@ pub fn new_permit() -> Result<String, Refused> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `limiter.acquire`'s params, held to the Node limiter's schema: `key` a text, `cost` a whole
-/// number from 0, each limit's `calls`, `perMs` and `concurrent` whole numbers from 1 when given,
-/// and `holdMs` a whole number from 1.
+/// `limiter.acquire`'s params: `key` a text, `cost` a whole number from 0, each limit's `calls`,
+/// `perMs` and `concurrent` whole numbers from 1 when given, its `burst` held to the contract
+/// (`sizing::burst_of`), no limit's key named twice, and `holdMs` a whole number from 1.
 pub fn acquire_request(params: &Value) -> Result<LimitRequest, Refused> {
     let wrong = |what: &str| Refused::bad_request(format!("limiter.acquire: {what}"));
     let text = |value: &Value, at: &str| value.as_str().map(str::to_string).ok_or_else(|| wrong(&format!("{at} is not a text")));
     let whole = |value: &Value, at: &str, from: f64| whole_number(value).filter(|n| *n >= from).ok_or_else(|| wrong(&format!("{at} is not a whole number from {from}")));
     let optional = |value: Option<&Value>, at: &str| value.map(|value| whole(value, at, 1.0)).transpose();
     let limits = params.get("limits").and_then(Value::as_array).ok_or_else(|| wrong("limits is not a list"))?;
-    let limits = limits
-        .iter()
-        .enumerate()
-        .map(|(i, limit)| {
-            Ok(Limit {
-                key: text(&limit["key"], &format!("limits[{i}].key"))?,
-                calls: optional(limit.get("calls"), &format!("limits[{i}].calls"))?,
-                per_ms: optional(limit.get("perMs"), &format!("limits[{i}].perMs"))?,
-                concurrent: optional(limit.get("concurrent"), &format!("limits[{i}].concurrent"))?,
-            })
-        })
-        .collect::<Result<Vec<_>, Refused>>()?;
-    Ok(LimitRequest {
-        key: text(&params["key"], "key")?,
-        cost: whole(&params["cost"], "cost", 0.0)?,
-        limits,
-        hold_ms: whole(&params["holdMs"], "holdMs", 1.0)?,
-    })
+    let mut read: Vec<sizing::Limit> = Vec::with_capacity(limits.len());
+    for (i, limit) in limits.iter().enumerate() {
+        let key = text(&limit["key"], &format!("limits[{i}].key"))?;
+        if read.iter().any(|earlier| earlier.key == key) {
+            return Err(wrong(&format!("limits[{i}].key: {} is named twice", Value::from(key))));
+        }
+        let calls = optional(limit.get("calls"), &format!("limits[{i}].calls"))?.map(|calls| calls as u64);
+        let per_ms = optional(limit.get("perMs"), &format!("limits[{i}].perMs"))?.map(|per_ms| per_ms as u64);
+        let burst = sizing::burst_of(calls, limit.get("burst")).map_err(|m| wrong(&format!("limits[{i}].{m}")))?;
+        let rate = calls.zip(per_ms).map(|(calls, per_ms)| sizing::Rate { calls, per_ms, burst });
+        read.push(sizing::Limit { key, rate, concurrent: optional(limit.get("concurrent"), &format!("limits[{i}].concurrent"))? });
+    }
+    Ok(LimitRequest { key: text(&params["key"], "key")?, cost: whole(&params["cost"], "cost", 0.0)?, limits: read, hold_ms: whole(&params["holdMs"], "holdMs", 1.0)? })
 }
 
 /// A JSON number that is a whole number, as zod's `int()` reads one (so `2.0` is 2).
@@ -375,148 +454,4 @@ fn civil_of_days(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn acquire_of(params: Value) -> Result<LimitRequest, Refused> {
-        acquire_request(&params)
-    }
-
-    #[test]
-    fn the_tables_are_the_node_limiters_word_for_word() {
-        let tables = Tables::of("lf_postgres_limiter").unwrap();
-        assert_eq!(
-            tables.schema_statements(),
-            [
-                r#"create schema if not exists "lf_postgres_limiter""#,
-                r#"create table if not exists "lf_postgres_limiter".buckets (key text primary key)"#,
-                r#"alter table "lf_postgres_limiter".buckets drop column if exists tokens, drop column if exists filled_at"#,
-                r#"create table if not exists "lf_postgres_limiter".calls (bucket text not null, at double precision not null, cost double precision not null)"#,
-                r#"create index if not exists calls_bucket_at on "lf_postgres_limiter".calls (bucket, at)"#,
-                r#"create table if not exists "lf_postgres_limiter".permits (permit text not null, bucket text not null, lapses_at double precision not null, primary key (permit, bucket))"#,
-                r#"create index if not exists permits_bucket_lapses on "lf_postgres_limiter".permits (bucket, lapses_at)"#,
-                r#"create table if not exists "lf_postgres_limiter".throttles (key text primary key, until_at double precision not null)"#,
-            ]
-        );
-        assert_eq!(tables.setup_lock_key(), "lf-postgres-limiter:lf_postgres_limiter");
-    }
-
-    #[test]
-    fn buckets_are_locked_in_the_node_limiters_order_utf16_code_units_not_bytes() {
-        // U+1F600 is written in UTF-16 as D83D DE00, U+FF61 as FF61: the Node limiter's sort puts
-        // the first first. Their UTF-8 bytes (F0 9F 98 80, EF BD A1) order them the other way.
-        assert_eq!(in_lock_order(["\u{FF61}", "\u{1F600}", "\u{FF61}"].into_iter()), ["\u{1F600}", "\u{FF61}"]);
-        assert_eq!(in_lock_order(["b", "a", "b"].into_iter()), ["a", "b"]);
-    }
-
-    #[test]
-    fn a_permit_is_32_lower_case_hex_characters_and_two_differ() {
-        let (one, two) = (new_permit().unwrap(), new_permit().unwrap());
-        for permit in [&one, &two] {
-            assert_eq!(permit.len(), 32, "{permit}");
-            assert!(permit.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{permit}");
-        }
-        assert_ne!(one, two);
-    }
-
-    #[test]
-    fn an_instant_is_written_as_to_iso_string_writes_it() {
-        assert_eq!(iso_instant(0.0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso_instant(951_782_400_000.0), "2000-02-29T00:00:00.000Z");
-        assert_eq!(iso_instant(1_893_456_000_001.0), "2030-01-01T00:00:00.001Z");
-        assert_eq!(iso_instant(4_102_444_799_999.0), "2099-12-31T23:59:59.999Z");
-        assert_eq!(refused(1_000_000.2)["retryAt"], "1970-01-01T00:16:40.001Z", "a refusal's instant is rounded up, as Math.ceil");
-        assert_eq!(refused(1_000_000.2)["granted"], false);
-    }
-
-    #[test]
-    fn an_instant_is_read_as_date_parse_reads_what_to_iso_string_writes() {
-        assert_eq!(instant_of("2030-01-01T00:00:00.000Z"), Some(1_893_456_000_000.0));
-        assert_eq!(instant_of("2030-01-01T00:00:00.001Z"), Some(1_893_456_000_001.0));
-        assert_eq!(instant_of("2030-01-01T00:00:00Z"), Some(1_893_456_000_000.0));
-        assert_eq!(instant_of("2030-01-01T01:00:00+01:00"), Some(1_893_456_000_000.0));
-        assert_eq!(instant_of("2029-12-31T23:00:00.000-01:00"), Some(1_893_456_000_000.0));
-        assert_eq!(instant_of("2030-01-01"), Some(1_893_456_000_000.0));
-        assert_eq!(instant_of("2000-02-29T12:30:15.5Z"), Some(951_827_415_500.0));
-        for not in ["next tuesday", "2030-01-01T00:00:00", "2030-13-01T00:00:00Z", "2030-02-30T00:00:00Z", "", "2030-01-01T24:01:00Z"] {
-            assert_eq!(instant_of(not), None, "{not}");
-        }
-    }
-
-    #[test]
-    fn an_acquire_is_read_as_the_node_limiters_schema_reads_it() {
-        let request = acquire_of(json!({ "key": "k", "cost": 2, "limits": [{ "key": "r", "calls": 4, "perMs": 1000 }, { "key": "c", "concurrent": 1 }], "holdMs": 60000 })).unwrap();
-        assert_eq!(
-            request,
-            LimitRequest {
-                key: "k".into(),
-                cost: 2.0,
-                limits: vec![
-                    Limit { key: "r".into(), calls: Some(4.0), per_ms: Some(1000.0), concurrent: None },
-                    Limit { key: "c".into(), calls: None, per_ms: None, concurrent: Some(1.0) },
-                ],
-                hold_ms: 60_000.0,
-            }
-        );
-        assert_eq!(acquire_of(json!({ "key": "k", "cost": 0, "limits": [], "holdMs": 1 })).map(|r| r.cost), Ok(0.0));
-        for wrong in [
-            json!({ "key": "k", "cost": -1, "limits": [], "holdMs": 1 }),
-            json!({ "key": "k", "cost": 1.5, "limits": [], "holdMs": 1 }),
-            json!({ "key": 3, "cost": 1, "limits": [], "holdMs": 1 }),
-            json!({ "key": "k", "cost": 1, "limits": [{ "key": "r", "calls": 0 }], "holdMs": 1 }),
-            json!({ "key": "k", "cost": 1, "limits": [{ "key": "r", "concurrent": 1.5 }], "holdMs": 1 }),
-            json!({ "key": "k", "cost": 1, "limits": [{ "calls": 1 }], "holdMs": 1 }),
-            json!({ "key": "k", "cost": 1, "limits": {}, "holdMs": 1 }),
-            json!({ "key": "k", "cost": 1, "limits": [] }),
-            json!({ "key": "k", "cost": 1, "limits": [], "holdMs": 0 }),
-        ] {
-            let refused = acquire_of(wrong.clone()).unwrap_err();
-            assert_eq!(refused.code, "bad_request", "{wrong}");
-        }
-        assert_eq!(
-            acquire_of(json!({ "key": "k", "cost": 1, "limits": [{ "key": "r", "calls": 0 }], "holdMs": 1 })).unwrap_err().message,
-            "limiter.acquire: limits[0].calls is not a whole number from 1"
-        );
-    }
-
-    /// A client connected to a server played over a pipe: it answers `begin` and fails `rollback`.
-    #[test]
-    fn a_rollback_that_fails_makes_the_call_fail_as_transport_which_lets_the_client_go() {
-        use crate::tests::played::Server;
-        use futures::future::{Either, join, select};
-
-        let config: tokio_postgres::Config = "postgres://alice@db.example.com/x?sslmode=disable".parse().unwrap();
-        let (client_end, server_end) = tokio::io::duplex(4096);
-        let mut server = Server(server_end);
-        futures::executor::block_on(async {
-            let handshake = async {
-                server.startup().await;
-                server.send(b'R', &0i32.to_be_bytes()).await;
-                server.send(b'Z', b"I").await;
-            };
-            let (connected, ()) = join(config.connect_raw(client_end, tokio_postgres::NoTls), handshake).await;
-            let (client, connection) = connected.unwrap();
-            let played = async {
-                // begin
-                assert_eq!(server.message().await, b"begin\0");
-                server.send(b'C', b"BEGIN\0").await;
-                server.send(b'Z', b"T").await;
-                // rollback: refused by the server
-                assert_eq!(server.message().await, b"rollback\0");
-                server.send(b'E', b"SERROR\0C40001\0Mzq9x7wvk\0\0").await;
-                server.send(b'Z', b"T").await;
-            };
-            let call = transaction(&client, async |_| Err::<(), _>(Refused::module_error("the body failed")));
-            let done = join(call, played);
-            let (answer, ()) = match select(std::pin::pin!(done), std::pin::pin!(connection)).await {
-                Either::Left((done, _)) => done,
-                Either::Right(..) => panic!("the connection ended before the call did"),
-            };
-            let refused = answer.unwrap_err();
-            assert_eq!(refused.code, "transport");
-            assert!(refused.lost_connection(), "the pool lets a client whose rollback failed go");
-            assert!(refused.message.starts_with("the body failed; then the rollback failed"), "{refused:?}");
-            assert_eq!(crate::a_run_of_three(&refused.message, "zq9x7wvk"), None, "{refused:?}");
-        });
-    }
-}
+mod tests;

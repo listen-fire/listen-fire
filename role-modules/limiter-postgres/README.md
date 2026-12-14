@@ -4,12 +4,30 @@ The limiter role kept in Postgres, as a WebAssembly module written in Rust. Ever
 
 - It exports `lf:module/limiter@0.1.0`: one slot request in, one answer out ([the limiter slot's methods](../../docs/contracts/limiter-slot.md)).
 - It speaks Postgres through tokio-postgres, over byte connections listen-fire lends it (`lf:module/net@0.1.0`). listen-fire lends a connection only to the host and port its `url` setting gives.
-- Its schema, tables, statements and advisory lock are those of the Node limiter it replaced (a process, removed from this repository). A fleet that runs both during an upgrade shares one count.
+- A declared rate (`calls` per `perMs`) is a token bucket, sized as every limiter sizes it: 95% of `calls` usable, a bucket of the limit's `burst` or a quarter of that, the rest refilled evenly over each `perMs`.
 
 ## Settings
 
 - `url` (secret): `postgres://user:password@host:port/database?sslmode=…`. One host, one port (5432 when none is given).
 - `schema` (optional): the schema holding the limiter's tables, created when the module opens. Default `lf_postgres_limiter`.
+
+Every connection it opens sets two limits of its own, before its first statement:
+
+- `statement_timeout` of 10 s: a statement that runs longer fails the call.
+- `lock_timeout` of 500 ms: an acquire that waits longer for a row another session holds is refused, and asked again about half a second later. A release or a throttle that waits longer fails.
+
+## What it stores
+
+Two tables in the schema, created the first time a host opens it, under the advisory lock `lf-postgres-limiter:{schema}`. Once both exist, opening runs no `create` or `alter`.
+
+- `limits`: one row per limit a call counted in (the limit's key, as listen-fire names it: a module, a scope and a value). The row holds the bucket's tokens and the instant they were reckoned at, the bucket and refill rate it was last sent and when, and the live permits of a concurrency limit, each with the instant it lapses.
+- `throttles`: one row per throttled key, with the instant calls may start again. A row stays, at a past instant, once its throttle has passed.
+
+Instants are milliseconds by the database's clock, so hosts with drifting clocks agree. Nothing is deleted: a row stays as long as the schema.
+
+The tables of the Node limiter that came before it (`buckets`, `calls` and `permits`) are left where they are, unread and unchanged. Its `throttles` table has the same shape and is kept.
+
+The statements are in `sql/`, as a trial ran them against Postgres 16; the module's tests fail if its own texts differ from those files.
 
 `sslmode` in the URL, and what each did in the Node limiter (pg 8.12):
 
@@ -38,7 +56,7 @@ The URL begins with `postgres://` or `postgresql://`; any other is refused. A re
 node role-modules/limiter-postgres/build.mjs
 ```
 
-It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its decision, its reading of settings, its pool's bookkeeping and its reduction of errors are tested on the host:
+It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its statements against `sql/`, the sizing of a bucket, its reading of requests, settings and answers, its pool's bookkeeping and its reduction of errors are tested on the host, against a server played over a pipe:
 
 ```
 cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --target-dir target --lib
