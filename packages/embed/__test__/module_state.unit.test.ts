@@ -6,16 +6,19 @@
 // OAuth sign in. The kit keeper (packages/module-kit/__test__/fixtures/keeper)
 // counts its reads in its state and answers the count as a note.
 
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 import { BASE_RUNTIME_CAPABILITIES, type Arrival } from 'engine-contracts';
 import { loadComponentModule } from 'module-kit/component_host';
 import {
   currentCallOrigin,
   defineModule,
+  limitedModuleState,
   memoryModuleState,
   type AdapterModuleDefinition,
   type AdapterModuleMethods,
@@ -32,6 +35,7 @@ const REPO = resolve(__dirname, '../../..');
 const KEEPER_WASM = join(REPO, 'packages/module-kit/__test__/fixtures/keeper/keeper.wasm');
 const AIRTABLE_WASM = join(REPO, 'modules/airtable/dist/airtable.wasm');
 const KEEPER = '@lf/keeper';
+const AWAITER = '@lf/awaiter';
 
 jest.setTimeout(120_000);
 
@@ -39,12 +43,18 @@ const SILENT: ModuleLog = { debug: () => {}, info: () => {}, warn: () => {}, err
 
 let keeper: AdapterModuleDefinition;
 let airtable: AdapterModuleDefinition;
+let awaiter: AdapterModuleDefinition;
+/** What the awaiter's component says, as its loader hears it. */
+const awaiterSaid: string[] = [];
 /** What the keeper's component says, as its loader hears it. */
 const keeperSaid: string[] = [];
 
 beforeAll(async () => {
   keeper = await loadComponentModule(KEEPER_WASM, { declared: { package: KEEPER, capabilities: ['state'] }, log: { ...SILENT, info: (message) => keeperSaid.push(message) } });
   airtable = await loadComponentModule(AIRTABLE_WASM, { reaches: ['api.airtable.com'] });
+  // Built in a child process: the build is an ES module, which jest does not load.
+  const { stdout } = await promisify(execFile)(process.execPath, [join(__dirname, 'fixtures/awaiter/build.mjs')]);
+  awaiter = await loadComponentModule(stdout.trim(), { declared: { package: AWAITER, capabilities: ['state'] }, log: { ...SILENT, info: (message) => awaiterSaid.push(message) } });
 });
 
 /** The keeper with an OAuth 2 credential: each connect is a new sign in. */
@@ -83,6 +93,22 @@ function failingDeletes(inner: ModuleStateStore): { store: ModuleStateStore; fai
   };
 }
 
+/** What a connect says when the delete of an old id's state fails, and what a disconnect says. */
+function connectLeft(options: { name: string; id: string }): string {
+  return `deleting the module state of "${KEEPER}" under state id "${options.id}" failed: connection "${options.name}" stands, and the old values were not deleted`;
+}
+
+function disconnectLeft(options: { name: string; id: string }): string {
+  return `deleting the module state of "${KEEPER}" under state id "${options.id}" failed: connection "${options.name}" stays, and its values were not deleted`;
+}
+
+/** One connection of a tenant, on a host. */
+interface Ref {
+  k: Keeping;
+  tenant: string;
+  name: string;
+}
+
 interface Keeping {
   host: EmbeddedHost;
   store: EmbeddedHostStore;
@@ -90,12 +116,17 @@ interface Keeping {
   raw: ModuleStateStore;
 }
 
-function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault } = {}): Keeping {
+function packageOf(module: AdapterModuleDefinition): string {
+  if (module === airtable) return '@lf/airtable';
+  return module === awaiter ? AWAITER : KEEPER;
+}
+
+function keeping(options: { modules?: readonly AdapterModuleDefinition[]; moduleState?: ModuleStateStore; raw?: ModuleStateStore; vault?: MemoryVault; store?: EmbeddedHostStore } = {}): Keeping {
   const raw = options.raw ?? memoryModuleState();
-  const store = memoryEmbeddedHostStore();
+  const store = options.store ?? memoryEmbeddedHostStore();
   const vault = options.vault ?? createMemoryVault();
   const host = createEmbeddedHost({
-    modules: (options.modules ?? [keeper]).map((module) => ({ module, package: module === airtable ? '@lf/airtable' : KEEPER })),
+    modules: (options.modules ?? [keeper]).map((module) => ({ module, package: packageOf(module) })),
     store,
     secrets: vault,
     moduleState: options.moduleState ?? raw,
@@ -123,7 +154,7 @@ listen to manual-[:Invocations]-> fire look_${name}
 `;
 }
 
-async function saveLook(k: Keeping, tenant: string, name: string): Promise<void> {
+async function saveLook({ k, tenant, name }: Ref): Promise<void> {
   const saved = await k.host.save(tenant, { name: `look_${name}`, source: lookProgram(name) });
   expect(saved.saved ? [] : saved.problems).toEqual([]);
 }
@@ -131,25 +162,25 @@ async function saveLook(k: Keeping, tenant: string, name: string): Promise<void>
 /** One run of the look program, and the reads its connection's state has
  *  counted after it: two a run, one for each page. A page refused state
  *  would fail the run. */
-async function reads(k: Keeping, tenant: string, name: string): Promise<string> {
+async function reads({ k, tenant, name }: Ref): Promise<string> {
   const [ran, ...more] = await k.host.run(tenant, { program: `look_${name}` });
   expect(more).toEqual([]);
   if (ran?.outcome.ok !== true) throw new Error(`the run failed: ${JSON.stringify(ran?.outcome)}`);
-  return `reads=${(await k.raw.get({ tenant, stateId: await stateIdOf(k, tenant, name), module: KEEPER }, 'reads')) ?? 'none'}`;
+  return `reads=${(await k.raw.get({ tenant, stateId: await stateIdOf({ k, tenant, name }), module: KEEPER }, 'reads')) ?? 'none'}`;
 }
 
-async function refOf(k: Keeping, tenant: string, name: string): Promise<string> {
+async function refOf({ k, tenant, name }: Ref): Promise<string> {
   const ref = (await k.store.connections.list(tenant)).find((connection) => connection.name === name)?.credentialRef;
   if (ref === undefined) throw new Error(`${tenant} has no connection ${name} with a credential`);
   return ref;
 }
 
-async function storedFields(k: Keeping, tenant: string, name: string): Promise<Record<string, string>> {
-  return (await k.vault.resolve(await refOf(k, tenant, name)))?.fields ?? {};
+async function storedFields({ k, tenant, name }: Ref): Promise<Record<string, string>> {
+  return (await k.vault.resolve(await refOf({ k, tenant, name })))?.fields ?? {};
 }
 
-async function stateIdOf(k: Keeping, tenant: string, name: string): Promise<string> {
-  const id = (await storedFields(k, tenant, name)).lf_state_id;
+async function stateIdOf({ k, tenant, name }: Ref): Promise<string> {
+  const id = (await storedFields({ k, tenant, name })).lf_state_id;
   if (id === undefined) throw new Error(`${tenant}'s ${name} has no state id`);
   return id;
 }
@@ -163,19 +194,47 @@ describe('module state through the embedded host', () => {
     const k = keeping();
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
     await k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two' } });
-    await saveLook(k, 'acme', 'k1');
-    await saveLook(k, 'acme', 'k2');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
-    expect(await reads(k, 'acme', 'k2')).toBe('reads=2');
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    await saveLook({ k, tenant: 'acme', name: 'k2' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=4');
+    expect(await reads({ k, tenant: 'acme', name: 'k2' })).toBe('reads=2');
   });
 
-  it('the host makes the state id, a lower case UUID; a module that keeps no state is given none', async () => {
+  it('the host makes the state id, a lower case UUID, for every connect with a credential, whether or not the module keeps state today', async () => {
     const k = keeping({ modules: [keeper, airtable] });
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
     await k.host.connect('acme', { name: 'crm', module: airtable, credential: { access_token: 'fake' } });
-    expect(await stateIdOf(k, 'acme', 'k1')).toMatch(/^[0-9a-f-]{36}$/);
-    expect(await storedFields(k, 'acme', 'crm')).toEqual({ access_token: 'fake' });
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'crm' })).toMatch(/^[0-9a-f-]{36}$/);
+    expect((await storedFields({ k, tenant: 'acme', name: 'crm' })).access_token).toBe('fake');
+  });
+
+  it('a module that keeps no state is asked to delete none: a new id for it deletes nothing, even from a store whose delete throws', async () => {
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ modules: [airtable], raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'crm', module: airtable, credential: { access_token: 'one' } });
+    await k.host.disconnect('acme', 'crm');
+    deleting.failing.on = true;
+    await k.host.connect('acme', { name: 'crm', module: airtable, credential: { access_token: 'two' } });
+    await k.host.disconnect('acme', 'crm');
+    expect(deleting.deletes()).toBe(0);
+  });
+
+  it('a connection made while its module kept no state is lent state under the same id once the module does, with no new connect', async () => {
+    const store = memoryEmbeddedHostStore();
+    const vault = createMemoryVault();
+    const raw = memoryModuleState();
+    const stateless: AdapterModuleDefinition = { ...keeper, statePackage: undefined };
+    const before = keeping({ modules: [stateless], store, vault, raw });
+    await before.host.connect('acme', { name: 'k1', module: stateless, credential: { token: 'one' } });
+    const id = await stateIdOf({ k: before, tenant: 'acme', name: 'k1' });
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    const after = keeping({ modules: [keeper], store, vault, raw });
+    await saveLook({ k: after, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k: after, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(await stateIdOf({ k: after, tenant: 'acme', name: 'k1' })).toBe(id);
   });
 
   it.each(['lf_state_id', 'LF_STATE_ID', 'Lf_State_Id'])('a credential naming %s is refused before anything is stored', async (field) => {
@@ -193,9 +252,9 @@ describe('module state through the embedded host', () => {
     const k = keeping();
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
     await k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two' } });
-    const k1 = await stateIdOf(k, 'acme', 'k1');
+    const k1 = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     await expect(k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two', lf_state_id: k1 } })).rejects.toThrow('names lf_state_id');
-    expect(await stateIdOf(k, 'acme', 'k2')).not.toBe(k1);
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k2' })).not.toBe(k1);
   });
 
   it('a static credential connected again (a rotated key) keeps its state id and its state; nothing is deleted', async () => {
@@ -203,38 +262,93 @@ describe('module state through the embedded host', () => {
     const deleting = failingDeletes(raw);
     const k = keeping({ raw, moduleState: deleting.store });
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    await saveLook(k, 'acme', 'k1');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
-    const id = await stateIdOf(k, 'acme', 'k1');
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=4');
+    const id = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     // A store whose delete throws shows no delete is asked for.
     deleting.failing.on = true;
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'rotated' } });
-    expect(await storedFields(k, 'acme', 'k1')).toEqual({ token: 'rotated', lf_state_id: id });
+    expect(await storedFields({ k, tenant: 'acme', name: 'k1' })).toEqual({ token: 'rotated', lf_state_id: id });
     expect(deleting.deletes()).toBe(0);
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=6');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=6');
   });
 
   it('a static credential stored with an empty state id is given a new one', async () => {
     const k = keeping();
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    k.vault.put(await refOf(k, 'acme', 'k1'), { token: 'one', lf_state_id: '' });
+    k.vault.put(await refOf({ k, tenant: 'acme', name: 'k1' }), { token: 'one', lf_state_id: '' });
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    expect(await stateIdOf(k, 'acme', 'k1')).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('a static connect after a disconnect makes a new id, and never sees the old values, not even ones written after the delete', async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    await k.host.disconnect('acme', 'k1');
+    // A run in flight at the disconnect can still write once the delete is done.
+    await limitedModuleState(k.raw).set({ tenant: 'acme', stateId: old, module: KEEPER }, 'reads', '40');
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'another account' } });
+    const now = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    expect(now).not.toBe(old);
+    expect(now).toMatch(/^[0-9a-f-]{36}$/);
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+  });
+
+  it('a static connect over a vault record whose connection was replaced (connected again without a credential) makes a new id and deletes the old id\'s state', async () => {
+    const k = keeping();
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    const ref = await refOf({ k, tenant: 'acme', name: 'k1' });
+    await k.host.connect('acme', { name: 'k1', module: keeper });
+    expect((await k.vault.resolve(ref))?.fields.lf_state_id).toBe(old);
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } });
+    const now = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    expect(now).not.toBe(old);
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+  });
+
+  it("a static connect whose old id's state cannot be deleted rejects with the old id named; the new connection stands and starts afresh", async () => {
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    await k.host.disconnect('acme', 'k1');
+    await limitedModuleState(raw).set({ tenant: 'acme', stateId: old, module: KEEPER }, 'reads', '40');
+    deleting.failing.on = true;
+    const failure = await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failure).toEqual(new Error(connectLeft({ name: 'k1', id: old })));
+    expect(failure instanceof Error ? failure.cause : undefined).toEqual(new Error('the store is down'));
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).not.toBe(old);
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual(['reads']);
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
   });
 
   it("disconnect deletes the connection's state; connecting again starts afresh", async () => {
     const k = keeping();
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    await saveLook(k, 'acme', 'k1');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
-    const old = await stateIdOf(k, 'acme', 'k1');
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=4');
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual(['reads']);
     await k.host.disconnect('acme', 'k1');
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
   });
 
   it('a disconnect whose delete throws rejects, and leaves the connection and its state', async () => {
@@ -242,14 +356,14 @@ describe('module state through the embedded host', () => {
     const deleting = failingDeletes(raw);
     const k = keeping({ raw, moduleState: deleting.store });
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    await saveLook(k, 'acme', 'k1');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
-    const id = await stateIdOf(k, 'acme', 'k1');
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const id = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     deleting.failing.on = true;
-    await expect(k.host.disconnect('acme', 'k1')).rejects.toThrow('the store is down');
+    await expect(k.host.disconnect('acme', 'k1')).rejects.toThrow(disconnectLeft({ name: 'k1', id }));
     expect((await k.store.connections.list('acme')).map((connection) => connection.name)).toEqual(['k1']);
-    expect(await stateIdOf(k, 'acme', 'k1')).toBe(id);
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).toBe(id);
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=4');
     deleting.failing.on = false;
     await k.host.disconnect('acme', 'k1');
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: id })).toEqual([]);
@@ -259,16 +373,16 @@ describe('module state through the embedded host', () => {
     const oauth = oauthKeeper();
     const k = keeping({ modules: [oauth] });
     await k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'first' } });
-    await saveLook(k, 'acme', 'k1');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
-    const old = await stateIdOf(k, 'acme', 'k1');
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=4');
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     await k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'second' } });
-    const now = await stateIdOf(k, 'acme', 'k1');
+    const now = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     expect(now).not.toBe(old);
     expect(now).toMatch(/^[0-9a-f-]{36}$/);
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual([]);
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: now })).toEqual(['reads']);
   });
 
@@ -278,15 +392,15 @@ describe('module state through the embedded host', () => {
     const deleting = failingDeletes(raw);
     const k = keeping({ modules: [oauth], raw, moduleState: deleting.store });
     await k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'first' } });
-    await saveLook(k, 'acme', 'k1');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
-    const old = await stateIdOf(k, 'acme', 'k1');
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     deleting.failing.on = true;
-    await expect(k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'second' } })).rejects.toThrow('the store is down');
-    const now = await stateIdOf(k, 'acme', 'k1');
+    await expect(k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'second' } })).rejects.toThrow(connectLeft({ name: 'k1', id: old }));
+    const now = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
     expect(now).not.toBe(old);
-    expect((await storedFields(k, 'acme', 'k1')).access_token).toBe('second');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    expect((await storedFields({ k, tenant: 'acme', name: 'k1' })).access_token).toBe('second');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
     // The old state is left under an id no connection reaches.
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual(['reads']);
   });
@@ -297,18 +411,18 @@ describe('module state through the embedded host', () => {
     const k = keeping({ raw, moduleState: deleting.store });
     await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
     await k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two' } });
-    const shared = await stateIdOf(k, 'acme', 'k1');
-    k.vault.put(await refOf(k, 'acme', 'k2'), { token: 'two', lf_state_id: shared });
-    await saveLook(k, 'acme', 'k1');
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=2');
+    const shared = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    k.vault.put(await refOf({ k, tenant: 'acme', name: 'k2' }), { token: 'two', lf_state_id: shared });
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
     // Held elsewhere, so no delete is asked for: a store whose delete throws does not stop it.
     deleting.failing.on = true;
     await k.host.disconnect('acme', 'k2');
     expect(deleting.deletes()).toBe(0);
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: shared })).toEqual(['reads']);
-    expect(await reads(k, 'acme', 'k1')).toBe('reads=4');
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=4');
     // The last holder: its delete throws, and it stays.
-    await expect(k.host.disconnect('acme', 'k1')).rejects.toThrow('the store is down');
+    await expect(k.host.disconnect('acme', 'k1')).rejects.toThrow(disconnectLeft({ name: 'k1', id: shared }));
     expect((await k.store.connections.list('acme')).map((connection) => connection.name)).toEqual(['k1']);
     deleting.failing.on = false;
     await k.host.disconnect('acme', 'k1');
@@ -321,17 +435,17 @@ describe('module state through the embedded host', () => {
     const globex = keeping({ raw });
     await acme.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
     await globex.host.connect('globex', { name: 'k1', module: keeper, credential: { token: 'one' } });
-    const id = await stateIdOf(acme, 'acme', 'k1');
-    globex.vault.put(await refOf(globex, 'globex', 'k1'), { token: 'one', lf_state_id: id });
-    await saveLook(acme, 'acme', 'k1');
-    await saveLook(globex, 'globex', 'k1');
-    expect(await reads(acme, 'acme', 'k1')).toBe('reads=2');
-    expect(await reads(acme, 'acme', 'k1')).toBe('reads=4');
-    expect(await reads(globex, 'globex', 'k1')).toBe('reads=2');
+    const id = await stateIdOf({ k: acme, tenant: 'acme', name: 'k1' });
+    globex.vault.put(await refOf({ k: globex, tenant: 'globex', name: 'k1' }), { token: 'one', lf_state_id: id });
+    await saveLook({ k: acme, tenant: 'acme', name: 'k1' });
+    await saveLook({ k: globex, tenant: 'globex', name: 'k1' });
+    expect(await reads({ k: acme, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+    expect(await reads({ k: acme, tenant: 'acme', name: 'k1' })).toBe('reads=4');
+    expect(await reads({ k: globex, tenant: 'globex', name: 'k1' })).toBe('reads=2');
     await globex.host.disconnect('globex', 'k1');
     expect(await keysOf(raw, { tenant: 'globex', stateId: id })).toEqual([]);
     expect(await keysOf(raw, { tenant: 'acme', stateId: id })).toEqual(['reads']);
-    expect(await reads(acme, 'acme', 'k1')).toBe('reads=6');
+    expect(await reads({ k: acme, tenant: 'acme', name: 'k1' })).toBe('reads=6');
   });
 
   it("the catalog is built in the command origin: a keeper's read is lent, its write refused as read only", async () => {
@@ -362,7 +476,7 @@ listen to far-[:Notes]-> fire heard
     const [ran, ...more] = (await k.host.dispatch('acme', { adapterType: 'keeper', connection: 'k1', arrivals: [arrival] })).runs;
     expect(more).toEqual([]);
     expect(ran?.outcome).toMatchObject({ ok: true });
-    expect(await k.raw.get({ tenant: 'acme', stateId: await stateIdOf(k, 'acme', 'k1'), module: KEEPER }, 'seen')).toBe('"arrived"');
+    expect(await k.raw.get({ tenant: 'acme', stateId: await stateIdOf({ k, tenant: 'acme', name: 'k1' }), module: KEEPER }, 'seen')).toBe('"arrived"');
   });
 });
 
@@ -501,18 +615,18 @@ listen to book-[:Note]-> fire reply
     await host.catalog('acme');
     expect(made).toHaveLength(1);
     expect(made[0]?.creation).toEqual({ moduleState: given });
-    expect(reaches(made[0]?.ctx, given, new Set())).toBe(false);
+    expect(reaches({ value: made[0]?.ctx, target: given, visited: new Set() })).toBe(false);
   });
 });
 
 /** Whether `value` holds `target` at any depth of its own fields. */
-function reaches(value: unknown, target: unknown, visited: Set<unknown>): boolean {
+function reaches({ value, target, visited }: { value: unknown; target: unknown; visited: Set<unknown> }): boolean {
   if (value === target) return true;
   if (value === null || (typeof value !== 'object' && typeof value !== 'function') || visited.has(value)) return false;
   visited.add(value);
   return Reflect.ownKeys(value).some((key) => {
     const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
-    return descriptor !== undefined && 'value' in descriptor && reaches(descriptor.value, target, visited);
+    return descriptor !== undefined && 'value' in descriptor && reaches({ value: descriptor.value, target, visited });
   });
 }
 
