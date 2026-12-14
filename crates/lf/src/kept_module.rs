@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn a_module_is_sent_the_settings_adapters_are_sent_not_the_state_id_listen_fire_keeps() {
-        let client = client_of(kept(), &fields(&[("target", "tcp://127.0.0.1:9"), ("lf_state_id", "state-1"), ("lf_tls_roots", "roots.pem")]), lends());
+        let client = client_of(kept(), &fields(&[("target", "tcp://127.0.0.1:9"), ("lf_state_id", "state-1")]), lends());
         assert_eq!(client.call_text("probe.settings", crate::json::Obj::new()).unwrap().to_json(), r#"["target"]"#);
     }
 
