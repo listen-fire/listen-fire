@@ -1,0 +1,257 @@
+// A component that keeps state, run by the Node loader: each call is lent a
+// handle over the state the caller says, and that handle ends with the call.
+// The raw keeper (crates/module-component/tests/fixture/keeper) answers each
+// `{ op, ... }` with what the handle said, so these mirror
+// crates/module-component/tests/state.rs.
+
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+import { loadComponent } from '../component_host';
+import type { ComponentLoading, LoadedComponent } from '../component_host';
+import * as stateHost from '../component_state_host';
+import type { ModuleLog } from '../define';
+import { moduleContext, noCredential, refusingFiles, refusingKv } from '../in_process';
+import { limitedModuleState, memoryModuleState } from '../module_state';
+import type { ModuleStateStore, StateAt } from '../module_state';
+import { lendingFor, refusing } from '../state_lending';
+import type { Lending } from '../state_lending';
+
+jest.setTimeout(180_000);
+
+const TENANT = 't';
+const MODULE = '@lf/keeper';
+const REPO = path.resolve(__dirname, '../../..');
+
+const quiet = () => undefined;
+const ctx = moduleContext({
+  tenant: TENANT,
+  credential: noCredential('no credential here'),
+  log: { debug: quiet, info: quiet, warn: quiet, error: quiet },
+  files: refusingFiles('no files here'),
+  kv: refusingKv('no kv here'),
+  validateResults: true,
+});
+
+/** A log whose lines a test reads; each is its own object, so each loading is its own instance. */
+function keptLog(): ModuleLog & { lines: string[] } {
+  const lines: string[] = [];
+  const keep = (message: string) => void lines.push(message);
+  return { lines, debug: keep, info: keep, warn: keep, error: keep };
+}
+
+const at = (stateId: string, module = MODULE): StateAt => ({ tenant: TENANT, stateId, module });
+
+function lend(input: { store: ModuleStateStore; stateId: string; method?: string }): Lending {
+  return lendingFor({
+    method: input.method ?? 'resolveEntity',
+    origin: { kind: 'run', runId: 'r1' },
+    credential: { name: 'c', stateId: input.stateId },
+    place: { store: input.store, tenant: TENANT, module: MODULE },
+  });
+}
+
+const call = (component: LoadedComponent, asked: Record<string, unknown>, lending?: Lending) =>
+  component.call(ctx, { envelope: asked, ...(lending !== undefined ? { lending } : {}) });
+
+const keys = async (store: ModuleStateStore, where: StateAt) => (await store.entries(where, '', undefined)).entries.map((entry) => entry.key);
+
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+let keeperWasm: string;
+let kitKeeperWasm: string;
+let helloWasm: string;
+
+async function built(script: string): Promise<string> {
+  // Built in a child process: the build is an ES module, which jest does not load.
+  const { stdout } = await promisify(execFile)(process.execPath, [path.join(REPO, script)]);
+  return stdout.trim();
+}
+
+const keeper = (options: ComponentLoading = {}) => loadComponent(keeperWasm, { declared: { package: MODULE, capabilities: ['state'] }, log: keptLog(), ...options });
+
+beforeAll(async () => {
+  keeperWasm = await built('crates/module-component/tests/fixture/keeper/build.mjs');
+  kitKeeperWasm = await built('packages/module-kit/__test__/fixtures/keeper/build.mjs');
+  helloWasm = await built('crates/module-component/tests/fixture/hello/build.mjs');
+});
+
+describe('loading', () => {
+  it('says whether a component keeps state, and the package it was declared as', async () => {
+    const before = process.memoryUsage().rss;
+    const hello = await loadComponent(helloWasm);
+    const afterHello = process.memoryUsage().rss;
+    const kept = await keeper();
+    const afterKeeper = process.memoryUsage().rss;
+    console.log(`resident memory: hello added ${Math.round((afterHello - before) / 2 ** 20)} MB (with the loader's tools), the keeper ${Math.round((afterKeeper - afterHello) / 2 ** 20)} MB`);
+    expect(kept.keepsState).toBe(true);
+    expect(kept.package).toBe(MODULE);
+    expect(hello.keepsState).toBe(false);
+    expect(hello.package).toBeUndefined();
+  });
+
+  it('refuses a package whose capabilities disagree with what its component imports', async () => {
+    await expect(loadComponent(kitKeeperWasm)).rejects.toThrow(
+      'module "keeper" declares capabilities [] in its package, but its component imports [state]: rebuild it with the module kit, or correct lf.capabilities',
+    );
+    await expect(loadComponent(helloWasm, { declared: { package: '@lf/hello', capabilities: ['state'] } })).rejects.toThrow(
+      'module "@lf/hello" declares capabilities [state] in its package, but its component imports []: rebuild it with the module kit, or correct lf.capabilities',
+    );
+  });
+
+  it('refuses a capability this module-kit does not lend, before comparing', async () => {
+    for (const capability of ['files', 'connect']) {
+      await expect(loadComponent(kitKeeperWasm, { declared: { package: MODULE, capabilities: ['state', capability] } })).rejects.toThrow(
+        `lf.capabilities names "${capability}", which this module-kit does not lend (it lends: state)`,
+      );
+    }
+  });
+});
+
+describe('each call is lent its own handle', () => {
+  it('two calls at once on one instance each reach only their own state', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const component = await keeper();
+    const [one, two] = await Promise.all([
+      call(component, { op: 'set-get', key: 'k', value: '"one"', pauseMs: 200 }, lend({ store, stateId: 's1' })),
+      call(component, { op: 'set-get', key: 'k', value: '"two"', pauseMs: 50 }, lend({ store, stateId: 's2' })),
+    ]);
+    expect(one).toBe('ok|ok:"one"');
+    expect(two).toBe('ok|ok:"two"');
+  });
+
+  it("a write under a read lending is answered the lender's text, exactly", async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const answer = await call(await keeper(), { op: 'set', key: 'k', value: '1' }, lend({ store, stateId: 's1', method: 'describe' }));
+    expect(answer).toBe('err:module state is read only in a "describe" call');
+  });
+
+  it("a size refusal reaches the module as the handle's text, exactly", async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const component = await keeper();
+    const lending = () => lend({ store, stateId: 's1' });
+    expect(await call(component, { op: 'set', key: 'é'.repeat(257), value: '1' }, lending())).toBe('err:a module state key is 1 to 512 bytes; this one is 514');
+    expect(await call(component, { op: 'set', key: 'k', value: `"${'x'.repeat(262_143)}"` }, lending())).toBe(
+      'err:the value of "k" is 262145 bytes; a module state value may be at most 262144 bytes',
+    );
+    expect(await keys(store, at('s1'))).toEqual([]);
+  });
+
+  it('a call with no lending is refused, and touches no store', async () => {
+    expect(await call(await keeper(), { op: 'get', key: 'k' })).toBe('err:this call lends no module state');
+  });
+
+  it('a call makes at most 1000 writes and 10000 reads', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const component = await keeper();
+    expect(await call(component, { op: 'writes', n: 1001 }, lend({ store, stateId: 's1' }))).toBe('wrote 1000|err:this call made 1000 writes to module state, the most one call may');
+    expect(await call(component, { op: 'reads', n: 10_001 }, lend({ store, stateId: 's1' }))).toBe('read 10000|err:this call made 10000 reads of module state, the most one call may');
+  });
+
+  it('a handle kept past its call refuses, and a later call reaches only its own state', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const component = await keeper();
+    expect(await call(component, { op: 'keep' }, lend({ store, stateId: 's1' }))).toBe('kept');
+    expect(await call(component, { op: 'use-kept' }, lend({ store, stateId: 's2' }))).toBe('err:this call has ended|err:this call has ended');
+    expect(await call(component, { op: 'set-get', key: 'k', value: '3' }, lend({ store, stateId: 's3' }))).toBe('ok|ok:3');
+    expect(await keys(store, at('s1'))).toEqual([]);
+    expect(await keys(store, at('s2'))).toEqual([]);
+    expect(await keys(store, at('s3'))).toEqual(['k']);
+  });
+
+  it('forty reads started at once are all answered', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const answer = await call(await keeper(), { op: 'at-once', n: 40, key: 'k' }, lend({ store, stateId: 's1' }));
+    expect(answer.split(',')).toEqual(Array.from({ length: 40 }, () => 'ok:(unset)'));
+  });
+});
+
+describe('the host alone says which state a call reaches', () => {
+  it('an envelope naming another module and state id reaches only the lent state', async () => {
+    const store = limitedModuleState(memoryModuleState());
+    const answer = await call(
+      await keeper(),
+      { op: 'set', key: 'k', value: '1', module: '@lf/other', stateId: 'other', lf_state_id: 'other', settings: { lf_state_id: 'other' } },
+      lend({ store, stateId: 's1' }),
+    );
+    expect(answer).toBe('ok');
+    expect(await keys(store, at('s1'))).toEqual(['k']);
+    expect(await keys(store, at('other'))).toEqual([]);
+    expect(await keys(store, at('other', '@lf/other'))).toEqual([]);
+    expect(await keys(store, at('s1', '@lf/other'))).toEqual([]);
+  });
+
+  it('a setting named lf_state_id never reaches the component', async () => {
+    const answer = await call(await keeper(), { op: 'envelope', settings: { lf_state_id: 'x', LF_State_Id: 'y', region: 'eu' } }, refusing('none'));
+    const handed: { settings?: unknown } = JSON.parse(answer);
+    expect(handed.settings).toEqual({ region: 'eu' });
+  });
+
+  it('a lending whose state id is empty is refused before the store is touched', async () => {
+    const raw = memoryModuleState();
+    const store = limitedModuleState(raw);
+    const empty: Lending = { state: { kind: 'readWrite', place: { store, at: at('') } }, run: undefined };
+    const answer = await call(await keeper(), { op: 'set', key: 'k', value: '1' }, empty);
+    expect(answer).toBe(`err:${stateHost.EMPTY_STATE_ID}`);
+    expect(await keys(raw, at(''))).toEqual([]);
+    expect(await keys(raw, at('', ''))).toEqual([]);
+  });
+});
+
+describe('handles and instances', () => {
+  const original = stateHost.callScope;
+
+  function watchScopes() {
+    const opened: stateHost.OpenHandle[] = [];
+    const spy = jest.spyOn(stateHost, 'callScope').mockImplementation(() => {
+      const scope = original();
+      return {
+        imports: scope.imports,
+        open: (lending) => {
+          const handle = scope.open(lending);
+          opened.push(handle);
+          return handle;
+        },
+      };
+    });
+    return { opened, spy };
+  }
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('a call that traps closes its handle, and the next call gets a fresh handle on a fresh instance', async () => {
+    const { opened, spy } = watchScopes();
+    const store = limitedModuleState(memoryModuleState());
+    const component = await keeper();
+    expect(spy).toHaveBeenCalledTimes(1);
+    await expect(call(component, { op: 'trap' }, lend({ store, stateId: 's1' }))).rejects.toThrow('module "keeper" crashed during "handle"');
+    expect(opened).toHaveLength(1);
+    await expect(opened[0].handle.get('k')).rejects.toBe('this call has ended');
+    expect(await call(component, { op: 'set-get', key: 'k', value: '2' }, lend({ store, stateId: 's1' }))).toBe('ok|ok:2');
+    expect(opened).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(2);
+    await expect(opened[0].handle.set('k', '1')).rejects.toBe('this call has ended');
+  });
+
+  it("two components loaded in one process each have their own call scope, and one's waiting calls hold none of the other's turns", async () => {
+    const { spy } = watchScopes();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((done) => (release = done));
+    const raw = memoryModuleState();
+    const gated: ModuleStateStore = { ...raw, get: async (where, key) => (await gate, raw.get(where, key)) };
+    const store = limitedModuleState(gated);
+    const first = await keeper();
+    const second = await keeper();
+    expect(first).not.toBe(second);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const most = stateHost.IN_FLIGHT_PER_CALL + stateHost.WAITING_PER_CALL;
+    const crowded = call(first, { op: 'at-once', n: most, key: 'k' }, lend({ store, stateId: 's1' }));
+    await pause(200);
+    const other = call(second, { op: 'get', key: 'k' }, lend({ store, stateId: 's2' }));
+    await pause(200);
+    release();
+    expect(await other).toBe('ok:(unset)');
+    expect((await crowded).split(',')).toEqual(Array.from({ length: most }, () => 'ok:(unset)'));
+  });
+});

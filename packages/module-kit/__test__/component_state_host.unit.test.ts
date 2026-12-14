@@ -6,6 +6,7 @@
 import {
   CALL_SCOPE,
   CALL_SCOPE_VERSION,
+  EMPTY_STATE_ID,
   IN_FLIGHT_PER_CALL,
   READS_PER_CALL,
   STORE_CALLS_AT_ONCE,
@@ -169,6 +170,39 @@ describe('sizes are UTF-8 bytes, checked before anything else', () => {
     expect(await thrown(handle.compareAndSet('k', over, over))).toBe('the expected value of "k" is 262146 bytes; a module state value may be at most 262144 bytes');
     expect(await thrown(handle.compareAndSet('k', undefined, over))).toBe('the value of "k" is 262146 bytes; a module state value may be at most 262144 bytes');
     expect(await thrown(handle.compareAndSet('', undefined, over))).toBe('a module state key is 1 to 512 bytes; this one is 0');
+  });
+
+  it('every writing function takes a key and a value at exactly the limit, and refuses one over and an empty key', async () => {
+    const { handle } = callScope().open(readWrite(memoryModuleState()));
+    const atLimit = 'k'.repeat(512);
+    const valueAtLimit = `"${'x'.repeat(262_142)}"`;
+    const valueOver = `"${'x'.repeat(262_143)}"`;
+    const keyText = (n: number) => `a module state key is 1 to 512 bytes; this one is ${n}`;
+    const valueText = (key: string) => `the value of "${key}" is 262145 bytes; a module state value may be at most 262144 bytes`;
+
+    expect(await thrown(handle.set(atLimit, valueAtLimit))).toBeUndefined();
+    expect(await thrown(handle.set(`${atLimit}k`, '1'))).toBe(keyText(513));
+    expect(await thrown(handle.set('', '1'))).toBe(keyText(0));
+    expect(await thrown(handle.set('k', valueOver))).toBe(valueText('k'));
+
+    expect(await thrown(handle.compareAndSet(atLimit, valueAtLimit, valueAtLimit))).toBeUndefined();
+    expect(await thrown(handle.compareAndSet(`${atLimit}k`, undefined, '1'))).toBe(keyText(513));
+    expect(await thrown(handle.compareAndSet('', undefined, '1'))).toBe(keyText(0));
+    expect(await thrown(handle.compareAndSet('k', undefined, valueOver))).toBe(valueText('k'));
+    expect(await thrown(handle.compareAndSet('k', valueOver, '1'))).toBe('the expected value of "k" is 262145 bytes; a module state value may be at most 262144 bytes');
+
+    expect(await thrown(handle.delete(atLimit))).toBeUndefined();
+    expect(await thrown(handle.delete(`${atLimit}k`))).toBe(keyText(513));
+    expect(await thrown(handle.delete(''))).toBe(keyText(0));
+  });
+
+  it('a lending whose state id is empty is refused, and its store is never asked', async () => {
+    const gated = gatedStore();
+    gated.open();
+    const { handle } = callScope().open({ state: { kind: 'readWrite', place: { store: gated.store, at: at('') } }, run: undefined });
+    expect(await thrown(handle.get('k'))).toBe(EMPTY_STATE_ID);
+    expect(await thrown(handle.set('k', '1'))).toBe(EMPTY_STATE_ID);
+    expect(gated.seen).toMatchObject({ gets: 0, writes: 0 });
   });
 
   it('a refused size reaches neither the count nor the store', async () => {

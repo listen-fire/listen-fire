@@ -251,13 +251,22 @@ export interface CallScope {
   open(lending: Lending): OpenHandle;
 }
 
+export const EMPTY_STATE_ID = 'this call was lent a state with no state id, so it has no module state';
+
+/** The store keeps its counts under the empty state id, so no call is lent that place. */
+function placeable(lending: Lending): Lending {
+  const { state } = lending;
+  if (state.kind === 'refused' || state.place.at.stateId !== '') return lending;
+  return { state: { kind: 'refused', why: EMPTY_STATE_ID }, run: lending.run };
+}
+
 /** One per instance. A handle is held as the object itself, never as a number,
  *  and its entry ends when the call does, whether or not the module still holds it. */
 export function callScope(): CallScope {
   return {
     imports: { CallCtx },
     open(lending) {
-      const entry = new CallEntry(lending);
+      const entry = new CallEntry(placeable(lending));
       return { handle: new CallCtx(entry), close: () => entry.close() };
     },
   };

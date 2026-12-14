@@ -15,7 +15,9 @@
 // - `late-set` `key` `afterMs` `answerAfterMs`: answers after `answerAfterMs`
 //   (at once by default), sets `key` after `afterMs` and logs how that went;
 // - `keep`: keeps the handle past its call; `use-kept`: uses the kept handle;
-// - `echo`: answers at once, touching nothing.
+// - `echo`: answers at once, touching nothing;
+// - `envelope`: answers the envelope as it was handed over, touching nothing;
+// - `trap`: throws out of `handle`, which traps the instance.
 
 import { log } from 'lf:module/host@0.1.0';
 import { installComponentGlobals } from '../../../../../packages/module-kit/component/globals';
@@ -45,6 +47,10 @@ export const scopedAdapter = {
     switch (asked.op) {
       case 'echo':
         return 'echo';
+      case 'envelope':
+        return envelope;
+      case 'trap':
+        throw new Error('keeper was told to trap');
       case 'get':
         return read(cx, key);
       case 'set':

@@ -42,12 +42,14 @@ import { LANGUAGE_VERSION } from 'movement-lang';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
 import { z } from 'zod';
 
-import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
+import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext, ModuleLog } from './define';
 import { inProcessFiles, thrownFor } from './adapter_protocol';
 import { HOST_PART, type HostPart } from './component/call';
 import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomVersionRefusal, SUSPENDING_IMPORTS, type HttpShim, type InstanceCalls } from './component_imports';
+import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
+import { refusing, STATE_ID_FIELD, type Lending } from './state_lending';
 
 export interface ComponentLoading {
   /** The hosts the module's package declares (`lf.reaches`): reached over
@@ -55,6 +57,10 @@ export interface ComponentLoading {
    *  brought (its `ctx.config.baseUrlOverride`, its credential's `baseUrl`)
    *  is reached too, on any scheme and port, by every call after it. */
   reaches?: readonly string[];
+  /** What the module's package says (lf.name, lf.capabilities). Absent: it declares no capabilities. */
+  declared?: { package: string; capabilities: readonly string[] };
+  /** Where the instance's log lines go. Default: warnings and errors to the console. */
+  log?: ModuleLog;
 }
 
 /** One call of the component's `handle`. */
@@ -65,6 +71,8 @@ export interface ComponentRequest {
   method?: string;
   /** The base URL field of the credential the envelope carries. */
   credentialBaseUrl?: string;
+  /** What a component that keeps state is lent. Absent: refusing('this call lends no module state'). */
+  lending?: Lending;
 }
 
 /** The credential field that points a module at another API root: its host
@@ -89,6 +97,10 @@ export interface LoadedComponent {
    *  `ctx.fetch` as the component itself could have fetched it, or refused by
    *  name. A redirect is answered as it is. */
   fetch(ctx: ModuleContext, url: string): Promise<Response>;
+  /** It imports the handle. */
+  readonly keepsState: boolean;
+  /** declared.package, when given. */
+  readonly package: string | undefined;
 }
 
 // ── Loading ─────────────────────────────────────────────────────────────────
@@ -319,6 +331,20 @@ function transpile(source: ComponentSource): Promise<Transpiled> {
 
 const components = new Map<string, Promise<LoadedComponent>>();
 
+const logIds = new WeakMap<ModuleLog, number>();
+let logsSeen = 0;
+
+/** Two loadings that differ in anything an instance is made with never share one. */
+function loadingKey(source: ComponentSource, options: ComponentLoading): string {
+  const { log } = options;
+  let logId: number | null = null;
+  if (log !== undefined) {
+    logId = logIds.get(log) ?? ++logsSeen;
+    logIds.set(log, logId);
+  }
+  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.declared ?? null, logId]);
+}
+
 /**
  * The component at `path`, its one instance made: refused by name when the
  * file is missing, when this Node has no JSPI, or when it imports what this
@@ -348,29 +374,73 @@ function loadComponentFrom(source: ComponentSource, options: ComponentLoading): 
   } catch (error) {
     return Promise.reject(error);
   }
-  const reaches = [...(options.reaches ?? [])];
-  return once(components, JSON.stringify([source.key, reaches]), () => instantiated(source, reaches));
+  return once(components, loadingKey(source, options), () => instantiated(source, options));
 }
 
-type Handle = (tenant: string, envelope: string) => Promise<unknown>;
+/** What a module's package may say it takes (`lf.capabilities`), as listen-fire's `Capability::LENT`. */
+const LENT_CAPABILITIES: readonly string[] = ['state'];
 
-async function instantiated(source: ComponentSource, reaches: readonly string[]): Promise<LoadedComponent> {
+/** Why the package's capabilities and the component's imports cannot both be right, if they cannot. */
+function capabilityRefusal(input: { module: string; declared: readonly string[]; keepsState: boolean }): string | undefined {
+  const { module, declared, keepsState } = input;
+  const unlent = declared.find((capability) => !LENT_CAPABILITIES.includes(capability));
+  if (unlent !== undefined) return `lf.capabilities names "${unlent}", which this module-kit does not lend (it lends: ${LENT_CAPABILITIES.join(', ')})`;
+  const imported = keepsState ? ['state'] : [];
+  if (LENT_CAPABILITIES.every((capability) => declared.includes(capability) === imported.includes(capability))) return undefined;
+  return `module "${module}" declares capabilities [${declared.join(', ')}] in its package, but its component imports [${imported.join(', ')}]: rebuild it with the module kit, or correct lf.capabilities`;
+}
+
+const BOTH_EXPORTS = `the component imports ${CALL_SCOPE}@${CALL_SCOPE_VERSION} and also exports lf:module/adapter@0.1.0; a module that keeps state exports only lf:module/scoped-adapter@0.1.0`;
+
+/** One call on the instance: its answer, and the end of the handle it was lent, if it keeps state. */
+interface Called {
+  answer: Promise<unknown>;
+  end(): void;
+}
+
+type Handle = (call: { tenant: string; envelope: string; lending: Lending }) => Called;
+
+/** The envelope as the component is handed it: never a setting the host keeps the state id in. */
+function withoutStateId(envelope: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const { settings } = envelope;
+  if (!isPlainObject(settings)) return envelope;
+  const kept = Object.entries(settings).filter(([name]) => name.toLowerCase() !== STATE_ID_FIELD);
+  return { ...envelope, settings: Object.fromEntries(kept) };
+}
+
+async function instantiated(source: ComponentSource, loading: ComponentLoading): Promise<LoadedComponent> {
   const { name, shown } = source;
+  const { declared, log } = loading;
+  const reaches = [...(loading.reaches ?? [])];
   const component = await transpile(source);
   const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
-  const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls });
-  const missing = component.imports.filter((imported) => !Object.hasOwn(imports, imported));
+  const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls, ...(log !== undefined ? { log } : {}) });
+  const missing = component.imports.filter((imported) => imported !== CALL_SCOPE && !Object.hasOwn(imports, imported));
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
   }
-  const drifted = randomVersionRefusal(component.importedNames);
+  const drifted = randomVersionRefusal(component.importedNames) ?? callScopeVersionRefusal(component.importedNames);
   if (drifted !== undefined) throw new Error(`the WebAssembly module ${shown} ${drifted}`);
+  const keepsState = component.imports.includes(CALL_SCOPE);
+  const refused = capabilityRefusal({ module: declared?.package ?? name, declared: declared?.capabilities ?? [], keepsState });
+  if (refused !== undefined) throw new Error(refused);
   const fresh = async (): Promise<Handle> => {
-    const instance = await component.instantiate(imports).catch((error: unknown) => {
+    // Each instance its own scope: the handles it lends are its own calls'.
+    const scope = callScope();
+    const instance = await component.instantiate({ ...imports, [CALL_SCOPE]: scope.imports }).catch((error: unknown) => {
       throw new Error(`the WebAssembly module ${shown} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);
     });
-    const handle = callable(member(instance, 'adapter', `the WebAssembly module ${shown}`), 'handle', `the WebAssembly module ${shown}'s adapter`);
-    return async (tenant, envelope) => handle(tenant, envelope);
+    const what = `the WebAssembly module ${shown}`;
+    if (!keepsState) {
+      const handle = callable(member(instance, 'adapter', what), 'handle', `${what}'s adapter`);
+      return ({ tenant, envelope }) => ({ answer: (async () => handle(tenant, envelope))(), end: () => {} });
+    }
+    if (isObject(instance) && Reflect.get(instance, 'adapter') !== undefined) throw new Error(BOTH_EXPORTS);
+    const handle = callable(member(instance, 'scopedAdapter', what), 'handle', `${what}'s scopedAdapter`);
+    return ({ tenant, envelope, lending }) => {
+      const opened = scope.open(lending);
+      return { answer: (async () => handle(opened.handle, tenant, envelope))(), end: () => opened.close() };
+    };
   };
   let current: Promise<Handle> | undefined;
   const live = (): Promise<Handle> => {
@@ -384,6 +454,8 @@ async function instantiated(source: ComponentSource, reaches: readonly string[])
   await live();
   return {
     name,
+    keepsState,
+    package: declared?.package,
     async call(ctx, request) {
       const instance = live();
       const handle = await instance;
@@ -391,14 +463,15 @@ async function instantiated(source: ComponentSource, reaches: readonly string[])
       for (const host of [...hostsOfBaseUrl(ctx.config.baseUrlOverride), ...hostsOfBaseUrl(request.credentialBaseUrl)]) calls.userHosts.add(host);
       const id = randomUUID();
       const part: HostPart = { call: id, ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}) };
-      const envelope = JSON.stringify({ ...request.envelope, [HOST_PART]: part });
+      const envelope = JSON.stringify({ ...withoutStateId(request.envelope), [HOST_PART]: part });
       calls.running.set(id, { fetch: ctx.fetch });
+      const called = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state') });
       let answer: unknown;
       try {
         // No deadline: a module that never yields holds Node's main thread, as
         // an in-process TypeScript adapter's loop would (listen-fire's host
         // interrupts it).
-        answer = await handle(ctx.config.tenant, envelope);
+        answer = await called.answer;
       } catch (trap) {
         // `handle` answers every module error as an envelope, so only a crash
         // rejects, and the instance it crashed goes with it.
@@ -406,6 +479,7 @@ async function instantiated(source: ComponentSource, reaches: readonly string[])
         ctx.log.error(`module "${name}" crashed during "${method}": ${traceOf(trap)}`);
         throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);
       } finally {
+        called.end();
         calls.running.delete(id);
       }
       if (typeof answer !== 'string') throw new Error(`module "${name}" answered "${method}" with no text`);
@@ -527,7 +601,7 @@ function loadModuleFrom(source: ComponentSource, options: ComponentLoading): Pro
   } catch (error) {
     return Promise.reject(error);
   }
-  return once(modules, JSON.stringify([source.key, [...(options.reaches ?? [])]]), async () => {
+  return once(modules, loadingKey(source, options), async () => {
     const component = await loadComponentFrom(source, options);
     return adapterDefinition(component, await readManifest(component));
   });
