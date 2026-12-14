@@ -1,19 +1,29 @@
 // The kit's ModuleStateStore over Postgres, so an embedder writes no counting.
-// Every call is one statement over the embedder's own query function: a write
-// and each delete call a procedure that does all its work in a transaction of
-// its own, so the embedder supplies no transactions and the kit imports no
+// Every call is one statement on a connection the embedder lends: a write and
+// each delete call a procedure that does all its work in a transaction of its
+// own, so the embedder supplies no transactions and the kit imports no
 // database driver. The statements are the files in state_postgres/, word for
 // word (a test holds the two together), with `{schema}` filled in.
 
-import { notACursor, StateRefusal } from './module_state';
+import { CALL_ENDED, notACursor, notEnded, StateRefusal } from './module_state';
 import type { ModuleStateStore, StateEntry, WriteAnswer } from './module_state';
 
+/** One connection of the embedder's, lent for one statement. */
+export interface PostgresConnection {
+  /** Runs one statement with its parameters and answers its rows, as `pg` does. */
+  query(text: string, params: unknown[]): Promise<{ rows: unknown[] }>;
+  /** Gives the connection back; with an error, one the pool should not lend again, as `pg`'s own `pool.query` does. */
+  release(error?: Error): void;
+}
+
 export interface PostgresModuleStateOptions {
-  /** Runs one statement with its parameters and answers its rows, as `pg`'s
-   *  `pool.query` does: `(text, params) => pool.query(text, params)`. Pass a
-   *  pool's query, never a client inside a transaction you opened: a write
-   *  refuses to run there, because its row lock would last until you commit. */
-  query: (text: string, params: unknown[]) => Promise<{ rows: unknown[] }>;
+  /** Lends one connection, which the kit releases after its statement: a `pg`
+   *  pool's `connect` as it is, `() => pool.connect()`. The kit takes the
+   *  connection before it sends a write, so a write whose call ended while it
+   *  waited for one is never sent. Never lend a connection inside a
+   *  transaction you opened: a write refuses to run there, because its row
+   *  lock would last until you commit. */
+  connect: () => Promise<PostgresConnection>;
   /** The schema the tables and procedures are made in, an identifier of lower
    *  case letters, digits and underscores. Default `lf_module_state`. */
   schema?: string;
@@ -31,22 +41,40 @@ const GAVE_UP_WHOLE: ReadonlySet<string> = new Set([
   '40001', // serialization_failure
   '40P01', // deadlock_detected
 ]);
+/** What a call meets when setup's tables or routines are gone since it ran: a setup
+ *  rolled back with the embedder's transaction, or a schema dropped. */
+const MADE_NO_MORE: ReadonlySet<string> = new Set([
+  '42P01', // undefined_table
+  '3F000', // invalid_schema_name
+  '42883', // undefined_function
+]);
 const NOT_A_CURSOR = 'LFC01';
+const OTHER_COLUMNS = 'LFS01';
 const INSIDE_A_TRANSACTION = '2D000';
 
 const SCHEMA_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
+/** Names Postgres keeps for its own schemas. */
+const SYSTEM_SCHEMA = /^(pg_|information_schema$)/;
+const SETUP_TRIES = 3;
 
 // statements:begin (generated from state_postgres/*.sql; a test holds them equal)
 const READY = `select to_regclass('{schema}.module_state') is not null
   and to_regclass('{schema}.module_state_place_idx') is not null
   and to_regclass('{schema}.module_state_usage') is not null
   and to_regclass('{schema}.module_state_usage_module_idx') is not null
+  and (select count(*) from pg_attribute a where a.attrelid = to_regclass('{schema}.module_state') and a.attnum > 0 and not a.attisdropped
+    and (a.attname::text, format_type(a.atttypid, a.atttypmod)) in (('tenant', 'text'), ('state_id', 'text'), ('module', 'text'), ('key', 'text'), ('value', 'text'), ('place', 'bigint'))) = 6
+  and (select count(*) from pg_attribute a where a.attrelid = to_regclass('{schema}.module_state_usage') and a.attnum > 0 and not a.attisdropped
+    and (a.attname::text, format_type(a.atttypid, a.atttypmod)) in (('tenant', 'text'), ('state_id', 'text'), ('module', 'text'), ('keys', 'bigint'), ('bytes', 'bigint'), ('next_place', 'bigint'))) = 6
   and to_regprocedure('{schema}.write_v1(text, text, text, text, text, boolean, text, bigint, bigint, bigint, bigint, text, text, bigint, bigint)') is not null
   and to_regprocedure('{schema}.delete_state_v1(text, text, bigint, bigint)') is not null
   and to_regprocedure('{schema}.delete_module_v1(text, text, bigint, bigint)') is not null
   and to_regprocedure('{schema}.entries_v1(text, text, text, text, text)') is not null as ready`;
 const SETUP = `do $setup$
 begin
+  -- Every lock setup waits on, the advisory lock among them, is given up after
+  -- 2 seconds (55P03): a module's call waits on setup, and holds its turn meanwhile.
+  perform set_config('lock_timeout', '2s', true);
   -- Processes that start at once take turns here; each makes only what is still missing.
   perform pg_advisory_xact_lock(hashtext('lf-module-state:{schema}'));
   -- A size is the UTF-8 bytes of a key and its value (octet_length), as listen-fire counts it.
@@ -63,6 +91,11 @@ begin
     place bigint not null,
     primary key (tenant, state_id, module, key)
   );
+  -- A table of this name made by something else would read ready by its name alone.
+  if (select count(*) from pg_attribute a where a.attrelid = to_regclass('{schema}.module_state') and a.attnum > 0 and not a.attisdropped
+    and (a.attname::text, format_type(a.atttypid, a.atttypmod)) in (('tenant', 'text'), ('state_id', 'text'), ('module', 'text'), ('key', 'text'), ('value', 'text'), ('place', 'bigint'))) <> 6 then
+    raise exception using errcode = 'LFS01', message = 'module state cannot use the table {schema}.module_state: it lacks the columns module state keeps; drop it, or give postgresModuleState another schema';
+  end if;
   -- Only when missing: CREATE INDEX takes a lock on its table even when the
   -- index is there, and a setup running beside writes would deadlock them.
   if to_regclass('{schema}.module_state_place_idx') is null then
@@ -77,6 +110,10 @@ begin
     next_place bigint not null,
     primary key (tenant, state_id, module)
   );
+  if (select count(*) from pg_attribute a where a.attrelid = to_regclass('{schema}.module_state_usage') and a.attnum > 0 and not a.attisdropped
+    and (a.attname::text, format_type(a.atttypid, a.atttypmod)) in (('tenant', 'text'), ('state_id', 'text'), ('module', 'text'), ('keys', 'bigint'), ('bytes', 'bigint'), ('next_place', 'bigint'))) <> 6 then
+    raise exception using errcode = 'LFS01', message = 'module state cannot use the table {schema}.module_state_usage: it lacks the columns module state keeps; drop it, or give postgresModuleState another schema';
+  end if;
   if to_regclass('{schema}.module_state_usage_module_idx') is null then
     create index module_state_usage_module_idx on {schema}.module_state_usage (tenant, module);
   end if;
@@ -286,10 +323,11 @@ const ENTRIES = `select entry_key, entry_value, next_cursor from {schema}.entrie
 const WRITE = `call {schema}.write_v1($1::text, $2::text, $3::text, $4::text, $5::text, $6::boolean, $7::text, $8::bigint, $9::bigint, $10::bigint, $11::bigint, null, null, null, null)`;
 const DELETE_STATE = `call {schema}.delete_state_v1($1::text, $2::text, null, null)`;
 const DELETE_MODULE = `call {schema}.delete_module_v1($1::text, $2::text, null, null)`;
+const BOUNDED = `select current_setting('statement_timeout') <> '0' as bounded`;
 // statements:end
 
 /** The statements as the files hold them, `{schema}` unfilled. */
-export const POSTGRES_STATEMENTS: Readonly<Record<'ready' | 'setup' | 'get' | 'entries' | 'write' | 'delete-state' | 'delete-module', string>> = Object.freeze({
+export const POSTGRES_STATEMENTS: Readonly<Record<'ready' | 'setup' | 'get' | 'entries' | 'write' | 'delete-state' | 'delete-module' | 'bounded', string>> = Object.freeze({
   ready: READY,
   setup: SETUP,
   get: GET,
@@ -297,6 +335,7 @@ export const POSTGRES_STATEMENTS: Readonly<Record<'ready' | 'setup' | 'get' | 'e
   write: WRITE,
   'delete-state': DELETE_STATE,
   'delete-module': DELETE_MODULE,
+  bounded: BOUNDED,
 });
 
 function field(row: unknown, name: string): unknown {
@@ -308,6 +347,12 @@ function textOf(row: unknown, name: string): string | undefined {
   if (value === null || value === undefined) return undefined;
   if (typeof value !== 'string') throw new Error(`the module state store answered ${name} that is not text: ${String(value)}`);
   return value;
+}
+
+/** A boolean as Postgres drivers answer it: `pg` as a boolean, or as text (`t`) when its type parser is set so. */
+function isTrue(row: unknown, name: string): boolean {
+  const value = field(row, name);
+  return value === true || value === 't' || value === 'true';
 }
 
 /** A bigint comes back as text from `pg`, as a number or a bigint from other drivers. */
@@ -322,15 +367,18 @@ function codeOf(error: unknown): unknown {
   return typeof error === 'object' && error !== null ? Reflect.get(error, 'code') : undefined;
 }
 
+const gaveUpWhole = (error: unknown): boolean => {
+  const code = codeOf(error);
+  return typeof code === 'string' && GAVE_UP_WHOLE.has(code);
+};
+
 /** What a database error becomes: a refusal the module is told, or the error
  *  itself, which the host logs and tells the module as a store failure (a lost
  *  connection among them: the write may have landed). */
 function translated(error: unknown): unknown {
-  const code = codeOf(error);
-  if (typeof code !== 'string') return error;
-  if (GAVE_UP_WHOLE.has(code)) return new StateRefusal(STORE_BUSY);
-  if (code === INSIDE_A_TRANSACTION) {
-    return new Error('module state was called inside a transaction the caller opened: pass a pool\'s query to postgresModuleState, so each call runs on its own', { cause: error });
+  if (gaveUpWhole(error)) return new StateRefusal(STORE_BUSY);
+  if (codeOf(error) === INSIDE_A_TRANSACTION) {
+    return new Error('module state was called inside a transaction the caller opened: lend postgresModuleState connections of a pool, so each call runs on its own', { cause: error });
   }
   return error;
 }
@@ -340,37 +388,66 @@ function translated(error: unknown): unknown {
  *  at once take turns making them. */
 export function postgresModuleState(options: PostgresModuleStateOptions): ModuleStateStore {
   const schema = options.schema ?? 'lf_module_state';
-  if (!SCHEMA_NAME.test(schema)) throw new Error(`a module state schema is lower case letters, digits and underscores, 1 to 63 of them, starting with a letter or underscore; this one is ${JSON.stringify(schema)}`);
-  const sql = (statement: string): string => statement.replaceAll('{schema}', schema);
+  if (!SCHEMA_NAME.test(schema) || SYSTEM_SCHEMA.test(schema)) {
+    throw new Error(`a module state schema is lower case letters, digits and underscores, 1 to 63 of them, starting with a letter or underscore, and not pg_ or information_schema; this one is ${JSON.stringify(schema)}`);
+  }
+  // Quoted, so a name Postgres reserves (user, order) is a name like any other.
+  const sql = (statement: string): string => statement.replaceAll('{schema}', `"${schema}"`);
 
-  const isReady = async (): Promise<boolean> => field((await options.query(sql(READY), [])).rows[0], 'ready') === true;
-  const setUpOnce = async (): Promise<void> => {
-    // A setup that ran beside another can fail on what the other made meanwhile; the next try finds it.
-    for (let tries = 1; ; tries += 1) {
-      if (await isReady()) return;
-      try {
-        await options.query(sql(SETUP), []);
-      } catch (error) {
-        if (tries >= 3) throw error;
-      }
+  /** `work` on one lent connection, released after it. A refusal leaves the
+   *  connection as it was (unused, or rolled back by Postgres); with any other
+   *  error it is released with the error, so the pool does not lend it again. */
+  const lent = async <T>(work: (connection: PostgresConnection) => Promise<T>): Promise<T> => {
+    const connection = await options.connect();
+    let answer: T;
+    try {
+      answer = await work(connection);
+    } catch (error) {
+      connection.release(error instanceof Error && !(error instanceof StateRefusal) ? error : undefined);
+      throw error;
     }
+    connection.release();
+    return answer;
+  };
+
+  const setUpOnce = (connection: PostgresConnection): Promise<void> => {
+    const attempt = async (tries: number): Promise<void> => {
+      if (isTrue((await connection.query(sql(READY), [])).rows[0], 'ready')) return;
+      if (tries === SETUP_TRIES) throw new Error(`module state's setup ran ${SETUP_TRIES} times in the schema ${schema}, and its tables and routines still do not read ready`);
+      try {
+        await connection.query(sql(SETUP), []);
+      } catch (error) {
+        // Waiting is bounded at the lock: the next call tries again.
+        if (gaveUpWhole(error)) throw new StateRefusal(STORE_BUSY);
+        // A setup that ran beside another can fail on what the other made meanwhile; the next try finds it.
+        if (codeOf(error) === OTHER_COLUMNS || tries + 1 === SETUP_TRIES) throw error;
+      }
+      return attempt(tries + 1);
+    };
+    return attempt(0);
   };
   let setUp: Promise<void> | undefined;
   const ready = (): Promise<void> => {
-    setUp ??= setUpOnce().catch((error: unknown) => {
+    setUp ??= lent(setUpOnce).catch((error: unknown) => {
       setUp = undefined;
       throw error;
     });
     return setUp;
   };
 
-  const rows = async (statement: string, params: unknown[]): Promise<unknown[]> => {
+  /** One statement, sent only if the call it serves has not ended by the time a connection is lent. */
+  const rows = async (statement: string, params: unknown[], ended: () => boolean = notEnded): Promise<unknown[]> => {
     await ready();
-    try {
-      return (await options.query(sql(statement), params)).rows;
-    } catch (error) {
-      throw translated(error);
-    }
+    return lent(async (connection) => {
+      if (ended()) throw new StateRefusal(CALL_ENDED);
+      try {
+        return (await connection.query(sql(statement), params)).rows;
+      } catch (error) {
+        const code = codeOf(error);
+        if (typeof code === 'string' && MADE_NO_MORE.has(code)) setUp = undefined;
+        throw translated(error);
+      }
+    });
   };
 
   return {
@@ -395,7 +472,7 @@ export function postgresModuleState(options: PostgresModuleStateOptions): Module
     async write(at, change) {
       const { key, value, only, limits } = change;
       const params = [at.tenant, at.stateId, at.module, key, value ?? null, only !== undefined, only?.expected ?? null, limits.stateKeys, limits.stateBytes, limits.moduleBytes, limits.tenantBytes];
-      const row = (await rows(WRITE, params))[0];
+      const row = (await rows(WRITE, params, change.ended))[0];
       const answer = textOf(row, 'answer');
       switch (answer) {
         case 'written':
@@ -412,13 +489,17 @@ export function postgresModuleState(options: PostgresModuleStateOptions): Module
       }
     },
 
-    async deleteState({ tenant, stateId }) {
-      return { keys: countOf((await rows(DELETE_STATE, [tenant, stateId]))[0], 'deleted_keys') };
+    async deleteState({ tenant, stateId, ended }) {
+      return { keys: countOf((await rows(DELETE_STATE, [tenant, stateId], ended))[0], 'deleted_keys') };
     },
 
-    async deleteModule({ tenant, module }) {
-      const row = (await rows(DELETE_MODULE, [tenant, module]))[0];
+    async deleteModule({ tenant, module, ended }) {
+      const row = (await rows(DELETE_MODULE, [tenant, module], ended))[0];
       return { keys: countOf(row, 'deleted_keys'), states: countOf(row, 'deleted_states') };
+    },
+
+    async boundsCalls() {
+      return isTrue((await rows(BOUNDED, []))[0], 'bounded');
     },
   };
 }

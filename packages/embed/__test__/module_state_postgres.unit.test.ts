@@ -7,10 +7,10 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { Client, Pool } from 'pg';
+import { Client, Pool, types } from 'pg';
 import type { PoolConfig } from 'pg';
-import { checkModuleStateStore, limitedModuleState, postgresModuleState, STATE_LIMITS, STORE_BUSY, StateRefusal } from 'module-kit';
-import type { ModuleStateStore, StateAt, StateLimits, WriteAnswer } from 'module-kit';
+import { CALL_ENDED, checkModuleStateStore, limitedModuleState, notEnded, POSTGRES_STATEMENTS, postgresModuleState, STATE_LIMITS, STORE_BUSY, StateRefusal, whileCallLasts } from 'module-kit';
+import type { ModuleStateStore, PostgresConnection, StateAt, StateLimits, WriteAnswer } from 'module-kit';
 
 const URL_VARIABLE = 'LF_MODULE_STATE_TEST_POSTGRES_URL';
 const url = process.env[URL_VARIABLE];
@@ -43,7 +43,23 @@ described('module state on Postgres', () => {
     clients.push(client);
     return client;
   };
-  const storeOver = (pool: Pool, inSchema = schema): ModuleStateStore => postgresModuleState({ query: (text, params) => pool.query(text, params), schema: inSchema });
+  const storeOver = (pool: Pool, inSchema = schema): ModuleStateStore => postgresModuleState({ connect: () => pool.connect(), schema: inSchema });
+  /** A pool as the docs ask for one: every statement bounded. */
+  const boundedPool = (config: PoolConfig = {}): Pool => poolOf({ statement_timeout: 30_000, ...config });
+  const freshSchema = (what: string): string => {
+    const made = `lf_module_state_${what}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    extraSchemas.push(made);
+    return made;
+  };
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** Asks `holds` every 20 ms until it answers true, for at most 5 seconds. */
+  const until = async (what: string, holds: () => Promise<boolean>): Promise<void> => {
+    for (let tries = 0; tries < 250; tries += 1) {
+      if (await holds()) return;
+      await sleep(20);
+    }
+    throw new Error(`waited 5 seconds and ${what} never held`);
+  };
 
   let admin: Pool;
   beforeAll(() => {
@@ -74,7 +90,7 @@ described('module state on Postgres', () => {
 
   const tenantOf = () => `t-${randomUUID().slice(0, 8)}`;
   const write = (store: ModuleStateStore, at: StateAt, change: { key: string; value: string | undefined; limits?: StateLimits }): Promise<WriteAnswer> =>
-    store.write(at, { key: change.key, value: change.value, only: undefined, limits: change.limits ?? STATE_LIMITS });
+    store.write(at, { key: change.key, value: change.value, only: undefined, limits: change.limits ?? STATE_LIMITS, ended: notEnded });
   const elapsed = async <T>(work: () => Promise<T>): Promise<{ answer: T | unknown; ms: number }> => {
     const started = Date.now();
     const answer = await work().catch((error: unknown) => error);
@@ -93,7 +109,7 @@ described('module state on Postgres', () => {
   };
 
   it('passes the check, its two stores over two pools of their own', async () => {
-    const pools = [poolOf(), poolOf()];
+    const pools = [boundedPool(), boundedPool()];
     let opened = 0;
     const found = await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2]), rounds: 25 });
     expect(found).toEqual([]);
@@ -127,10 +143,10 @@ described('module state on Postgres', () => {
       await Promise.all([
         write(one, at, { key: `a${round}`, value: '"x"' }),
         write(two, other, { key: `b${round}`, value: '"y"' }),
-        two.deleteState({ tenant, stateId: at.stateId }),
+        two.deleteState({ tenant, stateId: at.stateId, ended: notEnded }),
         write(one, at, { key: `a${round}`, value: undefined }),
         write(two, at, { key: 'same', value: `${round}` }),
-        round % 3 === 0 ? one.deleteModule({ tenant, module: MODULE }) : Promise.resolve(),
+        round % 3 === 0 ? one.deleteModule({ tenant, module: MODULE, ended: notEnded }) : Promise.resolve(),
       ]);
     }
     expect(await mismatches()).toEqual([]);
@@ -241,20 +257,20 @@ described('module state on Postgres', () => {
     const holder = await clientOf();
     await holder.query('begin');
     await holder.query(`select 1 from ${schema}.module_state where tenant = $1 and key = 'k5000' for update`, [at.tenant]);
-    const deleting = store.deleteState({ tenant: at.tenant, stateId: at.stateId }).catch((error: unknown) => error);
+    const deleting = store.deleteState({ tenant: at.tenant, stateId: at.stateId, ended: notEnded }).catch((error: unknown) => error);
     await admin.query('select pg_terminate_backend($1)', [await waitingOn('delete_state_v1')]);
     expect(await deleting).toBeInstanceOf(Error);
     await holder.query('rollback');
     const left = await admin.query(`select count(*)::int n from ${schema}.module_state where tenant = $1`, [at.tenant]);
     expect(left.rows[0].n).toBe(10_000);
     expect(await mismatches()).toEqual([]);
-    expect(await store.deleteState({ tenant: at.tenant, stateId: at.stateId })).toEqual({ keys: 10_000 });
+    expect(await store.deleteState({ tenant: at.tenant, stateId: at.stateId, ended: notEnded })).toEqual({ keys: 10_000 });
     expect(await mismatches()).toEqual([]);
   }, 30_000);
 
   it('refuses a call made inside a transaction the caller opened, and changes nothing', async () => {
     const client = await clientOf();
-    const inside = postgresModuleState({ query: (text, params) => client.query(text, params), schema });
+    const inside = postgresModuleState({ connect: async () => ({ query: (text, params) => client.query(text, params), release: () => undefined }), schema });
     const at = { tenant: tenantOf(), stateId: 's', module: MODULE };
     await inside.get(at, 'k');
     await client.query('begin');
@@ -265,8 +281,173 @@ described('module state on Postgres', () => {
     expect(await storeOver(admin).get(at, 'k')).toBeUndefined();
   });
 
+  it("sets up again after the embedder's own transaction rolled back the setup a call made inside it", async () => {
+    const fresh = freshSchema('rolled_back');
+    const client = await clientOf();
+    const pool = poolOf();
+    let inside = true;
+    const store = postgresModuleState({
+      connect: async (): Promise<PostgresConnection> => (inside ? { query: (text, params) => client.query(text, params), release: () => undefined } : pool.connect()),
+      schema: fresh,
+    });
+    const at = { tenant: tenantOf(), stateId: 's', module: MODULE };
+    await client.query('begin');
+    expect(await store.get(at, 'k')).toBeUndefined();
+    await client.query('rollback');
+    inside = false;
+    const lost = await store.get(at, 'k').catch((error: unknown) => error);
+    expect(Reflect.get(Object(lost), 'code')).toMatch(/^(42P01|3F000)$/);
+    expect(await write(store, at, { key: 'k', value: '1' })).toEqual({ kind: 'written' });
+    expect(await store.get(at, 'k')).toBe('1');
+  });
+
+  it('reads ready from a pool whose driver answers a boolean as text', async () => {
+    // pg's parsers are the process's; the tests of this file run one at a time, and this one puts the parser back.
+    const parseBoolean = types.getTypeParser(types.builtins.BOOL);
+    types.setTypeParser(types.builtins.BOOL, (value: string) => value);
+    try {
+      const store = storeOver(poolOf(), freshSchema('bool_text'));
+      const at = { tenant: tenantOf(), stateId: 's', module: MODULE };
+      const { answer, ms } = await elapsed(() => write(store, at, { key: 'k', value: '1' }));
+      expect(answer).toEqual({ kind: 'written' });
+      expect(ms).toBeLessThan(5000);
+      expect(await storeOver(poolOf()).boundsCalls?.()).toBe(false);
+    } finally {
+      types.setTypeParser(types.builtins.BOOL, parseBoolean);
+    }
+  });
+
+  it('fails setup with a text naming a table of its name that has other columns, and makes nothing in it', async () => {
+    const fresh = freshSchema('other_columns');
+    await admin.query(`create schema ${fresh}; create table ${fresh}.module_state (id integer primary key)`);
+    const answer = await storeOver(poolOf(), fresh).get({ tenant: tenantOf(), stateId: 's', module: MODULE }, 'k').catch((error: unknown) => error);
+    expect(String(answer)).toContain(`module state cannot use the table "${fresh}".module_state: it lacks the columns module state keeps`);
+    const made = await admin.query(`select count(*)::int n from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1`, [fresh]);
+    expect(made.rows[0].n).toBe(2);
+  });
+
+  it('makes its tables in a schema named with a word Postgres reserves', async () => {
+    const reserved = 'user';
+    const pool = poolOf();
+    const store = storeOver(pool, reserved);
+    extraSchemas.push(`"${reserved}"`);
+    const at = { tenant: tenantOf(), stateId: 's', module: MODULE };
+    expect(await write(store, at, { key: 'k', value: '1' })).toEqual({ kind: 'written' });
+    expect(await store.get(at, 'k')).toBe('1');
+  });
+
+  it("answers whether a pool's connections bound their statements", async () => {
+    expect(await storeOver(poolOf()).boundsCalls?.()).toBe(false);
+    expect(await storeOver(boundedPool()).boundsCalls?.()).toBe(true);
+  });
+
+  describe('a write whose call ends while it waits', () => {
+    it("is not sent when the call ended while it waited for one of the embedder's pool's connections", async () => {
+      const shared = poolOf({ max: 1 });
+      const store = storeOver(shared);
+      const at = { tenant: tenantOf(), stateId: 's', module: MODULE };
+      await write(store, at, { key: 'warm', value: '1' });
+      const busy = shared.query('select pg_sleep(1.5)');
+      const limited = limitedModuleState(store);
+      let over = false;
+      const timer = setTimeout(() => {
+        over = true;
+      }, 300);
+      const { answer, ms } = await elapsed(() => whileCallLasts(() => over, () => limited.set(at, 'after-the-end', '"landed"')));
+      clearTimeout(timer);
+      await busy;
+      // eslint-disable-next-line no-console
+      console.log(`module state on Postgres: a write that waited ${ms} ms for the pool's one connection, its call ended at 300 ms, was answered ${String(answer)}`);
+      expect(answer).toEqual(new StateRefusal(CALL_ENDED));
+      expect(await storeOver(admin).get(at, 'after-the-end')).toBeUndefined();
+      expect(await mismatches()).toEqual([]);
+    }, 30_000);
+
+    it('is not sent when the call ended while the first setup waited on its lock', async () => {
+      const fresh = freshSchema('setup_wait');
+      const holder = await clientOf();
+      await holder.query(`select pg_advisory_lock(hashtext($1))`, [`lf-module-state:"${fresh}"`]);
+      const store = storeOver(poolOf(), fresh);
+      const at = { tenant: tenantOf(), stateId: 's', module: MODULE };
+      let over = false;
+      const timer = setTimeout(() => {
+        over = true;
+      }, 300);
+      const writing = elapsed(() => whileCallLasts(() => over, () => limitedModuleState(store).set(at, 'after-the-end', '"landed"')));
+      await sleep(1000);
+      await holder.query(`select pg_advisory_unlock(hashtext($1))`, [`lf-module-state:"${fresh}"`]);
+      const { answer } = await writing;
+      clearTimeout(timer);
+      expect(answer).toEqual(new StateRefusal(CALL_ENDED));
+      expect(await storeOver(admin, fresh).get(at, 'after-the-end')).toBeUndefined();
+    }, 30_000);
+
+    it('waits on setup\'s lock at most 2 seconds, answers busy, and the next call sets up', async () => {
+      const fresh = freshSchema('setup_lock');
+      const holder = await clientOf();
+      await holder.query(`select pg_advisory_lock(hashtext($1))`, [`lf-module-state:"${fresh}"`]);
+      const store = storeOver(poolOf(), fresh);
+      const at = { tenant: tenantOf(), stateId: 's', module: MODULE };
+      const { answer, ms } = await elapsed(() => write(store, at, { key: 'k', value: '1' }));
+      await holder.query(`select pg_advisory_unlock(hashtext($1))`, [`lf-module-state:"${fresh}"`]);
+      // eslint-disable-next-line no-console
+      console.log(`module state on Postgres: a first call whose setup waited on a held lock was answered after ${ms} ms`);
+      expect(answer).toEqual(new StateRefusal(STORE_BUSY));
+      expect(ms).toBeGreaterThanOrEqual(1900);
+      expect(ms).toBeLessThan(5000);
+      expect(await write(store, at, { key: 'k', value: '1' })).toEqual({ kind: 'written' });
+    }, 30_000);
+  });
+
+  describe("the attack's wrong stores, each the kit's own with one change to its write", () => {
+    /** The write procedure as setup makes it, `{schema}` unfilled. */
+    const writeProcedure = (): string => {
+      const setup = POSTGRES_STATEMENTS.setup;
+      const from = setup.indexOf('    create procedure {schema}.write_v1(');
+      const to = setup.indexOf('$write$;', from) + '$write$;'.length;
+      return setup.slice(from, to).replace('create procedure', 'create or replace procedure');
+    };
+    const changed = (text: string, from: string, to: string): string => {
+      if (!text.includes(from)) throw new Error(`the write procedure no longer holds ${JSON.stringify(from)}`);
+      return text.replaceAll(from, to);
+    };
+
+    it.each<[string, (body: string) => string, string]>([
+      [
+        'a conditional write is held to no limit',
+        (body) => changed(changed(body, 'if would_keys > p_state_keys or would_bytes > p_state_bytes then', 'if not p_conditional and (would_keys > p_state_keys or would_bytes > p_state_bytes) then'), 'if grown > 0 then', 'if grown > 0 and not p_conditional then'),
+        'a conditional write is held to every limit a plain write is',
+      ],
+      ['the totals are checked for a new key only', (body) => changed(body, 'if grown > 0 then', 'if grown > 0 and held is null then'), 'a replacement that grows is held to the module and tenant totals'],
+      [
+        "both sums leave out the state's own row",
+        (body) => changed(changed(body, 'where u.tenant = p_tenant and u.module = p_module;', 'where u.tenant = p_tenant and u.module = p_module and u.state_id <> p_state_id;'), 'where u.tenant = p_tenant;', 'where u.tenant = p_tenant and not (u.state_id = p_state_id and u.module = p_module);'),
+        "a state's own bytes count toward the totals it is written under",
+      ],
+      [
+        "a removal's delete omits the tenant",
+        (body) => changed(body, 'delete from {schema}.module_state s\n          where s.tenant = p_tenant and s.state_id = p_state_id', 'delete from {schema}.module_state s\n          where s.state_id = p_state_id'),
+        'equal state ids and modules in two tenants stay apart',
+      ],
+      ['the module sum spans every tenant', (body) => changed(body, 'where u.tenant = p_tenant and u.module = p_module;', 'where u.module = p_module;'), "a module's bytes are summed across its states, a tenant's across its modules, in that tenant only"],
+      [
+        'the key read inside a write omits the tenant',
+        (body) => changed(body, 'into held from {schema}.module_state s\n        where s.tenant = p_tenant and s.state_id', 'into held from {schema}.module_state s\n        where s.state_id'),
+        'equal state ids and modules in two tenants stay apart',
+      ],
+    ])('fails the check where %s, naming the property', async (_wrong, change, property) => {
+      const fresh = freshSchema('wrong');
+      await write(storeOver(admin, fresh), { tenant: tenantOf(), stateId: 's', module: MODULE }, { key: 'k', value: '1' });
+      await admin.query(change(writeProcedure()).replaceAll('{schema}', `"${fresh}"`));
+      const pools = [boundedPool(), boundedPool()];
+      let opened = 0;
+      const found = await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2], fresh), rounds: 2 });
+      expect(found.filter((line) => line.startsWith(`${property}:`)).length).toBeGreaterThan(0);
+    }, 120_000);
+  });
+
   it('works the same on connections whose default isolation is serializable', async () => {
-    const pools = [poolOf({ options: '-c default_transaction_isolation=serializable' }), poolOf({ options: '-c default_transaction_isolation=serializable' })];
+    const pools = [boundedPool({ options: '-c default_transaction_isolation=serializable' }), boundedPool({ options: '-c default_transaction_isolation=serializable' })];
     let opened = 0;
     expect(await checkModuleStateStore({ open: () => storeOver(pools[opened++ % 2]), rounds: 10 })).toEqual([]);
   }, 120_000);
@@ -303,14 +484,20 @@ described('module state on Postgres', () => {
       await second.query('begin');
       await second.query(`update ${schema}.module_state_usage set keys = keys + 1, bytes = bytes + 3 where tenant = $1 and module = $2`, [tenant, late.module]);
       await second.query(`insert into ${schema}.module_state (tenant, state_id, module, key, value, place) values ($1, 's', $2, 'k2', '1', 2)`, [tenant, late.module]);
+      const secondPid = (await second.query('select pg_backend_pid() pid')).rows[0].pid;
+      let settled = false;
+      const finished = Promise.resolve(deleted).finally(() => {
+        settled = true;
+      });
       await holder.query('commit');
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      // The delete either ends without touching the late state, or waits on the second writer's rows.
+      await until('the delete ended or waited on the second writer', async () => settled || (await admin.query(`select $1::int = any(pg_blocking_pids(pid)) blocked from pg_stat_activity where query like $2 and pid <> pg_backend_pid()`, [secondPid, `%${waitsIn}%`])).rows.some((row) => row.blocked === true));
       await second.query('commit');
-      await deleted;
+      await finished;
       return (await mismatches()).filter((row) => Reflect.get(Object(row), 'tenant') === tenant);
     };
 
-    const restricted = (tenant: string) => storeOver(admin).deleteState({ tenant, stateId: 's' });
+    const restricted = (tenant: string) => storeOver(admin).deleteState({ tenant, stateId: 's', ended: notEnded });
     const drawn = (tenant: string) => admin.query(`call ${unrestricted}($1, 's')`, [tenant]);
     const left = await run(restricted, 'delete_state_v1');
     const broken = await run(drawn, 'delete_state_unrestricted');

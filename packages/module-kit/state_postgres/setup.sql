@@ -1,5 +1,8 @@
 do $setup$
 begin
+  -- Every lock setup waits on, the advisory lock among them, is given up after
+  -- 2 seconds (55P03): a module's call waits on setup, and holds its turn meanwhile.
+  perform set_config('lock_timeout', '2s', true);
   -- Processes that start at once take turns here; each makes only what is still missing.
   perform pg_advisory_xact_lock(hashtext('lf-module-state:{schema}'));
   -- A size is the UTF-8 bytes of a key and its value (octet_length), as listen-fire counts it.
@@ -16,6 +19,11 @@ begin
     place bigint not null,
     primary key (tenant, state_id, module, key)
   );
+  -- A table of this name made by something else would read ready by its name alone.
+  if (select count(*) from pg_attribute a where a.attrelid = to_regclass('{schema}.module_state') and a.attnum > 0 and not a.attisdropped
+    and (a.attname::text, format_type(a.atttypid, a.atttypmod)) in (('tenant', 'text'), ('state_id', 'text'), ('module', 'text'), ('key', 'text'), ('value', 'text'), ('place', 'bigint'))) <> 6 then
+    raise exception using errcode = 'LFS01', message = 'module state cannot use the table {schema}.module_state: it lacks the columns module state keeps; drop it, or give postgresModuleState another schema';
+  end if;
   -- Only when missing: CREATE INDEX takes a lock on its table even when the
   -- index is there, and a setup running beside writes would deadlock them.
   if to_regclass('{schema}.module_state_place_idx') is null then
@@ -30,6 +38,10 @@ begin
     next_place bigint not null,
     primary key (tenant, state_id, module)
   );
+  if (select count(*) from pg_attribute a where a.attrelid = to_regclass('{schema}.module_state_usage') and a.attnum > 0 and not a.attisdropped
+    and (a.attname::text, format_type(a.atttypid, a.atttypmod)) in (('tenant', 'text'), ('state_id', 'text'), ('module', 'text'), ('keys', 'bigint'), ('bytes', 'bigint'), ('next_place', 'bigint'))) <> 6 then
+    raise exception using errcode = 'LFS01', message = 'module state cannot use the table {schema}.module_state_usage: it lacks the columns module state keeps; drop it, or give postgresModuleState another schema';
+  end if;
   if to_regclass('{schema}.module_state_usage_module_idx') is null then
     create index module_state_usage_module_idx on {schema}.module_state_usage (tenant, module);
   end if;
