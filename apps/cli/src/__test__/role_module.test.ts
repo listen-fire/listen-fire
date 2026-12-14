@@ -251,6 +251,8 @@ test('modules show of an installed limiter says the role it fills, where it conn
     assert.match(before.out, /^fills the limiter role$/m);
     assert.match(before.out, /^connects to: the addresses in its setting target$/m);
     assert.match(before.out, /^set up: no: listen-fire connect limiter=@acme\/probe$/m);
+    // An address setting is listed as a secret whatever the module declares.
+    assert.match(before.out, /^settings: target \(secret, optional\)$/m);
     assert.ok(!before.out.includes('This release of listen-fire') && !before.out.includes('does not work with'), before.out);
 
     const value = 'tcp://probe-user:made-up-password@127.0.0.1:9';
@@ -268,6 +270,9 @@ test('modules show of an installed limiter says the role it fills, where it conn
     assert.equal(shown.connects, true);
     assert.deepEqual(shown.addressSettings, ['target']);
     assert.equal(shown.setUp, true);
+    assert.deepEqual(shown.settings, [{ name: 'target', secret: true, optional: true }]);
+    assert.equal(shown.install, 'limiter_probe');
+    assert.equal(shown.runs, true);
     assert.ok(!json.out.includes('made-up-password'), json.out);
 
     // The probe connects to the listener while its manifest is read: show must lend it nothing.
@@ -279,6 +284,34 @@ test('modules show of an installed limiter says the role it fills, where it conn
   } finally {
     await echo.close();
   }
+});
+
+test('modules show of an installed limiter whose module does not answer its manifest still says what the lock holds, naming why', async () => {
+  const at = await probeProject({ target: 'tcp://127.0.0.1:9' });
+  // The probe's manifest then names the slot models, so the answer is refused.
+  appendFileSync(join(at.dir, '.lf/secrets.yaml'), '  slot: models\n');
+  const text = await at.run('modules', 'show', WRITTEN);
+  assert.equal(text.code, 0, text.out);
+  assert.match(text.out, /^limiter=@acme\/probe \(limiter role module\)$/m);
+  assert.match(text.out, /^version 1\.0\.0, from /m);
+  assert.match(text.out, /^reaches: nothing$/m);
+  assert.match(text.out, /^fills the limiter role$/m);
+  assert.match(text.out, /^settings: the module did not answer its manifest: .+$/m, text.out);
+  assert.match(text.out, /^set up: yes \(limiter_probe\)$/m);
+  assert.ok(!text.out.includes('tcp://127.0.0.1:9') && !text.out.includes('target ('), text.out);
+  const json = await at.run('modules', 'show', WRITTEN, '--json');
+  assert.equal(json.code, 0, json.out);
+  const shown = JSON.parse(json.out);
+  assert.equal(shown.role, 'limiter');
+  assert.equal(shown.version, '1.0.0');
+  assert.equal(shown.runs, true);
+  assert.equal(shown.connects, true);
+  assert.equal(shown.setUp, true);
+  assert.equal(shown.install, 'limiter_probe');
+  assert.equal(typeof shown.manifest_error, 'string');
+  assert.ok(shown.manifest_error.length > 0);
+  assert.equal(shown.settings, undefined);
+  assert.ok(text.out.includes(shown.manifest_error), 'text and JSON carry the same reason');
 });
 
 test('credential add of an installed limiter says it takes no user credential and connect sets it up', async () => {

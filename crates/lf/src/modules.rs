@@ -280,7 +280,8 @@ enum RoleStanding {
 struct Declares {
     /// Its file imports the lent connection (its lock entry declares `connect`).
     connects: bool,
-    settings: Vec<crate::core::Setting>,
+    /// What the module declared, or why it did not answer its manifest (as `shown`).
+    settings: Result<Vec<crate::core::Setting>, String>,
     /// The secrets entry that holds its settings.
     set_up: Option<String>,
 }
@@ -288,10 +289,8 @@ struct Declares {
 impl Declares {
     /// The settings whose addresses it may connect to: none when it does not connect.
     fn address_settings(&self) -> Vec<&str> {
-        if !self.connects {
-            return Vec::new();
-        }
-        self.settings.iter().filter(|setting| setting.address.is_some()).map(|setting| setting.name.as_ref()).collect()
+        let (true, Ok(settings)) = (self.connects, &self.settings) else { return Vec::new() };
+        settings.iter().filter(|setting| setting.address.is_some()).map(|setting| setting.name.as_ref()).collect()
     }
 }
 
@@ -318,7 +317,7 @@ fn declared_by(project: &Project, held: &crate::installed::Installed, role: crat
     let credentials = secrets.credentials();
     let settings = crate::core::settings_of(credentials, &module)?;
     let installed = crate::core::InstalledRole { module: held.module.clone(), installed: held.clone() };
-    let declared = crate::core::reach_installed(&installed, &settings, crate::core::Lends::Nothing)?.declared_settings()?;
+    let declared = crate::core::reach_installed(&installed, &settings, crate::core::Lends::Nothing).and_then(|reached| reached.declared_settings()).map_err(|why| crate::installed::shown(&why));
     let set_up = crate::secrets::install_of(credentials, &held.module.written()).map(|entry| entry.name.clone());
     Ok(Declares { connects, settings: declared, set_up })
 }
@@ -330,13 +329,17 @@ impl RoleModule {
         let text = match &self.standing {
             RoleStanding::NotRun(note) => format!("{head}\n\n{note}"),
             RoleStanding::Runs(declares) => {
-                let connects = match declares.address_settings().as_slice() {
-                    [] => "nothing".to_string(),
-                    [one] => format!("the addresses in its setting {one}"),
-                    several => format!("the addresses in its settings {}", several.join(", ")),
+                let connects = match (&declares.settings, declares.address_settings().as_slice()) {
+                    (Err(_), _) if declares.connects => "its lock entry says it may open connections; which settings give the addresses is not known without its manifest".to_string(),
+                    (_, []) => "nothing".to_string(),
+                    (_, [one]) => format!("the addresses in its setting {one}"),
+                    (_, several) => format!("the addresses in its settings {}", several.join(", ")),
                 };
-                let settings: Vec<String> = declares.settings.iter().map(setting_named).collect();
-                let settings = if settings.is_empty() { "none".to_string() } else { settings.join(", ") };
+                let settings = match &declares.settings {
+                    Ok(declared) if declared.is_empty() => "none".to_string(),
+                    Ok(declared) => declared.iter().map(setting_named).collect::<Vec<_>>().join(", "),
+                    Err(why) => format!("the module did not answer its manifest: {why}"),
+                };
                 let set_up = match &declares.set_up {
                     Some(entry) => format!("yes ({entry})"),
                     None => format!("no: listen-fire connect {}", self.written),
@@ -362,13 +365,20 @@ impl RoleModule {
                 facts.insert("note".into(), Js::str(note));
             }
             RoleStanding::Runs(declares) => {
-                let settings = declares.settings.iter().map(|setting| {
-                    Js::Obj(obj! { "name" => Js::str(setting.name.as_ref()), "secret" => Js::Bool(is_secret(setting)), "optional" => Js::Bool(setting.optional) })
-                });
                 facts.insert("runs".into(), Js::Bool(true));
                 facts.insert("connects".into(), Js::Bool(declares.connects));
-                facts.insert("addressSettings".into(), Js::strings(&declares.address_settings()));
-                facts.insert("settings".into(), Js::Arr(settings.collect()));
+                match &declares.settings {
+                    Ok(declared) => {
+                        let settings = declared.iter().map(|setting| {
+                            Js::Obj(obj! { "name" => Js::str(setting.name.as_ref()), "secret" => Js::Bool(is_secret(setting)), "optional" => Js::Bool(setting.optional) })
+                        });
+                        facts.insert("addressSettings".into(), Js::strings(&declares.address_settings()));
+                        facts.insert("settings".into(), Js::Arr(settings.collect()));
+                    }
+                    Err(why) => {
+                        facts.insert("manifest_error".into(), Js::str(why));
+                    }
+                }
                 facts.insert("setUp".into(), Js::Bool(declares.set_up.is_some()));
                 facts.insert("install".into(), declares.set_up.as_ref().map_or(Js::Null, Js::str));
             }

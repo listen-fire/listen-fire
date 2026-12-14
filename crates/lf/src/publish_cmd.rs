@@ -226,9 +226,14 @@ fn role_loading(slot: Slot, limit: Duration) -> Loading {
 /// as an installed one is asked (a slot request through its `handle`). Its answer is checked by
 /// `Stated::of_role_answer`. Needs a tokio `LocalSet`, as `manifest_answer_of` does.
 async fn role_manifest_answer_within(starting: Starting<'_>, slot: Slot, limit: Duration) -> Result<Js, ManifestFault> {
+    role_manifest_answer_given(starting, slot, &crate::json::Obj::new(), limit).await
+}
+
+/// `role_manifest_answer_within` under settings: publish sends none, a test sends the ones that make a module reach for a connection.
+async fn role_manifest_answer_given(starting: Starting<'_>, slot: Slot, settings: &crate::json::Obj, limit: Duration) -> Result<Js, ManifestFault> {
     let Starting { module, bytes } = starting;
     let component = ComponentModule::load_bytes(bytes, role_loading(slot, limit)).map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
-    let asked = crate::slot_client::request_body("manifest", crate::json::Obj::new(), &crate::json::Obj::new());
+    let asked = crate::slot_client::request_body("manifest", crate::json::Obj::new(), settings);
     let answer = within(limit, component.call_role(asked.as_bytes())).await?.map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
     crate::slot_client::answered(&module.written(), &answer).map_err(|error| match error.code.as_str() {
         // listen-fire's own sentence, which quotes the module only through `shown`.
@@ -972,13 +977,18 @@ mod tests {
     #[test]
     fn a_role_modules_manifest_read_lends_it_no_connection() {
         let (module, bytes) = probe();
-        // The probe connects while its manifest is read when its settings say so; publish sends none, so it is asked by hand.
-        let component = ComponentModule::load_bytes(&bytes, role_loading(Slot::Limiter, MANIFEST_CALL_LIMIT)).unwrap();
-        let settings: crate::json::Obj = [("manifest_connects".to_string(), Js::str("127.0.0.1:9"))].into_iter().collect();
-        let asked = crate::slot_client::request_body("manifest", crate::json::Obj::new(), &settings);
-        let answer = block_on(component.call_role(asked.as_bytes())).unwrap();
-        let refused = crate::slot_client::answered(&module.written(), &answer).unwrap_err();
-        assert!(refused.message.contains("this command lends no connections"), "{refused:?}");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let at = listener.local_addr().unwrap();
+        // The probe connects while its manifest is read when its settings say so; the read publish makes is lent none.
+        let settings: crate::json::Obj = [("manifest_connects".to_string(), Js::str(&at.to_string()))].into_iter().collect();
+        let fault = block_on(role_manifest_answer_given(Starting { module: &module, bytes: &bytes }, Slot::Limiter, &settings, MANIFEST_CALL_LIMIT)).unwrap_err();
+        let text = match fault {
+            ManifestFault::Ours(text) | ManifestFault::ModuleSaid(text) => text,
+        };
+        assert!(text.contains("this command lends no connections"), "{text}");
+        let seen = listener.accept().map(|_| ()).unwrap_err();
+        assert_eq!(seen.kind(), std::io::ErrorKind::WouldBlock, "the listener saw a connection");
     }
 
     /// The clock starts paused, so a limit of zero has run out the moment its timer is set; the
