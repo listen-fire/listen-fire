@@ -1,0 +1,37 @@
+# models=@lf/anthropic
+
+The models role answered by Anthropic's Messages API, as a TypeScript module that the module kit builds into a WebAssembly component. It does what listen-fire's built in Anthropic client does (`crates/lf/src/anthropic.rs`), over the component's `fetch`.
+
+- It exports `lf:module/models@0.1.0` and answers `models.call` and `models.prices` ([the models slot's methods](../../docs/contracts/models-slot.md)).
+- One streamed request per turn, read whole and reassembled from its events.
+- A reply cut off at `maxTokens` is continued where it stopped, up to `maxContinuations` times. Still cut off after that, the answer says `truncated: true` and how many continuations it made.
+- A reply that spent the whole ceiling thinking is asked again one effort lower, once, and the answer says so (`effortSteppedDown`).
+- A failed request is retried with the attempts and delays of `modules/anthropic/behaviour.json`. A 429 waits the provider's `Retry-After` (else the file's rate limit wait).
+- Each answer carries its usage and its cost, priced from `modules/anthropic/prices.json`, the table the built in client bills from. `models.prices` publishes that table for every model name a call may write.
+- The prompt's blocks are sent with their cache marks.
+
+## Settings
+
+- `api_key` (secret): the Anthropic API key.
+
+The module reaches `api.anthropic.com`, or the base URL the host lends it.
+
+## Limits
+
+The manifest declares at most 8 requests at once for each key. The module keeps no count itself; the host is to keep the declared limit around each call.
+
+## What it does not do yet
+
+- It is not the models role's default: the built in client still is.
+- listen-fire does not yet run it for the models role. That path is later work.
+- It does not read the provider's rate limit headers.
+- A run's budget is checked by the host before the call, not between the turns of one call.
+
+## Building and testing
+
+```
+node role-modules/models-anthropic/build.mjs
+pnpm --filter @lf/models-anthropic-module test
+```
+
+The build writes `models-anthropic.wasm` beside this file. The tests run against a fake Messages API on this machine; no test calls Anthropic. `crates/module-component/tests/models_anthropic.rs` loads the built component with the module runtime's own loader.
