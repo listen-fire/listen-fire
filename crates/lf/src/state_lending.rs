@@ -204,7 +204,7 @@ fn lending_from(lending_for: LendingFor<'_>, installed: Option<Installed>) -> Le
 mod tests {
     use std::sync::Arc;
 
-    use module_component::{Lending, StateAccess, StateAt, StatePage, StateStore, Swap};
+    use module_component::{Lending, StateAccess, StateAt, StateError, StatePage, StateStore, Swap};
 
     use super::{CarriedCredential, Installed, LendingFor, Method, StateUse, lending, lending_from, state_use};
     use crate::credential_calls::CallOrigin;
@@ -212,19 +212,19 @@ mod tests {
     struct NoStore;
 
     impl StateStore for NoStore {
-        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, String> {
+        fn get(&self, _: &StateAt, _: &str) -> Result<Option<String>, StateError> {
             Ok(None)
         }
-        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), String> {
+        fn set(&self, _: &StateAt, _: &str, _: &str) -> Result<(), StateError> {
             Ok(())
         }
-        fn delete(&self, _: &StateAt, _: &str) -> Result<(), String> {
+        fn delete(&self, _: &StateAt, _: &str) -> Result<(), StateError> {
             Ok(())
         }
-        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, String> {
+        fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, StateError> {
             Ok(StatePage { entries: Vec::new(), next: None })
         }
-        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, String> {
+        fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, StateError> {
             Ok(false)
         }
     }

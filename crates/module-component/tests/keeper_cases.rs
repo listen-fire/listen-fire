@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use module_component::{Calling, ComponentError, ComponentModule, Lending, Loading, Reaches, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, Swap};
+use module_component::{Calling, ComponentError, ComponentModule, Lending, Loading, Reaches, StateAccess, StateAt, StateEntry, StateError, StatePage, StatePlace, StateStore, Swap};
 use serde_json::{Value, json};
 
 fn keeper_wasm() -> PathBuf {
@@ -30,11 +30,11 @@ struct Memory {
 }
 
 impl StateStore for Memory {
-    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, String> {
+    fn get(&self, at: &StateAt, key: &str) -> Result<Option<String>, StateError> {
         Ok(self.kept.lock().unwrap().get(&(at.clone(), key.to_owned())).map(|(_, value)| value.clone()))
     }
 
-    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), String> {
+    fn set(&self, at: &StateAt, key: &str, value: &str) -> Result<(), StateError> {
         let place = {
             let mut places = self.places.lock().unwrap();
             *places += 1;
@@ -46,13 +46,13 @@ impl StateStore for Memory {
         Ok(())
     }
 
-    fn delete(&self, at: &StateAt, key: &str) -> Result<(), String> {
+    fn delete(&self, at: &StateAt, key: &str) -> Result<(), StateError> {
         self.kept.lock().unwrap().remove(&(at.clone(), key.to_owned()));
         Ok(())
     }
 
-    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, String> {
-        let after: Option<u64> = after.map(|after| after.parse().map_err(|_| format!("{after:?} is not a cursor"))).transpose()?;
+    fn entries(&self, at: &StateAt, prefix: &str, after: Option<&str>) -> Result<StatePage, StateError> {
+        let after: Option<u64> = after.map(|after| after.parse().map_err(|_| StateError::Refused(format!("{after:?} is not a cursor")))).transpose()?;
         let kept = self.kept.lock().unwrap();
         let mut found: Vec<_> = kept
             .iter()
@@ -63,7 +63,7 @@ impl StateStore for Memory {
         Ok(StatePage { entries: found.into_iter().map(|(_, entry)| entry).collect(), next: None })
     }
 
-    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String> {
+    fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, StateError> {
         let present = self.get(at, change.key)?;
         let found = match (present.as_deref(), change.expected) {
             (None, None) => true,
