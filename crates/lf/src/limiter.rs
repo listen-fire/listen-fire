@@ -367,11 +367,21 @@ const BUDGET_FAMILIES: [(&str, &str); 4] = [
 /// hostile or absurd value can hold neither a caller nor its fleet for long.
 pub const MOST_WAIT_MS: i64 = 120_000;
 
+/// The shortest such wait, `vendorWaitMs`'s too, so an asked wait of nothing does not spin.
+/// Both bounds are in engine-contracts' vendor-wait.json, which both languages' tests read.
+pub const LEAST_WAIT_MS: i64 = 1_000;
+
+/// A wait of `ms` named by a vendor or a module, held to `LEAST_WAIT_MS` and `MOST_WAIT_MS`.
+pub fn held_wait_ms(ms: f64) -> i64 {
+    // Clamped first, so the cast is exact.
+    ms.round().clamp(LEAST_WAIT_MS as f64, MOST_WAIT_MS as f64) as i64
+}
+
 /// The instant a wait of `wait_ms`, named by a vendor or a module, ends from
-/// `now_ms`, a wait past `MOST_WAIT_MS` taken as that: every such wait enters
-/// listen-fire here.
+/// `now_ms`, the wait held to its bounds (`held_wait_ms`): every such wait
+/// enters listen-fire here.
 pub fn wait_ends(now_ms: i64, wait_ms: u64) -> i64 {
-    now_ms.saturating_add(i64::try_from(wait_ms).map_or(MOST_WAIT_MS, |ms| ms.min(MOST_WAIT_MS)))
+    now_ms.saturating_add(held_wait_ms(wait_ms as f64))
 }
 
 /// OpenAI's reset form: a Go-style duration, `"1s"`, `"6m0s"`, `"20ms"`.
@@ -412,7 +422,9 @@ pub fn vendor_budget(header: &dyn Fn(&str) -> Option<String>, now_ms: i64) -> Op
         .iter()
         .filter_map(|(remaining, reset)| {
             let remaining = header(remaining)?.trim().parse::<u64>().ok()?;
-            let reset_at_ms = wait_ends(now_ms, u64::try_from(reset_instant(&header(reset)?, now_ms)?.saturating_sub(now_ms)).unwrap_or(0));
+            // A reset is when a budget refills, not a wait asked for: held to the most only, as `vendorBudget` holds it.
+            let reset_after_ms = reset_instant(&header(reset)?, now_ms)?.saturating_sub(now_ms).clamp(0, MOST_WAIT_MS);
+            let reset_at_ms = now_ms.saturating_add(reset_after_ms);
             Some(VendorBudget { remaining, reset_at_ms })
         })
         .collect();
@@ -835,6 +847,21 @@ mod tests {
         assert_eq!(wait_ends(NOW, 120_001), NOW + 120_000);
         assert_eq!(wait_ends(NOW, u64::MAX), NOW + 120_000);
         assert_eq!(wait_ends(i64::MAX - 1, 5_000), i64::MAX);
+    }
+
+    /// One rule for a wait a vendor or a module names, in both languages: under the least it is the
+    /// least, over the most it is the most (vendor-wait.json, which the engine's tests read too).
+    #[test]
+    fn a_wait_a_vendor_or_a_module_names_is_held_to_the_bounds_both_languages_read() {
+        let bounds = Js::parse(include_bytes!("../../../packages/engine-contracts/conformance/vendor-wait.json")).unwrap();
+        let bound = |name: &str| match bounds.get(name) {
+            Some(Js::Num(ms)) => ms.as_i64().unwrap(),
+            other => panic!("{name}: {other:?}"),
+        };
+        let (least, most) = (bound("leastMs"), bound("mostMs"));
+        assert_eq!((LEAST_WAIT_MS, MOST_WAIT_MS), (least, most));
+        assert_eq!(wait_ends(NOW, 1), NOW + least, "the door's least, as the kit's");
+        assert_eq!(wait_ends(NOW, u64::MAX), NOW + most);
     }
 
     #[test]

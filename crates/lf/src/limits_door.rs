@@ -166,7 +166,7 @@ pub async fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) 
             }
         }
         Some("throttle") => {
-            // Above 120 s is taken as 120 s (`wait_ends`), as the module kit's `vendorWaitMs` takes it.
+            // Under 1 s is taken as 1 s, above 120 s as 120 s (`wait_ends`), as the module kit's `vendorWaitMs` takes it.
             let Some(after) = body.get("retryAfterMs").and_then(|n| if let Js::Num(n) = n { n.as_u64().filter(|ms| *ms >= 1) } else { None }) else {
                 return bad("throttle: expected `retryAfterMs`, a whole number of milliseconds from 1");
             };
@@ -275,10 +275,10 @@ mod tests {
             let held = *holds_sent(&asked).last().expect("a throttle reached the module");
             assert!((120_000 - (now_ms() - from)..=120_000).contains(&held), "{wait} held {held} ms");
         }
-        let before = holds_sent(&asked).len();
+        let from = now_ms();
         assert_eq!(ask(&bearer, r#"{"op":"throttle","retryAfterMs":1}"#).0, 200);
-        // A hold of 1 ms may have ended before it is sent, and one that has is not sent.
-        assert!(holds_sent(&asked)[before..].iter().all(|held| *held <= 1), "a wait within the bound is kept as named");
+        let held = *holds_sent(&asked).last().unwrap();
+        assert!((1_000 - (now_ms() - from)..=1_000).contains(&held), "a wait under 1 s is held for 1 s: {held} ms");
         for refused in ["0", "-5", "1.5", "1e300", "\"5\"", "null"] {
             let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{refused}}}"#));
             assert_eq!((answer.0, answer.1.get("error").and_then(Js::as_str)), (400, Some("bad_request")), "{refused}");

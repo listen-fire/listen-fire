@@ -116,8 +116,8 @@ impl RequestError {
 }
 
 /// A `Retry-After` value (whole seconds, or an HTTP date) as the wait it asks
-/// for from `now_ms`, clamped to [1s, 120s] as the TypeScript client's
-/// `vendorWaitMs` clamps it, so an absurd value neither spins nor stalls.
+/// for from `now_ms`, held to the bounds every wait a vendor names is
+/// (`crate::limiter::held_wait_ms`), so an absurd value neither spins nor stalls.
 fn vendor_wait(value: &str, now_ms: i64) -> Option<Duration> {
     static HTTP_DATE: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
     let value = value.trim();
@@ -125,7 +125,7 @@ fn vendor_wait(value: &str, now_ms: i64) -> Option<Duration> {
         Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => seconds * 1000.0,
         _ => (HTTP_DATE.parse_timestamp(value).ok()?.as_millisecond() - now_ms) as f64,
     };
-    Some(Duration::from_millis(ms.round().clamp(1_000.0, 120_000.0) as u64))
+    Some(Duration::from_millis(crate::limiter::held_wait_ms(ms).unsigned_abs()))
 }
 
 /// A user turn block: `cache_control` makes the end of it a cache breakpoint.

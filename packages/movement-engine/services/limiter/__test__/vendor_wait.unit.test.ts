@@ -1,11 +1,22 @@
 // A vendor's rate-limit wait (`vendorWaitMs`, one parser for every caller)
 // and the throttle it becomes on the caller's key (`throttleAfter`).
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { MemoryLimiter, budgetAfter, limitRequest, throttleAfter, vendorBudget, vendorWaitMs } from '../../../public/limiter';
+
+// The two bounds listen-fire's host holds a wait to as well (its `vendor_wait_ms`), read by both languages' tests.
+const BOUNDS: { leastMs: number; mostMs: number } = JSON.parse(readFileSync(join(__dirname, '../../../../engine-contracts/conformance/vendor-wait.json'), 'utf8'));
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
 
 describe('vendorWaitMs', () => {
+  it('holds a wait to the bounds the host holds it to', () => {
+    expect(vendorWaitMs({ headers: { 'retry-after': '0' } })).toBe(BOUNDS.leastMs);
+    expect(vendorWaitMs({ headers: { 'retry-after': '100000' } })).toBe(BOUNDS.mostMs);
+  });
+
   it('reads Retry-After seconds from a plain header object', () => {
     expect(vendorWaitMs({ headers: { 'retry-after': '7' } })).toBe(7000);
   });

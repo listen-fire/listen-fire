@@ -80,7 +80,7 @@ No method waits. A refusal says how long until it is worth asking again; the hos
 - **`concurrent`**: at most that many permits held at once in the bucket.
 - **`key`** (the request's own) is who the call is made as: where a provider's throttle lands.
 - **`holdMs`**: a permit never released lapses after this long, so a crashed host frees its places.
-- **`throttle`**: the provider asked for no call on `key` for `forMs` milliseconds, a whole number from 1 to 9007199254740991. A host sends at most 120 s for a wait a vendor or a module named (`vendorWaitMs`, and listen-fire's `wait_ends`), and sends nothing for a hold that has already ended. The limiter holds the key until its own now plus `forMs` (`until` below).
+- **`throttle`**: the provider asked for no call on `key` for `forMs` milliseconds, a whole number from 1 to 9007199254740991. A host sends from 1 s to 120 s for a wait a vendor or a module named (`vendorWaitMs`, and listen-fire's `wait_ends`; the two bounds are in [`vendor-wait.json`](../../packages/engine-contracts/conformance/vendor-wait.json)), and sends nothing for a hold that has already ended. The limiter holds the key until its own now plus `forMs` (`until` below).
   - **What it does.** Every `acquire` naming `key` is refused until then.
   - **How a vendor's wait reaches the limiter.** A caller that meets a 429 throttles its own key for the wait the vendor asked, and releases its permit rather than sleeping on it. The waiting is the host's, as for any refusal.
   - **Where the wait is read from.** The vendor's `Retry-After` (seconds or an HTTP date) or Google's `RetryInfo`, which `vendorWaitMs` in `@listen-fire/engine/public/limiter` reads, clamped to 1 to 120 s. Else the caller's own default (`throttleAfter`).
