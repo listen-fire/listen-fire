@@ -1,5 +1,24 @@
 # @listen-fire/affinity
 
+## 0.15.0
+
+### Minor Changes
+
+- 923f115: Breaking, released with listen-fire 0.18: the module asks no model. It finds a company by its domain, then by its exact name in the workspace, and a person by an email they hold, then by their exact first and last name. Anything else creates a new record, so a near name such as "Acme Ltd" next to "Acme Limited" makes a second company. A name is searched as written. `Full name` is read only: a program reads it and filters by it, and a write names `First name` and `Last name`, in a set and in a match. A location field takes a record of `street_address`, `city`, `state`, `country` and `continent`, and text is refused before anything is written. The module no longer takes `ctx.models` and no longer depends on `@listen-fire/anthropic`.
+
+### Patch Changes
+
+- f8e6e25: Affinity's handbook section cleans a name with extraction before a write, reading the answer with `?.` and `??`, which only a 0.16.5 core reads. The core peer floor is now 0.16.5.
+- dde1d33: A walk from a system's root whose filter listen-fire applies itself reads the whole collection on every run. The check warns on one (`MOV_HOP_FILTER_ENGINE`) where the module says the collection holds 10,000 records or more, or does not say how many, for every module, including one that declares no abilities. A module says it with `expectedRecords` on the collection's entry point, and a rough order of magnitude is enough; the catalog snapshot carries it on the collection and stays at contract version 3. Slack states about 1,000 channels and 1,000 users, so a walk over either is not warned. Affinity states 100,000 organizations and 100,000 persons, so a walk over either is. Affinity's opportunities, reminders and list entries, and Airtable's bases and tables, are stated small; an Airtable table's rows state no size. The handbook's traversal chapter says when the check warns.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.14.3
 
 ### Patch Changes

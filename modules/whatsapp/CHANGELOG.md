@@ -1,5 +1,19 @@
 # @listen-fire/whatsapp
 
+## 0.14.2
+
+### Patch Changes
+
+- 1fe4c38: The handbook, the Telegram chapter and the WhatsApp chapter no longer teach `@lf/forms`, which is removed in listen-fire 0.18. A link a person opens to answer is a page served by a module of your own. The `Reply Markup` field of a Telegram message and the `Interactive` field of a WhatsApp message no longer say to open a form from a button.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.14.1
 
 ### Patch Changes

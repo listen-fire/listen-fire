@@ -1,5 +1,47 @@
 # @listen-fire/fake-channels
 
+## 0.13.5
+
+### Patch Changes
+
+- b48ee53: Google Sheets is now part of the Google Drive module. One connection to `google_drive` reads and creates Drive folders and files, and reads and writes the spreadsheets granted to it. Released with listen-fire 0.18, which removes `@lf/google-sheets`.
+  
+  - Every record type, edge, field and argument keeps its name: `Folder` and `File` from Drive; `Spreadsheet`, `Cell`, `Named cell`, and each spreadsheet's tables, tabs and named cells from Sheets. The `spreadsheet:` argument stays.
+  - An instance given `spreadsheet:` stands at that spreadsheet and offers only its tables, tabs and cells, as the Sheets module did. Without it, the root has Drive's `Folders` and `Files` and Sheets' `Spreadsheet`.
+  - Both halves read one list of granted items. Drive reads every item; Sheets reads the spreadsheets.
+  - The module no longer uses `googleapis` or `exponential-backoff`. Both halves send plain requests through the host's fetch. An id in a request path is encoded, and an id or a name inside a Drive query has its quotes and backslashes escaped.
+  - A base URL override (the dev loop's fake) now names one root for Drive and for Sheets. The fake serves Sheets at its root as well as under `/sheets`.
+  
+  Retries now follow module-kit's `retryingFetch`. What changed for Sheets, against its old loop:
+  
+  - A request is tried 4 times in all, not 5.
+  - The waits between tries are at most 0.5, 1 and 2 seconds, where they were at most 0.5, 1.5, 4.5 and 13.5 seconds. All the waiting on one request adds up to at most 20 seconds.
+  - A 429 or a 503 now waits the `Retry-After` Google states. A wait that does not fit in what is left of the 20 seconds fails the call at once.
+  - A 501 is no longer tried again.
+  - A write is tried again only after a 429, or when the connection was never made. A write answered with a server error, or whose connection was lost after it was sent, now fails, saying it may have been applied. The old loop sent it again. This covers creating a spreadsheet, appending a row, writing a cell, naming a cell and sharing a spreadsheet.
+  - When the tries are spent, the error says the status, the tries and the wait, where it said "transient, retries exhausted".
+  
+  What changed for Drive, against `googleapis`:
+  
+  - A read (a listing, a file's fields, a download) is tried 4 times in all, as before. The waits were 0.1, 0.5 and 1.5 seconds; they are now at most 0.5, 1 and 2 seconds. A 408 is no longer tried again. A 429 or a 503 waits the `Retry-After` Google states.
+  - A write (a folder, an upload, a Doc, a copy) was never tried again. It is now tried again after a 429, or when the connection was never made.
+  - A failed request says what was asked, the status and what Google answered: `Google Drive: copying <id> failed: HTTP 404: …`.
+- 97c7547: The Slack module no longer uses `@slack/web-api`. Every Slack call is a plain form POST through the host's fetch, so a host that counts or limits requests sees them all. The calls send what the library sent: the same path, the same form body (a value that is not text, a number or a boolean as JSON, blocks included) and the same `Authorization`, `Content-Type` and `Accept` headers. A test holds the table of 18 requests recorded from the library. The `User-Agent`, `Accept-Encoding` and `Connection` headers are the host's fetch's now.
+  
+  - A refusal by Slack is a `SlackApiError` with code `slack_webapi_platform_error` and Slack's whole answer under `data`, as the library's error had. A status other than 200 and a rate limit are `SlackApiError`s too.
+  - The ordinary client waits the `Retry-After` of a 429 when it is at most 120 seconds, at most 3 times in one call, and asks again (Slack answers about 60 seconds on a read of a channel's history or a thread's replies). A longer `Retry-After`, or a fourth rate limit, fails the call at once with an error naming the method and the wait. A call's worst case is 3 waits of 120 seconds plus the retry budget below, under the 600 seconds a host gives one module call by default.
+  - A read that failed with a server error or a lost connection is tried up to 4 times in all, waiting at most 20 seconds in all; the library tried up to 10 times over about half an hour. The library also retried a status such as 403; the ordinary client does not. A write is sent again only after a 429 or when the connection was never made; one that failed any other way says it may have been applied.
+  - The bounded client a delivery's lookups use keeps its behaviour: a time limit (2 seconds), no retries unless the operator asks (then any status other than 200 or 429 is asked again, as the library did), a rate limit fails at once, a failure is kept for 5 seconds. The cache keeps its time per method and its sharing of calls in flight.
+  - A request error's text differs from the library's.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.13.4
 
 ### Patch Changes

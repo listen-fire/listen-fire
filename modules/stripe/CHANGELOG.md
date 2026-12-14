@@ -1,5 +1,19 @@
 # @listen-fire/stripe
 
+## 0.14.2
+
+### Patch Changes
+
+- 43b00b0: listen-fire now runs Stripe inside itself as a WebAssembly module, so a project that connects `@lf/stripe` no longer needs Node to run it. Your programs read and listen to Stripe exactly as before, and a webhook is still accepted only when it carries a valid signature from Stripe: one with a wrong, stale or missing signature is refused with a 401.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.14.1
 
 ### Patch Changes

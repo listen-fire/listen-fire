@@ -1,5 +1,22 @@
 # @listen-fire/embed
 
+## 0.16.0
+
+### Minor Changes
+
+- 71687b0: The embed reader reads `lf.lock` formats 1 and 2, and a module's written name, `role=@scope/name`, as a lock key and as a folder under `lf-modules/`. A manifest may hold `role`. A key under `@builtin/` is refused, and a format 1 lock with a role key is refused. `loadInstalledModules` refuses to start a module that fills a role (`MODULE_ROLE_NOT_SUPPORTED`), since this release has no contract for one. `MODULE_LOCK_VERSION` is 2, and the `module-lock` contract supports formats 1 and 2. A reader of an earlier release refuses a format 2 lock with `LOCK_FORMAT_UNKNOWN`.
+
+### Patch Changes
+
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.15.0
 
 ### Minor Changes

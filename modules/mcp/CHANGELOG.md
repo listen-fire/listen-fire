@@ -1,5 +1,18 @@
 # @listen-fire/mcp
 
+## 0.12.16
+
+### Patch Changes
+
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.12.15
 
 ### Patch Changes

@@ -1,5 +1,27 @@
 # @listen-fire/evertrace
 
+## 0.14.2
+
+### Patch Changes
+
+- dde1d33: A walk from a system's root whose filter listen-fire applies itself reads the whole collection on every run. The check warns on one (`MOV_HOP_FILTER_ENGINE`) where the module says the collection holds 10,000 records or more, or does not say how many, for every module, including one that declares no abilities. A module says it with `expectedRecords` on the collection's entry point, and a rough order of magnitude is enough; the catalog snapshot carries it on the collection and stays at contract version 3. Slack states about 1,000 channels and 1,000 users, so a walk over either is not warned. Affinity states 100,000 organizations and 100,000 persons, so a walk over either is. Affinity's opportunities, reminders and list entries, and Airtable's bases and tables, are stated small; an Airtable table's rows state no size. The handbook's traversal chapter says when the check warns.
+- 2b342c2: listen-fire now runs Evertrace inside itself as a WebAssembly module, so a project that connects `@lf/evertrace` no longer needs Node to run it. Your programs read, write and listen to Evertrace as before, with these changes:
+  
+  - A read that fails with a server error, a lost connection or "too many requests" is now asked again, up to four tries in all. A write is asked again only when Evertrace refused it as too many requests or the connection was never made; any other failure of a write stops it and says it may have been applied.
+  - After "too many requests", the wait is the number of seconds Evertrace states, in the `Retry-After` header or in the answer's `retryAfter`, and 2 seconds when it states none.
+  - All the waiting on one request adds up to at most 60 seconds. If Evertrace asks for a wait that does not fit in what is left, the call now fails at once instead of waiting.
+  - A refused API key now names the `@lf/evertrace` credential to check.
+  - A program that creates a signal is now refused when it is checked, where before it passed the check and failed when it ran. Evertrace finds signals itself, so nothing ever created one. A program can still change `Screened` or `Viewed` on a signal it holds.
+  - A write that Evertrace answers with a 408 (the request timed out) no longer says it was not applied, since Evertrace may have applied it.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.14.1
 
 ### Patch Changes

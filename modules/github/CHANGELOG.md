@@ -1,5 +1,19 @@
 # @listen-fire/github
 
+## 0.14.2
+
+### Patch Changes
+
+- 1f5c818: listen-fire now runs GitHub inside itself as a WebAssembly module, so a project that connects `@lf/github` no longer needs Node to run it. Your programs read, write and listen to GitHub exactly as before.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.14.1
 
 ### Patch Changes

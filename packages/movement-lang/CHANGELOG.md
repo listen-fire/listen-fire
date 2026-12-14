@@ -1,5 +1,22 @@
 # @listen-fire/movement-lang
 
+## 0.18.0
+
+### Minor Changes
+
+- 0.18.0, a new compatibility key. Most of its breaks are in the modules a program connects: `@lf/email` is split into `@lf/resend` and `@lf/mailgun`, `@lf/google-sheets` is part of `@lf/google-drive`, `@lf/forms` is removed, the Telegram module has no linked identities, the parts built into listen-fire are named for the role they fill (`store=@builtin/postgres`, and an old name is refused with its new one, `BUILTIN_NAME_RETIRED`), the Slack module's environment variables are settings, and the Affinity module asks no model and its `Full name` is read only. A pin of `0.17.x` is refused by name, and `listen-fire upgrade` moves it once every file checks clean. The wasm artifacts are rebuilt. The guide is `docs/language/migrating-to-0.18.md`.
+
+### Patch Changes
+
+- dde1d33: A walk from a system's root whose filter listen-fire applies itself reads the whole collection on every run. The check warns on one (`MOV_HOP_FILTER_ENGINE`) where the module says the collection holds 10,000 records or more, or does not say how many, for every module, including one that declares no abilities. A module says it with `expectedRecords` on the collection's entry point, and a rough order of magnitude is enough; the catalog snapshot carries it on the collection and stays at contract version 3. Slack states about 1,000 channels and 1,000 users, so a walk over either is not warned. Affinity states 100,000 organizations and 100,000 persons, so a walk over either is. Affinity's opportunities, reminders and list entries, and Airtable's bases and tables, are stated small; an Airtable table's rows state no size. The handbook's traversal chapter says when the check warns.
+- 51f4ac4: `listen-fire modules test` now lets your fake see the address your module asked at, so a fake that answers with links to itself (GitHub's notifications do) leads the module back through the test's proxy instead of to a place the module will not send its token.
+- 338280c: listen-fire runs a module that offers functions as a WebAssembly component, including one added from a registry: `check` knows its functions and `run` calls them, as when the module runs in Node. Before, such a module added from a registry was taken for one with records, and `credential add` told you to connect it.
+  
+  `listen-fire modules test` now tests a module that offers functions: it runs the programs in the module's `kit-calls` folder (`lf.kit.calls`), fails when a function is called by none of them, and runs the passes that break the service's answers. A module that calls no service may leave `fake` and `credential` out of `lf.kit`; those passes are then reported as not applicable. A module with records and no `lf.kit.fake` is refused in the same words as before.
+  
+  A pass that broke nothing no longer says `pass`, for any module. When the programs sent no request of the kind the pass breaks (a module that only reads has no write to break), the pass says `not applicable` and why, for example `not applicable: no write was sent`, and counts as neither a pass nor a failure. For a module with records whose write programs send writes, the output is unchanged, except that a pass which troubled no request is reported `not applicable` where it said `pass`, for a whole pass or for one program inside a pass.
+- 5f367c4: A record comes with the fields the program reads. The request for a step's records (`getRelated`, `iterateRelatedPage`) may carry `fields`, and each record answered may carry their values in `fields`; the engine reads a value that came with a record and calls `getFieldValue` only for one that did not. The kit's `relatedWithFields` builds such a record. Airtable sends every named field; Slack sends the fields it holds and leaves out the three that ask Slack. Within adapter protocol version 2, additive: a module that ignores the member works as before.
+
 ## 0.17.2
 
 ### Patch Changes

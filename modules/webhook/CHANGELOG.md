@@ -1,5 +1,20 @@
 # @listen-fire/webhook
 
+## 0.13.5
+
+### Patch Changes
+
+- da15b56: A module that checks its own inbound requests can run as a WebAssembly module: `inboundRequest(input).bytes` is now a `Uint8Array` where it was a `Buffer`, and the request is read with no Node type. A `Buffer` method on `request.bytes` (`toString('hex')`, `equals`) no longer type checks: wrap it with `Buffer.from(request.bytes)`, or use the kit's `toHex` and `sameBytes`. The kit reads a body the same bytes as Node 24 does for the tested texts, including those with characters above U+00FF and lone surrogates. The webhook module takes the bytes as a `Uint8Array`.
+- 2992547: listen-fire now runs the webhook module inside itself as a WebAssembly module, so a project that connects `@lf/webhook` no longer needs Node to run it. Your programs listen exactly as before. Unless your credential says none, a delivery is accepted only when its signature matches the one your credential names (Stripe's, or an HMAC-SHA256 in hex or base64 in the header you chose), and one that does not match, or has no signature, is refused with a 401.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.13.4
 
 ### Patch Changes

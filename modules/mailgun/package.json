@@ -1,7 +1,7 @@
 {
   "name": "@listen-fire/mailgun",
   "license": "Apache-2.0",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Inbound email through Mailgun as a module (`@lf/mailgun`): each message Mailgun posts from the address you set up, checked by its signature, with its fields and attachments. Served by serve-module.",
   "engines": {
     "node": ">=24.20.0 <25"

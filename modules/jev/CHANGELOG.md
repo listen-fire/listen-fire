@@ -1,5 +1,24 @@
 # @listen-fire/jev
 
+## 0.12.14
+
+### Patch Changes
+
+- 18d53e8: Inbound email is one module per provider. `@listen-fire/resend` (`@lf/resend`) receives mail through Resend: it checks the Svix signature on each notification and fetches the message with the connection's API key. `@listen-fire/mailgun` (`@lf/mailgun`) receives the form Mailgun posts and checks its signature. Both give a program the same `Emails` edge, `Email` record and `Attachments` edge `@listen-fire/email` gave, and neither reads the process environment. Released with listen-fire 0.18, which removes `@lf/email`. The handbook and the Jev chapter connect `@lf/resend`. This is the first release of `@listen-fire/resend` and `@listen-fire/mailgun`: `changeset version` takes each from 0.17.0 to 0.18.0.
+- 6d0fee4: listen-fire now runs `jev.score` and `jev.classify` inside itself as a WebAssembly module, so a project that uses `@lf/jev` no longer needs Node to run it. The answers are the same as before.
+  
+  When Jev is busy, a call is now tried up to four times instead of three, and a server error or an answer lost after the request was sent is sent again too, where before only a rate limit (429) or an overload (529) was. Jev may charge for each try. The cost listen-fire reports for a call is an estimate and counts it once. If Jev says in `Retry-After` how long to wait, the call waits that long; if that would take it past 20 seconds of waiting in all, the call fails at once. Without that header the waits grow from half a second. When the tries are spent the error reads "Jev is overloaded or not answering after 4 tries", followed by the last status Jev sent.
+  
+  An address the host gives now wins over the `baseUrl` in the credential, which still wins over Jev's own address. A project that sets the address only in the credential works as before.
+- Updated dependencies [a8f72ad]
+- Updated dependencies [3486df5]
+- Updated dependencies [dcfea4c]
+- Updated dependencies [da15b56]
+- Updated dependencies [338280c]
+- Updated dependencies [f620748]
+- Updated dependencies [5f367c4]
+  - @listen-fire/module-kit@0.17.0
+
 ## 0.12.13
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @listen-fire/authoring-mcp
 
+## 0.14.3
+
+### Patch Changes
+
+- Updated dependencies [dde1d33]
+- Updated dependencies [18d53e8]
+- Updated dependencies [1fe4c38]
+- Updated dependencies [f8e6e25]
+  - @listen-fire/handbook@0.18.0
+
 ## 0.14.2
 
 ### Patch Changes
