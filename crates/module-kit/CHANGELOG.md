@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Breaking (listen-fire 0.18.0): a limiter's `Limit` gains `burst`, the bucket's size in calls where the module declared one, and every limiter counts a rate with a token bucket. `core::bucket_of(&Rate)` sizes it as listen-fire's own limiters do (`usable`, `bucket`, `refill`, `rate_per_ms`), with `HEADROOM`, `BURST_SHARE` and `RETRY_SPREAD`; `Limit::rate` gives a limit's `Rate`. A `limiter.acquire` whose `burst` is not a whole number from 1 to 95% of `calls` less one, or comes without `calls`, is refused as `bad_request` before your `acquire` runs (`core::burst_bound`). Code that writes `Limit { … }` out adds `burst: None`.
+
 - A record a module answers to `get_related` may come with the fields the program reads: `GetRelated` gains `fields` (the names asked for) and `GetRelated::related(position)` builds the record with each named value its data holds, `null` for a name the data lacks. The engine then reads those values with no `get_field_value` call. Use it where your `get_field_value` is the kit's default (it reads the record's data); leave a field out if you would ask your system for it.
 - `Related` gains the public field `fields`. Code that writes `Related { position }` becomes `Related::new(position)`.
 

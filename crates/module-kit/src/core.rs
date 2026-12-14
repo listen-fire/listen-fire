@@ -940,15 +940,137 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<J
 
 // ── limiter ──────────────────────────────────────────────────────────────────
 
-/// One limit a call counts in: at most `calls` per `per_ms`, and at most
-/// `concurrent` permits held at once, in the bucket `key` names (opaque).
+/// One limit a call counts in: at most `calls` per `per_ms`, kept by a token
+/// bucket ([`bucket_of`]), and at most `concurrent` permits held at once, in
+/// the bucket `key` names (opaque). A `burst` the contract refuses
+/// ([`burst_bound`]) is refused when the request is read, as `bad_request`.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(try_from = "WireLimit")]
 pub struct Limit {
     pub key: String,
     pub calls: Option<f64>,
     pub per_ms: Option<f64>,
+    /// The bucket's size in calls, where the module declared one: a whole
+    /// number, sent only beside `calls`.
+    pub burst: Option<f64>,
     pub concurrent: Option<f64>,
+}
+
+impl Limit {
+    /// `calls` per `per_ms`, when the limit gives both.
+    pub fn rate(&self) -> Option<Rate> {
+        Some(Rate { calls: self.calls?, per_ms: self.per_ms?, burst: self.burst })
+    }
+}
+
+/// A limit as the wire carries it, before its `burst` is held to the contract.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireLimit {
+    key: String,
+    calls: Option<f64>,
+    per_ms: Option<f64>,
+    burst: Option<serde_json::Value>,
+    concurrent: Option<f64>,
+}
+
+impl TryFrom<WireLimit> for Limit {
+    type Error = String;
+
+    fn try_from(WireLimit { key, calls, per_ms, burst, concurrent }: WireLimit) -> Result<Limit, String> {
+        let burst = burst_of(calls, burst.as_ref())?;
+        Ok(Limit { key, calls, per_ms, burst, concurrent })
+    }
+}
+
+/// `limiter.acquire`'s `limits`, each refusal naming the limit by its place,
+/// as the contract's texts do (`limits[1].burst: …`).
+fn limits_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Limit>, D::Error> {
+    Vec::<WireLimit>::deserialize(deserializer)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, limit)| Limit::try_from(limit).map_err(|m| serde::de::Error::custom(format!("limits[{i}].{m}"))))
+        .collect()
+}
+
+/// A limit's `burst` as the wire gives it beside its `calls`, held to
+/// [`burst_bound`]: the reading of every limiter (`burstRefusal` in
+/// TypeScript, `burst_of` in listen-fire), with the same texts.
+fn burst_of(calls: Option<f64>, burst: Option<&serde_json::Value>) -> Result<Option<f64>, String> {
+    let burst = match burst {
+        None | Some(serde_json::Value::Null) => return Ok(None),
+        Some(burst) => burst,
+    };
+    let Some(calls) = calls else { return Err("burst: goes with `calls` and `per`".into()) };
+    let calls = whole(calls).ok_or("calls: expected a whole number above 0")?;
+    let burst = burst.as_u64().ok_or_else(|| format!("burst: expected a whole number above 0, got {burst}"))?;
+    burst_bound(calls, burst)?;
+    Ok(Some(burst as f64))
+}
+
+/// `n` as a whole number, if it is one that an `f64` holds exactly.
+fn whole(n: f64) -> Option<u64> {
+    (n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n)).then_some(n as u64)
+}
+
+/// A `burst` leaves at least one call of refill in a window: at most 95% of
+/// `calls` less one. Reckoned in whole numbers, so every limiter agrees at
+/// the edge (`0.95 × calls` can land a bit under a whole number).
+pub fn burst_bound(calls: u64, burst: u64) -> Result<(), String> {
+    if burst < 1 {
+        return Err(format!("burst: expected a whole number above 0, got {burst}"));
+    }
+    let most = (95 * u128::from(calls)).saturating_sub(100) / 100;
+    if most < 1 {
+        return Err(format!("burst: a limit of 1 or 2 calls takes no burst, and this one has {calls}"));
+    }
+    if u128::from(burst) > most {
+        return Err(format!("burst: {burst} is above {most}, the most a limit of {calls} calls takes (95% of calls, less one)"));
+    }
+    Ok(())
+}
+
+/// The share of a declared `calls` left unused: margin for the vendor's
+/// clock and the network's delay.
+pub const HEADROOM: f64 = 0.05;
+/// The share of the usable calls that may go at once, where a limit declares no `burst`.
+pub const BURST_SHARE: f64 = 0.25;
+/// How much later than the earliest grant a refusal may name, as a share of
+/// its wait, at random: callers refused together then do not all ask again
+/// at one instant. listen-fire's own limiters add it.
+pub const RETRY_SPREAD: f64 = 0.1;
+
+/// At most `calls` in any `per_ms`, with the bucket `burst` calls deep where
+/// the limit declares one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    pub calls: f64,
+    pub per_ms: f64,
+    pub burst: Option<f64>,
+}
+
+/// A rate's token bucket: the calls a window may use, what may go at once,
+/// what refills over one window, and so how fast.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BucketSize {
+    pub usable: f64,
+    pub bucket: f64,
+    pub refill: f64,
+    pub rate_per_ms: f64,
+}
+
+/// The bucket of "`calls` per `per_ms`", as every limiter sizes it
+/// (docs/contracts/limiter-slot.md): 95% of `calls` are usable; the bucket is
+/// `burst`, else a quarter of them, and at least one token, or a call costing
+/// one could never pass; the rest refill over each `per_ms`, at least one, so
+/// a limit always refills. A window then passes fewer than the bucket plus
+/// the refill, which is never more than `calls`. Fractions are kept, and the
+/// arithmetic is done in listen-fire's order, so the results are the same bits.
+pub fn bucket_of(rate: &Rate) -> BucketSize {
+    let usable = rate.calls - rate.calls * HEADROOM;
+    let bucket = rate.burst.unwrap_or_else(|| (usable * BURST_SHARE).max(1.0));
+    let refill = (usable - bucket).max(1.0);
+    BucketSize { usable, bucket, refill, rate_per_ms: refill / rate.per_ms }
 }
 
 /// An `acquire`'s answer. A refused call counts in no limit.
@@ -985,7 +1107,7 @@ slot! {
         /// Granted only when every limit has room and `key` is not throttled;
         /// then the call counts in all of them at once. A permit never
         /// released lapses after `hold_ms`.
-        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, cost: f64, limits: Vec<Limit>, hold_ms: i64 }) -> Grant;
+        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, hold_ms: i64 }) -> Grant;
         /// A permit released twice, or never given, changes nothing.
         "limiter.release" => fn release(LimiterRelease { permit: String }) -> ();
         /// No call on `key` before `until`.
@@ -1048,5 +1170,85 @@ slot! {
             name: Option<String>,
             label: String,
         }) -> OcrRead;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// The table every limiter sizes its buckets by: listen-fire's tests and
+    /// the TypeScript limiter's read it too.
+    fn shared_sizes() -> Value {
+        serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/limiter-buckets.json")).unwrap()
+    }
+
+    fn acquire_of(limit: Value) -> Answer<LimiterAcquire> {
+        let params = json!({ "key": "k", "cost": 1, "holdMs": 1000, "limits": [{ "key": "a", "concurrent": 1 }, limit] });
+        from_js("limiter.acquire", &Js::parse(params.to_string().as_bytes()).unwrap())
+    }
+
+    #[test]
+    fn every_bucket_in_the_shared_table_is_sized_as_the_table_says() {
+        let table = shared_sizes();
+        assert_eq!((table["headroom"].as_f64(), table["burstShare"].as_f64()), (Some(HEADROOM), Some(BURST_SHARE)));
+        let sizes = table["sizes"].as_array().unwrap();
+        assert!(sizes.len() >= 10);
+        for size in sizes {
+            let rate = Rate { calls: size["calls"].as_f64().unwrap(), per_ms: size["perMs"].as_f64().unwrap(), burst: size["burst"].as_f64() };
+            let sized = bucket_of(&rate);
+            let near = |got: f64, key: &str| assert!((got - size[key].as_f64().unwrap()).abs() < 1e-9, "{size}: {key} {got}");
+            near(sized.bucket, "bucket");
+            near(sized.refill, "refill");
+            assert_eq!(sized.usable, rate.calls - rate.calls * HEADROOM, "{size}");
+            assert_eq!(sized.rate_per_ms, sized.refill / rate.per_ms, "{size}");
+            assert_eq!((sized.bucket + sized.refill).ceil() - 1.0, size["mostInWindow"].as_f64().unwrap(), "{size}");
+        }
+    }
+
+    #[test]
+    fn a_limit_is_sized_from_what_the_wire_carries() {
+        let read = acquire_of(json!({ "key": "r", "calls": 900, "perMs": 60000, "burst": 200 })).unwrap();
+        let rate = read.limits[1].rate().unwrap();
+        assert_eq!(rate, Rate { calls: 900.0, per_ms: 60_000.0, burst: Some(200.0) });
+        assert_eq!((bucket_of(&rate).bucket, bucket_of(&rate).refill), (200.0, 655.0));
+        assert_eq!(read.limits[0].rate(), None);
+        let without = acquire_of(json!({ "key": "r", "calls": 900, "perMs": 60000, "burst": null })).unwrap();
+        assert_eq!(without.limits[1].burst, None);
+    }
+
+    #[test]
+    fn every_burst_in_the_shared_table_is_refused_as_the_table_says() {
+        for case in shared_sizes()["bursts"].as_array().unwrap() {
+            let refused = case["refused"].as_bool().unwrap();
+            let read = acquire_of(json!({ "key": "r", "calls": case["calls"], "perMs": 60000, "burst": case["burst"] }));
+            match read {
+                Ok(read) => {
+                    assert!(!refused, "{case}: read");
+                    assert_eq!(read.limits[1].burst, case["burst"].as_f64(), "{case}");
+                }
+                Err(error) => {
+                    assert!(refused, "{case}: {}", error.message);
+                    assert_eq!(error.code, "bad_request", "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_burst_says_why_in_the_contracts_words_and_names_its_limit() {
+        let message = |limit: Value| acquire_of(limit).unwrap_err().message;
+        let starts = |limit: Value, text: &str| {
+            let message = message(limit);
+            assert!(message.starts_with(&format!("limiter.acquire: {text}")), "{message}");
+        };
+        starts(json!({ "key": "r", "calls": 900, "perMs": 60000, "burst": 855 }), "limits[1].burst: 855 is above 854, the most a limit of 900 calls takes (95% of calls, less one)");
+        starts(json!({ "key": "r", "calls": 2, "perMs": 60000, "burst": 1 }), "limits[1].burst: a limit of 1 or 2 calls takes no burst, and this one has 2");
+        starts(json!({ "key": "r", "calls": 900, "perMs": 60000, "burst": 1.5 }), "limits[1].burst: expected a whole number above 0, got 1.5");
+        starts(json!({ "key": "r", "calls": 900, "perMs": 60000, "burst": 0 }), "limits[1].burst: expected a whole number above 0, got 0");
+        starts(json!({ "key": "r", "concurrent": 2, "burst": 3 }), "limits[1].burst: goes with `calls` and `per`");
+        starts(json!({ "key": "r", "calls": 9.5, "perMs": 60000, "burst": 3 }), "limits[1].calls: expected a whole number above 0");
     }
 }
