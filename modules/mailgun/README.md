@@ -18,6 +18,13 @@ In Mailgun, add a route that forwards the mail to the address `listen-fire serve
 
 The module checks each post's signature. It refuses a post signed with another key, and one that carries no message. The signing fields never reach a run or a kept request. The module reads nothing from the process environment.
 
+### What the signature covers
+
+- Mailgun signs a timestamp and a token. It does not sign the message.
+- The module checks that signature with the webhook signing key.
+- The module does not limit how old a signature may be.
+- The module does not remember the tokens it has seen.
+
 ## What a movement sees
 
 ```
@@ -31,3 +38,7 @@ listen to inbox-[e:Emails WHERE e.Key == "deals"]-> fire deal
 ```
 
 The `Emails` edge, the `Email` record and its `Attachments` are the same as `@lf/resend`'s; [its README](../resend/README.md#what-a-movement-sees) lists them.
+
+## Known gaps
+
+`listen-fire modules test` reads collections and makes records, and `@lf/mailgun` has neither: its only edge, `Emails`, is one a program listens to and cannot read. The module test kit does not exercise a module that only listens, so it reports a failure for this module whatever fake it is given. The module is tested by its own tests (`pnpm --filter @listen-fire/mailgun test`) and by the command test `mailgun.test.ts` in `apps/cli/src/__test__/`.

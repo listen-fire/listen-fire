@@ -39,7 +39,7 @@ A module publishes a claim only for a value its source vouches for, and leaves t
 
 Slack also publishes `Sent By This App`, a plain boolean (not a claim): true on a message or reaction the app itself sent.
 
-Email publishes none. Nothing in a message vouches for its `From` line, so `From` is plain text and a function asking for a claim refuses it.
+`@lf/resend` and `@lf/mailgun` publish none. Nothing in a message vouches for its `From` line, so `From` is plain text and a function asking for a claim refuses it.
 
 ## What a claim is used for
 
