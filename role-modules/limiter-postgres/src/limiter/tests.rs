@@ -26,11 +26,22 @@ fn file(text: &str) -> &str {
 fn setup_file_statements() -> Vec<String> {
     let text = include_str!("../../sql/setup.sql").replace("{lock_timeout}", "500ms");
     let lines: Vec<&str> = text.lines().map(|line| line.split_once("--").map_or(line, |(code, _)| code).trim_end()).filter(|line| !line.is_empty()).collect();
-    lines.join("\n").split(';').map(str::trim).filter(|statement| !statement.is_empty()).map(str::to_string).collect()
+    // A `;` ends a statement only outside the `$setup$` body.
+    let mut statements = vec![String::new()];
+    for (i, piece) in lines.join("\n").split("$setup$").enumerate() {
+        let last = statements.len() - 1;
+        if i % 2 == 1 {
+            statements[last].push_str(&format!("$setup${piece}$setup$"));
+            continue;
+        }
+        let mut parts = piece.split(';');
+        statements[last].push_str(parts.next().unwrap_or_default());
+        statements.extend(parts.map(str::to_string));
+    }
+    statements.iter().map(|statement| statement.trim()).filter(|statement| !statement.is_empty()).map(str::to_string).collect()
 }
 
-const SETUP_IN_ORDER: [&str; 11] =
-    [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT, READY, BEGIN, SETUP_LOCK_TIMEOUT, SETUP_LOCK, READY_UNDER_LOCK, CREATE_SCHEMA, CREATE_LIMITS, CREATE_THROTTLES, COMMIT];
+const SETUP_IN_ORDER: [&str; 5] = [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT, READY, SET_UP, READY];
 
 #[test]
 fn acquire_is_acquire_sql_word_for_word() {
@@ -76,10 +87,13 @@ fn no_statement_touches_the_node_limiters_tables_or_alters_or_drops_a_table() {
 #[test]
 fn a_statements_schema_is_the_quoted_setting_and_the_lock_key_names_it_bare() {
     let tables = tables();
-    assert_eq!(tables.sql(CREATE_SCHEMA), r#"create schema if not exists "lf_postgres_limiter""#);
+    let set_up = tables.sql(SET_UP);
+    assert!(set_up.contains(r#"create schema if not exists "lf_postgres_limiter";"#), "{set_up}");
+    assert!(set_up.contains("pg_advisory_xact_lock(hashtext('lf-postgres-limiter:lf_postgres_limiter'))"), "{set_up}");
+    assert!(set_up.contains("n.nspname = 'lf_postgres_limiter'"), "{set_up}");
+    assert!(!set_up.contains("{s}") && !set_up.contains("{name}"));
     assert!(tables.sql(ACQUIRE).contains(r#"from "lf_postgres_limiter".limits"#));
     assert!(!tables.sql(ACQUIRE).contains("{s}"));
-    assert_eq!(tables.setup_lock_key(), "lf-postgres-limiter:lf_postgres_limiter");
 }
 
 // ── reading limiter.acquire ──────────────────────────────────────────────────
@@ -619,16 +633,6 @@ fn a_throttle_is_read_as_how_long_and_one_of_the_wire_before_0_18_0_is_refused_b
 }
 
 #[test]
-fn setups_lock_and_recheck_are_bound_to_the_lock_key_and_the_bare_schema() {
-    let (answer, seen) = setup_played_bound(false, false);
-    answer.unwrap();
-    let values_of = |text: &str| seen.iter().find(|(sent, _)| sent.text() == text).map(|(_, values)| values).unwrap();
-    assert_eq!(values_of(SETUP_LOCK), &vec![text_param("lf-postgres-limiter:lf_postgres_limiter")]);
-    // $1 is sent and unread; $2 is the schema as the catalog names it, not quoted.
-    assert_eq!(values_of(READY_UNDER_LOCK), &vec![text_param("lf-postgres-limiter:lf_postgres_limiter"), text_param("lf_postgres_limiter")]);
-}
-
-#[test]
 fn an_acquire_answered_with_no_row_two_rows_or_a_null_it_reads_is_an_error_never_a_grant() {
     let columns = [("retry_at", Type::FLOAT8), ("missing", Type::BOOL), ("now", Type::FLOAT8)];
     let granting = || vec![None, Some(vec![0]), Some(NOW.to_be_bytes().to_vec())];
@@ -651,43 +655,37 @@ fn an_acquire_answered_with_no_row_two_rows_or_a_null_it_reads_is_an_error_never
 
 // ── setup, as the server sees it ─────────────────────────────────────────────
 
-/// What `session_settings` then `setup` send, the server answering setup's two checks with
-/// `ready` and `ready_under_lock`.
-fn setup_played(ready: bool, ready_under_lock: bool) -> (Result<(), Refused>, Vec<Seen>) {
-    let (answer, seen) = setup_played_bound(ready, ready_under_lock);
-    (answer, seen.into_iter().map(|(sent, _)| sent).collect())
-}
-
-/// `setup_played`, with the values each statement was bound to.
-fn setup_played_bound(ready: bool, ready_under_lock: bool) -> (Result<(), Refused>, Vec<(Seen, Vec<Param>)>) {
+/// What `session_settings` then `setup` send: the server answers each check with the next of
+/// `ready`, and setup's one statement as done, or refused with the SQLSTATE `set_up` gives.
+fn setup_played(ready: &[bool], set_up: Option<&str>) -> (Result<(), Refused>, Vec<Seen>) {
     let tables = tables();
     played(
         async |server| {
             let mut seen = Vec::new();
-            let mut in_transaction = false;
+            let mut ready = ready.iter();
+            let mut checks = 0;
             loop {
-                let sent = bound(server).await;
-                let text = sent.0.text().to_string();
+                let sent = statement(server).await;
+                let text = sent.text().to_string();
                 seen.push(sent);
-                let status: &[u8] = if in_transaction { b"T" } else { b"I" };
-                match text.as_str() {
-                    BEGIN => {
-                        in_transaction = true;
-                        done(server, "BEGIN", b"T").await;
-                    }
-                    COMMIT => {
-                        done(server, "COMMIT", b"I").await;
+                if text == tables.sql(READY) {
+                    let answer = *ready.next().expect("a check the test gave no answer for");
+                    answer_in(server, &[("ready", Type::BOOL)], Some(vec![Some(vec![u8::from(answer)])]), "SELECT 1", b"I").await;
+                    checks += 1;
+                    // Setup ends at a check that finds the tables, or at its second.
+                    if answer || checks == 2 {
                         return seen;
                     }
-                    SETUP_LOCK => answer_in(server, &[("pg_advisory_xact_lock", Type::VOID)], Some(vec![Some(Vec::new())]), "SELECT 1", status).await,
-                    READY_UNDER_LOCK => answer_in(server, &[("ready", Type::BOOL)], Some(vec![Some(vec![u8::from(ready_under_lock)])]), "SELECT 1", status).await,
-                    text if text == tables.sql(READY) => {
-                        answer_in(server, &[("ready", Type::BOOL)], Some(vec![Some(vec![u8::from(ready)])]), "SELECT 1", status).await;
-                        if ready {
+                } else if text == tables.sql(SET_UP) {
+                    match set_up {
+                        None => done(server, "DO", b"I").await,
+                        Some(code) => {
+                            refuses(server, code, SERVER_SAYS).await;
                             return seen;
                         }
                     }
-                    _ => done(server, "SET", status).await,
+                } else {
+                    done(server, "SET", b"I").await;
                 }
             }
         },
@@ -700,34 +698,55 @@ fn setup_played_bound(ready: bool, ready_under_lock: bool) -> (Result<(), Refuse
 
 #[test]
 fn a_fresh_schema_is_set_up_by_the_trials_setup_sql_in_its_order() {
-    let (answer, seen) = setup_played(false, false);
+    let (answer, seen) = setup_played(&[false, true], None);
     answer.unwrap();
     let tables = tables();
     assert_eq!(seen.iter().map(Seen::text).collect::<Vec<_>>(), setup_file_statements().iter().map(|s| tables.sql(s)).collect::<Vec<_>>());
-    let typed: Vec<&Seen> = seen.iter().filter(|sent| matches!(sent, Seen::Typed(..))).collect();
-    assert_eq!(
-        typed,
-        [
-            &Seen::Typed(tables.sql(READY), Vec::new()),
-            &Seen::Typed(SETUP_LOCK.into(), vec![Type::TEXT.oid()]),
-            &Seen::Typed(READY_UNDER_LOCK.into(), vec![Type::TEXT.oid(), Type::TEXT.oid()]),
-        ]
-    );
+    assert_eq!(seen[3], Seen::Simple(tables.sql(SET_UP)), "the DDL is one statement, sent as a simple query");
+    assert_eq!(seen[2], Seen::Typed(tables.sql(READY), Vec::new()));
+}
+
+/// LIMITER-ATTACK.md finding 4: a transaction of several statements left a client stopped between
+/// two of them holding the setup lock for as long as it stayed stopped.
+#[test]
+fn setup_sends_no_transaction_of_its_own_so_no_round_trip_to_the_client_falls_inside_one() {
+    let (answer, seen) = setup_played(&[false, true], None);
+    answer.unwrap();
+    for sent in &seen {
+        let text = sent.text().to_lowercase();
+        assert!(!["begin", "commit", "rollback", "start transaction"].iter().any(|word| text.starts_with(word)), "{text}");
+    }
+    assert_eq!(seen.iter().filter(|sent| sent.text().contains("pg_advisory_xact_lock")).count(), 1);
+    assert!(SET_UP.contains("set_config('lock_timeout', '9s', true)") && SETUP_WAIT == "9 s");
+    assert!(SET_STATEMENT_TIMEOUT.ends_with("'10s'"), "setup's wait for another's ends before the statement limit");
 }
 
 #[test]
 fn a_schema_already_set_up_runs_no_ddl_and_takes_no_lock() {
-    let (answer, seen) = setup_played(true, false);
+    let (answer, seen) = setup_played(&[true], None);
     answer.unwrap();
     assert_eq!(seen.iter().map(Seen::text).collect::<Vec<_>>(), [SET_STATEMENT_TIMEOUT.to_string(), SET_LOCK_TIMEOUT.to_string(), tables().sql(READY)]);
 }
 
 #[test]
-fn a_schema_another_host_set_up_while_this_one_waited_for_the_lock_runs_no_ddl() {
-    let (answer, seen) = setup_played(false, true);
-    answer.unwrap();
-    let texts: Vec<&str> = seen.iter().map(Seen::text).collect();
-    assert_eq!(&texts[3..], [BEGIN, SETUP_LOCK_TIMEOUT, SETUP_LOCK, READY_UNDER_LOCK, COMMIT]);
+fn a_wait_for_another_workers_setup_that_runs_out_names_setup_and_quotes_nothing_the_server_said() {
+    let (answer, _) = setup_played(&[false], Some("55P03"));
+    let refused = answer.unwrap_err();
+    assert_eq!(
+        (refused.code, refused.message.as_str()),
+        ("module_error", "setting the schema up: another worker was setting it up, and held it past this module's 9 s wait for it (SQLSTATE 55P03)")
+    );
+    let (answer, _) = setup_played(&[false], Some("57014"));
+    let refused = answer.unwrap_err();
+    assert_eq!(refused.message, "setting the schema up: the database refused a statement: the statement ran past this module's 10 s limit, or was cancelled (SQLSTATE 57014)");
+    assert_eq!(quotes_the_server(&refused.message), None);
+}
+
+#[test]
+fn tables_still_missing_after_setup_are_an_error() {
+    let (answer, _) = setup_played(&[false, false], None);
+    let refused = answer.unwrap_err();
+    assert_eq!((refused.code, refused.message.as_str()), ("module_error", "setting the schema up: its tables limits and throttles are not both there after this module created them"));
 }
 
 // ── what stays from before ───────────────────────────────────────────────────
@@ -746,25 +765,4 @@ fn a_permit_is_32_lower_case_hex_characters_and_two_differ() {
 fn a_refusals_length_of_time_is_rounded_up_never_early_and_never_below_none() {
     assert_eq!(refused(1_000_001.0, 1_000_000.2), json!({ "granted": false, "retryAfterMs": 1 }));
     assert_eq!(refused(1_000_000.0, 1_000_000.2), json!({ "granted": false, "retryAfterMs": 0 }));
-}
-
-/// A client connected to a server played over a pipe: it answers `begin` and fails `rollback`.
-#[test]
-fn a_rollback_that_fails_makes_the_call_fail_as_transport_which_lets_the_client_go() {
-    let (answer, ()) = played(
-        async |server| {
-            assert_eq!(server.message().await, b"begin\0");
-            server.send(b'C', b"BEGIN\0").await;
-            server.send(b'Z', b"T").await;
-            assert_eq!(server.message().await, b"rollback\0");
-            server.send(b'E', b"SERROR\0C40001\0Mzq9x7wvk\0\0").await;
-            server.send(b'Z', b"T").await;
-        },
-        async |db| transaction(db, async |_| Err::<(), _>(Refused::module_error("the body failed"))).await,
-    );
-    let refused = answer.unwrap_err();
-    assert_eq!(refused.code, "transport");
-    assert!(refused.lost_connection(), "a client whose rollback failed is let go");
-    assert!(refused.message.starts_with("the body failed; then the rollback failed"), "{refused:?}");
-    assert_eq!(crate::a_run_of_three(&refused.message, "zq9x7wvk"), None, "{refused:?}");
 }

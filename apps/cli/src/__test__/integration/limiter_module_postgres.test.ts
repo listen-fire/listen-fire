@@ -6,8 +6,7 @@
 // The database is `LF_TEST_POSTGRES_URL`, a throwaway Postgres 16 with nothing else in it; there is
 // no default. It ends `?sslmode=disable`: the container has no TLS, and the module sends no plain
 // text unless the address says so. `LF_TEST_POSTGRES_CONTAINER` names its Docker container, for
-// the cases that read its log (started with `-c log_statement=ddl`) or restart it; without it they
-// are skipped.
+// the case that restarts it; without it that case is skipped.
 //
 // One bridge is one listen-fire process, which asks its module one call at a time; callers at once
 // are several bridges, each with its own instance of the module and its one connection. Calls
@@ -35,7 +34,7 @@ const given = process.env.LF_TEST_POSTGRES_URL;
 if (given === undefined || given === '') throw new Error('LF_TEST_POSTGRES_URL is not set: these tests run only against a throwaway Postgres named by it');
 const URL_GIVEN: string = given;
 const CONTAINER = process.env.LF_TEST_POSTGRES_CONTAINER;
-const NO_CONTAINER = CONTAINER === undefined || CONTAINER === '' ? 'LF_TEST_POSTGRES_CONTAINER is not set: this case reads the server log or restarts the server' : undefined;
+const NO_CONTAINER = CONTAINER === undefined || CONTAINER === '' ? 'LF_TEST_POSTGRES_CONTAINER is not set: this case restarts the server' : undefined;
 
 const APPLICATION = 'listen-fire limiter=@lf/postgres';
 /** Bridges asking at once. */
@@ -190,11 +189,6 @@ function container(): string {
   return CONTAINER;
 }
 
-function serverLog(): string[] {
-  const logs = spawnSync('docker', ['logs', container()], { encoding: 'utf8', maxBuffer: 1 << 28 });
-  return `${logs.stdout}${logs.stderr}`.split('\n');
-}
-
 function row(schema: string, limit: string): { tokens: number; at: number } {
   const [tokens, at] = psql(`select tokens, at from "${schema}".limits where key = '${limit}'`)[0] ?? [];
   return { tokens: Number(tokens), at: Number(at) };
@@ -226,12 +220,9 @@ function bucketOf(rate: { calls: number; perMs: number; burst?: number }): { buc
 }
 
 let main: { at: RoleModuleProject; schema: string };
-let mainDdlLines = 0;
 
 before(async () => {
-  const lines = NO_CONTAINER === undefined ? serverLog().length : 0;
   main = await limiterProject();
-  if (NO_CONTAINER === undefined) mainDdlLines = serverLog().slice(lines - 1).filter((line) => line.includes('statement:') && line.includes(main.schema)).length;
 });
 
 after(async () => {
@@ -528,16 +519,76 @@ test("case 7c: a setup beside the Node limiter's tables does not wait for a Node
   assert.ok(besideNode < 1_500, `beside a Node acquire: ${besideNode}ms`);
 });
 
-test('case 7d: a fresh setup logs DDL, and a second setup of the same schema logs none', { skip: NO_CONTAINER, timeout: 60_000 }, async () => {
-  assert.ok(mainDdlLines > 0, `connect's setup of a fresh schema logged ${mainDdlLines} DDL statements`);
-  const lines = serverLog().length;
-  const limiter = await oneBridge(main.at);
-  assert.ok((await limiter.acquire(ask([{ key: key('second'), calls: 10, perMs: 1_000 }]))).granted);
-  const second = serverLog()
-    .slice(lines - 1)
-    .filter((line) => line.includes('statement:') && line.includes(main.schema)).length;
-  console.log(`case 7d: first setup ${mainDdlLines} DDL lines, second ${second}`);
-  assert.equal(second, 0, `a second setup logged ${second} DDL statements`);
+// Postgres does not log DDL run inside a `do` block under log_statement=ddl, so an event trigger,
+// there only for this case, counts the DDL commands every session runs.
+test('case 7d: a fresh setup runs DDL, and a second setup of the same schema runs none', { timeout: 60_000 }, async () => {
+  psql(`create table public.lf_test_ddl_seen (tag text not null);
+        create function public.lf_test_ddl_seen() returns event_trigger language plpgsql as $$ begin insert into public.lf_test_ddl_seen values (tg_tag); end $$;
+        create event trigger lf_test_ddl_seen on ddl_command_start execute function public.lf_test_ddl_seen();`);
+  let fresh: number;
+  let second: number;
+  try {
+    const { at } = await limiterProject();
+    fresh = Number(one('select count(*) from public.lf_test_ddl_seen'));
+    psql('delete from public.lf_test_ddl_seen');
+    const limiter = await oneBridge(at);
+    assert.ok((await limiter.acquire(ask([{ key: key('second'), calls: 10, perMs: 1_000 }]))).granted);
+    second = Number(one('select count(*) from public.lf_test_ddl_seen'));
+  } finally {
+    psql('drop event trigger if exists lf_test_ddl_seen; drop function if exists public.lf_test_ddl_seen(); drop table if exists public.lf_test_ddl_seen;');
+  }
+  console.log(`case 7d: first setup ${fresh} DDL commands, second ${second}`);
+  assert.ok(fresh > 0, `connect's setup of a fresh schema ran ${fresh} DDL commands`);
+  assert.equal(second, 0, `a second setup ran ${second} DDL commands`);
+});
+
+/** The pid of the one bridge serving the project at `dir`: a process this file started. */
+function bridgePid(dir: string): number {
+  const found = spawnSync('pgrep', ['-f', `contract-limiter-slot --dir ${dir}`], { encoding: 'utf8' });
+  const pids = found.stdout.split('\n').filter((line) => line !== '');
+  assert.equal(pids.length, 1, `one bridge serves ${dir}: ${pids.join(', ')}`);
+  return Number(nth(pids, 0));
+}
+
+// LIMITER-ATTACK.md finding 4: a worker stopped inside setup must not hold the setup lock for as
+// long as it stays stopped. Setup is one statement, so the server ends it without the client.
+test("a worker stopped by SIGSTOP inside setup holds up no other worker's setup: the second worker's first call is granted within a few seconds", { timeout: 60_000 }, async () => {
+  const { at, schema } = await limiterProject();
+  const { at: stoppedAt } = await limiterProject(schema);
+  psql(`drop schema "${schema}" cascade`);
+  const [holder, watcher] = [await Session.open(), await Session.open()];
+  let stopped: number | undefined;
+  try {
+    await holder.run(`begin; select pg_advisory_xact_lock(hashtext('lf-postgres-limiter:${schema}'));`);
+    const first = await oneBridge(stoppedAt);
+    const firstAnswer = first.acquire(ask([{ key: key('stopped'), calls: 10, perMs: 1_000 }])).then(
+      (answer) => answer,
+      (error: unknown) => messageOf(error),
+    );
+    await moduleSessionsWaiting(watcher, { count: 1, withinMs: 10_000 });
+    stopped = bridgePid(stoppedAt.dir);
+    process.kill(stopped, 'SIGSTOP');
+    await holder.run('commit;');
+    const committed = Date.now();
+    const second = await oneBridge(at);
+    const answer = await second.acquire(ask([{ key: key('second'), calls: 10, perMs: 1_000 }])).then(
+      (grant) => JSON.stringify(grant),
+      (error: unknown) => messageOf(error),
+    );
+    const took = Date.now() - committed;
+    const idle = one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and state = 'idle in transaction'`);
+    console.log(`finding 4: the second worker answered ${took}ms after the lock was let go: ${answer}; module sessions idle in a transaction: ${idle}`);
+    assert.match(answer, /"granted":true/, answer);
+    assert.ok(took < 5_000, `the second worker waited ${took}ms on the stopped one`);
+    assert.equal(idle, '0', 'no session of the module sits idle in a transaction');
+    process.kill(stopped, 'SIGCONT');
+    stopped = undefined;
+    await firstAnswer;
+  } finally {
+    if (stopped !== undefined) process.kill(stopped, 'SIGCONT');
+    holder.close();
+    watcher.close();
+  }
 });
 
 test('case 5: a throttle committed while acquires queue behind a held row is seen by every one of them', { timeout: 60_000 }, async () => {

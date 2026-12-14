@@ -6,11 +6,12 @@
 //! Acquire, release and throttle run outside any transaction, so no row lock they take outlives
 //! its statement: acquire locks the rows it names in one order, decides and writes in that
 //! statement (and, when a row is missing, inserts it and asks again; after a lock timeout it reads
-//! the clock). Setup is the exception: one transaction of several statements, which holds the
-//! advisory lock `lf-postgres-limiter:{schema}`, and the locks its DDL takes, until it commits or
-//! rolls back. The statements are the ones a
-//! trial ran against Postgres 16, with the cap on a bucket after a vendor's hold added
-//! since (sql/; the tests below pin each text here to its file). `{s}` in a text is the quoted schema.
+//! the clock). Setup's DDL runs under the advisory lock `lf-postgres-limiter:{schema}` in one
+//! statement, so the server holds the lock for its own work alone: a worker stopped part way holds
+//! nothing (LIMITER-ATTACK.md finding 4). The statements are the ones a trial ran against
+//! Postgres 16, with the cap on a bucket after a vendor's hold added since (sql/; the tests below
+//! pin each text here to its file). `{s}` in a text is the quoted schema, `{name}` the bare one,
+//! which the schema setting's rule (settings::schema_identifier) keeps to letters, digits and `_`.
 //!
 //! Every parameter is sent with the type it is declared with here, so what this driver encodes
 //! is pinned too.
@@ -32,19 +33,27 @@ pub const LOCK_TIMEOUT_MS: f64 = 500.0;
 pub const SET_STATEMENT_TIMEOUT: &str = "set statement_timeout = '10s'";
 pub const SET_LOCK_TIMEOUT: &str = "set lock_timeout = '500ms'";
 
-// Setup. The check, outside any transaction; then, only when it is false, one transaction under
-// the advisory lock the Node limiter took too.
+// Setup. The check, outside any transaction; then, only when it is false, one statement under the
+// advisory lock the Node limiter took too, and the check again.
 const READY: &str = "select to_regclass('{s}.limits') is not null and to_regclass('{s}.throttles') is not null as ready";
-const BEGIN: &str = "begin";
-const SETUP_LOCK_TIMEOUT: &str = "set local lock_timeout = '10s'";
-const SETUP_LOCK: &str = "select pg_advisory_xact_lock(hashtext($1))";
-const READY_UNDER_LOCK: &str = "select count(*) = 2 as ready from pg_class c join pg_namespace n on n.oid = c.relnamespace
- where n.nspname = $2 and c.relname in ('limits', 'throttles') and c.relkind = 'r'";
-const CREATE_SCHEMA: &str = "create schema if not exists {s}";
-const CREATE_LIMITS: &str = "create table if not exists {s}.limits (key text primary key, tokens float8 not null, at float8 not null,
-  bucket float8, bucket_seen float8, rate float8, rate_seen float8, held jsonb not null default '{}')";
-const CREATE_THROTTLES: &str = "create table if not exists {s}.throttles (key text primary key, until_at double precision not null)";
-const COMMIT: &str = "commit";
+// The check under the lock reads the catalog tables, as `to_regclass` and `if not exists` can
+// answer from this session's cache.
+const SET_UP: &str = "do $setup$
+begin
+  perform set_config('lock_timeout', '9s', true);
+  perform pg_advisory_xact_lock(hashtext('lf-postgres-limiter:{name}'));
+  if (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = '{name}' and c.relname in ('limits', 'throttles') and c.relkind = 'r') < 2 then
+    create schema if not exists {s};
+    create table if not exists {s}.limits (key text primary key, tokens float8 not null, at float8 not null,
+      bucket float8, bucket_seen float8, rate float8, rate_seen float8, held jsonb not null default '{}');
+    create table if not exists {s}.throttles (key text primary key, until_at double precision not null);
+  end if;
+end
+$setup$";
+/// How long setup waits for another worker's setup of the schema: the `9s` in SET_UP, under the
+/// 10 s statement limit, so that a wait that runs out is told apart from a statement that did.
+const SETUP_WAIT: &str = "9 s";
 
 /// $1 keys, $2 buckets, $3 rates (tokens per ms), $4 concurrency, $5 cost, $6 throttle key,
 /// $7 permit, $8 hold ms, $9 each limit's window in ms; nulls for absent fields.
@@ -131,13 +140,7 @@ impl Tables {
 
     /// A statement's text with its schema put in.
     fn sql(&self, text: &str) -> String {
-        text.replace("{s}", &self.s)
-    }
-
-    /// The advisory lock every setup of this schema takes, whichever limiter (this module or the
-    /// Node one) sets it up.
-    fn setup_lock_key(&self) -> String {
-        format!("lf-postgres-limiter:{}", self.schema)
+        text.replace("{s}", &self.s).replace("{name}", &self.schema)
     }
 }
 
@@ -152,33 +155,31 @@ pub async fn session_settings(db: &Client) -> Result<(), Refused> {
 }
 
 /// Creates the tables if they are not there. Many hosts may do this at once: the advisory lock
-/// makes them take turns, and the check is made again under it from the catalog tables, since
-/// `to_regclass` and `if not exists` can answer from this session's cache. Never an `alter table`, and nothing of the Node limiter's tables.
+/// makes them take turns. Never an `alter table`, and nothing of the Node limiter's tables.
 pub async fn setup(db: &Client, tables: &Tables) -> Result<(), Refused> {
-    if ready(db, &tables.sql(READY), &[]).await? {
+    if ready(db, tables).await? {
         return Ok(());
     }
-    let key = tables.setup_lock_key();
-    transaction(db, async |db| {
-        // Setup may wait for another host's setup longer than a call waits for a row.
-        db.batch_execute(SETUP_LOCK_TIMEOUT).await.map_err(|e| Refused::of_driver(&e))?;
-        query(db, SETUP_LOCK, &[(&key, Type::TEXT)]).await?;
-        // $1 is sent though the text reads only $2: the trial's file numbers the schema $2.
-        if ready(db, READY_UNDER_LOCK, &[(&key, Type::TEXT), (&tables.schema, Type::TEXT)]).await? {
-            return Ok(());
-        }
-        for ddl in [CREATE_SCHEMA, CREATE_LIMITS, CREATE_THROTTLES] {
-            db.batch_execute(&tables.sql(ddl)).await.map_err(|e| Refused::of_driver(&e))?;
-        }
-        Ok(())
-    })
-    .await
+    db.batch_execute(&tables.sql(SET_UP)).await.map_err(|error| setup_refused(&error))?;
+    if ready(db, tables).await? {
+        return Ok(());
+    }
+    Err(Refused::module_error("setting the schema up: its tables limits and throttles are not both there after this module created them"))
 }
 
-async fn ready(db: &Client, statement: &str, params: &[(&(dyn ToSql + Sync), Type)]) -> Result<bool, Refused> {
-    let rows = query(db, statement, params).await?;
+async fn ready(db: &Client, tables: &Tables) -> Result<bool, Refused> {
+    let rows = query(db, &tables.sql(READY), &[]).await?;
     let row = rows.first().ok_or_else(|| Refused::module_error("the database answered setup's check with no row"))?;
     column(row, "ready")
+}
+
+/// Setup's statement refused. A wait for another worker's setup that ran out says so.
+fn setup_refused(error: &tokio_postgres::Error) -> Refused {
+    if lock_timed_out(error) {
+        return Refused::module_error(format!("setting the schema up: another worker was setting it up, and held it past this module's {SETUP_WAIT} wait for it (SQLSTATE 55P03)"));
+    }
+    let refused = Refused::of_driver(error);
+    Refused { message: format!("setting the schema up: {}", refused.message), ..refused }
 }
 
 /// One acquire, as `limiter.acquire` asks it, with the permit it grants and a number in [0, 1)
@@ -306,23 +307,6 @@ async fn query(db: &Client, statement: &str, params: &[(&(dyn ToSql + Sync), Typ
 /// A column of an answer, by its name in the statement; the driver's own reason is not passed on.
 fn column<'a, T: tokio_postgres::types::FromSql<'a>>(row: &'a Row, name: &str) -> Result<T, Refused> {
     row.try_get(name).map_err(|_| Refused::module_error(format!("the database's answer has no {name} this module reads")))
-}
-
-/// `body` between `begin` and `commit`, or `rollback` when it fails. It ends with the client
-/// outside a transaction (a failed `commit` ends it too), or fails as `transport`, which lets the
-/// client go (connection.rs): a client whose rollback failed may still be inside its transaction.
-async fn transaction<T>(db: &Client, body: impl AsyncFnOnce(&Client) -> Result<T, Refused>) -> Result<T, Refused> {
-    db.batch_execute(BEGIN).await.map_err(|e| Refused::of_driver(&e))?;
-    match body(db).await {
-        Ok(answer) => {
-            db.batch_execute(COMMIT).await.map_err(|e| Refused::of_driver(&e))?;
-            Ok(answer)
-        }
-        Err(refused) => match db.batch_execute("rollback").await {
-            Ok(()) => Err(refused),
-            Err(error) => Err(Refused { code: "transport", message: format!("{}; then the rollback failed: {}", refused.message, crate::described(&error)), retryable: true }),
-        },
-    }
 }
 
 /// A refusal as the wire says it: how long from `now`, the clock that decided, until `retry_at`,

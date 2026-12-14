@@ -26,6 +26,8 @@ The connection sets two limits of its own, before its first statement:
 
 Two tables in the schema, created the first time a host opens it, under the advisory lock `lf-postgres-limiter:{schema}`. Once both exist, opening runs no `create` or `alter`.
 
+The tables are created in one statement (a `do` block), so the server takes the lock, creates the tables and lets the lock go without waiting on the host between steps. A worker stopped part way through, by a debugger or a paused machine, holds up no other worker's setup. A worker that waits more than 9 s for another worker's setup fails its call with `setting the schema up: another worker was setting it up, and held it past this module's 9 s wait for it (SQLSTATE 55P03)`; its next call tries again.
+
 - `limits`: one row per limit a call counted in (the limit's key, as listen-fire names it: a module, a scope and a value). The row holds the bucket's tokens and the instant they were reckoned at, the bucket and refill rate it was last sent and when, and the live permits of a concurrency limit, each with the instant it lapses.
 - `throttles`: one row per throttled key, with the instant calls may start again. A row stays, at a past instant, once its throttle has passed: an acquire on the key reads it, and each rate bucket it names then holds at most `1 + rate × (now − until)` tokens, so calls resume at the steady rate rather than a full bucket at once.
 
