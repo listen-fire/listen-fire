@@ -8,6 +8,7 @@ use std::io::Write;
 
 use semver::Version;
 
+use crate::capabilities::Capability;
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, Replacing, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
@@ -189,9 +190,12 @@ pub async fn add(project: &Project, adding: Adding<'_>) -> Result<i32, String> {
                 line(out, &format!("added {name} {version} in {MODULES_DIR}/{name} ({LOCK_FILE} pins it)"))?;
                 match (entry.manifest.role, settings) {
                     // The last line is the one a person must not miss: the notes come before it.
-                    (Some(_), _) => {
+                    (Some(role), _) => {
                         say_notes(out, note)?;
-                        line(out, &role_not_supported(&ModuleName::parse(&name)?, Doing::Run).message)?;
+                        match crate::role_contract::runs(role) {
+                            Some(_) => line(out, &format!("next: listen-fire connect {name}"))?,
+                            None => line(out, &role_not_supported(&ModuleName::parse(&name)?, Doing::Run).message)?,
+                        }
                     }
                     (None, Some(folder)) => {
                         line(out, &format!("externals/{folder} now runs this version, not the one bundled with listen-fire"))?;
@@ -589,6 +593,10 @@ fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
         Found::Given(_) => "You gave its address, so it is not from the modules list.".to_string(),
     };
     let fills = manifest.role.map(|role| format!("It fills the {} role.", role.name()));
+    let connects = match &manifest.runs {
+        Runs::Component { capabilities, .. } => capabilities.contains(&Capability::Connect),
+        Runs::Remote { .. } | Runs::Mcp { .. } => false,
+    };
     let mut lines = vec![format!("{} {}, from {at}", manifest.written(), manifest.version)];
     lines.extend(fills);
     lines.extend([
@@ -597,6 +605,9 @@ fn reach_lines(entry: &Entry, found: &Found) -> Vec<String> {
         hosts,
         "It may also send requests to any address you give it when you connect it.".to_string(),
     ]);
+    if connects {
+        lines.push("It may open connections, only to addresses you give it in its settings.".to_string());
+    }
     lines
 }
 

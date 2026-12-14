@@ -73,6 +73,9 @@ pub async fn add_credential(project: &Project, input: AddInput<'_>, prompter: &m
         return Err(match crate::core::builtin_written(&written) {
             Some(_) => format!("{written} is built into listen-fire and takes no user credential: listen-fire connect {written} sets it up"),
             None if name.is_builtin() => crate::core::not_found(crate::core::Missing { slot: role, value: &name.name(), installed_as: None }),
+            None if crate::role_contract::runs(role).is_some() && crate::installed::installed_modules(&project.root).map_err(|refusal| refusal.to_string())?.iter().any(|held| held.module == name) => {
+                format!("{written} fills the {} role and takes no user credential: listen-fire connect {written} sets it up", role.name())
+            }
             None => crate::connect::not_a_part(project, &name)?,
         }
         .into());

@@ -99,7 +99,7 @@ impl Stated {
     /// A module that fills a role answers as every installed one does (crate::slot_client::role_answer, the one
     /// place such an answer is read): its slot must be the package's `lf.role` and its name the package's `lf.name`.
     pub fn of_role_answer(answer: &Js, role: crate::slot_client::RoleAnswer<'_>) -> Result<Stated, Refusal> {
-        let _ = role; // TEMPORARY: fail first
+        crate::slot_client::role_answer(role, answer).map_err(|refused| refusal("PUBLISH_COMPONENT_REFUSED", refused.message))?;
         let protocol = whole_number(answer, "protocolVersion")?.ok_or_else(|| missing_from_manifest("protocolVersion"))?;
         let protocol_minor = whole_number(answer, "protocolMinor")?.unwrap_or(0);
         Ok(Stated { protocol, protocol_minor, named: Named::RoleAndName })
