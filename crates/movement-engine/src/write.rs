@@ -1322,10 +1322,7 @@ impl Run<'_> {
         }
         // Checked here, where every host's answer passes, so an index that
         // names no candidate offered is noted on any host, not taken as none.
-        Ok(match judged_index(&answer, candidates.len()) {
-            Ok(index) => (index, answer.get("judgeUnavailable").and_then(Json::as_str).map(String::from)),
-            Err(why) => (None, Some(why)),
-        })
+        Ok(judge_verdict(&answer, candidates.len()))
     }
 
     /// `narrowCandidatesByTargetWhere`: each candidate read as the record it
@@ -2025,6 +2022,39 @@ fn known_record_data(binding: Option<&Binding>) -> JsObject {
     data
 }
 
+/// The most bytes of why the judge could not say that a run keeps. Short
+/// enough that a write's note quoting it, cut mark and ending included,
+/// stays under the 2 KB a run's history keeps of a note.
+const JUDGE_MESSAGE_BYTES: usize = 1024;
+
+/// What the judge's answer says among the `offered`: the candidate picked,
+/// and why the judge could not say, if it could not. A judge that says it
+/// was unavailable picked none, whatever index it sent beside that.
+fn judge_verdict(answer: &Json, offered: usize) -> (Option<usize>, Option<String>) {
+    if let Some(unavailable) = answer.get("judgeUnavailable").and_then(Json::as_str) {
+        return (None, Some(judge_message(unavailable)));
+    }
+    match judged_index(answer, offered) {
+        Ok(index) => (index, None),
+        Err(why) => (None, Some(judge_message(&why))),
+    }
+}
+
+/// Why the judge could not say, cut back to a whole character once it is
+/// past `JUDGE_MESSAGE_BYTES`, with the mark a run's history gives a cut
+/// value. Cut here, where it enters, so a write's note and a match's miss
+/// carry the same text, and the words they add after it survive.
+fn judge_message(message: &str) -> String {
+    if message.len() <= JUDGE_MESSAGE_BYTES {
+        return message.to_string();
+    }
+    let mut cut = JUDGE_MESSAGE_BYTES;
+    while !message.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{}… [cut from {} bytes]", &message[..cut], message.len())
+}
+
 /// The candidate the judge picked among the `offered`: its place, none
 /// (`null` or absent), or, for any other index, why the judge could not say.
 fn judged_index(answer: &Json, offered: usize) -> Result<Option<usize>, String> {
@@ -2591,6 +2621,19 @@ mod tests {
         for wrong in [json!(-1), json!(0.5), json!("1")] {
             assert_eq!(judged_index(&json!({ "index": wrong }), 2), Err(format!("the judge answered {wrong}, which is not a candidate's number")));
         }
+    }
+
+    #[test]
+    fn a_judge_that_was_unavailable_picks_none_and_its_long_message_is_cut_on_a_whole_character() {
+        assert_eq!(judge_verdict(&json!({ "index": 0, "judgeUnavailable": "asleep" }), 2), (None, Some("asleep".into())));
+        assert_eq!(judge_verdict(&json!({ "index": 1 }), 2), (Some(1), None));
+        let whole = "a".repeat(JUDGE_MESSAGE_BYTES);
+        assert_eq!(judge_message(&whole), whole);
+        // `é` is two bytes, its second the first past the limit.
+        let long = format!("{}é{}", "a".repeat(JUDGE_MESSAGE_BYTES - 1), "b".repeat(5000));
+        assert_eq!(judge_message(&long), format!("{}… [cut from {} bytes]", "a".repeat(JUDGE_MESSAGE_BYTES - 1), long.len()));
+        let (_, why) = judge_verdict(&json!({ "index": "x".repeat(5000) }), 2);
+        assert!(why.is_some_and(|why| why.len() < 2 * JUDGE_MESSAGE_BYTES));
     }
 
     #[test]

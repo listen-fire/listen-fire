@@ -159,15 +159,15 @@ for (const [index, shown] of [
   });
 }
 
-test("a judge's long error is cut in the run's record as a written value is", () => {
+test("a judge's long error is cut where the engine reads it, and the note keeps its ending", () => {
   const dir = companiesProject();
   withJudgeModule(dir, { fails: `the test judge says ${'x'.repeat(10 * 1024)}` });
   const { runId } = ran(dir);
   assert.deepEqual(calls(dir), [['createRecord', 'co-3']]);
   const { line, note } = shownWrite(dir, runId);
   assert.ok(typeof note === 'string', `the note: ${JSON.stringify(note)?.slice(0, 200)}`);
-  assert.match(note, /^judge unavailable: [^\n]*the test judge says x+… \[cut from \d+ bytes\]$/);
-  assert.ok(Buffer.byteLength(note) < 2 * 1024 + 64, `${Buffer.byteLength(note)} bytes kept`);
+  assert.match(note, /^judge unavailable: [^\n]*the test judge says x+… \[cut from \d+ bytes\]; created rather than merged$/, note.slice(-200));
+  assert.ok(Buffer.byteLength(note) < 2 * 1024, `${Buffer.byteLength(note)} bytes kept`);
   assert.ok(line.length < 1024, `the line runs ${line.length} characters`);
 });
 

@@ -772,6 +772,41 @@ fn a_judge_that_names_no_offered_candidate_leaves_the_write_creating_with_a_note
     }
 }
 
+/// A judge that says it was unavailable could not say, whatever index it
+/// sent beside that: the write creates, and its record notes why.
+#[test]
+fn a_judge_unavailable_with_an_index_leaves_the_write_creating_with_a_note() {
+    let source = movement("", FUZZY);
+    let verdict = Verdict { index: Some(0), judge_unavailable: Some("the judge is asleep".into()), cost: vec![] };
+    let (mut world, mut judge) = (World { candidates: candidates(), ..World::default() }, Judging(verdict, 0));
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world).judge(&mut judge), &input(&source))));
+    assert_eq!(titles(&world), vec!["Dragon"], "{ran:?}");
+    assert!(world.updated.is_empty(), "nothing merged into: {:?}", world.updated);
+    assert_eq!(
+        ran.writes.first().and_then(|w| w.get("note")).and_then(Data::as_text),
+        Some("judge unavailable: the judge is asleep; created rather than merged")
+    );
+}
+
+/// A judge's long message is cut where it enters the engine, so a match's
+/// miss carries the cut text, and the words after it are kept whole.
+#[test]
+fn a_judge_s_long_message_is_cut_in_a_match_s_miss() {
+    let source = movement("", "  found = match game-[:notes]-> { unique by (FUZZY `Title`), Title: monster.Name }\n");
+    assert_eq!(errors(&source), vec![]);
+    let long = format!("the judge says {}é", "x".repeat(10 * 1024));
+    let verdict = Verdict { index: None, judge_unavailable: Some(long.clone()), cost: vec![] };
+    let (mut world, mut judge, mut traced) = (World { candidates: candidates(), ..World::default() }, Judging(verdict, 0), Traced::default());
+    finished(block_on(run(&mut Hosts::new().adapters(&mut world).judge(&mut judge).trace(&mut traced), &input(&source))));
+    let missed = warnings(&traced);
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    let message = &missed[0];
+    assert!(message.contains("(judge unavailable: the judge says xxx"), "{}", &message[..200]);
+    assert!(message.contains(&format!("… [cut from {} bytes])", long.len())), "{}", &message[message.len().saturating_sub(200)..]);
+    assert!(message.ends_with("the judge was unavailable, so the match was treated as finding nothing"), "{}", &message[message.len().saturating_sub(200)..]);
+    assert!(message.len() < 2 * 1024, "{} bytes", message.len());
+}
+
 struct Library {
     read: Vec<FileRef>,
     rendered: Vec<(String, String)>,
