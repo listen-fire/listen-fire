@@ -38,12 +38,12 @@ impl ModuleLimiter {
         ModuleLimiter::limiting(client, crate::role_contract::LIMITER.host_waits())
     }
 
-    /// `limiter.release` is asked even while the module is being left alone after a silence: a
-    /// permit not released stays held until it lapses (limiter::HOLD_MS), filling its bucket.
-    /// After a call goes unanswered, every other call is refused at once for as long as `within`
-    /// (crate::slot_client's `answer_within`), so a silent limiter costs its callers `within` once.
+    /// After a call goes unanswered, every call, a release or a throttle too, is refused at once
+    /// for as long as `within` (crate::slot_client's `answer_within`), so a silent limiter costs its
+    /// callers `within` once. A release not sent lets its permit lapse at its `holdMs`; a throttle
+    /// not sent leaves the vendor's hold unrecorded. Their callers log each.
     pub fn limiting(client: SlotClient, within: std::time::Duration) -> SlotClient {
-        client.answering_within(within).always_asking(&["limiter.release"])
+        client.answering_within(within)
     }
 
     /// The module, opened at once (`listen-fire connect` checks it answers).
@@ -399,8 +399,9 @@ pub(crate) mod tests {
         assert_eq!(*opens.lock().unwrap(), 2);
     }
 
+    /// The review of ruling C: the quiet time after a silence is every call's, a release's too.
     #[test]
-    fn a_release_is_sent_after_a_call_went_unanswered_and_another_method_is_not() {
+    fn no_call_is_sent_in_the_quiet_after_a_call_went_unanswered_a_release_included() {
         let (url, asked) = limiter_serving(|method| match method {
             "limiter.acquire" => None,
             _ => Some(Ok(Js::from(Obj::new()))),
@@ -409,8 +410,8 @@ pub(crate) mod tests {
         let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
         assert!(limiter.acquire(&request).unwrap_err().to_string().contains("did not answer within"));
         assert!(limiter.throttle("k", crate::limiter::now_ms() + 30_000).unwrap_err().to_string().contains("so it was not asked"));
-        assert_eq!(limiter.release("p1"), Ok(()));
-        assert_eq!(asked.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["limiter.open", "limiter.acquire", "limiter.release"]);
+        assert!(limiter.release("p1").unwrap_err().to_string().contains("so it was not asked"));
+        assert_eq!(asked.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["limiter.open", "limiter.acquire"]);
     }
 
     /// LIMITER-ATTACK.md finding 5: while a limiter module is silent, the caller's runtime runs its
@@ -442,6 +443,49 @@ pub(crate) mod tests {
                 assert!(asked.await.unwrap().is_some_and(|error| error.contains("did not answer within")));
             }
             assert!(started.elapsed() < limit * 2, "ten acquires ended within about one time limit: {:?}", started.elapsed());
+        });
+    }
+
+    /// The review of ruling C: the quiet time after a silence is every call's, releases included.
+    /// Ten permits let go while ten acquires are asked, against a limiter gone silent, end within
+    /// about one time limit, not one for each release queued among them.
+    #[test]
+    fn ten_acquires_asked_while_ten_permits_are_let_go_end_within_one_time_limit_of_a_silent_limiter() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let silent = Arc::new(AtomicBool::new(false));
+        let granted = AtomicUsize::new(0);
+        let (url, _) = {
+            let silent = silent.clone();
+            limiter_serving(move |method| match method {
+                _ if silent.load(Ordering::SeqCst) => None,
+                "limiter.acquire" => Some(Ok(Js::from(obj! { "granted" => Js::Bool(true), "permit" => Js::Str(format!("p{}", granted.fetch_add(1, Ordering::SeqCst))) }))),
+                _ => Some(Ok(Js::Null)),
+            })
+        };
+        let limit = Duration::from_millis(1500);
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, limit)));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+            let mut held = Vec::new();
+            for _ in 0..10 {
+                held.push(crate::limiter::acquire(&limiter, &request).await.unwrap());
+            }
+            silent.store(true, Ordering::SeqCst);
+            let started = std::time::Instant::now();
+            drop(held);
+            // The releases are handed to the runtime: let them take their places in the queue first.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let asking: Vec<_> = (0..10)
+                .map(|_| {
+                    let (limiter, request) = (limiter.clone(), request.clone());
+                    tokio::task::spawn_local(async move { crate::limiter::acquire(&limiter, &request).await.err() })
+                })
+                .collect();
+            for asked in asking {
+                assert!(asked.await.unwrap().is_some(), "an acquire of a silent limiter fails");
+            }
+            assert!(started.elapsed() < limit * 2, "ten acquires among ten releases ended within about one time limit: {:?}", started.elapsed());
         });
     }
 

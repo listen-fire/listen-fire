@@ -460,7 +460,8 @@ mod tests {
         eprintln!("spin: {spun:?}; release: {released:?}");
         let deadline = crate::role_contract::LIMITER.call_deadline.as_secs();
         assert_eq!(spun, Err(format!("the limiter module limiter=@acme/probe: probe.spin: the module did not answer within {deadline}s")), "the module's own deadline ends the call, not the host's wait");
-        assert!(released.is_ok(), "the call after it is served by the module, not sent while the first still runs: {released:?}");
+        // The module's answer starts the quiet time, so the release is not sent at all: it never meets the spin.
+        assert!(released.as_ref().is_err_and(|why| why.contains("so it was not asked")), "the call after it is not sent while the first still runs: {released:?}");
     }
 
     #[test]

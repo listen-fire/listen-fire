@@ -308,7 +308,10 @@ impl Provider {
             let error = loop {
                 let error = match self.request_once(body).await {
                     Ok((message, budget)) => {
-                        crate::limiter::budget_after(&*self.limiter, &caller.throttle_key(), budget, crate::limiter::now_ms()).await.map_err(RequestError::Connection)?;
+                        // The reply is paid for: a hold the limiter could not record must not fail it.
+                        if let Err(why) = crate::limiter::budget_after(&*self.limiter, &caller.throttle_key(), budget, crate::limiter::now_ms()).await {
+                            eprintln!("listen-fire: the limiter did not take Anthropic's spent budget as a hold: {why}");
+                        }
                         return Ok(message);
                     }
                     Err(error) => error,
@@ -944,6 +947,31 @@ pub mod tests {
         assert_eq!(reply.text, "ok");
         let crate::limiter::Grant::Refused { retry_at_ms } = acquire_as_caller(&provider) else { panic!("the key should be closed") };
         assert!((retry_at_ms - reset.as_millisecond()).abs() <= 1_000, "{retry_at_ms} vs {}", reset.as_millisecond());
+    }
+
+    /// A limiter that grants every call and records no hold, as one does in the quiet after a silence.
+    struct HoldingNothing(crate::limiter::MemoryLimiter);
+
+    impl crate::limiter::Limiter for HoldingNothing {
+        fn acquire(&self, request: &crate::limiter::Acquire) -> Result<crate::limiter::Grant, crate::limiter::LimiterError> {
+            self.0.acquire(request)
+        }
+        fn release(&self, permit: &str) -> Result<(), crate::limiter::LimiterError> {
+            self.0.release(permit)
+        }
+        fn throttle(&self, _: &str, _: i64) -> Result<(), crate::limiter::LimiterError> {
+            Err(crate::limiter::LimiterError::Failed("the limiter did not answer a moment ago, so it was not asked".into()))
+        }
+    }
+
+    /// The reply was paid for: a hold the limiter could not record is logged, never the reply's failure.
+    #[tokio::test]
+    async fn a_reply_reporting_no_budget_left_is_returned_when_the_limiter_cannot_record_the_hold() {
+        let reset = jiff::Timestamp::from_millisecond(crate::limiter::now_ms() + 60_000).unwrap();
+        let (url, _) = reporting_budget(format!("anthropic-ratelimit-requests-remaining: 0\r\nanthropic-ratelimit-requests-reset: {reset}\r\n")).await;
+        let provider = Provider { limiter: Arc::new(HoldingNothing(crate::limiter::MemoryLimiter::with_random(|| 0.0))), ..quick(url) };
+        let reply = provider.chat_detailed(&options(None, "claude-sonnet-5"), &|| true).await;
+        assert_eq!(reply.map(|reply| reply.text), Ok("ok".to_string()));
     }
 
     #[tokio::test]
