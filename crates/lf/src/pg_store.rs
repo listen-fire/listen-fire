@@ -230,6 +230,7 @@ pub(crate) fn connect_client(url: &str) -> Result<Client> {
                     Ok(read) => read,
                     Err(message) => return drop(sent.send(Err(StoreError::Backend(message)))),
                 };
+                let explained = tls.clone();
                 match config.connect(tls).await {
                     Ok((client, connection)) => {
                         if sent.send(Ok(client)).is_ok() {
@@ -237,7 +238,10 @@ pub(crate) fn connect_client(url: &str) -> Result<Client> {
                             let _ = connection.await;
                         }
                     }
-                    Err(error) => drop(sent.send(Err(failed(error)))),
+                    Err(error) => {
+                        let refusal = explained.refusal_of(&error).map_or_else(|| failed(error), StoreError::Backend);
+                        drop(sent.send(Err(refusal)))
+                    }
                 }
             });
         })

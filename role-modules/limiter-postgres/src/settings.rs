@@ -409,6 +409,31 @@ mod tests {
         assert_eq!(opened("postgres://u:p@db.example.com/x?sslmode=require&sslmode=disable").config.get_ssl_mode(), SslMode::Disable);
     }
 
+    /// The rows listen-fire's own Postgres reader reads too (crates/lf/src/pg_tls.rs): the two
+    /// read one word one way.
+    #[test]
+    fn every_row_of_the_table_shared_with_the_hosts_reader_gives_its_answer() {
+        let table: Value = serde_json::from_str(include_str!("../../../crates/lf/testdata/postgres_sslmode_cases.json")).unwrap();
+        let base = table["base"].as_str().unwrap();
+        let cases = table["cases"].as_array().unwrap();
+        assert!(cases.len() >= 20);
+        for case in cases {
+            let (query, want) = (case["query"].as_str().unwrap(), case["result"].as_str().unwrap());
+            let got = match opening(&settings(json!({ "url": format!("{base}{query}") }))) {
+                Ok(Some(opening)) => match opening.tls {
+                    Tls::Off => "plain",
+                    Tls::Required => "tls",
+                },
+                Ok(None) => panic!("{query}: no url"),
+                Err(refused) => {
+                    assert!(refused.message.contains("sslmode"), "{query}: {}", refused.message);
+                    "refused"
+                }
+            };
+            assert_eq!(got, want, "{query}");
+        }
+    }
+
     #[test]
     fn a_url_tokio_postgres_cannot_read_is_refused_without_the_url() {
         let message = refused(json!({ "url": format!("postgres://u:{PASSWORD}@db.example.com:port/x") })).message;

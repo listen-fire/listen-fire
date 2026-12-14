@@ -274,7 +274,7 @@ const ANTHROPIC_SETTINGS: &[Setting] = &[
     setting("base_url", "another endpoint speaking the Messages API (empty: Anthropic's)", false, true),
 ];
 const SQLITE_SETTINGS: &[Setting] = &[setting("path", "the state file, from the project folder (empty: .lf/state.db)", false, true)];
-const POSTGRES_SETTINGS: &[Setting] = &[setting("url", "the database URL (postgres://…; add ?sslmode=verify-full for verified TLS)", true, false)];
+const POSTGRES_SETTINGS: &[Setting] = &[setting("url", "the database URL (postgres://…; TLS is required unless the address ends ?sslmode=disable)", true, false)];
 
 pub const BUILTIN: &[CoreModule] = &[
     built_in(ANTHROPIC, Slot::Models, ANTHROPIC_SETTINGS),

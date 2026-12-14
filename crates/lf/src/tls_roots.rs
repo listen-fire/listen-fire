@@ -35,8 +35,7 @@ pub fn web_roots() -> RootCertStore {
 }
 
 /// A TLS client that checks a server's certificate chain and name against `roots`, as the Postgres
-/// store's does under `sslmode=verify-full`.
-#[cfg(feature = "wasm")]
+/// store's does under every `sslmode` but `disable`.
 pub fn verifying(roots: RootCertStore) -> Result<rustls::ClientConfig, String> {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(std::sync::Arc::new(roots), provider.clone()).build().map_err(|e| e.to_string())?;
