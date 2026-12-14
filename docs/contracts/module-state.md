@@ -60,7 +60,7 @@ world adapter-component-state {
 - **Values are JSON text.** The module kit turns `ctx.kv`'s values into text and back, so a module author never writes this.
 - **`expected: none`** in `compare-and-set` means "the key is unset". The call writes only when the key holds exactly that value, compared as JSON, and answers whether it wrote.
 - **`entries`** answers the entries whose key starts with `prefix`, in the order the keys were first written. Writing a key again does not move it. `after` is the `next` of the page before, and `next` is none on the last page. A page stops before the entry that would take it past 1,048,576 bytes. A page that holds nothing yet takes that entry anyway.
-- **After the call.** A handle a module keeps and uses after its call is answered `this call has ended`. When a call runs past `callTimeout`, the handle is closed at that moment, and a function the module starts afterwards is refused with the same text. A function already under way at that moment may finish. At most 16 of one call's functions are under way at once, and the rest wait their turn. A function still waiting when the call ends is refused with the same text.
+- **After the call.** A handle a module keeps and uses after its call is answered `this call has ended`. When a call runs past `callTimeout`, the handle is closed at that moment, and a function the module starts afterwards is refused with the same text. A function already under way at that moment may finish. At most 16 of one call's functions are under way at once, and the rest wait their turn. A function still waiting when the call ends is refused with the same text, whether it waits for a turn or in the kit's queue of writes; a write that has reached the store's own calls may finish.
 - **Which state.** `listen-fire` makes the handle for one state: the one for the credential the call carries and the module that is running. No function of the handle takes the name of a state.
 
 ## When a call gets state
@@ -244,7 +244,7 @@ A product that runs listen-fire inside its own Node process runs a module that k
 - **`disconnect` deletes the connection's values first,** unless another connection of the tenant holds the same id. When deleting fails, `disconnect` rejects with `deleting the module state of "{package}" under state id "{old id}" failed: connection "{name}" stays, and its values were not deleted`. The connection stays, and calling `disconnect` again retries.
 - **A connection made by an earlier release** gets its id the first time a module that keeps state is loaded on it. It needs no reconnect and no new sign in, and its other credential fields stay as they are. When the vault's write fails, calls that need state are refused with the "has no state id" text below, one warning names the connection, and the next load tries again.
 - **Several processes** may share one vault. A `connect` made by any of them reaches the others at their next run: each run reads the record's version, and a process that finds it changed stops using the credential it remembered. A token refresh the process stored itself does not count as a change. A run already under way finishes on the credential it started with. Two processes that give one older connection its id at the same moment end with one id, and no values are kept under the other.
-- **Where each call comes from.** A call a run makes is in that run. A call that judges a delivery is in an arrival. A call that builds the catalog is in a command. [When a call gets state](#when-a-call-gets-state) says what each gets.
+- **Where each call comes from.** A call a run makes is in that run. A call that judges a delivery is in an arrival. A call that builds the catalog is in a command. A delivery that reaches a host whose catalog is not built yet builds it inside the arrival, so that call is in a command and a module may read its state there; nothing it reads reaches the sender. [When a call gets state](#when-a-call-gets-state) says what each gets.
 
 ### What your program supplies, and must not do
 
@@ -262,7 +262,7 @@ A host that loads components with `loadComponentModule` or `loadComponentBytes` 
 
 - **At load,** `declared: { package, capabilities }`, taken from the module's `package.json`. A component whose imports differ from `capabilities` is refused with the text in [What a module declares](#what-a-module-declares). A name other than `state` is refused: `lf.capabilities names "{x}", which this module-kit does not lend (it lends: state)`.
 - **The store,** wrapped once with `limitedModuleState(store)`. The wrapper checks every limit on this page and keeps the counts the totals need in the store itself. Wrappers of one store share one queue of writes. In one process the counts equal what the store holds and every limit is exact, except that a store call that throws can leave a count high. Several processes writing one store at the same moment can leave a count high or low (two deletes of one key each lower it), so the limits are then about.
-- **The call's origin,** by running the call inside `inCallOrigin({ kind: 'run', runId } | { kind: 'arrival' } | { kind: 'command' }, call)`. A call made outside one is refused: `this host did not say where the "{method}" call is made, so it lends no module state`.
+- **The call's origin,** by running the call inside `inCallOrigin({ kind: 'run', runId } | { kind: 'arrival' } | { kind: 'command' }, call)`. A call made outside one is refused: `this host did not say where the "{method}" call is made, so it lends no module state`. An origin of another kind is refused by `inCallOrigin`, by name.
 - **A state id** in the field `lf_state_id` of each credential, new for each sign in and never used twice.
 - **Deleting.** `deleteState({ tenant, stateId, module })` deletes one credential's state for one module. `deleteModuleState({ tenant, module })` deletes every state kept for a module under every credential, and answers how many keys and states it deleted. Call `deleteModuleState` for each tenant before a module is removed, or updated to a version that declares no state, and stop loading the module only when it succeeds. A Node host has no `remove` command, so nothing else deletes. Call `deleteState` when a credential ends.
 
@@ -278,7 +278,11 @@ A host that loads components with `loadComponentModule` or `loadComponentBytes` 
 
 ### The time limit
 
-Every call to a component in a Node host has a time limit of 300 seconds, for a module that keeps state or not. A call that runs past it fails with the last text above, and its handle closes at that moment. Set another with `callDeadlineMs` when loading, a whole number of milliseconds from 1 to 2,147,483,647.
+Every call to a component in a Node host has a time limit of 300 seconds, for a module that keeps state or not. A call that runs past it fails with the last text above, and its handle closes at that moment. Node cannot interrupt a module that never waits: it holds the host for as long as it computes, and from the limit on its handle refuses what it starts and its answer is the limit's, not the module's.
+
+### One copy of a module serves every tenant
+
+A module's one loaded copy serves every tenant and connection that uses it. The host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's. An embedder that needs more loads its own copy of the module per tenant. Set another with `callDeadlineMs` when loading, a whole number of milliseconds from 1 to 2,147,483,647.
 
 ### `serve-module`
 

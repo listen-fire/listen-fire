@@ -304,8 +304,10 @@ interface Common {
   protocolMinor?: number;
 }
 
-/** What a host gives a module as it creates one, beside its context. A module
- *  never sees this: a component loader builds the lending of each call from it. */
+/** What a host gives a module as it creates one, beside its context. A
+ *  component never sees this: its loader builds the lending of each call from
+ *  it. An in-process TypeScript definition that sets `statePackage` is handed
+ *  it as it is, the whole store of every tenant, and runs with the host's rights. */
 export interface ModuleCreation {
   /** The embedder's store, unwrapped. */
   moduleState?: ModuleStateStore;

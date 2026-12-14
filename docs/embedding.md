@@ -163,6 +163,8 @@ Loading checks every file against `lf.lock`. When a file has changed, loading fa
 
 A module that keeps state (`lf.capabilities: ["state"]`) keeps it for each connection, in the store you give as `moduleState`. `connect` adds the field `lf_state_id` to the stored credential: connecting a static credential again over the same module keeps the values, and any other connect, or `disconnect`, deletes them. [module-state.md](contracts/module-state.md#the-node-host) has the rest, including what your vault and store must do.
 
+Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; if you need more, load your own copy of the module per tenant.
+
 ### Saving
 
 `host.save(tenant, { name, source })` checks the program against the customer's connections and fields. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.
