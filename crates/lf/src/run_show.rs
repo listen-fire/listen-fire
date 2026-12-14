@@ -256,7 +256,8 @@ fn event_lines(event: &Js, arrival: &Js, typing: &Typing, out: &mut Vec<String>,
 }
 
 /// One write as `runs show` and `run` list it (`writeRecords`): what was
-/// done, to which module's record type and record, and the values it set.
+/// done, to which module's record type and record, the values it set, and
+/// the engine's note on it.
 /// `cut` is set when a value was cut (`cut_note` says so once).
 pub fn write_line(write: &Js, cut: &mut bool) -> String {
     let get = |k: &str| write.get(k).filter(|v| !matches!(v, Js::Null)).map(plain);
@@ -270,7 +271,8 @@ pub fn write_line(write: &Js, cut: &mut bool) -> String {
     }
     let rehearsed = if Js::is_false(write.get("committed")) { " (not committed)" } else { "" };
     let record_id = get("recordId").map(|id| format!(" {id}")).unwrap_or_default();
-    format!("{action} {} {record_type}{record_id}{rehearsed}{values}", get("adapter").unwrap_or_default())
+    let note = write.get("note").and_then(Js::as_str).map(|note| format!(" ({note})")).unwrap_or_default();
+    format!("{action} {} {record_type}{record_id}{rehearsed}{values}{note}", get("adapter").unwrap_or_default())
 }
 
 /// What a text says, once, after a value `write_line` or `value` cut.
@@ -531,6 +533,10 @@ mod tests {
         assert_eq!(line(r#"{"adapter":"local","recordType":"people","recordId":null,"action":"create","committed":false,"values":{"name":"Priya"}}"#), r#"create people in the run's own graph: {"name":"Priya"}"#);
         assert_eq!(line(r#"{"adapter":"airtable","recordType":"Digests","recordId":"rec1","action":"create","committed":false,"values":{"Date":"d"}}"#), r#"create airtable Digests rec1 (not committed): {"Date":"d"}"#);
         assert_eq!(line(r#"{"adapter":"slack","recordType":"Message","recordId":null,"action":"create","committed":true,"values":{}}"#), "create slack Message: {}");
+        assert_eq!(
+            line(r#"{"adapter":"crm","recordType":"Company","recordId":"c3","action":"create","committed":true,"values":{"Name":"Acme"},"note":"judge unavailable: down; created rather than merged"}"#),
+            r#"create crm Company c3: {"Name":"Acme"} (judge unavailable: down; created rather than merged)"#
+        );
     }
 
     #[test]

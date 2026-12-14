@@ -1038,7 +1038,8 @@ const WRITTEN_VALUES_BYTES: usize = 2 * 1024;
 /// One of the engine's write records as a run's history lists it: its
 /// target (adapter, record type, record id), what was done (`create`,
 /// `update`, `attach`, `noop`, `delete`, `link`, `unlink` or `match`),
-/// whether it reached the system, and the values it set.
+/// whether it reached the system, the values it set, and the engine's note
+/// on it, if any.
 fn write_summary(record: &Hv) -> Js {
     let record = match record {
         Hv::Record { descriptor, .. } => descriptor.as_ref(),
@@ -1056,6 +1057,11 @@ fn write_summary(record: &Hv) -> Js {
     };
     if let Some(link) = record.get("link") {
         summary.insert("link".into(), link.js());
+    }
+    // What the engine says of how the write was decided (a judge that could
+    // not be asked, so the record was created rather than merged).
+    if let Some(note) = record.get("note").and_then(Hv::as_str) {
+        summary.insert("note".into(), Js::str(note));
     }
     Js::Obj(summary)
 }
@@ -1494,11 +1500,27 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
             Err(failure(format!("{label}: this listen-fire was built without the `anthropic` feature, so its models slot is empty and it cannot call a model (install the full listen-fire)")))
         }
         #[cfg(feature = "anthropic")]
-        "llm.extractCall.call" | "llm.arbitrateEntities" => {
+        "llm.extractCall.call" => {
             match crate::llm_calls::serve(label, args, host.adapters.externals().credentials, Some(&host.run_id)).await {
                 Ok(answer) => {
                     host.charge(answer.get("cost"));
                     Ok(Some(host.wire.borrow().write(&Hv::of_js(&answer))))
+                }
+                Err(crate::llm_calls::Failed::Fault(message)) => return Err(Fault(message)),
+                Err(crate::llm_calls::Failed::Run(message)) => Err(failure(message)),
+            }
+        }
+        // The engine asks with its values on the wire and reads the answer as
+        // plain JSON, as every host answers it (movement_engine's
+        // `host::llm::arbitrate_entities`, `embed::serve`); a judge module
+        // is handed plain data (docs/contracts/judge-slot.md).
+        #[cfg(feature = "anthropic")]
+        "llm.arbitrateEntities" => {
+            let question = judge_question(&mut host.wire.borrow_mut(), args)?;
+            match crate::llm_calls::serve(label, &question, host.adapters.externals().credentials, Some(&host.run_id)).await {
+                Ok(answer) => {
+                    host.charge(answer.get("cost"));
+                    Ok(Some(json_of_js(&answer)))
                 }
                 Err(crate::llm_calls::Failed::Fault(message)) => return Err(Fault(message)),
                 Err(crate::llm_calls::Failed::Run(message)) => Err(failure(message)),
@@ -1528,6 +1550,19 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
         }
         _ => return Err(Fault(format!("the host has no route for {label}"))),
     })
+}
+
+/// The judge's question as a judge module reads it: the request with the
+/// values the engine wrote on the wire (`asserted`, `candidates`,
+/// `constraints`) as plain data.
+#[cfg(feature = "anthropic")]
+fn judge_question(wire: &mut Wire, args: &Json) -> Result<Json, Fault> {
+    let Json::Object(mut question) = args.clone() else { return Err(Fault("llm.arbitrateEntities args are an object".into())) };
+    for key in ["asserted", "candidates", "constraints"] {
+        let plain = wire.read(args.get(key).unwrap_or(&Json::Null)).map_err(Fault)?.js();
+        question.insert(key.into(), json_of_js(&plain));
+    }
+    Ok(Json::Object(question))
 }
 
 /// `llm.transforms.answer`: a pure plugin's answer, as a listen's filter
@@ -1881,6 +1916,35 @@ fn is_text_type(content_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The engine asks the judge with its values on the wire; a judge module
+    /// reads plain data, and the engine reads the answer as plain JSON.
+    #[cfg(feature = "anthropic")]
+    #[test]
+    fn the_judge_is_asked_in_plain_data_as_the_engine_wrote_it() {
+        use movement_engine::host::llm::{Arbitration, arbitrate_entities};
+        let on_wire = |value: &Json| movement_engine::env::encode_plain(&movement_engine::env::decode(value).unwrap());
+        let request = arbitrate_entities(
+            "s1",
+            Arbitration {
+                asserted: on_wire(&json!(["o", [["Name", "Acme"]]])),
+                candidates: on_wire(&json!(["l", [["o", [["externalId", "co-1"], ["data", ["o", [["Name", "Acme Holdings"], ["Tags", ["l", ["a"]]]]]]]]]])),
+                record_type: "Company",
+                constraints: on_wire(&json!(["o", [["any", ["l", [["o", [["all", ["l", [["o", [["field", "Name"], ["fuzzy", true]]]]]]]]]]]]])),
+                language_version: "0.17.0",
+            },
+            json!({ "remainingMicrodollars": null }),
+        );
+        let question = match judge_question(&mut Wire::default(), &request.args) {
+            Ok(question) => question,
+            Err(Fault(message)) => panic!("{message}"),
+        };
+        assert_eq!(question["asserted"], json!({ "Name": "Acme" }));
+        assert_eq!(question["candidates"], json!([{ "externalId": "co-1", "data": { "Name": "Acme Holdings", "Tags": ["a"] } }]));
+        assert_eq!(question["constraints"], json!({ "any": [{ "all": [{ "field": "Name", "fuzzy": true }] }] }));
+        assert_eq!(question["recordType"], json!("Company"));
+        assert_eq!(question["segmentId"], json!("s1"));
+    }
 
     #[test]
     fn a_refusal_is_reported_only_for_the_creation_or_the_update_of_a_record() {

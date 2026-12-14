@@ -98,7 +98,7 @@ it('with no models door, declines and says why rather than reading as a consider
 // from the judge log of apps/cli/src/__test__/judge_answer.test.ts (a fuzzy
 // write of the company "Acme" whose search found two near names).
 const RECORDED_FROM_LISTEN_FIRE = JSON.parse(
-  '{"asserted":["o",[["Name","Acme"],["Domain","acme.example"]]],"candidates":["l",[["o",[["adapterType","companies"],["externalId","co-1"],["data",["o",[["Name","Acme Holdings"],["Domain","acme-holdings.example"]]]]]],["o",[["adapterType","companies"],["externalId","co-2"],["data",["o",[["Name","Acme Industries"],["Domain","acme.example"]]]]]]]],"recordType":"Company","constraints":["o",[["any",["l",[["o",[["all",["l",[["o",[["field","Name"],["fuzzy",true]]]]]]]]]]]]],"languageVersion":"0.17.0"}',
+  '{"asserted":{"Domain":"acme.example","Name":"Acme"},"candidates":[{"adapterType":"companies","data":{"Domain":"acme-holdings.example","Name":"Acme Holdings"},"externalId":"co-1"},{"adapterType":"companies","data":{"Domain":"acme.example","Name":"Acme Industries"},"externalId":"co-2"}],"recordType":"Company","constraints":{"any":[{"all":[{"field":"Name","fuzzy":true}]}]},"languageVersion":"0.17.0"}',
 ) as Record<string, unknown>;
 
 it('reads the question as listen-fire sends it, and answers its pick', async () => {
