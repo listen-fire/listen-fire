@@ -217,7 +217,8 @@ pub fn acquire_of(params: &Js) -> Result<Acquire, String> {
             Ok(Bucket { key, rate: rate.map(|(calls, per_ms)| Rate { calls, per_ms, burst }), concurrent })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let hold_ms = whole(Field { of: params, at: "", key: "holdMs" })?.unwrap_or(crate::limiter::HOLD_MS);
+    // Absent or null is refused, as every limiter refuses it: a host always sends one.
+    let hold_ms = whole(Field { of: params, at: "", key: "holdMs" })?.ok_or_else(|| format!("holdMs: {}", crate::limiter::WHOLE_NUMBER))?;
     let request = Acquire { key, cost, limits, hold_ms };
     crate::limiter::check_request(&request)?;
     Ok(request)

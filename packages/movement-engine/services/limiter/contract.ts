@@ -20,16 +20,9 @@ const RefusedRequests = z.object({
   refusedRequests: z.array(
     z.object({
       what: z.string(),
-      params: z.object({
-        key: z.string(),
-        cost: z.number(),
-        holdMs: z.number(),
-        // A limit's key and burst are what the table gives, a number for a key or a text for a
-        // burst included: the table holds malformed requests, sent as they are to every limiter.
-        limits: z.array(
-          z.object({ key: z.custom<string>(() => true), calls: z.number().optional(), perMs: z.number().optional(), burst: z.custom<number>(() => true).optional(), concurrent: z.number().optional() }),
-        ),
-      }),
+      // Malformed requests, sent as they are to every limiter: an absent or null holdMs, a number
+      // for a limit's key, a text for a burst. Each reader holds itself to each row's refusal.
+      params: z.custom<LimitRequest>((params) => typeof params === 'object' && params !== null),
       refusal: z.string(),
     }),
   ),

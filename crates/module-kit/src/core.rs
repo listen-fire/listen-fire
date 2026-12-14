@@ -1007,15 +1007,36 @@ fn cost_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D
     counted(f64::deserialize(deserializer)?).ok_or_else(|| serde::de::Error::custom(format!("cost: {WHOLE_NUMBER}")))
 }
 
-/// `limiter.acquire`'s `holdMs`, a number the limiter counts.
-fn hold_ms_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    // Counted, so a whole number within the safe integers: the cast is exact.
-    counted(f64::deserialize(deserializer)?).map(|ms| ms as i64).ok_or_else(|| serde::de::Error::custom(format!("holdMs: {WHOLE_NUMBER}")))
+/// `limiter.acquire`'s `holdMs`, a number the limiter counts. Absent or null, it is refused in
+/// the shared text, as every limiter refuses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldMs(pub i64);
+
+impl<'de> Deserialize<'de> for HoldMs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A field left out reaches here as serde's reader of a missing field, which gives no
+        // value: read as absent. A present value always reads as a JSON value.
+        let given = serde_json::Value::deserialize(deserializer).ok();
+        // Counted, so a whole number within the safe integers: the cast is exact.
+        given.as_ref().and_then(serde_json::Value::as_f64).and_then(counted).map(|ms| HoldMs(ms as i64)).ok_or_else(|| serde::de::Error::custom(format!("holdMs: {WHOLE_NUMBER}")))
+    }
 }
 
-fn for_ms_read<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
-    let given = serde_json::Value::deserialize(deserializer)?;
-    given.as_f64().and_then(counted).map(|ms| ms as i64).ok_or_else(|| serde::de::Error::custom(format!("forMs: {WHOLE_NUMBER}, got {given}")))
+/// A throttle with no `forMs`: the host sends the wire of before 0.18.0 (`OLD_HOST` in
+/// TypeScript and in listen-fire).
+pub const OLD_HOST: &str = "forMs: missing: the host speaks the limiter slot's wire of before 0.18.0 (until, an instant) and must be upgraded to 0.18.0";
+
+/// `limiter.throttle`'s `forMs`, how long the hold lasts. Absent, it is the wire of before 0.18.0,
+/// never a hold of none; null is refused as any other value that is not a count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForMs(pub i64);
+
+impl<'de> Deserialize<'de> for ForMs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // As for `HoldMs`: only a field left out fails to read as a JSON value.
+        let given = serde_json::Value::deserialize(deserializer).map_err(|_| serde::de::Error::custom(OLD_HOST))?;
+        given.as_f64().and_then(counted).map(|ms| ForMs(ms as i64)).ok_or_else(|| serde::de::Error::custom(format!("forMs: {WHOLE_NUMBER}, got {given}")))
+    }
 }
 
 /// `limiter.acquire`'s `limits`, each refusal naming the limit by its place,
@@ -1148,12 +1169,12 @@ slot! {
         /// Granted only when every limit has room and `key` is not throttled;
         /// then the call counts in all of them at once. A permit never
         /// released lapses after `hold_ms`.
-        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, #[serde(deserialize_with = "cost_read")] cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, #[serde(deserialize_with = "hold_ms_read")] hold_ms: i64 }) -> Grant;
+        "limiter.acquire" => fn acquire(LimiterAcquire { key: String, #[serde(deserialize_with = "cost_read")] cost: f64, #[serde(deserialize_with = "limits_read")] limits: Vec<Limit>, hold_ms: HoldMs }) -> Grant;
         /// A permit released twice, or never given, changes nothing.
         "limiter.release" => fn release(LimiterRelease { permit: String }) -> ();
         /// No call on `key` for the next `for_ms` milliseconds, from the module's own clock:
         /// the host sends how long, never an instant, as the two clocks may differ.
-        "limiter.throttle" => fn throttle(LimiterThrottle { key: String, #[serde(deserialize_with = "for_ms_read")] for_ms: i64 }) -> ();
+        "limiter.throttle" => fn throttle(LimiterThrottle { key: String, for_ms: ForMs }) -> ();
     }
 }
 
@@ -1296,10 +1317,11 @@ mod tests {
     #[test]
     fn a_throttle_is_read_as_how_long_and_one_of_the_wire_before_0_18_0_is_refused() {
         let read = |params: Value| from_js::<LimiterThrottle>("limiter.throttle", &Js::parse(params.to_string().as_bytes()).unwrap());
-        assert_eq!(read(json!({ "key": "k", "forMs": 30_000 })).unwrap().for_ms, 30_000);
+        assert_eq!(read(json!({ "key": "k", "forMs": 30_000 })).unwrap().for_ms, ForMs(30_000));
         let old = read(json!({ "key": "k", "until": "2026-10-21T12:00:30.000Z" })).err().unwrap();
         assert!(old.code == "bad_request" && old.message.contains("forMs"), "{} {}", old.code, old.message);
-        for hold in [json!(0), json!(-5), json!(1.5), json!("5")] {
+        assert_eq!(old.message.split(" at line ").next(), Some(format!("limiter.throttle: {OLD_HOST}").as_str()), "the shared text");
+        for hold in [json!(0), json!(-5), json!(1.5), json!("5"), json!(null)] {
             let refused = read(json!({ "key": "k", "forMs": hold })).err().unwrap();
             assert!(refused.code == "bad_request" && refused.message.contains(&format!("forMs: {WHOLE_NUMBER}")), "{hold}: {}", refused.message);
         }
