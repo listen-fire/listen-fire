@@ -13,10 +13,11 @@ import {
   WAITING_PER_CALL,
   WRITES_PER_CALL,
   callScope,
+  STORE_FAILED,
   callScopeVersionRefusal,
 } from '../component_state_host';
 import type { OpenHandle } from '../component_state_host';
-import { memoryModuleState } from '../module_state';
+import { limitedModuleState, memoryModuleState } from '../module_state';
 import type { ModuleStateStore, StateAt } from '../module_state';
 import type { Lending } from '../state_lending';
 
@@ -102,10 +103,10 @@ describe('a handle lent read and write', () => {
     expect((await one.entries('', undefined)).entries).toHaveLength(1);
   });
 
-  it('answers a store failure as the failure text, and a refusal as the text itself', async () => {
+  it('answers a store failure as the fixed text, and a refusal as the text itself', async () => {
     const store: ModuleStateStore = { ...memoryModuleState(), get: async () => Promise.reject(new Error('the disk is gone')) };
-    const { handle } = callScope().open(readWrite(store));
-    expect(await thrown(handle.get('k'))).toBe('the disk is gone');
+    const { handle } = callScope({ log: { error: () => {} } }).open(readWrite(store));
+    expect(await thrown(handle.get('k'))).toBe('the module state store failed');
     expect(await thrown(handle.get(''))).toBe('a module state key is 1 to 512 bytes; this one is 0');
   });
 });
@@ -139,6 +140,50 @@ describe('a handle lent nothing', () => {
     expect(await thrown(handle.delete('k'))).toBe(why);
     expect(await thrown(handle.entries('', undefined))).toBe(why);
     expect(await thrown(handle.compareAndSet('k', undefined, '1'))).toBe(why);
+  });
+});
+
+describe('a page of entries', () => {
+  it("reaches the module as a fresh object with only the documented fields, whatever else the store's page carries", async () => {
+    const page = { entries: [{ key: 'a', value: '1', place: 7 }], next: undefined, connection: 'db.internal.example' };
+    const store: ModuleStateStore = { ...memoryModuleState(), entries: async () => page };
+    const { handle } = callScope().open(readWrite(store));
+    const answered = await handle.entries('', undefined);
+    expect(answered).toEqual({ entries: [{ key: 'a', value: '1' }], next: undefined });
+    expect(Object.keys(answered).sort()).toEqual(['entries', 'next']);
+    expect(Object.keys(answered.entries[0] ?? {}).sort()).toEqual(['key', 'value']);
+    expect(answered).not.toBe(page);
+  });
+});
+
+describe('a store that fails', () => {
+  const DOWN = 'connect to db.internal.example:5432 refused';
+  const down = (failure: unknown): ModuleStateStore => {
+    const fail = async (): Promise<never> => {
+      throw failure;
+    };
+    return { get: fail, set: fail, delete: fail, entries: fail, compareAndSet: fail };
+  };
+
+  it('tells the module only that it failed, whatever it threw, and gives its text to the log', async () => {
+    for (const failure of [new Error(DOWN), DOWN]) {
+      const logged: string[] = [];
+      const { handle } = callScope({ log: { error: (message) => logged.push(message) } }).open(readWrite(down(failure)));
+      expect(STORE_FAILED).toBe('the module state store failed');
+      expect(await thrown(handle.get('k'))).toBe(STORE_FAILED);
+      expect(await thrown(handle.set('k', '1'))).toBe(STORE_FAILED);
+      expect(await thrown(handle.delete('k'))).toBe(STORE_FAILED);
+      expect(await thrown(handle.entries('', undefined))).toBe(STORE_FAILED);
+      expect(await thrown(handle.compareAndSet('k', undefined, '1'))).toBe(STORE_FAILED);
+      expect(logged).toEqual(Array(5).fill(`${STORE_FAILED}: ${DOWN}`));
+    }
+  });
+
+  it("still tells the module a refusal of the kit's own limits wrapper in its own words, and logs nothing", async () => {
+    const logged: string[] = [];
+    const { handle } = callScope({ log: { error: (message) => logged.push(message) } }).open(readWrite(limitedModuleState(memoryModuleState())));
+    expect(await thrown(handle.set('k', 'not json'))).toBe('the value of "k" is not JSON');
+    expect(logged).toEqual([]);
   });
 });
 

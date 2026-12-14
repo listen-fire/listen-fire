@@ -38,6 +38,10 @@ export interface ModuleStateStore {
   compareAndSet(at: StateAt, swap: StateSwap): Promise<boolean>;
 }
 
+/** A refusal the module is told in these words: a limit, a value that is not JSON, a cursor the store never gave.
+ *  Any other error a store call throws stays with the host (see `component_state_host.ts`). */
+export class StateRefusal extends Error {}
+
 export interface LimitedModuleState extends ModuleStateStore {
   /** Every key of one state, and its counts. A state with nothing under it deletes 0. */
   deleteState(at: StateAt): Promise<{ keys: number }>;
@@ -115,7 +119,7 @@ export function memoryModuleState(): ModuleStateStore {
     },
     async entries(at, prefix, after) {
       const state = existing(at);
-      if (after !== undefined && !isCursor(after)) throw new Error(`"${after}" is not a cursor this module state gave`);
+      if (after !== undefined && !isCursor(after)) throw new StateRefusal(`"${after}" is not a cursor this module state gave`);
       const afterPlace = after === undefined ? 0 : Number(after);
       const page: StateEntry[] = [];
       let bytes = 0;
@@ -193,8 +197,8 @@ function scanJson(text: string): 'too deep' | 'only in Node' | undefined {
 
 function checkJson(key: string, value: string): void {
   const scanned = scanJson(value);
-  if (scanned === 'too deep') throw new Error(`the value of "${key}" is nested more than ${MAX_DEPTH} levels deep; a module state value may nest at most ${MAX_DEPTH}`);
-  if (scanned === 'only in Node' || !parsesAsJson(value)) throw new Error(`the value of "${key}" is not JSON`);
+  if (scanned === 'too deep') throw new StateRefusal(`the value of "${key}" is nested more than ${MAX_DEPTH} levels deep; a module state value may nest at most ${MAX_DEPTH}`);
+  if (scanned === 'only in Node' || !parsesAsJson(value)) throw new StateRefusal(`the value of "${key}" is not JSON`);
 }
 
 function parsesAsJson(text: string): boolean {
@@ -267,7 +271,7 @@ const minus = (usage: Usage): Usage => ({ keys: -usage.keys, bytes: -usage.bytes
  *  empty module name cannot reach them there; here that pair would be the
  *  counts' own place, and a key named `tenant` would be a count. */
 function checkPlace(at: StateAt): void {
-  if (at.stateId === '' && at.module === '') throw new Error('a state with an empty state id and an empty module name would share its place with the counts the host keeps');
+  if (at.stateId === '' && at.module === '') throw new StateRefusal('a state with an empty state id and an empty module name would share its place with the counts the host keeps');
 }
 
 /** One write queue per underlying store, so two wrappers of one store share it. */
@@ -373,7 +377,7 @@ export function limitedModuleState(store: ModuleStateStore, limits: Readonly<Sta
         continue;
       }
       await giveBack();
-      throw new Error(await narrowestRefusal(at, { level, text: refusal, grown }));
+      throw new StateRefusal(await narrowestRefusal(at, { level, text: refusal, grown }));
     }
   };
 

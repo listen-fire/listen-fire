@@ -441,7 +441,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
   if (refused !== undefined) throw new Error(refused);
   const fresh = async (): Promise<Handle> => {
     // Each instance its own scope: the handles it lends are its own calls'.
-    const scope = callScope();
+    const scope = callScope(log !== undefined ? { log } : {});
     const instance = await component.instantiate({ ...imports, [CALL_SCOPE]: scope.imports }).catch((error: unknown) => {
       throw new Error(`the WebAssembly module ${shown} could not be instantiated: ${error instanceof Error ? error.message : String(error)}`);
     });

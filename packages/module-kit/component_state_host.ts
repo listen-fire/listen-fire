@@ -4,7 +4,8 @@
 // order in each method is too: sizes, ended, the lending's refusal and the
 // count, a turn among the call's, a turn among the process's, ended, the store.
 
-import { CURSOR_BYTES, KEY_BYTES, utf8Bytes, VALUE_BYTES } from './module_state';
+import type { ModuleLog } from './define';
+import { CURSOR_BYTES, KEY_BYTES, StateRefusal, utf8Bytes, VALUE_BYTES } from './module_state';
 import type { StatePage, StateSwap } from './module_state';
 import type { Lending, StatePlace } from './state_lending';
 
@@ -21,6 +22,8 @@ export const CALL_SCOPE = 'lf:module/call-scope';
 export const CALL_SCOPE_VERSION = '0.1.0';
 
 const ENDED = 'this call has ended';
+/** What a module is told when the store fails; the store's own error goes to the host's log. */
+export const STORE_FAILED = 'the module state store failed';
 
 /** Fixed turns, handed on in the order they were asked for. A waiter can be
  *  cancelled until its turn is handed over; one handed over is the waiter's to give back. */
@@ -83,7 +86,10 @@ class CallEntry {
   readonly #turns = new Turns(IN_FLIGHT_PER_CALL);
   readonly #waiters = new Set<Waiter>();
 
-  constructor(private readonly lending: Lending) {}
+  constructor(
+    private readonly lending: Lending,
+    private readonly log: Pick<ModuleLog, 'error'>,
+  ) {}
 
   close(): void {
     this.ended = true;
@@ -128,6 +134,17 @@ class CallEntry {
     }
   }
 
+  /** A store's error can quote an address or a key, so the module is told only that the store failed; a refusal the kit's own wrapper made is told as it is. */
+  async #fromStore<R>(work: (place: StatePlace) => Promise<R>, place: StatePlace): Promise<R> {
+    try {
+      return await work(place);
+    } catch (failure) {
+      if (failure instanceof StateRefusal) throw failure.message;
+      this.log.error(`${STORE_FAILED}: ${failure instanceof Error ? failure.message : String(failure)}`);
+      throw STORE_FAILED;
+    }
+  }
+
   /** `work` at the call's place, after a turn among the call's store calls and one among the process's; a call that ended meanwhile is refused. */
   async through<R>(using: Use, work: (place: StatePlace) => Promise<R>): Promise<R> {
     if (this.ended) throw ENDED;
@@ -146,7 +163,7 @@ class CallEntry {
       if (!processTurns.tryTake()) await this.#waitFor(processTurns);
       try {
         if (this.ended) throw ENDED;
-        return await work(place);
+        return await this.#fromStore(work, place);
       } finally {
         processTurns.give();
       }
@@ -156,7 +173,7 @@ class CallEntry {
   }
 }
 
-/** A store's failure reaches the module as its text, as a refusal does. */
+/** A refusal reaches the module as its text. */
 async function answered<R>(call: () => Promise<R>): Promise<R> {
   try {
     return await call();
@@ -224,7 +241,9 @@ export class CallCtx {
     return answered(async () => {
       checkPrefix(prefix);
       checkCursor(after);
-      return this.#entry.through('read', ({ store, at }) => store.entries(at, prefix, after));
+      // Only the documented fields: an embedder's page may carry more, and none of it is the module's.
+      const page = await this.#entry.through('read', ({ store, at }) => store.entries(at, prefix, after));
+      return { entries: page.entries.map(({ key, value }) => ({ key, value })), next: page.next };
     });
   }
 
@@ -262,11 +281,12 @@ function placeable(lending: Lending): Lending {
 
 /** One per instance. A handle is held as the object itself, never as a number,
  *  and its entry ends when the call does, whether or not the module still holds it. */
-export function callScope(): CallScope {
+export function callScope(options: { log?: Pick<ModuleLog, 'error'> } = {}): CallScope {
+  const { log = { error: (message: string) => console.error(message) } } = options;
   return {
     imports: { CallCtx },
     open(lending) {
-      const entry = new CallEntry(placeable(lending));
+      const entry = new CallEntry(placeable(lending), log);
       return { handle: new CallCtx(entry), close: () => entry.close() };
     },
   };
