@@ -463,11 +463,12 @@ test('modules show of a locked module whose role this release does not run print
   assert.ok(!existsSync(join(at.dir, '.lf/externals')), 'no module was started, so no state folder was made');
 });
 
-test('modules show of a locked limiter starts it for its manifest, so a file that does not compile is refused', async () => {
+test('modules show of a locked limiter starts it for its manifest, so a file that does not compile is said in place of its settings, the lock facts still shown', async () => {
   const at = await both();
   const text = await run(at, 'modules', 'show', ROLE);
-  assert.notEqual(text.code, 0, text.out);
-  assert.match(text.out, /^listen-fire: the limiter module limiter=@lf\/postgres: compiling the component/m);
+  assert.equal(text.code, 0, text.out);
+  assert.match(text.out, /^version 1\.2\.0, from /m);
+  assert.match(text.out, /^settings: the module did not answer its manifest: the limiter module limiter=@lf\/postgres: compiling the component/m);
   const plain = await run(at, 'modules', 'show', PLAIN, '--json');
   assert.equal(JSON.parse(plain.out).role, undefined, 'the adapter of the same name is still its own');
 });

@@ -278,8 +278,8 @@ test('modules show of an installed limiter says the role it fills, where it conn
     // The probe connects to the listener while its manifest is read: show must lend it nothing.
     appendFileSync(join(at.dir, '.lf/secrets.yaml'), `  manifest_connects: 127.0.0.1:${echo.port}\n`);
     const lent = await at.run('modules', 'show', WRITTEN);
-    assert.equal(lent.code, 1, lent.out);
-    assert.ok(lent.out.includes('this command lends no connections'), lent.out);
+    assert.equal(lent.code, 0, lent.out);
+    assert.match(lent.out, /^settings: the module did not answer its manifest: .*this command lends no connections/m);
     assert.equal(echo.accepted(), 0, 'show opened no connection');
   } finally {
     await echo.close();
