@@ -80,7 +80,7 @@ describe('each cost case bills to the microdollar the built in client bills', ()
         return;
       }
       const answer = ModelsCallAnswer.parse(resultOf(body));
-      expect(answer.cost).toEqual([{ label: key, microdollars }]);
+      expect(answer.cost).toEqual([{ label: `model:${model}`, microdollars }]);
       expect(answer.usage).toEqual(counts);
     });
   }
@@ -108,7 +108,7 @@ test('a reply still cut off after maxContinuations answers truncated, its contin
   const api = await fake([{ stream: streamOf([['text', 'part']], 'max_tokens', { input: 10, output: 100 }) }]);
   const answer = ModelsCallAnswer.parse(resultOf(await ask(reachingTo(api.url), 'models.call', { ...call, maxContinuations: 2 })));
   expect(answer).toMatchObject({ text: 'partpartpart', truncated: true, continuations: 2, usage: { inputTokens: 30, outputTokens: 300 } });
-  expect(answer.cost).toEqual([{ label: 'anthropic/claude-sonnet-5', microdollars: costMicrodollars('anthropic/claude-sonnet-5', { inputTokens: 30, outputTokens: 300, cacheReadTokens: 0, cacheCreationTokens: 0 }) }]);
+  expect(answer.cost).toEqual([{ label: 'model:claude-sonnet-5', microdollars: costMicrodollars('anthropic/claude-sonnet-5', { inputTokens: 30, outputTokens: 300, cacheReadTokens: 0, cacheCreationTokens: 0 }) }]);
   expect(api.seen.length).toBe(3);
 
   const none = await fake([{ stream: streamOf([['text', 'part']], 'max_tokens', { input: 1, output: 100 }) }]);

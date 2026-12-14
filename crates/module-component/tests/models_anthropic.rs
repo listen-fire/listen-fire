@@ -131,7 +131,7 @@ fn a_call_is_answered_through_the_messages_api_at_the_hosts_base_url() {
         let answer = ask(&module, "models.call", call).await.unwrap();
         assert_eq!(
             answer,
-            r#"{"ok":true,"result":{"text":"{\"a\":1}","cost":[{"label":"anthropic/claude-sonnet-5","microdollars":1100}],"usage":{"inputTokens":40,"outputTokens":102,"cacheReadTokens":0,"cacheCreationTokens":0},"continuations":1}}"#
+            r#"{"ok":true,"result":{"text":"{\"a\":1}","cost":[{"label":"model:claude-sonnet-5","microdollars":1100}],"usage":{"inputTokens":40,"outputTokens":102,"cacheReadTokens":0,"cacheCreationTokens":0},"continuations":1}}"#
         );
         let seen = seen.borrow();
         assert_eq!(seen.len(), 2);

@@ -127,8 +127,10 @@ export async function callModel(request: ModelsCallRequestShape, apiKey: string,
     if (error instanceof ChatFailure) throw new SlotRefusal('model_failed', error.message);
     throw error;
   }
-  const label = `anthropic/${model}`;
-  const microdollars = costMicrodollars(label, reply.usage);
+  const microdollars = costMicrodollars(`anthropic/${model}`, reply.usage);
+  // The line the built in client charges a run (`charge_to_run` in
+  // crates/lf/src/llm_calls.rs), so a run's cost lines read as they did.
+  const label = `model:${model}`;
   return {
     text: reply.text,
     ...(request.schema !== undefined ? { data: dataOf(reply.text) } : {}),
