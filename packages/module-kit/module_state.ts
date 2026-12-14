@@ -1,9 +1,11 @@
 // A module's state must hold the same limits and refuse the same texts whether
 // `listen-fire` (crates/lf/src/module_state.rs) or a Node host keeps it, because
-// one case file runs through both. An embedder supplies only five store calls
+// one case file runs through both. An embedder supplies only three store calls
 // over JSON text; this file is where the limits and the counts they need come
 // from, so no embedder re-implements them. The counts live in the store itself,
-// under the tenant's own place `{ tenant, stateId: '', module: '' }`.
+// under the tenant's own place `{ tenant, stateId: '', module: '' }`, and stay
+// true with any number of processes over one store because every change, to a
+// key or to a count, is a compare and set against the exact text read.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -22,17 +24,38 @@ export interface StatePage {
   entries: StateEntry[];
   next: string | undefined;
 }
+/** A module's compare and set: `expected` is compared as JSON. */
 export interface StateSwap {
   key: string;
   expected: string | undefined;
   value: string;
 }
+/** The store's compare and set: `expected` is compared as text, and `value` undefined removes the key. */
+export interface StoreSwap {
+  key: string;
+  expected: string | undefined;
+  value: string | undefined;
+}
 
-/** The embedder's store. Values are JSON text. `entries` answers keys starting
- *  with `prefix` in the order first written, after the cursor it gave, paged
- *  by PAGE_BYTES. `compareAndSet` writes only when the key holds a value
- *  sameJsonValue judges equal to `expected` (undefined: unset). */
+/** The embedder's store. Values are JSON text, and `get` and `entries` answer
+ *  exactly the text written (`checkModuleStateStore` checks a store for this
+ *  and the rest). `entries` answers keys starting with `prefix` in the order
+ *  first written, after the cursor it gave, paged by PAGE_BYTES; a cursor
+ *  neither skips nor repeats a key that stays while others are removed. */
 export interface ModuleStateStore {
+  get(at: StateAt, key: string): Promise<string | undefined>;
+  entries(at: StateAt, prefix: string, after: string | undefined): Promise<StatePage>;
+  /** Writes `value`, or removes the key when `value` is undefined, only when
+   *  the key holds exactly the text `expected` (undefined: unset). Answers whether it did. */
+  compareAndSet(at: StateAt, swap: StoreSwap): Promise<boolean>;
+}
+
+/** A refusal the module is told in these words: a limit, a value that is not JSON, a cursor the store never gave.
+ *  Any other error a store call throws stays with the host (see `component_state_host.ts`). */
+export class StateRefusal extends Error {}
+
+/** What a call's handle reaches: a module's five functions, with the limits. */
+export interface ModuleStateCalls {
   get(at: StateAt, key: string): Promise<string | undefined>;
   set(at: StateAt, key: string, value: string): Promise<void>;
   delete(at: StateAt, key: string): Promise<void>;
@@ -40,11 +63,7 @@ export interface ModuleStateStore {
   compareAndSet(at: StateAt, swap: StateSwap): Promise<boolean>;
 }
 
-/** A refusal the module is told in these words: a limit, a value that is not JSON, a cursor the store never gave.
- *  Any other error a store call throws stays with the host (see `component_state_host.ts`). */
-export class StateRefusal extends Error {}
-
-export interface LimitedModuleState extends ModuleStateStore {
+export interface LimitedModuleState extends ModuleStateCalls {
   /** Every key of one state, and its counts. A state with nothing under it deletes 0. */
   deleteState(at: StateAt): Promise<{ keys: number }>;
   /** Every state kept for `module` in `tenant`, under every state id. */
