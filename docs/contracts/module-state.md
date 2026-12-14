@@ -345,7 +345,7 @@ A prefix or an `expected` value that holds U+0000 or a lone surrogate is not ref
 
 Every call to a component in a Node host has a time limit of 300 seconds, for a module that keeps state or not. Set another with `callDeadlineMs` when loading, a whole number of milliseconds from 1 to 2,147,483,647. A call that runs past it fails with the time limit's text above, and its handle closes at that moment. Node cannot interrupt a module that never waits: it holds the host for as long as it computes, and from the limit on its handle refuses what it starts and its answer is the limit's, not the module's.
 
-A store call still running at the limit is answered `this call has ended` at the limit. Nothing the call started makes a new store write after it, a `compareAndSet`'s second write included. The store call itself runs on: its turn is given to another call only when the store answers.
+A store call still running at the limit is answered `this call has ended` at the limit. Nothing the call started makes a new store write after it, a `compareAndSet`'s second write included. The store call itself runs on: its turn is given to another call only when the store answers. So a write the module was told ended, or told failed because the connection was lost, may still have landed: read the key again before relying on it.
 
 ### One copy of a module serves every tenant
 
