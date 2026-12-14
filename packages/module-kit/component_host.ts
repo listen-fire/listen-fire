@@ -370,9 +370,16 @@ function pathSource(path: string): ComponentSource {
   };
 }
 
+/** The most a timer waits: past it Node fires after 1 ms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 function loadComponentFrom(source: ComponentSource, options: ComponentLoading): Promise<LoadedComponent> {
   try {
     requireJspi();
+    const { callDeadlineMs } = options;
+    if (callDeadlineMs !== undefined && !(Number.isInteger(callDeadlineMs) && callDeadlineMs >= 1 && callDeadlineMs <= MAX_TIMER_MS)) {
+      throw new Error(`callDeadlineMs must be a whole number of milliseconds from 1 to ${MAX_TIMER_MS}; this is ${String(callDeadlineMs)}`);
+    }
   } catch (error) {
     return Promise.reject(error);
   }
@@ -472,7 +479,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
       const part: HostPart = { call: id, ...(ctx.config.baseUrlOverride !== undefined ? { baseUrlOverride: ctx.config.baseUrlOverride } : {}) };
       const envelope = JSON.stringify({ ...withoutStateId(request.envelope), [HOST_PART]: part });
       calls.running.set(id, { fetch: ctx.fetch });
-      const called = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state') });
+      let called: Called | undefined;
       const crashed = (trap: unknown) => {
         // `handle` answers every module error as an envelope, so only a crash
         // rejects, and the instance it crashed goes with it.
@@ -488,13 +495,15 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
       });
       let outcome: Outcome;
       try {
-        outcome = await Promise.race([called.answer.then((answer): Outcome => ({ kind: 'answered', answer })), limit]);
+        const started = handle({ tenant: ctx.config.tenant, envelope, lending: request.lending ?? refusing('this call lends no module state') });
+        called = started;
+        outcome = await Promise.race([started.answer.then((answer): Outcome => ({ kind: 'answered', answer })), limit]);
       } catch (trap) {
         crashed(trap);
         throw new Error(`module "${name}" crashed during "${method}" (its log has the trace); it starts afresh on the next call`);
       } finally {
         clearTimeout(timer);
-        called.end();
+        called?.end();
         calls.running.delete(id);
       }
       switch (outcome.kind) {
@@ -503,7 +512,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
           return outcome.answer;
         case 'timedOut':
           // Let go, as listen-fire's host lets a call go: the instance carries on unless the call later crashes it.
-          called.answer.catch(crashed);
+          called?.answer.catch(crashed);
           throw new Error(`module "${name}" did not answer "${method}" within ${callDeadlineMs / 1000}s`);
         default:
           return outcome satisfies never;
