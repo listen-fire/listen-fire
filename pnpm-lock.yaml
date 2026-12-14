@@ -133,9 +133,6 @@ importers:
 
   modules/affinity:
     dependencies:
-      '@listen-fire/anthropic':
-        specifier: workspace:^
-        version: link:../anthropic
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../../packages/module-kit

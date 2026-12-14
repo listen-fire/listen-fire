@@ -132,7 +132,7 @@ describe('AffinityAPIClient root enumerations walk every page', () => {
 // else asks again exactly as before — 500, from the top, since a page token is
 // only good for the page size that minted it.
 
-import { findMatchingOrganisation } from '../common';
+import { findMatchingOrganisation, matchOrganisation } from '../common';
 import { findMatchingPersonWith } from './paging_people';
 
 /** Serve `records` as Affinity pages a search: `page_size` at a time, from the
@@ -159,19 +159,10 @@ const sizes = (urls: URL[]) => urls.map((u) => u.searchParams.get('page_size'));
 const orgs = (n: number, make: (i: number) => Record<string, unknown>) => Array.from({ length: n }, (_, i) => make(i));
 
 describe('an identity search asks for 50', () => {
-  const judge = jest.fn(async (_input: { label: string; system: string; userMessage: string }) => 'null');
-  const models = {
-    chat: judge,
-    chatStructured: async (): Promise<never> => {
-      throw new Error('the organisation judge makes no structured call');
-    },
-  };
-  beforeEach(() => judge.mockClear());
-
   it('one page of 50 when that is everything Affinity holds for the term', async () => {
     const { urls } = serveSearch('/organizations', [{ id: 1, name: 'Veltha', domain: 'veltha.ai', global: false }]);
 
-    const match = await findMatchingOrganisation(client(), models, { name: 'Veltha', domain: 'veltha.ai' });
+    const match = await findMatchingOrganisation(client(), { name: 'Veltha', domain: 'veltha.ai' });
 
     expect(match?.id).toBe(1);
     expect(sizes(urls)).toEqual(['50']);
@@ -181,7 +172,7 @@ describe('an identity search asks for 50', () => {
     const records = orgs(80, (i) => ({ id: i + 1, name: `Veltha ${i}`, domain: i === 10 ? 'veltha.ai' : `v${i}.veltha.ai.example`, global: i % 2 === 0 }));
     const { urls } = serveSearch('/organizations', records);
 
-    const match = await findMatchingOrganisation(client(), models, { name: 'Veltha', domain: 'veltha.ai' });
+    const match = await findMatchingOrganisation(client(), { name: 'Veltha', domain: 'veltha.ai' });
 
     expect(match?.id).toBe(11);
     expect(sizes(urls)).toEqual(['50']);
@@ -191,27 +182,26 @@ describe('an identity search asks for 50', () => {
     const records = orgs(80, (i) => ({ id: i + 1, name: `Veltha ${i}`, domain: i === 70 ? 'veltha.ai' : `v${i}.veltha.ai.example`, global: false }));
     const { urls } = serveSearch('/organizations', records);
 
-    const match = await findMatchingOrganisation(client(), models, { name: 'Veltha', domain: 'veltha.ai' });
+    const match = await findMatchingOrganisation(client(), { name: 'Veltha', domain: 'veltha.ai' });
 
     expect(match?.id).toBe(71);
     expect(sizes(urls)).toEqual(['50', '500']);
     expect(urls[1].searchParams.get('page_token')).toBeNull();
   });
 
-  // The judge picks among candidates, so it is shown exactly what it was shown
-  // before: the first 500, workspace and global records both.
-  it('the judge sees the workspace and the global candidates of a full answer, not 50 of them', async () => {
+  // The engine's judge picks among the candidates, so they are the first 500,
+  // workspace and global records both.
+  it('the candidates are the workspace and the global records of a full answer, not 50 of them', async () => {
     const records = orgs(80, (i) => ({ id: i + 1, name: `Nova ${i}`, domain: null, global: i % 2 === 1 }));
     const { urls } = serveSearch('/organizations', records);
 
-    await findMatchingOrganisation(client(), models, { name: 'Nova' });
+    const match = await matchOrganisation(client(), { name: 'Nova' });
 
     expect(sizes(urls)).toEqual(['50', '500']);
-    expect(judge).toHaveBeenCalledTimes(1);
-    const shown = JSON.parse(judge.mock.calls[0][0].userMessage) as { organizations: { id: number; global: boolean }[] };
-    expect(shown.organizations).toHaveLength(80);
-    expect(shown.organizations.some((o) => o.global)).toBe(true);
-    expect(shown.organizations.some((o) => !o.global)).toBe(true);
+    if (match.kind !== 'candidates') throw new Error('no rule decides a near name');
+    expect(match.organisations).toHaveLength(80);
+    expect(match.organisations.some((o) => o.global)).toBe(true);
+    expect(match.organisations.some((o) => !o.global)).toBe(true);
   });
 
   it('a person matched by email in the first 50 asks once; past it, asks for 500', async () => {

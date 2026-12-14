@@ -3,17 +3,43 @@
 // handbook as the `system:affinity` chapter, and bound by the same contract as
 // every hand-written chapter (consumer-neutral prose, no internal vocabulary).
 //
-// The one thing worth teaching here is that a list is a TYPE: naming the list
-// on the write decides what the row can carry, and the handle the write hands
-// back stands on that list — which is what makes its relationships reachable.
+// Two things worth teaching here: who a company or a person write lands on,
+// and that a list is a TYPE: naming the list on the write decides what the row
+// can carry, and the handle the write hands back stands on that list — which
+// is what makes its relationships reachable.
 
 import type { AdapterManifest } from 'movement-engine/public/adapter';
 
 type HandbookSection = NonNullable<AdapterManifest['handbookSection']>;
 
 export const AFFINITY_HANDBOOK_SECTION: HandbookSection = {
-  title: 'Affinity — lists, and the people attached to a row',
-  content: `## Affinity — lists, and the people attached to a row
+  title: 'Affinity — companies and people, lists, and the people attached to a row',
+  content: `## Affinity — companies and people, lists, and the people attached to a row
+
+### writing-a-company-or-a-person
+
+Affinity decides which record a company or a person is, so a write names no \`unique by\`:
+
+\`\`\`
+company = write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example" }
+founder = write crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha", Email: "ada@veltha.example" }
+\`\`\`
+
+A company is found by its domain, then by its exact name in the workspace; a person by an email they hold, then by their exact first and last name. When none of those finds one, the records whose names come near are handed to the judge, which picks one or none. With no judge installed, the write creates a new record.
+
+A person is written by \`First name\` and \`Last name\`; \`Full name\` is read only. A name is searched as written, so a title or letters after it make it a different name. A location field takes a record of \`street_address\`, \`city\`, \`state\`, \`country\` and \`continent\`, each optional: \`HQ: { city: "London", country: "United Kingdom" }\`.
+
+A name or a place that arrives as loose text is cleaned by extraction before the write:
+
+\`\`\`
+node PersonName: "the person's name, without titles or letters after it" {
+  first: <text> "the given name"
+  last: <text> "the family name"
+}
+
+name = extractOne([message.Body], PersonName)
+write crm-[:Person]-> { \`First name\`: name?.first ?? "", \`Last name\`: name?.last ?? "" }
+\`\`\`
 
 Adding a company to a list is a write along that company's \`List Entries\` edge, with the list named in the body. Naming it is what decides everything else: a list's own fields — a stage, a score, whoever looks after it — belong to that list and to no other, so the list you name is the surface the rest of the write is checked against.
 
@@ -50,7 +76,7 @@ d-[o:owners]-> {
 
 \`entry\` is the handle the write above handed back, and it stands on the list it named — so that list's own relationships (\`Owners\`, \`Scouted By\`) are reachable from it for \`match\` and \`link\`, and nothing else's are. A walk that reads one (\`entry-[:Owners]->.Name\`) fails the run, since Affinity's custom references cannot be walked yet.
 
-Affinity decides who a person is itself, so the \`match\` body is only what it looks them up by: nobody is created, and nothing about the person found is changed. Somebody who cannot be found is absent, so guard the link (\`if (owner != null)\`); walking a list of names then attaches the ones that resolve. \`unlink\` takes one back off; severing what was never there does nothing.
+Affinity decides who a person is itself, so the \`match\` body is only what it looks them up by: nobody is created, and nothing about the person found is changed. A near name goes to the judge, as for a write. Somebody who cannot be found is absent, so guard the link (\`if (owner != null)\`); walking a list of names then attaches the ones that resolve. \`unlink\` takes one back off; severing what was never there does nothing.
 
 ### listening-to-a-list
 

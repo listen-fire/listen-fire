@@ -17,6 +17,7 @@ import type {
   SchemaReferenceDescriptor,
   SchemaTypeDescriptor,
 } from 'movement-engine/public/catalog';
+import type { UniquenessConstraints } from 'movement-engine/public/adapter-support';
 
 import {
   AFFINITY_ADAPTER_TYPE,
@@ -92,10 +93,18 @@ const ORG_BUILTINS: BuiltinField[] = [
 const PERSON_BUILTINS: BuiltinField[] = [
   { fieldId: 'firstName', displayName: 'First name', kind: 'string', writable: true },
   { fieldId: 'lastName', displayName: 'Last name', kind: 'string', writable: true },
-  { fieldId: 'name', displayName: 'Full name', kind: 'string', writable: true, description: 'Full name — split into first/last when first/last are not provided.' },
+  { fieldId: 'name', displayName: 'Full name', kind: 'string', writable: false, description: 'First name and last name together. A write names `First name` and `Last name`.' },
   { fieldId: 'email', displayName: 'Email', kind: 'string', writable: true, description: 'Primary email — the natural key for person identity.' },
   { fieldId: 'emails', displayName: 'Emails', kind: 'string', cardinality: 'many', writable: false, description: 'All known email addresses for the person.' },
 ];
+
+/** The identity rules of the types that have them, by display name. */
+const NATIVE_IDENTITY: Partial<Record<AffinityEntity, UniquenessConstraints>> = {
+  organization: { any: [{ all: [{ field: 'Domain' }] }, { all: [{ field: 'Name', fuzzy: true }] }] },
+  person: {
+    any: [{ all: [{ field: 'Email' }] }, { all: [{ field: 'First name', fuzzy: true }, { field: 'Last name', fuzzy: true }] }],
+  },
+};
 
 const NOTE_BUILTINS: BuiltinField[] = [
   {
@@ -1131,20 +1140,16 @@ export async function describe(input: {
     (entity === 'list-entry' && listId != null)
       ? { deletable: true }
       : {}),
-    // Identity is the TG layer's concern — Affinity's domain/name (org) and
-    // email (person) natural keys are surfaced as fields, not invented as
-    // native uniqueness constraints (adapter-minimalism).
-    uniquenessConstraints: undefined,
-    // Org/person resolution runs through Affinity's fuzzy matchers
-    // (`findMatchingOrganisation` / `findMatchingPerson` — name/domain/email
-    // similarity, not exact equality), so the movement-language `FUZZY`
-    // uniqueness modifier is honestly supported on these types. The attached
-    // entities (list-entry/note/file) have no identity resolution.
+    // Affinity's identity rules, by display name: the names the engine compares
+    // a candidate's data and the write's fields by. A rule the module applies
+    // (a domain it holds, an exact workspace name, an email, an exact full
+    // name) answers one candidate, which the engine takes when it is exact
+    // here. A near name answers every record the search found; the fuzzy key
+    // on the name sends them to the engine's judge, a single one included,
+    // so a near name is never taken without a judge.
+    uniquenessConstraints: NATIVE_IDENTITY[entity],
     supportsFuzzyResolution: entity === 'organization' || entity === 'person',
-    // Affinity decides org/person identity ITSELF — its native matchers key on
-    // domain/name (org) and email (person), with a workspace-vs-global-data
-    // nuance a movement can't express. So `unique by` is NOT author-configurable
-    // here; the checker rejects it rather than letting it be silently ignored.
+    // A program cannot write `unique by` here: identity is Affinity's own.
     ...(entity === 'organization' || entity === 'person'
       ? { uniquenessAuthorable: false }
       : {}),

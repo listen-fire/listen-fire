@@ -16,7 +16,6 @@ import type { AffinityAPIClient } from '../api_client';
 
 import { AffinityOperations } from '../operations';
 import { createNoopTracer } from '../shared';
-import { refusingModels } from 'module-kit';
 
 const PERSON_ID = 77;
 const ORG_ID = 501;
@@ -39,16 +38,14 @@ function operationsWith(organizationIds: number[]) {
   });
 
   const client = { getPersonById, updatePerson, findManyPeople } as unknown as AffinityAPIClient;
-  return { operations: new AffinityOperations(client, refusingModels('no model call here')), getPersonById, updatePerson };
+  return { operations: new AffinityOperations(client), getPersonById, updatePerson };
 }
 
 /** The shape the adapter's update path hands over for a parent-only attach:
  *  a pinned id, the org, and no field values of any kind. */
 const attachOnly = {
   searchQuery: { name: 'Ada Lovelace' },
-  userText: '',
   tracer: createNoopTracer(),
-  fieldConfigurations: [],
   orgId: ORG_ID,
   affinityId: PERSON_ID,
 };

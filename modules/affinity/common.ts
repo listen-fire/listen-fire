@@ -1,8 +1,5 @@
-import { z } from 'zod';
 import { parse } from 'tldts';
 
-import type { ModuleModels } from 'module-kit';
-import { parseJson } from '@listen-fire/anthropic';
 import { AffinityAPIClient } from './api_client';
 import { logger } from 'movement-engine/public/log';
 
@@ -62,11 +59,11 @@ function domainHost(domain: string): string | null {
   return host ? host.replace(/^www\./, '') : null;
 }
 
-/** Split a full name the way a person would if nobody asked a model: the last
- *  whitespace-separated token is the surname, everything before it the given
- *  name. Wrong for some names ("Hong Yan Hank Wu" is right; "Ana de Armas" is
- *  not), but it is the floor under the LLM split — a name it declines to split
- *  used to abort the whole write, and a plausible surname beats a dead run.
+/** Split a full name at its last token: the last whitespace-separated token
+ *  is the surname, everything before it the given name. Wrong for some names
+ *  ("Hong Yan Hank Wu" is right; "Ana de Armas" is not). A program writes
+ *  `First name` and `Last name`; only a Person valued custom field written as
+ *  a name reaches this.
  *
  *  A single token has no surname to find. Affinity's own person records carry
  *  a nullable last name, so the surname is left BLANK rather than duplicating
@@ -80,56 +77,31 @@ function splitNameByLastToken(name: string): { firstName: string; lastName: stri
 
 export type AffinityOrganisation = Awaited<ReturnType<AffinityAPIClient['findManyOrganisations']>>[number];
 
-/** Which rule decided a match — logged on every decision so production shows
- *  why a company was adopted or created. `none` hands the caller a create. */
-type OrganisationMatchPath = 'domain' | 'exact-private' | 'judge-private' | 'judge-global' | 'none';
+/** What an organisation search answers: the one organisation a rule decided,
+ *  or, when no rule decides, every organisation the name search found. The
+ *  module never chooses among those; the engine's judge does. */
+export type OrganisationMatch =
+  | { kind: 'decided'; rule: 'domain' | 'exact workspace name'; organisation: AffinityOrganisation }
+  | { kind: 'candidates'; organisations: AffinityOrganisation[] };
 
-const ORGANISATION_JUDGE_SYSTEM = `You are a strict matcher that selects an organization ID from a provided list only when the match is highly likely. Otherwise, return null.
-
-Input (from the user):
-- A JSON object with shape { query: { name: string, domain: string | null, context: string | null }, organizations: Array<{ id: number, name: string | null, domain: string | null, domains: string[] | null, global: boolean }> }.
-- query.context, when present, is what else is known about the company being written (for example a description). Use it to corroborate or rule out a candidate.
-- global: false means the organization is in the user's own workspace. global: true means it comes from Affinity's shared global database and the user has never touched it.
-
-Matching rules (apply in this order):
-1) If query.domain is present, prioritize exact domain match after normalizing (ignore protocol and www). Also consider any value in organization.domains.
-2) If no domain match, consider name similarity but be conservative. Treat common or generic names (e.g. "BrightSpark", "Acme", "NextGen") as ambiguous unless there is a strong signal.
-3) Distinctive or famous names (e.g. "HubSpot", "Nostos Genomics") can be accepted on exact name match.
-4) Prefer a workspace candidate (global: false) over a global candidate (global: true) whenever the workspace candidate is plausible.
-5) Accept a global candidate when the name is distinctive and near-exact, AND, when query.context or query.domain is supplied, it does not contradict the candidate. Near-exact includes a brand-like token plus a generic suffix such as "AI", "Labs", "Technologies" (e.g. "Fyvie" vs "Fyvie AI").
-6) Never adopt a global candidate for a generic or common name (e.g. "Acme", "Nova", "Atlas") without a corroborating domain.
-7) Prefer returning null over a wrong match. Only output a match if you are confident.
-
-Output: Strictly JSON: either a number (the id) or null. No extra text.`;
-
-async function findMatchingOrganisation(
+async function matchOrganisation(
   client: AffinityAPIClient,
-  models: ModuleModels,
-  {
-    name,
-    domain,
-    context,
-  }: {
-    name: string;
-    domain?: string | null;
-    /** What else the caller knows about the company (a description, a one-line
-     *  summary). Only the judge reads it, to corroborate a name-only match. */
-    context?: string;
-  },
-) {
-  const decide = (path: OrganisationMatchPath, org: AffinityOrganisation | null) => {
-    logger.info('[affinity.findMatchingOrganisation] decided', {
-      path,
+  { name, domain }: { name: string; domain?: string | null },
+): Promise<OrganisationMatch> {
+  const answer = (match: OrganisationMatch): OrganisationMatch => {
+    logger.info('[affinity.matchOrganisation] answered', {
       name,
       domain: domain ?? null,
-      orgId: org?.id ?? null,
+      ...(match.kind === 'decided'
+        ? { rule: match.rule, orgId: match.organisation.id }
+        : { candidates: match.organisations.length }),
     });
-    return org;
+    return match;
   };
+  const named = (org: AffinityOrganisation) => !org.global && org.name?.toLowerCase() === name.toLowerCase();
 
   const normalisedDomain = domain ? domainHost(domain) : null;
   if (normalisedDomain) {
-    // Prioritize domain matching
     const parsedDomain = parse(normalisedDomain);
     const holdsDomain = (org: AffinityOrganisation) =>
       org.domain
@@ -143,69 +115,37 @@ async function findMatchingOrganisation(
       enough: holdsDomain,
     });
     const orgByDomain = orgsByDomain.find(holdsDomain);
-    if (orgByDomain) {
-      return decide('domain', orgByDomain);
-    }
+    if (orgByDomain) return answer({ kind: 'decided', rule: 'domain', organisation: orgByDomain });
 
-    // Fallback to close domain matches and exact name matches (within the private dataset)
-    const orgByDomainByName = orgsByDomain.find(
-      (org) => !org.global && org.name?.toLowerCase() === name.toLowerCase(),
-    );
-    if (orgByDomainByName) {
-      return decide('exact-private', orgByDomainByName);
-    }
+    const orgByDomainByName = name ? orgsByDomain.find(named) : undefined;
+    if (orgByDomainByName) return answer({ kind: 'decided', rule: 'exact workspace name', organisation: orgByDomainByName });
   }
 
+  // An empty name would search the whole workspace.
+  if (!name.trim()) return answer({ kind: 'candidates', organisations: [] });
+
   // One search answers both sets: Affinity's name search spans the workspace
-  // AND its global dataset, each record flagged `global`.
-  // An exact name adopts without asking only inside the workspace. A global
-  // record shares its name with every company of that name; it has to get
-  // past the judge.
-  const namedInWorkspace = (org: AffinityOrganisation) =>
-    !org.global && org.name?.toLowerCase() === name.toLowerCase();
+  // AND its global dataset, each record flagged `global`. An exact name
+  // decides only inside the workspace: a global record shares its name with
+  // every company of that name.
   const orgsByName = await client.findManyOrganisations({
     search: name,
     includeGlobal: true,
-    enough: namedInWorkspace,
+    enough: named,
   });
-  const orgByName = orgsByName.find(namedInWorkspace);
-  if (orgByName) {
-    return decide('exact-private', orgByName);
-  }
-
-  if (!orgsByName.length) {
-    return decide('none', null);
-  }
-
-  const closeMatchId = await models.chat({
-    label: 'affinity.findMatchingOrganisation',
-    system: ORGANISATION_JUDGE_SYSTEM,
-    userMessage: JSON.stringify(
-      {
-        query: { name, domain: domain ?? null, context: context ?? null },
-        organizations: orgsByName.map((org) => ({
-          id: org.id,
-          name: org.name ?? null,
-          domain: org.domain ?? null,
-          domains: org.domains ?? null,
-          global: !!org.global,
-        })),
-      },
-      null,
-      2,
-    ),
-  });
-
-  const parsedCloseMatchId = z.number().nullable().parse(parseJson(closeMatchId));
-
-  const closeMatch = parsedCloseMatchId
-    ? orgsByName.find((org) => org.id === parsedCloseMatchId)
-    : undefined;
-  if (closeMatch) {
-    return decide(closeMatch.global ? 'judge-global' : 'judge-private', closeMatch);
-  }
-
-  return decide('none', null);
+  const orgByName = orgsByName.find(named);
+  if (orgByName) return answer({ kind: 'decided', rule: 'exact workspace name', organisation: orgByName });
+  return answer({ kind: 'candidates', organisations: orgsByName });
 }
 
-export { findMatchingOrganisation, normalizeEmail, ownsEmail, splitNameByLastToken };
+/** The organisation a rule decided, or null: what a create looks for before it
+ *  creates, and what a name written into an Organization valued field finds. */
+async function findMatchingOrganisation(
+  client: AffinityAPIClient,
+  query: { name: string; domain?: string | null },
+): Promise<AffinityOrganisation | null> {
+  const match = await matchOrganisation(client, query);
+  return match.kind === 'decided' ? match.organisation : null;
+}
+
+export { findMatchingOrganisation, matchOrganisation, normalizeEmail, ownsEmail, splitNameByLastToken };

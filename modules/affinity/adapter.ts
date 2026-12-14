@@ -7,10 +7,10 @@
 // `Changes` (changes.ts), and `ensureEventSubscription` registers the
 // connection's one webhook when a listen on `Changes` goes live.
 //
-// The host supplies the client (from the install's credential), its models and
-// its files; the adapter builds the operations wrapper over them on first use.
+// The host supplies the client (from the install's credential) and its files;
+// the adapter builds the operations wrapper over the client on first use.
 
-import type { EnsureEdgeSubscriptionInput, ModuleContext, ModuleModels, RemoveEdgeSubscriptionInput } from 'module-kit';
+import type { EnsureEdgeSubscriptionInput, ModuleContext, RemoveEdgeSubscriptionInput } from 'module-kit';
 import type { ArrivalsCapability, AwaitHead, AwaitKey } from 'engine-contracts';
 import type {
   Adapter,
@@ -153,7 +153,6 @@ import {
   type ReferenceHolderResolver,
   type AffinityCustomFieldValue,
   type WebUrlSource,
-  organisationMatchContext,
 } from './shared';
 import {
   createOrganization,
@@ -687,27 +686,7 @@ export class AffinityAdapter extends BaseAdapter {
       operations,
       decoded: forResolve,
       resolve: { ...input, record, constraints },
-      ...(forResolve?.entity === 'organization'
-        ? { organisationContext: await this.organisationMatchContext(naturalTypeName, input.record) }
-        : {}),
     });
-  }
-
-  /** The judge's context for an organization match, read off the write's
-   *  NATURAL field names (the labels the author wrote) — built-ins excluded
-   *  by their internal ids. */
-  private async organisationMatchContext(
-    naturalTypeName: string,
-    fields: Record<string, unknown>,
-  ): Promise<string | undefined> {
-    const resolver = await this.resolver({ types: [naturalTypeName] });
-    return organisationMatchContext(
-      Object.entries(fields).map(([label, value]) => ({
-        label,
-        value,
-        fieldId: resolver.tryFieldId(naturalName(naturalTypeName), naturalName(label)) ?? label,
-      })),
-    );
   }
 
   /** The list-pinned identity behind a membership write: the collection type
@@ -1435,13 +1414,7 @@ export class AffinityAdapter extends BaseAdapter {
 
     switch (decoded.entity) {
       case 'organization':
-        return createOrganization({
-          operations,
-          web,
-          write: input,
-          holderFor: this.holderFor,
-          matchContext: await this.organisationMatchContext(rawInput.recordType, rawInput.fields),
-        });
+        return createOrganization({ operations, web, write: input, holderFor: this.holderFor });
       case 'person':
         return createPerson({ operations, web, write: input, holderFor: this.holderFor });
       case 'list-entry':
@@ -1600,7 +1573,7 @@ export class AffinityAdapter extends BaseAdapter {
    * relationship between two records that both already exist. Affinity has two
    * kinds, and both are reachable here:
    *
-   *   - a CUSTOM REFERENCE field: Affinity models these as fields rather than
+   *   - a CUSTOM REFERENCE field: Affinity holds these as fields rather than
    *     as a relationship table, so the link IS a field value. WHO HOLDS the
    *     field is the whole question — a company or a person holds its own
    *     unscoped fields; a list entry holds its list's, and a value on an entry
@@ -2052,7 +2025,7 @@ export class AffinityAdapter extends BaseAdapter {
   private async getOperations(): Promise<AffinityOperations> {
     if (this.operations) return this.operations;
     const client = await this.getApiClient();
-    this.operations = new AffinityOperations(client, this.host.models);
+    this.operations = new AffinityOperations(client);
     return this.operations;
   }
 
@@ -2074,11 +2047,10 @@ function strField(v: unknown): string | undefined {
 }
 
 /** What the adapter is built over: the client for the install's credential,
- *  and the host's tenant, models, files and fetch. */
+ *  and the host's tenant, files and fetch. */
 export interface AffinityHost extends Pick<ModuleContext, 'files' | 'fetch'> {
   /** The tenant the install belongs to; the catalog caches by it. */
   tenant: string;
   /** The client for the install's credential, asked for on first use. */
   client(): Promise<AffinityAPIClient>;
-  models: ModuleModels;
 }

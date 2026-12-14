@@ -1,21 +1,19 @@
-import { z } from 'zod';
 import { sub } from 'date-fns';
 
 import type { ParentAssociation } from 'movement-engine/public/adapter';
 
-import { AffinityAPIClient, fieldsValidator, isDomainRefusal, locationFieldValue, valueType } from './api_client';
+import { AffinityAPIClient, isDomainRefusal } from './api_client';
 import {
-  findMatchingOrganisation as findMatchingOrganisationCommon,
+  findMatchingOrganisation,
+  matchOrganisation,
   normalizeEmail,
   ownsEmail,
   splitNameByLastToken,
   type AffinityOrganisation,
+  type OrganisationMatch,
 } from './common';
-import type { ModuleModels } from 'module-kit';
-import { parseJson } from '@listen-fire/anthropic';
 import { logger } from 'movement-engine/public/log';
 import { reportAffinityWriteFailure } from './write_failures';
-import { fieldConfigurationSchema, AffinityFieldConfiguration } from './field_configuration';
 import {
   attachPersonToOrganisation,
   type AffinityPersonRecord,
@@ -23,11 +21,12 @@ import {
 
 export type { AffinityPersonRecord };
 
-type AffinityField = z.infer<typeof fieldsValidator>;
-
-/** The judge's verdict in {@link AffinityOperations.findMatchingPerson}: the id of
- *  the matching person, or null when none of the candidates is one. */
-const bestPersonMatchSchema = z.object({ id: z.number().nullable() });
+/** What a person search answers: the one person a rule decided, or, when no
+ *  rule decides, every person the name search found. The module never chooses
+ *  among those; the engine's judge does. */
+export type PersonMatch =
+  | { kind: 'decided'; rule: 'email' | 'exact name'; person: AffinityPersonRecord }
+  | { kind: 'candidates'; people: AffinityPersonRecord[] };
 
 /** What the write paths record about the decisions they made; the hosted
  *  pipeline passes its trace, the movement path a no-op. */
@@ -36,105 +35,26 @@ export interface OperationsTracer {
 }
 
 export class AffinityOperations {
-  constructor(
-    private client: AffinityAPIClient,
-    /** The host's models: the fuzzy matches and the free-text location. */
-    readonly models: ModuleModels,
-  ) {}
+  constructor(private client: AffinityAPIClient) {}
 
   getClient(): AffinityAPIClient {
     return this.client;
   }
 
-  async extractFields({
-    userText,
-    fieldConfigurations,
-  }: {
-    userText: string;
-    fieldConfigurations: AffinityFieldConfiguration[];
-  }): Promise<{ fieldId: number; fieldName: string; value: string }[]> {
-    if (!fieldConfigurations.length) {
-      return [];
-    }
-
-    const fields = await this.client.getFields({ type: 'ORGANIZATION' });
-
-    const configurationsWithOptions = fieldConfigurations.map((config) => {
-      const matchingField = fields.find((f) => f.id === config.fieldId);
-      return {
-        ...config,
-        dropdownOptions: matchingField?.dropdown_options,
-        allowsMultiple: matchingField?.allows_multiple,
-      };
-    });
-
-    const chatResponse = await this.models.chat({
-      label: 'affinity.extractFieldValues',
-      system: `You are an intelligent function in a data extraction system.
-
-You are given a list of fields. The user will send a document to extract data from.
-
-<field_definitions>
-${configurationsWithOptions
-  .map((config) => {
-    return `  <field>
-    <id>${config.fieldId}</id>
-    <name>${config.fieldName}</name>${config.dropdownOptions?.length ? `\n    <options>${config.dropdownOptions.map((option) => option.text).join(', ')}</options>` : ''}
-    <value_format>${config.allowsMultiple ? 'multi-value (comma-separated-string)' : 'string'}</value_format>
-    <prompt>${config.prompt}</prompt>
-  </field>`;
-  })
-  .join('\n')}
-</field_definitions>
-
-You extract the data from the document and return it as a JSON array of objects, one per field definition:
-[
-  { "id": FIELD_ID, "name": "FIELD NAME", "value": "OUTPUT OF THE PROMPT" }
-]
-
-Only return the JSON, nothing else. If you cannot evaluate a field, set its value to an empty string.`,
-      userMessage: userText,
-    });
-
-    const fieldValidator = z.object({
-      id: z.number(),
-      name: z.string(),
-      value: z.union([z.number().transform((val) => val.toString()), z.string()]),
-    });
-
-    const parsedResponse = z.array(fieldValidator).parse(parseJson(chatResponse));
-
-    return parsedResponse
-      .filter((field) => !!field.value)
-      .map((field) => ({
-        fieldId: field.id,
-        fieldName: field.name,
-        value: field.value,
-      }));
+  /** The organisation a rule decided for this name/domain, or every candidate
+   *  the name search found. */
+  async matchOrganisation(query: { name: string; domain?: string | null }): Promise<OrganisationMatch> {
+    return matchOrganisation(this.client, query);
   }
 
-  /** The organisation Affinity holds for this name/domain, as fetched — a
-   *  caller that found it can read it without asking again. */
-  async findMatchingOrganisation({
-    name,
-    domain,
-    context,
-  }: {
-    name: string;
-    domain?: string | null;
-    context?: string;
-  }): Promise<AffinityOrganisation | null> {
-    return findMatchingOrganisationCommon(this.client, this.models, { name, domain, context });
+  /** The organisation a rule decided, as fetched, or null. */
+  async findMatchingOrganisation(query: { name: string; domain?: string | null }): Promise<AffinityOrganisation | null> {
+    return findMatchingOrganisation(this.client, query);
   }
 
-  /** The person Affinity holds for this name/email, as fetched. */
-  async findMatchingPerson({
-    name,
-    email,
-  }: {
-    name: string;
-    email?: string | null;
-  }): Promise<AffinityPersonRecord | null> {
+  /** The person a rule decided for this name/email, or every candidate the
+   *  name search found. The name is searched as written. */
+  async matchPerson({ name, email }: { name: string; email?: string | null }): Promise<PersonMatch> {
     const wanted = normalizeEmail(email);
     // A whitespace-only address normalizes away to nothing. Skipping the branch
     // matters: `normalizeEmail` returns null for BOTH sides, and a null===null
@@ -142,90 +62,30 @@ Only return the JSON, nothing else. If you cannot evaluate a field, set its valu
     if (wanted) {
       const ownsPrimary = (person: AffinityPersonRecord) => normalizeEmail(person.primary_email) === wanted;
       const people = await this.client.findManyPeople({ search: wanted, enough: ownsPrimary });
-      const person = people.find(ownsPrimary);
-      if (person) return person;
-
-      const personByOtherEmails = people.find((person) =>
-        person.emails?.some((candidate) => normalizeEmail(candidate) === wanted),
-      );
-      if (personByOtherEmails) return personByOtherEmails;
+      const person =
+        people.find(ownsPrimary) ??
+        people.find((person) => person.emails?.some((candidate) => normalizeEmail(candidate) === wanted));
+      if (person) return { kind: 'decided', rule: 'email', person };
     }
 
-    const nameWithoutAffixes = await this.models.chat({
-      label: 'affinity.stripNameAffixes',
-      // Stripping "Dr." off a name is a rewrite, not a judgement — the deepest
-      // reasoning the default model would otherwise buy is all latency.
-      effort: 'low',
-      system: `You are a helpful assistant that removes any affixes from a name.
-
-Example:
-Input: "John Doe, M.D."
-Output: "John Doe"
-
-Example:
-Input: "Dr. John Doe PHD"
-Output: "John Doe"
-
-Return the output as a JSON object with schema { "name": string }.
-
-Expect the user to provide a name. If for any reason the name cannot be processed, return null.`,
-      userMessage: name,
-    });
-
-    const parsedNameWithoutAffixes = z
-      .object({ name: z.string().nullable() })
-      .nullable()
-      .parse(parseJson(nameWithoutAffixes));
-    if (!parsedNameWithoutAffixes?.name) {
-      return null;
-    }
-
-    const nameClean = parsedNameWithoutAffixes.name;
-    const named = (person: AffinityPersonRecord) => `${person.first_name} ${person.last_name}` === nameClean;
-    const people = await this.client.findManyPeople({ search: nameClean, enough: named });
+    if (!name.trim()) return { kind: 'candidates', people: [] };
+    const named = (person: AffinityPersonRecord) => `${person.first_name} ${person.last_name}` === name;
+    const people = await this.client.findManyPeople({ search: name, enough: named });
     const person = people.find(named);
-    if (person) return person;
-
-    const bestPersonMatch = await this.models.chatStructured({
-      system: `You are a helpful assistant that determines the best match for a name.
-
-Here's the name we're matching: ${name}${email ? `\nHere's their email: ${email}` : ''}
-
-Expect the user to provide an array of objects with schema { "id": number, "name": string, "emails": string[] }.
-
-If you can't find a match, or if it's unlikely that any of the provided people are a match, report an id of null.`,
-      userMessage: JSON.stringify(
-        people.map((person) => ({
-          id: person.id,
-          name: `${person.first_name} ${person.last_name}`,
-          emails: person.emails,
-        })),
-      ),
-      schema: bestPersonMatchSchema,
-      toolName: 'best_person_match',
-      toolDescription: 'Report the id of the best-matching person, or null if none of them match.',
-      model: 'claude-sonnet-5',
-      label: 'affinity.findMatchingPerson',
-    });
-
-    if (bestPersonMatch.id == null) {
-      return null;
-    }
-
-    return people.find((person) => person.id === bestPersonMatch.id) ?? null;
+    return person ? { kind: 'decided', rule: 'exact name', person } : { kind: 'candidates', people };
   }
 
-  /** Resolve the first/last pair Affinity's `POST /persons` demands.
-   *
-   *  Order matters. An author who named `First name`/`Last name` has already
-   *  answered the question, and re-deriving their answer from a joined string
-   *  can only lose information — that round trip is what turned "Hong Yan
-   *  Hank" + "Wu" into a model shrug and a dead 128-record run. The model is
-   *  consulted only for a write that supplies one undivided name, and the
-   *  last-token rule catches it when it declines.
-   *
-   *  Null means there is no name at all — the one case a caller must handle. */
-  private async personNameParts({
+  /** The person a rule decided, as fetched, or null. */
+  async findMatchingPerson(query: { name: string; email?: string | null }): Promise<AffinityPersonRecord | null> {
+    const match = await this.matchPerson(query);
+    return match.kind === 'decided' ? match.person : null;
+  }
+
+  /** The first/last pair Affinity's `POST /persons` demands. Either half the
+   *  author named is the answer, the other left blank. One undivided name (a
+   *  Person valued custom field written as a name) is split at its last
+   *  token. Null means there is no name at all. */
+  private personNameParts({
     name,
     firstName,
     lastName,
@@ -233,53 +93,12 @@ If you can't find a match, or if it's unlikely that any of the provided people a
     name: string;
     firstName?: string | null;
     lastName?: string | null;
-  }): Promise<{ firstName: string; lastName: string } | null> {
-    // Either half authored is an answer: the author named the field, so honour
-    // the half they gave and leave the other blank rather than guessing.
+  }): { firstName: string; lastName: string } | null {
     if (firstName || lastName) {
       return { firstName: firstName ?? '', lastName: lastName ?? '' };
     }
-
     const byLastToken = splitNameByLastToken(name);
-    if (!byLastToken.firstName) return null;
-
-    const splitNameString = await this.models.chat({
-      label: 'affinity.splitName',
-      effort: 'low',
-      system: `You are a helpful assistant that splits a name into first name and last name.
-
-Example:
-Input: "John Doe"
-Output: { "first_name": "John", "last_name": "Doe" }
-
-Example:
-Input: "Dr. John Doe M.D."
-Output: { "first_name": "John", "last_name": "Doe" }
-
-Example:
-Input: "John Doe, M.D."
-Output: { "first_name": "John", "last_name": "Doe" }
-
-Return the output as a JSON object with schema { "first_name": string, "last_name": string }.
-
-Expect the user to provide a name. If for any reason the name cannot be split into a first name and last name, return null.`,
-      userMessage: name,
-    });
-
-    const splitName = z
-      .object({ first_name: z.string().nullable(), last_name: z.string().nullable() })
-      .nullable()
-      .parse(parseJson(splitNameString));
-    if (!splitName?.first_name || !splitName?.last_name) {
-      logger.warn('Affinity name split fell back to the last-token rule', {
-        name,
-        splitName,
-        fallback: byLastToken,
-      });
-      return byLastToken;
-    }
-
-    return { firstName: splitName.first_name, lastName: splitName.last_name };
+    return byLastToken.firstName ? byLastToken : null;
   }
 
   async createPerson({
@@ -296,7 +115,7 @@ Expect the user to provide a name. If for any reason the name cannot be split in
     email?: string | null;
     orgId?: number;
   }): Promise<AffinityPersonRecord | null> {
-    const parts = await this.personNameParts({ name, firstName, lastName });
+    const parts = this.personNameParts({ name, firstName, lastName });
     if (!parts) {
       logger.warn('Skipping Affinity createPerson: no name to create a person from', { email });
       return null;
@@ -325,15 +144,11 @@ Expect the user to provide a name. If for any reason the name cannot be split in
 
   async createOrUpdateOrganisation({
     searchQuery,
-    userText,
     tracer,
-    fieldConfigurations,
     affinityId,
   }: {
-    searchQuery: { name: string; domain?: string | null; context?: string };
-    userText: string;
+    searchQuery: { name: string; domain?: string | null };
     tracer: OperationsTracer;
-    fieldConfigurations: AffinityFieldConfiguration[];
     affinityId?: number;
   }): Promise<{ id: number; isNew: boolean }> {
     // First check if we already have an affinity ID, or find by name/domain
@@ -391,27 +206,12 @@ Expect the user to provide a name. If for any reason the name cannot be split in
 
     tracer.add('orgId', org.id);
 
-    const isNew = !existingOrgId;
-
-    if (fieldConfigurations.length) {
-      await this.updateFieldValues({
-        entityId: org.id,
-        entityType: 'organization',
-        userText,
-        fieldConfigurations,
-        tracer,
-        forceOverwrite: isNew,
-      });
-    }
-
-    return { id: org.id, isNew };
+    return { id: org.id, isNew: !existingOrgId };
   }
 
   async createOrUpdatePerson({
     searchQuery,
-    userText,
     tracer,
-    fieldConfigurations,
     orgId,
     affinityId,
   }: {
@@ -424,9 +224,7 @@ Expect the user to provide a name. If for any reason the name cannot be split in
       firstName?: string | null;
       lastName?: string | null;
     };
-    userText: string;
     tracer: OperationsTracer;
-    fieldConfigurations: AffinityFieldConfiguration[];
     orgId?: number;
     /**
      * Pinned person id — supplied when the caller has already resolved
@@ -507,8 +305,7 @@ Expect the user to provide a name. If for any reason the name cannot be split in
         email: searchQuery.email,
         orgId,
       });
-      // Only a nameless write reaches here now — an unsplittable name falls
-      // back to the last-token rule rather than giving up.
+      // Only a nameless write reaches here.
       if (!newPerson) return null;
       person = newPerson;
       // A person created WITH an org joins it in the same call.
@@ -517,20 +314,7 @@ Expect the user to provide a name. If for any reason the name cannot be split in
 
     tracer.add('personId', person.id);
 
-    const isNew = !existingPerson;
-
-    if (fieldConfigurations.length) {
-      await this.updateFieldValues({
-        entityId: person.id,
-        entityType: 'person',
-        userText,
-        fieldConfigurations,
-        tracer,
-        forceOverwrite: isNew,
-      });
-    }
-
-    return { id: person.id, isNew, orgAssociation, person };
+    return { id: person.id, isNew: !existingPerson, orgAssociation, person };
   }
 
 
@@ -622,156 +406,5 @@ Expect the user to provide a name. If for any reason the name cannot be split in
     });
     tracer.add('noteAction', note ? 'created' : 'failed');
     return note ? { id: note.id } : null;
-  }
-
-  private async updateFieldValues({
-    entityId,
-    entityType,
-    userText,
-    fieldConfigurations,
-    listEntryId,
-    tracer,
-    forceOverwrite = false,
-  }: {
-    entityId: number;
-    entityType: 'organization' | 'person';
-    userText: string;
-    fieldConfigurations: AffinityFieldConfiguration[];
-    listEntryId?: number;
-    tracer: OperationsTracer;
-    forceOverwrite?: boolean;
-  }): Promise<void> {
-    const extractedFields = await this.extractFields({
-      userText,
-      fieldConfigurations,
-    });
-
-    tracer.add('extractedFields', extractedFields);
-
-    const allFields = await this.client.getFields({
-      type: entityType === 'organization' ? 'ORGANIZATION' : 'PERSON',
-    });
-
-    const fieldValueArgs: Parameters<typeof this.client.getFieldValues>[0] =
-      entityType === 'organization' ? { organization_id: entityId } : { person_id: entityId };
-
-    const existingFieldValues = await this.client.getFieldValues(fieldValueArgs);
-    const existingFieldIds = new Set(existingFieldValues.map((v) => v.field_id));
-
-    const fieldsToCreate = extractedFields.filter((field) => !existingFieldIds.has(field.fieldId));
-    const fieldsToOverwrite = extractedFields.filter((field) => {
-      if (!existingFieldIds.has(field.fieldId)) return false;
-      if (forceOverwrite) return true;
-      const config = fieldConfigurations.find((c) => c.fieldId === field.fieldId);
-      return config?.overrideExisting;
-    });
-
-    tracer.add('fieldsToCreateCount', fieldsToCreate.length);
-    tracer.add('fieldsToOverwriteCount', fieldsToOverwrite.length);
-
-    const overwriteFieldValueIds = new Map<number, number>();
-    for (const fieldValue of fieldsToOverwrite) {
-      const existingValue = existingFieldValues.find((v) => v.field_id === fieldValue.fieldId);
-      if (existingValue) {
-        overwriteFieldValueIds.set(fieldValue.fieldId, existingValue.id);
-      }
-    }
-
-    const allFieldsToWrite = [...fieldsToCreate, ...fieldsToOverwrite];
-
-    for (const fieldValue of allFieldsToWrite) {
-      const fieldDef = allFields.find((f) => f.id === fieldValue.fieldId);
-      if (!fieldDef) continue;
-
-      const splitValues = fieldDef.allows_multiple
-        ? fieldValue.value.split(/,\s*/)
-        : [fieldValue.value];
-
-      for (const value of splitValues) {
-        if (!value.trim()) continue;
-
-        const resolvedValue = await this.resolveFieldApiValue({ fieldDef, value });
-        if (resolvedValue === null) continue;
-
-        // Dealflow's extraction write is fire-and-forget: one field Affinity
-        // refuses must not lose the rest of an extraction. The client itself
-        // reports the failure now, so the decision to walk past it is made
-        // HERE, where it belongs, and is not imposed on every other caller.
-        try {
-          const existingValueId = overwriteFieldValueIds.get(fieldDef.id);
-          if (existingValueId) {
-            await this.client.updateFieldValue({ id: existingValueId, value: resolvedValue });
-            overwriteFieldValueIds.delete(fieldDef.id);
-          } else {
-            await this.client.createFieldValue({
-              field_id: fieldDef.id,
-              value: resolvedValue,
-              list_entry_id: fieldDef.list_id && listEntryId ? listEntryId : undefined,
-              entity_id: entityId,
-            });
-          }
-        } catch (err) {
-          logger.error(err);
-          await reportAffinityWriteFailure({
-            kind: 'field value',
-            detail: `field: ${fieldDef.id}, entity: ${entityId}, list_entry: ${listEntryId ?? '—'}, value: ${String(resolvedValue)}`,
-          });
-        }
-      }
-    }
-  }
-
-  private async resolveFieldApiValue({
-    fieldDef,
-    value,
-  }: {
-    fieldDef: AffinityField;
-    value: string;
-  }): Promise<unknown | null> {
-    if (fieldDef.value_type === valueType.PERSON) {
-      let matchingPerson = await this.findMatchingPerson({ name: value });
-      if (!matchingPerson) {
-        matchingPerson = await this.createPerson({ name: value });
-      }
-      return matchingPerson ? matchingPerson.id : null;
-    } else if (fieldDef.value_type === valueType.ORGANIZATION) {
-      let matchingOrg: { id: number } | null = await this.findMatchingOrganisation({ name: value });
-      if (!matchingOrg) {
-        const newOrg = await this.client.createOrganisation({ name: value });
-        matchingOrg = newOrg ? { id: newOrg.id } : null;
-      }
-      return matchingOrg ? matchingOrg.id : null;
-    } else if (
-      fieldDef.value_type === valueType.DROPDOWN ||
-      fieldDef.value_type === valueType.TEXT
-    ) {
-      return value;
-    } else if (fieldDef.value_type === valueType.RANKED_DROPDOWN) {
-      const option = fieldDef.dropdown_options?.find((opt) => opt.text === value);
-      return option ? option.id : null;
-    } else if (fieldDef.value_type === valueType.DATE) {
-      return new Date(value).toISOString();
-    } else if (fieldDef.value_type === valueType.LOCATION) {
-      const formattedLocation = await this.models.chat({
-        label: 'affinity.formatLocation',
-        effort: 'low',
-        system: `You are a location formatter. You will be given a location and you must format it into a string that can be used in a location field.
-Output a JSON object with the following keys:
-- street_address
-- city
-- state
-- country
-- continent
-
-The corresponding values must be a string if an appropriate value appears in the user's input, or null otherwise.
-
-Output: strictly this JSON format. Do not include any additional text.`,
-        userMessage: value,
-      });
-      return locationFieldValue.parse(parseJson(formattedLocation));
-    } else if (fieldDef.value_type === valueType.NUMBER) {
-      return Number(value);
-    }
-    return null;
   }
 }

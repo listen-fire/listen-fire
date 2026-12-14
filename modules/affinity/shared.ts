@@ -2,14 +2,15 @@
 // files: the whoami-derived web base URL (memoised per adapter instance), the
 // `{ name, url }` display-data builders (lifted from the v3 output), the noop
 // tracer the AffinityOperations layer expects, and the custom-field write path
-// (a copy of the v3 `writeFieldValues`/`resolveFieldValue`, LLM-free except for
-// the LOCATION formatter the underlying operations already owns).
+// (a copy of the v3 `writeFieldValues`/`resolveFieldValue`).
 
 import type { AffinityAPIClient } from './api_client';
 import type { AffinityOperations } from './operations';
 import type { ParentAssociation, ParentLink, WriteInput } from 'movement-engine/public/adapter';
 
-import { valueType, locationFieldValue } from './api_client';
+import { z } from 'zod';
+
+import { valueType } from './api_client';
 import { logger } from 'movement-engine/public/log';
 import { isAdapterCallCeilingExceeded } from 'movement-engine/public/adapter-support';
 import { writeParentLinks } from 'movement-engine/public/adapter';
@@ -424,6 +425,34 @@ export async function writeCustomFieldValues(
   }
 }
 
+/** The record Affinity takes as a location's value. A program writes any of
+ *  its keys; the ones it leaves out are sent as null. */
+const writtenLocation = z.strictObject({
+  street_address: z.string().nullish(),
+  city: z.string().nullish(),
+  state: z.string().nullish(),
+  country: z.string().nullish(),
+  continent: z.string().nullish(),
+});
+
+function locationOf(value: unknown) {
+  const parsed = writtenLocation.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(
+      'AffinityAdapter: a location field takes a record with any of street_address, city, state, country and continent, ' +
+        `each text or null; got ${JSON.stringify(value)}. Text with an address in it is read into those keys by the program first.`,
+    );
+  }
+  const { street_address, city, state, country, continent } = parsed.data;
+  return {
+    street_address: street_address ?? null,
+    city: city ?? null,
+    state: state ?? null,
+    country: country ?? null,
+    continent: continent ?? null,
+  };
+}
+
 /** Coerce a pre-resolved value into the Affinity field-value API shape, per
  *  the field's value_type. Lifted from the v3 `resolveFieldValue`. */
 export async function resolveFieldValue(
@@ -445,27 +474,7 @@ export async function resolveFieldValue(
     }
     return match ? match.id : null;
   } else if (fieldDef.value_type === valueType.LOCATION) {
-    const formatted = await operations.models.chat({
-      label: 'affinity.formatLocation',
-      effort: 'low',
-      system: `You are a location formatter. You will be given a location and you must format it into a string that can be used in a location field.
-Output a JSON object with the following keys:
-- street_address
-- city
-- state
-- country
-- continent
-
-The corresponding values must be a string if an appropriate value appears in the user's input, or null otherwise.
-
-Output: strictly this JSON format. Do not include any additional text.`,
-      userMessage: String(value),
-    });
-    try {
-      return locationFieldValue.parse(JSON.parse(formatted));
-    } catch {
-      return null;
-    }
+    return locationOf(value);
   } else if (fieldDef.value_type === valueType.RANKED_DROPDOWN) {
     const option = fieldDef.dropdown_options?.find((opt) => opt.text === String(value));
     return option ? option.id : null;
@@ -549,33 +558,12 @@ function str(v: unknown): string | undefined {
   return s.length ? s : undefined;
 }
 
-/** Everything else an organization write says about the company — each
- *  text-valued custom field, labelled by the name the author wrote it under —
- *  for the matcher's judge. A write with no website is matched by name alone,
- *  and a description is what tells "Fyvie" the startup from every other Fyvie
- *  in Affinity's global dataset. Capped so a long memo cannot crowd the judge. */
-export function organisationMatchContext(
-  fields: Array<{ label: string; fieldId: string; value: unknown }>,
-): string | undefined {
-  const lines = fields.flatMap(({ label, fieldId, value }) => {
-    if (ORG_BUILTIN_IDS.has(fieldId) || typeof value !== 'string') return [];
-    const text = value.trim();
-    return text ? [`${label}: ${text.slice(0, MATCH_CONTEXT_FIELD_CHARS)}`] : [];
-  });
-  return lines.length ? lines.join('\n').slice(0, MATCH_CONTEXT_CHARS) : undefined;
-}
-
-const MATCH_CONTEXT_FIELD_CHARS = 500;
-const MATCH_CONTEXT_CHARS = 2000;
-
 export function readOrgBuiltins(fields: Record<string, unknown>): { name?: string; domain?: string } {
   return { name: str(fields.name), domain: str(fields.domain) };
 }
 
-/** The person identity a write carries. `name` is what MATCHING searches on —
- *  a single string either way. `firstName`/`lastName` survive alongside it
- *  because a CREATE needs the halves, and joining them here only to have a
- *  model guess them apart again is how an authored split gets lost. */
+/** The person identity a write carries. `name`, the halves joined, is what
+ *  MATCHING searches on; a CREATE writes the halves as the author gave them. */
 export function readPersonBuiltins(fields: Record<string, unknown>): {
   name?: string;
   firstName?: string;
@@ -584,8 +572,7 @@ export function readPersonBuiltins(fields: Record<string, unknown>): {
 } {
   const firstName = str(fields.firstName);
   const lastName = str(fields.lastName);
-  const full = str(fields.name);
-  const name = full ?? ([firstName, lastName].filter(Boolean).join(' ') || undefined);
+  const name = [firstName, lastName].filter(Boolean).join(' ') || undefined;
   return { name, firstName, lastName, email: str(fields.email) };
 }
 

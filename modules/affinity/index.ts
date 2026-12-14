@@ -1,6 +1,6 @@
 // `@lf/affinity`: Affinity as a module. The host hands it the install's
 // credential (an API key, optionally a base URL and the account's webhook
-// signature key), a fetch, its files and its models; the module builds one
+// signature key), a fetch and its files; the module builds one
 // client per key, so the workspace's cached shape is shared by every install
 // on that key. `ctx.config.baseUrlOverride` (the dev loop's fake) wins over
 // the credential's own base URL. Deliveries are signed with the account's
@@ -59,7 +59,6 @@ export const affinityModule = defineModule({
     new AffinityAdapter({
       tenant: ctx.config.tenant,
       client: affinityClientFrom(ctx),
-      models: ctx.models,
       files: ctx.files,
       fetch: ctx.fetch,
     }),
@@ -72,7 +71,6 @@ export * from './api_client';
 export * from './changes';
 export * from './common';
 export * from './employer_association';
-export * from './field_configuration';
 export * from './manifest';
 export * from './operations';
 export * from './shared';

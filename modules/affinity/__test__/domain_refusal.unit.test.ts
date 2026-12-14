@@ -19,12 +19,6 @@ const BAD_DOMAIN = 'xn--bcher-kva.example';
 const DOMAIN_REFUSAL = '{"errors":[{"message":"Field domain is not a valid domain"}]}';
 const OTHER_FIELD_REFUSAL = '{"errors":[{"message":"Field name is too long"}]}';
 
-const models = {
-  chat: async (): Promise<string> => 'null',
-  chatStructured: async (): Promise<never> => {
-    throw new Error('no model call expected');
-  },
-};
 const tracer = { add: () => undefined };
 
 type Sent = { method: string; path: string; body: Record<string, unknown> | undefined };
@@ -54,7 +48,7 @@ let keyCounter = 0;
 function operationsOnFreshClient() {
   // A client (and its memoised reads) per test, so nothing leaks between them.
   const client = new AffinityAPIClient({ apiKey: `domain-refusal-${keyCounter++}`, baseUrl: BASE });
-  return new AffinityOperations(client, models);
+  return new AffinityOperations(client);
 }
 
 /** The matcher's search finds nothing, so the write takes the create path. */
@@ -97,9 +91,7 @@ describe('createOrUpdateOrganisation when Affinity refuses a domain', () => {
 
     const result = await operationsOnFreshClient().createOrUpdateOrganisation({
       searchQuery: { name: 'Example Labs', domain: BAD_DOMAIN },
-      userText: '',
       tracer,
-      fieldConfigurations: [],
       affinityId: undefined,
     });
     expect(result).toEqual({ id: 7001, isNew: true });
@@ -130,9 +122,7 @@ describe('createOrUpdateOrganisation when Affinity refuses a domain', () => {
 
     await operationsOnFreshClient().createOrUpdateOrganisation({
       searchQuery: { name: 'Example Labs', domain: BAD_DOMAIN },
-      userText: '',
       tracer,
-      fieldConfigurations: [],
     });
 
     expect(posts(sent).filter((s) => s.body?.domain)).toHaveLength(1);
@@ -151,9 +141,7 @@ describe('createOrUpdateOrganisation when Affinity refuses a domain', () => {
 
     const result = await operationsOnFreshClient().createOrUpdateOrganisation({
       searchQuery: { name: 'Example Labs', domain: BAD_DOMAIN },
-      userText: '',
       tracer,
-      fieldConfigurations: [],
       affinityId: 7003,
     });
 
@@ -178,9 +166,7 @@ describe('createOrUpdateOrganisation when Affinity refuses a domain', () => {
     const outcome = operationsOnFreshClient()
       .createOrUpdateOrganisation({
         searchQuery: { name: 'Example Labs', domain: BAD_DOMAIN },
-        userText: '',
         tracer,
-        fieldConfigurations: [],
       })
       .then(
         () => 'resolved',

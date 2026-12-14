@@ -16,7 +16,6 @@
   "types": "index.ts",
   "type": "commonjs",
   "dependencies": {
-    "@listen-fire/anthropic": "workspace:^",
     "@listen-fire/module-kit": "workspace:^",
     "date-fns": "3.6.0",
     "exponential-backoff": "3.1.1",

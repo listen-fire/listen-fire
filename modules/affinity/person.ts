@@ -74,7 +74,7 @@ export async function createPerson(input: {
   // `affinityId` writes by id and may legitimately carry no name.
   if (!name && input.affinityId == null) {
     throw new Error(
-      'AffinityAdapter.createPerson: no person name — map "firstName"/"lastName" or "name" on the action.',
+      'AffinityAdapter.createPerson: no person name — write `First name` and `Last name`.',
     );
   }
 
@@ -88,9 +88,7 @@ export async function createPerson(input: {
         firstName: firstName ?? null,
         lastName: lastName ?? null,
       },
-      userText: '',
       tracer: createNoopTracer(),
-      fieldConfigurations: [],
       orgId: employerOrgId,
       affinityId: input.affinityId,
     });

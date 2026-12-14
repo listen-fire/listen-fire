@@ -1,22 +1,22 @@
 // Affinity TG adapter — entity resolution. Two stages, lowest-cost first
 // (mirrors the Airtable adapter):
 //   1. Bridge — surface any linked_object already mapping this record type.
-//   2. Natural-key search — org matches by domain/name (reusing the
-//      operations layer's `findMatchingOrganisation`, the same logic the v3
-//      output uses); person matches by email (then a name fallback). A hit is
-//      reported as a single all-exact candidate so the engine auto-matches; no
-//      hit yields an empty shortlist and the engine creates.
+//   2. Natural-key search. A rule decides when it can: an organisation by its
+//      domain or its exact workspace name, a person by email or exact full
+//      name; that one record is the answer. Otherwise every record the name
+//      search found is a candidate, and the module chooses none: the type's
+//      fuzzy key on the name (schema_catalog's `uniquenessConstraints`) sends
+//      them to the engine's judge. No candidate and the engine creates.
 //
-// Affinity's natural keys (domain/name for orgs, email for persons) are the
-// identity surface — the adapter does NOT consult author-defined constraints
-// here (Affinity has no formula filter to compile them against); identity per
-// adapter-minimalism is what `findMatchingOrganisation`/email matching express.
+// Each candidate's data is the record as Affinity holds it (its handle's
+// `@old`), plus what a judge needs to tell candidates apart: whether an
+// organisation is a global record, and a person's employers.
 
-import type { AffinityOperations } from './operations';
+import type { AffinityOperations, PersonMatch } from './operations';
+import type { OrganisationMatch } from './common';
 import type {
   ResolveEntityInput,
   ResolveEntityResult,
-  ExternalRecordRef,
   LinkedObjectCandidate,
 } from 'movement-engine/public/adapter';
 
@@ -32,8 +32,6 @@ export async function resolveEntity(input: {
    *  cache; undefined for an unknown type (drift). */
   decoded: DecodedTypeId | undefined;
   resolve: ResolveEntityInput;
-  /** What else the write says about an organization, for the matcher's judge. */
-  organisationContext?: string;
 }): Promise<ResolveEntityResult> {
   // The bridge matches on `resolve.recordType` — the NATURAL type name, the
   // same currency the persisted `external_object_type` label carries now.
@@ -131,18 +129,13 @@ function resolveByBridge(resolve: ResolveEntityInput): ResolveEntityResult | nul
 async function resolveOrganization(input: {
   operations: AffinityOperations;
   resolve: ResolveEntityInput;
-  organisationContext?: string;
 }): Promise<ResolveEntityResult> {
   const { name, domain } = readOrgBuiltins(input.resolve.record);
   if (!name && !domain) return { candidates: [] };
 
-  let match: Awaited<ReturnType<AffinityOperations['findMatchingOrganisation']>> = null;
+  let match: OrganisationMatch;
   try {
-    match = await input.operations.findMatchingOrganisation({
-      name: name ?? '',
-      domain: domain ?? null,
-      context: input.organisationContext,
-    });
+    match = await input.operations.matchOrganisation({ name: name ?? '', domain: domain ?? null });
   } catch (err) {
     if (isAdapterCallCeilingExceeded(err)) throw err;
     logger.warn('[AffinityAdapter.resolveOrganization] match failed', {
@@ -150,23 +143,20 @@ async function resolveOrganization(input: {
     });
     return { candidates: [] };
   }
-  if (!match) return { candidates: [] };
-
-  // The candidate is the organisation as Affinity holds it — the record a
-  // write found, which its handle's `@old` and a target WHERE read — keyed by
-  // display name as `readOrganization` keys it. Identity is Affinity's own
-  // decision (no authorable `unique by`), so nothing compares these values to
-  // what the write asserted.
-  const candidate: ExternalRecordRef = {
-    adapterType: AFFINITY_ADAPTER_TYPE,
-    externalId: String(match.id),
-    data: {
-      Name: match.name ?? null,
-      Domain: match.domain ?? null,
-      Domains: match.domains ?? null,
-    },
+  const organisations = match.kind === 'decided' ? [match.organisation] : match.organisations;
+  // Keyed by display name as `readOrganization` keys it, plus `Global`.
+  return {
+    candidates: organisations.map((org) => ({
+      adapterType: AFFINITY_ADAPTER_TYPE,
+      externalId: String(org.id),
+      data: {
+        Name: org.name ?? null,
+        Domain: org.domain ?? null,
+        Domains: org.domains ?? null,
+        Global: !!org.global,
+      },
+    })),
   };
-  return { candidates: [candidate] };
 }
 
 async function resolvePerson(input: {
@@ -176,12 +166,9 @@ async function resolvePerson(input: {
   const { name, email } = readPersonBuiltins(input.resolve.record);
   if (!name && !email) return { candidates: [] };
 
-  let match: Awaited<ReturnType<AffinityOperations['findMatchingPerson']>> = null;
+  let match: PersonMatch;
   try {
-    match = await input.operations.findMatchingPerson({
-      name: name ?? '',
-      email: email ?? null,
-    });
+    match = await input.operations.matchPerson({ name: name ?? '', email: email ?? null });
   } catch (err) {
     if (isAdapterCallCeilingExceeded(err)) throw err;
     logger.warn('[AffinityAdapter.resolvePerson] match failed', {
@@ -189,22 +176,20 @@ async function resolvePerson(input: {
     });
     return { candidates: [] };
   }
-  if (!match) return { candidates: [] };
-
-  // As for an organisation: the person as Affinity holds it, keyed as
-  // `readPerson` keys it.
-  const fullName = [match.first_name, match.last_name].filter(Boolean).join(' ') || null;
-  const data: Record<string, unknown> = {
-    'First name': match.first_name ?? null,
-    'Last name': match.last_name ?? null,
-    'Full name': fullName,
-    Email: match.primary_email ?? null,
-    Emails: match.emails ?? null,
+  const people = match.kind === 'decided' ? [match.person] : match.people;
+  // Keyed by display name as `readPerson` keys it, plus `Organization ids`.
+  return {
+    candidates: people.map((person) => ({
+      adapterType: AFFINITY_ADAPTER_TYPE,
+      externalId: String(person.id),
+      data: {
+        'First name': person.first_name ?? null,
+        'Last name': person.last_name ?? null,
+        'Full name': [person.first_name, person.last_name].filter(Boolean).join(' ') || null,
+        Email: person.primary_email ?? null,
+        Emails: person.emails ?? null,
+        'Organization ids': person.organization_ids ?? [],
+      },
+    })),
   };
-  const candidate: ExternalRecordRef = {
-    adapterType: AFFINITY_ADAPTER_TYPE,
-    externalId: String(match.id),
-    data,
-  };
-  return { candidates: [candidate] };
 }

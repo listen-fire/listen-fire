@@ -15,7 +15,6 @@
 // own rule, restated: a `?:` field is written only into an empty slot, a plain
 // one only when it differs.
 
-import type { ModuleModels } from 'module-kit';
 import type { Expression } from 'engine-contracts/expression/expression';
 import type { ResolveEntityInput } from 'movement-engine/public/adapter';
 
@@ -42,6 +41,7 @@ const FIELD = {
   deepDive: 315,
   diverse: 316,
   sourcing: 317,
+  hq: 318,
   linkedin: 320,
   ownership: 330,
   dealStage: 340,
@@ -85,6 +85,8 @@ const FIELDS = [
   field(FIELD.diverse, `[${LIST_NAME}] At least one ethincally diverse founder`, 1, 6, { listId: LIST_ID }),
   field(FIELD.sourcing, `[${LIST_NAME}] Sourcing/Intro IM`, 1, 6, { listId: LIST_ID }),
   field(FIELD.linkedin, 'LinkedIn URL', 0, 6),
+  // A location: the record Affinity takes for an address.
+  field(FIELD.hq, 'HQ', 1, 5),
 ];
 const PORTFOLIO_FIELDS = [field(FIELD.ownership, `[${PORTFOLIO_LIST.name}] Ownership %`, 1, 6, { listId: PORTFOLIO_LIST.id })];
 const DEALS_FIELDS = [field(FIELD.dealStage, `[${DEALS_LIST.name}] Deal Stage`, 8, 6, { listId: DEALS_LIST.id })];
@@ -401,21 +403,6 @@ export function countCalls(requests: readonly string[]): CallCounts {
   return counts;
 }
 
-/** The models the matcher consults: affixes come off nothing, a split is the
- *  last token, and every judge declines — so a match here is a rule's, never a
- *  model's. */
-export const plainModels: ModuleModels = {
-  chat: async (input) => {
-    if (input.label === 'affinity.stripNameAffixes') return JSON.stringify({ name: input.userMessage });
-    if (input.label === 'affinity.splitName') {
-      const tokens = input.userMessage.trim().split(/\s+/);
-      return JSON.stringify({ first_name: tokens.slice(0, -1).join(' '), last_name: tokens[tokens.length - 1] });
-    }
-    return 'null';
-  },
-  chatStructured: async <T,>(input: { schema: { parse(value: unknown): T } }) => input.schema.parse({ id: null }),
-};
-
 let tenants = 0;
 
 /** The real adapter, client and operations over the fake. Each one is its own
@@ -426,7 +413,6 @@ export function adapterOver(fake: FakeAffinity): AffinityAdapter {
   return new AffinityAdapter({
     tenant: `team-deal-sync-${tenants}`,
     client: async () => client,
-    models: plainModels,
     files: {
       put: async () => {
         throw new Error('no files in a deal sync');
