@@ -18,6 +18,8 @@ const API_VERSION = '2023-06-01';
 /** A request that has not finished after this long has hung (the SDK's own default timeout). */
 export const REQUEST_TIMEOUT_MS = 600_000;
 const CONTINUE = 'Continue exactly where you left off.';
+/** The built in client's text for the same failure (`STREAM_CUT` in crates/lf/src/anthropic.rs). */
+const STREAM_CUT = "the model stream ended before the reply's stop reason";
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 export type Effort = (typeof EFFORTS)[number];
@@ -283,6 +285,9 @@ function messageOfStream(body: string): Read {
     }
   }
   if (!started) return unreadable('stream ended without producing a Message with role=assistant');
+  // A connection cut after the reply began: what arrived is a fragment that
+  // would otherwise come back short and not marked truncated.
+  if (message.stopReason === undefined) return unreadable(STREAM_CUT);
   return { ok: true, message };
 }
 

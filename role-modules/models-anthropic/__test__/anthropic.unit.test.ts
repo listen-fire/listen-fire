@@ -187,6 +187,19 @@ test('an error event in the stream is retried when the provider is overloaded, a
   expect(refusing.seen.length).toBe(1);
 });
 
+test('a stream that ends before its stop reason is a connection error: retried, then failed with a fixed text', async () => {
+  const whole = streamOf([['text', 'half a reply']], 'end_turn', { input: 1, output: 1 });
+  const cut: Scripted = { stream: whole.slice(0, whole.indexOf('event: message_delta')) };
+  const sleeps: number[] = [];
+  const api = await fake([cut, ok()]);
+  expect((await chatDetailed(options(), transportTo(api.url, { sleeps }))).text).toBe('ok');
+  expect([api.seen.length, sleeps]).toEqual([2, [behaviour.retry.initialDelayMs]]);
+
+  const always = await fake([cut]);
+  expect(await failure(chatDetailed(options(), transportTo(always.url)))).toBe('the model stream ended before the reply\'s stop reason');
+  expect(always.seen.length).toBe(behaviour.retry.attempts);
+});
+
 test('an endpoint that answers JSON rather than a stream is read', async () => {
   const body = JSON.stringify({ content: [{ type: 'text', text: 'whole' }], stop_reason: 'end_turn', usage: { input_tokens: 4, output_tokens: 2 } });
   const api = await fake([{ status: 200, body }]);

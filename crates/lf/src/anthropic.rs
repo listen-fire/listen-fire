@@ -33,6 +33,8 @@ const API_VERSION: &str = "2023-06-01";
 /// A request that has not finished after this long has hung (the SDK's own
 /// default timeout).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+/// A stream that ended with no stop reason, as the models role's module words it too.
+const STREAM_CUT: &str = "the model stream ended before the reply's stop reason";
 
 /// Model requests in flight at once (the TypeScript client's
 /// `rateLimitQueue`): `@lf/anthropic`'s own declared limit, kept by the
@@ -560,6 +562,11 @@ impl Message {
         if !started {
             return Err(RequestError::Connection("stream ended without producing a Message with role=assistant".into()));
         }
+        // A connection cut after the reply began: what arrived is a fragment
+        // that would otherwise come back short and not marked truncated.
+        if message.stop_reason.is_none() {
+            return Err(RequestError::Connection(STREAM_CUT.into()));
+        }
         Ok(message)
     }
 }
@@ -769,6 +776,21 @@ pub mod tests {
             Err(ChatError::Failed(r#"401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.into()))
         );
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_before_its_stop_reason_is_retried_then_fails() {
+        let whole = stream_of(&[("text", "half a reply")], "end_turn", (1, 1));
+        let cut = || Scripted::Stream(whole[..whole.find("event: message_delta").unwrap()].to_string());
+        let (url, seen) = fake_anthropic(vec![cut(), Scripted::Stream(stream_of(&[("text", "ok")], "end_turn", (1, 1)))]).await;
+        let reply = quick(url).chat_detailed(&options(None, "claude-sonnet-5"), &|| true).await.unwrap();
+        assert_eq!(reply.text, "ok");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+
+        let (url, seen) = fake_anthropic(vec![cut()]).await;
+        let failed = quick(url).chat_detailed(&options(None, "claude-sonnet-5"), &|| true).await;
+        assert_eq!(failed, Err(ChatError::Failed("the model stream ended before the reply's stop reason".into())));
+        assert_eq!(seen.lock().unwrap().len(), 4);
     }
 
     /// Reaches the real provider over TLS with a key that cannot be valid: the
