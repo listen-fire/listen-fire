@@ -130,7 +130,7 @@ function `Approve Or Reject`(go: <manual-[:Invocation]->>) {
 listen to manual-[:Invocations]-> fire `Approve Or Reject`
 ```
 
-Slack carries buttons from this release. Telegram and WhatsApp do not report taps as `Interactions` yet: send a form's link there instead (next).
+Slack carries buttons from this release. Telegram and WhatsApp do not report taps as `Interactions` yet: send a form's link there instead (next). (The forms module was removed in 0.18.)
 
 ### A link a person opens: a callback's `url`
 
