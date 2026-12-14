@@ -131,8 +131,11 @@ use std::fmt;
 
 use serde_json::{Map, Value, json};
 
-/// The protocol the envelope is (adapter protocol 2).
+/// The protocol the envelope is (adapter protocol 2): a number in the manifest, and a text in a
+/// request's envelope, as every host sends it (`PROTOCOL_VERSION` in engine-contracts and
+/// module-wire).
 const PROTOCOL_VERSION: u64 = 2;
+const ENVELOPE_VERSION: &str = "2";
 
 pub fn manifest() -> Value {
     json!({
@@ -351,7 +354,7 @@ impl Request {
     pub fn of(envelope: &str) -> Result<Request, Refused> {
         let malformed = || Refused::bad_request("the request is not the protocol's envelope");
         let Ok(Value::Object(mut envelope)) = serde_json::from_str::<Value>(envelope) else { return Err(malformed()) };
-        if envelope.get("protocolVersion").is_some_and(|version| version.as_u64() != Some(PROTOCOL_VERSION)) {
+        if envelope.get("protocolVersion").is_some_and(|version| version.as_str() != Some(ENVELOPE_VERSION)) {
             return Err(Refused { code: "protocol_version", message: format!("this module speaks protocol {PROTOCOL_VERSION}"), retryable: false });
         }
         let mut object = |key: &str| match envelope.remove(key) {
@@ -493,16 +496,19 @@ pub(crate) mod tests {
 
     #[test]
     fn an_envelope_gives_its_method_params_and_settings_and_another_protocol_is_refused() {
-        let request = Request::of(r#"{"protocolVersion":2,"method":"limiter.release","cacheScopeId":"<slot>","params":{"permit":"p"},"settings":{"url":"x"},"hostRelease":"0.18.0"}"#).unwrap();
+        let request = Request::of(r#"{"protocolVersion":"2","method":"limiter.release","cacheScopeId":"<slot>","params":{"permit":"p"},"settings":{"url":"x"},"hostRelease":"0.18.0"}"#).unwrap();
         assert_eq!(request.method, "limiter.release");
         assert_eq!(request.params["permit"], "p");
         assert_eq!(request.settings["url"], "x");
-        let bare = Request::of(r#"{"protocolVersion":2,"method":"limiter.release"}"#).unwrap();
+        let bare = Request::of(r#"{"protocolVersion":"2","method":"limiter.release"}"#).unwrap();
         assert!(bare.params.is_empty() && bare.settings.is_empty());
 
-        let other = Request::of(r#"{"protocolVersion":3,"method":"limiter.release","params":{}}"#).unwrap_err();
-        assert_eq!((other.code, other.message.as_str(), other.retryable), ("protocol_version", "this module speaks protocol 2", false));
-        for malformed in ["not json", "[]", r#"{"protocolVersion":2}"#, r#"{"protocolVersion":2,"method":"m","params":[]}"#] {
+        // The envelope's version is a text, as Node's wire (answerSlotRequest) holds it: a number is another protocol's.
+        for other in [r#""3""#, "3", "2"] {
+            let refused = Request::of(&format!(r#"{{"protocolVersion":{other},"method":"limiter.release","params":{{}}}}"#)).unwrap_err();
+            assert_eq!((refused.code, refused.message.as_str(), refused.retryable), ("protocol_version", "this module speaks protocol 2", false), "{other}");
+        }
+        for malformed in ["not json", "[]", r#"{"protocolVersion":"2"}"#, r#"{"protocolVersion":"2","method":"m","params":[]}"#] {
             let refused = Request::of(malformed).unwrap_err();
             assert_eq!((refused.code, refused.message.as_str()), ("bad_request", "the request is not the protocol's envelope"), "{malformed}");
         }
@@ -510,9 +516,9 @@ pub(crate) mod tests {
 
     #[test]
     fn limiter_open_opens_from_its_params_settings_under_the_envelopes_own() {
-        let open = Request::of(r#"{"protocolVersion":2,"method":"limiter.open","params":{"settings":{"url":"a","schema":"s"}},"settings":{"url":"b"}}"#).unwrap();
+        let open = Request::of(r#"{"protocolVersion":"2","method":"limiter.open","params":{"settings":{"url":"a","schema":"s"}},"settings":{"url":"b"}}"#).unwrap();
         assert_eq!(Value::Object(open.opening_settings()), json!({ "url": "b", "schema": "s" }));
-        let acquire = Request::of(r#"{"protocolVersion":2,"method":"limiter.acquire","params":{"settings":{"url":"a"}},"settings":{}}"#).unwrap();
+        let acquire = Request::of(r#"{"protocolVersion":"2","method":"limiter.acquire","params":{"settings":{"url":"a"}},"settings":{}}"#).unwrap();
         assert!(acquire.opening_settings().is_empty());
     }
 
@@ -556,7 +562,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_request_prints_no_value_of_its_envelope() {
-        let request = Request::of(r#"{"protocolVersion":2,"method":"limiter.acquire","params":{"key":"zebra-quartz"},"settings":{"url":"postgres://velma:kzwqpv88@pgdb.corp:6543/ledger","schema":"gamma_ray"}}"#).unwrap();
+        let request = Request::of(r#"{"protocolVersion":"2","method":"limiter.acquire","params":{"key":"zebra-quartz"},"settings":{"url":"postgres://velma:kzwqpv88@pgdb.corp:6543/ledger","schema":"gamma_ray"}}"#).unwrap();
         let printed = format!("{request:?} {request:#?}");
         for value in ["velma", "kzwqpv88", "pgdb.corp", "6543", "ledger", "gamma_ray", "zebra-quartz", "postgres://"] {
             assert_eq!(a_run_of_three(&printed, value), None, "{printed} holds part of {value}");
