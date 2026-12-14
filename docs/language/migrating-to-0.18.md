@@ -200,3 +200,93 @@ A message that arrived shows the chat id in its `Chat Id`. Telegram delivers to 
 A reply is written as before, `write m-[:Replies]-> { Text: "…" }`, and takes its chat from the message. A reply that names a `Chat Id` is refused.
 
 A program that read `Sender Email`, or passed it to a team check, needs another way to say who the sender is. Compare `Sender Id` with the ids you expect, or look the person up in a store of your own.
+
+## Affinity asks no model
+
+0.18 removes every model call from the Affinity module. The module no longer guesses which company or person a write means, and no longer reshapes a name or an address.
+
+Why: a module that asks a model cannot be an installed WebAssembly module, and a guess inside the module hides a judgement from the program.
+
+### Which record a write lands on
+
+A write still names no `unique by`. The module decides by a rule first:
+
+- A company is found by its domain, then by its exact name in the workspace.
+- A person is found by an email they hold, then by their exact first and last name.
+
+When no rule decides, the module no longer picks the closest name. It hands every record its search found to the engine's judge. Each comes with what tells them apart: a company's name, its domains, and whether it is Affinity's global record or the workspace's; a person's name, emails and the companies they work at. The judge picks one or none.
+
+With no judge installed, the engine creates a new record and notes that the judge was unavailable. A program that wrote `{ Name: "Velth" }` used to land on the existing company `Veltha`. It now creates `Velth`, unless a judge picks `Veltha`.
+
+To land on an existing record without a judge, write what a rule finds:
+
+```
+company = write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example" }
+founder = write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", Email: "ada@veltha.example" }
+```
+
+A company or person write now holds one lock over the whole type while it decides, since a near name may be the same record. Two such writes running at once wait for each other.
+
+### A name is searched as written
+
+The module no longer strips a title or letters after a name. `Dr Ada Veltha PhD` is searched as it is, and does not find `Ada Veltha`. Clean the name in the program first (below).
+
+### A person is written by first and last name
+
+`Full name` is read only. A write that names it fails `listen-fire check`:
+
+```
+error MOV_WRITE_UNKNOWN_FIELD Person has no field 'Full name' — it has: First name, Last name, Email, LinkedIn URL
+```
+
+Before:
+
+```
+write crm-[:Person]-> { `Full name`: "Ada Veltha" }
+```
+
+After:
+
+```
+write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha" }
+```
+
+A read of `Full name` works as before.
+
+### A location is a record
+
+A location field takes a record of `street_address`, `city`, `state`, `country` and `continent`. Each key is optional, and each is text or null.
+
+Before:
+
+```
+write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: "London, UK" }
+```
+
+After:
+
+```
+write crm-[:Organization]-> { Name: "Veltha", Domain: "veltha.example", HQ: { city: "London", country: "United Kingdom" } }
+```
+
+The checker sees a location field as `json`, so text passes `listen-fire check`. The run refuses it when it writes, with a message that names the five keys.
+
+### Cleaning a name or a place before the write
+
+A name or a place that arrives as loose text is read into its parts by extraction, in the program:
+
+```
+node PersonName: "the person's name, without titles or letters after it" {
+  first: <text> "the given name"
+  last: <text> "the family name"
+}
+
+name = extractOne([m.Body], PersonName)
+write crm-[:Person]-> { `First name`: name?.first ?? "", `Last name`: name?.last ?? "" }
+```
+
+A place is the same, with a node whose fields are the location's keys.
+
+### Embedding the module
+
+A program that embeds the module no longer passes it `ctx.models`. The package no longer depends on `@listen-fire/anthropic`.
