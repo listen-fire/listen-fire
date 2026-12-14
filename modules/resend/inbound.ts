@@ -3,7 +3,7 @@
 // signed with is the connection's secret (listen-fire: the `whsec_` secret
 // given to `listen-fire connect --webhook-secret`).
 //
-// The answers: no secret 401; a bad, stale or unreadable delivery 406 (a code
+// The answers: no secret, or one that decodes to no bytes, 401; a bad, stale or unreadable delivery 406 (a code
 // Resend does not retry); an event that is not mail arriving 200 with nothing
 // run. Each message arrives on the connection's `Emails` with the plus-suffix
 // it was sent to as its `Key`; the host fires the listens whose `e.Key` it is.
@@ -39,6 +39,7 @@ export async function checkResendInbound(input: InboundCheckInput, sources: Rese
       },
       body,
     });
+    if (verdict === 'no-key') return refused(401);
     if (verdict !== 'verified') return refused(406);
   }
   // Resend sends its whole event stream to one endpoint: anything that is not

@@ -110,6 +110,8 @@ describe('@lf/resend checks its own inbound', () => {
     expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: forged, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
     expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: { 'svix-id': 'msg_1' }, secret: SECRET }))).toEqual({ outcome: 'refused', status: 406 });
     expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED) }))).toEqual({ outcome: 'refused', status: 401 });
+    // A secret that decodes to no bytes is no secret: a signature made with the empty key is refused as a missing secret is.
+    expect(await adapter.checkInbound!(request({ body: RECEIVED, headers: delivery(RECEIVED, 'whsec_'), secret: 'whsec_' }))).toEqual({ outcome: 'refused', status: 401 });
     expect(calls).toEqual([]);
   });
 

@@ -28,7 +28,7 @@ interface SvixHeaders {
   signature: string;
 }
 
-type SvixVerdict = 'verified' | 'bad-signature' | 'stale' | 'malformed';
+type SvixVerdict = 'verified' | 'bad-signature' | 'stale' | 'malformed' | 'no-key';
 
 /** The raw key bytes behind a `whsec_`-prefixed secret. */
 function secretBytes(secret: string): Uint8Array {
@@ -65,6 +65,9 @@ function verifySvixSignature(input: {
   body: string;
   now?: number;
 }): SvixVerdict {
+  // A signature made with an empty key is one anybody can make, so a secret
+  // that decodes to no bytes (`whsec_` alone, or text that is not base64) is no secret.
+  if (secretBytes(input.secret).length === 0) return 'no-key';
   const { id, timestamp, signature } = input.headers;
   if (!id || !timestamp || !signature) return 'malformed';
 

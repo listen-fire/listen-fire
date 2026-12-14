@@ -202,3 +202,10 @@ test('a notification signed with another secret, stamped too long ago, or at a c
   // a bad signature) is pinned by the module's own tests.
   assert.match(refused.out, /Webhook refused by its module for subscription resend/);
 });
+
+test('a secret that decodes to no bytes is no secret: a notification signed with the empty key runs nothing', async () => {
+  const dir = await intake(INTAKE, 'whsec_');
+  const refused = notify(dir, arrived(await received('inbox+deals@acme.test')), { secret: 'whsec_' });
+  assert.doesNotMatch(refused.out, /returned/);
+  assert.match(refused.out, /Webhook refused by its module for subscription resend/);
+});
