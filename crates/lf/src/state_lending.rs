@@ -408,4 +408,38 @@ mod tests {
             assert_eq!(lent.run, None, "{method}");
         }
     }
+
+    /// The cases the Node module kit reads too: what the two hosts say alike is
+    /// said by one file, so neither can drift from it unseen.
+    #[test]
+    fn the_kits_lending_cases_lend_the_same_here() {
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../packages/module-kit/__test__/fixtures/state_lending_cases.json")).expect("the case file is JSON");
+        let cases = cases.as_array().expect("the case file is a list");
+        assert!(cases.len() > 30);
+        for case in cases {
+            let text = |field: &str| case[field].as_str().unwrap_or_else(|| panic!("{case} names no {field}"));
+            let method = text("method");
+            let origin = match text("origin") {
+                "run" => CallOrigin::Run("run-1"),
+                "arrival" => CallOrigin::Arrival,
+                "command" => CallOrigin::Command,
+                other => panic!("origin {other}"),
+            };
+            let credential = match text("credential") {
+                "with-id" => Some(CarriedCredential { name: "k1", state_id: Some("s1") }),
+                "none" => None,
+                other => panic!("credential {other}"),
+            };
+            let lent = lent_from(method, credential, origin);
+            match text("lent") {
+                "readWrite" => assert!(matches!(lent.state, StateAccess::ReadWrite(_)), "{case}"),
+                "read" => {
+                    let StateAccess::Read { writes_refused, .. } = &lent.state else { panic!("{case}: not lent read only") };
+                    assert_eq!(writes_refused, text("why"), "{case}");
+                }
+                "nothing" => assert_eq!(refusal(&lent), text("why"), "{case}"),
+                other => panic!("lent {other}"),
+            }
+        }
+    }
 }
