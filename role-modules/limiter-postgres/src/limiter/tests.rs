@@ -15,7 +15,7 @@ fn tables() -> Tables {
     Tables::of("lf_postgres_limiter").unwrap()
 }
 
-// ── the statements, pinned to the trial's files ─────────────────────────────
+// ── the statements, pinned to their files ──────────────────────────────────
 
 /// A file's text without its last line break.
 fn file(text: &str) -> &str {
@@ -33,7 +33,7 @@ const SETUP_IN_ORDER: [&str; 11] =
     [SET_STATEMENT_TIMEOUT, SET_LOCK_TIMEOUT, READY, BEGIN, SETUP_LOCK_TIMEOUT, SETUP_LOCK, READY_UNDER_LOCK, CREATE_SCHEMA, CREATE_LIMITS, CREATE_THROTTLES, COMMIT];
 
 #[test]
-fn acquire_is_the_trials_acquire_sql_word_for_word() {
+fn acquire_is_acquire_sql_word_for_word() {
     assert_eq!(ACQUIRE, file(include_str!("../../sql/acquire.sql")));
 }
 

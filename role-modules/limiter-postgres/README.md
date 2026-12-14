@@ -21,13 +21,13 @@ Every connection it opens sets two limits of its own, before its first statement
 Two tables in the schema, created the first time a host opens it, under the advisory lock `lf-postgres-limiter:{schema}`. Once both exist, opening runs no `create` or `alter`.
 
 - `limits`: one row per limit a call counted in (the limit's key, as listen-fire names it: a module, a scope and a value). The row holds the bucket's tokens and the instant they were reckoned at, the bucket and refill rate it was last sent and when, and the live permits of a concurrency limit, each with the instant it lapses.
-- `throttles`: one row per throttled key, with the instant calls may start again. A row stays, at a past instant, once its throttle has passed.
+- `throttles`: one row per throttled key, with the instant calls may start again. A row stays, at a past instant, once its throttle has passed: the next acquire on the key reads it to reckon each bucket from the hold's end, with at most one token, so calls resume at the steady rate rather than a full bucket at once.
 
 Instants are milliseconds by the database's clock, so hosts with drifting clocks agree. Nothing is deleted: a row stays as long as the schema.
 
 The tables of the Node limiter that came before it (`buckets`, `calls` and `permits`) are left where they are, unread and unchanged. Its `throttles` table has the same shape and is kept.
 
-The statements are in `sql/`, as a trial ran them against Postgres 16; the module's tests fail if its own texts differ from those files.
+The statements are in `sql/`, as a trial ran them against Postgres 16, with acquire's reckoning after a vendor's hold added since; the module's tests fail if its own texts differ from those files.
 
 `sslmode` in the URL, and what each did in the Node limiter (pg 8.12):
 

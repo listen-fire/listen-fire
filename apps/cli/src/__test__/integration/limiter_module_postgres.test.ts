@@ -545,6 +545,27 @@ test('case 1: callers retrying at once on "10 per 2 s" pass at most 9 in any 2 s
   assert.equal(totalBreach(grants, { bucket, refill, perMs: rate.perMs }), undefined);
 });
 
+test('after a hold on "900 a minute" ends, eight callers at once resume at the steady rate: one token at its end, refilled from then', async () => {
+  const limiters = await bridges(main.at, CALLERS);
+  const rate = { key: key('after-hold'), calls: 900, perMs: 60_000 };
+  const caller = key('held');
+  // One call leaves 212.75 tokens: without the rule the hold's end would pass the bucket at once.
+  assert.ok((await limiters[0]!.acquire(ask([rate], { key: caller }))).granted);
+  const until = Date.now() + 3_000;
+  await limiters[0]!.throttle({ key: caller, until: new Date(until).toISOString() });
+  const grants = await greedy(limiters, { request: () => ask([rate], { key: caller }), end: until + 5_000 });
+  const { ratePerMs } = bucketOf(rate);
+  const within = (ms: number) => grants.filter((grant) => grant.after < until + ms).length;
+  // 1 + 10.6875 a second: 11 in the first second, 54 in five. The database's clock may differ from
+  // this one by a few milliseconds, so one more is allowed.
+  const [rule1, rule5] = [Math.floor(1 + ratePerMs * 1_000), Math.floor(1 + ratePerMs * 5_000)];
+  console.log(`after a hold: ${within(0)} before its end; ${within(1_000)} in the first second (the rule: ${rule1}); ${within(5_000)} in five (the rule: ${rule5}); without the rule the first second passes 213`);
+  assert.equal(within(0), 0, 'a grant before the hold ended');
+  assert.ok(within(1_000) <= rule1 + 1, `${within(1_000)} in the first second after the hold, where the rule allows ${rule1}`);
+  assert.ok(within(5_000) <= rule5 + 1, `${within(5_000)} in the first five seconds after the hold, where the rule allows ${rule5}`);
+  assert.ok(within(5_000) >= rule5 - 3, `${within(5_000)} in the first five seconds after the hold: the steady rate did not resume`);
+});
+
 test('case 2: callers naming two limits in shuffled order, one short, meet no deadlock, and the short row spent a token for each grant', async () => {
   const limiters = await bridges(main.at, CALLERS);
   const wide = { key: key('wide'), calls: 600, perMs: 60_000 };

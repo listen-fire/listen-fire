@@ -24,7 +24,7 @@ function onClock(random: () => number = () => 0): { limiter: MemoryLimiter; at(m
   return { limiter: new MemoryLimiter({ now: () => now, random }), at: (ms) => (now = ms) };
 }
 
-function ask(rate: { calls: number; perMs: number; burst?: number; concurrent?: number }, extra: Partial<LimitRequest> = {}): LimitRequest {
+function ask(rate: { calls?: number; perMs?: number; burst?: number; concurrent?: number }, extra: Partial<LimitRequest> = {}): LimitRequest {
   return { key: 'caller', cost: 1, holdMs: 900_000, limits: [{ key: 'bucket', ...rate }], ...extra };
 }
 
@@ -101,6 +101,21 @@ function contractCase(name: string): (limiter: Limiter) => Promise<void> {
   const found = limiterContractCases.find((candidate) => candidate.name === name);
   if (found === undefined) throw new Error(`no contract case "${name}"`);
   return (limiter) => found.run(limiter);
+}
+
+/** Callers asking as fast as each refusal allows, from `from` until `to`: the instants granted. */
+async function greedy(options: { limiter: MemoryLimiter; at(ms: number): void; request: LimitRequest; from: number; to: number; callers: number }): Promise<number[]> {
+  const callers = Array.from({ length: options.callers }, () => options.from);
+  const grants: number[] = [];
+  for (;;) {
+    const next = Math.min(...callers);
+    if (next >= options.to) return grants;
+    const caller = callers.indexOf(next);
+    options.at(next);
+    const grant = await options.limiter.acquire(options.request);
+    if (grant.granted) grants.push(next);
+    else callers[caller] = retryAt(grant);
+  }
 }
 
 describe('MemoryLimiter', () => {
@@ -184,16 +199,75 @@ describe('MemoryLimiter', () => {
     expect(retryAt(await limiter.acquire(ask(both)))).toBe(5_264);
   });
 
-  it('a throttle after a rate limit reply refuses until it ends, and the bucket refilled meanwhile is there then', async () => {
+  it('a hold set while the bucket is empty grants nothing at its end until the refill makes a token', async () => {
     const { limiter, at } = onClock();
+    // 20 per 6 s: a bucket of 4.75; four calls leave 0.75, and a token refills every 421.05 ms.
     const rate = { calls: 20, perMs: 6_000 };
     for (let i = 0; i < 4; i++) expect(await limiter.acquire(ask(rate))).toMatchObject({ granted: true });
     await limiter.throttle({ key: 'caller', until: new Date(3_000).toISOString() });
     at(1_000);
     expect(retryAt(await limiter.acquire(ask(rate)))).toBe(3_000);
+    // At the hold's end the bucket holds the 0.75 it had; the last quarter refills from then: 105.3 ms.
     at(3_000);
-    for (let i = 0; i < 4; i++) expect(await limiter.acquire(ask(rate))).toMatchObject({ granted: true });
-    expect(await limiter.acquire(ask(rate))).toMatchObject({ granted: false });
+    expect(retryAt(await limiter.acquire(ask(rate)))).toBe(3_106);
+    at(3_106);
+    expect(await limiter.acquire(ask(rate))).toMatchObject({ granted: true });
+    expect(retryAt(await limiter.acquire(ask(rate)))).toBe(3_527);
+  });
+
+  it('after a hold on "900 a minute" ends, the first second grants one plus a second of refill (11), not the bucket (213)', async () => {
+    const { limiter, at } = onClock();
+    // 900 a minute: a bucket of 213.75, refilled 641.25 a minute, 10.6875 a second.
+    const request = ask({ calls: 900, perMs: 60_000 });
+    for (let i = 0; i < 50; i++) expect(await limiter.acquire(request)).toMatchObject({ granted: true });
+    await limiter.throttle({ key: 'caller', until: new Date(60_000).toISOString() });
+    const grants = await greedy({ limiter, at, request, from: 1_000, to: 120_000, callers: 8 });
+    expect(grants[0]).toBe(60_000);
+    // One token at the end of the hold, then one every 93.57 ms: 1 + 10.6875 in the first second, so 11.
+    expect(grants.filter((t) => t < 61_000)).toHaveLength(11);
+    // And the first minute: 1 + 641.25, so 642.
+    expect(grants.filter((t) => t < 120_000)).toHaveLength(642);
+  });
+
+  it('many short holds in a row never raise the total over any window\'s bound', async () => {
+    for (const random of [() => 0, () => 0.5]) {
+      const { limiter, at } = onClock(random);
+      // "10 per 2 s": a bucket of 2.375, refilled 7.125 every 2 s; no 2 s may pass 9.
+      const rate = { calls: 10, perMs: 2_000 };
+      const { bucket, refill } = bucketOf(rate);
+      const callers = [0, 0, 0];
+      const grants: number[] = [];
+      let nextHold = 0;
+      for (;;) {
+        const next = Math.min(...callers, nextHold);
+        if (next >= 20 * rate.perMs) break;
+        at(next);
+        if (next === nextHold) {
+          // A hold of 1 to 60 ms, set every 50 to 350 ms, some ending in the past when they are set.
+          await limiter.throttle({ key: 'caller', until: new Date(next + ((next * 7) % 120) - 60).toISOString() });
+          nextHold = next + 50 + ((next * 13) % 300);
+          continue;
+        }
+        const caller = callers.indexOf(next);
+        const grant = await limiter.acquire(ask(rate));
+        if (grant.granted) grants.push(next);
+        else callers[caller] = retryAt(grant);
+      }
+      const fullest = Math.max(...grants.map((from) => grants.filter((t) => t >= from && t < from + rate.perMs).length));
+      expect(fullest).toBeLessThanOrEqual(9);
+      expect(grants.length).toBeLessThanOrEqual(bucket + refill * 20);
+    }
+  });
+
+  it('a hold on a key with only a concurrency part changes nothing at its end', async () => {
+    const { limiter, at } = onClock();
+    const request = ask({ concurrent: 2 });
+    await limiter.throttle({ key: 'caller', until: new Date(1_000).toISOString() });
+    expect(retryAt(await limiter.acquire(request))).toBe(1_000);
+    at(1_000);
+    expect(await limiter.acquire(request)).toMatchObject({ granted: true });
+    expect(await limiter.acquire(request)).toMatchObject({ granted: true });
+    expect(await limiter.acquire(request)).toMatchObject({ granted: false });
   });
 
   it('a clock gone backwards refills nothing, and the refusal counts from the latest instant seen', async () => {

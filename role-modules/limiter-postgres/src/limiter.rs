@@ -9,8 +9,8 @@
 //! the clock). Setup is the exception: one transaction of several statements, which holds the
 //! advisory lock `lf-postgres-limiter:{schema}`, and the locks its DDL takes, until it commits or
 //! rolls back. The statements are the ones a
-//! trial ran against Postgres 16 (sql/, copied word for word from it; the tests below pin each
-//! text here to its file). `{s}` in a text is the quoted schema.
+//! trial ran against Postgres 16, with acquire's reckoning of a bucket after a vendor's hold added
+//! since (sql/; the tests below pin each text here to its file). `{s}` in a text is the quoted schema.
 //!
 //! Every parameter is sent with the type it is declared with here, so what this driver encodes
 //! is pinned too.
@@ -60,7 +60,7 @@ throttle as (
   select th.until_at from {s}.throttles th, clock where th.key = $6 for share of th),
 state as (
   select w.key, w.concurrent, c.t, greatest(l.at, c.t) as ts, r.bucket, r.bucket_seen, r.rate, r.rate_seen,
-         least(r.bucket, l.tokens + r.rate * greatest(0, c.t - l.at)) as tokens,
+         least(r.bucket, f.base + r.rate * greatest(0, c.t - f.since)) as tokens,
          least($5::float8, r.bucket) as need,
          h.live, h.live_count, h.soonest
   from want w join locked l using (key) cross join clock c
@@ -74,7 +74,12 @@ state as (
       case when w.rate is null then null when k.keep_rate then l.rate else w.rate end as rate,
       case when k.keep_rate then l.rate_seen else c.t end as rate_seen) r
   cross join lateral (select coalesce(jsonb_object_agg(p, v), '{}') as live, count(*) as live_count, min(v::float8) as soonest
-      from jsonb_each(l.held) e(p, v) where v::float8 > c.t) h),
+      from jsonb_each(l.held) e(p, v) where v::float8 > c.t) h
+  -- After a hold that ended since the last grant: at most one token, refilled from the hold's end.
+  cross join lateral (select (select until_at from throttle) as until_at) th
+  cross join lateral (select
+      case when th.until_at > l.at and th.until_at <= c.t then least(1, l.tokens) else l.tokens end as base,
+      case when th.until_at > l.at and th.until_at <= c.t then th.until_at else l.at end as since) f),
 verdict as (
   select (select count(*) from locked) < cardinality($1::text[]) or not exists (select from throttle) as missing,
          greatest(

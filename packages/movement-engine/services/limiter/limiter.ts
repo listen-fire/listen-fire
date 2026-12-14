@@ -274,6 +274,15 @@ function readRequest(request: LimitRequest): KeptLimit[] {
   });
 }
 
+/** Where a bucket's refill starts. After a vendor's hold that ended since the bucket's last
+ *  grant, from the hold's end, holding at most one token: so the one retry the vendor invited
+ *  goes at once and the rest at the steady rate, and a hold never creates a token. Otherwise
+ *  from the last grant, as it stood. The same in every limiter (docs/contracts/limiter-slot.md). */
+function reckon({ tokens, at, until, now }: { tokens: number; at: number; until: number | undefined; now: number }): { base: number; since: number } {
+  if (until !== undefined && until > at && until <= now) return { base: Math.min(1, tokens), since: until };
+  return { base: tokens, since: at };
+}
+
 // ── limiter=@builtin/memory ────────────────────────────────────────────────
 
 /** How soon a call refused for concurrency asks again, if no release wakes
@@ -318,18 +327,17 @@ export class MemoryLimiter implements Limiter {
     this.lapsePermits(now);
     let earliest: number | undefined;
     const later = (at: number) => (earliest = earliest === undefined ? at : Math.max(earliest, at));
+    // Kept after it ends: the next acquire reckons each bucket from the hold's end (`reckon`).
     const until = this.throttles.get(request.key);
-    if (until !== undefined) {
-      if (until > now) later(until);
-      else this.throttles.delete(request.key);
-    }
+    if (until !== undefined && until > now) later(until);
     const spends: Array<{ state: BucketState; tokens: number; at: number }> = [];
     for (const limit of limits) {
       const state = this.bucket(limit.key, now);
       if (limit.rate !== undefined) {
         const { bucket, ratePerMs } = bucketOf(limit.rate);
         const at = Math.max(state.at, now);
-        const tokens = Math.min(bucket, (state.tokens ?? bucket) + ratePerMs * Math.max(0, now - state.at));
+        const { base, since } = reckon({ tokens: state.tokens ?? bucket, at: state.at, until, now });
+        const tokens = Math.min(bucket, base + ratePerMs * Math.max(0, now - since));
         // A call costing more than the bucket waits for a full one, and empties it.
         const need = Math.min(request.cost, bucket);
         if (tokens < need) later(at + (need - tokens) / ratePerMs);

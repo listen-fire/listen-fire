@@ -201,6 +201,44 @@ export const limiterContractCases: LimiterContractCase[] = [
     },
   },
   {
+    // "20 per 2 s": a bucket of 4.75, a token back every 140.35 ms, 14.25 every 2 s. One call
+    // leaves 3.75; a hold follows. From its end the bucket holds at most one token and refills
+    // from then, so callers asking as fast as they can get at most 2 within one token's refill
+    // (not the 4 a full bucket would pass) and at most 15 within 2 s (1 + 14.25). A grant counts
+    // by the instant its answer came, so a window is never judged longer than it was; the
+    // limiter's clock may differ from this one by less than a token's refill.
+    name: 'after a hold ends, calls resume at the steady rate: at most one token at its end, refilled from then',
+    timeoutMs: 20_000,
+    async run(limiter) {
+      const rate = { key: key('after-hold'), calls: 20, perMs: 2_000 };
+      const caller = key('held');
+      permitOf(await limiter.acquire(request([rate], { key: caller })));
+      // Seconds, as in the throttle case: a module's wire is two round trips.
+      const until = Date.now() + 2_000;
+      await limiter.throttle({ key: caller, until: new Date(until).toISOString() });
+      const end = until + rate.perMs;
+      const grants: Array<{ before: number; after: number }> = [];
+      const ask = async (): Promise<void> => {
+        const at = request([rate], { key: caller });
+        while (Date.now() < end) {
+          const before = Date.now();
+          const grant = await limiter.acquire(at);
+          if (grant.granted) grants.push({ before, after: Date.now() });
+          else await sleep(Math.min(Date.parse(grant.retryAt), end) - Date.now());
+        }
+      };
+      await Promise.all([ask(), ask(), ask()]);
+      const early = grants.filter((grant) => grant.after < until);
+      assert.equal(early.length, 0, `${early.length} grants before the hold ended`);
+      const { refill } = bucketOf(rate);
+      const firstToken = grants.filter((grant) => grant.after < until + tokenMs(rate)).length;
+      assert.ok(firstToken <= 2, `${firstToken} grants within ${Math.round(tokenMs(rate))}ms of the hold's end, where one token and one refilled allow 2`);
+      const firstWindow = grants.filter((grant) => grant.after < until + rate.perMs).length;
+      assert.ok(firstWindow <= Math.floor(1 + refill), `${firstWindow} grants within ${rate.perMs}ms of the hold's end, where one token and the refill allow ${Math.floor(1 + refill)}`);
+      assert.ok(firstWindow >= Math.floor(refill) - 2, `${firstWindow} grants within ${rate.perMs}ms of the hold's end: the steady rate did not resume`);
+    },
+  },
+  {
     // 10 a minute: a bucket of 2.375, so two calls and no third.
     name: 'a refused call spends nothing in its other limits',
     async run(limiter) {
