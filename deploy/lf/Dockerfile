@@ -42,6 +42,9 @@ COPY deploy/lf/project /srv/lf/project
 ENV LF_BIND=0.0.0.0 PORT=8080
 EXPOSE 8080
 WORKDIR /srv/lf/project
+# The Postgres limiter module is fetched into the project at build time: the container keeps nothing, so
+# an add at run time would be lost. It is used only when lf.yaml names it under core:.
+RUN listen-fire add limiter=@lf/postgres --yes
 # Run state is in Postgres (the store=@builtin/postgres module), so the container keeps nothing: it
 # can be stopped and replaced at any time.
 CMD ["sh", "-c", "exec listen-fire serve --port ${PORT}"]
