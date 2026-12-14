@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 
-import { notACursor, PAGE_BYTES, STATE_LIMITS, StateRefusal, utf8Bytes } from './module_state';
+import { CALL_ENDED, notACursor, notEnded, PAGE_BYTES, STATE_LIMITS, StateRefusal, utf8Bytes } from './module_state';
 import type { ModuleStateStore, StateAt, StateLimits, StateWrite } from './module_state';
 
 export interface StoreCheckOptions {
@@ -25,8 +25,12 @@ const MODULE = '@lf-check/one';
 const OTHER_MODULE = '@lf-check/two';
 
 const limited = (change: Partial<StateLimits>): StateLimits => ({ ...STATE_LIMITS, ...change });
-const set = (key: string, value: string, limits: StateLimits = STATE_LIMITS): StateWrite => ({ key, value, only: undefined, limits });
-const removal = (key: string): StateWrite => ({ key, value: undefined, only: undefined, limits: STATE_LIMITS });
+const set = (key: string, value: string, limits: StateLimits = STATE_LIMITS): StateWrite => ({ key, value, only: undefined, limits, ended: notEnded });
+const removal = (key: string): StateWrite => ({ key, value: undefined, only: undefined, limits: STATE_LIMITS, ended: notEnded });
+const ifHolds = (write: StateWrite, expected: string | undefined): StateWrite => ({ ...write, only: { expected } });
+
+/** What the check reports for a store whose database lets a call run for ever. */
+export const UNBOUNDED_CALLS = "the store's connections have statement_timeout 0: set a statement_timeout on them, or a slow call holds one of the process's four turns for as long as the database takes";
 const text = (value: unknown): string => JSON.stringify(value) ?? 'undefined';
 
 /** Every entry of a state, page by page. */
@@ -135,6 +139,62 @@ const CASES: Record<string, Case> = {
     findings.same('a removal past 2 keys', await one.write(at, { ...removal('b'), limits: limited({ stateKeys: 2 }) }), { kind: 'written' });
   },
 
+  async 'a conditional write is held to every limit a plain write is'({ one, places }, findings) {
+    const at = places.at('only-limits');
+    await one.write(at, set('k', '"12345"'));
+    findings.same('a new key past the state keys', await one.write(at, ifHolds(set('j', '1', limited({ stateKeys: 1 })), undefined)), { kind: 'refused', limit: 'state', keys: 2, bytes: 10 });
+    findings.same('a replacement past the state bytes', await one.write(at, ifHolds(set('k', '"123456"', limited({ stateBytes: 8 })), '"12345"')), { kind: 'refused', limit: 'state', keys: 1, bytes: 9 });
+    findings.same('a new key past the module', await one.write(at, ifHolds(set('j', '1', limited({ moduleBytes: 9 })), undefined)), { kind: 'refused', limit: 'module', bytes: 10 });
+    findings.same('a new key past the tenant', await one.write(at, ifHolds(set('j', '1', limited({ tenantBytes: 9 })), undefined)), { kind: 'refused', limit: 'tenant', bytes: 10 });
+    findings.same('what is held after them', [await one.get(at, 'k'), await one.get(at, 'j')], ['"12345"', undefined]);
+    await findings.countsHold(one, at, 'after the refused conditional writes');
+  },
+
+  async 'a replacement that grows is held to the module and tenant totals'({ one, places }, findings) {
+    const at = places.at('grow');
+    await one.write(at, set('k', '1'));
+    findings.same('a replacement past the module', await one.write(at, set('k', '"12345"', limited({ moduleBytes: 7 }))), { kind: 'refused', limit: 'module', bytes: 8 });
+    findings.same('a replacement past the tenant', await one.write(at, set('k', '"12345"', limited({ tenantBytes: 7 }))), { kind: 'refused', limit: 'tenant', bytes: 8 });
+    findings.same('k after them', await one.get(at, 'k'), '1');
+    findings.same('a replacement at both', await one.write(at, set('k', '"12345"', limited({ moduleBytes: 8, tenantBytes: 8 }))), { kind: 'written' });
+  },
+
+  async "a state's own bytes count toward the totals it is written under"({ one, places }, findings) {
+    const at = places.at('own');
+    await one.write(at, set('a', '"12345"'));
+    findings.same('a second key past the module', await one.write(at, set('b', '"12345"', limited({ moduleBytes: 15 }))), { kind: 'refused', limit: 'module', bytes: 16 });
+    findings.same('a second key past the tenant', await one.write(at, set('b', '"12345"', limited({ tenantBytes: 15 }))), { kind: 'refused', limit: 'tenant', bytes: 16 });
+    findings.same('a second key at both', await one.write(at, set('b', '"12345"', limited({ moduleBytes: 16, tenantBytes: 16 }))), { kind: 'written' });
+  },
+
+  async 'a write or delete whose call has ended is not made'({ one, places }, findings) {
+    const at = places.at('ended');
+    await one.write(at, set('k', '1'));
+    const ended = () => true;
+    const refusal = (work: () => Promise<unknown>) =>
+      work().then(
+        (answer) => `answered ${text(answer)}`,
+        (error: unknown) => (error instanceof StateRefusal ? error.message : `threw ${String(error)}`),
+      );
+    findings.same('a replacement', await refusal(() => one.write(at, { ...set('k', '2'), ended })), CALL_ENDED);
+    findings.same('a new key', await refusal(() => one.write(at, { ...set('j', '2'), ended })), CALL_ENDED);
+    findings.same('a removal', await refusal(() => one.write(at, { ...removal('k'), ended })), CALL_ENDED);
+    findings.same('a conditional write', await refusal(() => one.write(at, { ...ifHolds(set('k', '3'), '1'), ended })), CALL_ENDED);
+    findings.same('deleteState', await refusal(() => one.deleteState({ tenant: places.tenant, stateId: 'ended', ended })), CALL_ENDED);
+    findings.same('deleteModule', await refusal(() => one.deleteModule({ tenant: places.tenant, module: MODULE, ended })), CALL_ENDED);
+    findings.same('what is held after them', await listing(one, at), [{ key: 'k', value: '1' }]);
+    await findings.countsHold(one, at, 'after them');
+  },
+
+  async 'every call is bounded by the database'({ one, two }, findings) {
+    for (const store of [one, two]) {
+      if (store.boundsCalls !== undefined && !(await store.boundsCalls())) {
+        findings.found.push(`${findings.case}: ${UNBOUNDED_CALLS}`);
+        return;
+      }
+    }
+  },
+
   async 'a refused write changes nothing'({ one, places }, findings) {
     const at = places.at('refused');
     await one.write(at, set('k', '"held"'));
@@ -151,7 +211,7 @@ const CASES: Record<string, Case> = {
     }
     findings.same('a new key refused, then read', await one.get(at, 'new'), undefined);
     await one.write(places.at('refused-first', OTHER_MODULE), set('new', '1', limited({ stateKeys: 0 })));
-    findings.same('a refused first write of a state leaves no state to delete', await one.deleteModule({ tenant: places.tenant, module: OTHER_MODULE }), { keys: 0, states: 0 });
+    findings.same('a refused first write of a state leaves no state to delete', await one.deleteModule({ tenant: places.tenant, module: OTHER_MODULE, ended: notEnded }), { keys: 0, states: 0 });
   },
 
   async 'a conditional write compares exact text'({ one, places }, findings) {
@@ -246,10 +306,14 @@ const CASES: Record<string, Case> = {
     findings.same('the listing in the other tenant', await listing(two, theirs), [{ key: 'k', value: '"theirs"' }]);
     findings.same('a conditional write in the other tenant', await two.write(theirs, { ...set('k', '1'), only: { expected: '"mine"' } }), { kind: 'changed', current: '"theirs"' });
     findings.same('a tenant at its total, then a write in the other', await two.write(theirs, set('j', '1', limited({ tenantBytes: 12 }))), { kind: 'written' });
-    findings.same('deleteState in one tenant', await one.deleteState({ tenant: places.tenant, stateId: 'same' }), { keys: 1 });
+    findings.same('a removal in one tenant', await one.write(mine, removal('k')), { kind: 'written' });
+    findings.same('the other tenant after it', await one.get(theirs, 'k'), '"theirs"');
+    await findings.countsHold(two, theirs, 'the other tenant after a removal in the first');
+    await one.write(mine, set('k', '"mine"'));
+    findings.same('deleteState in one tenant', await one.deleteState({ tenant: places.tenant, stateId: 'same', ended: notEnded }), { keys: 1 });
     findings.same('the other tenant after it', await one.get(theirs, 'k'), '"theirs"');
     await one.write(mine, set('k', '"mine again"'));
-    findings.same('deleteModule in the other tenant', await two.deleteModule({ tenant: places.otherTenant, module: MODULE }), { keys: 2, states: 1 });
+    findings.same('deleteModule in the other tenant', await two.deleteModule({ tenant: places.otherTenant, module: MODULE, ended: notEnded }), { keys: 2, states: 1 });
     findings.same('the first tenant after it', await one.get(mine, 'k'), '"mine again"');
   },
 
@@ -274,11 +338,11 @@ const CASES: Record<string, Case> = {
       failed.push(...(await settle([one.write(at, removal(key)), two.write(at, removal(key))])));
       await findings.countsHold(one, at, `round ${round}, two removals`);
       await one.write(at, set('kept', '1'));
-      failed.push(...(await settle([one.write(at, set(`late${round}`, '"late"')), two.deleteState({ tenant: places.tenant, stateId: 'race' })])));
+      failed.push(...(await settle([one.write(at, set(`late${round}`, '"late"')), two.deleteState({ tenant: places.tenant, stateId: 'race', ended: notEnded })])));
       await findings.countsHold(one, at, `round ${round}, a write racing a delete`);
     }
     findings.same('the calls that threw', failed, []);
-    await two.deleteModule({ tenant: places.tenant, module: MODULE });
+    await two.deleteModule({ tenant: places.tenant, module: MODULE, ended: notEnded });
     findings.same('what is left after deleteModule', await listing(one, at), []);
     await findings.countsHold(one, at, 'after deleteModule');
   },
@@ -293,12 +357,12 @@ const CASES: Record<string, Case> = {
       [places.at('d2', OTHER_MODULE), 'f'],
     ];
     for (const [at, key] of writes) await one.write(at, set(key, '1'));
-    findings.same('deleteState of d1', await one.deleteState({ tenant: places.tenant, stateId: 'd1' }), { keys: 3 });
+    findings.same('deleteState of d1', await one.deleteState({ tenant: places.tenant, stateId: 'd1', ended: notEnded }), { keys: 3 });
     findings.same('d1 after it, in both modules', [await listing(one, places.at('d1')), await listing(one, places.at('d1', OTHER_MODULE))], [[], []]);
     findings.same('d2 and the other tenant after it', [(await listing(one, places.at('d2'))).length, (await listing(one, places.at('d1', MODULE, places.otherTenant))).length], [1, 1]);
-    findings.same('deleteModule of the first module', await one.deleteModule({ tenant: places.tenant, module: MODULE }), { keys: 1, states: 1 });
+    findings.same('deleteModule of the first module', await one.deleteModule({ tenant: places.tenant, module: MODULE, ended: notEnded }), { keys: 1, states: 1 });
     findings.same('the other module and tenant after it', [(await listing(one, places.at('d2', OTHER_MODULE))).length, (await listing(one, places.at('d1', MODULE, places.otherTenant))).length], [1, 1]);
-    findings.same('a removal of a key never written leaves no state to delete', [await one.write(places.at('d3'), removal('x')), await one.deleteModule({ tenant: places.tenant, module: MODULE })], [{ kind: 'written' }, { keys: 0, states: 0 }]);
+    findings.same('a removal of a key never written leaves no state to delete', [await one.write(places.at('d3'), removal('x')), await one.deleteModule({ tenant: places.tenant, module: MODULE, ended: notEnded })], [{ kind: 'written' }, { keys: 0, states: 0 }]);
   },
 };
 
@@ -325,7 +389,11 @@ export async function checkModuleStateStore(options: StoreCheckOptions): Promise
     }
   } finally {
     for (const tenant of tenants) {
-      for (const module of [MODULE, OTHER_MODULE]) await one.deleteModule({ tenant, module }).catch(() => undefined);
+      for (const module of [MODULE, OTHER_MODULE]) {
+        await one.deleteModule({ tenant, module, ended: notEnded }).catch((error: unknown) => {
+          findings.found.push(`cleanup: deleting what the check wrote for ${module} in tenant ${tenant} threw ${error instanceof Error ? `${error.constructor.name}: ${error.message}` : String(error)}`);
+        });
+      }
     }
   }
   return findings.found;

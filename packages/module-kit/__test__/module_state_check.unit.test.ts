@@ -2,8 +2,8 @@
 // passes it, and each way a store can be wrong that the paper attack on the
 // design named is caught by the case that drives it.
 
-import { checkModuleStateStore, STORE_CHECK_CASES } from '../module_state_check';
-import { isCursor, memoryModuleState, notACursor, PAGE_BYTES, StateRefusal, utf8Bytes } from '../module_state';
+import { checkModuleStateStore, STORE_CHECK_CASES, UNBOUNDED_CALLS } from '../module_state_check';
+import { CALL_ENDED, isCursor, memoryModuleState, notACursor, PAGE_BYTES, StateRefusal, utf8Bytes } from '../module_state';
 import type { ModuleStateStore, StateAt, StateEntry, StateWrite, WriteAnswer } from '../module_state';
 
 type Fault =
@@ -15,7 +15,16 @@ type Fault =
   | 'totals summed across tenants'
   | 'a refused first write keeps its state'
   | 'a shrink passes the state limit'
-  | 'expected compared as JSON';
+  | 'expected compared as JSON'
+  | 'a conditional write is held to no limit'
+  | 'totals checked for a new key only'
+  | "sums leave out the state's own bytes"
+  | 'a removal omits the tenant'
+  | 'the module sum spans every tenant'
+  | 'the key read inside a write omits the tenant'
+  | 'a write whose call has ended is made'
+  | 'deleteModule throws'
+  | 'calls are not bounded';
 
 /** A store written as an embedder might, with one fault. */
 function faultyStore(fault: Fault | undefined): ModuleStateStore {
@@ -41,11 +50,24 @@ function faultyStore(fault: Fault | undefined): ModuleStateStore {
     return JSON.stringify(JSON.parse(held)) === JSON.stringify(JSON.parse(expected));
   };
 
+  const refuseEnded = (ended: () => boolean) => {
+    if (fault !== 'a write whose call has ended is made' && ended()) throw new StateRefusal(CALL_ENDED);
+  };
+  /** Where a key's text is read from: its own state, or, with that fault, the first state of any tenant with its id and module that holds it. */
+  const heldText = (at: StateAt, found: State, key: string) => {
+    if (fault !== 'the key read inside a write omits the tenant') return found.entries.get(key)?.value;
+    for (const state of states.values()) {
+      if (state.at.stateId === at.stateId && state.at.module === at.module && state.entries.has(key)) return state.entries.get(key)?.value;
+    }
+    return undefined;
+  };
+
   const write = async (at: StateAt, change: StateWrite): Promise<WriteAnswer> => {
+    refuseEnded(change.ended);
     const id = idOf(at);
     const found = states.get(id) ?? { at, keys: 0, bytes: 0, next: 1, entries: new Map() };
     if (fault === 'a refused first write keeps its state') states.set(id, found);
-    const held = found.entries.get(change.key)?.value;
+    const held = heldText(at, found, change.key);
     if (fault === 'no lock between read and write') await turn();
     if (change.only !== undefined && !same(held, change.only.expected)) return { kind: 'changed', current: held };
     if (change.value === undefined) {
@@ -53,26 +75,32 @@ function faultyStore(fault: Fault | undefined): ModuleStateStore {
         found.entries.delete(change.key);
         found.keys -= 1;
         found.bytes -= size(change.key, held);
+        if (fault === 'a removal omits the tenant') {
+          for (const other of states.values()) if (other.at.stateId === at.stateId && other.at.module === at.module) other.entries.delete(change.key);
+        }
       }
       return { kind: 'written' };
     }
     const keys = found.keys + (held === undefined ? 1 : 0);
     const bytes = found.bytes - (held === undefined ? 0 : size(change.key, held)) + size(change.key, change.value);
     const grown = bytes - found.bytes;
-    const stateChecked = fault !== 'a shrink passes the state limit' || grown > 0;
+    const unlimited = fault === 'a conditional write is held to no limit' && change.only !== undefined;
+    const stateChecked = !unlimited && (fault !== 'a shrink passes the state limit' || grown > 0);
     if (stateChecked && (keys > change.limits.stateKeys || bytes > change.limits.stateBytes)) return { kind: 'refused', limit: 'state', keys, bytes };
-    if (grown > 0) {
+    const totalsChecked = !unlimited && grown > 0 && (fault !== 'totals checked for a new key only' || held === undefined);
+    if (totalsChecked) {
       const tenantBlind = fault === 'totals summed across tenants';
-      const module = sum((other) => (tenantBlind || other.tenant === at.tenant) && other.module === at.module) + grown;
+      const others = (other: StateAt) => fault !== "sums leave out the state's own bytes" || idOf(other) !== id;
+      const module = sum((other) => (tenantBlind || fault === 'the module sum spans every tenant' || other.tenant === at.tenant) && other.module === at.module && others(other)) + grown;
       if (module > change.limits.moduleBytes) return { kind: 'refused', limit: 'module', bytes: module };
-      const tenant = sum((other) => tenantBlind || other.tenant === at.tenant) + grown;
+      const tenant = sum((other) => (tenantBlind || other.tenant === at.tenant) && others(other)) + grown;
       if (tenant > change.limits.tenantBytes) return { kind: 'refused', limit: 'tenant', bytes: tenant };
     }
     if (fault === 'no lock between read and write') await turn();
     const now = states.get(id) ?? found;
     states.set(id, now);
-    if (held === undefined) now.entries.set(change.key, { value: change.value, place: now.next++ });
-    else now.entries.set(change.key, { value: change.value, place: now.entries.get(change.key)?.place ?? now.next++ });
+    const place = now.entries.get(change.key)?.place;
+    now.entries.set(change.key, { value: change.value, place: place ?? now.next++ });
     now.keys = keys;
     now.bytes = bytes;
     return { kind: 'written' };
@@ -103,7 +131,8 @@ function faultyStore(fault: Fault | undefined): ModuleStateStore {
       return { entries: page, next: undefined };
     },
     write,
-    async deleteState({ tenant, stateId }) {
+    async deleteState({ tenant, stateId, ended }) {
+      refuseEnded(ended);
       let keys = 0;
       for (const [id, state] of states) {
         if (state.at.tenant !== tenant || state.at.stateId !== stateId) continue;
@@ -112,7 +141,9 @@ function faultyStore(fault: Fault | undefined): ModuleStateStore {
       }
       return { keys };
     },
-    async deleteModule({ tenant, module }) {
+    async deleteModule({ tenant, module, ended }) {
+      refuseEnded(ended);
+      if (fault === 'deleteModule throws') throw new Error('the database is gone');
       let keys = 0;
       let removed = 0;
       for (const [id, state] of states) {
@@ -123,6 +154,7 @@ function faultyStore(fault: Fault | undefined): ModuleStateStore {
       }
       return { keys, states: removed };
     },
+    ...(fault === 'calls are not bounded' ? { boundsCalls: async () => false } : { boundsCalls: async () => true }),
   };
 }
 
@@ -150,9 +182,30 @@ describe('checkModuleStateStore', () => {
     ['a refused first write keeps its state', ['a refused write changes nothing']],
     ['a shrink passes the state limit', ['a state already past its limit refuses a shrinking replacement; only the totals let a shrink through']],
     ['expected compared as JSON', ['a conditional write compares exact text']],
+    ['a conditional write is held to no limit', ['a conditional write is held to every limit a plain write is']],
+    ['totals checked for a new key only', ['a replacement that grows is held to the module and tenant totals']],
+    ["sums leave out the state's own bytes", ["a state's own bytes count toward the totals it is written under"]],
+    ['a removal omits the tenant', ['equal state ids and modules in two tenants stay apart']],
+    ['the module sum spans every tenant', ["a module's bytes are summed across its states, a tenant's across its modules, in that tenant only"]],
+    ['the key read inside a write omits the tenant', ['equal state ids and modules in two tenants stay apart']],
+    ['a write whose call has ended is made', ['a write or delete whose call has ended is not made']],
+    ['calls are not bounded', ['every call is bounded by the database']],
   ])('finds a store with %s', async (fault, cases) => {
     const store = faultyStore(fault);
     const found = await checkModuleStateStore({ open: () => store, rounds: 10 });
     for (const name of cases) expect(failedCases(found)).toContain(name);
+  });
+
+  it("names the property of a store whose database lets a call run for ever, in the check's fixed words", async () => {
+    const store = faultyStore('calls are not bounded');
+    const found = await checkModuleStateStore({ open: () => store, rounds: 2 });
+    expect(found).toEqual([`every call is bounded by the database: ${UNBOUNDED_CALLS}`]);
+  });
+
+  it('reports a cleanup that failed, by tenant and module, rather than leaving what it wrote without a word', async () => {
+    const store = faultyStore('deleteModule throws');
+    const found = await checkModuleStateStore({ open: () => store, rounds: 2 });
+    expect(found.filter((line) => line.startsWith('cleanup: '))).toHaveLength(STORE_CHECK_CASES.length * 2 * 2);
+    expect(found).toContainEqual(expect.stringMatching(/^cleanup: deleting what the check wrote for @lf-check\/one in tenant lf-check-.* threw Error: the database is gone$/));
   });
 });
