@@ -2,8 +2,8 @@
 // endpoints, the offline-consent parameters that make it issue a refresh
 // token, and the declaration Sheets and Drive share (`drive.file`, so a user
 // grants files one at a time through the Picker). Gmail declares its own
-// scopes over the same endpoints. Data only, so the platform's connect flow
-// and every Google module read one copy.
+// scopes over the same endpoints, from its own copy of them. Data only, so the
+// platform's connect flow and the Sheets and Drive credentials read this one.
 
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
 import type { OAuth2Declaration } from 'movement-engine/public/secrets';
