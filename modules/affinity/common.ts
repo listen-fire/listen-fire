@@ -77,17 +77,47 @@ function splitNameByLastToken(name: string): { firstName: string; lastName: stri
 
 export type AffinityOrganisation = Awaited<ReturnType<AffinityAPIClient['findManyOrganisations']>>[number];
 
+/** More than one record fits the rule that would decide which record a write
+ *  lands on. The search's order is not documented, so taking the first would
+ *  let two runs of one program update two different records; the write is
+ *  refused before anything is written, naming what to add so one is found. */
+class AffinityAmbiguousMatch extends Error {
+  constructor(
+    message: string,
+    /** How many records fit the rule. */
+    readonly count: number,
+  ) {
+    super(`AffinityAdapter: ${message}`);
+    this.name = 'AffinityAmbiguousMatch';
+  }
+}
+
+/** The one record in `fitting`, null for none; more than one refuses. */
+function theOneFitting<T>(fitting: T[], refusal: (count: number) => string): T | null {
+  if (fitting.length > 1) throw new AffinityAmbiguousMatch(refusal(fitting.length), fitting.length);
+  return fitting[0] ?? null;
+}
+
 /** Which rule found an organisation, logged with every match so a run's log
  *  shows why a company was found or why the write created one. */
 type OrganisationRule = 'domain' | 'exact workspace name';
 
+/** The registrable domain of a host. The public suffix list's private section
+ *  is on, so a host on a shared service (`x.github.io`) is its own registrable
+ *  domain and never climbs to the service's. */
+function registrableDomain(host: string): string | null {
+  return parse(host, { allowPrivateDomains: true }).domain;
+}
+
 /** The organisation one of the module's rules finds, or null, and the write
- *  creates. The rules, in order: a domain the organisation holds (compared
- *  without scheme, `www.` or trailing slash, against every domain it has);
- *  then an exact name, case ignored, of an organisation in the workspace. A
- *  global record is never found by its name alone: it shares that name with
- *  every company of that name. Several workspace organisations with the same
- *  exact name: the first the search answers, as before 0.18. */
+ *  creates. The rules, in order: a domain the organisation holds, compared
+ *  without scheme, `www.`, trailing slash or case against every domain it has:
+ *  the written host itself, else the written host's registrable parent
+ *  (`app.acme.com` finds the company holding `acme.com`), never a sibling
+ *  host on the same parent; then an exact name, case ignored, of an
+ *  organisation in the workspace. A global record is never found by its name
+ *  alone: it shares that name with every company of that name. More than one
+ *  workspace organisation with that exact name refuses the write. */
 async function findMatchingOrganisation(
   client: AffinityAPIClient,
   { name, domain }: { name: string; domain?: string | null },
@@ -98,39 +128,39 @@ async function findMatchingOrganisation(
   };
   const named = (org: AffinityOrganisation) => !org.global && org.name?.toLowerCase() === name.toLowerCase();
 
-  const normalisedDomain = domain ? domainHost(domain) : null;
-  if (normalisedDomain) {
-    const parsedDomain = parse(normalisedDomain);
-    const holdsDomain = (org: AffinityOrganisation) =>
-      org.domain
-        ? domainHost(org.domain) === normalisedDomain ||
-          parsedDomain.domain === parse(org.domain)?.domain ||
-          !!org.domains?.map((domain) => domainHost(domain)).includes(normalisedDomain)
-        : false;
+  const writtenHost = domain ? domainHost(domain) : null;
+  if (writtenHost) {
+    const parent = registrableDomain(writtenHost);
+    const held = (org: AffinityOrganisation) =>
+      [org.domain, ...(org.domains ?? [])].flatMap((held) => (held ? [domainHost(held)] : []));
+    const holdsHost = (org: AffinityOrganisation) => held(org).includes(writtenHost);
+    const holdsParent = (org: AffinityOrganisation) => parent !== null && held(org).includes(parent);
+    // Affinity's search is a substring match on the stored domain, so the
+    // parent finds both the host and the parent; the host alone misses a
+    // company holding only the parent.
     const orgsByDomain = await client.findManyOrganisations({
-      search: normalisedDomain,
+      search: parent ?? writtenHost,
       includeGlobal: true,
-      enough: holdsDomain,
+      enough: holdsHost,
     });
-    const orgByDomain = orgsByDomain.find(holdsDomain);
+    const orgByDomain = orgsByDomain.find(holdsHost) ?? orgsByDomain.find(holdsParent);
     if (orgByDomain) return found('domain', orgByDomain);
-
-    const orgByDomainByName = name ? orgsByDomain.find(named) : undefined;
-    if (orgByDomainByName) return found('exact workspace name', orgByDomainByName);
   }
 
   // An empty name would search the whole workspace.
   if (!name.trim()) return found(null, null);
 
   // One search answers both sets: Affinity's name search spans the workspace
-  // AND its global dataset, each record flagged `global`.
-  const orgsByName = await client.findManyOrganisations({
-    search: name,
-    includeGlobal: true,
-    enough: named,
-  });
-  const orgByName = orgsByName.find(named);
+  // AND its global dataset, each record flagged `global`. No early stop on
+  // the first page: a second record of that name further on refuses.
+  const orgsByName = await client.findManyOrganisations({ search: name, includeGlobal: true });
+  const orgByName = theOneFitting(
+    orgsByName.filter(named),
+    (count) =>
+      `${count} organisations in Affinity are named "${name}", so the write cannot tell which one to change. ` +
+      'Write the Domain of the one you mean, and the write finds it by its domain.',
+  );
   return orgByName ? found('exact workspace name', orgByName) : found(null, null);
 }
 
-export { findMatchingOrganisation, normalizeEmail, ownsEmail, splitNameByLastToken };
+export { AffinityAmbiguousMatch, findMatchingOrganisation, normalizeEmail, ownsEmail, splitNameByLastToken, theOneFitting };

@@ -11,6 +11,7 @@ import type { ParentAssociation, ParentLink, WriteInput } from 'movement-engine/
 import { z } from 'zod';
 
 import { valueType } from './api_client';
+import { AffinityAmbiguousMatch } from './common';
 import { logger } from 'movement-engine/public/log';
 import { isAdapterCallCeilingExceeded } from 'movement-engine/public/adapter-support';
 import { writeParentLinks } from 'movement-engine/public/adapter';
@@ -308,14 +309,24 @@ export function createNoopTracer(): any {
  *  and checked, before anything is written. */
 export interface CheckedFieldValues {
   entityType: 'organization' | 'person';
-  values: Array<{ key: string; fieldDef: AffinityFieldMeta; value: unknown }>;
+  values: Array<{
+    key: string;
+    fieldDef: AffinityFieldMeta;
+    value: unknown;
+    /** For a Person or Organization valued field written by name: the record
+     *  the module's rules found, or null when the write creates one. Found in
+     *  the check, so a name that fits more than one record refuses before
+     *  anything is written. */
+    reference?: { id: number } | null;
+  }>;
   /** The name each list scoped field is published under, by field id. */
   displayNames?: Map<number, string>;
 }
 
 /** Find each custom field value's Affinity field and check the value, so a
  *  write that cannot land fails before the record is created or changed: a
- *  field the workspace does not have, a location given as text. */
+ *  field the workspace does not have, a location given as text, a person or
+ *  organisation named by a name more than one record has. */
 export async function checkCustomFieldValues(
   operations: AffinityOperations,
   options: {
@@ -363,7 +374,8 @@ export async function checkCustomFieldValues(
     }
   }
 
-  const values = writable.map(([key, value]) => {
+  const values: CheckedFieldValues['values'] = [];
+  for (const [key, value] of writable) {
     const fieldDef = fieldById.get(key) ?? fieldById.get(key.toLowerCase());
     if (!fieldDef) {
       // The checker guarantees every authored field exists on the variant, so
@@ -375,8 +387,11 @@ export async function checkCustomFieldValues(
       );
     }
     if (fieldDef.value_type === valueType.LOCATION) locationOf(value);
-    return { key, fieldDef, value };
-  });
+    const reference = isReferenceValueType(fieldDef.value_type)
+      ? await findReference(operations, { fieldDef, value, label: `the field "${displayNames?.get(fieldDef.id) ?? fieldDef.name}"` })
+      : undefined;
+    values.push({ key, fieldDef, value, ...(reference !== undefined ? { reference } : {}) });
+  }
   return { entityType, values, ...(displayNames ? { displayNames } : {}) };
 }
 
@@ -406,7 +421,7 @@ export async function writeCustomFieldValues(
   const target = listEntryId ? `list entry ${listEntryId}` : `${entityType} ${entityId}`;
   const failed: string[] = [];
 
-  for (const { fieldDef, value } of checked.values) {
+  for (const { fieldDef, value, reference } of checked.values) {
     if (fieldDef.list_id && !listEntryId) continue; // list field with no entry to hang it on
 
     // An existing value is UPDATED, never skipped: the engine decided what to
@@ -416,7 +431,10 @@ export async function writeCustomFieldValues(
       ? listEntryByFieldId.get(fieldDef.id)
       : entityByFieldId.get(fieldDef.id);
 
-    const resolved = await resolveFieldValue(operations, fieldDef, value);
+    const resolved =
+      reference !== undefined
+        ? ((reference ?? (await createReference(operations, { fieldDef, value })))?.id ?? null)
+        : await resolveFieldValue(operations, fieldDef, value);
     if (resolved === null) continue;
 
     // Every field is attempted before anything is raised: one field Affinity
@@ -483,26 +501,55 @@ function locationOf(value: unknown) {
   };
 }
 
+/** The person or organisation a reference field written by name points at,
+ *  found by the module's rules, or null. A name more than one record has
+ *  refuses, saying how to point the field at the one meant. */
+async function findReference(
+  operations: AffinityOperations,
+  { fieldDef, value, label }: { fieldDef: { value_type: number }; value: unknown; label: string },
+): Promise<{ id: number } | null> {
+  const name = String(value);
+  const person = fieldDef.value_type === valueType.PERSON;
+  try {
+    return person ? await operations.findMatchingPerson({ name }) : await operations.findMatchingOrganisation({ name });
+  } catch (err) {
+    if (!(err instanceof AffinityAmbiguousMatch)) throw err;
+    throw new AffinityAmbiguousMatch(
+      person
+        ? `${err.count} people in Affinity are named "${name}", so ${label} cannot tell which one to point at. ` +
+            "Write the person with their Email and link them through the field's edge."
+        : `${err.count} organisations in Affinity are named "${name}", so ${label} cannot tell which one to point at. ` +
+            "Write the organisation with its Domain and link it through the field's edge.",
+      err.count,
+    );
+  }
+}
+
+/** The person or organisation a reference field names, created by that name. */
+async function createReference(
+  operations: AffinityOperations,
+  { fieldDef, value }: { fieldDef: { value_type: number }; value: unknown },
+): Promise<{ id: number } | null> {
+  const name = String(value);
+  if (fieldDef.value_type === valueType.PERSON) return operations.createPerson({ name });
+  const created = await operations.getClient().createOrganisation({ name });
+  return created ? { id: created.id } : null;
+}
+
 /** Coerce a pre-resolved value into the Affinity field-value API shape, per
  *  the field's value_type. Lifted from the v3 `resolveFieldValue`. */
 export async function resolveFieldValue(
   operations: AffinityOperations,
-  fieldDef: { value_type: number; dropdown_options?: { id: number; text: string }[] | null },
+  fieldDef: { name?: string; value_type: number; dropdown_options?: { id: number; text: string }[] | null },
   value: unknown,
 ): Promise<unknown> {
-  if (fieldDef.value_type === valueType.PERSON) {
-    const name = String(value);
-    let match = await operations.findMatchingPerson({ name });
-    if (!match) match = await operations.createPerson({ name });
-    return match ? match.id : null;
-  } else if (fieldDef.value_type === valueType.ORGANIZATION) {
-    const name = String(value);
-    let match: { id: number } | null = await operations.findMatchingOrganisation({ name });
-    if (!match) {
-      const newOrg = await operations.getClient().createOrganisation({ name });
-      match = newOrg ? { id: newOrg.id } : null;
-    }
-    return match ? match.id : null;
+  if (isReferenceValueType(fieldDef.value_type)) {
+    const found = await findReference(operations, {
+      fieldDef,
+      value,
+      label: fieldDef.name ? `the field "${fieldDef.name}"` : 'the field',
+    });
+    return (found ?? (await createReference(operations, { fieldDef, value })))?.id ?? null;
   } else if (fieldDef.value_type === valueType.LOCATION) {
     return locationOf(value);
   } else if (fieldDef.value_type === valueType.RANKED_DROPDOWN) {

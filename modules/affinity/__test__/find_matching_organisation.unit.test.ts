@@ -107,12 +107,22 @@ describe('findMatchingOrganisation finds a record only by its rules', () => {
     expect(findManyOrganisations).toHaveBeenCalledTimes(1);
   });
 
-  // As before 0.18: the exact name rule ran before any model, and took the
-  // first workspace record of that name the search answered.
-  it('several workspace records with the same exact name: the first the search answers', async () => {
+  // The search's order is not documented: taking the first of two would let
+  // two runs change two different companies.
+  it('two workspace records with the same exact name, case ignored: refused, saying how many and to write the domain', async () => {
     const { client } = clientWith([FYVIE_GLOBAL, FYVIE_PRIVATE, FYVIE_TWIN]);
 
-    expect(await findMatchingOrganisation(client, { name: 'Fyvie' })).toEqual(FYVIE_PRIVATE);
+    await expect(findMatchingOrganisation(client, { name: 'Fyvie' })).rejects.toThrow(
+      '2 organisations in Affinity are named "Fyvie", so the write cannot tell which one to change. ' +
+        'Write the Domain of the one you mean, and the write finds it by its domain.',
+    );
+  });
+
+  it('two records with the same exact name: a domain one of them holds decides', async () => {
+    const held = { ...FYVIE_TWIN, domain: 'fyvie.io', domains: ['fyvie.io'] };
+    const { client } = clientWith([FYVIE_PRIVATE, held]);
+
+    expect(await findMatchingOrganisation(client, { name: 'Fyvie', domain: 'https://fyvie.io' })).toEqual(held);
   });
 
   it('nothing found: nothing', async () => {
@@ -124,5 +134,45 @@ describe('findMatchingOrganisation finds a record only by its rules', () => {
 
     expect(await findMatchingOrganisation(client, { name: '', domain: 'nowhere.example' })).toBeNull();
     expect(findManyOrganisations).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A written host finds the company holding that host, or the company holding
+// its registrable parent; never a company holding a sibling host on the same
+// parent. The public suffix list's private section is on, so a site on a
+// shared host such as `github.io` is its own registrable domain.
+describe('findMatchingOrganisation by a host', () => {
+  const ACME: Org = { id: 20, name: 'Acme', domain: 'acme.com', domains: ['acme.com'], global: false };
+  const OTHER_SUBSTACK: Org = { id: 21, name: 'Other', domain: 'other.substack.com', domains: ['other.substack.com'], global: false };
+  const Y_PAGES: Org = { id: 22, name: 'Y Pages', domain: 'y.github.io', domains: ['y.github.io'], global: false };
+
+  it.each(['www.acme.com', 'app.acme.com', 'https://app.acme.com/login'])('%s finds the company holding acme.com', async (written) => {
+    const { client } = clientWith([ACME]);
+
+    expect(await findMatchingOrganisation(client, { name: 'Acme Labs', domain: written })).toEqual(ACME);
+  });
+
+  // Affinity's search could answer any record; the rule, not the search,
+  // keeps a sibling out.
+  const answeringAll = (orgs: Org[]) =>
+    ({ findManyOrganisations: jest.fn(async () => orgs) }) as unknown as AffinityAPIClient;
+
+  it('acme.substack.com does not find the company holding other.substack.com', async () => {
+    const client = answeringAll([OTHER_SUBSTACK]);
+
+    expect(await findMatchingOrganisation(client, { name: 'Acme', domain: 'acme.substack.com' })).toBeNull();
+  });
+
+  it('x.github.io does not find the company holding y.github.io', async () => {
+    const client = answeringAll([Y_PAGES]);
+
+    expect(await findMatchingOrganisation(client, { name: 'X Pages', domain: 'x.github.io' })).toBeNull();
+  });
+
+  it('the written host itself is preferred over its parent', async () => {
+    const app: Org = { id: 23, name: 'Acme App', domain: 'app.acme.com', domains: ['app.acme.com'], global: false };
+    const { client } = clientWith([ACME, app]);
+
+    expect(await findMatchingOrganisation(client, { name: 'Acme', domain: 'app.acme.com' })).toEqual(app);
   });
 });

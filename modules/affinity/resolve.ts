@@ -25,6 +25,7 @@ import { AFFINITY_LIST_ENTRIES_EDGE, AFFINITY_LIST_NAME_FIELD } from './schema_c
 import { logger } from 'movement-engine/public/log';
 import { isAdapterCallCeilingExceeded } from 'movement-engine/public/adapter-support';
 import { readOrgBuiltins, readPersonBuiltins } from './shared';
+import { AffinityAmbiguousMatch } from './common';
 
 export async function resolveEntity(input: {
   operations: AffinityOperations;
@@ -140,7 +141,9 @@ async function resolveOrganization(input: {
       domain: domain ?? null,
     });
   } catch (err) {
-    if (isAdapterCallCeilingExceeded(err)) throw err;
+    // A name more than one record has fails the run; finding nothing would
+    // let the write create a record of a name that is already there.
+    if (isAdapterCallCeilingExceeded(err) || err instanceof AffinityAmbiguousMatch) throw err;
     logger.warn('[AffinityAdapter.resolveOrganization] match failed', {
       error: err instanceof Error ? err.message : String(err),
     });
@@ -179,7 +182,9 @@ async function resolvePerson(input: {
       email: email ?? null,
     });
   } catch (err) {
-    if (isAdapterCallCeilingExceeded(err)) throw err;
+    // A name more than one record has fails the run; finding nothing would
+    // let the write create a record of a name that is already there.
+    if (isAdapterCallCeilingExceeded(err) || err instanceof AffinityAmbiguousMatch) throw err;
     logger.warn('[AffinityAdapter.resolvePerson] match failed', {
       error: err instanceof Error ? err.message : String(err),
     });

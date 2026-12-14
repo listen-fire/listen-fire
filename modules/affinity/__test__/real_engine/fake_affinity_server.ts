@@ -11,7 +11,9 @@
 // separately numbered records can. With `opportunityList` the workspace has an
 // opportunity list, `Deals`, holding an opportunity for each seeded company.
 // With `founderEmails` each seeded deal's first founder holds those addresses,
-// the first one primary.
+// the first one primary. `organisations` and `people` are further records of
+// the workspace, after the deals: two records of one name, say. With
+// `personLocation` a person has a location field, `Based in`.
 // Every request is appended to `requests.log`, one `METHOD /path?query` a line.
 // It prints `listening on <port>` once it is up.
 
@@ -40,12 +42,15 @@ interface Plan {
   /** An opportunity list, `Deals`, with each seeded company's opportunity on it. */
   opportunityList?: boolean;
   founderEmails?: string[];
+  organisations?: Array<{ name: string; domain?: string }>;
+  people?: Array<{ first: string; last: string; email?: string }>;
+  personLocation?: boolean;
 }
 
 const [planFile, logFile] = process.argv.slice(2);
 const plan = JSON.parse(readFileSync(planFile, 'utf8')) as Plan;
 
-const fake = new FakeAffinity({ portfolio: plan.portfolio, opportunityList: plan.opportunityList });
+const fake = new FakeAffinity({ portfolio: plan.portfolio, opportunityList: plan.opportunityList, personLocation: plan.personLocation });
 const { owners } = seedWorkspace(fake, plan.owners);
 for (const deal of plan.deals) {
   if (deal.seed === 'new') continue;
@@ -54,6 +59,8 @@ for (const deal of plan.deals) {
   if (deal.portfolio) seedPortfolioEntry(fake, seeded, deal.portfolio);
   if (plan.opportunityList) seedDealsEntry(fake, { name: `${deal.name} — Seed`, orgId: seeded.org.id, stage: 'Sourced' });
 }
+for (const org of plan.organisations ?? []) fake.org(org);
+for (const person of plan.people ?? []) fake.person(person);
 if (plan.twinPersons) {
   for (const org of [...fake.orgs.values()]) {
     fake.persons.set(org.id, { id: org.id, first_name: 'Twin', last_name: org.name, primary_email: null, emails: [], organization_ids: [] });
