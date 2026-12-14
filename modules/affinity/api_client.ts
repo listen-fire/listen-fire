@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
-
 import { z } from 'zod';
 import { backOff } from 'exponential-backoff';
 import uniq from 'lodash/uniq';
 import type { WireDeclaredLimitShape } from 'engine-contracts';
+import { sha256, toBase64, toHex, utf8 } from 'module-kit/hashing';
 
 import { limited, limiterSlot, limitRequest, throttleAfter, vendorWaitMs, type Caller } from 'movement-engine/public/limiter';
 import { logger } from 'movement-engine/public/log';
@@ -486,7 +485,7 @@ class AffinityAPIClient {
     this.apiKey = apiKey;
     this.baseUrl = baseUrl;
     this.memoScope = `affinity:${baseUrl}:${apiKey}:`;
-    const credential = createHash('sha256').update(`${baseUrl}\n${apiKey}`).digest('hex').slice(0, 32);
+    const credential = toHex(sha256(utf8(`${baseUrl}\n${apiKey}`))).slice(0, 32);
     this.caller = { module: '@lf/affinity', credential, team: '' };
   }
 
@@ -643,7 +642,7 @@ class AffinityAPIClient {
       Object.entries(query).forEach(([key, value]) => url.searchParams.append(key, value));
     }
     const headers: Record<string, string> = {
-      Authorization: 'Basic ' + Buffer.from(':' + this.apiKey).toString('base64'),
+      Authorization: 'Basic ' + toBase64(utf8(':' + this.apiKey)),
     };
     if (body) {
       headers['Content-Type'] = 'application/json';

@@ -12,11 +12,10 @@
 // a digest of that thing as sent. A redelivery names the same change and runs
 // nothing; the next change of the same field is another one.
 
-import { createHash } from 'node:crypto';
-
 import { z } from 'zod';
 
 import type { Arrival } from 'engine-contracts';
+import { sha256, toHex, utf8 } from 'module-kit/hashing';
 import type { SchemaEntryPoint, SchemaFieldDescriptor, SchemaReferenceDescriptor, SchemaTypeDescriptor } from 'movement-engine/public/catalog';
 
 import { AFFINITY_ENTITY_TYPE, ENTITY_DISPLAY_NAMES, listNameFromPerListType, perListTypeName } from './types';
@@ -359,5 +358,5 @@ function changedRecord(subject: string, body: Record<string, unknown>): ChangedR
 
 /** 16 hex digits of the sha256 of a value's JSON. */
 function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+  return toHex(sha256(utf8(JSON.stringify(value)))).slice(0, 16);
 }
