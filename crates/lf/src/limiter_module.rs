@@ -489,6 +489,20 @@ pub(crate) mod tests {
         });
     }
 
+    /// Review point 5: a limiter's own wait has no cap (a limit of so many a month has long waits
+    /// by right), but the longest the wire carries neither panics nor wraps on this host's clock.
+    #[test]
+    fn a_refusal_of_the_longest_wait_the_wire_carries_is_waited_and_panics_nothing() {
+        let longest = format!(r#"{{"granted":false,"retryAfterMs":{MOST_WIRE_MS}}}"#);
+        assert_eq!(grant_of(&Js::parse(longest.as_bytes()).unwrap(), i64::MAX - 1), Ok(Grant::Refused { retry_at_ms: i64::MAX }));
+        let (url, _) = limiter_serving(move |method| Some(Ok(if method == "limiter.acquire" { Js::parse(longest.as_bytes()).unwrap() } else { Js::Null })));
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, Duration::from_secs(5))));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+        let waited = runtime.block_on(async { tokio::time::timeout(Duration::from_millis(500), crate::limiter::acquire(&limiter, &request)).await });
+        assert!(waited.is_err(), "still waiting, about 285,000 years from now");
+    }
+
     /// A drop cannot await: a permit released from one against a silent limiter must not hold
     /// the dropping thread for the limiter's time limit.
     #[test]

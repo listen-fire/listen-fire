@@ -483,7 +483,9 @@ pub async fn acquire(limiter: &Arc<dyn Limiter>, request: &Acquire) -> Result<He
         // THE PAUSE SEAM (CONCERNS.md, r-limits): a host that parks a segment
         // on a limit (park reason `limit`, woken at `retry_at_ms`) would hand
         // the run back here instead of holding it in process. Today listen-fire waits.
-        let wait = Duration::from_millis(u64::try_from(retry_at_ms - now_ms()).unwrap_or(0));
+        // A limiter's own wait has no cap (a limit of so many a month has long waits by right): only
+        // its sum with this host's clock is held from wrapping.
+        let wait = Duration::from_millis(u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0));
         match released {
             Some(released) => {
                 let _ = tokio::time::timeout(wait, released).await;
