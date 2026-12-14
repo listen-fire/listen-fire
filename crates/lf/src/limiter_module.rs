@@ -8,7 +8,7 @@
 //! (crate::limiter::acquire) is unchanged by it.
 
 use crate::json::{Js, Obj};
-use crate::limiter::{Acquire, Bucket, Grant, Limiter};
+use crate::limiter::{Acquire, Bucket, Grant, Limiter, Rate};
 use crate::obj;
 use crate::slot_client::SlotClient;
 use crate::store::iso_at;
@@ -87,9 +87,12 @@ pub fn acquire_params(request: &Acquire) -> Obj {
         .iter()
         .map(|limit| {
             let mut out = obj! { "key" => Js::str(&limit.key) };
-            if let Some((calls, per_ms)) = limit.calls {
+            if let Some(Rate { calls, per_ms, burst }) = limit.rate {
                 out.insert("calls".into(), Js::Num(calls.into()));
                 out.insert("perMs".into(), Js::Num(per_ms.into()));
+                if let Some(burst) = burst {
+                    out.insert("burst".into(), Js::Num(burst.into()));
+                }
             }
             if let Some(concurrent) = limit.concurrent {
                 out.insert("concurrent".into(), Js::Num(concurrent.into()));
@@ -117,16 +120,20 @@ pub fn acquire_of(params: &Js) -> Result<Acquire, String> {
     let limits = params.get("limits").and_then(Js::as_array).ok_or("limits: expected a list")?;
     let limits = limits
         .iter()
-        .map(|limit| {
+        .enumerate()
+        .map(|(i, limit)| {
             let key = limit.get("key").and_then(Js::as_str).ok_or("limits[].key: expected a string")?.to_string();
-            let calls = match (whole(limit, "calls")?, whole(limit, "perMs")?) {
-                (Some(calls), Some(per)) if calls > 0 && per > 0 => Some((calls, per)),
+            let calls = whole(limit, "calls")?;
+            let burst = crate::limiter::burst_of(calls, limit.get("burst")).map_err(|m| format!("limits[{i}].{m}"))?;
+            let rate = match (calls, whole(limit, "perMs")?) {
+                (Some(calls), Some(per_ms)) if calls > 0 && per_ms > 0 => Some(Rate { calls, per_ms, burst }),
                 (None, None) => None,
                 _ => return Err("limits[]: calls and perMs go together, each above 0".to_string()),
             };
-            Ok(Bucket { key, calls, concurrent: whole(limit, "concurrent")? })
+            Ok(Bucket { key, rate, concurrent: whole(limit, "concurrent")? })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    crate::limiter::check_limits(&limits)?;
     Ok(Acquire { key, cost: whole(params, "cost")?.unwrap_or(1), limits, hold_ms: whole(params, "holdMs")?.unwrap_or(crate::limiter::HOLD_MS) })
 }
 

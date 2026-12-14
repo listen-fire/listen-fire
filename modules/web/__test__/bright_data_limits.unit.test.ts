@@ -49,7 +49,7 @@ const ok = (zone: string) =>
 describe("Bright Data's limits off the platform", () => {
   beforeEach(() => {
     jest.useFakeTimers({ now: Date.parse('2026-10-22T12:00:00Z') });
-    installLimiter(new MemoryLimiter());
+    installLimiter(new MemoryLimiter({ random: () => 0 }));
   });
 
   afterEach(() => {
@@ -57,15 +57,21 @@ describe("Bright Data's limits off the platform", () => {
     jest.useRealTimers();
   });
 
-  it('sends at most 14 searches a minute through the SERP zone; the fifteenth waits its turn', async () => {
+  it('sends fewer than 14 searches a minute through the SERP zone: three at once, then one as each token refills', async () => {
     const { tools, sent } = await toolsOver(async (zone) => ok(zone));
     const searches = Array.from({ length: 15 }, (_, i) => tools.search(`q${i}`));
+    // 14 a minute: a bucket of 3.325, refilled 9.975 a minute (a token every 6,015 ms).
     await jest.advanceTimersByTimeAsync(0);
-    expect(sent('serp_zone')).toBe(14);
-    // Rolling window: the fifteenth leaves when the first call's minute ends, not on a refill schedule.
-    await jest.advanceTimersByTimeAsync(59_990);
-    expect(sent('serp_zone')).toBe(14);
-    await jest.advanceTimersByTimeAsync(20);
+    expect(sent('serp_zone')).toBe(3);
+    // The fourth waits for the 0.675 of a token the bucket lacks: 4,061 ms.
+    await jest.advanceTimersByTimeAsync(4_060);
+    expect(sent('serp_zone')).toBe(3);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(sent('serp_zone')).toBe(4);
+    // The first minute passes 13, the most 14 a minute allows with 5% kept back.
+    await jest.advanceTimersByTimeAsync(60_000 - 1 - 4_061);
+    expect(sent('serp_zone')).toBe(13);
+    await jest.advanceTimersByTimeAsync(20_000);
     expect(sent('serp_zone')).toBe(15);
     await Promise.all(searches);
   });

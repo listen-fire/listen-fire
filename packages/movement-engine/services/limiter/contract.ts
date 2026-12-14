@@ -10,14 +10,16 @@
 
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { HOLD_MS, type LimitBucket, type LimitGrant, type Limiter, type LimitRequest } from './limiter';
+import { bucketOf, HOLD_MS, RETRY_SPREAD, type LimitBucket, type LimitGrant, type Limiter, type LimitRequest } from './limiter';
 
 export interface LimiterContractCase {
   name: string;
   run(limiter: Limiter): Promise<void>;
+  /** A case that watches a limit over many windows outlasts a runner's default. */
+  timeoutMs?: number;
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
 
 function key(name: string): string {
   return `${name}:${randomUUID()}`;
@@ -48,13 +50,29 @@ async function granted(limiter: Limiter, at: LimitRequest): Promise<{ before: nu
   return { before, after: Date.now() };
 }
 
-/** `instant` is `call` plus `windowMs`, within the call's request (a
- *  millisecond of slack for a limiter rounding to whole milliseconds). */
-function assertBetween(instant: number, call: { before: number; after: number }, windowMs: number, message: string): void {
+/** A refusal asked at `asked` names an instant no earlier than the earliest
+ *  grant, which lies between `earliest.from` and `earliest.to` (the request's
+ *  own spread), and no later than that plus the spread the contract allows
+ *  (RETRY_SPREAD of the wait), each a millisecond either way for rounding. */
+function assertRetryAt(retryAt: number, earliest: { from: number; to: number }, asked: number, message: string): void {
+  const latest = earliest.to + RETRY_SPREAD * Math.max(0, earliest.to - asked);
   assert.ok(
-    instant >= call.before + windowMs - 1 && instant <= call.after + windowMs + 1,
-    `${message}: retryAt is ${instant - call.before - windowMs}ms after the call's request plus the window, expected within ${call.after - call.before}ms`,
+    retryAt >= Math.floor(earliest.from) - 1 && retryAt <= Math.ceil(latest) + 1,
+    `${message}: retryAt is ${retryAt - asked}ms after the request, expected ${Math.floor(earliest.from) - asked} to ${Math.ceil(latest) - asked}ms`,
   );
+}
+
+/** The call is refused as a bad request, by the limiter itself. */
+async function refusedAsBadRequest(call: Promise<unknown>, what: string): Promise<void> {
+  await assert.rejects(call, (error: unknown) => {
+    assert.equal(Reflect.get(Object(error), 'code'), 'bad_request', `${what}: expected the code bad_request, got ${String(error)}`);
+    return true;
+  });
+}
+
+/** How long one token takes to refill under `rate`, in ms. */
+function tokenMs(rate: { calls: number; perMs: number; burst?: number }): number {
+  return 1 / bucketOf(rate).ratePerMs;
 }
 
 export const limiterContractCases: LimiterContractCase[] = [
@@ -80,49 +98,86 @@ export const limiterContractCases: LimiterContractCase[] = [
     },
   },
   {
-    name: 'a rate limit grants that many per window, and its refusal says when there is room',
+    // 20 a minute: a bucket of 4.75 (a quarter of 95% of 20), refilled 14.25 a minute.
+    name: 'a rate limit grants its bucket at once, then refuses until one token refills, and says when',
     async run(limiter) {
-      const at = request([{ key: key('rate'), calls: 3, perMs: 600 }]);
-      for (let i = 0; i < 3; i++) permitOf(await limiter.acquire(at));
-      const before = Date.now();
-      const retryAt = refusedUntil(await limiter.acquire(at));
-      assert.ok(retryAt > before && retryAt <= before + 650, `room within the window (retryAt ${retryAt - before}ms on)`);
-      await sleep(retryAt - Date.now() + 20);
-      permitOf(await limiter.acquire(at));
-    },
-  },
-  {
-    // A token bucket refills while the window still holds the burst, so a
-    // burst then a trickle puts nearly twice the calls in one window. Calls
-    // are spaced well apart so the wire's latency cannot blur which have left.
-    name: 'a rolling window never holds more than the declared calls',
-    async run(limiter) {
-      const at = request([{ key: key('rolling'), calls: 3, perMs: 1_000 }]);
+      const rate = { key: key('rate'), calls: 20, perMs: 60_000 };
+      const at = request([rate]);
       const first = await granted(limiter, at);
-      await sleep(300);
-      const second = await granted(limiter, at);
+      for (let i = 0; i < 3; i++) await granted(limiter, at);
+      const asked = Date.now();
+      const retryAt = refusedUntil(await limiter.acquire(at));
+      // A quarter of a token is left, so a whole one is there a quarter of a token's refill after the first grant.
+      const quarter = tokenMs(rate) / 4;
+      assertRetryAt(retryAt, { from: first.before + quarter, to: first.after + quarter }, asked, 'refused until one token is back');
+      await sleep(retryAt - Date.now() + 20);
       await granted(limiter, at);
-      await sleep(first.before + 500 - Date.now());
-      // The bucket would have refilled one call by now; the window still holds three.
-      const oldestLeaves = refusedUntil(await limiter.acquire(at));
-      assertBetween(oldestLeaves, first, 1_000, 'refused until the oldest call leaves the window');
-      await sleep(oldestLeaves - Date.now() + 20);
-      const fourth = await granted(limiter, at);
-      const nextLeaves = refusedUntil(await limiter.acquire(at));
-      assertBetween(nextLeaves, second, 1_000, 'exactly one call left, so one more; then refused until the next leaves');
-      await sleep(nextLeaves - Date.now() + 20);
-      await granted(limiter, at);
-      await granted(limiter, at);
-      assertBetween(refusedUntil(await limiter.acquire(at)), fourth, 1_000, 'two left, so two more, and no third');
+      refusedUntil(await limiter.acquire(at));
     },
   },
   {
+    // "10 per 2 s": a bucket of 2.375, refilled 7.125 every 2 s. Three
+    // callers ask again at each refusal's retryAt, for ten windows. A window
+    // starts at a grant: the most it may hold is the bucket plus the refill,
+    // rounded up, less one (9). A grant is placed between the instants either
+    // side of its request, so a window is never judged shorter than it was.
+    // The ten windows run from the first grant's answer, so the wire's delay
+    // before it costs the callers nothing.
+    name: 'no window of a rate limit passes more than its calls, and callers retrying get the bucket plus the refill',
+    timeoutMs: 60_000,
+    async run(limiter) {
+      const rate = { key: key('windows'), calls: 10, perMs: 2_000 };
+      const { bucket, refill } = bucketOf(rate);
+      const most = Math.ceil(bucket + refill) - 1;
+      const windows = 10;
+      const first = await granted(limiter, request([rate]));
+      const grants = [first];
+      const end = first.after + windows * rate.perMs;
+      const caller = async (): Promise<void> => {
+        const at = request([rate]);
+        while (Date.now() < end) {
+          const before = Date.now();
+          const grant = await limiter.acquire(at);
+          if (grant.granted) grants.push({ before, after: Date.now() });
+          else await sleep(Math.min(Date.parse(grant.retryAt), end) - Date.now());
+        }
+      };
+      await Promise.all([caller(), caller(), caller()]);
+      grants.sort((a, b) => a.before - b.before);
+      for (let i = 0; i + most < grants.length; i++) {
+        const first = grants[i];
+        const past = grants[i + most];
+        assert.ok(first !== undefined && past !== undefined);
+        assert.ok(past.after - first.before >= rate.perMs, `${most + 1} grants within ${past.after - first.before}ms, where a window of ${rate.perMs}ms holds at most ${most}`);
+      }
+      const owed = bucket + refill * windows;
+      assert.ok(grants.length >= owed - 1, `${grants.length} grants over ${windows} windows, more than one short of the bucket plus the refill (${owed})`);
+    },
+  },
+  {
+    // 20 a minute: a bucket of 4.75.
     name: 'a call costing more counts for more against a rate limit',
     async run(limiter) {
-      const bucket = { key: key('rate'), calls: 5, perMs: 60_000 };
-      permitOf(await limiter.acquire(request([bucket], { cost: 3 })));
-      refusedUntil(await limiter.acquire(request([bucket], { cost: 3 })));
-      permitOf(await limiter.acquire(request([bucket], { cost: 2 })));
+      const rate = { key: key('rate'), calls: 20, perMs: 60_000 };
+      permitOf(await limiter.acquire(request([rate], { cost: 3 })));
+      refusedUntil(await limiter.acquire(request([rate], { cost: 3 })));
+      permitOf(await limiter.acquire(request([rate], { cost: 1 })));
+      refusedUntil(await limiter.acquire(request([rate], { cost: 1 })));
+    },
+  },
+  {
+    // 20 per 6 s: a bucket of 4.75, one token back every 421 ms.
+    name: 'a call costing more than the bucket waits for a full bucket, and empties it',
+    async run(limiter) {
+      const rate = { key: key('rate'), calls: 20, perMs: 6_000 };
+      const first = await granted(limiter, request([rate]));
+      const asked = Date.now();
+      const retryAt = refusedUntil(await limiter.acquire(request([rate], { cost: 50 })));
+      const full = tokenMs(rate);
+      assertRetryAt(retryAt, { from: first.before + full, to: first.after + full }, asked, 'refused until the bucket is full again');
+      await sleep(retryAt - Date.now() + 20);
+      permitOf(await limiter.acquire(request([rate], { cost: 50 })));
+      refusedUntil(await limiter.acquire(request([rate])));
     },
   },
   {
@@ -140,16 +195,50 @@ export const limiterContractCases: LimiterContractCase[] = [
     },
   },
   {
+    // 10 a minute: a bucket of 2.375, so two calls and no third.
     name: 'a refused call spends nothing in its other limits',
     async run(limiter) {
-      const rate = { key: key('rate'), calls: 2, perMs: 60_000 };
+      const rate = { key: key('rate'), calls: 10, perMs: 60_000 };
       const one = { key: key('concurrent'), concurrent: 1 };
       const first = permitOf(await limiter.acquire(request([rate, one])));
       refusedUntil(await limiter.acquire(request([rate, one])));
       await limiter.release(first);
-      // Had the refusal spent its call, this one would be refused too.
+      // Had the refusal spent its token, this one would be refused too.
       permitOf(await limiter.acquire(request([rate, one])));
       refusedUntil(await limiter.acquire(request([rate])));
+    },
+  },
+  {
+    // 10 a minute and one at once, in one limit: a bucket of 2.375.
+    name: 'a limit with a rate and a concurrency part holds a call to both, and a refusal for one spends nothing of the other',
+    async run(limiter) {
+      const both = { key: key('both'), calls: 10, perMs: 60_000, concurrent: 1 };
+      const first = permitOf(await limiter.acquire(request([both])));
+      refusedUntil(await limiter.acquire(request([both])));
+      await limiter.release(first);
+      // Had the refusal for the place spent a token, the rate would refuse this one.
+      const second = permitOf(await limiter.acquire(request([both])));
+      await limiter.release(second);
+      // Two tokens of 2.375 spent: the place is free and the rate is not, until 0.625 of a token refills (about 5.3 s).
+      const asked = Date.now();
+      const retryAt = refusedUntil(await limiter.acquire(request([both])));
+      assert.ok(retryAt - asked > 4_000, `refused for the rate, about 5 s on (retryAt ${retryAt - asked}ms on)`);
+    },
+  },
+  {
+    name: 'a declared burst sizes the bucket, and a burst the limit cannot hold is refused as bad_request',
+    async run(limiter) {
+      // 900 a minute: 95% is 855, so a burst of 854 leaves one call of refill and 855 none.
+      await refusedAsBadRequest(limiter.acquire(request([{ key: key('burst'), calls: 900, perMs: 60_000, burst: 855 }])), 'burst 855 of 900');
+      permitOf(await limiter.acquire(request([{ key: key('burst'), calls: 900, perMs: 60_000, burst: 854 }])));
+      await refusedAsBadRequest(limiter.acquire(request([{ key: key('burst'), calls: 900, perMs: 60_000, burst: 0 }])), 'burst 0');
+      await refusedAsBadRequest(limiter.acquire(request([{ key: key('burst'), calls: 900, perMs: 60_000, burst: 1.5 }])), 'burst 1.5');
+      await refusedAsBadRequest(limiter.acquire(request([{ key: key('burst'), calls: 2, perMs: 60_000, burst: 1 }])), 'burst on 2 calls');
+      await refusedAsBadRequest(limiter.acquire(request([{ key: key('burst'), concurrent: 1, burst: 1 }])), 'burst without calls');
+      // 20 a minute with a burst of 18: eighteen at once, not the default 4.
+      const at = request([{ key: key('burst'), calls: 20, perMs: 60_000, burst: 18 }]);
+      for (let i = 0; i < 18; i++) permitOf(await limiter.acquire(at));
+      refusedUntil(await limiter.acquire(at));
     },
   },
   {

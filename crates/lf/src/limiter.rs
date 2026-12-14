@@ -13,7 +13,7 @@
 //! reads a manifest. listen-fire's built-in, `limiter=@builtin/memory`, keeps them in
 //! process (MemoryLimiter); a module, run as a process or installed, is crate::limiter_module.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -57,9 +57,17 @@ impl Scope {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredLimit {
     pub scope: Scope,
-    /// At most `calls` in any `per_ms` (a rolling window).
-    pub calls: Option<(u64, u64)>,
+    pub rate: Option<Rate>,
     pub concurrent: Option<u64>,
+}
+
+/// At most `calls` in any `per_ms`, kept by a token bucket (`bucket_of`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rate {
+    pub calls: u64,
+    pub per_ms: u64,
+    /// The bucket's size in calls, where the module declared one (`burst_bound`).
+    pub burst: Option<u64>,
 }
 
 /// What a module's manifest says about its limits: the limits, and whether
@@ -101,18 +109,54 @@ pub fn limits_of(manifest: &Js) -> Result<Vec<DeclaredLimit>, String> {
                 None => None,
                 Some(per) => Some(per.as_str().and_then(duration_ms).ok_or_else(|| at("per: expected a duration (500ms, 10s, 1m, 1h, 1d)"))?),
             };
-            let calls = match (whole("calls")?, per) {
-                (Some(calls), Some(per)) => Some((calls, per)),
+            let calls = whole("calls")?;
+            let burst = burst_of(calls, limit.get("burst")).map_err(|m| at(&m))?;
+            let rate = match (calls, per) {
+                (Some(calls), Some(per_ms)) => Some(Rate { calls, per_ms, burst }),
                 (None, None) => None,
                 _ => return Err(at("`calls` and `per` go together")),
             };
             let concurrent = whole("concurrent")?;
-            if calls.is_none() && concurrent.is_none() {
+            if rate.is_none() && concurrent.is_none() {
                 return Err(at("a limit declares `calls` and `per`, or `concurrent`, or both"));
             }
-            Ok(DeclaredLimit { scope, calls, concurrent })
+            Ok(DeclaredLimit { scope, rate, concurrent })
         })
         .collect()
+}
+
+/// A limit's `burst` as written beside its `calls`, held to `burst_bound`:
+/// the reading of `burstRefusal` (engine-contracts), with its texts.
+pub fn burst_of(calls: Option<u64>, burst: Option<&Js>) -> Result<Option<u64>, String> {
+    let burst = match burst {
+        None | Some(Js::Null) => return Ok(None),
+        Some(burst) => burst,
+    };
+    let Some(calls) = calls else { return Err("burst: goes with `calls` and `per`".into()) };
+    let whole = match burst {
+        Js::Num(n) => n.as_u64(),
+        _ => None,
+    };
+    let burst = whole.ok_or_else(|| format!("burst: expected a whole number above 0, got {}", burst.to_json()))?;
+    burst_bound(calls, burst)?;
+    Ok(Some(burst))
+}
+
+/// A `burst` leaves at least one call of refill in a window: at most 95% of
+/// `calls` less one, reckoned in whole numbers so every limiter agrees at the
+/// edge (`burstRefusal` in engine-contracts).
+pub fn burst_bound(calls: u64, burst: u64) -> Result<(), String> {
+    if burst < 1 {
+        return Err(format!("burst: expected a whole number above 0, got {burst}"));
+    }
+    let most = (95 * u128::from(calls)).saturating_sub(100) / 100;
+    if most < 1 {
+        return Err(format!("burst: a limit of 1 or 2 calls takes no burst, and this one has {calls}"));
+    }
+    if u128::from(burst) > most {
+        return Err(format!("burst: {burst} is above {most}, the most a limit of {calls} calls takes (95% of calls, less one)"));
+    }
+    Ok(())
 }
 
 /// `500ms`, `10s`, `1m`, `1h`, `1d` (`WireLimitDuration`).
@@ -173,7 +217,7 @@ impl Caller<'_> {
             .map(|(i, limit)| Bucket {
                 // The index keeps two limits on one scope (per minute, per day) apart.
                 key: format!("{}|{}|{}|{i}", self.module, limit.scope.name(), self.value(limit.scope)),
-                calls: limit.calls,
+                rate: limit.rate,
                 concurrent: limit.concurrent,
             })
             .collect();
@@ -185,10 +229,24 @@ impl Caller<'_> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bucket {
     pub key: String,
-    /// (calls, per ms)
-    pub calls: Option<(u64, u64)>,
+    pub rate: Option<Rate>,
     pub concurrent: Option<u64>,
 }
+
+/// Refused unless every bucket is one a limiter can keep: each named once,
+/// and each `burst` within `burst_bound` (the TypeScript `checkLimits`).
+pub fn check_limits(limits: &[Bucket]) -> Result<(), String> {
+    for (i, limit) in limits.iter().enumerate() {
+        if limits[..i].iter().any(|earlier| earlier.key == limit.key) {
+            return Err(format!("limits[{i}].key: {} is named twice", Js::str(&limit.key).to_json()));
+        }
+        if let Some(Rate { calls, burst: Some(burst), .. }) = limit.rate {
+            burst_bound(calls, burst).map_err(|m| format!("limits[{i}].{m}"))?;
+        }
+    }
+    Ok(())
+}
+
 
 /// `limiter.acquire`'s request: granted only when every bucket has room and
 /// `key` is not throttled, and then counted in all of them at once, so a
@@ -293,9 +351,9 @@ pub fn vendor_budget(header: &dyn Fn(&str) -> Option<String>, now_ms: i64) -> Op
 
 /// A vendor's reported budget, taken early: spent (`remaining` 0), it closes
 /// `key` until the reset as the vendor's 429 would. Anything left changes
-/// nothing: the window the limiter keeps is the module's declared budget, set
+/// nothing: the bucket the limiter keeps is the module's declared budget, set
 /// on purpose, and the vendor's count is advisory (shared with the key's other
-/// clients, stale when read), so it never reshapes that window.
+/// clients, stale when read), so it never reshapes that bucket.
 pub fn budget_after(limiter: &dyn Limiter, key: &str, budget: Option<VendorBudget>, now_ms: i64) -> Result<(), String> {
     match budget {
         Some(budget) if budget.remaining == 0 && budget.reset_at_ms > now_ms => limiter.throttle(key, budget.reset_at_ms),
@@ -381,19 +439,85 @@ pub fn of_project(project: &crate::project::Project, credentials: &crate::secret
     }
 }
 
+// ── The token bucket ────────────────────────────────────────────────────────
+
+/// The share of a declared `calls` left unused: margin for the vendor's clock
+/// and the network's delay.
+pub const HEADROOM: f64 = 0.05;
+/// The share of the usable calls that may go at once, where a limit declares no `burst`.
+pub const BURST_SHARE: f64 = 0.25;
+/// A refusal's `retry_at` comes up to this share of its wait later, at
+/// random, so the callers it refused do not all ask again at one instant.
+pub const RETRY_SPREAD: f64 = 0.1;
+
+/// A declared rate's bucket: what may go at once, what refills over one window, and so how fast.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BucketSize {
+    pub bucket: f64,
+    pub refill: f64,
+    pub rate_per_ms: f64,
+}
+
+/// The bucket of "`calls` per `per_ms`" (docs/contracts/limiter-slot.md), the
+/// same in every limiter (`bucketOf` in TypeScript): 95% of `calls` are
+/// usable; the bucket is `burst`, else a quarter of them, and at least one
+/// token, or a call costing one could never pass; the rest refill over each
+/// `per_ms`, at least one, so a limit always refills. A window of `per_ms` then
+/// passes fewer than the bucket plus the refill, which is never more than
+/// `calls`. Fractions are kept.
+pub fn bucket_of(rate: &Rate) -> BucketSize {
+    let calls = rate.calls as f64;
+    let usable = calls - calls * HEADROOM;
+    let bucket = rate.burst.map_or_else(|| (usable * BURST_SHARE).max(1.0), |burst| burst as f64);
+    let refill = (usable - bucket).max(1.0);
+    BucketSize { bucket, refill, rate_per_ms: refill / rate.per_ms as f64 }
+}
+
+/// The instant a refusal names: the earliest a grant could come, moved later
+/// by `random` (in [0, 1)) of RETRY_SPREAD of the wait, rounded up to the
+/// millisecond so it is never early, and at least a millisecond on: a token
+/// short by a rounding error would otherwise name the instant it was asked,
+/// and its caller would ask again at once, for ever on a clock that stands still.
+fn spread_retry_at(Refusal { earliest, now }: Refusal, random: f64) -> i64 {
+    let spread = earliest + random * RETRY_SPREAD * (earliest - now as f64).max(0.0);
+    (spread.ceil() as i64).max(now + 1)
+}
+
+/// A refusal reckoned at `now`: the earliest instant a grant could come.
+struct Refusal {
+    earliest: f64,
+    now: i64,
+}
+
 // ── limiter=@builtin/memory ────────────────────────────────────────────────
 
 /// How soon a call refused for concurrency asks again, if no release wakes
 /// it first (a permit lapsing frees a slot with no release).
 const CONCURRENCY_RECHECK_MS: i64 = 1_000;
 
-/// The limits kept in this process: the calls in each `calls`/`per`
-/// limit's rolling window, a count of held permits per `concurrent` one,
-/// and the throttles providers reported.
-#[derive(Default)]
+/// The limits kept in this process: each `calls`/`per` limit's token bucket,
+/// a count of held permits per `concurrent` one, and the throttles providers
+/// reported.
 pub struct MemoryLimiter {
     state: Mutex<State>,
     released: Notify,
+    /// A number in [0, 1): how far into RETRY_SPREAD a refusal's `retry_at` goes.
+    random: Box<dyn Fn() -> f64 + Send + Sync>,
+}
+
+impl Default for MemoryLimiter {
+    fn default() -> MemoryLimiter {
+        MemoryLimiter::with_random(random_unit)
+    }
+}
+
+/// A number in [0, 1) from the operating system; 0 (no spread) if it gives none.
+fn random_unit() -> f64 {
+    crate::http_out::random_bytes(8).map_or(0.0, |bytes| {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&bytes);
+        (u64::from_le_bytes(word) >> 11) as f64 / (1u64 << 53) as f64
+    })
 }
 
 #[derive(Default)]
@@ -404,38 +528,12 @@ struct State {
     next_permit: u64,
 }
 
-#[derive(Default)]
 struct BucketState {
-    /// A rate limit's calls in its window, oldest first: (granted at, cost).
-    calls: VecDeque<(i64, u64)>,
+    /// A rate's tokens as of `at`; none until the first grant under a rate, when the bucket is full.
+    tokens: Option<f64>,
+    /// The latest instant the tokens were reckoned at: a clock gone back refills nothing.
+    at: i64,
     held: u64,
-}
-
-impl BucketState {
-    /// When a call costing `cost` fits a window of `calls` per `per_ms` at
-    /// `now`: None if it fits now, else the instant enough of the oldest
-    /// calls have left. A call granted at `at` leaves at `at + per_ms`.
-    fn window_retry_at(&mut self, (calls, per_ms): (u64, u64), cost: u64, now: i64) -> Option<i64> {
-        let per_ms = i64::try_from(per_ms).unwrap_or(i64::MAX);
-        while self.calls.front().is_some_and(|(at, _)| at.saturating_add(per_ms) <= now) {
-            self.calls.pop_front();
-        }
-        let needed = window_cost(cost, calls);
-        let mut held: u64 = self.calls.iter().map(|(_, cost)| cost).sum();
-        if held + needed <= calls {
-            return None;
-        }
-        self.calls.iter().find_map(|(at, cost)| {
-            held -= cost;
-            (held + needed <= calls).then(|| at.saturating_add(per_ms))
-        })
-    }
-}
-
-/// What one call counts for in a window of `calls`: a call costing more
-/// than the whole window takes all of it, so it waits for an empty one.
-fn window_cost(cost: u64, calls: u64) -> u64 {
-    cost.min(calls)
 }
 
 struct PermitState {
@@ -461,42 +559,62 @@ impl State {
         }
         true
     }
+
+    /// The soonest lapse of a permit holding a place in `key`'s bucket.
+    fn soonest_lapse(&self, key: &str) -> i64 {
+        self.permits.values().filter(|p| p.holds.iter().any(|held| held == key)).map(|p| p.lapses_at_ms).min().unwrap_or(i64::MAX)
+    }
 }
 
 impl MemoryLimiter {
+    pub fn with_random(random: impl Fn() -> f64 + Send + Sync + 'static) -> MemoryLimiter {
+        MemoryLimiter { state: Mutex::default(), released: Notify::new(), random: Box::new(random) }
+    }
+
     fn acquire_at(&self, request: &Acquire, now: i64) -> Grant {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let state = &mut *guard;
         state.lapse_permits(now);
+        let mut earliest: Option<f64> = None;
+        let mut later = |at: f64| earliest = Some(earliest.map_or(at, |e| e.max(at)));
         if let Some(until) = state.throttles.get(&request.key).copied() {
             if until > now {
-                return Grant::Refused { retry_at_ms: until };
+                later(until as f64);
+            } else {
+                state.throttles.remove(&request.key);
             }
-            state.throttles.remove(&request.key);
         }
-        let mut retry_at_ms: Option<i64> = None;
-        let mut later = |at: i64| retry_at_ms = Some(retry_at_ms.map_or(at, |r| r.max(at)));
+        // Each rate's tokens after this call and the instant they are reckoned at.
+        let mut spends: Vec<(&str, f64, i64)> = Vec::new();
         for limit in &request.limits {
-            let bucket = state.buckets.entry(limit.key.clone()).or_default();
-            if let Some(room) = limit.calls.and_then(|window| bucket.window_retry_at(window, request.cost, now)) {
-                later(room);
+            let bucket = state.buckets.entry(limit.key.clone()).or_insert(BucketState { tokens: None, at: now, held: 0 });
+            if let Some(rate) = &limit.rate {
+                let sized = bucket_of(rate);
+                let at = bucket.at.max(now);
+                let tokens = sized.bucket.min(bucket.tokens.unwrap_or(sized.bucket) + sized.rate_per_ms * (now - bucket.at).max(0) as f64);
+                // A call costing more than the bucket waits for a full one, and empties it.
+                let need = (request.cost as f64).min(sized.bucket);
+                if tokens < need {
+                    later(at as f64 + (need - tokens) / sized.rate_per_ms);
+                }
+                spends.push((&limit.key, tokens - need, at));
             }
             if limit.concurrent.is_some_and(|most| bucket.held >= most) {
-                let soonest_lapse = state.permits.values().map(|p| p.lapses_at_ms).min().unwrap_or(i64::MAX);
-                later(soonest_lapse.min(now + CONCURRENCY_RECHECK_MS));
+                later(state.soonest_lapse(&limit.key).min(now + CONCURRENCY_RECHECK_MS) as f64);
             }
         }
-        if let Some(retry_at_ms) = retry_at_ms {
-            return Grant::Refused { retry_at_ms };
+        if let Some(earliest) = earliest {
+            return Grant::Refused { retry_at_ms: spread_retry_at(Refusal { earliest, now }, (self.random)()) };
+        }
+        for (key, tokens, at) in spends {
+            let bucket = state.buckets.get_mut(key).expect("each bucket was made above");
+            bucket.tokens = Some(tokens);
+            bucket.at = at;
         }
         let mut holds = Vec::new();
         for limit in &request.limits {
-            let bucket = state.buckets.get_mut(&limit.key).expect("each bucket was made above");
-            if let Some((calls, _)) = limit.calls {
-                bucket.calls.push_back((now, window_cost(request.cost, calls)));
-            }
             if limit.concurrent.is_some() {
-                bucket.held += 1;
+                state.buckets.get_mut(&limit.key).expect("each bucket was made above").held += 1;
                 holds.push(limit.key.clone());
             }
         }
@@ -512,6 +630,7 @@ impl MemoryLimiter {
 
 impl Limiter for MemoryLimiter {
     fn acquire(&self, request: &Acquire) -> Result<Grant, String> {
+        check_limits(&request.limits)?;
         Ok(self.acquire_at(request, now_ms()))
     }
 
@@ -596,7 +715,7 @@ mod tests {
 
     #[test]
     fn a_spent_budget_closes_the_key_until_the_reset_and_anything_left_changes_nothing() {
-        let limiter = MemoryLimiter::default();
+        let limiter = MemoryLimiter::with_random(|| 0.0);
         let key = caller().throttle_key();
         let ask = || limiter.acquire(&caller().request(&[])).unwrap();
         let (spent, left) = (Some(VendorBudget { remaining: 0, reset_at_ms: now_ms() + 60_000 }), Some(VendorBudget { remaining: 3, reset_at_ms: now_ms() + 60_000 }));
@@ -609,25 +728,97 @@ mod tests {
     }
 
     fn concurrent(n: u64) -> DeclaredLimit {
-        DeclaredLimit { scope: Scope::Module, calls: None, concurrent: Some(n) }
+        DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(n) }
+    }
+
+    fn per(calls: u64, per_ms: u64) -> Rate {
+        Rate { calls, per_ms, burst: None }
     }
 
     #[test]
     fn a_manifests_limits_are_read_and_held_to_their_shape() {
-        let manifest = Js::parse(br#"{"limits":[{"scope":"credential","calls":100,"per":"10s"},{"scope":"module","concurrent":4}]}"#).unwrap();
+        let manifest = Js::parse(br#"{"limits":[{"scope":"credential","calls":100,"per":"10s"},{"scope":"module","concurrent":4},{"scope":"install","calls":900,"per":"1m","burst":854}]}"#).unwrap();
         assert_eq!(
             limits_of(&manifest).unwrap(),
             [
-                DeclaredLimit { scope: Scope::Credential, calls: Some((100, 10_000)), concurrent: None },
-                DeclaredLimit { scope: Scope::Module, calls: None, concurrent: Some(4) },
+                DeclaredLimit { scope: Scope::Credential, rate: Some(per(100, 10_000)), concurrent: None },
+                DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(4) },
+                DeclaredLimit { scope: Scope::Install, rate: Some(Rate { calls: 900, per_ms: 60_000, burst: Some(854) }), concurrent: None },
             ]
         );
-        for bad in [r#"[{"scope":"user","concurrent":1}]"#, r#"[{"scope":"team","calls":5}]"#, r#"[{"scope":"team"}]"#, r#"[{"scope":"team","calls":1,"per":"1w"}]"#] {
+        for bad in [
+            r#"[{"scope":"user","concurrent":1}]"#,
+            r#"[{"scope":"team","calls":5}]"#,
+            r#"[{"scope":"team"}]"#,
+            r#"[{"scope":"team","calls":1,"per":"1w"}]"#,
+            r#"[{"scope":"team","concurrent":1,"burst":1}]"#,
+            r#"[{"scope":"team","calls":900,"per":"1m","burst":0}]"#,
+            r#"[{"scope":"team","calls":900,"per":"1m","burst":"200"}]"#,
+        ] {
             let manifest = Js::parse(format!(r#"{{"limits":{bad}}}"#).as_bytes()).unwrap();
             assert!(limits_of(&manifest).is_err(), "{bad}");
         }
+        let too_big = Js::parse(br#"{"limits":[{"scope":"team","calls":900,"per":"1m","burst":855}]}"#).unwrap();
+        assert_eq!(limits_of(&too_big).unwrap_err(), "limits.0: burst: 855 is above 854, the most a limit of 900 calls takes (95% of calls, less one)");
         assert_eq!(limits_of(&Js::parse(b"{}").unwrap()).unwrap(), []);
         assert_eq!((duration_ms("500ms"), duration_ms("1d"), duration_ms("05s"), duration_ms("s")), (Some(500), Some(86_400_000), None, None));
+    }
+
+    /// The table every limiter sizes its buckets by, which the TypeScript
+    /// limiter's tests read too.
+    fn shared_sizes() -> Js {
+        Js::parse(include_str!("../../../packages/engine-contracts/conformance/limiter-buckets.json").as_bytes()).unwrap()
+    }
+
+    fn number(js: &Js, key: &str) -> f64 {
+        match js.get(key) {
+            Some(Js::Num(n)) => n.as_f64().unwrap(),
+            other => panic!("{key}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_bucket_in_the_shared_table_is_sized_as_the_table_says() {
+        let table = shared_sizes();
+        assert_eq!((number(&table, "headroom"), number(&table, "burstShare")), (HEADROOM, BURST_SHARE));
+        let sizes = table.get("sizes").and_then(Js::as_array).unwrap();
+        assert!(sizes.len() >= 10);
+        for size in sizes {
+            let whole = |key: &str| size.get(key).and_then(|js| if let Js::Num(n) = js { n.as_u64() } else { None });
+            let rate = Rate { calls: whole("calls").unwrap(), per_ms: whole("perMs").unwrap(), burst: whole("burst") };
+            let sized = bucket_of(&rate);
+            assert!((sized.bucket - number(size, "bucket")).abs() < 1e-9, "{rate:?}: bucket {}", sized.bucket);
+            assert!((sized.refill - number(size, "refill")).abs() < 1e-9, "{rate:?}: refill {}", sized.refill);
+            assert!((sized.rate_per_ms - sized.refill / rate.per_ms as f64).abs() < 1e-15, "{rate:?}");
+            assert_eq!((sized.bucket + sized.refill).ceil() - 1.0, number(size, "mostInWindow"), "{rate:?}");
+        }
+    }
+
+    #[test]
+    fn every_burst_in_the_shared_table_is_refused_as_the_table_says_by_the_reader_the_wire_and_the_limiter() {
+        for case in shared_sizes().get("bursts").and_then(Js::as_array).unwrap() {
+            let calls = number(case, "calls") as u64;
+            let refused = matches!(case.get("refused"), Some(Js::Bool(true)));
+            let burst = case.get("burst").unwrap();
+            assert_eq!(burst_of(Some(calls), Some(burst)).is_err(), refused, "{}", case.to_json());
+            let manifest = Js::parse(format!(r#"{{"limits":[{{"scope":"module","calls":{calls},"per":"1m","burst":{}}}]}}"#, burst.to_json()).as_bytes()).unwrap();
+            assert_eq!(limits_of(&manifest).is_err(), refused, "{}", case.to_json());
+            let wire = Js::parse(format!(r#"{{"key":"k","cost":1,"holdMs":1000,"limits":[{{"key":"b","calls":{calls},"perMs":60000,"burst":{}}}]}}"#, burst.to_json()).as_bytes()).unwrap();
+            assert_eq!(crate::limiter_module::acquire_of(&wire).is_err(), refused, "{}", case.to_json());
+            if let Js::Num(whole) = burst
+                && let Some(whole) = whole.as_u64()
+            {
+                let request = Acquire { key: "k".into(), cost: 1, hold_ms: 1_000, limits: vec![Bucket { key: "b".into(), rate: Some(Rate { calls, per_ms: 60_000, burst: Some(whole) }), concurrent: None }] };
+                assert_eq!(MemoryLimiter::default().acquire(&request).is_err(), refused, "{}", case.to_json());
+            }
+        }
+    }
+
+    #[test]
+    fn the_limiter_refuses_a_bucket_named_twice() {
+        let bucket = Bucket { key: "b".into(), rate: None, concurrent: Some(1) };
+        let request = Acquire { key: "k".into(), cost: 1, hold_ms: 1_000, limits: vec![bucket.clone(), bucket] };
+        assert_eq!(MemoryLimiter::default().acquire(&request).unwrap_err(), r#"limits[1].key: "b" is named twice"#);
     }
 
     #[test]
@@ -640,7 +831,7 @@ mod tests {
 
     #[test]
     fn each_scope_counts_by_its_own_value() {
-        let limits = [DeclaredLimit { scope: Scope::Credential, calls: Some((1, 60_000)), concurrent: None }];
+        let limits = [DeclaredLimit { scope: Scope::Credential, rate: Some(per(1, 60_000)), concurrent: None }];
         let alice = caller().request(&limits);
         let bob = Caller { credential: Some("bob_crm"), ..caller() }.request(&limits);
         assert_ne!(alice.limits[0].key, bob.limits[0].key);
@@ -660,23 +851,122 @@ mod tests {
         assert!(matches!(limiter.acquire(&request).unwrap(), Grant::Granted { .. }));
     }
 
+    /// One call as "caller" under one limit, "bucket".
+    fn ask(rate: Option<Rate>, concurrent: Option<u64>, cost: u64) -> Acquire {
+        Acquire { key: "caller".into(), cost, hold_ms: 900_000, limits: vec![Bucket { key: "bucket".into(), rate, concurrent }] }
+    }
+
+    fn unspread() -> MemoryLimiter {
+        MemoryLimiter::with_random(|| 0.0)
+    }
+
+    fn granted(grant: &Grant) -> bool {
+        matches!(grant, Grant::Granted { .. })
+    }
+
     #[test]
-    fn a_rolling_window_never_holds_more_than_the_declared_calls() {
-        let limiter = MemoryLimiter::default();
-        let request = caller().request(&[DeclaredLimit { scope: Scope::Module, calls: Some((3, 1_000)), concurrent: None }]);
-        let at = |now: i64| limiter.acquire_at(&request, now);
-        let granted = |grant: Grant| matches!(grant, Grant::Granted { .. });
-        assert!(granted(at(0)) && granted(at(0)) && granted(at(0)));
-        // A token bucket would have refilled one and a half calls by now.
-        assert_eq!(at(500), Grant::Refused { retry_at_ms: 1_000 });
-        assert!(granted(at(1_000)) && granted(at(1_000)) && granted(at(1_000)), "the three at 0 have left together");
-        assert_eq!(at(1_500), Grant::Refused { retry_at_ms: 2_000 });
-        assert!(granted(at(2_100)));
-        assert!(granted(at(2_400)) && granted(at(2_400)));
-        assert_eq!(at(2_500), Grant::Refused { retry_at_ms: 3_100 }, "the oldest in the window is the call at 2100");
-        let costly = Acquire { cost: 2, ..request.clone() };
-        assert_eq!(limiter.acquire_at(&costly, 3_100), Grant::Refused { retry_at_ms: 3_400 }, "a cost of two waits for two places");
-        assert!(granted(limiter.acquire_at(&costly, 3_400)));
+    fn the_first_calls_go_at_once_up_to_the_bucket_then_a_refusal_waits_for_a_token() {
+        let limiter = unspread();
+        // 900 a minute: a bucket of 213.75, refilled 641.25 a minute.
+        let request = ask(Some(per(900, 60_000)), None, 1);
+        for i in 0..213 {
+            assert!(granted(&limiter.acquire_at(&request, 0)), "call {i}");
+        }
+        // Three quarters of a token are left; the last quarter takes 0.25 / (641.25 / 60,000) = 23.4 ms, rounded up.
+        assert_eq!(limiter.acquire_at(&request, 0), Grant::Refused { retry_at_ms: 24 });
+    }
+
+    #[test]
+    fn ten_per_two_seconds_passes_at_most_nine_in_any_window_and_the_bucket_plus_the_refill_over_ten_windows_with_callers_retrying() {
+        for random in [0.0, 0.5, 0.999] {
+            let limiter = MemoryLimiter::with_random(move || random);
+            let rate = per(10, 2_000);
+            let sized = bucket_of(&rate);
+            let mut callers = [0i64; 3];
+            let mut grants: Vec<i64> = Vec::new();
+            loop {
+                let next = *callers.iter().min().unwrap();
+                if next >= 10 * 2_000 {
+                    break;
+                }
+                let caller = callers.iter().position(|at| *at == next).unwrap();
+                let request = Acquire { key: format!("caller{caller}"), ..ask(Some(rate), None, 1) };
+                match limiter.acquire_at(&request, next) {
+                    Grant::Granted { .. } => grants.push(next),
+                    Grant::Refused { retry_at_ms } => callers[caller] = retry_at_ms,
+                }
+            }
+            let fullest = grants.iter().map(|from| grants.iter().filter(|at| *at >= from && *at < &(from + 2_000)).count()).max().unwrap();
+            assert!(fullest <= 9, "random {random}: {fullest} in one window");
+            let owed = sized.bucket + sized.refill * 10.0;
+            assert!(grants.len() as f64 >= owed - 1.0 && grants.len() as f64 <= owed, "random {random}: {} grants, owed {owed}", grants.len());
+        }
+    }
+
+    #[test]
+    fn a_call_costing_more_than_the_bucket_waits_for_a_full_bucket_and_empties_it() {
+        let limiter = unspread();
+        // 20 per 6 s: a bucket of 4.75, one token back every 421.05 ms.
+        let rate = Some(per(20, 6_000));
+        assert!(granted(&limiter.acquire_at(&ask(rate, None, 1), 0)));
+        assert_eq!(limiter.acquire_at(&ask(rate, None, 50), 0), Grant::Refused { retry_at_ms: 422 });
+        assert!(granted(&limiter.acquire_at(&ask(rate, None, 50), 422)));
+        assert_eq!(limiter.acquire_at(&ask(rate, None, 1), 422), Grant::Refused { retry_at_ms: 844 });
+    }
+
+    #[test]
+    fn a_limit_with_a_rate_and_a_concurrency_part_spends_no_token_on_a_refusal_for_the_place() {
+        let limiter = unspread();
+        // 10 a minute and one at once: a bucket of 2.375, refilled 7.125 a minute.
+        let both = ask(Some(per(10, 60_000)), Some(1), 1);
+        let Grant::Granted { permit } = limiter.acquire_at(&both, 0) else { panic!("first") };
+        assert_eq!(limiter.acquire_at(&both, 0), Grant::Refused { retry_at_ms: 1_000 });
+        limiter.release(&permit).unwrap();
+        let Grant::Granted { permit } = limiter.acquire_at(&both, 0) else { panic!("second: the refusal spent a token") };
+        limiter.release(&permit).unwrap();
+        // 0.625 of a token short: 0.625 / (7.125 / 60,000) = 5,263.2 ms.
+        assert_eq!(limiter.acquire_at(&both, 0), Grant::Refused { retry_at_ms: 5_264 });
+    }
+
+    #[test]
+    fn a_throttle_after_a_rate_limit_reply_refuses_until_it_ends_and_the_bucket_refilled_meanwhile_is_there_then() {
+        let limiter = unspread();
+        let rate = ask(Some(per(20, 6_000)), None, 1);
+        for _ in 0..4 {
+            assert!(granted(&limiter.acquire_at(&rate, 0)));
+        }
+        limiter.throttle("caller", 3_000).unwrap();
+        assert_eq!(limiter.acquire_at(&rate, 1_000), Grant::Refused { retry_at_ms: 3_000 });
+        for _ in 0..4 {
+            assert!(granted(&limiter.acquire_at(&rate, 3_000)));
+        }
+        assert!(!granted(&limiter.acquire_at(&rate, 3_000)));
+    }
+
+    #[test]
+    fn a_clock_gone_backwards_refills_nothing_and_the_refusal_counts_from_the_latest_instant_seen() {
+        let limiter = unspread();
+        let rate = ask(Some(per(20, 6_000)), None, 1);
+        for _ in 0..4 {
+            assert!(granted(&limiter.acquire_at(&rate, 10_000)));
+        }
+        // A quarter of a token short of one: 0.25 / (14.25 / 6,000) = 105.3 ms after 10,000.
+        assert_eq!(limiter.acquire_at(&rate, 5_000), Grant::Refused { retry_at_ms: 10_106 });
+        assert!(granted(&limiter.acquire_at(&rate, 10_106)));
+    }
+
+    #[test]
+    fn a_refusals_retry_at_gains_up_to_a_tenth_of_its_wait_from_the_limiters_own_random_source() {
+        // 20 a minute: after four, the fifth is 0.25 of a token short, 1,052.6 ms.
+        let fifth = |random: f64| {
+            let limiter = MemoryLimiter::with_random(move || random);
+            let rate = ask(Some(per(20, 60_000)), None, 1);
+            for _ in 0..4 {
+                limiter.acquire_at(&rate, 0);
+            }
+            limiter.acquire_at(&rate, 0)
+        };
+        assert_eq!([fifth(0.0), fifth(0.5), fifth(0.999)], [1_053, 1_106, 1_158].map(|retry_at_ms| Grant::Refused { retry_at_ms }));
     }
 
     #[tokio::test]

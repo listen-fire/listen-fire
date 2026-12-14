@@ -1886,13 +1886,16 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   host never sends more than it allows:
 
   ```json
-  "limits": [{ "scope": "credential", "calls": 100, "per": "10s" }, { "scope": "module", "concurrent": 4 }]
+  "limits": [{ "scope": "credential", "calls": 100, "per": "10s", "burst": 20 }, { "scope": "module", "concurrent": 4 }]
   ```
 
   Each limit counts per `scope`: `credential` (one user's grant), `module`
   (every install on the host), `install` or `team`. `calls` and `per` (a
-  duration: `500ms`, `10s`, `1m`, `1h`, `1d`) go together; `concurrent` caps
-  calls at once. The host holds a call until it is within all of them (its
+  duration: `500ms`, `10s`, `1m`, `1h`, `1d`) go together, and the host keeps
+  them as a token bucket that never passes more than `calls` in any `per`.
+  `burst`, optional and only with `calls`, is how many calls may go at once:
+  a whole number from 1 to 95% of `calls` less one; without it, a quarter of
+  95% of `calls`. `concurrent` caps calls at once. The host holds a call until it is within all of them (its
   [limiter slot](limiter-slot.md)).
 - **The limits door.** One call to a module can become several requests to
   its provider, plus retries. A module that declares `"hostLimits": true`

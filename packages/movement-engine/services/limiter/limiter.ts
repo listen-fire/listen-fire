@@ -12,7 +12,8 @@
 // (`MemoryLimiter`); listen-fire's Rust one is the same (crates/lf/src/limiter.rs).
 
 import { randomUUID } from 'node:crypto';
-import type { WireDeclaredLimitShape, WireLimitScopeShape } from 'engine-contracts';
+import { burstRefusal, type WireDeclaredLimitShape, type WireLimitScopeShape } from 'engine-contracts';
+import { SlotRefusal } from 'module-runtime/module_wire/slot_answer';
 
 import { type VendorBudget } from 'module-runtime/vendor_wait';
 
@@ -21,9 +22,11 @@ export { vendorBudget, vendorWaitMs, type VendorBudget } from 'module-runtime/ve
 /** One limit a request is under, resolved to the bucket it counts in. */
 export interface LimitBucket {
   key: string;
-  /** At most `calls` in any `perMs` (a rolling window); the two go together. */
+  /** At most `calls` in any `perMs`, kept by a token bucket (`bucketOf`); the two go together. */
   calls?: number;
   perMs?: number;
+  /** The bucket's size in calls, where the module declared one (`burstRefusal` in engine-contracts). */
+  burst?: number;
   concurrent?: number;
 }
 
@@ -105,6 +108,7 @@ export function limitRequest(caller: Caller, limits: readonly WireDeclaredLimitS
         // The index keeps two limits on one scope (per minute, per day) apart.
         key: `${caller.module}|${limit.scope}|${scopeValue(caller, limit.scope)}|${index}`,
         ...(limit.calls !== undefined && perMs !== undefined ? { calls: limit.calls, perMs } : {}),
+        ...(limit.burst !== undefined ? { burst: limit.burst } : {}),
         ...(limit.concurrent !== undefined ? { concurrent: limit.concurrent } : {}),
       };
     }),
@@ -159,10 +163,10 @@ export async function throttleAfter(limiter: Limiter, caller: Caller, waitMs: nu
 /** A vendor's budget reported on a success (`vendorBudget`), taken early: a
  *  vendor out of budget (`remaining` 0) closes the caller's key until it
  *  resets, as its 429 would, so the next call waits rather than earning one.
- *  A count above zero changes nothing. The window the limiter keeps is the
+ *  A count above zero changes nothing. The bucket the limiter keeps is the
  *  module's declared budget, which the module's author set on purpose; the
  *  vendor's count is advisory (shared with other clients of the same key,
- *  stale by the time it is read), so it is never used to reshape that window. */
+ *  stale by the time it is read), so it is never used to reshape that bucket. */
 export async function budgetAfter(limiter: Limiter, caller: Caller, budget: VendorBudget | undefined, now: number = Date.now()): Promise<void> {
   if (budget === undefined || budget.remaining > 0 || budget.resetAt <= now) return;
   await throttleAfter(limiter, caller, budget.resetAt - now, now);
@@ -182,38 +186,56 @@ export function installLimiter(limiter: Limiter): void {
   slot = limiter;
 }
 
-// ── The rolling window ──────────────────────────────────────────────────────
+// ── The token bucket ────────────────────────────────────────────────────────
 
-/** One call counted in a rate limit's window: when it was granted, and for how much. */
-export interface WindowCall {
-  at: number;
-  cost: number;
+/** The share of a declared `calls` left unused: margin for the vendor's clock
+ *  and the network's delay. */
+export const HEADROOM = 0.05;
+/** The share of the usable calls that may go at once, where a limit declares no `burst`. */
+export const BURST_SHARE = 0.25;
+/** A refusal's `retryAt` comes up to this share of its wait later, at random,
+ *  so the callers it refused do not all ask again at one instant. */
+export const RETRY_SPREAD = 0.1;
+
+/** A declared rate's bucket: what may go at once, what refills over one window, and so how fast. */
+export interface BucketSize {
+  bucket: number;
+  refill: number;
+  ratePerMs: number;
 }
 
-/** What one call counts for in a window of `calls`: a call costing more
- *  than the whole window takes all of it, so it waits for an empty one. */
-export function windowCost(cost: number, calls: number): number {
-  return Math.min(cost, calls);
+/** The bucket of "`calls` per `perMs`" (docs/contracts/limiter-slot.md),
+ *  the same in every limiter: 95% of `calls` are usable; the bucket is
+ *  `burst`, else a quarter of them, and at least one token, or a call costing
+ *  one could never pass; the rest refill over each `perMs`, at least one, so
+ *  a limit always refills. A window of `perMs` then passes fewer than the
+ *  bucket plus the refill, which is never more than `calls`. Fractions are kept. */
+export function bucketOf(rate: { calls: number; perMs: number; burst?: number }): BucketSize {
+  const usable = rate.calls - rate.calls * HEADROOM;
+  const bucket = rate.burst ?? Math.max(1, usable * BURST_SHARE);
+  const refill = Math.max(usable - bucket, 1);
+  return { bucket, refill, ratePerMs: refill / rate.perMs };
 }
 
-/** The calls still in the window at `now`: a call granted at `at` leaves it at `at + perMs`. */
-export function inWindow(calls: readonly WindowCall[], perMs: number, now: number): WindowCall[] {
-  return calls.filter((call) => call.at + perMs > now);
+/** The instant a refusal names: the earliest a grant could come, moved later
+ *  by `random` (in [0, 1)) of RETRY_SPREAD of the wait, rounded up to the
+ *  millisecond so it is never early, and at least a millisecond on: a token
+ *  short by a rounding error would otherwise name the instant it was asked,
+ *  and its caller would ask again at once, for ever on a clock that stands still. */
+function spreadRetryAt({ earliest, now, random }: { earliest: number; now: number; random: number }): number {
+  return Math.max(now + 1, Math.ceil(earliest + random * RETRY_SPREAD * Math.max(0, earliest - now)));
 }
 
-/** When a call costing `cost` fits a window of `limit.calls` per `limit.perMs`
- *  already holding `window` (in it at `now`, oldest first): undefined if it
- *  fits now, else the instant enough of the oldest calls have left. */
-export function windowRetryAt(window: readonly WindowCall[], limit: { calls: number; perMs: number }, cost: number): number | undefined {
-  let held = window.reduce((sum, call) => sum + call.cost, 0);
-  const needed = windowCost(cost, limit.calls);
-  if (held + needed <= limit.calls) return undefined;
-  for (const call of window) {
-    held -= call.cost;
-    if (held + needed <= limit.calls) return call.at + limit.perMs;
-  }
-  // Unreachable while every call in the window costs at most `limit.calls`.
-  return undefined;
+/** Refused as `bad_request` unless every bucket is one a limiter can keep:
+ *  each named once, and each `burst` within `burstRefusal`'s rule. */
+function checkLimits(limits: readonly LimitBucket[]): void {
+  const seen = new Set<string>();
+  limits.forEach((limit, i) => {
+    if (seen.has(limit.key)) throw new SlotRefusal('bad_request', `limiter.acquire: limits[${i}].key: ${JSON.stringify(limit.key)} is named twice`);
+    seen.add(limit.key);
+    const refusal = burstRefusal(limit);
+    if (refusal !== undefined) throw new SlotRefusal('bad_request', `limiter.acquire: limits[${i}].${refusal}`);
+  });
 }
 
 // ── limiter=@builtin/memory ────────────────────────────────────────────────
@@ -223,51 +245,73 @@ export function windowRetryAt(window: readonly WindowCall[], limit: { calls: num
 const CONCURRENCY_RECHECK_MS = 1_000;
 
 interface BucketState {
-  /** A rate limit's calls in its window, oldest first. */
-  calls: WindowCall[];
+  /** A rate's tokens as of `at`; none until the first grant under a rate, when the bucket is full. */
+  tokens?: number;
+  /** The latest instant the tokens were reckoned at: a clock gone back refills nothing. */
+  at: number;
   held: number;
 }
 
-/** The limits kept in this process: the calls in each `calls`/`perMs`
- *  limit's rolling window, a count of held permits per `concurrent` one,
- *  and the throttles providers reported. */
+export interface MemoryLimiterOptions {
+  /** The clock, in epoch milliseconds. */
+  now?: () => number;
+  /** A number in [0, 1): how far into RETRY_SPREAD a refusal's `retryAt` goes. */
+  random?: () => number;
+}
+
+/** The limits kept in this process: each `calls`/`perMs` limit's token
+ *  bucket, a count of held permits per `concurrent` one, and the throttles
+ *  providers reported. */
 export class MemoryLimiter implements Limiter {
   private readonly buckets = new Map<string, BucketState>();
   private readonly permits = new Map<string, { holds: string[]; lapsesAt: number }>();
   private readonly throttles = new Map<string, number>();
   private readonly waiters = new Set<() => void>();
+  private readonly now: () => number;
+  private readonly random: () => number;
+
+  constructor(options: MemoryLimiterOptions = {}) {
+    this.now = options.now ?? Date.now;
+    this.random = options.random ?? Math.random;
+  }
 
   async acquire(request: LimitRequest): Promise<LimitGrant> {
-    const now = Date.now();
+    checkLimits(request.limits);
+    const now = this.now();
     this.lapsePermits(now);
+    let earliest: number | undefined;
+    const later = (at: number) => (earliest = earliest === undefined ? at : Math.max(earliest, at));
     const until = this.throttles.get(request.key);
     if (until !== undefined) {
-      if (until > now) return { granted: false, retryAt: new Date(until).toISOString() };
-      this.throttles.delete(request.key);
+      if (until > now) later(until);
+      else this.throttles.delete(request.key);
     }
-    let retryAt: number | undefined;
-    const later = (at: number) => (retryAt = retryAt === undefined ? at : Math.max(retryAt, at));
+    const spends: Array<{ state: BucketState; tokens: number; at: number }> = [];
     for (const limit of request.limits) {
-      const bucket = this.bucket(limit);
+      const state = this.bucket(limit.key, now);
       if (limit.calls !== undefined && limit.perMs !== undefined) {
-        bucket.calls = inWindow(bucket.calls, limit.perMs, now);
-        const room = windowRetryAt(bucket.calls, { calls: limit.calls, perMs: limit.perMs }, request.cost);
-        if (room !== undefined) later(room);
+        const { bucket, ratePerMs } = bucketOf({ calls: limit.calls, perMs: limit.perMs, burst: limit.burst });
+        const at = Math.max(state.at, now);
+        const tokens = Math.min(bucket, (state.tokens ?? bucket) + ratePerMs * Math.max(0, now - state.at));
+        // A call costing more than the bucket waits for a full one, and empties it.
+        const need = Math.min(request.cost, bucket);
+        if (tokens < need) later(at + (need - tokens) / ratePerMs);
+        spends.push({ state, tokens: tokens - need, at });
       }
-      if (limit.concurrent !== undefined && bucket.held >= limit.concurrent) {
-        const soonestLapse = Math.min(...[...this.permits.values()].map((p) => p.lapsesAt));
-        later(Math.min(soonestLapse, now + CONCURRENCY_RECHECK_MS));
+      if (limit.concurrent !== undefined && state.held >= limit.concurrent) {
+        later(Math.min(this.soonestLapse(limit.key), now + CONCURRENCY_RECHECK_MS));
       }
     }
-    if (retryAt !== undefined) return { granted: false, retryAt: new Date(retryAt).toISOString() };
+    if (earliest !== undefined) return { granted: false, retryAt: new Date(spreadRetryAt({ earliest, now, random: this.random() })).toISOString() };
+    for (const { state, tokens, at } of spends) {
+      state.tokens = tokens;
+      state.at = at;
+    }
     const holds: string[] = [];
     for (const limit of request.limits) {
-      const bucket = this.bucket(limit);
-      if (limit.calls !== undefined && limit.perMs !== undefined) bucket.calls.push({ at: now, cost: windowCost(request.cost, limit.calls) });
-      if (limit.concurrent !== undefined) {
-        bucket.held += 1;
-        holds.push(limit.key);
-      }
+      if (limit.concurrent === undefined) continue;
+      this.bucket(limit.key, now).held += 1;
+      holds.push(limit.key);
     }
     const permit = randomUUID();
     if (holds.length > 0) this.permits.set(permit, { holds, lapsesAt: now + request.holdMs });
@@ -291,13 +335,22 @@ export class MemoryLimiter implements Limiter {
     return { wait, stop: () => this.waiters.delete(wake) };
   }
 
-  private bucket(limit: LimitBucket): BucketState {
-    let bucket = this.buckets.get(limit.key);
+  private bucket(key: string, now: number): BucketState {
+    let bucket = this.buckets.get(key);
     if (bucket === undefined) {
-      bucket = { calls: [], held: 0 };
-      this.buckets.set(limit.key, bucket);
+      bucket = { at: now, held: 0 };
+      this.buckets.set(key, bucket);
     }
     return bucket;
+  }
+
+  /** The soonest lapse of a permit holding a place in `key`'s bucket. */
+  private soonestLapse(key: string): number {
+    let soonest = Infinity;
+    for (const permit of this.permits.values()) {
+      if (permit.holds.includes(key)) soonest = Math.min(soonest, permit.lapsesAt);
+    }
+    return soonest;
   }
 
   private lapsePermits(now: number): void {

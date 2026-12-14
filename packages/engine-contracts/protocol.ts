@@ -1197,6 +1197,23 @@ export type WireLimitScopeShape = z.infer<typeof WireLimitScope>;
 /** A duration, a whole number and its unit: `500ms`, `10s`, `1m`, `1h`, `1d`. */
 export const WireLimitDuration = z.string().regex(/^[1-9][0-9]*(ms|s|m|h|d)$/, 'a duration: a whole number and ms, s, m, h or d');
 
+/** Why `burst` cannot size the bucket of a limit of `calls`, or undefined
+ *  when it can: a whole number, at least 1, beside `calls`, and leaving at
+ *  least one call of refill in a window (`burst` ≤ 95% of `calls` − 1). Every
+ *  reader and every limiter answers by this rule; it is reckoned in whole
+ *  numbers, so none disagrees at the edge. */
+export function burstRefusal(limit: { calls?: number; burst?: number }): string | undefined {
+  const { calls, burst } = limit;
+  if (burst === undefined) return undefined;
+  if (calls === undefined) return 'burst: goes with `calls` and `per`';
+  if (!Number.isSafeInteger(burst) || burst < 1) return `burst: expected a whole number above 0, got ${burst}`;
+  if (!Number.isSafeInteger(calls) || calls < 1) return `calls: expected a whole number above 0, got ${calls}`;
+  const most = (95n * BigInt(calls) - 100n) / 100n;
+  if (most < 1n) return `burst: a limit of 1 or 2 calls takes no burst, and this one has ${calls}`;
+  if (BigInt(burst) > most) return `burst: ${burst} is above ${most}, the most a limit of ${calls} calls takes (95% of calls, less one)`;
+  return undefined;
+}
+
 /** One limit the provider puts on calls, declared so the host's limiter
  *  slot can keep to it: at most `calls` per `per`, and at most `concurrent`
  *  at once, counted per `scope`. The declaration describes the provider, not
@@ -1207,12 +1224,17 @@ export const WireDeclaredLimit = z
     scope: WireLimitScope,
     calls: z.number().int().positive().optional(),
     per: WireLimitDuration.optional(),
+    /** How many calls may go at once: the token bucket's size. Absent, a
+     *  quarter of 95% of `calls` (`burstRefusal` says what it may be). */
+    burst: z.number().optional(),
     concurrent: z.number().int().positive().optional(),
   })
   .superRefine((limit, ctx) => {
     if ((limit.calls === undefined) !== (limit.per === undefined)) {
       ctx.addIssue({ code: 'custom', message: '`calls` and `per` go together' });
     }
+    const refusal = burstRefusal(limit);
+    if (refusal !== undefined) ctx.addIssue({ code: 'custom', message: refusal });
     if (limit.calls === undefined && limit.concurrent === undefined) {
       ctx.addIssue({ code: 'custom', message: 'a limit declares `calls` and `per`, or `concurrent`, or both' });
     }

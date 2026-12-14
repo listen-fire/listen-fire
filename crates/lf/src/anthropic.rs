@@ -40,7 +40,7 @@ const STREAM_CUT: &str = "the model stream ended before the reply's stop reason"
 /// `rateLimitQueue`): `@lf/anthropic`'s own declared limit, kept by the
 /// limiter slot. A request holds its place through its retries.
 const MAX_REQUESTS_IN_FLIGHT: u64 = 8;
-const LIMITS: &[DeclaredLimit] = &[DeclaredLimit { scope: Scope::Credential, calls: None, concurrent: Some(MAX_REQUESTS_IN_FLIGHT) }];
+const LIMITS: &[DeclaredLimit] = &[DeclaredLimit { scope: Scope::Credential, rate: None, concurrent: Some(MAX_REQUESTS_IN_FLIGHT) }];
 
 /// What the limiter knows a key by (`credentialId` in the TypeScript module):
 /// a hash, so neither the key nor any prefix of it reaches a throttle key.
@@ -691,7 +691,8 @@ pub mod tests {
 
     fn quick(url: String) -> Provider {
         let backoff = Backoff { attempts: 4, initial: Duration::ZERO, multiple: 4, rate_limit_wait: Duration::ZERO };
-        Provider { key: ProviderKey { api_key: "test-key".into(), base_url: Some(url) }, backoff, limiter: Arc::new(crate::limiter::MemoryLimiter::default()) }
+        // No random spread on a refusal, so a test reads the instant a throttle names.
+        Provider { key: ProviderKey { api_key: "test-key".into(), base_url: Some(url) }, backoff, limiter: Arc::new(crate::limiter::MemoryLimiter::with_random(|| 0.0)) }
     }
 
     fn options(effort: Option<&str>, model: &str) -> ChatOptions {

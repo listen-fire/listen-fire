@@ -148,7 +148,7 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::limiter::{Caller, DeclaredLimit, MemoryLimiter, Scope};
+    use crate::limiter::{Caller, DeclaredLimit, MemoryLimiter, Rate, Scope};
 
     const MODULE: &str = "@acme/crm";
 
@@ -173,23 +173,23 @@ mod tests {
 
     #[test]
     fn each_request_is_counted_against_the_declared_limits() {
-        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::default());
-        let limits = [DeclaredLimit { scope: Scope::Credential, calls: Some((2, 60_000)), concurrent: None }];
+        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
+        // 10 a minute: a bucket of 2.375, refilled 7.125 a minute.
+        let limits = [DeclaredLimit { scope: Scope::Credential, rate: Some(Rate { calls: 10, per_ms: 60_000, burst: None }), concurrent: None }];
         let (_ticket, bearer) = ticket_for(&limits, limiter);
         assert_eq!(outcome(&ask(&bearer, r#"{"op":"acquire"}"#)), "granted");
         assert_eq!(outcome(&ask(&bearer, r#"{"op":"acquire"}"#)), "granted");
         let refused = ask(&bearer, r#"{"op":"acquire"}"#);
         assert_eq!(outcome(&refused), "wait");
         let Some(Js::Num(wait)) = refused.1.get("retryAfterMs") else { panic!("{}", refused.1.to_json()) };
-        // The rolling window holds the third call until the first leaves it, a whole
-        // window after its grant; a token bucket would have answered after half of one.
-        assert!(wait.as_u64().is_some_and(|ms| ms > 30_000 && ms <= 60_000), "{wait}");
+        // The bucket holds two calls; the third waits for the 0.625 of a token it lacks: 5,263 ms.
+        assert!(wait.as_u64().is_some_and(|ms| ms > 5_000 && ms <= 5_264), "{wait}");
     }
 
     #[test]
     fn a_release_frees_a_concurrent_place_and_the_call_ending_frees_the_rest() {
         let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::default());
-        let limits = [DeclaredLimit { scope: Scope::Module, calls: None, concurrent: Some(1) }];
+        let limits = [DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(1) }];
         let (ticket, bearer) = ticket_for(&limits, limiter.clone());
         let granted = ask(&bearer, r#"{"op":"acquire"}"#);
         let permit = granted.1.get("permit").and_then(Js::as_str).unwrap().to_string();

@@ -56,7 +56,7 @@ describe('throttleAfter', () => {
   const caller = { module: '@acme/crm', credential: 'alice', team: 't' };
 
   it("closes the caller's key until the wait is over, and no other caller's", async () => {
-    const limiter = new MemoryLimiter();
+    const limiter = new MemoryLimiter({ random: () => 0 });
     const now = Date.now();
     await throttleAfter(limiter, caller, 7_000, now);
     const refused = await limiter.acquire(limitRequest(caller, []));
@@ -128,7 +128,7 @@ describe('budgetAfter', () => {
   const caller = { module: '@acme/crm', credential: 'alice', team: 't' };
 
   it('closes the key until the reset when the vendor reports none left', async () => {
-    const limiter = new MemoryLimiter();
+    const limiter = new MemoryLimiter({ random: () => 0 });
     const now = Date.now();
     await budgetAfter(limiter, caller, { remaining: 0, resetAt: now + 8_000 }, now);
     const refused = await limiter.acquire(limitRequest(caller, []));
@@ -138,7 +138,7 @@ describe('budgetAfter', () => {
   });
 
   it('changes nothing while the vendor reports budget left, none known, or a reset already past', async () => {
-    const limiter = new MemoryLimiter();
+    const limiter = new MemoryLimiter({ random: () => 0 });
     const now = Date.now();
     await budgetAfter(limiter, caller, { remaining: 3, resetAt: now + 8_000 }, now);
     await budgetAfter(limiter, caller, undefined, now);
