@@ -584,7 +584,7 @@ const LIVE: &str = "w.fire_key is null or exists (select 1 from run r where r.id
 /// The instant `ms` after `at`, as `iso` writes it.
 fn iso_after(at: &str, ms: i64) -> Result<String> {
     let at: jiff::Timestamp = at.parse().map_err(|e| StoreError::Invalid(format!("{at} is not an instant: {e}")))?;
-    Ok(crate::store::iso_at(at.as_millisecond().saturating_add(ms)))
+    crate::store::iso_in_range(at.as_millisecond().saturating_add(ms)).ok_or_else(|| StoreError::Invalid(format!("{ms} ms after {at} is past the year 9999")))
 }
 
 pub(crate) fn landing_of(text: Option<&str>) -> Result<Js> {
@@ -607,6 +607,15 @@ mod tests {
     use crate::store::{HeldJoin, HeldPark, HeldRace, Park, ParkKind, RunSettle, RunStart, SegmentCommit, iso};
     use crate::json::Obj;
     use crate::store_wire::int;
+
+    /// A module's `resendWindowSeconds` is any whole number: a window past what an instant holds
+    /// is refused, not a panic.
+    #[test]
+    fn a_window_past_what_an_instant_holds_is_refused() {
+        assert_eq!(iso_after("2026-10-21T12:00:00.000Z", 1_000).unwrap(), "2026-10-21T12:00:01.000Z");
+        assert!(iso_after("2026-10-21T12:00:00.000Z", i64::MAX).is_err());
+        assert!(iso_after("2026-10-21T12:00:00.000Z", 260_000_000_000_000).is_err());
+    }
 
     const CASES: &str = include_str!("../../../packages/engine-contracts/conformance/store-waits.json");
 

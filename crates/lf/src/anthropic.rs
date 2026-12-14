@@ -324,7 +324,7 @@ impl Provider {
                 return Err(error);
             }
             let wait = error.retry_after().unwrap_or(backoff.rate_limit_wait);
-            let until = crate::limiter::now_ms().saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
+            let until = crate::limiter::wait_ends(crate::limiter::now_ms(), u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
             self.limiter.throttle(&caller.throttle_key(), until).map_err(RequestError::Connection)?;
             rate_limits += 1;
         }

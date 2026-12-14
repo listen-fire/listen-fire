@@ -353,7 +353,7 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     };
     drop(counted);
     if let Some(after) = answered.retry_after_ms
-        && let Err(message) = limiter.throttle(&request.key, crate::limiter::now_ms().saturating_add(i64::try_from(after).unwrap_or(i64::MAX)))
+        && let Err(message) = limiter.throttle(&request.key, crate::limiter::wait_ends(crate::limiter::now_ms(), after))
     {
         eprintln!("listen-fire: the limiter did not take \"{name}\"'s throttle: {message}");
     }

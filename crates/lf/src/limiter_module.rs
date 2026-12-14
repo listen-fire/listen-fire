@@ -75,7 +75,8 @@ impl Limiter for ModuleLimiter {
     }
 
     fn throttle(&self, key: &str, until_ms: i64) -> Result<(), String> {
-        self.call("limiter.throttle", obj! { "key" => Js::str(key), "until" => Js::str(iso_at(until_ms)) }).map(|_| ())
+        let until = crate::store::iso_in_range(until_ms).ok_or_else(|| format!("{}: limiter.throttle: {until_ms} is not an instant within the years -9999 to 9999", self.client.label))?;
+        self.call("limiter.throttle", obj! { "key" => Js::str(key), "until" => Js::Str(until) }).map(|_| ())
     }
 }
 
@@ -171,16 +172,16 @@ fn grant_of(answer: &Js) -> Option<Grant> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::core::ProcessModule;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    /// A limiter module at a url: each request's method is recorded, and `answer` says what comes
-    /// back (`None` leaves the request unanswered for a while).
-    fn limiter_serving(answer: impl Fn(&str) -> Option<Result<Js, String>> + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+    /// A limiter module at a url: each request's method and params are recorded, and `answer` says
+    /// what comes back (`None` leaves the request unanswered for a while).
+    pub(crate) fn limiter_serving(answer: impl Fn(&str) -> Option<Result<Js, String>> + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<(String, Js)>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -211,7 +212,7 @@ mod tests {
                     let outcome = if method == "manifest" {
                         Some(Ok(crate::slot_server::manifest("acme_limits", "limiter", &["limiter.open", "limiter.acquire", "limiter.release", "limiter.throttle"])))
                     } else {
-                        recorded.lock().unwrap().push(method.clone());
+                        recorded.lock().unwrap().push((method.clone(), request.get("params").cloned().unwrap_or(Js::Null)));
                         answer(&method)
                     };
                     let envelope = match outcome {
@@ -230,7 +231,7 @@ mod tests {
         (url, asked)
     }
 
-    fn client_at(url: String, within: Duration) -> SlotClient {
+    pub(crate) fn client_at(url: String, within: Duration) -> SlotClient {
         let process = ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
         ModuleLimiter::limiting(SlotClient::start("limiter", "acme_limits", &process, &Default::default()).unwrap(), within)
     }
@@ -290,6 +291,16 @@ mod tests {
         assert!(limiter.acquire(&request).unwrap_err().contains("did not answer within"));
         assert!(limiter.throttle("k", 0).unwrap_err().contains("so it was not asked"));
         assert_eq!(limiter.release("p1"), Ok(()));
-        assert_eq!(*asked.lock().unwrap(), ["limiter.open", "limiter.acquire", "limiter.release"]);
+        assert_eq!(asked.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["limiter.open", "limiter.acquire", "limiter.release"]);
+    }
+
+    #[test]
+    fn a_throttle_past_what_an_instant_holds_is_refused_and_panics_nothing() {
+        let (url, asked) = limiter_serving(|_| Some(Ok(Js::Null)));
+        let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
+        for until in [i64::MAX, 253_402_300_800_000, i64::MIN] {
+            assert!(limiter.throttle("k", until).is_err(), "{until}");
+        }
+        assert!(asked.lock().unwrap().iter().all(|(method, _)| method != "limiter.throttle"), "nothing reached the module");
     }
 }

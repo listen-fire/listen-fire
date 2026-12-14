@@ -38,6 +38,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Fixed
 
+- **A wait a module names no longer stops listen-fire, and holds a caller for 120 seconds at most** (the limits door, and a module's `retryAfter`). Before, a module's `{ op: "throttle", retryAfterMs }` at the limits door took any number: about 2.5 × 10^14 or more stopped the worker when the limiter was a module (a panic), and less held every call as that credential, across the fleet, for up to thousands of years. Now the door refuses a `retryAfterMs` that is not a whole number from 1 as `bad_request`, and holds any wait a module or a vendor names for 120 seconds at most, as the module kit's `vendorWaitMs` already did. A module's `resendWindowSeconds` past the year 9999 now fails its call rather than the worker.
 - **A model reply whose stream is cut before its stop reason is no longer returned as a finished reply** (the built in Anthropic client and the models role module). Before, a connection that closed after the reply began and before its stop reason returned the text received so far, not marked truncated. Now the cut is a connection error: the request is retried, and a stream cut every time fails the call with `the model stream ended before the reply's stop reason`.
 
 ### Removed

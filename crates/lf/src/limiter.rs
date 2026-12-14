@@ -325,9 +325,17 @@ const BUDGET_FAMILIES: [(&str, &str); 4] = [
     ("x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens"),
 ];
 
-/// The ceiling on a reset, as `vendorWaitMs` clamps a wait: a hostile or
-/// absurd value cannot stall a caller for long.
-const MAX_RESET_MS: i64 = 120_000;
+/// The longest a wait named by a vendor or a module holds a key: the bound
+/// `vendorWaitMs` holds a wait to (module-runtime/vendor_wait.ts), so a
+/// hostile or absurd value can hold neither a caller nor its fleet for long.
+pub const MOST_WAIT_MS: i64 = 120_000;
+
+/// The instant a wait of `wait_ms`, named by a vendor or a module, ends from
+/// `now_ms`, a wait past `MOST_WAIT_MS` taken as that: every such wait enters
+/// listen-fire here.
+pub fn wait_ends(now_ms: i64, wait_ms: u64) -> i64 {
+    now_ms.saturating_add(i64::try_from(wait_ms).map_or(MOST_WAIT_MS, |ms| ms.min(MOST_WAIT_MS)))
+}
 
 /// OpenAI's reset form: a Go-style duration, `"1s"`, `"6m0s"`, `"20ms"`.
 fn go_duration_ms(text: &str) -> Option<f64> {
@@ -346,11 +354,12 @@ fn go_duration_ms(text: &str) -> Option<f64> {
 /// duration from now (OpenAI).
 fn reset_instant(value: &str, now_ms: i64) -> Option<i64> {
     let text = value.trim();
+    // A float cast to i64 saturates; the sum must too.
     if let Ok(seconds) = text.parse::<f64>() {
-        return (seconds.is_finite() && seconds >= 0.0).then(|| now_ms + (seconds * 1000.0).round() as i64);
+        return (seconds.is_finite() && seconds >= 0.0).then(|| now_ms.saturating_add((seconds * 1000.0).round() as i64));
     }
     if let Some(ms) = go_duration_ms(text) {
-        return Some(now_ms + ms.round() as i64);
+        return Some(now_ms.saturating_add(ms.round() as i64));
     }
     text.parse::<jiff::Timestamp>().ok().map(|at| at.as_millisecond())
 }
@@ -366,7 +375,7 @@ pub fn vendor_budget(header: &dyn Fn(&str) -> Option<String>, now_ms: i64) -> Op
         .iter()
         .filter_map(|(remaining, reset)| {
             let remaining = header(remaining)?.trim().parse::<u64>().ok()?;
-            let reset_at_ms = reset_instant(&header(reset)?, now_ms)?.min(now_ms + MAX_RESET_MS);
+            let reset_at_ms = wait_ends(now_ms, u64::try_from(reset_instant(&header(reset)?, now_ms)?.saturating_sub(now_ms)).unwrap_or(0));
             Some(VendorBudget { remaining, reset_at_ms })
         })
         .collect();
@@ -748,6 +757,18 @@ mod tests {
         assert_eq!(vendor_budget(&least, NOW), Some(VendorBudget { remaining: 9, reset_at_ms: NOW + 30_000 }));
         let far = headers(&[("anthropic-ratelimit-requests-remaining", "0"), ("anthropic-ratelimit-requests-reset", "2026-10-21T13:00:00Z")]);
         assert_eq!(vendor_budget(&far, NOW), Some(VendorBudget { remaining: 0, reset_at_ms: NOW + 120_000 }));
+        for absurd in ["1e300", "99999999999999999999h"] {
+            let pairs: &'static [(&str, &str)] = Box::leak(Box::new([("x-ratelimit-remaining-requests", "0"), ("x-ratelimit-reset-requests", absurd)]));
+            assert_eq!(vendor_budget(&headers(pairs), NOW), Some(VendorBudget { remaining: 0, reset_at_ms: NOW + 120_000 }), "{absurd}");
+        }
+    }
+
+    #[test]
+    fn a_wait_a_vendor_or_a_module_names_ends_within_120_s() {
+        assert_eq!(wait_ends(NOW, 5_000), NOW + 5_000);
+        assert_eq!(wait_ends(NOW, 120_001), NOW + 120_000);
+        assert_eq!(wait_ends(NOW, u64::MAX), NOW + 120_000);
+        assert_eq!(wait_ends(i64::MAX - 1, 5_000), i64::MAX);
     }
 
     #[test]

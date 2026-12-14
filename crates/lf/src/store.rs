@@ -732,10 +732,16 @@ pub fn iso(offset_ms: i64) -> String {
     iso_at(jiff::Timestamp::now().as_millisecond() + offset_ms)
 }
 
-/// The instant `at` (epoch milliseconds), as `iso` writes it.
+/// The instant `at` (epoch milliseconds), as `iso` writes it: for an instant listen-fire made
+/// itself. One a module or a movement named goes through `iso_in_range`.
 pub fn iso_at(at: i64) -> String {
-    let ts = jiff::Timestamp::from_millisecond(at).expect("an instant within range");
-    format!("{}.{:03}Z", ts.strftime("%Y-%m-%dT%H:%M:%S"), at.rem_euclid(1000))
+    iso_in_range(at).expect("an instant within range")
+}
+
+/// `iso_at`, or None for an instant outside the years an ISO 8601 instant holds (-9999 to 9999).
+pub fn iso_in_range(at: i64) -> Option<String> {
+    let ts = jiff::Timestamp::from_millisecond(at).ok()?;
+    Some(format!("{}.{:03}Z", ts.strftime("%Y-%m-%dT%H:%M:%S"), at.rem_euclid(1000)))
 }
 
 /// An instant a caller gave, as `iso` writes it: the state file orders and

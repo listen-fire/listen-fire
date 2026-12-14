@@ -1925,6 +1925,10 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   - `throttle` reports a provider's "too many requests" (HTTP 429) and its
     `Retry-After`. Every request counted as the same credential (or install)
     is held until then, the host's own calls included.
+  - `retryAfterMs` is a whole number of milliseconds from 1; anything else
+    is refused as `bad_request` (HTTP 400). A wait above 120 seconds is held
+    for 120 seconds, the bound `vendorWaitMs` holds a vendor's wait to, and
+    so is the `retryAfter` a module answers beside its result.
   - The ticket names the call to the host. The host counts under the
     module, install, credential and team it resolved for that call; the
     module sees no counter and no scope's value.
@@ -1957,7 +1961,8 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   read by name.
 - **Throttle.** An answer (on success or failure) may carry `retryAfter`, in
   seconds: the provider asked for quiet. The host sends no further call as
-  that credential (or install, without one) until then.
+  that credential (or install, without one) until then, for 120 seconds at
+  most.
 
   ```json
   { "ok": false, "error": { "code": "rate_limited", "message": "429", "retryable": true }, "retryAfter": 30 }

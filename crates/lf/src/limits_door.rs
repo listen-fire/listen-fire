@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::json::Js;
-use crate::limiter::{Acquire, Grant, Limiter, now_ms};
+use crate::limiter::{Acquire, Grant, Limiter, now_ms, wait_ends};
 use crate::obj;
 
 /// The door's last path segment: `{host}/api/public/adapter/{module}/limits`.
@@ -133,10 +133,11 @@ pub fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
             }
         }
         Some("throttle") => {
-            let Some(after) = body.get("retryAfterMs").and_then(|n| if let Js::Num(n) = n { n.as_u64() } else { None }) else {
-                return bad("throttle: expected `retryAfterMs`, a whole number of milliseconds");
+            // Above 120 s is taken as 120 s (`wait_ends`), as the module kit's `vendorWaitMs` takes it.
+            let Some(after) = body.get("retryAfterMs").and_then(|n| if let Js::Num(n) = n { n.as_u64().filter(|ms| *ms >= 1) } else { None }) else {
+                return bad("throttle: expected `retryAfterMs`, a whole number of milliseconds from 1");
             };
-            match limiter.throttle(&request.key, now_ms().saturating_add(i64::try_from(after).unwrap_or(i64::MAX))) {
+            match limiter.throttle(&request.key, wait_ends(now_ms(), after)) {
                 Ok(()) => (200, Js::Obj(obj! {})),
                 Err(message) => failed(message),
             }
@@ -212,6 +213,38 @@ mod tests {
         assert_eq!(outcome(&ask(&bearer, r#"{"op":"acquire"}"#)), "wait");
         // listen-fire's own calls as the same credential are held by it too.
         assert!(matches!(limiter.acquire(&caller().request(&[])).unwrap(), Grant::Refused { .. }));
+    }
+
+    /// How long the last throttle a module limiter was sent holds, from `from`.
+    fn held_from(asked: &std::sync::Mutex<Vec<(String, Js)>>, from: i64) -> i64 {
+        let asked = asked.lock().unwrap();
+        let (_, params) = asked.iter().rev().find(|(method, _)| method == "limiter.throttle").expect("a throttle reached the module");
+        crate::units::ms_of(params.get("until").and_then(Js::as_str).unwrap()).unwrap() - from
+    }
+
+    /// The attack's sequence (LIMITER-ATTACK.md, findings 1 and 3): a module names a wait past what
+    /// an instant holds, then one of thousands of years. A panic here fails the test, as it would
+    /// stop a release build.
+    #[test]
+    fn a_wait_a_module_names_is_held_to_120_s_with_a_module_as_limiter_and_panics_nothing() {
+        use crate::limiter_module::{ModuleLimiter, tests::{client_at, limiter_serving}};
+        let (url, asked) = limiter_serving(|_| Some(Ok(Js::Null)));
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, std::time::Duration::from_secs(5))));
+        let (_ticket, bearer) = ticket_for(&[], limiter);
+        for wait in ["1000000000000000", "200000000000000", "120001"] {
+            let from = now_ms();
+            let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{wait}}}"#));
+            assert_eq!(answer.0, 200, "{wait}: {}", answer.1.to_json());
+            let held = held_from(&asked, from);
+            assert!((120_000..=120_000 + (now_ms() - from)).contains(&held), "{wait} held {held} ms");
+        }
+        let from = now_ms();
+        assert_eq!(ask(&bearer, r#"{"op":"throttle","retryAfterMs":1}"#).0, 200);
+        assert!(held_from(&asked, from) <= 1 + (now_ms() - from), "a wait within the bound is kept as named");
+        for refused in ["0", "-5", "1.5", "1e300", "\"5\"", "null"] {
+            let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{refused}}}"#));
+            assert_eq!((answer.0, answer.1.get("error").and_then(Js::as_str)), (400, Some("bad_request")), "{refused}");
+        }
     }
 
     #[test]
