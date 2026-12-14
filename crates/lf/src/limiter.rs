@@ -794,6 +794,12 @@ mod tests {
         assert_eq!(vendor_budget(&least, NOW), Some(VendorBudget { remaining: 9, reset_at_ms: NOW + 30_000 }));
         let far = headers(&[("anthropic-ratelimit-requests-remaining", "0"), ("anthropic-ratelimit-requests-reset", "2026-10-21T13:00:00Z")]);
         assert_eq!(vendor_budget(&far, NOW), Some(VendorBudget { remaining: 0, reset_at_ms: NOW + 120_000 }));
+    }
+
+    /// The clamp to 120 s held before ruling A; what this guards is the sum before it, which
+    /// overflowed (a panic, and an abort in the release profile) on a reset past what an i64 holds.
+    #[test]
+    fn a_reset_past_what_an_instant_holds_overflows_nothing_and_ends_within_120_s() {
         for absurd in ["1e300", "99999999999999999999h"] {
             let pairs: &'static [(&str, &str)] = Box::leak(Box::new([("x-ratelimit-remaining-requests", "0"), ("x-ratelimit-reset-requests", absurd)]));
             assert_eq!(vendor_budget(&headers(pairs), NOW), Some(VendorBudget { remaining: 0, reset_at_ms: NOW + 120_000 }), "{absurd}");
