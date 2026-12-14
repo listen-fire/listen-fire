@@ -536,21 +536,15 @@ async function createReference(
   return created ? { id: created.id } : null;
 }
 
-/** Coerce a pre-resolved value into the Affinity field-value API shape, per
- *  the field's value_type. Lifted from the v3 `resolveFieldValue`. */
+/** Coerce a value into the Affinity field-value API shape, per the field's
+ *  value_type. A Person or Organization valued field is not here: its record
+ *  is found when the values are checked (`findReference`). */
 export async function resolveFieldValue(
   operations: AffinityOperations,
-  fieldDef: { name?: string; value_type: number; dropdown_options?: { id: number; text: string }[] | null },
+  fieldDef: { value_type: number; dropdown_options?: { id: number; text: string }[] | null },
   value: unknown,
 ): Promise<unknown> {
-  if (isReferenceValueType(fieldDef.value_type)) {
-    const found = await findReference(operations, {
-      fieldDef,
-      value,
-      label: fieldDef.name ? `the field "${fieldDef.name}"` : 'the field',
-    });
-    return (found ?? (await createReference(operations, { fieldDef, value })))?.id ?? null;
-  } else if (fieldDef.value_type === valueType.LOCATION) {
+  if (fieldDef.value_type === valueType.LOCATION) {
     return locationOf(value);
   } else if (fieldDef.value_type === valueType.RANKED_DROPDOWN) {
     const option = fieldDef.dropdown_options?.find((opt) => opt.text === String(value));

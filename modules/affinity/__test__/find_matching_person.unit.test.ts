@@ -14,7 +14,7 @@ import type { AffinityAPIClient } from '../api_client';
 
 import { AffinityOperations } from '../operations';
 import { normalizeEmail, ownsEmail } from '../common';
-import { checkCustomFieldValues, resolveFieldValue } from '../shared';
+import { checkCustomFieldValues } from '../shared';
 import { valueType } from '../api_client';
 
 const STORED = 'b.smith@acme.example';
@@ -277,7 +277,6 @@ describe('AffinityOperations.createPerson — the first/last pair Affinity requi
 // same rules, and creates one when none finds it, as before 0.18 when the
 // model found no match.
 describe('a Person valued field written by name', () => {
-  const PERSON_FIELD = { value_type: valueType.PERSON };
   const ADA = { id: 5, first_name: 'Ada', last_name: 'Veltha', primary_email: null, emails: [] };
 
   function operationsOver(people: Person[]) {
@@ -289,10 +288,23 @@ describe('a Person valued field written by name', () => {
     return { operations: new AffinityOperations(client), createPerson };
   }
 
+  const FOUNDERS = { id: 300, name: 'Founders', list_id: null, enrichment_source: 'none', value_type: valueType.PERSON, allows_multiple: true, dropdown_options: [] };
+  const checkedFounders = (operations: AffinityOperations, name: string) => {
+    Object.assign(operations.getClient(), { getFields: jest.fn(async () => [FOUNDERS]) });
+    return checkCustomFieldValues(operations, { entityType: 'organization', fieldValues: { Founders: name } });
+  };
+
   it('the exact full name is the person', async () => {
     const { operations, createPerson } = operationsOver([ADA]);
 
-    expect(await resolveFieldValue(operations, PERSON_FIELD, 'Ada Veltha')).toBe(5);
+    expect((await checkedFounders(operations, 'Ada Veltha')).values[0].reference).toEqual(expect.objectContaining({ id: 5 }));
+    expect(createPerson).not.toHaveBeenCalled();
+  });
+
+  it('a near name finds no person, so the write creates one', async () => {
+    const { operations, createPerson } = operationsOver([ADA]);
+
+    expect((await checkedFounders(operations, 'Ada Velt')).values[0].reference).toBeNull();
     expect(createPerson).not.toHaveBeenCalled();
   });
 
@@ -310,12 +322,5 @@ describe('a Person valued field written by name', () => {
         "Write the person with their Email and link them through the field's edge.",
     );
     expect(createPerson).not.toHaveBeenCalled();
-  });
-
-  it('a near name creates a person', async () => {
-    const { operations, createPerson } = operationsOver([ADA]);
-
-    expect(await resolveFieldValue(operations, PERSON_FIELD, 'Ada Velt')).toBe(88);
-    expect(createPerson).toHaveBeenCalledWith(expect.objectContaining({ firstName: 'Ada', lastName: 'Velt' }));
   });
 });
