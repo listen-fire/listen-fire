@@ -11,7 +11,18 @@ import { componentRole } from '../../../component/role_entry';
 
 const manifest: WireSlotManifestShape = { protocolVersion: 2, name: 'models-echo', kind: 'core', slot: 'models', methods: ['models.call'] };
 
+// The ways an answer can go wrong inside the module, for the tests of the
+// entry that must turn each into an answer.
+async function misbehaving(how: string): Promise<unknown> {
+  if (how === 'throw') throw new Error('the module threw');
+  if (how === 'reject') return Promise.reject(new Error('the module rejected'));
+  if (how === 'bigint') return { count: 10n };
+  if (how === 'scalar') return 7;
+  throw new SlotRefusal('bad_misbehaving', `no way "${how}"`);
+}
+
 const answer: SlotAnswer = async (method, params) => {
+  if (method === 'probe.misbehave') return misbehaving(String(params.how));
   if (method !== 'models.call') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
   const url = params.fetch;
   if (typeof url === 'string') return { fetched: await (await fetch(url)).text() };

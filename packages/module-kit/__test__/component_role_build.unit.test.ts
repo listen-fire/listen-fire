@@ -1,10 +1,10 @@
 // The kit's build picks the world from the role a module fills (`lf.role`) when
 // it names one, else from what it keeps (`lf.capabilities`). A module that
 // fills the models or the judge role is built against that role's world:
-// it exports the role's interface and imports what an adapter is lent.
+// it exports the role's interface and imports what an adapter is lent (the
+// module runtime's `role` test reads the built components' exports and imports).
 
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -41,14 +41,4 @@ test('a role the kit does not build fails the build and names the roles it build
 
 test('a role module keeps no state', async () => {
   expect(await worldOf({ role: 'models', capabilities: ['state'] })).toEqual({ error: 'lf.role "models" and lf.capabilities cannot be declared together: a module that fills a role keeps no state' });
-});
-
-test('a component built for the models role exports the models interface and no adapter', async () => {
-  const { stdout } = await run(process.execPath, [path.join(__dirname, 'fixtures/models-echo/build.mjs')]);
-  const bytes = readFileSync(stdout.trim()).toString('latin1');
-  expect(bytes).toContain('lf:module/models@0.1.0');
-  expect(bytes).toContain('lf:module/host@0.1.0');
-  expect(bytes).not.toContain('lf:module/adapter@0.1.0');
-  expect(bytes).not.toContain('lf:module/call-scope@0.1.0');
-  expect(bytes).not.toContain('lf:module/net@0.1.0');
 });

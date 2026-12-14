@@ -1,3 +1,5 @@
 # Built by build.mjs, which the tests run first.
 models-echo.wasm
 models-echo.wasm.*
+judge-echo.wasm
+judge-echo.wasm.*

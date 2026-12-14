@@ -17,6 +17,14 @@ export async function buildModelsEcho() {
   return modelsEchoWasm;
 }
 
+export const judgeEchoWasm = path.join(here, 'judge-echo.wasm');
+
+// The same module built for the judge role.
+export async function buildJudgeEcho() {
+  await buildComponent({ entry: path.join(here, 'judge_component.ts'), out: judgeEchoWasm, role: 'judge' });
+  return judgeEchoWasm;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  console.log(await buildModelsEcho());
+  console.log(await (process.argv[2] === 'judge' ? buildJudgeEcho() : buildModelsEcho()));
 }

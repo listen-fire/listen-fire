@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use listeners::{Listener, Serves, client_tls, connects, on_listen_fires_runtime};
 use module_component::{
-    Address, Capabilities, ComponentError, ComponentModule, Connecting, Connects, Contract, LENDS_ONLY_TO_A_ROLE, Loading, Reaches, Within, capabilities_of, exports_of,
+    Address, Capabilities, ComponentError, ComponentModule, Connecting, Connects, Contract, LENDS_ONLY_TO_A_ROLE, Loading, Reaches, Within, capabilities_of, exports_of, imports_of,
 };
 
 const LIMITER: &str = "lf:module/limiter@0.1.0";
@@ -419,19 +419,29 @@ fn a_module_dropped_with_a_call_queued_starts_no_instance() {
 
 const MODELS: &str = "lf:module/models@0.1.0";
 
-/// The models-echo fixture, built once per test binary with module-kit's tools.
-fn models_echo() -> Vec<u8> {
-    static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    let path = BUILT.get_or_init(|| {
+/// A fixture of module-kit, built once per test binary with its tools (`judge` builds it for the judge role).
+fn kit_fixture(role: &'static str, built: &'static OnceLock<PathBuf>) -> Vec<u8> {
+    let path = built.get_or_init(|| {
         let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/__test__/fixtures/models-echo/build.mjs");
         let output = Command::new("node")
             .arg(&script)
+            .arg(role)
             .output()
             .unwrap_or_else(|e| panic!("running `node {}` (needs Node and `pnpm install`): {e}", script.display()));
         assert!(output.status.success(), "`node {}` failed:\n{}", script.display(), String::from_utf8_lossy(&output.stderr));
         PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
     });
     std::fs::read(path).unwrap()
+}
+
+fn models_echo() -> Vec<u8> {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    kit_fixture("models", &BUILT)
+}
+
+fn judge_echo() -> Vec<u8> {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    kit_fixture("judge", &BUILT)
 }
 
 /// The slot protocol's envelope, whose version is the text "2" (the probe's
@@ -510,5 +520,92 @@ fn a_role_module_logs_through_the_host() {
         ask_slot(&module, "models.call", r#"{"prompt":"hi"}"#).await.unwrap();
         let lines = module.take_logs();
         assert!(lines.iter().any(|line| line.level == "info" && line.message == "models-echo answers hi"), "{lines:?}");
+    });
+}
+
+/// What an adapter is lent, and so all a role module built by the kit imports.
+const LENT_TO_A_KIT_MODULE: [&str; 24] = [
+    "lf:module/host@0.1.0",
+    "wasi:cli/environment@0.2.12",
+    "wasi:cli/exit@0.2.12",
+    "wasi:cli/stderr@0.2.12",
+    "wasi:cli/stdin@0.2.12",
+    "wasi:cli/stdout@0.2.12",
+    "wasi:cli/terminal-input@0.2.12",
+    "wasi:cli/terminal-output@0.2.12",
+    "wasi:cli/terminal-stderr@0.2.12",
+    "wasi:cli/terminal-stdin@0.2.12",
+    "wasi:cli/terminal-stdout@0.2.12",
+    "wasi:clocks/monotonic-clock@0.2.12",
+    "wasi:clocks/monotonic-clock@0.3.0",
+    "wasi:clocks/types@0.3.0",
+    "wasi:clocks/wall-clock@0.2.12",
+    "wasi:filesystem/preopens@0.2.12",
+    "wasi:filesystem/types@0.2.12",
+    "wasi:http/client@0.3.0",
+    "wasi:http/types@0.3.0",
+    "wasi:io/error@0.2.12",
+    "wasi:io/poll@0.2.12",
+    "wasi:io/streams@0.2.12",
+    "wasi:random/insecure-seed@0.2.12",
+    "wasi:random/random@0.3.0",
+];
+
+#[test]
+fn a_role_component_imports_what_an_adapter_is_lent_and_nothing_else() {
+    for bytes in [models_echo(), judge_echo()] {
+        let mut imports = imports_of(&bytes, None).unwrap();
+        imports.sort();
+        assert_eq!(imports, LENT_TO_A_KIT_MODULE.to_vec());
+    }
+}
+
+#[test]
+fn a_typescript_module_fills_the_judge_role() {
+    const JUDGE: &str = "lf:module/judge@0.1.0";
+    assert!(exports_of(&judge_echo(), None).unwrap().contains(&JUDGE.to_string()));
+    assert!(!exports_of(&judge_echo(), None).unwrap().contains(&MODELS.to_string()));
+    on_listen_fires_runtime(async {
+        let module = ComponentModule::load_bytes(&judge_echo(), Loading { contract: Contract::Role { export: JUDGE.to_owned() }, ..Loading::new(Reaches::default()) }).unwrap();
+        let answer = ask_slot(&module, "models.call", r#"{"prompt":"hi"}"#).await.unwrap();
+        assert_eq!(answer, r#"{"ok":true,"result":{"text":"echo: hi"}}"#);
+    });
+}
+
+fn refusal_of(answer: &str) -> (String, String) {
+    assert!(answer.starts_with(r#"{"ok":false,"error":{"code":""#), "{answer}");
+    let code = answer.split(r#""code":""#).nth(1).and_then(|rest| rest.split('"').next()).unwrap().to_owned();
+    let message = answer.split(r#""message":""#).nth(1).and_then(|rest| rest.split('"').next()).unwrap().to_owned();
+    (code, message)
+}
+
+#[test]
+fn an_answer_that_goes_wrong_inside_the_module_comes_back_as_an_answer_and_the_instance_carries_on() {
+    on_listen_fires_runtime(async {
+        let module = models(Reaches::default());
+        for (how, message) in [
+            ("throw", "the module threw"),
+            ("reject", "the module rejected"),
+            ("bigint", ""),
+            ("scalar", "the answer is not an object"),
+        ] {
+            let answer = ask_slot(&module, "probe.misbehave", &format!(r#"{{"how":"{how}"}}"#)).await.unwrap();
+            let (code, said) = refusal_of(&answer);
+            assert_eq!(code, "module_error", "{how}: {answer}");
+            // The engine words a BigInt's refusal; only that it is said matters.
+            assert!(if message.is_empty() { !said.is_empty() } else { said == message }, "{how}: {answer}");
+            assert_eq!(ask_slot(&module, "models.call", r#"{"prompt":"next"}"#).await.unwrap(), r#"{"ok":true,"result":{"text":"echo: next"}}"#, "after {how}");
+        }
+    });
+}
+
+#[test]
+fn a_request_that_is_not_json_is_answered_with_fixed_text_that_quotes_none_of_it() {
+    on_listen_fires_runtime(async {
+        let module = models(Reaches::default());
+        let broken = r#"{"protocolVersion":"2","method":"models.call","params":{},"settings":{"apiKey":"sk-made-up-key-7731""#;
+        let answer = String::from_utf8(module.call_role(broken.as_bytes()).await.unwrap()).unwrap();
+        assert_eq!(refusal_of(&answer), ("bad_request".to_owned(), "the request is not JSON".to_owned()));
+        assert!(!answer.contains("sk-made-up") && !answer.contains("7731") && !answer.contains("apiKey"), "{answer}");
     });
 }

@@ -286,6 +286,13 @@ pub fn exports_of(bytes: &[u8], cache_dir: Option<&Path>) -> Result<Vec<String>,
     Ok(component.component_type().exports(&engine).map(|(name, _)| name.to_owned()).collect())
 }
 
+/// Every interface the component imports, by its whole name.
+pub fn imports_of(bytes: &[u8], cache_dir: Option<&Path>) -> Result<Vec<String>, ComponentError> {
+    let engine = engine(cache_dir)?;
+    let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load("compiling the component", e))?;
+    Ok(component.component_type().imports(&engine).map(|(name, _)| name.to_owned()).collect())
+}
+
 /// The engine for components compiled into `cache_dir` (or none), its epoch
 /// ticked by one thread; one per directory for the whole program.
 fn engine(cache_dir: Option<&Path>) -> Result<Engine, ComponentError> {
