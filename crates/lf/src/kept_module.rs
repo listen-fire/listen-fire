@@ -276,6 +276,9 @@ pub fn kept_on_this_thread() -> Vec<KeptSlot> {
 }
 
 #[cfg(test)]
+mod postgres;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
