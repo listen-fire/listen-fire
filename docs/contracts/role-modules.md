@@ -112,12 +112,15 @@ listen-fire compiles the module once, on a thread of its own, and keeps it for t
 - **`listen-fire connect limiter=@lf/postgres`** starts it, opens it once and drops it when the command ends.
 - **It is unloaded** when the process replaces the limiter, and when the process ends. Unloading closes every connection it holds.
 - **`listen-fire check` loads it and asks its manifest.** It opens no connection.
-- **A trap or a spin** (an endless loop, stopped at the time limit) fails every call in flight on the instance. The call that waited on it fails with the module's error text, and the next call starts a fresh instance.
+- **A trap or a spin** (an endless loop, stopped at the time limit) fails the call being served and any call sent to the instance while it ran. The call that waited on it fails with the module's error text, and the next call starts a fresh instance.
 - **A call past 30 seconds** fails as timed out, the instance carries on, and every connection the instance holds is closed ([when listen-fire closes a connection](lent-connection.md#when-listen-fire-closes-a-connection)).
-- **A call is sent one at a time.** listen-fire sends every limiter call of a process through one thread, which waits for the answer before it sends the next. A loaded copy of a role module never has two calls in flight, apart from the manifest, which may be read beside one.
+- **A call is sent one at a time.** listen-fire sends every limiter call of a process through one thread, which waits for the answer before it sends the next. Apart from the manifest, which may be read beside a call, and a call that passed its time limit (below), a loaded copy of a role module is served one call at a time.
   - One slow call holds up every other limiter call in that process until it ends, because each acquire, release and throttle waits its turn. A statement of `limiter=@lf/postgres` ends at 10 seconds, its wait for a row at 500 ms, and listen-fire ends any call at 30 seconds.
   - Another process has its own copy and its own connection, and is not held up.
-  - A module that is sent a second call while one is in flight may refuse it. `limiter=@lf/postgres` answers at once, without waiting, with a `module_error` that may be tried again: `limiter=@lf/postgres serves one call at a time, and another call is in flight`. listen-fire never sends one.
+  - A module that is sent a second call while it is serving one may refuse it. `limiter=@lf/postgres` answers at once, without waiting, with a `module_error` that may be tried again: `limiter=@lf/postgres serves one call at a time, and another call is in flight`. listen-fire sends one only after a call has passed its time limit.
+  - **After 30 seconds** listen-fire answers the caller of the slow call and goes on, while the dropped call still runs to its end inside the loaded copy.
+  - **The next call can meet that answer.** If the dropped call has not ended, the next call is sent while it is still served, and `limiter=@lf/postgres` answers it with the `module_error` above.
+  - **Its caller sees a fault it may try again**, and a retry after the dropped call has ended is served.
 
 ## Refusals of listen-fire
 

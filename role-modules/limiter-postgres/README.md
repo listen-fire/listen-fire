@@ -39,7 +39,7 @@ The statements are in `sql/`, as a trial ran them against Postgres 16, with the 
 
 | In the URL | On the wire | The server's certificate | Beside the Node limiter |
 |---|---|---|---|
-| no `sslmode` | TLS when the server offers it, plain text when it does not | checked in full when TLS is used | differs: Node used plain text |
+| no `sslmode` | read as `sslmode=verify-full`: TLS; a server that does not offer it is refused | checked in full | differs: Node used plain text |
 | `sslmode=disable` | plain text | | same |
 | `sslmode=prefer` | TLS; a server that does not offer it is refused | checked in full | same |
 | `sslmode=require` | TLS; a server that does not offer it is refused | checked in full | same |
@@ -49,6 +49,8 @@ The statements are in `sql/`, as a trial ran them against Postgres 16, with the 
 | `sslmode=allow` | nothing: refused as `no-verify` is | | differs: Node used TLS, checked in full |
 | any other `sslmode` value | nothing: refused as `no-verify` is | | differs: Node used TLS, checked in full |
 | `ssl=true` | nothing: the settings are refused, the refusal naming the option `ssl` | | differs: Node used TLS, checked in full |
+
+Only `sslmode=disable`, written out, sends plain text: a password is never sent in plain text unless the URL says so. A database without TLS needs `?sslmode=disable`.
 
 A URL that gives `sslmode` twice takes the last, as the Node limiter's parser did.
 
