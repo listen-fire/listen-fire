@@ -8,6 +8,8 @@
 //! built (`node role-modules/limiter-postgres/build.mjs`). Without the URL it says it is skipped past the
 //! test harness's capture; with the URL and no module it fails. psql holds a row, reads
 //! `pg_stat_activity`, and cancels or ends the module's session.
+//! Run them one at a time (`-- --test-threads=1`): each counts the sessions of the module by their
+//! application name, which every test's module shares.
 
 use std::io::Write;
 use std::process::{Child, Command, Stdio};

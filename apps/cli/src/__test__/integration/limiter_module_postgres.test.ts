@@ -182,7 +182,9 @@ function container(): string {
   const { hostname, port } = new URL(URL_GIVEN);
   const published = spawnSync('docker', ['port', CONTAINER, '5432/tcp'], { encoding: 'utf8' });
   const addresses = published.status === 0 ? published.stdout.split('\n').filter((line) => line !== '') : [];
-  if (!addresses.includes(`${hostname}:${port}`)) {
+  // Docker publishes on every interface unless told one; the port still names this container alone.
+  const names = hostname === 'localhost' ? ['localhost', '127.0.0.1'] : [hostname];
+  if (!names.some((name) => [`${name}:${port}`, `0.0.0.0:${port}`, `[::]:${port}`].some((address) => addresses.includes(address)))) {
     throw new Error(`the container ${CONTAINER} does not publish ${hostname}:${port}, the address LF_TEST_POSTGRES_URL names (it publishes ${addresses.join(', ') || 'nothing'}); refused`);
   }
   return CONTAINER;
@@ -787,6 +789,7 @@ test('connect with a url that has no sslmode is refused by a server without TLS,
 const TLS_URL = process.env.LF_TEST_POSTGRES_TLS_URL;
 const TLS_ROOTS = process.env.LF_TEST_POSTGRES_TLS_ROOTS;
 const NO_TLS = TLS_URL === undefined || TLS_ROOTS === undefined ? 'LF_TEST_POSTGRES_TLS_URL and LF_TEST_POSTGRES_TLS_ROOTS are not set' : undefined;
+if (NO_TLS !== undefined) console.log(`skipped, the TLS case: ${NO_TLS}`);
 
 test("over TLS with sslmode=verify-full and lf_tls_roots: the contract's first case passes, and the module's connections use TLS", { skip: NO_TLS, timeout: 60_000 }, async () => {
   assert.ok(TLS_URL !== undefined && TLS_ROOTS !== undefined);
