@@ -269,7 +269,11 @@ pub fn start_timeout_of(seconds: f64, from: &str) -> Result<Duration, String> {
     if !(seconds.is_finite() && seconds > 0.0) {
         return Err(format!("{from}: a positive number of seconds, e.g. 30"));
     }
-    Ok(Duration::from_secs_f64(seconds))
+    // A wait is added to the clock's now, which fails for a time far smaller than a Duration holds.
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|wait| std::time::Instant::now().checked_add(*wait).is_some())
+        .ok_or_else(|| format!("{from}: too many seconds to wait for, e.g. 30"))
 }
 
 /// The language an `engine:` pin asks for: the pin itself when this listen-fire reads
@@ -450,6 +454,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// A huge number of seconds once reached `Duration::from_secs_f64`, which panics past what a Duration holds.
+    #[test]
+    fn a_timeout_setting_is_refused_by_name_or_accepted_as_a_time_that_can_be_waited_for_and_never_panics() {
+        for seconds in [f64::MAX, 1.0e19, 1.8446744073709552e19, 1.0e300] {
+            let refused = start_timeout_of(seconds, "lf.yaml: startTimeout").unwrap_err();
+            assert!(refused.starts_with("lf.yaml: startTimeout:"), "{seconds}: {refused}");
+        }
+        for seconds in [30.0, 1.0e9, 3.0e8, 1.0e12, 1.0e15] {
+            let waited = start_timeout_of(seconds, "lf.yaml: startTimeout").unwrap();
+            assert!(std::time::Instant::now().checked_add(waited).is_some(), "{seconds} s is accepted, so it can be added to the clock");
+        }
+    }
 
     #[test]
     fn the_module_lf_yaml_names_for_a_slot_is_read_without_loading_the_project() {

@@ -130,6 +130,19 @@ async fn acquiring(acquiring: Acquiring) {
 /// The door's answer to `body`, presented with `bearer` at the door of
 /// `module` (the path's, decoded): its status and JSON.
 pub async fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) {
+    answering(Asked { module, bearer, body }, &|line| eprintln!("{line}")).await
+}
+
+/// A request at the door.
+struct Asked<'a> {
+    module: &'a str,
+    bearer: Option<&'a str>,
+    body: &'a Js,
+}
+
+/// `answer`, with the lines the host logs handed to `log`.
+async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js) {
+    let Asked { module, bearer, body } = asked;
     let bad = |message: &str| refused(400, "bad_request", format!("{message} (a limits door request is {{ op: acquire }}, {{ op: release, permit }} or {{ op: throttle, retryAfterMs }})"));
     let Some(ticket) = bearer.and_then(|b| b.strip_prefix("Bearer ")) else {
         return refused(401, "unauthorized", "the door takes the call's ticket as its bearer".into());
@@ -162,7 +175,10 @@ pub async fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) 
             }
             match limiter.release_awaited(permit).await {
                 Ok(()) => (200, Js::Obj(obj! {})),
-                Err(error) => failed(error.to_string()),
+                Err(error) => {
+                    log(format!("listen-fire: the limiter did not release a permit \"{module}\" released at the limits door: {error}"));
+                    failed(error.to_string())
+                }
             }
         }
         Some("throttle") => {
@@ -172,7 +188,10 @@ pub async fn answer(module: &str, bearer: Option<&str>, body: &Js) -> (u16, Js) 
             };
             match limiter.throttle_awaited(&request.key, wait_ends(now_ms(), after)).await {
                 Ok(()) => (200, Js::Obj(obj! {})),
-                Err(error) => failed(error.to_string()),
+                Err(error) => {
+                    log(format!("listen-fire: the limiter did not take a throttle \"{module}\" sent at the limits door: {error}"));
+                    failed(error.to_string())
+                }
             }
         }
         _ => bad("expected `op`"),
@@ -310,6 +329,41 @@ mod tests {
         let asked = asked.lock().unwrap();
         let released = asked.iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p-gone"));
         assert!(released, "the permit was released while its ticket is still open: {asked:?}");
+    }
+
+    /// A limiter whose release and throttle fail as a limiter that was silent a moment ago fails them.
+    struct NotAsked;
+
+    const NOT_ASKED: &str = "did not answer within 30s a moment ago, so it was not asked";
+
+    impl Limiter for NotAsked {
+        fn acquire(&self, _: &Acquire) -> Result<Grant, crate::limiter::LimiterError> {
+            Ok(Grant::Granted { permit: "p-1".into() })
+        }
+        fn release(&self, _: &str) -> Result<(), crate::limiter::LimiterError> {
+            Err(crate::limiter::LimiterError::Failed(NOT_ASKED.into()))
+        }
+        fn throttle(&self, _: &str, _: i64) -> Result<(), crate::limiter::LimiterError> {
+            Err(crate::limiter::LimiterError::Failed(NOT_ASKED.into()))
+        }
+    }
+
+    /// docs/contracts/role-modules.md: a release or a throttle not sent is logged by listen-fire.
+    #[test]
+    fn a_release_or_throttle_the_limiter_was_not_asked_to_take_is_answered_502_and_logged() {
+        let (_ticket, bearer) = ticket_for(&[], Arc::new(NotAsked));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let logged = Mutex::new(Vec::<String>::new());
+        let log = |line: String| logged.lock().unwrap().push(line);
+        let at_the_door = |body: &str| runtime.block_on(answering(Asked { module: MODULE, bearer: Some(&bearer), body: &Js::parse(body.as_bytes()).unwrap() }, &log));
+        let granted = at_the_door(r#"{"op":"acquire"}"#);
+        let permit = granted.1.get("permit").and_then(Js::as_str).unwrap().to_string();
+        assert_eq!(at_the_door(&format!(r#"{{"op":"release","permit":"{permit}"}}"#)).0, 502);
+        assert_eq!(at_the_door(r#"{"op":"throttle","retryAfterMs":5000}"#).0, 502);
+        let logged = logged.lock().unwrap();
+        assert_eq!(logged.len(), 2, "{logged:?}");
+        assert!(logged[0].starts_with("listen-fire: the limiter did not release a permit") && logged[0].contains(MODULE) && logged[0].ends_with(NOT_ASKED), "{}", logged[0]);
+        assert!(logged[1].starts_with("listen-fire: the limiter did not take a throttle") && logged[1].contains(MODULE) && logged[1].ends_with(NOT_ASKED), "{}", logged[1]);
     }
 
     /// `body` posted to the door on `port` over HTTP: the answer's status, or 0 for none.

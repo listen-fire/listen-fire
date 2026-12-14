@@ -314,7 +314,7 @@ pub fn same_secret(presented: &str, expected: &str) -> bool {
 /// Whether Slack's request timestamp (whole seconds since the epoch) is
 /// within the replay window of `now`.
 fn slack_timestamp_is_fresh(timestamp: &str, now: i64) -> bool {
-    timestamp.trim().parse::<i64>().is_ok_and(|sent| (now - sent).abs() <= SLACK_REPLAY_WINDOW_SECS)
+    timestamp.trim().parse::<i64>().is_ok_and(|sent| now.abs_diff(sent) <= SLACK_REPLAY_WINDOW_SECS.unsigned_abs())
 }
 
 fn unix_now_secs() -> i64 {
@@ -1154,6 +1154,17 @@ mod tests {
         assert!(!signed_at(17), "the epoch's first minute");
         assert!(slack_timestamp_is_fresh("1000", 1300) && !slack_timestamp_is_fresh("1000", 1301));
         assert!(!slack_timestamp_is_fresh("soon", 1000));
+    }
+
+    /// A header of i64::MIN once overflowed the subtraction: a debug build panicked, a release build wrapped.
+    #[test]
+    fn a_timestamp_header_at_the_edge_of_an_i64_is_too_old_or_too_new_and_panics_nothing() {
+        for now in [0, i64::MAX, i64::MIN] {
+            let _ = (slack_timestamp_is_fresh(&i64::MIN.to_string(), now), slack_timestamp_is_fresh(&i64::MAX.to_string(), now));
+        }
+        assert!(!slack_timestamp_is_fresh(&i64::MIN.to_string(), 1_000), "too old");
+        assert!(!slack_timestamp_is_fresh(&i64::MAX.to_string(), 1_000), "too new");
+        assert!(!slack_timestamp_is_fresh("1000", 1_000_000), "an ordinary stale timestamp");
     }
 
     #[test]
