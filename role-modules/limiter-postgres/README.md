@@ -11,17 +11,24 @@ The limiter role kept in Postgres, as a WebAssembly module written in Rust. Ever
 - `url` (secret): `postgres://user:password@host:port/database?sslmode=…`. One host, one port (5432 when none is given).
 - `schema` (optional): the schema holding the limiter's tables, created when the module opens. Default `lf_postgres_limiter`.
 
-`sslmode` in the URL:
+`sslmode` in the URL, and what each did in the Node limiter (`modules/postgres-limiter`, pg 8.12):
 
-| `sslmode` | TLS | The server's certificate |
-|---|---|---|
-| `disable` | never | |
-| `prefer`, or none | when the server offers it | checked in full by listen-fire when TLS is used |
-| `require`, `verify-ca`, `verify-full` | always | checked in full by listen-fire, against the URL's host |
+| In the URL | On the wire | The server's certificate | Beside the Node limiter |
+|---|---|---|---|
+| no `sslmode` | TLS when the server offers it, plain text when it does not | checked in full when TLS is used | differs: Node used plain text |
+| `sslmode=disable` | plain text | | same |
+| `sslmode=prefer` | TLS; a server that does not offer it is refused | checked in full | same |
+| `sslmode=require` | TLS; a server that does not offer it is refused | checked in full | same |
+| `sslmode=verify-ca` | TLS; a server that does not offer it is refused | checked in full | same |
+| `sslmode=verify-full` | TLS; a server that does not offer it is refused | checked in full | same |
+| `sslmode=no-verify` | nothing: the settings are refused, the refusal listing the five values read | | differs: Node used TLS without the check |
+| `sslmode=allow` | nothing: refused as `no-verify` is | | differs: Node used TLS, checked in full |
+| any other `sslmode` value | nothing: refused as `no-verify` is | | differs: Node used TLS, checked in full |
+| `ssl=true` | nothing: the settings are refused, the refusal naming the option `ssl` | | differs: Node used TLS, checked in full |
 
-The certificate is checked against the web's certificate authorities, or against the file the install field `lf_tls_roots` names. The URL's `sslrootcert`, `sslcert`, `sslkey` and `hostaddr` are refused by name.
+"Checked in full" means listen-fire checks the certificate against the URL's host and against the web's certificate authorities, or against the file the install field `lf_tls_roots` names. The URL's `sslrootcert`, `sslcert`, `sslkey` and `hostaddr` are refused by name.
 
-No answer of the module holds a setting's value. An error from the driver or from listen-fire is reduced to its kind, the database's address taken out.
+The URL begins with `postgres://` or `postgresql://`; any other is refused. A refusal of the settings is a fixed text, or names an option the URL gives or a count; it does not quote the URL. An error from the driver is said by its kind and, for a statement the server refused, its SQLSTATE; the driver's and the server's own texts are not passed on. What listen-fire said about a connection is kept, with the database's host and port taken out.
 
 ## Building
 
@@ -29,7 +36,7 @@ No answer of the module holds a setting's value. An error from the driver or fro
 node role-modules/limiter-postgres/build.mjs
 ```
 
-It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its decision and its reading of settings are tested on the host:
+It builds `limiter-postgres.wasm` beside this file, for `wasm32-wasip2`, in the repository's `target` folder. The crate is its own Cargo workspace. Its decision, its reading of settings, its pool's bookkeeping and its reduction of errors are tested on the host:
 
 ```
 cargo test --locked --manifest-path role-modules/limiter-postgres/Cargo.toml --target-dir target --lib
