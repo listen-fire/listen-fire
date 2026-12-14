@@ -1,0 +1,224 @@
+// How the client reaches Google beyond the requests pinned elsewhere: what each
+// answer from Google becomes, each source of a wait honoured the kit's way, and
+// the size a message may have to be sent.
+
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit';
+
+import { GMAIL_MAX_MESSAGE_BYTES, GmailApiClient, GmailApiError } from '../api_client';
+
+interface Sent {
+  method: string;
+  url: URL;
+  body: string | null;
+}
+
+/** A fetch that answers each request from `answers` in turn (the last one repeats), keeping what was sent. */
+function scripted(answers: Array<Answer | Error>): { sent: Sent[]; fetch: typeof fetch } {
+  const sent: Sent[] = [];
+  let at = 0;
+  return {
+    sent,
+    fetch: async (input, init) => {
+      const request = new Request(input as RequestInfo, init);
+      sent.push({ method: request.method, url: new URL(request.url), body: request.body === null ? null : await request.text() });
+      const next = answers[Math.min(at++, answers.length - 1)];
+      if (next instanceof Error) throw next;
+      return next();
+    },
+  };
+}
+
+/** An answer is made afresh for each request, so a retry that lets one go does not wait on another. */
+type Answer = () => Response;
+
+const json = (status: number, payload: unknown, headers: Record<string, string> = {}): Answer => () =>
+  new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json', ...headers } });
+const profile = () => json(200, { emailAddress: 'me@example.com', historyId: '7' });
+const refused = (status: number, message = `scripted ${status}`) => json(status, { error: { code: status, message } });
+const sentOk = () => json(200, { id: 'sent-1', threadId: 't-1', labelIds: ['SENT'] });
+
+/** Waits recorded instead of slept; the jitter pinned at its ceiling. */
+function noWaiting(): { waits: number[]; retry: { sleep: (ms: number) => Promise<void>; random: () => number } } {
+  const waits: number[] = [];
+  return { waits, retry: { sleep: async (ms) => void waits.push(ms), random: () => 1 } };
+}
+
+const lostConnection = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+const refusedConnection = () => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+
+const SEND = 'https://www.googleapis.com/auth/gmail.send';
+const COMPOSE = 'https://www.googleapis.com/auth/gmail.compose';
+
+function clientOver(answers: Array<Answer | Error>) {
+  const { sent, fetch } = scripted(answers);
+  const { waits, retry } = noWaiting();
+  const client = new GmailApiClient({ mailbox: 'me@example.com', method: 'oauth', grantedScopes: [SEND, COMPOSE] }, { accessToken: async (scope) => `tok-${scope}`, fetch, baseUrl: 'https://gmail.test', retry });
+  return { client, sent, waits };
+}
+
+describe('what Google answers becomes', () => {
+  it('a failure that names what was asked, the status and what Google said', async () => {
+    const { client } = clientOver([refused(404, 'Requested entity was not found.')]);
+    await expect(client.getMessage('x')).rejects.toMatchObject({
+      failure: 'no_such_mailbox',
+      status: 404,
+      message: 'Gmail users.messages.get failed (no_such_mailbox 404): Requested entity was not found.',
+    });
+  });
+
+  it('history_expired, for a history marker Google dropped', async () => {
+    const { client } = clientOver([refused(404)]);
+    await expect(client.listHistory({ startHistoryId: '1' })).rejects.toMatchObject({ failure: 'history_expired', status: 404 });
+  });
+
+  it('a refused token: delegation for a read, the scope named for a send and a draft', async () => {
+    const read = clientOver([refused(403)]);
+    await expect(read.client.getProfile()).rejects.toMatchObject({ failure: 'delegation', status: 403 });
+    const send = clientOver([refused(401)]);
+    await expect(send.client.sendMessage({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_send_scope', status: 401 });
+    const draft = clientOver([refused(403)]);
+    await expect(draft.client.createDraft({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_compose_scope', status: 403 });
+  });
+
+  it('delegation, when the host could not mint a token and says the grant is refused', async () => {
+    const { fetch } = scripted([profile()]);
+    const client = new GmailApiClient({ mailbox: 'm@example.com', method: 'delegated' }, { accessToken: async () => Promise.reject(new Error('unauthorized_client: Client is unauthorized to retrieve access tokens using this method.')), fetch, baseUrl: 'https://gmail.test' });
+    await expect(client.getProfile()).rejects.toMatchObject({ failure: 'delegation', message: expect.stringContaining('Client is unauthorized') });
+  });
+
+  it('what Google said in plain text, when it was not JSON', async () => {
+    const { client } = clientOver([() => new Response('oops', { status: 400, headers: { 'content-type': 'text/plain' } })]);
+    await expect(client.getProfile()).rejects.toMatchObject({ failure: 'no_such_mailbox', message: expect.stringMatching(/\(no_such_mailbox 400\): oops$/) });
+  });
+
+  it('the status alone, when the answer had no body', async () => {
+    const { client } = clientOver([() => new Response(null, { status: 400 })]);
+    await expect(client.getProfile()).rejects.toMatchObject({ failure: 'no_such_mailbox', message: expect.stringMatching(/\(no_such_mailbox 400\): HTTP 400$/) });
+  });
+
+  it('a token that cannot be had stays the failure its caller named', async () => {
+    const { fetch } = scripted([profile()]);
+    const refusal = new GmailApiError('missing_send_scope', undefined, 'users.messages.send', 'no send token');
+    const client = new GmailApiClient({ mailbox: 'm@example.com', method: 'delegated' }, { accessToken: async () => Promise.reject(refusal), fetch, baseUrl: 'https://gmail.test' });
+    await expect(client.sendMessage({ raw: 'AAAA' })).rejects.toBe(refusal);
+  });
+
+  it('an answer that is not what Gmail sends fails at the boundary', async () => {
+    const { client } = clientOver([json(200, { emailAddress: 'me@example.com' })]);
+    await expect(client.getProfile()).rejects.toThrow(/historyId/);
+  });
+});
+
+describe('a read is sent again the kit way', () => {
+  it('after a 503, then answers', async () => {
+    const { client, sent, waits } = clientOver([refused(503), profile()]);
+    await expect(client.getProfile()).resolves.toMatchObject({ historyId: '7' });
+    expect(sent).toHaveLength(2);
+    expect(waits).toEqual([500]);
+  });
+
+  it('four tries in all, with waits that add up to at most 20 seconds, then fails saying so', async () => {
+    const { client, sent, waits } = clientOver([refused(503)]);
+    const failed = client.getProfile();
+    await expect(failed).rejects.toBeInstanceOf(GmailApiError);
+    await expect(failed).rejects.toMatchObject({ failure: 'other', status: 503, message: expect.stringMatching(/HTTP 503 after 4 attempts \(waited 3\.5s\)/) });
+    expect(sent).toHaveLength(4);
+    expect(waits).toEqual([500, 1000, 2000]);
+  });
+
+  it('waits what Retry-After states on a 429', async () => {
+    const { client, waits } = clientOver([json(429, { error: { message: 'slow down' } }, { 'retry-after': '3' }), profile()]);
+    await client.getProfile();
+    expect(waits).toEqual([3000]);
+  });
+
+  it('fails at once when Retry-After is more than the 20 seconds it allows', async () => {
+    const { client, sent, waits } = clientOver([json(429, { error: { message: 'slow down' } }, { 'retry-after': '3000' })]);
+    await expect(client.getProfile()).rejects.toMatchObject({ failure: 'other', status: 429, message: expect.stringMatching(/over the retry budget of 20s/) });
+    expect(sent).toHaveLength(1);
+    expect(waits).toEqual([]);
+  });
+
+  it('not after a 501, nor a 408', async () => {
+    for (const status of [501, 408]) {
+      const { client, sent } = clientOver([refused(status), profile()]);
+      await expect(client.getProfile()).rejects.toMatchObject({ status });
+      expect(sent).toHaveLength(1);
+    }
+  });
+
+  it('after a lost connection, four tries in all', async () => {
+    const { client, sent } = clientOver([lostConnection()]);
+    await expect(client.getProfile()).rejects.toMatchObject({ failure: 'other', message: expect.stringMatching(/network error \(fetch failed, ECONNRESET\) after 4 attempts/) });
+    expect(sent).toHaveLength(4);
+  });
+});
+
+describe('a send and a draft are sent again only where it cannot send twice', () => {
+  it('after a 429, which means Google refused it', async () => {
+    const { client, sent } = clientOver([refused(429), sentOk()]);
+    await expect(client.sendMessage({ raw: 'AAAA' })).resolves.toMatchObject({ id: 'sent-1' });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('after a connection that was never made', async () => {
+    const { client, sent } = clientOver([refusedConnection(), json(200, { id: 'd-1', message: { id: 'm-1' } })]);
+    await expect(client.createDraft({ raw: 'AAAA' })).resolves.toMatchObject({ id: 'd-1' });
+    expect(sent).toHaveLength(2);
+  });
+
+  it('not after a 503: the send may have been applied, and it says so', async () => {
+    const { client, sent } = clientOver([refused(503), sentOk()]);
+    const failed = client.sendMessage({ raw: 'AAAA' });
+    await expect(failed).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    await expect(failed).rejects.toMatchObject({ status: 503, message: expect.stringMatching(/POST \/gmail\/v1\/users\/me\/messages\/send: HTTP 503.*may have been applied/) });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('not after a connection lost once it was sent', async () => {
+    const { client, sent } = clientOver([lostConnection(), sentOk()]);
+    await expect(client.createDraft({ raw: 'AAAA' })).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('a 429 that never ends says the write was not applied', async () => {
+    const { client, sent } = clientOver([refused(429)]);
+    await expect(client.sendMessage({ raw: 'AAAA' })).rejects.toBeInstanceOf(WriteNotAppliedError);
+    expect(sent).toHaveLength(4);
+  });
+
+  it('a 403 is Google refusing the token: the scope is named, nothing is sent again', async () => {
+    const { client, sent } = clientOver([refused(403), sentOk()]);
+    await expect(client.sendMessage({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_send_scope' });
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe('the size of a message', () => {
+  /** A base64url text that decodes to exactly this many bytes. */
+  const rawOf = (bytes: number) => 'A'.repeat(Math.ceil((bytes * 4) / 3));
+
+  it('a message of exactly the limit is sent, the whole of it as the raw field', async () => {
+    const { client, sent } = clientOver([sentOk(), json(200, { id: 'd-1', message: { id: 'm-1' } })]);
+    const raw = rawOf(GMAIL_MAX_MESSAGE_BYTES);
+    await client.sendMessage({ raw });
+    await client.createDraft({ raw });
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0].body ?? '').raw).toHaveLength(raw.length);
+    expect(JSON.parse(sent[1].body ?? '').message.raw).toHaveLength(raw.length);
+  });
+
+  it('a message one byte over is refused by name, and nothing is sent', async () => {
+    const { client, sent } = clientOver([sentOk()]);
+    const raw = rawOf(GMAIL_MAX_MESSAGE_BYTES + 1);
+    const failed = client.sendMessage({ raw });
+    await expect(failed).rejects.toBeInstanceOf(WriteNotAppliedError);
+    await expect(failed).rejects.toMatchObject({ message: expect.stringContaining(`${GMAIL_MAX_MESSAGE_BYTES + 1} bytes`) });
+    await expect(client.createDraft({ raw })).rejects.toBeInstanceOf(WriteNotAppliedError);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('the limit is 25 MiB, Gmail\'s own', () => {
+    expect(GMAIL_MAX_MESSAGE_BYTES).toBe(25 * 1024 * 1024);
+  });
+});

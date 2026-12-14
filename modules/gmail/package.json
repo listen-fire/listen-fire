@@ -19,7 +19,6 @@
   "dependencies": {
     "@listen-fire/google-drive": "workspace:^",
     "@listen-fire/module-kit": "workspace:^",
-    "googleapis": "164.1.0",
     "html-to-text": "9.0.5",
     "zod": "4.6.7"
   },

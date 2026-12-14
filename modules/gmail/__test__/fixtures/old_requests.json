@@ -1,0 +1,335 @@
+{
+ "_": "What the googleapis Gmail client sent, run once at 18d53e80ab against packages/fake-channels (modules/gmail/api_client.ts before googleapis was removed). Query pairs are in the order sent and decoded; `search` is the query as sent on the wire. `behaviour` is how that client answered scripted failures: attempts, and the milliseconds (to the nearest 100) at which each attempt was sent.",
+ "requests": [
+  {
+   "call": "getProfile",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/profile",
+   "search": "",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "listLabels",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/labels",
+   "search": "",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "listMessages all options",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages",
+   "search": "?q=from%3Aa%20b%20%22c%20d%22&labelIds=INBOX&labelIds=UNREAD&maxResults=500&pageToken=tok%2F1%2B2%3D&includeSpamTrash=true",
+   "query": [
+    [
+     "q",
+     "from:a b \"c d\""
+    ],
+    [
+     "labelIds",
+     "INBOX"
+    ],
+    [
+     "labelIds",
+     "UNREAD"
+    ],
+    [
+     "maxResults",
+     "500"
+    ],
+    [
+     "pageToken",
+     "tok/1+2="
+    ],
+    [
+     "includeSpamTrash",
+     "true"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "listMessages no options",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages",
+   "search": "",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "listMessages spam false",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages",
+   "search": "?maxResults=5",
+   "query": [
+    [
+     "maxResults",
+     "5"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "getMessage",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages/msg-1",
+   "search": "?format=full",
+   "query": [
+    [
+     "format",
+     "full"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "getMessage awkward id",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages/a%2Fb%3Fc%20d",
+   "search": "?format=full",
+   "query": [
+    [
+     "format",
+     "full"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "getRawMessage",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages/msg-1",
+   "search": "?format=raw",
+   "query": [
+    [
+     "format",
+     "raw"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "listHistory defaults",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/history",
+   "search": "?startHistoryId=1&historyTypes=messageAdded",
+   "query": [
+    [
+     "startHistoryId",
+     "1"
+    ],
+    [
+     "historyTypes",
+     "messageAdded"
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "listHistory all options",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/history",
+   "search": "?startHistoryId=1&historyTypes=messageAdded&historyTypes=labelAdded&labelId=INBOX&pageToken=p%2F1%2B2%3D",
+   "query": [
+    [
+     "startHistoryId",
+     "1"
+    ],
+    [
+     "historyTypes",
+     "messageAdded"
+    ],
+    [
+     "historyTypes",
+     "labelAdded"
+    ],
+    [
+     "labelId",
+     "INBOX"
+    ],
+    [
+     "pageToken",
+     "p/1+2="
+    ]
+   ],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "sendMessage",
+   "method": "POST",
+   "path": "/gmail/v1/users/me/messages/send",
+   "search": "",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-send",
+   "body": "{\"raw\":\"RnJvbTogbWVAZXhhbXBsZS5jb20NClRvOiBhQGV4YW1wbGUuY29tDQpTdWJqZWN0OiBIaQ0KDQpib2R5\"}"
+  },
+  {
+   "call": "sendMessage in thread",
+   "method": "POST",
+   "path": "/gmail/v1/users/me/messages/send",
+   "search": "",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-send",
+   "body": "{\"raw\":\"RnJvbTogbWVAZXhhbXBsZS5jb20NClRvOiBhQGV4YW1wbGUuY29tDQpTdWJqZWN0OiBIaQ0KDQpib2R5\",\"threadId\":\"thread-9\"}"
+  },
+  {
+   "call": "createDraft",
+   "method": "POST",
+   "path": "/gmail/v1/users/me/drafts",
+   "search": "",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-compose",
+   "body": "{\"message\":{\"raw\":\"RnJvbTogbWVAZXhhbXBsZS5jb20NClRvOiBhQGV4YW1wbGUuY29tDQpTdWJqZWN0OiBIaQ0KDQpib2R5\"}}"
+  },
+  {
+   "call": "createDraft in thread",
+   "method": "POST",
+   "path": "/gmail/v1/users/me/drafts",
+   "search": "",
+   "query": [],
+   "contentType": "application/json",
+   "authorization": "Bearer tok-compose",
+   "body": "{\"message\":{\"raw\":\"RnJvbTogbWVAZXhhbXBsZS5jb20NClRvOiBhQGV4YW1wbGUuY29tDQpTdWJqZWN0OiBIaQ0KDQpib2R5\",\"threadId\":\"thread-9\"}}"
+  },
+  {
+   "call": "getAttachment",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages/msg-1/attachments/msg-1-att-1",
+   "search": "",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  },
+  {
+   "call": "getAttachment awkward ids",
+   "method": "GET",
+   "path": "/gmail/v1/users/me/messages/a%2Fb/attachments/c%20d",
+   "search": "",
+   "query": [],
+   "contentType": null,
+   "authorization": "Bearer tok-read"
+  }
+ ],
+ "behaviour": {
+  "read 503 always": {
+   "attempts": 4,
+   "atMs": [
+    0,
+    100,
+    600,
+    2100
+   ],
+   "outcome": "GmailApiError: Gmail users.getProfile failed (other 503): scripted 503 [failure=other status=503]"
+  },
+  "read 503 then ok": {
+   "attempts": 2,
+   "atMs": [
+    0,
+    100
+   ],
+   "outcome": "ok"
+  },
+  "read 429 Retry-After 3 then ok": {
+   "attempts": 2,
+   "atMs": [
+    0,
+    100
+   ],
+   "outcome": "ok"
+  },
+  "read 501": {
+   "attempts": 4,
+   "atMs": [
+    0,
+    100,
+    600,
+    2100
+   ],
+   "outcome": "GmailApiError: Gmail users.getProfile failed (other 501): scripted 501 [failure=other status=501]"
+  },
+  "read 408 then ok": {
+   "attempts": 2,
+   "atMs": [
+    0,
+    100
+   ],
+   "outcome": "ok"
+  },
+  "read lost connection always": {
+   "attempts": 3,
+   "atMs": [
+    0,
+    100,
+    600
+   ],
+   "outcome": "GmailApiError: Gmail users.getProfile failed (other): fetch failed [failure=other status=undefined]"
+  },
+  "read 404": {
+   "attempts": 1,
+   "atMs": [
+    0
+   ],
+   "outcome": "GmailApiError: Gmail users.getProfile failed (no_such_mailbox 404): scripted 404 [failure=no_such_mailbox status=404]"
+  },
+  "read 403": {
+   "attempts": 1,
+   "atMs": [
+    0
+   ],
+   "outcome": "GmailApiError: Gmail users.getProfile failed (delegation 403): scripted 403 [failure=delegation status=403]"
+  },
+  "read 500 plain text body": {
+   "attempts": 4,
+   "atMs": [
+    0,
+    100,
+    600,
+    2100
+   ],
+   "outcome": "GmailApiError: Gmail users.getProfile failed (other 500): oops [failure=other status=500]"
+  },
+  "send 503": {
+   "attempts": 1,
+   "atMs": [
+    0
+   ],
+   "outcome": "GmailApiError: Gmail users.messages.send failed (other 503): scripted 503 [failure=other status=503]"
+  },
+  "send 429": {
+   "attempts": 1,
+   "atMs": [
+    0
+   ],
+   "outcome": "GmailApiError: Gmail users.messages.send failed (other 429): scripted 429 [failure=other status=429]"
+  },
+  "send lost connection": {
+   "attempts": 1,
+   "atMs": [
+    0
+   ],
+   "outcome": "GmailApiError: Gmail users.messages.send failed (other): fetch failed [failure=other status=undefined]"
+  },
+  "send 403": {
+   "attempts": 1,
+   "atMs": [
+    0
+   ],
+   "outcome": "GmailApiError: Gmail users.messages.send failed (missing_send_scope 403): scripted 403 [failure=missing_send_scope status=403]"
+  }
+ }
+}

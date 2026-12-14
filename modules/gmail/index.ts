@@ -3,7 +3,8 @@
 // never refreshes, and never sees a service account key), a fetch, and its
 // files (the bytes of a file a send is handed without a url).
 // `ctx.config.baseUrlOverride` (the dev loop's fake) replaces Google's root
-// URL. googleapis builds the requests; gaxios sends them through `ctx.fetch`.
+// URL. Every request goes through `ctx.fetch`, sent again where the kit's
+// standard says it may be.
 // Arriving mail and labels are its two polled edges (`Messages`,
 // `Labelings`); there is no push route.
 

@@ -13,16 +13,20 @@
 // The client holds only the tokens its caller hands it, per call, never a
 // refresh token: whoever hands them over keeps them fresh (the module's host,
 // or the platform's own token clients for the platform's other callers).
-// googleapis builds every request; gaxios sends it through the caller's fetch
-// (its `fetchImplementation`), not through anything else.
+// Each call is a plain request to Gmail's REST paths through the caller's fetch,
+// sent again where the kit's standard says it may be (`retryingFetch`): a read
+// after a 429, a 5xx (not 501) or a network error, a send or a draft only after
+// a 429 or a connection that was never made, since a send answered 500 may have
+// been applied. A 429 or 503 waits the `Retry-After` Google states; any other
+// wait is exponential with full jitter. Four tries in all, at most 20 s of
+// waiting.
 //
-// Every reply is parsed here with zod. The googleapis client types its responses
-// as "every field optional", which is a claim about the SDK's surface rather
-// than about what Gmail sent — so the schemas below are what the rest of the
-// module trusts, and an unparseable reply fails loudly at the boundary instead
-// of reading as a message with no subject.
+// Every reply is parsed here with zod, so the schemas below are what the rest
+// of the module trusts, and an unparseable reply fails loudly at the boundary
+// instead of reading as a message with no subject.
 
-import { google, type gmail_v1 } from 'googleapis';
+import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { z } from 'zod';
 
 /** The scopes a mailbox is reached through: read and send, and compose only
@@ -46,6 +50,16 @@ const SELF = 'me';
 
 /** Gmail's ceiling on one `messages.list` page. */
 export const GMAIL_MAX_PAGE = 500;
+
+/** The Gmail REST root, which the dev loop's fake replaces. */
+const GMAIL_ROOT = 'https://gmail.googleapis.com';
+
+/** The most a message may weigh to be sent or kept as a draft: Gmail's own 25 MiB
+ *  for one message, counted in the bytes of the message before base64url. The
+ *  whole message goes as one JSON field (`raw`), so the module holds it three
+ *  times over while it builds and sends it; past this it is refused by name
+ *  before anything is sent. */
+export const GMAIL_MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
 
 // ── Wire shapes ─────────────────────────────────────────────────────────────
 
@@ -207,6 +221,41 @@ export class GmailApiError extends Error {
   }
 }
 
+/** Gmail answered a request with a status that is not a success. */
+export class GmailHttpFailure extends Error {
+  /** What Google said, as far as it said it: its error message, or the
+   *  answer's own text, or the status alone. */
+  readonly detail: string;
+  constructor(
+    readonly status: number,
+    answer: string,
+  ) {
+    const detail = describeAnswer(status, answer);
+    super(detail);
+    this.name = 'GmailHttpFailure';
+    this.detail = detail;
+  }
+}
+
+/** Google's error message from a JSON answer (`{ error: { message } }`, or an
+ *  OAuth style `{ error, error_description }`), else the answer's first 300
+ *  characters, else the status. */
+function describeAnswer(status: number, answer: string): string {
+  try {
+    const parsed: unknown = JSON.parse(answer);
+    const nested = text(prop(prop(parsed, 'error'), 'message'));
+    if (nested !== '') return nested;
+    const description = text(prop(parsed, 'error_description'));
+    if (description !== '') return description;
+    const code = text(prop(parsed, 'error'));
+    if (code !== '') return code;
+  } catch {
+    // Not JSON: the text is what Google said.
+  }
+  const said = answer.trim().slice(0, 300);
+  return said === '' ? `HTTP ${status}` : said;
+}
+
 /** Read a property off a value that may be anything — the shape of a thrown
  *  error is not something the type system knows. */
 function prop(value: unknown, key: string): unknown {
@@ -218,24 +267,18 @@ function text(value: unknown): string {
 }
 
 function statusOf(err: unknown): number | undefined {
-  const direct = prop(err, 'status');
-  if (typeof direct === 'number') return direct;
-  const response = prop(err, 'response');
-  const fromResponse = prop(response, 'status');
-  return typeof fromResponse === 'number' ? fromResponse : undefined;
+  const status = prop(err, 'status');
+  return typeof status === 'number' ? status : undefined;
 }
 
 function messageOf(err: unknown): string {
-  const data = prop(prop(err, 'response'), 'data');
-  const nested = text(prop(prop(data, 'error'), 'message'));
-  if (nested !== '') return nested;
-  const description = text(prop(data, 'error_description'));
-  if (description !== '') return description;
-  return text(prop(err, 'message'));
+  return err instanceof GmailHttpFailure ? err.detail : text(prop(err, 'message'));
 }
 
 /**
- * Classify a thrown Gmail/auth error.
+ * Classify a failure of a Gmail call: Google's answer (`GmailHttpFailure`), the
+ * retries given up (`RetriesExhaustedError`, which carries the last status), a
+ * token that could not be had, or an error from the host's fetch.
  *
  * The two connect-time failures are told apart by WHERE they happen: an
  * impersonation Google never agreed to is refused at the token exchange, which
@@ -362,55 +405,84 @@ export interface GmailApiClientOptions {
    *  rejection: a `GmailApiError` when the caller knows why. */
   accessToken: (scope: GmailScope) => Promise<string>;
   fetch: typeof fetch;
-  /** The test-harness redirect (the dev loop's fake): Google's root URL.
-   *  googleapis resolves request paths against its ORIGIN, so the fake serves
-   *  `/gmail/v1/*` from its root. */
+  /** The test-harness redirect (the dev loop's fake): Google's root URL. The
+   *  fake serves `/gmail/v1/*` from its root. */
   baseUrl?: string;
+  /** The kit's retry options, for a test to collapse the waits. */
+  retry?: RetryFetchOptions;
+}
+
+/** One call to Gmail: what it is, the scope it needs, and the request. */
+interface GmailCall<T> {
+  operation: string;
+  scope: GmailScope;
+  schema: z.ZodType<T>;
+  path: string;
+  /** In the order sent; a name may repeat. */
+  query?: ReadonlyArray<readonly [string, string]>;
+  /** Present for a POST. */
+  json?: unknown;
+}
+
+const encodeQuery = (pairs: ReadonlyArray<readonly [string, string]>): string =>
+  pairs.length === 0 ? '' : `?${pairs.map(([name, value]) => `${encodeURIComponent(name)}=${encodeURIComponent(value)}`).join('&')}`;
+
+/** `/gmail/v1/users/me/<rest>`, with each piece after `users/me/` encoded. */
+const mePath = (...pieces: string[]): string => `/gmail/v1/users/${SELF}/${pieces.map(encodeURIComponent).join('/')}`;
+
+/** How many bytes a base64url text decodes to. */
+const decodedLength = (base64url: string): number => Math.floor((base64url.replace(/=+$/, '').length * 3) / 4);
+
+/** How long a failed answer's body is waited for: a vendor may send its status
+ *  and stall the rest. */
+const ANSWER_DEADLINE_MS = 2000;
+
+/** What Google said with a failed status, or nothing if its body is not read in time. */
+async function answerText(response: Response): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const gaveUp = new Promise<string>((done) => {
+    timer = setTimeout(() => done(''), ANSWER_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([response.text().catch(() => ''), gaveUp]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Gmail for ONE mailbox. */
 export class GmailApiClient {
-  /** One googleapis client per scope, each holding its own scope's token, so
-   *  a send never borrows the read token nor a read the send one. */
-  private readonly apis: Record<GmailScope, { api: gmail_v1.Gmail; auth: InstanceType<typeof google.auth.OAuth2> }>;
+  private readonly root: string;
+  private readonly send: typeof fetch;
 
   constructor(
     readonly credentials: GmailMailboxIdentity,
     private readonly options: GmailApiClientOptions,
   ) {
-    const build = () => {
-      const auth = new google.auth.OAuth2();
-      const api = google.gmail({
-        version: 'v1',
-        auth,
-        fetchImplementation: options.fetch,
-        ...(options.baseUrl ? { rootUrl: options.baseUrl } : {}),
-      });
-      return { api, auth };
-    };
-    this.apis = { read: build(), send: build(), compose: build() };
+    this.root = (options.baseUrl ?? GMAIL_ROOT).replace(/\/+$/, '');
+    this.send = retryingFetch(options.fetch, options.retry);
   }
 
-  /** The api for one scope, holding that scope's current token. */
-  private async api(scope: GmailScope): Promise<gmail_v1.Gmail> {
-    const { api, auth } = this.apis[scope];
-    auth.setCredentials({ access_token: await this.options.accessToken(scope) });
-    return api;
-  }
-
-  private async call<T>(
-    operation: string,
-    scope: GmailScope,
-    schema: z.ZodType<T>,
-    run: (api: gmail_v1.Gmail) => Promise<{ data: unknown }>,
-  ): Promise<T> {
+  /** One request to Gmail with the bearer token of the scope the call needs,
+   *  its answer parsed. A failed answer becomes a `GmailApiError`; a write the
+   *  kit could not send again safely keeps its own error, which says whether
+   *  it was applied. */
+  private async call<T>(call: GmailCall<T>): Promise<T> {
     let payload: unknown;
     try {
-      payload = (await run(await this.api(scope))).data;
+      const token = await this.options.accessToken(call.scope);
+      const response = await this.send(`${this.root}${call.path}${encodeQuery(call.query ?? [])}`, {
+        method: call.json === undefined ? 'GET' : 'POST',
+        headers: { Authorization: `Bearer ${token}`, ...(call.json === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        ...(call.json === undefined ? {} : { body: JSON.stringify(call.json) }),
+      });
+      if (!response.ok) throw new GmailHttpFailure(response.status, await answerText(response));
+      payload = await response.json();
     } catch (err) {
-      throw classifyGmailError(err, operation);
+      if (err instanceof WriteNotAppliedError || err instanceof WriteMayHaveAppliedError) throw err;
+      throw classifyGmailError(err, call.operation);
     }
-    return schema.parse(payload);
+    return call.schema.parse(payload);
   }
 
   /** Whether this mailbox may send. Under a sign-in the granted scopes say so
@@ -433,12 +505,12 @@ export class GmailApiClient {
   /** The mailbox's own profile — the connect-time proof that the connection
    *  works AND the source of the first poll's change marker. */
   async getProfile(): Promise<GmailProfile> {
-    return this.call('users.getProfile', 'read', gmailProfileSchema, (api) => api.users.getProfile({ userId: SELF }));
+    return this.call({ operation: 'users.getProfile', scope: 'read', schema: gmailProfileSchema, path: mePath('profile') });
   }
 
   /** Every label the mailbox has, system and user alike. */
   async listLabels(): Promise<GmailLabel[]> {
-    const page = await this.call('users.labels.list', 'read', labelListSchema, (api) => api.users.labels.list({ userId: SELF }));
+    const page = await this.call({ operation: 'users.labels.list', scope: 'read', schema: labelListSchema, path: mePath('labels') });
     return (page.labels ?? []).map(({ id, name }) => ({ id, name }));
   }
 
@@ -451,18 +523,19 @@ export class GmailApiClient {
     /** Gmail's search leaves Spam and Trash out unless this is set. */
     includeSpamTrash?: boolean;
   }): Promise<{ messages: GmailMessageRef[]; nextPageToken?: string }> {
-    const page = await this.call('users.messages.list', 'read', messageListSchema, (api) =>
-      api.users.messages.list({
-        userId: SELF,
-        ...(input.query !== undefined ? { q: input.query } : {}),
-        ...(input.labelIds !== undefined ? { labelIds: [...input.labelIds] } : {}),
-        ...(input.maxResults !== undefined
-          ? { maxResults: Math.min(input.maxResults, GMAIL_MAX_PAGE) }
-          : {}),
-        ...(input.pageToken !== undefined ? { pageToken: input.pageToken } : {}),
-        ...(input.includeSpamTrash === true ? { includeSpamTrash: true } : {}),
-      }),
-    );
+    const page = await this.call({
+      operation: 'users.messages.list',
+      scope: 'read',
+      schema: messageListSchema,
+      path: mePath('messages'),
+      query: [
+        ...(input.query !== undefined ? [['q', input.query] as const] : []),
+        ...(input.labelIds ?? []).map((id) => ['labelIds', id] as const),
+        ...(input.maxResults !== undefined ? [['maxResults', String(Math.min(input.maxResults, GMAIL_MAX_PAGE))] as const] : []),
+        ...(input.pageToken !== undefined ? [['pageToken', input.pageToken] as const] : []),
+        ...(input.includeSpamTrash === true ? [['includeSpamTrash', 'true'] as const] : []),
+      ],
+    });
     return {
       messages: page.messages ?? [],
       ...(page.nextPageToken ? { nextPageToken: page.nextPageToken } : {}),
@@ -471,17 +544,13 @@ export class GmailApiClient {
 
   /** One message, with its MIME tree. */
   async getMessage(id: string): Promise<GmailMessage> {
-    return this.call('users.messages.get', 'read', gmailMessageSchema, (api) =>
-      api.users.messages.get({ userId: SELF, id, format: 'full' }),
-    );
+    return this.call({ operation: 'users.messages.get', scope: 'read', schema: gmailMessageSchema, path: mePath('messages', id), query: [['format', 'full']] });
   }
 
   /** One message as the raw RFC 822 bytes, base64url — what a forward or an
    *  archive wants, and what the fake serves under `format=raw`. */
   async getRawMessage(id: string): Promise<GmailMessage> {
-    return this.call('users.messages.get(raw)', 'read', gmailMessageSchema, (api) =>
-      api.users.messages.get({ userId: SELF, id, format: 'raw' }),
-    );
+    return this.call({ operation: 'users.messages.get(raw)', scope: 'read', schema: gmailMessageSchema, path: mePath('messages', id), query: [['format', 'raw']] });
   }
 
   /**
@@ -504,15 +573,18 @@ export class GmailApiClient {
     nextPageToken?: string;
     historyId?: string;
   }> {
-    const page = await this.call('history.list', 'read', historyListSchema, (api) =>
-      api.users.history.list({
-        userId: SELF,
-        startHistoryId: input.startHistoryId,
-        historyTypes: [...(input.types ?? ['messageAdded'])],
-        ...(input.labelId !== undefined ? { labelId: input.labelId } : {}),
-        ...(input.pageToken !== undefined ? { pageToken: input.pageToken } : {}),
-      }),
-    );
+    const page = await this.call({
+      operation: 'history.list',
+      scope: 'read',
+      schema: historyListSchema,
+      path: mePath('history'),
+      query: [
+        ['startHistoryId', input.startHistoryId],
+        ...(input.types ?? ['messageAdded']).map((type) => ['historyTypes', type] as const),
+        ...(input.labelId !== undefined ? [['labelId', input.labelId] as const] : []),
+        ...(input.pageToken !== undefined ? [['pageToken', input.pageToken] as const] : []),
+      ],
+    });
     const added: GmailHistoryAddition[] = [];
     const labelled: GmailLabelAddition[] = [];
     for (const record of page.history ?? []) {
@@ -560,15 +632,14 @@ export class GmailApiClient {
           `${(this.credentials.grantedScopes ?? []).join(', ') || 'no scopes'}`,
       );
     }
-    return this.call('users.messages.send', 'send', sentMessageSchema, (api) =>
-      api.users.messages.send({
-        userId: SELF,
-        requestBody: {
-          raw: input.raw,
-          ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
-        },
-      }),
-    );
+    refuseOversize(input.raw, 'users.messages.send');
+    return this.call({
+      operation: 'users.messages.send',
+      scope: 'send',
+      schema: sentMessageSchema,
+      path: mePath('messages', 'send'),
+      json: { raw: input.raw, ...(input.threadId !== undefined ? { threadId: input.threadId } : {}) },
+    });
   }
 
   /**
@@ -588,30 +659,36 @@ export class GmailApiClient {
           `${(this.credentials.grantedScopes ?? []).join(', ') || 'no scopes'}`,
       );
     }
-    return this.call('users.drafts.create', 'compose', draftSchema, (api) =>
-      api.users.drafts.create({
-        userId: SELF,
-        requestBody: {
-          message: {
-            raw: input.raw,
-            ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
-          },
-        },
-      }),
-    );
+    refuseOversize(input.raw, 'users.drafts.create');
+    return this.call({
+      operation: 'users.drafts.create',
+      scope: 'compose',
+      schema: draftSchema,
+      path: mePath('drafts'),
+      json: { message: { raw: input.raw, ...(input.threadId !== undefined ? { threadId: input.threadId } : {}) } },
+    });
   }
 
   /** One attachment's bytes, base64url. Fetched on demand: Gmail serves them
    *  separately from the message, so a movement that never reads a file never
    *  pays for one. */
   async getAttachment(input: { messageId: string; attachmentId: string }): Promise<Buffer> {
-    const part = await this.call('users.messages.attachments.get', 'read', attachmentSchema, (api) =>
-      api.users.messages.attachments.get({
-        userId: SELF,
-        messageId: input.messageId,
-        id: input.attachmentId,
-      }),
-    );
+    const part = await this.call({
+      operation: 'users.messages.attachments.get',
+      scope: 'read',
+      schema: attachmentSchema,
+      path: mePath('messages', input.messageId, 'attachments', input.attachmentId),
+    });
     return Buffer.from(part.data ?? '', 'base64url');
+  }
+}
+
+/** A message past `GMAIL_MAX_MESSAGE_BYTES` is not sent: nothing reached Gmail. */
+function refuseOversize(raw: string, operation: string): void {
+  const bytes = decodedLength(raw);
+  if (bytes > GMAIL_MAX_MESSAGE_BYTES) {
+    throw new WriteNotAppliedError(
+      `Gmail ${operation}: the message is ${bytes} bytes and the module sends at most ${GMAIL_MAX_MESSAGE_BYTES} bytes (25 MiB) in one message, so nothing was sent`,
+    );
   }
 }
