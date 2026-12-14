@@ -9,6 +9,7 @@
 //
 // One bridge is one listen-fire process, which asks its module one call at a time; callers at once
 // are several bridges, each with its own instance of the module and its own pool of connections.
+// One instance's pool filled by callers at once is crates/lf's kept_module/postgres.rs.
 // The bounds are the trial's (plans' DESIGN-token-bucket-3.md, section 3), checked by
 // limiter_bounds.ts, whose own tests show each check failing on its bound.
 
@@ -30,7 +31,7 @@ import { postgresLimiterProject, type RoleModuleProject } from '../role_module';
 
 const given = process.env.LF_TEST_POSTGRES_URL;
 if (given === undefined || given === '') throw new Error('LF_TEST_POSTGRES_URL is not set: these tests run only against a throwaway Postgres named by it');
-const URL: string = given;
+const URL_GIVEN: string = given;
 const CONTAINER = process.env.LF_TEST_POSTGRES_CONTAINER;
 const NO_CONTAINER = CONTAINER === undefined || CONTAINER === '' ? 'LF_TEST_POSTGRES_CONTAINER is not set: this case reads the server log or restarts the server' : undefined;
 
@@ -38,13 +39,13 @@ const APPLICATION = 'listen-fire limiter=@lf/postgres';
 /** Bridges asking at once: the most connections one instance keeps. */
 const CALLERS = 8;
 const HOLD_MS = 60_000;
+/** How long the module's statements wait for a row another session holds. */
+const LOCK_TIMEOUT_MS = 500;
 
-/** One compiled module for every project of the file. */
 const CACHE = mkdtempSync(join(tmpdir(), 'lf-limiter-pg-cache-'));
 process.env.LF_CACHE_DIR = CACHE;
 
-/** One statement's rows, tab separated, through psql. */
-function psql(sql: string, url = URL): string[][] {
+function psql(sql: string, url = URL_GIVEN): string[][] {
   const run = spawnSync('psql', [url, '-X', '-q', '-A', '-t', '-F', '\t', '-v', 'ON_ERROR_STOP=1', '-c', sql], { encoding: 'utf8' });
   if (run.error !== undefined || run.status !== 0) throw new Error(`psql failed: ${run.error?.message ?? run.stderr}`);
   return run.stdout
@@ -59,7 +60,13 @@ function one(sql: string): string {
   return value;
 }
 
-/** A psql session kept open: a transaction it begins holds its locks until it commits. */
+function nth<T>(items: readonly T[], i: number): T {
+  const item = items[i];
+  assert.ok(item !== undefined, `no item ${i} of ${items.length}`);
+  return item;
+}
+
+/** A transaction a session begins holds its locks until it commits. */
 class Session {
   private readonly child: ChildProcessWithoutNullStreams;
   private out = '';
@@ -72,7 +79,7 @@ class Session {
   }
 
   static async open(): Promise<Session> {
-    const child = spawn('psql', [URL, '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=0']);
+    const child = spawn('psql', [URL_GIVEN, '-X', '-q', '-A', '-t', '-v', 'ON_ERROR_STOP=0']);
     const opening = new Session(child, 0);
     child.stdout.on('data', (chunk: Buffer) => (opening.out += chunk.toString()));
     child.stderr.on('data', (chunk: Buffer) => (opening.out += chunk.toString()));
@@ -85,7 +92,6 @@ class Session {
     return session;
   }
 
-  /** What `sql` printed, once psql has run it. */
   async run(sql: string): Promise<string> {
     const mark = `--done ${++this.marks}--`;
     const from = this.out.length;
@@ -102,7 +108,16 @@ class Session {
   }
 }
 
-/** A bridge to the project's limiter: one listen-fire process, the module's own instance. */
+/** `watcher` is a session outside any transaction: one inside a transaction reads
+ *  pg_stat_activity as it was when the transaction first read it. */
+async function moduleSessionsWaiting(watcher: Session, count: number, withinMs: number): Promise<void> {
+  let waiting = 0;
+  for (const started = Date.now(); waiting < count && Date.now() - started < withinMs; ) {
+    waiting = Number(await watcher.run(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and wait_event_type = 'Lock';`));
+  }
+  assert.equal(waiting, count, `${waiting} of the module's sessions were seen waiting on a lock within ${withinMs}ms`);
+}
+
 function bridge(at: RoleModuleProject): RpcLimiter {
   return new RpcLimiter(lfBinary(), ['--contract-limiter-slot', '--dir', at.dir]);
 }
@@ -116,6 +131,10 @@ async function bridges(at: RoleModuleProject, count: number): Promise<RpcLimiter
   return made;
 }
 
+async function oneBridge(at: RoleModuleProject): Promise<RpcLimiter> {
+  return nth(await bridges(at, 1), 0);
+}
+
 async function closed(limiters: readonly RpcLimiter[]): Promise<void> {
   await Promise.all(limiters.map((limiter) => limiter.close()));
 }
@@ -127,7 +146,7 @@ function freshSchema(): string {
 }
 
 async function limiterProject(schema = freshSchema()): Promise<{ at: RoleModuleProject; schema: string }> {
-  const at = await postgresLimiterProject(URL, { schema, cacheDir: CACHE });
+  const at = await postgresLimiterProject(URL_GIVEN, { schema, cacheDir: CACHE });
   projects.push(at);
   return { at, schema };
 }
@@ -140,25 +159,38 @@ function ask(limits: LimitRequest['limits'], extra: Partial<LimitRequest> = {}):
   return { key: key('caller'), cost: 1, limits, holdMs: HOLD_MS, ...extra };
 }
 
-/** The module's live sessions on the database. */
+function messageOf(error: unknown): string {
+  return String(Reflect.get(Object(error), 'message'));
+}
+
 function moduleSessions(): number {
   return Number(one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}'`));
 }
 
+/** The container named by LF_TEST_POSTGRES_CONTAINER, once it is seen to publish the address
+ *  LF_TEST_POSTGRES_URL names: restarting or reading the log of another would touch other work. */
+function container(): string {
+  assert.ok(CONTAINER !== undefined && CONTAINER !== '', 'LF_TEST_POSTGRES_CONTAINER is not set');
+  const { hostname, port } = new URL(URL_GIVEN);
+  const published = spawnSync('docker', ['port', CONTAINER, '5432/tcp'], { encoding: 'utf8' });
+  const addresses = published.status === 0 ? published.stdout.split('\n').filter((line) => line !== '') : [];
+  if (!addresses.includes(`${hostname}:${port}`)) {
+    throw new Error(`the container ${CONTAINER} does not publish ${hostname}:${port}, the address LF_TEST_POSTGRES_URL names (it publishes ${addresses.join(', ') || 'nothing'}); refused`);
+  }
+  return CONTAINER;
+}
+
 function serverLog(): string[] {
-  assert.ok(CONTAINER !== undefined);
-  const logs = spawnSync('docker', ['logs', CONTAINER], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const logs = spawnSync('docker', ['logs', container()], { encoding: 'utf8', maxBuffer: 1 << 28 });
   return `${logs.stdout}${logs.stderr}`.split('\n');
 }
 
-/** A row's tokens and instant. */
 function row(schema: string, limit: string): { tokens: number; at: number } {
   const [tokens, at] = psql(`select tokens, at from "${schema}".limits where key = '${limit}'`)[0] ?? [];
   return { tokens: Number(tokens), at: Number(at) };
 }
 
-/** Callers asking `request()` as fast as they may until `end` (the caller's clock), each waiting
- *  for the instant a refusal names, as listen-fire's own callers do. */
+/** Each caller waits for the instant a refusal names, as listen-fire's own callers do. */
 async function greedy(limiters: readonly RpcLimiter[], options: { request: (i: number) => LimitRequest; end: number; startAfter?: (i: number) => number }): Promise<Seen[]> {
   const grants: Seen[] = [];
   await Promise.all(
@@ -198,18 +230,13 @@ after(async () => {
   for (const schema of psql(`select nspname from pg_namespace where nspname like 'lf_limiter_test_%'`)) psql(`drop schema if exists "${schema[0]}" cascade`);
 });
 
-// ── 1. A fresh setup through connect ─────────────────────────────────────────
-
-test('connect sets a fresh schema up: Postgres 16 takes the setup statements as the module sends them', () => {
+test('connect sets a fresh schema up: Postgres 16 takes the setup statements as the module sends them', { timeout: 10_000 }, () => {
   assert.equal(one(`select to_regclass('"${main.schema}".limits') is not null and to_regclass('"${main.schema}".throttles') is not null`), 't');
   assert.equal(moduleSessions(), 0, 'connect let its connections go when it was done');
 });
 
-// ── 2. One acquire, one release, one throttle ────────────────────────────────
-
-test('one acquire, one release and one throttle: typed arrays with nulls and the JSON operators reach the rows', async () => {
-  const [limiter] = await bridges(main.at, 1);
-  assert.ok(limiter !== undefined);
+test('one acquire, one release and one throttle: typed arrays with nulls and the JSON operators reach the rows', { timeout: 30_000 }, async () => {
+  const limiter = await oneBridge(main.at);
   const [rate, place] = [key('rate'), key('place')];
   const grant = await limiter.acquire(ask([{ key: rate, calls: 900, perMs: 60_000 }, { key: place, concurrent: 2 }]));
   assert.ok(grant.granted, JSON.stringify(grant));
@@ -235,18 +262,16 @@ test('one acquire, one release and one throttle: typed arrays with nulls and the
   assert.ok(!refused.granted && Date.parse(refused.retryAt) >= Date.parse(until), JSON.stringify(refused));
 });
 
-// ── 3. The lock timeout each connection sets, before and after a restart ─────
-
-/** A row held by psql: the module's acquire on it is refused within about a second, never an
- *  error, and its connection serves the next call once the row is free. */
-async function aHeldRowIsRefusedWithinASecond(limiter: RpcLimiter): Promise<void> {
+/** The lock timeout's effect: an acquire on a row psql holds is refused within about a second,
+ *  never an error, and its connection serves the next call once the row is free. */
+async function aHeldRowIsRefusedWithinASecond(limiter: RpcLimiter, schema: string): Promise<void> {
   const held = key('held');
   const request = ask([{ key: held, calls: 600, perMs: 60_000 }]);
   assert.ok((await limiter.acquire(request)).granted);
   const sessions = moduleSessions();
   const holder = await Session.open();
   try {
-    await holder.run(`begin; select 1 from "${main.schema}".limits where key = '${held}' for update;`);
+    await holder.run(`begin; select 1 from "${schema}".limits where key = '${held}' for update;`);
     const asked = Date.now();
     const answer = await limiter.acquire(request);
     const took = Date.now() - asked;
@@ -264,22 +289,52 @@ async function aHeldRowIsRefusedWithinASecond(limiter: RpcLimiter): Promise<void
   assert.equal(moduleSessions(), sessions, 'on the connections it had');
 }
 
-test("a row another session holds makes an acquire a refusal within about a second, and the module's connection serves the next call", async () => {
-  const [limiter] = await bridges(main.at, 1);
-  assert.ok(limiter !== undefined);
-  await aHeldRowIsRefusedWithinASecond(limiter);
+/** The statement timeout's effect: a trigger the test adds to its own schema's limits table sleeps
+ *  11 s in the acquire's update, so the statement reaches the module's 10 s limit. The call fails
+ *  with the module's text, and the same connection serves the next call once the trigger is gone. */
+async function aStatementPastTenSecondsFails(limiter: RpcLimiter, schema: string): Promise<void> {
+  const slow = key('slow');
+  const request = ask([{ key: slow, calls: 600, perMs: 60_000 }]);
+  assert.ok((await limiter.acquire(request)).granted);
+  const sessions = moduleSessions();
+  psql(`create function "${schema}".sleep_eleven() returns trigger language plpgsql as $$ begin perform pg_sleep(11); return new; end $$;
+        create trigger sleep_eleven before update on "${schema}".limits for each row when (new.key = '${slow}') execute function "${schema}".sleep_eleven();`);
+  try {
+    const asked = Date.now();
+    const failed = await limiter.acquire(request).then(
+      (answer) => `answered ${JSON.stringify(answer)}`,
+      (error: unknown) => messageOf(error),
+    );
+    const took = Date.now() - asked;
+    console.log(`a statement past 10 s: after ${took}ms, ${failed}`);
+    assert.match(failed, /: the database refused a statement: the statement ran past this module's 10 s limit, or was cancelled \(SQLSTATE 57014\)$/);
+    assert.ok(took >= 9_900 && took < 11_000, `the statement ended after ${took}ms, not at the 10 s limit`);
+  } finally {
+    psql(`drop trigger sleep_eleven on "${schema}".limits; drop function "${schema}".sleep_eleven();`);
+  }
+  assert.ok((await limiter.acquire(request)).granted, 'the connection serves the next call');
+  assert.equal(moduleSessions(), sessions, 'on the connection it had');
+}
+
+test("a row another session holds makes an acquire a refusal within about a second, and the module's connection serves the next call", { timeout: 30_000 }, async () => {
+  await aHeldRowIsRefusedWithinASecond(await oneBridge(main.at), main.schema);
 });
 
-test('after the database restarts, an acquire on the connection it closed fails as the database, the next is granted on a new connection, which holds the lock timeout too', { skip: NO_CONTAINER }, async () => {
-  assert.ok(CONTAINER !== undefined);
-  const [limiter] = await bridges(main.at, 1);
-  assert.ok(limiter !== undefined);
+test('a statement that runs past 10 s fails its call as the statement timeout, and the connection serves the next call', { timeout: 60_000 }, async () => {
+  const { at, schema } = await limiterProject();
+  await aStatementPastTenSecondsFails(await oneBridge(at), schema);
+});
+
+test('after the database restarts, an acquire on the connection it closed fails as the database, the next is granted on a new connection, which holds the lock timeout and the statement timeout', { skip: NO_CONTAINER, timeout: 120_000 }, async () => {
+  const restarting = container();
+  const { at, schema } = await limiterProject();
+  const limiter = await oneBridge(at);
   const request = ask([{ key: key('restart'), calls: 600, perMs: 60_000 }]);
   assert.ok((await limiter.acquire(request)).granted);
-  const restarted = spawnSync('docker', ['restart', CONTAINER], { encoding: 'utf8' });
+  const restarted = spawnSync('docker', ['restart', restarting], { encoding: 'utf8' });
   assert.equal(restarted.status, 0, restarted.stderr);
   await assert.rejects(limiter.acquire(request), (error: unknown) => {
-    assert.match(String(Reflect.get(Object(error), 'message')), /the database: /);
+    assert.match(messageOf(error), /the database: /);
     return true;
   });
   let granted = false;
@@ -290,15 +345,15 @@ test('after the database restarts, an acquire on the connection it closed fails 
     );
   }
   assert.ok(granted, 'granted once the database is back');
-  await aHeldRowIsRefusedWithinASecond(limiter);
+  await aHeldRowIsRefusedWithinASecond(limiter, schema);
+  await aStatementPastTenSecondsFails(limiter, schema);
 });
 
-// ── 4. The trial's cases ─────────────────────────────────────────────────────
-
-test('case 4: a row held 6 s costs each acquire on it a refusal within twice the lock timeout, the other limit is served, and no session is left waiting', async () => {
+test('case 4: a row held 6 s costs each acquire on it a refusal within twice the lock timeout, the other limit is served, and no session is left waiting', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS + 1);
+  const first = nth(limiters, 0);
   const [held, free] = [{ key: key('held'), calls: 600, perMs: 60_000 }, { key: key('free'), calls: 10, perMs: 1_000 }];
-  assert.ok((await limiters[0]!.acquire(ask([held]))).granted && (await limiters[0]!.acquire(ask([free]))).granted);
+  assert.ok((await first.acquire(ask([held]))).granted && (await first.acquire(ask([free]))).granted);
   const holder = await Session.open();
   const onHeld = { answers: 0, errors: 0, longest: 0 };
   const onFree = { grants: 0, errors: 0, longest: 0 };
@@ -329,7 +384,7 @@ test('case 4: a row held 6 s costs each acquire on it a refusal within twice the
         } else await sleep(Math.max(0, Math.min(Date.parse(answer.retryAt), end) - Date.now()));
       }
     };
-    await Promise.all([...limiters.slice(0, CALLERS).map(heldCaller), freeCaller(limiters[CALLERS]!)]);
+    await Promise.all([...limiters.slice(0, CALLERS).map(heldCaller), freeCaller(nth(limiters, CALLERS))]);
     await holder.run('commit;');
     await sleep(300);
     waitingAfter = Number(one(`select count(*) from pg_stat_activity where application_name = '${APPLICATION}' and wait_event_type = 'Lock'`));
@@ -339,14 +394,13 @@ test('case 4: a row held 6 s costs each acquire on it a refusal within twice the
   console.log(`case 4: ${JSON.stringify({ onHeld, onFree, waitingAfter })}`);
   assert.equal(onHeld.errors, 0, 'every acquire on the held row was refused, none granted or failed');
   assert.ok(onHeld.answers > 0);
-  assert.ok(onHeld.longest <= 2 * 500 + 300, `an acquire on the held row took ${onHeld.longest}ms (bound 1,100 ms and 200 ms for the bridge)`);
+  assert.ok(onHeld.longest <= 2 * LOCK_TIMEOUT_MS + 300, `an acquire on the held row took ${onHeld.longest}ms (bound 1,100 ms and 200 ms for the bridge)`);
   assert.ok(onFree.errors === 0 && onFree.grants > 0 && onFree.longest <= 1_000, `the other limit: ${JSON.stringify(onFree)}`);
   assert.equal(waitingAfter, 0, 'no session of the module waits on a lock after the commit');
 });
 
-test('a statement cancelled while it runs (57014) fails its call, and the connection serves the next call', async () => {
-  const [limiter] = await bridges(main.at, 1);
-  assert.ok(limiter !== undefined);
+test('a statement cancelled while it runs (57014) fails its call, and the connection serves the next call', { timeout: 30_000 }, async () => {
+  const limiter = await oneBridge(main.at);
   const held = key('cancelled');
   const request = ask([{ key: held, calls: 600, perMs: 60_000 }]);
   assert.ok((await limiter.acquire(request)).granted);
@@ -357,7 +411,7 @@ test('a statement cancelled while it runs (57014) fails its call, and the connec
     await holder.run(`begin; select 1 from "${main.schema}".limits where key = '${held}' for update;`);
     const acquiring = limiter.acquire(request).then(
       () => 'answered',
-      (error: unknown) => String(Reflect.get(Object(error), 'message')),
+      (error: unknown) => messageOf(error),
     );
     let cancelled = '0';
     for (const started = Date.now(); cancelled === '0' && Date.now() - started < 400; ) {
@@ -374,21 +428,37 @@ test('a statement cancelled while it runs (57014) fails its call, and the connec
   assert.equal(moduleSessions(), sessions, 'on the connection it had');
 });
 
-test('case 7a: two setups at once on a fresh schema, ten times, all succeed', async () => {
+// psql's uncommitted `create schema` holds back both setups until it rolls back: the two are seen
+// waiting at once, then race for the schema.
+test('case 7a: two setups at once on a fresh schema, held back together and let go together, ten times, all succeed', { timeout: 180_000 }, async () => {
   const { at, schema } = await limiterProject();
   let failed = 0;
-  for (let round = 0; round < 10; round++) {
-    psql(`drop schema "${schema}" cascade`);
-    const pair = await bridges(at, 2);
-    const answers = await Promise.allSettled(pair.map((limiter) => limiter.acquire(ask([{ key: key('setup'), calls: 600, perMs: 60_000 }]))));
-    failed += answers.filter((answer) => answer.status === 'rejected' || !answer.value.granted).length;
-    assert.equal(one(`select to_regclass('"${schema}".limits') is not null and to_regclass('"${schema}".throttles') is not null`), 't');
-    await closed(pair);
+  const errors = new Set<string>();
+  const [holder, watcher] = [await Session.open(), await Session.open()];
+  try {
+    for (let round = 0; round < 10; round++) {
+      psql(`drop schema "${schema}" cascade`);
+      await holder.run(`begin; create schema "${schema}";`);
+      const pair = await bridges(at, 2);
+      const answers = Promise.allSettled(pair.map((limiter) => limiter.acquire(ask([{ key: key('setup'), calls: 600, perMs: 60_000 }]))));
+      await moduleSessionsWaiting(watcher, 2, 10_000);
+      await holder.run('rollback;');
+      for (const answer of await answers) {
+        if (answer.status === 'rejected') (failed++, errors.add(messageOf(answer.reason)));
+        else if (!answer.value.granted) failed++;
+      }
+      assert.equal(one(`select to_regclass('"${schema}".limits') is not null and to_regclass('"${schema}".throttles') is not null`), 't');
+      await closed(pair);
+    }
+  } finally {
+    holder.close();
+    watcher.close();
   }
-  assert.equal(failed, 0, `${failed} of 20 setups run two at a time failed`);
+  console.log(`case 7a: ${failed} of 20 setups failed ${[...errors].join('; ')}`);
+  assert.equal(failed, 0, `${failed} of 20 setups run two at a time failed: ${[...errors].join('; ')}`);
 });
 
-test('case 7b: a setup killed part way leaves no table, and the next setup creates both', async () => {
+test("case 7b: a setup killed part way leaves no table, and the next setup creates both (psql plays the killed setup, under the module's advisory lock)", { timeout: 60_000 }, async () => {
   const { at, schema } = await limiterProject();
   psql(`drop schema "${schema}" cascade`);
   const victim = await Session.open();
@@ -397,12 +467,12 @@ test('case 7b: a setup killed part way leaves no table, and the next setup creat
   victim.close();
   await sleep(200);
   assert.equal(one(`select to_regnamespace('"${schema}"') is null`), 't', 'the killed setup left nothing');
-  const [limiter] = await bridges(at, 1);
-  assert.ok((await limiter!.acquire(ask([{ key: key('after'), calls: 10, perMs: 1_000 }]))).granted);
+  const limiter = await oneBridge(at);
+  assert.ok((await limiter.acquire(ask([{ key: key('after'), calls: 10, perMs: 1_000 }]))).granted);
   assert.equal(one(`select to_regclass('"${schema}".limits') is not null and to_regclass('"${schema}".throttles') is not null`), 't');
 });
 
-test("case 7c: a setup beside the Node limiter's tables does not wait for a Node acquire's rows, and waits its turn behind a setup's lock", async () => {
+test("case 7c: a setup beside the Node limiter's tables does not wait for a Node acquire's rows, and waits its turn behind a setup's lock", { timeout: 60_000 }, async () => {
   const { at, schema } = await limiterProject();
   psql(`drop schema "${schema}" cascade;
         create schema "${schema}";
@@ -416,17 +486,17 @@ test("case 7c: a setup beside the Node limiter's tables does not wait for a Node
   let behindLock: number;
   try {
     await node.run(`begin; insert into "${schema}".buckets (key) values ('b'); delete from "${schema}".throttles where key = 'k' and until_at <= 2;`);
-    const [first] = await bridges(at, 1);
+    const first = await oneBridge(at);
     let asked = Date.now();
-    assert.ok((await first!.acquire(ask([{ key: key('beside'), calls: 10, perMs: 1_000 }]))).granted);
+    assert.ok((await first.acquire(ask([{ key: key('beside'), calls: 10, perMs: 1_000 }]))).granted);
     besideNode = Date.now() - asked;
     await node.run('rollback;');
 
     psql(`drop table "${schema}".limits`);
     await node.run(`begin; select pg_advisory_xact_lock(hashtext('lf-postgres-limiter:${schema}'));`);
-    const [second] = await bridges(at, 1);
+    const second = await oneBridge(at);
     asked = Date.now();
-    const waiting = second!.acquire(ask([{ key: key('behind'), calls: 10, perMs: 1_000 }]));
+    const waiting = second.acquire(ask([{ key: key('behind'), calls: 10, perMs: 1_000 }]));
     await sleep(2_000);
     await node.run('commit;');
     assert.ok((await waiting).granted);
@@ -440,11 +510,11 @@ test("case 7c: a setup beside the Node limiter's tables does not wait for a Node
   assert.ok(behindLock >= 1_900, `behind the lock: ${behindLock}ms, so it did not wait its turn`);
 });
 
-test('case 7d: a fresh setup logs DDL, and a second setup of the same schema logs none', { skip: NO_CONTAINER }, async () => {
+test('case 7d: a fresh setup logs DDL, and a second setup of the same schema logs none', { skip: NO_CONTAINER, timeout: 60_000 }, async () => {
   assert.ok(mainDdlLines > 0, `connect's setup of a fresh schema logged ${mainDdlLines} DDL statements`);
   const lines = serverLog().length;
-  const [limiter] = await bridges(main.at, 1);
-  assert.ok((await limiter!.acquire(ask([{ key: key('second'), calls: 10, perMs: 1_000 }]))).granted);
+  const limiter = await oneBridge(main.at);
+  assert.ok((await limiter.acquire(ask([{ key: key('second'), calls: 10, perMs: 1_000 }]))).granted);
   const second = serverLog()
     .slice(lines - 1)
     .filter((line) => line.includes('statement:') && line.includes(main.schema)).length;
@@ -452,41 +522,46 @@ test('case 7d: a fresh setup logs DDL, and a second setup of the same schema log
   assert.equal(second, 0, `a second setup logged ${second} DDL statements`);
 });
 
-test('case 5: a throttle committed while acquires queue behind a held row is seen by every one of them', async () => {
+test('case 5: a throttle committed while acquires queue behind a held row is seen by every one of them', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS + 1);
-  const throttler = limiters[CALLERS]!;
+  const throttler = nth(limiters, CALLERS);
   for (const before of ['throttled before', 'never throttled']) {
     const limit = { key: key('search'), calls: 600, perMs: 60_000 };
     const caller = key('k');
     assert.ok((await throttler.acquire(ask([limit], before === 'throttled before' ? {} : { key: key('other') }))).granted);
     if (before === 'throttled before') await throttler.throttle({ key: caller, until: new Date(Date.now() - 1_000).toISOString() });
-    const holder = await Session.open();
+    const [holder, watcher] = [await Session.open(), await Session.open()];
     let answers: LimitGrant[];
     let until: number;
     try {
       await holder.run(`begin; select 1 from "${main.schema}".limits where key = '${limit.key}' for update;`);
       const queued = limiters.slice(0, CALLERS).map((limiter) => limiter.acquire(ask([limit], { key: caller })));
-      // Every acquire waits on the row; each gives up at 500 ms, so the throttle and the commit come first.
-      await sleep(150);
+      // Each gives up at the lock timeout, so the throttle and the commit come before that.
+      await moduleSessionsWaiting(watcher, CALLERS, 400);
       until = Date.now() + 60_000;
       await throttler.throttle({ key: caller, until: new Date(until).toISOString() });
       await holder.run('commit;');
       answers = await Promise.all(queued);
     } finally {
       holder.close();
+      watcher.close();
     }
     console.log(`case 5 (${before}): ${answers.map((answer) => (answer.granted ? 'granted' : `${Date.parse(answer.retryAt) - until}ms past the throttle`)).join(', ')}`);
     assert.equal(throttleBreach(answers, until), undefined, before);
   }
 });
 
-test('case 6: 10,000 acquires, releases and throttles from callers at once, on two shared limits and 50 throttled keys, end in no error', async () => {
+// An acquire waits for a row only while another statement locks it, for milliseconds; one that
+// waited out the lock timeout met rows locked in the opposite order, which the module's fixed order
+// prevents (the lock timeout turns that deadlock into two refusals, not an error).
+test('case 6: 10,000 acquires, releases and throttles from callers at once, on two shared limits and 50 throttled keys, end in no error, and no acquire waits out the lock timeout', { timeout: 300_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS);
+  const first = nth(limiters, 0);
   const [a, b] = [{ key: key('a'), calls: 100_000, perMs: 60_000, concurrent: 30 }, { key: key('b'), calls: 50_000, perMs: 60_000, concurrent: 10 }];
   const throttled = Array.from({ length: 50 }, (_, i) => key(`t${i}`));
-  for (const [i, keyed] of throttled.entries()) await limiters[0]!.throttle({ key: keyed, until: new Date(Date.now() - 1_000 - i).toISOString() });
-  const pick = <T>(xs: readonly T[]): T => xs[Math.floor(Math.random() * xs.length)]!;
-  const counts = { acquire: 0, granted: 0, release: 0, throttle: 0, errors: 0 };
+  for (const [i, keyed] of throttled.entries()) await first.throttle({ key: keyed, until: new Date(Date.now() - 1_000 - i).toISOString() });
+  const pick = <T>(xs: readonly T[]): T => nth(xs, Math.floor(Math.random() * xs.length));
+  const counts = { acquire: 0, granted: 0, release: 0, throttle: 0, errors: 0, pastLockTimeout: 0, longestAcquire: 0 };
   const permits: string[] = [];
   const errors = new Set<string>();
   let left = 10_000;
@@ -497,7 +572,11 @@ test('case 6: 10,000 acquires, releases and throttles from callers at once, on t
         try {
           if (r < 0.6) {
             counts.acquire++;
+            const asked = Date.now();
             const answer = await limiter.acquire(ask(Math.random() < 0.5 ? [a, b] : [b, a], { key: pick(throttled), holdMs: 2_000 }));
+            const took = Date.now() - asked;
+            counts.longestAcquire = Math.max(counts.longestAcquire, took);
+            if (took >= LOCK_TIMEOUT_MS) counts.pastLockTimeout++;
             if (answer.granted) (counts.granted++, permits.push(answer.permit));
           } else if (r < 0.85) {
             counts.release++;
@@ -509,21 +588,22 @@ test('case 6: 10,000 acquires, releases and throttles from callers at once, on t
           }
         } catch (error) {
           counts.errors++;
-          errors.add(String(Reflect.get(Object(error), 'message')));
+          errors.add(messageOf(error));
         }
       }
     }),
   );
   console.log(`case 6: ${JSON.stringify(counts)}`);
   assert.equal(counts.errors, 0, [...errors].join('; '));
+  assert.equal(counts.pastLockTimeout, 0, `${counts.pastLockTimeout} acquires waited out the lock timeout, the longest ${counts.longestAcquire}ms`);
 });
 
-test('case 8: two releases declaring "90 per 6 s" apart, one with burst 84, pass no more than 85 in any 6 s', async () => {
+test('case 8: two releases declaring "90 per 6 s" apart, one with burst 84, pass no more than 85 in any 6 s', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS);
   const shared = key('x');
   const plain = { key: shared, calls: 90, perMs: 6_000 };
   const burst = { ...plain, burst: 84 };
-  assert.ok((await limiters[0]!.acquire(ask([burst]))).granted);
+  assert.ok((await nth(limiters, 0).acquire(ask([burst]))).granted);
   // The burst release's bucket full, as after 400 idle seconds.
   psql(`update "${main.schema}".limits set at = at - 400000, tokens = 0 where key = '${shared}'`);
   const grants = await greedy(limiters, {
@@ -535,7 +615,7 @@ test('case 8: two releases declaring "90 per 6 s" apart, one with burst 84, pass
   assert.equal(windowBreach(grants, { perMs: 6_000, most: 85 }), undefined);
 });
 
-test('case 1: callers retrying at once on "10 per 2 s" pass at most 9 in any 2 s, and their total is within one of the bucket plus the refill', async () => {
+test('case 1: callers retrying at once on "10 per 2 s" pass at most 9 in any 2 s, and their total is within one of the bucket plus the refill', { timeout: 90_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS);
   const rate = { key: key('search'), calls: 10, perMs: 2_000 };
   const grants = await greedy(limiters, { request: () => ask([rate]), end: Date.now() + 30_000 });
@@ -545,14 +625,15 @@ test('case 1: callers retrying at once on "10 per 2 s" pass at most 9 in any 2 s
   assert.equal(totalBreach(grants, { bucket, refill, perMs: rate.perMs }), undefined);
 });
 
-test('after a hold on "900 a minute" ends, eight callers at once resume at the steady rate: one token at its end, refilled from then', async () => {
+test('after a hold on "900 a minute" ends, eight callers at once resume at the steady rate: one token at its end, refilled from then', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS);
+  const first = nth(limiters, 0);
   const rate = { key: key('after-hold'), calls: 900, perMs: 60_000 };
   const caller = key('held');
   // One call leaves 212.75 tokens: without the rule the hold's end would pass the bucket at once.
-  assert.ok((await limiters[0]!.acquire(ask([rate], { key: caller }))).granted);
+  assert.ok((await first.acquire(ask([rate], { key: caller }))).granted);
   const until = Date.now() + 3_000;
-  await limiters[0]!.throttle({ key: caller, until: new Date(until).toISOString() });
+  await first.throttle({ key: caller, until: new Date(until).toISOString() });
   const grants = await greedy(limiters, { request: () => ask([rate], { key: caller }), end: until + 5_000 });
   const { ratePerMs } = bucketOf(rate);
   const within = (ms: number) => grants.filter((grant) => grant.after < until + ms).length;
@@ -566,11 +647,11 @@ test('after a hold on "900 a minute" ends, eight callers at once resume at the s
   assert.ok(within(5_000) >= rule5 - 3, `${within(5_000)} in the first five seconds after the hold: the steady rate did not resume`);
 });
 
-test('case 2: callers naming two limits in shuffled order, one short, meet no deadlock, and the short row spent a token for each grant', async () => {
+test('case 2: callers naming two limits in shuffled order, one short, meet no deadlock, and the short row spent a token for each grant', { timeout: 60_000 }, async () => {
   const limiters = await bridges(main.at, CALLERS);
   const wide = { key: key('wide'), calls: 600, perMs: 60_000 };
   const short = { key: key('short'), calls: 10, perMs: 2_000 };
-  assert.ok((await limiters[0]!.acquire(ask([wide, short]))).granted);
+  assert.ok((await nth(limiters, 0).acquire(ask([wide, short]))).granted);
   const [shortBefore, wideBefore] = [row(main.schema, short.key), row(main.schema, wide.key)];
   const grants = await greedy(limiters, { request: () => ask(Math.random() < 0.5 ? [wide, short] : [short, wide]), end: Date.now() + 20_000 });
   const [shortAfter, wideAfter] = [row(main.schema, short.key), row(main.schema, wide.key)];
@@ -581,8 +662,6 @@ test('case 2: callers naming two limits in shuffled order, one short, meet no de
   const wideSpent = wideBefore.tokens + bucketOf(wide).ratePerMs * (wideAfter.at - wideBefore.at) - wideAfter.tokens;
   assert.ok(wideSpent >= grants.length - 1e-6, `the wide row spent ${wideSpent} tokens over ${grants.length} grants`);
 });
-
-// ── 5. The contract ──────────────────────────────────────────────────────────
 
 for (const contractCase of limiterContractCases) {
   test(`the contract: ${contractCase.name}`, { timeout: contractCase.timeoutMs ?? 30_000 }, async () => {
@@ -596,28 +675,27 @@ for (const contractCase of limiterContractCases) {
   });
 }
 
-// ── 6. Shared counts, kept connections, a refused address, TLS ──────────────
-
-test('a second bridge on the same database shares the count, and opening again changes nothing', async () => {
-  const [first, second] = await bridges(main.at, 2);
-  await first!.open();
+test('a second bridge on the same database shares the count, and opening again changes nothing', { timeout: 30_000 }, async () => {
+  const pair = await bridges(main.at, 2);
+  const [first, second] = [nth(pair, 0), nth(pair, 1)];
+  await first.open();
   const place = { key: key('shared'), concurrent: 2 };
-  assert.ok((await first!.acquire(ask([place]))).granted);
-  assert.ok((await second!.acquire(ask([place]))).granted);
-  assert.ok(!(await first!.acquire(ask([place]))).granted, 'both processes counted');
+  assert.ok((await first.acquire(ask([place]))).granted);
+  assert.ok((await second.acquire(ask([place]))).granted);
+  assert.ok(!(await first.acquire(ask([place]))).granted, 'both processes counted');
   const throttled = key('throttled');
-  await second!.throttle({ key: throttled, until: new Date(Date.now() + 60_000).toISOString() });
-  assert.ok(!(await first!.acquire(ask([], { key: throttled }))).granted, 'a throttle one process reports holds on the other');
+  await second.throttle({ key: throttled, until: new Date(Date.now() + 60_000).toISOString() });
+  assert.ok(!(await first.acquire(ask([], { key: throttled }))).granted, 'a throttle one process reports holds on the other');
 });
 
-test('40 acquires across two processes at once grant exactly 5 of a limit of 5 at once', async () => {
+test('40 acquires across two processes at once grant exactly 5 of a limit of 5 at once', { timeout: 30_000 }, async () => {
   const pair = await bridges(main.at, 2);
   const place = { key: key('race'), concurrent: 5 };
-  const answers = await Promise.all(Array.from({ length: 40 }, (_, i) => pair[i % 2]!.acquire(ask([place]))));
+  const answers = await Promise.all(Array.from({ length: 40 }, (_, i) => nth(pair, i % 2).acquire(ask([place]))));
   assert.equal(answers.filter((answer) => answer.granted).length, 5);
 });
 
-test('connections are kept: 20 acquires and releases through one bridge use at most 8, the oldest opened before the second acquire; stopping the bridge closes them within 2 s', async () => {
+test('connections are kept: 20 acquires and releases through one bridge use at most 8, the oldest opened before the second acquire; stopping the bridge closes them within 2 s', { timeout: 60_000 }, async () => {
   // Only this bridge's connections are counted: the others of the file are stopped first.
   await closed(opened.splice(0));
   for (const stopped = Date.now(); moduleSessions() > 0 && Date.now() - stopped < 5_000; ) await sleep(100);
@@ -646,12 +724,13 @@ test('connections are kept: 20 acquires and releases through one bridge use at m
 
 // The module takes the database's host and port out of what it answers (its settings hold the
 // password beside them), so the refusal says "the database's address", not 127.0.0.1:1.
-test("connect with a url naming an address nothing listens on fails as the database's address refused, and writes no secrets entry", async () => {
-  const at = await postgresLimiterProject(URL, { schema: freshSchema(), cacheDir: CACHE, connect: false });
+test("connect with a url naming an address nothing listens on fails as the database's address refused, and shows neither the address nor the password, and writes no secrets entry", { timeout: 60_000 }, async () => {
+  const at = await postgresLimiterProject(URL_GIVEN, { schema: freshSchema(), cacheDir: CACHE, connect: false });
   projects.push(at);
   const refused = await at.run('connect', 'limiter=@lf/postgres', '--yes', '--setting', 'url=postgres://postgres:lf-test@127.0.0.1:1/postgres?sslmode=disable');
   assert.notEqual(refused.code, 0, refused.out);
   assert.match(refused.out, /limiter=@lf\/postgres: limiter\.open: the database: the database's address: Connection refused/, refused.out);
+  assert.ok(!refused.out.includes('127.0.0.1'), `the address is shown: ${refused.out}`);
   assert.ok(!refused.out.includes('lf-test'), 'the password is not shown');
   const secrets = join(at.dir, '.lf/secrets.yaml');
   assert.ok(!existsSync(secrets) || !readFileSync(secrets, 'utf8').includes('limiter_postgres'), 'no secrets entry');
@@ -661,16 +740,14 @@ const TLS_URL = process.env.LF_TEST_POSTGRES_TLS_URL;
 const TLS_ROOTS = process.env.LF_TEST_POSTGRES_TLS_ROOTS;
 const NO_TLS = TLS_URL === undefined || TLS_ROOTS === undefined ? 'LF_TEST_POSTGRES_TLS_URL and LF_TEST_POSTGRES_TLS_ROOTS are not set' : undefined;
 
-test('over TLS with sslmode=verify-full and lf_tls_roots: the contract\'s first case passes, and the module\'s connections use TLS', { skip: NO_TLS }, async () => {
+test("over TLS with sslmode=verify-full and lf_tls_roots: the contract's first case passes, and the module's connections use TLS", { skip: NO_TLS, timeout: 60_000 }, async () => {
   assert.ok(TLS_URL !== undefined && TLS_ROOTS !== undefined);
   const at = await postgresLimiterProject(TLS_URL, { schema: freshSchema(), cacheDir: CACHE, tlsRoots: resolve(TLS_ROOTS) });
   projects.push(at);
   const limiter = bridge(at);
   opened.push(limiter);
   await limiter.open();
-  const first = limiterContractCases[0];
-  assert.ok(first !== undefined);
-  await first.run(limiter);
+  await nth(limiterContractCases, 0).run(limiter);
   // psql reads the server without the module's roots: encrypted, the certificate not checked.
   const tls = psql(`select s.ssl from pg_stat_ssl s join pg_stat_activity a using (pid) where a.application_name = '${APPLICATION}'`, TLS_URL.replace('sslmode=verify-full', 'sslmode=require'));
   assert.ok(tls.length > 0 && tls.every(([ssl]) => ssl === 't'), JSON.stringify(tls));
