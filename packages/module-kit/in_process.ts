@@ -202,13 +202,15 @@ function checkedManifest(loaded: LoadedModule): WireManifestResultShape {
   return manifest;
 }
 
-function creationOf(host: ModuleHost): ModuleCreation {
-  return host.moduleState !== undefined ? { moduleState: host.moduleState } : {};
+/** The store goes only to a definition that keeps state (a plugin definition names no package whose state it keeps, so it gets none). */
+function creationOf(definition: ModuleDefinition, host: ModuleHost): ModuleCreation {
+  const keepsState = definition.kind === 'adapter' && definition.statePackage !== undefined;
+  return keepsState && host.moduleState !== undefined ? { moduleState: host.moduleState } : {};
 }
 
 /** Load an adapter module in process, over the host's context. */
 export function adapterInProcess(definition: AdapterModuleDefinition, host: ModuleHost): InProcessAdapterModule {
-  const instance = definition.create(moduleContext(host), creationOf(host));
+  const instance = definition.create(moduleContext(host), creationOf(definition, host));
   const manifest = checkedManifest({ kind: 'adapter', definition, instance });
   const check = <T>(method: MethodName, answer: T): T => (host.validateResults ? validated(definition.name, method, answer) : answer);
   const { poll, runPeriodic } = instance;
@@ -235,7 +237,7 @@ export interface InProcessPluginModule {
 
 /** Load a plugin module in process, over the host's context. */
 export function pluginsInProcess(definition: PluginModuleDefinition, host: ModuleHost): InProcessPluginModule {
-  const instance = definition.create(moduleContext(host), creationOf(host));
+  const instance = definition.create(moduleContext(host), creationOf(definition, host));
   const manifest = checkedManifest({ kind: 'plugin', definition, instance });
   return {
     manifest,

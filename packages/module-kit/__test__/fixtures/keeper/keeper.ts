@@ -65,7 +65,7 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
 export const keeperModule = defineModule({
   kind: 'adapter',
   name: '@lf/keeper',
-  manifest: { adapterType: 'keeper', displayName: 'Keeper', supportedTriggers: ['poll'], methods: ['listEntryPoints', 'describe', 'getRelated', 'createRecord', 'checkInbound', 'poll'] },
+  manifest: { adapterType: 'keeper', displayName: 'Keeper', supportedTriggers: ['poll'], methods: ['listEntryPoints', 'describe', 'getRelated', 'createRecord', 'checkInbound', 'poll', 'iterateRelatedPage'] },
   credentials: [{ name: 'token', kind: 'static', fields: [{ name: 'token' }] }],
   // A listen on Notes is polled, which is the one way a run starts inside a process that outlives it: `serve` polls, the poll's arrival fires the listen's function, and the function writes with state lent.
   protocolMinor: 6,
@@ -98,6 +98,12 @@ export const keeperModule = defineModule({
       const reads = await countedRead(ctx);
       const kept = await ctx.kv.list('note/');
       return [...kept.map((entry) => noteOf(entry.key, String(entry.value))), noteOf('reads', `reads=${reads}`)];
+    },
+    // Two pages, each counting a read, so a test sees what each page was lent.
+    async iterateRelatedPage(input: GetRelatedInput, cursor?: unknown) {
+      if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return { items: [] };
+      const reads = await countedRead(ctx);
+      return { items: [noteOf('reads', `reads=${reads}`)], ...(cursor === undefined ? { nextCursor: 'more' } : {}) };
     },
     async createRecord(input: WriteInput) {
       // A program names a field by its display name, as the checker shows it.

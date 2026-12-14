@@ -49,7 +49,7 @@ import { componentImports, fetchAsModule, hostsOfBaseUrl, importedNames, randomV
 import { CALL_SCOPE, CALL_SCOPE_VERSION, callScope, callScopeVersionRefusal } from './component_state_host';
 import { memoryKv } from './embed';
 import { ModuleAnswerInvalid, moduleContext, noCredential, refusingFiles } from './in_process';
-import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type Lending } from './state_lending';
+import { currentCallOrigin, lendingFor, refusing, STATE_ID_FIELD, type CallOrigin, type Lending } from './state_lending';
 import { limitedModuleState } from './module_state';
 
 export interface ComponentLoading {
@@ -756,6 +756,12 @@ export function refusedUpdateFields(fields: CredentialFields): string[] {
   return Object.keys(fields).filter((name) => CONFIGURATION_FIELDS.includes(name) || name.toLowerCase() === STATE_ID_FIELD);
 }
 
+/** The state id a credential holds: only the exact field name, as `state_id_of` in `crates/lf/src/secrets.rs` reads it, and only a non-empty text. */
+function stateIdOf(fields: CredentialFields | undefined): string | undefined {
+  const id: unknown = fields?.[STATE_ID_FIELD];
+  return typeof id === 'string' && id !== '' ? id : undefined;
+}
+
 /** Whether a credential update answered by a call is written: not when the call
  *  was sent one state id and the credential now has another, since the
  *  credential was signed in again while the call ran. */
@@ -798,15 +804,11 @@ function componentAdapter(input: {
     return fields;
   };
 
-  const send = async (method: MethodName, params: unknown) => {
-    // Read here, in the embedder's async context, before the call enters the
-    // component: once it has waited, the component's runtime resumes calls from
-    // one shared loop that no context follows (`component_imports.ts`).
-    const origin = currentCallOrigin();
+  const send = async (method: MethodName, params: unknown, origin: CallOrigin | undefined) => {
     const quiet = quietUntil - Date.now();
     if (quiet > 0) await new Promise((done) => setTimeout(done, quiet));
     const stored = ctx.credential.name === '' ? undefined : await ctx.credential.fields();
-    const stateId = stored?.[STATE_ID_FIELD] === '' ? undefined : stored?.[STATE_ID_FIELD];
+    const stateId = stateIdOf(stored);
     const credential = stored === undefined ? undefined : { name: ctx.credential.name, fields: withoutStateIdField(stored) };
     const settings = ctx.config.constructionArgs;
     const envelope = {
@@ -837,7 +839,8 @@ function componentAdapter(input: {
       if (body.credentialUpdate.name !== ctx.credential.name) throw new Error(`module "${module}" answered an update for credential "${body.credentialUpdate.name}", which it was not sent`);
       const fields = ownFields(body.credentialUpdate.fields);
       // Only a call that was lent a state id can answer for a credential whose state has since changed.
-      const now = stateId === undefined ? undefined : (await ctx.credential.fields())[STATE_ID_FIELD];
+      // A read that fails counts as nothing stored: the update may be a rotated token.
+      const now = stateId === undefined ? undefined : stateIdOf(await ctx.credential.fields().catch(() => undefined));
       if (updateLands({ sent: stateId, stored: now })) await ctx.credential.update(fields);
       else ctx.log.warn(`credential "${ctx.credential.name}" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written`);
     }
@@ -854,12 +857,17 @@ function componentAdapter(input: {
    * re-enters the type its method declares (`Answer`).
    */
   const ask = async <M extends MethodName>(method: M, params: unknown): Promise<Answer<M>> => {
-    let body = await send(method, params);
+    // Read here, in the embedder's async context, before the call enters the
+    // component: once it has waited, the component's runtime resumes calls from
+    // one shared loop that no context follows (`component_imports.ts`). The
+    // retry is made from the same place as the first try.
+    const origin = currentCallOrigin();
+    let body = await send(method, params, origin);
     // The provider refused the token: refreshed once, as the host refreshes a
     // served module's, when this host can.
     if (!body.ok && (body.error.code === 'unauthorized' || body.error.code === CREDENTIAL_REFUSED_CODE) && ctx.credential.refresh !== undefined) {
       await ctx.credential.refresh();
-      body = await send(method, params);
+      body = await send(method, params, origin);
     }
     if (!body.ok) throw thrownFor(body.error);
     const result = METHODS[method].result.safeParse(body.result ?? null);

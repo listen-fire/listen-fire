@@ -12,12 +12,15 @@ import { META_RECORD_TYPE, makeStablePosition } from 'engine-contracts';
 import type { GetRelatedInput, SourcePosition } from 'engine-contracts';
 
 import { loadComponent, loadComponentModule, refusedUpdateFields, updateLands } from '../component_host';
+import type { LoadedComponent } from '../component_host';
 import * as stateHost from '../component_state_host';
 import type { CredentialFields, ModuleCredential, ModuleLog } from '../define';
+import type { AdapterModuleDefinition } from '../define';
 import { adapterInProcess, refusingFiles, refusingKv } from '../in_process';
 import { memoryModuleState } from '../module_state';
 import type { ModuleStateStore } from '../module_state';
 import { inCallOrigin } from '../state_lending';
+import type { Lending } from '../state_lending';
 
 jest.setTimeout(180_000);
 
@@ -67,6 +70,8 @@ interface Setup {
   /** Default: a credential named c with a token and the state id s1. */
   fields?: Map<string, string>;
   credentialName?: string;
+  /** Replaces the credential built from `fields` and `credentialName`. */
+  credential?: ModuleCredential;
   moduleState?: ModuleStateStore | null;
   constructionArgs?: Record<string, string>;
 }
@@ -79,7 +84,7 @@ async function adapterOver(setup: Setup = {}) {
   const raw = setup.moduleState === null ? undefined : (setup.moduleState ?? memoryModuleState());
   const { adapter } = adapterInProcess(definition, {
     tenant: TENANT,
-    credential: credentialOver(fields, setup.credentialName),
+    credential: setup.credential ?? credentialOver(fields, setup.credentialName),
     log,
     files: refusingFiles('no files here'),
     kv: refusingKv('no kv here'),
@@ -221,5 +226,167 @@ describe('what the definition says about its state', () => {
     const definition = await loadComponentModule(keeperWasm, { declared: DECLARED, log: keptLog() });
     expect(definition.manifest.adapterType).toBe('keeper');
     expect(lendings).toEqual(['module state is not lent to a "manifest" call']);
+  });
+});
+
+const RUN = { kind: 'run', runId: 'r1' } as const;
+const NO_ORIGIN = 'this host did not say where the "getRelated" call is made, so it lends no module state';
+
+const answering = (body: object) => JSON.stringify({ ok: true, result: [], ...body });
+const update = (fields: Record<string, string>) => ({ credentialUpdate: { name: 'c', fields } });
+
+/** What each call to the component was lent, in order. */
+function lentTo(call: jest.SpyInstance<Promise<string>, Parameters<LoadedComponent['call']>>) {
+  return call.mock.calls.map(([, request]) => request.lending);
+}
+
+describe('a credential update answered by a call, through send', () => {
+  function spiedCredential(fields: Map<string, string>, read?: () => Promise<CredentialFields>) {
+    const credential: ModuleCredential = { ...credentialOver(fields), update: jest.fn(async () => undefined) };
+    return read === undefined ? credential : { ...credential, fields: read };
+  }
+
+  it('is written when the state ids agree', async () => {
+    const fields = new Map([['token', 't'], ['lf_state_id', 's1']]);
+    const credential = spiedCredential(fields);
+    const { adapter, options } = await adapterOver({ credential });
+    jest.spyOn(await loadComponent(keeperWasm, options), 'call').mockResolvedValue(answering(update({ access_token: 'new' })));
+    await inCallOrigin(RUN, () => adapter.getRelated(notes));
+    expect(credential.update).toHaveBeenCalledTimes(1);
+    expect(credential.update).toHaveBeenCalledWith({ access_token: 'new' });
+  });
+
+  it('is not written, and the warning is logged, when the credential was signed in again while the call ran', async () => {
+    const fields = new Map([['token', 't'], ['lf_state_id', 's1']]);
+    const credential = spiedCredential(fields);
+    const { adapter, options, log } = await adapterOver({ credential });
+    jest.spyOn(await loadComponent(keeperWasm, options), 'call').mockImplementation(async () => {
+      fields.set('lf_state_id', 's2');
+      return answering(update({ access_token: 'new' }));
+    });
+    const warn = jest.spyOn(log, 'warn');
+    await inCallOrigin(RUN, () => adapter.getRelated(notes));
+    expect(credential.update).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('credential "c" was signed in again while a call made with the earlier sign-in ran, so the credential update that call answered is not written');
+  });
+
+  it('is written when the second read of the credential fails, since a rotated token must not be lost', async () => {
+    const fields = new Map([['token', 't'], ['lf_state_id', 's1']]);
+    let reads = 0;
+    const credential = spiedCredential(fields, async () => {
+      if (++reads > 1) throw new Error('the credential store is down');
+      return Object.fromEntries(fields);
+    });
+    const { adapter, options } = await adapterOver({ credential });
+    jest.spyOn(await loadComponent(keeperWasm, options), 'call').mockResolvedValue(answering(update({ access_token: 'new' })));
+    await inCallOrigin(RUN, () => adapter.getRelated(notes));
+    expect(reads).toBe(2);
+    expect(credential.update).toHaveBeenCalledWith({ access_token: 'new' });
+  });
+});
+
+describe('the origin of a call is read where the adapter method starts', () => {
+  const unauthorized = JSON.stringify({ ok: false, error: { code: 'unauthorized', message: 'expired', retryable: false } });
+
+  function refreshing(): ModuleCredential {
+    return { ...credentialOver(new Map([['token', 't'], ['lf_state_id', 's1']])), refresh: jest.fn(async () => ({ token: 't2' })) };
+  }
+
+  it('lends the retry after a credential refresh by the same origin as the first try', async () => {
+    const credential = refreshing();
+    const { adapter, options } = await adapterOver({ credential });
+    const call = jest.spyOn(await loadComponent(keeperWasm, options), 'call').mockResolvedValueOnce(unauthorized).mockResolvedValueOnce(answering({}));
+    await inCallOrigin(RUN, () => adapter.getRelated(notes));
+    expect(credential.refresh).toHaveBeenCalledTimes(1);
+    const [first, second] = lentTo(call);
+    expect(first?.run).toBe('r1');
+    expect(second?.run).toBe('r1');
+    expect(second?.state.kind).toBe('readWrite');
+  });
+
+  it('still refuses a call with no origin, naming its method, on the retry too', async () => {
+    const credential = refreshing();
+    const { adapter, options } = await adapterOver({ credential });
+    const call = jest.spyOn(await loadComponent(keeperWasm, options), 'call').mockResolvedValue(unauthorized);
+    await expect(adapter.getRelated(notes)).rejects.toThrow('expired');
+    expect(lentTo(call).map((lending) => (lending?.state.kind === 'refused' ? lending.state.why : lending?.state.kind))).toEqual([NO_ORIGIN, NO_ORIGIN]);
+  });
+});
+
+describe('a page asked for later is lent by where it is asked for', () => {
+  // The pages of `iterateRelated` are asked for one `next()` at a time.
+  async function iterating() {
+    const { adapter, options } = await adapterOver();
+    const call = jest.spyOn(await loadComponent(keeperWasm, options), 'call');
+    const iterable = adapter.iterateRelated?.(notes);
+    if (iterable === undefined) throw new Error('the keeper offers no pages');
+    return { pages: iterable[Symbol.asyncIterator](), call };
+  }
+
+  const described = (lending: Lending | undefined) => (lending?.state.kind === 'refused' ? lending.state.why : `${lending?.state.kind} run=${lending?.run}`);
+
+  it('began inside a run, a later page asked for outside any origin is refused as a call with no origin', async () => {
+    const { pages, call } = await iterating();
+    expect((await inCallOrigin(RUN, () => pages.next())).done).toBe(false);
+    await expect(pages.next()).rejects.toThrow('this host did not say where the "iterateRelatedPage" call is made, so it lends no module state');
+    expect(lentTo(call).map(described)).toEqual(['readWrite run=r1', 'this host did not say where the "iterateRelatedPage" call is made, so it lends no module state']);
+  });
+
+  it('began outside any origin, the first page is refused and the iteration is over, so a later page inside a run is never asked for', async () => {
+    const { pages, call } = await iterating();
+    await expect(pages.next()).rejects.toThrow('this host did not say where the "iterateRelatedPage" call is made, so it lends no module state');
+    expect(await inCallOrigin(RUN, () => pages.next())).toEqual({ done: true, value: undefined });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('began inside one run, a later page asked for inside another is lent by the other', async () => {
+    const { pages, call } = await iterating();
+    await inCallOrigin(RUN, () => pages.next());
+    await inCallOrigin({ kind: 'run', runId: 'r2' }, () => pages.next());
+    expect(lentTo(call).map(described)).toEqual(['readWrite run=r1', 'readWrite run=r2']);
+  });
+});
+
+describe('the state id a credential holds', () => {
+  it('is no state id when it is not a text', async () => {
+    const credential: ModuleCredential = { name: 'c', fields: async () => JSON.parse('{"token":"t","lf_state_id":5}'), update: async () => undefined };
+    const { adapter } = await adapterOver({ credential });
+    await expect(inCallOrigin(RUN, () => adapter.getRelated(notes))).rejects.toThrow('credential "c" has no state id, so it keeps no module state');
+  });
+
+  // Rust reads the exact name only (`state_id_of`, crates/lf/src/secrets.rs line 51), and so does Node.
+  it('is read from the exact name lf_state_id only: LF_STATE_ID lends no state, and is not sent to the component', async () => {
+    const { adapter, options } = await adapterOver({ fields: new Map([['token', 't'], ['LF_STATE_ID', 's1']]) });
+    const call = jest.spyOn(await loadComponent(keeperWasm, options), 'call');
+    await expect(inCallOrigin(RUN, () => adapter.getRelated(notes))).rejects.toThrow('credential "c" has no state id, so it keeps no module state');
+    expect(call.mock.calls[0]?.[1].envelope.credential).toEqual({ name: 'c', fields: { token: 't' } });
+  });
+});
+
+describe('the store is handed only to a definition that keeps state', () => {
+  async function created(statePackage: string | undefined) {
+    const { definition, raw } = await adapterOver();
+    const create = jest.fn(definition.create);
+    const shown: AdapterModuleDefinition = { ...definition, create };
+    if (statePackage === undefined) Reflect.deleteProperty(shown, 'statePackage');
+    adapterInProcess(shown, {
+      tenant: TENANT,
+      credential: credentialOver(new Map()),
+      log: keptLog(),
+      files: refusingFiles('no files here'),
+      kv: refusingKv('no kv here'),
+      validateResults: true,
+      ...(raw !== undefined ? { moduleState: raw } : {}),
+    });
+    return { creation: create.mock.calls[0]?.[1], raw };
+  }
+
+  it('a definition with a package is handed it', async () => {
+    const { creation, raw } = await created(MODULE);
+    expect(creation).toEqual({ moduleState: raw });
+  });
+
+  it('a definition without one is handed none', async () => {
+    expect((await created(undefined)).creation).toEqual({});
   });
 });

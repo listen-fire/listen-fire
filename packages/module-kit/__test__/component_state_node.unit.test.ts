@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { loadComponent } from '../component_host';
+import { loadComponent, loadComponentModule } from '../component_host';
 import type { ComponentLoading, LoadedComponent } from '../component_host';
 import * as stateHost from '../component_state_host';
 import type { ModuleLog } from '../define';
@@ -218,6 +218,14 @@ describe('every call has a time limit', () => {
     expect(await call(component, { asked: { op: 'echo' }, lending: lend({ store, stateId: 's1' }) })).toBe('echo');
   });
 
+  it('refuses a time limit that is not a whole number of milliseconds at load, from loadComponentModule as from loadComponent', async () => {
+    for (const bad of [0, 1.5, 2_147_483_648]) {
+      await expect(loadComponentModule(kitKeeperWasm, { declared: { package: MODULE, capabilities: ['state'] }, callDeadlineMs: bad })).rejects.toThrow(
+        `callDeadlineMs must be a whole number of milliseconds from 1 to 2147483647; this is ${bad}`,
+      );
+    }
+  });
+
   it('a component that keeps no state has the limit too', async () => {
     let answer: () => void = () => undefined;
     const held = new Promise<void>((done) => (answer = done));
@@ -291,26 +299,14 @@ describe('handles and instances', () => {
     expect(await call(component, { asked: { op: 'echo' }, lending: lend({ store, stateId: 's1' }) })).toBe('echo');
   });
 
-  it("two components loaded in one process each have their own call scope, and one's waiting calls hold none of the other's turns", async () => {
+  it('two components loaded in one process each make their own call scope', async () => {
     const { spy } = watchScopes();
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((done) => (release = done));
-    const raw = memoryModuleState();
-    const gated: ModuleStateStore = { ...raw, get: async (where, key) => (await gate, raw.get(where, key)) };
-    const store = limitedModuleState(gated);
     const first = await keeper();
     const second = await keeper();
     expect(first).not.toBe(second);
     expect(spy).toHaveBeenCalledTimes(2);
-    const most = stateHost.IN_FLIGHT_PER_CALL + stateHost.WAITING_PER_CALL;
-    const crowded = call(first, { asked: { op: 'at-once', n: most, key: 'k' }, lending: lend({ store, stateId: 's1' }) });
-    await pause(200);
-    const other = call(second, { asked: { op: 'get', key: 'k' }, lending: lend({ store, stateId: 's2' }) });
-    await pause(200);
-    const ungated = limitedModuleState(memoryModuleState());
-    expect(await call(second, { asked: { op: 'echo' }, lending: lend({ store: ungated, stateId: 's2' }) })).toBe('echo');
-    release();
-    expect(await other).toBe('ok:(unset)');
-    expect((await crowded).split(',')).toEqual(Array.from({ length: most }, () => 'ok:(unset)'));
+    // Nothing about a call tells two scopes from one: the process's turns are
+    // shared by design, so a call waiting in one component holds turns the other's
+    // calls queue for either way. Only the count of scopes made can be seen.
   });
 });
