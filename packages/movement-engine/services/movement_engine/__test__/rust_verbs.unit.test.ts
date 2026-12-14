@@ -484,6 +484,33 @@ describe('a write whose target carries a WHERE', () => {
   });
 });
 
+describe("a judge's answer that names no candidate's number", () => {
+  // The host hands the answer on as the judge gave it, so the engine's own
+  // check notes it, as on every other host.
+  it.each([
+    ['0', '"0"'],
+    [0.5, '0.5'],
+  ])('creates, and notes that the judge answered %p', async (index, said) => {
+    const judge =
+      (asked: unknown[]): Judge =>
+      async (input) => {
+        asked.push(input.recordType);
+        return { index: index as never, cost: [] };
+      };
+    const outcome = await runOn({
+      body: '  write crm-[:companies]-> { unique by (FUZZY `name`), name: "Example", summary: "seen" }',
+      crm: TWO,
+      judge,
+    });
+    expect(outcome.failed ? String(outcome.error) : false).toBe(false);
+    expect(outcome.asked).toHaveLength(1);
+    expect(outcome.result?.writes[0]).toMatchObject({
+      outcome: 'create',
+      note: `judge unavailable: the judge answered ${said}, which is not a candidate's number; created rather than merged`,
+    });
+  });
+});
+
 describe('link and unlink in the Rust engine', () => {
   const TWO_ROOTS = [
     '  p = write crm-[:people]-> { unique by (`email`), name: msg.`subject`, email: msg.`text` }',

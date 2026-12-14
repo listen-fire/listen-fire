@@ -222,11 +222,9 @@ const ROUTES: Record<string, Route> = {
     // ledger charges it too, for its budget, and `done` reports it back
     // (rust_engine.ts `readRunResult` holds the two equal).
     context.ledger.charge(answer.cost);
-    if ('error' in answer) return answer;
-    // `candidates[index]` finds nothing for anything but an integer (NaN,
-    // a fraction, `undefined`), exactly as for null: the write creates.
-    const { index, ...rest } = answer;
-    return { ...rest, index: typeof index === 'number' && Number.isInteger(index) ? index : null };
+    // Handed on as the judge gave it: an index that names no candidate (a
+    // fraction, a text) is the engine's to note, as on every host.
+    return answer;
   },
   /** The extraction call's model call (`extract(content, Shape)`), a priced
    *  call: its prompt as blocks with cache breakpoints, the reply back on the
