@@ -167,7 +167,7 @@ The store does the counting. Its `write` checks a key's change against the limit
 
 - `postgresModuleState({ connect: () => pool.connect() })` keeps state in Postgres, in tables it makes on its first call. Lend a pool's connections, never one inside a transaction you opened, and set a `statement_timeout` on the pool. It was tested on Postgres 16, without a pooler.
 - `memoryModuleState()` keeps it in memory, for tests.
-- `checkModuleStateStore({ open })` drives a store of your own through every rule and answers what it got wrong. Give each of its two opens its own connection.
+- `checkModuleStateStore({ open })` drives a store of your own through every rule and answers what it got wrong. Give each of its two opens its own connection, and read `notChecked` in its answer as well as `found`.
 
 [The store](contracts/module-state.md#the-store) says what each call must answer, what each Postgres error becomes, and how many statements a call makes.
 
@@ -260,7 +260,7 @@ A customer's programs are checked and run against their catalog: the record type
 | `engine` | none | AI models (`llm`), files, write locks (`locks`) and a trace (section 4). |
 | `limits` | the engine's defaults | Each run's limits and cost cap (section 5). |
 | `now` | the wall clock | The clock runs read, and that timers fall due by. |
-| `moduleState` | in memory | Where modules that keep state keep it: a store with five calls, each naming the customer, that checks the limits in each write (section 2, Connecting). |
+| `moduleState` | in memory | Where modules that keep state keep it: a store (`get`, `entries`, `write`, `deleteState`, `deleteModule`, each naming the customer) that checks the limits in each write (section 2, Connecting). |
 | `moduleHost` | a log of warnings and errors, no files | What a loaded module gets besides its customer and credential. |
 | `log` | the console's warnings | Where the host says what ran nothing. |
 
