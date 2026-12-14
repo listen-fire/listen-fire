@@ -100,6 +100,13 @@ describe('loading', () => {
     );
   });
 
+  it('refuses a component that imports the handle and exports both kinds of entry', async () => {
+    const both = await built('packages/module-kit/__test__/fixtures/both/build.mjs');
+    await expect(loadComponent(both, { declared: { package: MODULE, capabilities: ['state'] } })).rejects.toThrow(
+      'the component imports lf:module/call-scope@0.1.0 and also exports lf:module/adapter@0.1.0; a module that keeps state exports only lf:module/scoped-adapter@0.1.0',
+    );
+  });
+
   it('refuses a capability this module-kit does not lend, before comparing', async () => {
     for (const capability of ['files', 'connect']) {
       await expect(loadComponent(kitKeeperWasm, { declared: { package: MODULE, capabilities: ['state', capability] } })).rejects.toThrow(
