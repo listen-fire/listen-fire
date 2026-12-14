@@ -1,6 +1,8 @@
 //! What the module connects to, read from the settings every request carries: the `url` setting
 //! (a Postgres URL, read by tokio-postgres) and the `schema` setting. No message says a setting's
-//! value: the URL holds a password, and the other parts of it are the operator's.
+//! value: the URL holds a password, and the other parts of it are the operator's. A refusal is a
+//! fixed text, or names an option the URL gives, a count, or nothing of the URL; tokio-postgres's
+//! own reasons are never passed on (its parser, given a URL it does not take for one, quotes it).
 
 use serde_json::{Map, Value};
 use tokio_postgres::Config;
@@ -19,14 +21,16 @@ pub const APPLICATION_NAME: &str = "listen-fire limiter=@lf/postgres";
 pub enum Tls {
     /// `sslmode=disable`.
     Off,
-    /// `sslmode=prefer`, or no `sslmode`: TLS when the server offers it.
+    /// No `sslmode`: TLS when the server offers it, plain text when it does not.
     IfOffered,
-    /// `sslmode=require`, `verify-ca` or `verify-full`.
+    /// `sslmode=prefer`, `require`, `verify-ca` or `verify-full`: a server that does not offer TLS
+    /// is refused. `prefer` is read as the Node limiter read it, so an operator moving from it
+    /// keeps what they had.
     Required,
 }
 
 /// What a pool opens connections to.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Opening {
     /// The settings as given, to tell whether a request carries the ones the instance is open for.
     pub given: (String, String),
@@ -37,8 +41,22 @@ pub struct Opening {
     pub schema: String,
 }
 
-/// The URL options tokio-postgres reads. Any other is refused before it is given the URL, so its
-/// own refusal, which quotes an unknown option's name, never has one to quote.
+/// Printed with no setting's value: `given` holds the URL and its password, `config` the user, the
+/// host and the database.
+impl std::fmt::Debug for Opening {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Opening").field("tls", &self.tls).finish_non_exhaustive()
+    }
+}
+
+/// The two forms of a Postgres URL tokio-postgres reads as a URL. Given anything else, it reads
+/// the text as `key=value` pairs and its refusal quotes a piece of it, the password included.
+const URL_FORMS: [&str; 2] = ["postgres://", "postgresql://"];
+const NOT_A_POSTGRES_URL: &str = "the url setting is not a Postgres URL: it begins with postgres:// or postgresql://";
+const NOT_READ: &str = "the url setting is not a Postgres URL this module reads: postgres://user:password@host:port/database?options";
+
+/// The URL options tokio-postgres reads. Any other is refused here, by its name when it reads as
+/// one, since tokio-postgres would otherwise refuse it with a reason this module does not pass on.
 const READ_OPTIONS: &[&str] = &[
     "user",
     "password",
@@ -64,13 +82,12 @@ pub fn opening(settings: &Map<String, Value>) -> Result<Option<Opening>, Refused
     let Some(url) = given(settings, "url") else { return Ok(None) };
     let schema = given(settings, "schema").unwrap_or(DEFAULT_SCHEMA);
     schema_identifier(schema)?;
-    let (read, tls) = without_sslmode(url)?;
-    let mut config: Config = read.parse().map_err(|error: tokio_postgres::Error| {
-        // tokio-postgres's reasons name an option or a part of the URL, never its value; an
-        // unknown option's name, which is the URL's, cannot reach here (READ_OPTIONS).
-        let why = std::error::Error::source(&error).map(ToString::to_string).unwrap_or_else(|| error.to_string());
-        Refused::bad_settings(format!("the url setting is not a Postgres URL this module reads: {why}"))
-    })?;
+    let Some((form, rest)) = URL_FORMS.iter().find_map(|form| Some((*form, url.strip_prefix(form)?))) else {
+        return Err(Refused::bad_settings(NOT_A_POSTGRES_URL));
+    };
+    let (read, tls) = without_sslmode(rest)?;
+    // Its reason can quote the URL: the fixed text alone is said.
+    let mut config: Config = format!("{form}{read}").parse().map_err(|_: tokio_postgres::Error| Refused::bad_settings(NOT_READ))?;
     let hosts = config.get_hosts();
     #[allow(irrefutable_let_patterns, reason = "a Unix socket host exists only on Unix targets")]
     let host = match hosts {
@@ -95,10 +112,17 @@ fn given<'a>(settings: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
     settings.get(name).and_then(Value::as_str).filter(|value| !value.is_empty())
 }
 
-/// The URL with its `sslmode` taken out (tokio-postgres reads three of libpq's modes, and this
-/// module reads five), and every other option checked against what tokio-postgres reads.
-fn without_sslmode(url: &str) -> Result<(String, Tls), Refused> {
-    let Some((base, query)) = url.split_once('?') else { return Ok((url.to_string(), Tls::IfOffered)) };
+/// The URL after its `postgres://` with its `sslmode` taken out (tokio-postgres reads three of
+/// libpq's modes, and this module reads five), and every other option checked against what
+/// tokio-postgres reads.
+///
+/// The options are found where tokio-postgres finds them: the user and password run to the first
+/// `@`, and the options begin at the first `?` after it, so a `?` in a password is never read as
+/// the start of an option, whose name a refusal would show.
+fn without_sslmode(rest: &str) -> Result<(String, Tls), Refused> {
+    let after_credentials = rest.find('@').map_or(0, |at| at + 1);
+    let Some(at) = rest[after_credentials..].find('?').map(|at| after_credentials + at) else { return Ok((rest.to_string(), Tls::IfOffered)) };
+    let (base, query) = (&rest[..at], &rest[at + 1..]);
     let mut tls = Tls::IfOffered;
     let mut kept: Vec<&str> = Vec::new();
     for pair in query.split('&') {
@@ -108,8 +132,7 @@ fn without_sslmode(url: &str) -> Result<(String, Tls), Refused> {
             "sslmode" => {
                 tls = match percent_decoded(value).as_str() {
                     "disable" => Tls::Off,
-                    "prefer" => Tls::IfOffered,
-                    "require" | "verify-ca" | "verify-full" => Tls::Required,
+                    "prefer" | "require" | "verify-ca" | "verify-full" => Tls::Required,
                     _ => return Err(Refused::bad_settings("the url setting's sslmode is not one of disable, prefer, require, verify-ca and verify-full")),
                 }
             }
@@ -220,16 +243,67 @@ mod tests {
     }
 
     #[test]
-    fn sslmode_disable_is_no_tls_prefer_or_none_is_tls_when_offered_and_every_other_mode_requires_it() {
+    fn sslmode_disable_is_no_tls_none_is_tls_when_offered_and_every_other_mode_prefer_included_requires_it() {
         let tls = |mode: &str| opened(&format!("postgres://u:p@db.example.com/x{mode}")).tls;
         assert_eq!(tls("?sslmode=disable"), Tls::Off);
         assert_eq!(tls(""), Tls::IfOffered);
-        assert_eq!(tls("?sslmode=prefer"), Tls::IfOffered);
+        assert_eq!(tls("?sslmode=prefer"), Tls::Required, "prefer is read as the Node limiter read it");
         assert_eq!(tls("?sslmode=require"), Tls::Required);
         assert_eq!(tls("?sslmode=verify-ca"), Tls::Required);
         assert_eq!(tls("?application_name=x&sslmode=verify-full&connect_timeout=5"), Tls::Required);
-        assert_eq!(opened("postgres://u:p@db.example.com/x?sslmode=disable").config.get_ssl_mode(), SslMode::Disable);
-        assert_eq!(opened("postgres://u:p@db.example.com/x?sslmode=verify-full").config.get_ssl_mode(), SslMode::Require);
+        let mode = |url: &str| opened(url).config.get_ssl_mode();
+        assert_eq!(mode("postgres://u:p@db.example.com/x?sslmode=disable"), SslMode::Disable);
+        assert_eq!(mode("postgres://u:p@db.example.com/x"), SslMode::Prefer);
+        assert_eq!(mode("postgres://u:p@db.example.com/x?sslmode=prefer"), SslMode::Require);
+        assert_eq!(mode("postgres://u:p@db.example.com/x?sslmode=verify-full"), SslMode::Require);
+    }
+
+    const USER: &str = "alice";
+    /// A made up password holding `=`, a space and a quote.
+    const ODD_PASSWORD: &str = "q=z x\"k";
+
+    fn holds_no_part_of_the_user_or_password(message: &str) {
+        for secret in [USER, ODD_PASSWORD] {
+            assert_eq!(crate::a_run_of_three(message, secret), None, "{message:?} holds part of {secret:?}");
+        }
+    }
+
+    #[test]
+    fn a_url_that_does_not_begin_with_postgres_or_postgresql_is_refused_by_a_text_holding_no_part_of_it() {
+        for scheme in ["Postgres", "pg", "postgresql+ssl"] {
+            let url = format!("{scheme}://{USER}:{ODD_PASSWORD}@db.example.com/x");
+            let message = refused(json!({ "url": url })).message;
+            holds_no_part_of_the_user_or_password(&message);
+            assert_eq!(message, "the url setting is not a Postgres URL: it begins with postgres:// or postgresql://", "{scheme}");
+        }
+    }
+
+    #[test]
+    fn every_error_reading_the_url_is_a_fixed_text() {
+        for url in [
+            format!("postgres://{USER}:{ODD_PASSWORD}@db.example.com:port/x"),
+            format!("postgres://{USER}:{ODD_PASSWORD}@[::1/x"),
+            format!("postgresql://{USER}:{ODD_PASSWORD}@db.example.com/%ff"),
+        ] {
+            let message = refused(json!({ "url": url })).message;
+            holds_no_part_of_the_user_or_password(&message);
+            assert_eq!(message, "the url setting is not a Postgres URL this module reads: postgres://user:password@host:port/database?options", "{url}");
+        }
+    }
+
+    #[test]
+    fn a_question_mark_in_the_password_is_read_as_tokio_postgres_reads_it_never_as_an_option() {
+        let opening = opened(&format!("postgres://{USER}:pa?ss=wd@db.example.com/x?sslmode=require"));
+        assert_eq!(opening.config.get_password(), Some("pa?ss=wd".as_bytes()));
+        assert_eq!(opening.tls, Tls::Required);
+    }
+
+    #[test]
+    fn an_opening_prints_no_settings_value() {
+        let printed = format!("{:?}", opened(&format!("postgres://{USER}:{ODD_PASSWORD}@limiter-db.example.com:6543/limits")));
+        for value in [USER, ODD_PASSWORD, "limiter-db.example.com", "6543", "limits"] {
+            assert_eq!(crate::a_run_of_three(&printed, value), None, "{printed} holds part of {value}");
+        }
     }
 
     #[test]
@@ -264,7 +338,7 @@ mod tests {
     #[test]
     fn a_url_tokio_postgres_cannot_read_is_refused_without_the_url() {
         let message = refused(json!({ "url": format!("postgres://u:{PASSWORD}@db.example.com:port/x") })).message;
-        assert_eq!(message, "the url setting is not a Postgres URL this module reads: invalid value for option `port`");
+        assert_eq!(message, "the url setting is not a Postgres URL this module reads: postgres://user:password@host:port/database?options");
     }
 
     #[test]

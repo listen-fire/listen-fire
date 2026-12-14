@@ -4,16 +4,17 @@
 //! address its `url` setting gives (`lf:module/net@0.1.0`). Its tables and statements are the Node
 //! limiter's (`modules/postgres-limiter`).
 //!
-//! What the module answers never holds a setting's value: not the URL, its password, its host or
-//! the schema. An error from the driver or the host is reduced to its kind first (`Refused`).
+//! What the module answers is built to hold no setting's value (the URL, its password, its host,
+//! the schema): a refusal of the settings is a fixed text, or names an option or a count; an
+//! error from the driver is said by its kind and, for a server's refusal, its SQLSTATE, never by
+//! the driver's or the server's own text; and what listen-fire said is kept with the database's
+//! host and port taken out (`Refused`, `NetSaid`).
 
 pub mod limiter;
 pub mod settings;
 pub mod windowing;
 
-#[cfg(target_arch = "wasm32")]
 mod lent;
-#[cfg(target_arch = "wasm32")]
 mod pool;
 
 #[cfg(target_arch = "wasm32")]
@@ -44,11 +45,11 @@ mod served {
     use serde_json::Value;
 
     use crate::limiter::{self, Tables};
-    use crate::pool::Pool;
+    use crate::pool::Database;
     use crate::{Refused, Request, manifest, settings};
 
     struct Opened {
-        pool: Rc<Pool>,
+        database: Database,
         tables: Tables,
     }
 
@@ -76,23 +77,23 @@ mod served {
             other => return Err(Refused::bad_request(format!("no method {}", Value::from(other)))),
         };
         let opened = opened(&request).await?;
-        let (pool, tables) = (&opened.pool, &opened.tables);
+        let (database, tables) = (&opened.database, &opened.tables);
         let params = &request.params;
         let text = |key: &str| params.get(key).and_then(Value::as_str).ok_or_else(|| Refused::bad_request(format!("{}: {key} is not a text", request.method)));
         match method {
             Method::Open => Ok(Value::Null),
             Method::Acquire => {
                 let acquire = limiter::acquire_request(&Value::Object(params.clone()))?;
-                pool.with(async |db| limiter::acquire(db, tables, &acquire).await).await
+                database.with(async |db| limiter::acquire(db, tables, &acquire).await).await
             }
             Method::Release => {
                 let permit = text("permit")?;
-                pool.with(async |db| limiter::release(db, tables, permit).await).await.map(|()| Value::Null)
+                database.with(async |db| limiter::release(db, tables, permit).await).await.map(|()| Value::Null)
             }
             Method::Throttle => {
                 let (key, until) = (text("key")?, text("until")?);
                 let until = limiter::instant_of(until).ok_or_else(|| Refused::bad_request(format!("throttle until {}: not an instant", Value::from(until))))?;
-                pool.with(async |db| limiter::throttle(db, tables, key, until).await).await.map(|()| Value::Null)
+                database.with(async |db| limiter::throttle(db, tables, key, until).await).await.map(|()| Value::Null)
             }
         }
     }
@@ -108,18 +109,18 @@ mod served {
             return open.ok_or_else(|| Refused { code: "missing_setting", message: "the url setting is not given".into(), retryable: false });
         };
         if let Some(open) = open
-            && open.pool.opening().given == given.given
+            && open.database.opening().given == given.given
         {
             return Ok(open);
         }
         if let Some(was) = OPEN.with_borrow_mut(Option::take) {
-            was.pool.close();
+            was.database.close();
         }
         let tables = Tables::of(&given.schema)?;
-        let pool = Pool::new(given);
+        let database = Database::new(given);
         // A failed setup is tried again by the next request, not remembered.
-        pool.with(async |db| limiter::setup(db, &tables).await).await?;
-        let opened = Rc::new(Opened { pool, tables });
+        database.with(async |db| limiter::setup(db, &tables).await).await?;
+        let opened = Rc::new(Opened { database, tables });
         OPEN.with_borrow_mut(|open| *open = Some(opened.clone()));
         Ok(opened)
     }
@@ -178,6 +179,7 @@ impl Refused {
     /// The driver's error, reduced to what cannot quote a setting: the kind tokio-postgres names
     /// it by, a statement's SQLSTATE (the server's own message can quote the user, the database
     /// or the schema), and what the host said with the database's address taken out (`NetSaid`).
+    /// No other text of the driver's is passed on.
     pub fn of_driver(error: &tokio_postgres::Error) -> Self {
         match error.as_db_error() {
             // A statement the server refused leaves the connection usable.
@@ -202,16 +204,75 @@ impl Refused {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NetSaid(pub String);
 
+const ADDRESS: &str = "the database's address";
+const HOST: &str = "the database's host";
+
 impl NetSaid {
+    /// `text` with the host and port taken out in each form listen-fire writes them: as given, and
+    /// as `shown` writes a text a module chose (escaped, and cut at 120 characters with `…`). A
+    /// text listen-fire cut can end in the first characters of the host; those go too.
     pub fn reduced(text: &str, host: &str, port: u16) -> Self {
-        let text = text.replace(&format!("[{host}]:{port}"), "the database's address").replace(&format!("{host}:{port}"), "the database's address");
-        NetSaid(text.replace(&format!("[{host}]"), "the database's host").replace(host, "the database's host"))
+        let (escaped, shown) = (escaped(host), shown(host));
+        let forms = [shown.as_str(), escaped.as_str(), host];
+        let mut text = text.to_string();
+        for form in forms {
+            text = text.replace(&format!("[{form}]:{port}"), ADDRESS).replace(&format!("{form}:{port}"), ADDRESS);
+        }
+        for form in forms {
+            text = text.replace(&format!("[{form}]"), HOST).replace(form, HOST);
+        }
+        if let Some(body) = text.strip_suffix('…') {
+            let cut = [escaped.as_str(), host].into_iter().filter_map(|form| ending_in_the_start_of(body, form)).max();
+            if let Some(cut) = cut {
+                text = format!("{}{HOST}…", &body[..body.len() - cut]);
+            }
+        }
+        NetSaid(text)
     }
 }
 
-/// tokio-postgres's Display is its error's kind alone. Its causes are its own texts or what the
-/// host said, and only the host's, reduced, is kept; of a server's refusal, only its SQLSTATE.
-fn described(error: &tokio_postgres::Error) -> String {
+/// The byte length of the longest end of `body` that is the start of `form`, if it is 3 or more
+/// characters: a shorter one says next to nothing and may be the text's own.
+fn ending_in_the_start_of(body: &str, form: &str) -> Option<usize> {
+    form.char_indices()
+        .map(|(at, c)| at + c.len_utf8())
+        .skip(2)
+        .filter(|end| body.ends_with(&form[..*end]))
+        .max()
+}
+
+/// listen-fire's `shown` (crates/module-component, net.rs): control and invisible formatting
+/// characters as `\u{…}`, cut at 120 characters with `…`.
+fn shown(text: &str) -> String {
+    const MOST: usize = 120;
+    let mut shown = escaped(&text.chars().take(MOST).collect::<String>());
+    if text.chars().nth(MOST).is_some() {
+        shown.push('…');
+    }
+    shown
+}
+
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_control()
+            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// tokio-postgres's Display is its error's kind alone, a fixed text for each kind (its
+/// `error/mod.rs`; the two that hold a value hold a column name or a parameter's number, both
+/// this module's). No cause is passed on: a cause can be the server's own text (a SCRAM error),
+/// and of a server's refusal only its SQLSTATE is kept. What the host said is kept, reduced. Two
+/// causes that tell an operator what to do are recognised by their fixed texts and said in this
+/// module's words.
+pub(crate) fn described(error: &tokio_postgres::Error) -> String {
     if let Some(db) = error.as_db_error() {
         let code = db.code().code();
         return match sqlstate_meaning(code) {
@@ -220,12 +281,14 @@ fn described(error: &tokio_postgres::Error) -> String {
         };
     }
     let kind = error.to_string();
-    match (net_said(error), std::error::Error::source(error)) {
-        (Some(said), _) => format!("{kind}: {said}"),
-        // These two kinds' causes are tokio-postgres's own fixed texts ("password missing",
-        // "unsupported SASL mechanism").
-        (None, Some(cause)) if kind == "invalid configuration" || kind == "authentication error" => format!("{kind}: {cause}"),
-        (None, _) => kind,
+    if let Some(said) = net_said(error) {
+        return format!("{kind}: {said}");
+    }
+    let cause = std::error::Error::source(error).map(ToString::to_string);
+    match (kind.as_str(), cause.as_deref()) {
+        ("error performing TLS handshake", Some("server does not support TLS")) => "the server does not offer TLS, and the url setting's sslmode requires it".to_string(),
+        ("invalid configuration", Some("password missing")) => "the server asks for a password, and the url setting gives none".to_string(),
+        _ => kind,
     }
 }
 
@@ -311,9 +374,93 @@ pub fn answer_text(answer: Result<Value, Refused>) -> String {
     .to_string()
 }
 
+/// The first run of three characters of `of` that `text` holds, if any.
+#[cfg(test)]
+pub(crate) fn a_run_of_three(text: &str, of: &str) -> Option<String> {
+    let chars: Vec<char> = of.chars().collect();
+    chars.windows(3).map(|run| run.iter().collect::<String>()).find(|run| text.contains(run.as_str()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Postgres server played over an in-memory pipe, for the driver's errors: the client half
+    /// goes to tokio-postgres, `serve` answers on the other.
+    mod played {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+
+        pub struct Server(pub DuplexStream);
+
+        impl Server {
+            /// The client's startup message, read and set aside.
+            pub async fn startup(&mut self) {
+                let length = self.0.read_i32().await.unwrap();
+                let mut rest = vec![0; usize::try_from(length).unwrap() - 4];
+                self.0.read_exact(&mut rest).await.unwrap();
+            }
+
+            /// A message the client sends after its startup: its body.
+            pub async fn message(&mut self) -> Vec<u8> {
+                let _tag = self.0.read_u8().await.unwrap();
+                let length = self.0.read_i32().await.unwrap();
+                let mut body = vec![0; usize::try_from(length).unwrap() - 4];
+                self.0.read_exact(&mut body).await.unwrap();
+                body
+            }
+
+            pub async fn send(&mut self, tag: u8, body: &[u8]) {
+                self.0.write_u8(tag).await.unwrap();
+                self.0.write_i32(i32::try_from(body.len() + 4).unwrap()).await.unwrap();
+                self.0.write_all(body).await.unwrap();
+            }
+
+            /// An `AuthenticationSASL*` message: its code, then `data`.
+            pub async fn authentication(&mut self, code: i32, data: &[u8]) {
+                let mut body = code.to_be_bytes().to_vec();
+                body.extend_from_slice(data);
+                self.send(b'R', &body).await;
+            }
+        }
+    }
+
+    fn connecting_error(config: &str, serve: impl AsyncFnOnce(played::Server)) -> tokio_postgres::Error {
+        let config: tokio_postgres::Config = config.parse().unwrap();
+        let (client, server) = tokio::io::duplex(4096);
+        let connecting = async { config.connect_raw(client, tokio_postgres::NoTls).await.map(drop) };
+        let (connected, ()) = futures::executor::block_on(futures::future::join(connecting, serve(played::Server(server))));
+        connected.unwrap_err()
+    }
+
+    #[test]
+    fn a_server_that_does_not_offer_tls_where_it_is_required_is_said_apart_from_a_failed_handshake() {
+        let error = connecting_error("postgres://alice@db.example.com/x?sslmode=require", async |mut server| {
+            let mut request = [0; 8];
+            tokio::io::AsyncReadExt::read_exact(&mut server.0, &mut request).await.unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut server.0, b"N").await.unwrap();
+        });
+        assert_eq!(Refused::of_driver_connecting(&error).message, "the database: the server does not offer TLS, and the url setting's sslmode requires it");
+    }
+
+    #[test]
+    fn an_authentication_error_is_a_fixed_text_whatever_the_server_said() {
+        let error = connecting_error(&format!("postgres://alice:{}@db.example.com/x?sslmode=disable", "q%3Dz%20x%22k"), async |mut server| {
+            server.startup().await;
+            server.authentication(10, b"SCRAM-SHA-256\0\0").await;
+            // SASLInitialResponse: the mechanism, then the client's first message.
+            let initial = server.message().await;
+            let first = String::from_utf8_lossy(&initial[b"SCRAM-SHA-256\0".len() + 4..]).into_owned();
+            let nonce = first.split("r=").nth(1).unwrap().to_string();
+            server.authentication(11, format!("r={nonce}srv,s=c2FsdA==,i=1").as_bytes()).await;
+            let _final = server.message().await;
+            server.authentication(12, b"e=zz9 alice q z x\"k").await;
+        });
+        let message = Refused::of_driver_connecting(&error).message;
+        assert_eq!(message, "the database: authentication error");
+        for secret in ["alice", "q=z x\"k", "zz9"] {
+            assert_eq!(a_run_of_three(&message, secret), None, "{message:?} holds part of {secret:?}");
+        }
+    }
 
     #[test]
     fn the_manifest_names_the_module_its_role_its_methods_and_its_settings() {
@@ -377,5 +524,23 @@ mod tests {
         let v6 = |text: &str| NetSaid::reduced(text, "::1", 6543).0;
         assert_eq!(v6("::1:6543: connection refused"), "the database's address: connection refused");
         assert_eq!(v6("[::1]:6543: connection refused; ::1 again"), "the database's address: connection refused; the database's host again");
+    }
+
+    #[test]
+    fn a_host_the_host_cut_at_120_characters_is_taken_out_too() {
+        let host = format!("{}.example", "q7zk".repeat(48));
+        assert_eq!(host.chars().count(), 200);
+        // As listen-fire writes a text a module chose: its first 120 characters, then `…`.
+        let cut = |text: &str| format!("{}…", text.chars().take(120).collect::<String>());
+        let why = format!("invalid peer certificate: certificate not valid for name {host:?}; certificate is only valid for DnsName(\"other.example\")");
+        for (said, reduced) in [
+            (format!("{}:6543: connection refused (os error 61)", cut(&host)), "the database's address: connection refused (os error 61)".to_string()),
+            (format!("{}:6543 is not an address in this module's settings", cut(&host)), "the database's address is not an address in this module's settings".to_string()),
+            (format!("TLS with {}: {}", cut(&host), cut(&why)), "TLS with the database's host: invalid peer certificate: certificate not valid for name \"the database's host…".to_string()),
+        ] {
+            let got = NetSaid::reduced(&said, &host, 6543).0;
+            assert_eq!(a_run_of_three(&got, &host), None, "{got:?} holds part of the host");
+            assert_eq!(got, reduced);
+        }
     }
 }

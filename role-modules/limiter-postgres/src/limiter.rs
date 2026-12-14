@@ -78,8 +78,7 @@ pub async fn acquire(db: &Client, tables: &Tables, request: &LimitRequest) -> Re
     transaction(db, async |db| {
         // One row per distinct bucket, locked in key order; the upsert both creates a missing
         // bucket and takes the lock, so no read-then-write gap.
-        let buckets: BTreeSet<&str> = request.limits.iter().map(|limit| limit.key.as_str()).collect();
-        for key in buckets {
+        for key in in_lock_order(request.limits.iter().map(|limit| limit.key.as_str())) {
             query(db, &format!("insert into {s}.buckets (key) values ($1) on conflict (key) do update set key = excluded.key"), &[(&key, Type::TEXT)]).await?;
         }
 
@@ -195,6 +194,16 @@ async fn windows(db: &Client, tables: &Tables, request: &LimitRequest, now: f64)
     Ok(windows)
 }
 
+/// Each distinct key once, in the order every acquire locks its buckets: the Node limiter's
+/// `.sort()`, which compares UTF-16 code units. Two limiters sharing a database that ordered keys
+/// differently could each hold one bucket and wait for the other's.
+pub fn in_lock_order<'a>(keys: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut keys: Vec<&str> = keys.collect();
+    keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    keys.dedup();
+    keys
+}
+
 async fn now(db: &Client) -> Result<f64, Refused> {
     let rows = query(db, &format!("select {NOW_MS} as now"), &[]).await?;
     let row = rows.first().ok_or_else(|| Refused::module_error("the database gave no time"))?;
@@ -205,6 +214,9 @@ async fn query(db: &Client, statement: &str, params: &[(&(dyn ToSql + Sync), Typ
     db.query_typed(statement, params).await.map_err(|e| Refused::of_driver(&e))
 }
 
+/// `body` between `begin` and `commit`, or `rollback` when it fails. It ends with the client
+/// outside a transaction (a failed `commit` ends it too), or fails as `transport`, which lets the
+/// client go (pool.rs): a client whose rollback failed may still be inside its transaction.
 async fn transaction<T>(db: &Client, body: impl AsyncFnOnce(&Client) -> Result<T, Refused>) -> Result<T, Refused> {
     db.batch_execute("begin").await.map_err(|e| Refused::of_driver(&e))?;
     match body(db).await {
@@ -212,10 +224,10 @@ async fn transaction<T>(db: &Client, body: impl AsyncFnOnce(&Client) -> Result<T
             db.batch_execute("commit").await.map_err(|e| Refused::of_driver(&e))?;
             Ok(answer)
         }
-        Err(refused) => {
-            let _ = db.batch_execute("rollback").await;
-            Err(refused)
-        }
+        Err(refused) => match db.batch_execute("rollback").await {
+            Ok(()) => Err(refused),
+            Err(error) => Err(Refused { code: "transport", message: format!("{}; then the rollback failed: {}", refused.message, crate::described(&error)), retryable: true }),
+        },
     }
 }
 
@@ -387,6 +399,14 @@ mod tests {
             ]
         );
         assert_eq!(tables.setup_lock_key(), "lf-postgres-limiter:lf_postgres_limiter");
+    }
+
+    #[test]
+    fn buckets_are_locked_in_the_node_limiters_order_utf16_code_units_not_bytes() {
+        // U+1F600 is written in UTF-16 as D83D DE00, U+FF61 as FF61: the Node limiter's sort puts
+        // the first first. Their UTF-8 bytes (F0 9F 98 80, EF BD A1) order them the other way.
+        assert_eq!(in_lock_order(["\u{FF61}", "\u{1F600}", "\u{FF61}"].into_iter()), ["\u{1F600}", "\u{FF61}"]);
+        assert_eq!(in_lock_order(["b", "a", "b"].into_iter()), ["a", "b"]);
     }
 
     #[test]
