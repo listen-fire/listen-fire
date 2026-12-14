@@ -412,3 +412,103 @@ fn a_module_dropped_with_a_call_queued_starts_no_instance() {
         assert_eq!(echo.accepted(), 0, "an instance started after its module was dropped");
     });
 }
+
+// A role filled by a TypeScript module built with module-kit
+// (packages/module-kit/__test__/fixtures/models-echo): the models role's
+// interface, lent `fetch` and `log` as an adapter is, and nothing else.
+
+const MODELS: &str = "lf:module/models@0.1.0";
+
+/// The models-echo fixture, built once per test binary with module-kit's tools.
+fn models_echo() -> Vec<u8> {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    let path = BUILT.get_or_init(|| {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/__test__/fixtures/models-echo/build.mjs");
+        let output = Command::new("node")
+            .arg(&script)
+            .output()
+            .unwrap_or_else(|e| panic!("running `node {}` (needs Node and `pnpm install`): {e}", script.display()));
+        assert!(output.status.success(), "`node {}` failed:\n{}", script.display(), String::from_utf8_lossy(&output.stderr));
+        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+    });
+    std::fs::read(path).unwrap()
+}
+
+/// The slot protocol's envelope, whose version is the text "2" (the probe's
+/// limiter protocol ignores the version).
+async fn ask_slot(module: &ComponentModule, method: &str, params: &str) -> Result<String, ComponentError> {
+    let envelope = format!(r#"{{"protocolVersion":"2","method":"{method}","params":{params},"settings":{{}}}}"#);
+    module.call_role(envelope.as_bytes()).await.map(|answer| String::from_utf8(answer).unwrap())
+}
+
+fn models(reaches: Reaches) -> ComponentModule {
+    ComponentModule::load_bytes(&models_echo(), Loading { contract: Contract::Role { export: MODELS.to_owned() }, ..Loading::new(reaches) }).unwrap()
+}
+
+#[test]
+fn a_typescript_module_fills_the_models_role() {
+    assert!(exports_of(&models_echo(), None).unwrap().contains(&MODELS.to_string()));
+    assert_eq!(capabilities_of(&models_echo(), None).unwrap(), Capabilities { state: false, connect: false });
+    on_listen_fires_runtime(async {
+        let module = models(Reaches::default());
+        let manifest = ask_slot(&module, "manifest", "{}").await.unwrap();
+        assert!(manifest.starts_with(r#"{"ok":true,"result":{"#), "{manifest}");
+        assert!(manifest.contains(r#""slot":"models""#) && manifest.contains(r#""methods":["models.call"]"#), "{manifest}");
+        assert_eq!(ask_slot(&module, "models.call", r#"{"prompt":"hi"}"#).await.unwrap(), r#"{"ok":true,"result":{"text":"echo: hi"}}"#);
+        let unknown = ask_slot(&module, "models.nothing", "{}").await.unwrap();
+        assert!(unknown.contains(r#""ok":false"#) && unknown.contains("method_not_implemented"), "{unknown}");
+    });
+}
+
+/// Answers every request with `hi`, and counts the connections it took.
+async fn answering_hi() -> (u16, std::rc::Rc<std::cell::Cell<usize>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepted = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = accepted.clone();
+    tokio::task::spawn_local(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            counted.set(counted.get() + 1);
+            tokio::task::spawn_local(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                socket.write_all(b"HTTP/1.1 200 X\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi").await.unwrap();
+            });
+        }
+    });
+    (port, accepted)
+}
+
+#[test]
+fn a_role_module_is_lent_fetch_to_the_hosts_it_may_reach_and_refused_the_rest() {
+    on_listen_fires_runtime(async {
+        let (port, accepted) = answering_hi().await;
+        let call = format!(r#"{{"fetch":"http://127.0.0.1:{port}/x"}}"#);
+        let unlisted = models(Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![] });
+        let refused = ask_slot(&unlisted, "models.call", &call).await.unwrap();
+        assert!(refused.contains("this module may not reach 127.0.0.1: the host refused the request"), "{refused}");
+        assert_eq!(accepted.get(), 0);
+        let listed = models(Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()] });
+        assert_eq!(ask_slot(&listed, "models.call", &call).await.unwrap(), r#"{"ok":true,"result":{"fetched":"hi"}}"#);
+        assert_eq!(accepted.get(), 1);
+    });
+}
+
+#[test]
+fn a_role_module_logs_through_the_host() {
+    on_listen_fires_runtime(async {
+        let module = models(Reaches::default());
+        ask_slot(&module, "models.call", r#"{"prompt":"hi"}"#).await.unwrap();
+        let lines = module.take_logs();
+        assert!(lines.iter().any(|line| line.level == "info" && line.message == "models-echo answers hi"), "{lines:?}");
+    });
+}

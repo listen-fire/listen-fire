@@ -58,6 +58,17 @@ interface limiter {
   handle: async func(envelope: string) -> string;
 }
 
+/// The models role's contract, as the limiter's: one slot request in, one
+/// answer out (docs/contracts/models-slot.md has the methods).
+interface models {
+  handle: async func(envelope: string) -> string;
+}
+
+/// The judge role's contract (docs/contracts/judge-slot.md has the methods).
+interface judge {
+  handle: async func(envelope: string) -> string;
+}
+
 world adapter-component {
   import host;
   import wasi:http/types@0.3.0;
@@ -81,4 +92,25 @@ world limiter-component {
   import host;
   import net;
   export limiter;
+}
+
+/// A module that fills the models role is lent what an adapter is: `host`'s
+/// log and the HTTP client, which the host checks against the module's allowed
+/// hosts. It is lent no handle and no connection.
+world models-component {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  export models;
+}
+
+world judge-component {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  export judge;
 }

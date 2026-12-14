@@ -7,6 +7,8 @@
 //
 // A module declares its component in its package.json, `"lf": { "component":
 // "dist/<name>.wasm" }`; the component's own file is `component.ts` beside it.
+// `"lf": { "role": "models" }` builds a module that fills a host role (models
+// or judge) against that role's world instead of the adapter's.
 //
 //   node packages/module-kit/component/build.mjs [<module dir>]
 //   lf-build-component [<module dir>]          (an installed kit's bin)
@@ -119,10 +121,29 @@ export function worldFor(capabilities) {
   return WORLDS[declared[0]];
 }
 
+const ROLE_WORLDS = { models: 'models-component', judge: 'judge-component' };
+
+/** The world a module that fills `role` is built against. */
+export function roleWorldFor(role) {
+  if (typeof role !== 'string') throw new Error(`lf.role must be the name of one role, for example "models"; it is ${JSON.stringify(role)}`);
+  if (!Object.hasOwn(ROLE_WORLDS, role)) throw new Error(`lf.role names "${role}", which this module kit does not build (it builds: ${Object.keys(ROLE_WORLDS).join(', ')})`);
+  return ROLE_WORLDS[role];
+}
+
+/** The world a module is built against: its role's when `lf.role` names one,
+ *  else the one its `lf.capabilities` ask for. */
+export function worldOf({ role, capabilities }) {
+  if (role === undefined) return worldFor(capabilities);
+  if (capabilities !== undefined && !(Array.isArray(capabilities) && capabilities.length === 0)) {
+    throw new Error(`lf.role ${JSON.stringify(role)} and lf.capabilities cannot be declared together: a module that fills a role keeps no state`);
+  }
+  return roleWorldFor(role);
+}
+
 /** Bundles `entry` and writes its component to `out`; the bytes' size. */
-export async function buildComponent({ entry, out, capabilities }) {
+export async function buildComponent({ entry, out, capabilities, role }) {
   const { componentize } = loadTools();
-  const world = worldFor(capabilities);
+  const world = worldOf({ role, capabilities });
   const { component } = await componentize({
     witPath: path.join(kit, 'wit'),
     world,
@@ -143,7 +164,7 @@ export async function buildModuleComponent(dir, { out } = {}) {
   const declared = manifest.lf?.component;
   if (typeof declared !== 'string') throw new Error(`${manifest.name} declares no component (\`lf.component\` in its package.json)`);
   const written = out ?? path.join(dir, declared);
-  const bytes = await buildComponent({ entry: path.join(dir, 'component.ts'), out: written, capabilities: manifest.lf?.capabilities });
+  const bytes = await buildComponent({ entry: path.join(dir, 'component.ts'), out: written, capabilities: manifest.lf?.capabilities, role: manifest.lf?.role });
   return { path: written, bytes };
 }
 

@@ -14,8 +14,12 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { z } from 'zod';
 
-import { PROTOCOL_VERSION, protocolMinorOf } from 'engine-contracts';
-import { SlotAnswerEnvelope, SlotRequestEnvelope, type WireSlotManifestShape } from 'engine-contracts/slots';
+import { PROTOCOL_VERSION } from 'engine-contracts';
+import { SlotAnswerEnvelope, type WireSlotManifestShape } from 'engine-contracts/slots';
+
+import { answerSlotRequest, type SlotAnswer } from './slot_answer';
+
+export { SlotRefusal, answerSlotRequest, type SlotAnswer } from './slot_answer';
 
 /** A module answered `ok: false`. */
 export class SlotRefused extends Error {
@@ -189,61 +193,6 @@ export function startModule(command: string, args: readonly string[], options: {
 }
 
 // ── Serving a slot ──────────────────────────────────────────────────────────
-
-export type SlotAnswer = (method: string, params: Record<string, unknown>, settings: Record<string, unknown>) => Promise<unknown>;
-
-/** Throw from an answer to refuse with a code of the module's own. */
-export class SlotRefusal extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly data?: unknown,
-  ) {
-    super(message);
-  }
-}
-
-/** A slot manifest as written, stating the minor of adapter protocol 2 it
- *  needs its host to speak (`protocolMinorOf`): what it declares, else 0. */
-function stamped(manifest: WireSlotManifestShape): WireSlotManifestShape {
-  const { protocolVersion, protocolMinor, ...rest } = manifest;
-  return { protocolVersion, protocolMinor: protocolMinorOf(protocolMinor !== undefined ? { protocolMinor } : {}), ...rest };
-}
-
-/** The envelope rules for one request whose body is already read as JSON,
- *  without a server: the manifest answer, the protocol version refusal, an
- *  unknown method and a module's `SlotRefusal` codes, a malformed body.
- *  `serveSlot` answers every request through it, and a host router (the
- *  platform's routes) applies the same rules by calling it. */
-export async function answerSlotRequest(manifest: WireSlotManifestShape, answer: SlotAnswer, body: unknown): Promise<{ status: number; body: unknown }> {
-  const envelope = SlotRequestEnvelope.safeParse(body);
-  if (!envelope.success) {
-    const version = body !== null && typeof body === 'object' ? Reflect.get(body, 'protocolVersion') : undefined;
-    if (version !== undefined && version !== PROTOCOL_VERSION) {
-      return { status: 200, body: { ok: false, error: { code: 'protocol_version', message: `this module speaks protocol ${PROTOCOL_VERSION}`, retryable: false } } };
-    }
-    return { status: 400, body: { error: 'bad_request' } };
-  }
-  const { method, params, settings } = envelope.data;
-  try {
-    const result = method === 'manifest' ? stamped(manifest) : await answer(method, params, settings ?? {});
-    return { status: 200, body: { ok: true, result: result ?? null } };
-  } catch (error) {
-    const refusal = error instanceof SlotRefusal ? error : undefined;
-    return {
-      status: 200,
-      body: {
-        ok: false,
-        error: {
-          code: refusal?.code ?? 'module_error',
-          message: error instanceof Error ? error.message : String(error),
-          retryable: refusal === undefined,
-          ...(refusal?.data !== undefined ? { data: refusal.data } : {}),
-        },
-      },
-    };
-  }
-}
 
 export interface ServedSlot {
   address: SlotAddress;
