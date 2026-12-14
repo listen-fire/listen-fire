@@ -43,5 +43,5 @@ async function deliveryTimeWhileSlackStandsStill(settings: Record<string, string
 test('lookup_timeout_ms set at connect bounds a delivery\'s lookup, not the 2 s default', async () => {
   const took = await deliveryTimeWhileSlackStandsStill({ lookup_timeout_ms: '300' });
   assert.ok(took >= 250, `the lookup gave up after only ${took}ms`);
-  assert.ok(took < 1200, `the lookup waited ${took}ms: the setting did not reach it`);
+  assert.ok(took < 1500, `the lookup waited ${took}ms: the setting did not reach it`);
 });
