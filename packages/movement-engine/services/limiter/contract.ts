@@ -123,9 +123,10 @@ export const limiterContractCases: LimiterContractCase[] = [
     // side of its request, so a window is never judged shorter than it was.
     // The ten windows run from the first grant's answer, so the wire's delay
     // before it costs the callers nothing. The total is judged against what
-    // the bucket could have supplied by the last grant (the bucket and the
-    // refill up to that instant), less one: a token unspent at the end, or
-    // spent a moment late by a limiter's own spread, is not a fault.
+    // the bucket could have supplied by the last instant any caller asked,
+    // granted or refused (the bucket and the refill up to then), less one: a
+    // token unspent at the end, or spent a moment late by a limiter's own
+    // spread, is not a fault, and a limiter that stops granting is.
     name: 'no window of a rate limit passes more than its calls, and callers retrying get the bucket plus the refill',
     timeoutMs: 60_000,
     async run(limiter) {
@@ -135,11 +136,13 @@ export const limiterContractCases: LimiterContractCase[] = [
       const windows = 10;
       const first = await granted(limiter, request([rate]));
       const grants: Array<{ before: number; after: number }> = [first];
+      let lastAsked = first.before;
       const end = first.after + windows * rate.perMs;
       const caller = async (): Promise<void> => {
         const at = request([rate]);
         while (Date.now() < end) {
           const before = Date.now();
+          lastAsked = Math.max(lastAsked, before);
           const grant = await limiter.acquire(at);
           if (grant.granted) grants.push({ before, after: Date.now() });
           else await sleep(Math.min(Date.parse(grant.retryAt), end) - Date.now());
@@ -153,10 +156,8 @@ export const limiterContractCases: LimiterContractCase[] = [
         assert.ok(first !== undefined && past !== undefined);
         assert.ok(past.after - first.before >= rate.perMs, `${most + 1} grants within ${past.after - first.before}ms, where a window of ${rate.perMs}ms holds at most ${most}`);
       }
-      const last = grants.at(-1);
-      assert.ok(last !== undefined);
-      const supplied = bucket + (refill * (last.before - first.after)) / rate.perMs;
-      assert.ok(grants.length >= supplied - 1, `${grants.length} grants by ${last.before - first.after}ms, more than one short of the bucket plus the refill by then (${supplied})`);
+      const supplied = bucket + (refill * Math.max(0, lastAsked - first.after)) / rate.perMs;
+      assert.ok(grants.length >= supplied - 1, `${grants.length} grants by ${lastAsked - first.after}ms, more than one short of the bucket plus the refill by then (${supplied})`);
     },
   },
   {

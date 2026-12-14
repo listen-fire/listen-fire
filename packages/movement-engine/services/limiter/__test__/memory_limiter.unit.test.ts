@@ -66,6 +66,27 @@ class FarLimiter extends MemoryLimiter {
   }
 }
 
+/** A limiter that grants its first bucket, then refuses every call, each time naming an instant 50 ms on. */
+class StalledLimiter extends MemoryLimiter {
+  private stalled = false;
+  override async acquire(request: LimitRequest): Promise<LimitGrant> {
+    if (!this.stalled) {
+      const grant = await super.acquire(request);
+      if (grant.granted) return grant;
+      this.stalled = true;
+    }
+    return { granted: false, retryAt: new Date(Date.now() + 50).toISOString() };
+  }
+}
+
+/** A limiter that counts every rate over twice its window: half the rate. */
+class HalfRateLimiter extends MemoryLimiter {
+  override acquire(request: LimitRequest): Promise<LimitGrant> {
+    const slow = (perMs: number | null | undefined) => (typeof perMs === 'number' ? perMs * 2 : perMs);
+    return super.acquire({ ...request, limits: request.limits.map((limit) => ({ ...limit, perMs: slow(limit.perMs) })) });
+  }
+}
+
 /** A limiter whose refusals name an instant an hour late. */
 class HourLimiter extends MemoryLimiter {
   override async acquire(request: LimitRequest): Promise<LimitGrant> {
@@ -233,6 +254,16 @@ describe('MemoryLimiter', () => {
   it('fails the ten window case for a limiter that grants one too many in a window', async () => {
     const run = contractCase(TEN_WINDOWS);
     await expect(inVirtualTime(() => run(new QuickLimiter({ random: () => 0 })))).rejects.toThrow(/10 grants within \d+ms, where a window of 2000ms holds at most 9/);
+  });
+
+  it('fails the ten window case for a limiter that grants its bucket and then refuses for ever', async () => {
+    const run = contractCase(TEN_WINDOWS);
+    await expect(inVirtualTime(() => run(new StalledLimiter({ random: () => 0 })))).rejects.toThrow(/more than one short of the bucket plus the refill/);
+  });
+
+  it('fails the ten window case for a limiter at half the rate', async () => {
+    const run = contractCase(TEN_WINDOWS);
+    await expect(inVirtualTime(() => run(new HalfRateLimiter({ random: () => 0 })))).rejects.toThrow(/more than one short of the bucket plus the refill/);
   });
 
   it('fails the case of a rate and a concurrency part for a limiter whose refusal names an hour on', async () => {

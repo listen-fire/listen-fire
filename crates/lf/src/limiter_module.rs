@@ -108,16 +108,24 @@ pub fn acquire_params(request: &Acquire) -> Obj {
     }
 }
 
+/// One numeric field of a request: `key` in `of`, named in a refusal as `at` then `key`.
+struct Field<'a> {
+    of: &'a Js,
+    at: &'a str,
+    key: &'a str,
+}
+
+/// A field absent or null is none; a number must be a whole number above 0 (`crate::limiter::WHOLE_NUMBER`).
+fn whole(Field { of, at, key }: Field) -> Result<Option<u64>, String> {
+    match of.get(key) {
+        None | Some(Js::Null) => Ok(None),
+        Some(Js::Num(n)) => n.as_u64().filter(|n| crate::limiter::is_counted(*n)).map(Some).ok_or_else(|| format!("{at}{key}: {}", crate::limiter::WHOLE_NUMBER)),
+        Some(_) => Err(format!("{at}{key}: {}", crate::limiter::WHOLE_NUMBER)),
+    }
+}
+
 pub fn acquire_of(params: &Js) -> Result<Acquire, String> {
-    // A field absent or null is none; a number must be a whole number above 0 (`crate::limiter::WHOLE_NUMBER`).
-    let whole = |js: &Js, at: &str, key: &str| -> Result<Option<u64>, String> {
-        match js.get(key) {
-            None | Some(Js::Null) => Ok(None),
-            Some(Js::Num(n)) => n.as_u64().filter(|n| crate::limiter::is_counted(*n)).map(Some).ok_or_else(|| format!("{at}{key}: {}", crate::limiter::WHOLE_NUMBER)),
-            Some(_) => Err(format!("{at}{key}: {}", crate::limiter::WHOLE_NUMBER)),
-        }
-    };
-    let cost = whole(params, "", "cost")?.ok_or_else(|| format!("cost: {}", crate::limiter::WHOLE_NUMBER))?;
+    let cost = whole(Field { of: params, at: "", key: "cost" })?.ok_or_else(|| format!("cost: {}", crate::limiter::WHOLE_NUMBER))?;
     let key = params.get("key").and_then(Js::as_str).ok_or("key: expected a string")?.to_string();
     let limits = params.get("limits").and_then(Js::as_array).ok_or("limits: expected a list")?;
     let limits = limits
@@ -126,9 +134,9 @@ pub fn acquire_of(params: &Js) -> Result<Acquire, String> {
         .map(|(i, limit)| {
             let at = format!("limits[{i}].");
             let key = limit.get("key").and_then(Js::as_str).ok_or_else(|| format!("{at}key: expected a string"))?.to_string();
-            let calls = whole(limit, &at, "calls")?;
-            let per_ms = whole(limit, &at, "perMs")?;
-            let concurrent = whole(limit, &at, "concurrent")?;
+            let calls = whole(Field { of: limit, at: &at, key: "calls" })?;
+            let per_ms = whole(Field { of: limit, at: &at, key: "perMs" })?;
+            let concurrent = whole(Field { of: limit, at: &at, key: "concurrent" })?;
             let rate = match (calls, per_ms) {
                 (Some(_), None) | (None, Some(_)) => return Err(format!("limits[{i}]: calls and perMs go together")),
                 (calls, per_ms) => calls.zip(per_ms),
