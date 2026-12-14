@@ -360,7 +360,7 @@ mod tests {
     static SHORT: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(1) };
 
     fn asking(method: &str, params: &str) -> String {
-        format!(r#"{{"protocolVersion":2,"method":"{method}","params":{params},"settings":{{}}}}"#)
+        format!(r#"{{"protocolVersion":"2","method":"{method}","params":{params},"settings":{{}}}}"#)
     }
 
     #[test]

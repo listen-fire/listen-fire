@@ -239,6 +239,27 @@ mod tests {
         Js::from(obj! { "granted" => Js::Bool(true), "permit" => Js::str("p1") })
     }
 
+    /// The module's own test (role-modules/limiter-postgres, lib.rs) reads these bytes as far as
+    /// the connection it asks for, so a reading of the envelope the host does not send fails there.
+    #[test]
+    fn the_acquire_listen_fire_sends_a_limiter_module_is_the_shared_fixture() {
+        let fixture = include_str!("../../../packages/engine-contracts/conformance/limiter-acquire-request.json");
+        let request = Acquire {
+            key: "k:alice".into(),
+            cost: 1,
+            limits: vec![
+                Bucket { key: "rate".into(), rate: Some(Rate { calls: 900, per_ms: 60_000, burst: Some(200) }), concurrent: None },
+                Bucket { key: "place".into(), rate: None, concurrent: Some(2) },
+            ],
+            hold_ms: 60_000,
+        };
+        let settings: Obj = [("schema", "lf_limiter_fixture"), ("url", "postgres://lf:lf-test@127.0.0.1:55432/postgres?sslmode=disable")].into_iter().map(|(k, v)| (k.to_string(), Js::str(v))).collect();
+        let sent = crate::slot_client::request_body("limiter.acquire", acquire_params(&request), &settings);
+        // The release moves with every version; the fixture names the one it was written under.
+        let sent = sent.replace(&format!(r#""hostRelease":"{}""#, env!("CARGO_PKG_VERSION")), r#""hostRelease":"0.18.0""#);
+        assert_eq!(sent, fixture);
+    }
+
     #[test]
     fn an_open_that_failed_is_asked_again_by_the_next_call() {
         let opens = Arc::new(Mutex::new(0));

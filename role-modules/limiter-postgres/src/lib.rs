@@ -46,7 +46,7 @@ mod served {
 
     use crate::limiter::{self, Tables};
     use crate::pool::Database;
-    use crate::{Refused, Request, manifest, settings};
+    use crate::{Method, Refused, Request, manifest, settings};
 
     struct Opened {
         database: Database,
@@ -60,28 +60,17 @@ mod served {
         static OPENING: Rc<Mutex<()>> = Rc::new(Mutex::new(()));
     }
 
-    enum Method {
-        Open,
-        Acquire,
-        Release,
-        Throttle,
-    }
-
     pub async fn answer(request: Request) -> Result<Value, Refused> {
-        let method = match request.method.as_str() {
-            "manifest" => return Ok(manifest()),
-            "limiter.open" => Method::Open,
-            "limiter.acquire" => Method::Acquire,
-            "limiter.release" => Method::Release,
-            "limiter.throttle" => Method::Throttle,
-            other => return Err(Refused::bad_request(format!("no method {}", Value::from(other)))),
+        let method = match Method::of(&request)? {
+            Method::Manifest => return Ok(manifest()),
+            method => method,
         };
         let opened = opened(&request).await?;
         let (database, tables) = (&opened.database, &opened.tables);
         let params = &request.params;
         let text = |key: &str| params.get(key).and_then(Value::as_str).ok_or_else(|| Refused::bad_request(format!("{}: {key} is not a text", request.method)));
         match method {
-            Method::Open => Ok(Value::Null),
+            Method::Manifest | Method::Open => Ok(Value::Null),
             Method::Acquire => {
                 let request = limiter::acquire_request(&Value::Object(params.clone()))?;
                 let acquiring = limiter::Acquiring { request: &request, permit: limiter::new_permit()?, random: crate::sizing::random_unit() };
@@ -380,6 +369,29 @@ impl Request {
     }
 }
 
+/// The slot methods the module answers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Method {
+    Manifest,
+    Open,
+    Acquire,
+    Release,
+    Throttle,
+}
+
+impl Method {
+    pub fn of(request: &Request) -> Result<Method, Refused> {
+        Ok(match request.method.as_str() {
+            "manifest" => Method::Manifest,
+            "limiter.open" => Method::Open,
+            "limiter.acquire" => Method::Acquire,
+            "limiter.release" => Method::Release,
+            "limiter.throttle" => Method::Throttle,
+            other => return Err(Refused::bad_request(format!("no method {}", Value::from(other)))),
+        })
+    }
+}
+
 pub fn answer_text(answer: Result<Value, Refused>) -> String {
     match answer {
         Ok(result) => json!({ "ok": true, "result": result }),
@@ -517,6 +529,22 @@ pub(crate) mod tests {
             let refused = Request::of(malformed).unwrap_err();
             assert_eq!((refused.code, refused.message.as_str()), ("bad_request", "the request is not the protocol's envelope"), "{malformed}");
         }
+    }
+
+    /// The bytes listen-fire sends a limiter module for one acquire; crates/lf's
+    /// `the_acquire_listen_fire_sends_a_limiter_module_is_the_shared_fixture` holds the host to them.
+    const SENT_BY_LISTEN_FIRE: &str = include_str!("../../../packages/engine-contracts/conformance/limiter-acquire-request.json");
+
+    /// Everything the module does with a request before it asks the host for a connection to the
+    /// address its settings give (pool.rs, wasm only).
+    #[test]
+    fn an_acquire_as_listen_fire_sends_it_is_read_as_far_as_the_connection_it_asks_for() {
+        let request = Request::of(SENT_BY_LISTEN_FIRE).unwrap();
+        assert_eq!(Method::of(&request), Ok(Method::Acquire));
+        let opening = settings::opening(&request.opening_settings()).unwrap().expect("the url setting is given");
+        assert_eq!((opening.host.as_str(), opening.port, opening.schema.as_str()), ("127.0.0.1", 55432, "lf_limiter_fixture"));
+        let read = limiter::acquire_request(&Value::Object(request.params.clone())).unwrap();
+        assert_eq!((read.key.as_str(), read.cost, read.hold_ms, read.limits.len()), ("k:alice", 1.0, 60_000.0, 2));
     }
 
     #[test]
