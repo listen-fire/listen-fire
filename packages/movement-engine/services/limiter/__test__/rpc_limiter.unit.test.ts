@@ -25,6 +25,12 @@ describe('the limiter wire, across two clocks', () => {
     expect(holdForMs(new Date(LIMITER_NOW).toISOString(), LIMITER_NOW)).toBeUndefined();
   });
 
+  it('a hold whose end is not an instant is refused by name, never read as a hold already over', () => {
+    for (const until of ['', 'soon', '2026-13-45T99:00:00Z']) {
+      expect(() => holdForMs(until, LIMITER_NOW)).toThrow(`a throttle's until is not an instant: ${JSON.stringify(until)}`);
+    }
+  });
+
   it('a limiter of the wire before 0.18.0 is refused by name, its refusal never read as no wait', () => {
     expect(() => grantOf({ granted: false, retryAt: '2026-10-21T12:00:00.094Z' }, LIMITER_NOW)).toThrow(
       "a refusal with no retryAfterMs: the limiter speaks the limiter slot's wire of before 0.18.0 (retryAt, an instant) and must be rebuilt for 0.18.0",

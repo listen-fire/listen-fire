@@ -28,9 +28,12 @@ function wireMs(value: unknown, least: number): number | undefined {
 }
 
 /** The host's side: a hold ending at `until`, as the throttle's `forMs`;
- *  undefined once it has ended, when nothing is left to hold. */
+ *  undefined once it has ended, when nothing is left to hold. An `until`
+ *  that is not an instant is refused, never read as a hold already over. */
 export function holdForMs(until: string, now: number = Date.now()): number | undefined {
-  const left = Math.ceil(Date.parse(until) - now);
+  const ends = Date.parse(until);
+  if (Number.isNaN(ends)) throw new Error(`a throttle's until is not an instant: ${JSON.stringify(until)}`);
+  const left = Math.ceil(ends - now);
   if (!(left >= 1)) return undefined;
   if (left > MOST_WIRE_MS) throw new Error(`a hold of ${left} ms is past what the wire carries (${MOST_WIRE_MS} ms)`);
   return left;
