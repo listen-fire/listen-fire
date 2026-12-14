@@ -1,0 +1,156 @@
+# A module that fills a role
+
+You run ten workers that call the same vendor, and you want one count of calls for all of them. A module installed from the registry can fill the limiter role and keep that count in your Postgres. This page says what such a module declares, how listen-fire checks it, how it is started and kept, what it is sent, which refusals you can meet and what each one means.
+
+This page carries no version number of its own. It describes `listen-fire` from the release that ships it. [The module lock](module-lock.md) says how a module is stored and named, and [the lent connection](lent-connection.md) says what a module that declares `connect` is given.
+
+- **Who reads this:** the author of a module that fills a role, and an operator who installs one.
+- **This release runs one role: the limiter.** A module that fills any other role can be added and stored, and listen-fire refuses to run it.
+- **A module that fills a role is written `role=@scope/name`**, such as `limiter=@lf/postgres`. Under `core:` in `lf.yaml` the key is the role and the value is the plain name: `core: { limiter: "@lf/postgres" }`.
+
+## What a module declares
+
+```json
+{
+  "name": "@lf/postgres-limiter-module",
+  "version": "0.1.0",
+  "lf": {
+    "name": "@lf/postgres",
+    "role": "limiter",
+    "component": "limiter-postgres.wasm",
+    "capabilities": ["connect"]
+  }
+}
+```
+
+- **`lf.role`** is the role the module fills. `lf.name` stays the plain name, `@lf/postgres`.
+- **The file exports one interface, `lf:module/<role>@0.1.0`**, here `lf:module/limiter@0.1.0`, with one function:
+
+  ```wit
+  interface limiter {
+    handle: async func(envelope: string) -> string;
+  }
+  ```
+
+  listen-fire compares the export with each role's interface as a whole. `lf:module/limiter@0.2.0` is not the limiter's contract.
+- **The world a Rust limiter builds against** is `limiter-component` in `packages/module-kit/wit/module.wit`:
+
+  ```wit
+  world limiter-component {
+    import host;
+    import net;
+    export limiter;
+  }
+  ```
+
+- **`lf.capabilities`** lists what the module is lent: `connect`, and `state` for an adapter. A role module may declare `connect` only. A module that fills a role is lent no state in this release.
+- **A module offers one contract.** A file that exports the limiter's interface and the adapter's is refused.
+
+## The three checks
+
+Each check says what is wrong and which code names it. The command that meets it prints the text, then the code in brackets.
+
+1. **The file offers the contract its manifest names.** The role in `lf.role` and the interface the file exports must be one pair.
+   - `{written} says it fills the {role} role, but its file offers the {other} role's contract ({export}).`
+   - `{written} says it fills the {role} role, but its file offers no role's contract: it does not export {expected}.`
+   - `{written} says it fills the {role} role, but its file offers the adapter contract ({export}). A module that fills a role offers that role's contract instead.`
+   - `{name} says it is an adapter or a plugin, but its file offers the {role} role's contract ({export}). Its package's lf.role says which role a module fills.`
+   - `{written}'s file offers more than one contract ({exports, comma separated}); a module offers one.`
+   - All five are `MODULE_CONTRACT_MISMATCH`.
+2. **The capabilities the package declares are the ones the file imports.** `module "{name}" declares capabilities [{declared}] in its package, but its component imports [{imported}]: rebuild it with the module kit, or correct lf.capabilities` (`MODULE_CAPABILITIES_MISMATCH`). A name that listen-fire does not lend is refused: `lf.capabilities names "{name}", which this listen-fire does not lend (it lends: state, connect)`.
+3. **`connect` is declared only by a module that fills a role.** `{written} declares the capability connect, which listen-fire lends only to a module that fills a role.` (`MODULE_CAPABILITY_NOT_LENT`).
+
+Where each runs:
+
+| Check | `add` | `modules publish` | `check` | when listen-fire loads the module to run it |
+|---|---|---|---|---|
+| 1, the contract | yes | yes | yes, for every module in `lf.lock` | yes |
+| 2, the capabilities | yes | yes | for the module `core:` names | yes |
+| 3, `connect` for a role | yes | yes | for the module `core:` names | yes |
+
+- A file that does not read as a WebAssembly component is placed by `add` as it is. Loading it refuses it, and compares again.
+- `add` writes nothing when a check refuses the module.
+
+## The envelope
+
+One request goes in as a JSON text and one answer comes out, as [the limiter slot](limiter-slot.md) says. The envelope is adapter protocol 2's: the method in the body, `protocolVersion` as the text `"2"`, and the install's settings in `settings` on every request ([the envelope](store-slot.md#the-envelope)).
+
+- The module answers `manifest` with `{ protocolVersion: 2, name, kind: "core", slot, methods, settings }`. `protocolVersion` is the number `2` there and the text `"2"` in a request.
+- listen-fire checks the answer against the lock: `{written}'s manifest names the slot {x}, not {role}`, and `{written}'s manifest names the module {x}, not {name}`.
+- `limiter.open` is sent once per process, before the first other method. A fresh instance after a trap is not sent it again: a role module opens from the settings each request carries.
+- The `manifest` is answered without waiting on anything, so a session can read it while a call is in flight.
+
+## The settings it declares
+
+```json
+"settings": [
+  { "name": "url", "label": "the Postgres URL", "secret": true, "address": { "defaultPort": 5432 } },
+  { "name": "schema", "label": "the schema holding the limiter's tables", "optional": true }
+]
+```
+
+- **`address`** marks a setting whose value is a URL the module may connect to. `defaultPort` is the port of a URL that names none ([which addresses](lent-connection.md#which-addresses)).
+- **`lf_tls_roots`** is an install field that listen-fire keeps for itself, not a setting the module declares ([TLS](lent-connection.md#tls)). `listen-fire connect` asks for it, optional.
+- **The secrets entry** for `limiter=@lf/postgres` is `limiter_postgres`, and its `module:` is `limiter=@lf/postgres`. In the environment each field is `LF_SECRET__LIMITER_POSTGRES__<FIELD>`, and the entry's module is `LF_SECRET__LIMITER_POSTGRES__MODULE=limiter=@lf/postgres`.
+- `listen-fire connect limiter=@lf/postgres` asks the module's settings, writes the entry and opens the module once. It fetches nothing: a module that is not added answers `limiter=@lf/postgres is not installed here: listen-fire add limiter=@lf/postgres`.
+- A value that is not an address, or a `lf_tls_roots` that cannot be read, is refused by `connect` and by `check` (`ADDRESS_SETTING_INVALID`, `TLS_ROOTS_INVALID`).
+
+## Which roles run
+
+| Role | Interface | Time limit of a call |
+|---|---|---|
+| `limiter` | `lf:module/limiter@0.1.0` | 30 seconds |
+
+Any other role is refused as it is run: `{written} fills the {role} role. This release of listen-fire can run an installed module that fills a role only in the limiter role.` (`MODULE_ROLE_NOT_SUPPORTED`). Under `core:` it reads `lf.yaml: core.models: models=@lf/x fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)`. `modules publish` says `publish` where this says `run`.
+
+## How it is loaded and kept
+
+listen-fire compiles the module once, on a thread of its own, and keeps it for the life of the process.
+
+- **A command that runs programs** (`run`, `resume`, `runs rerun`, `drain`, `serve`, and the contract bridge `--contract-limiter-slot`) compiles the module as it opens, and keeps it as the process's limiter. A file that does not compile or does not agree with its manifest fails the command at that point.
+- **The instance starts at the first call.** `drain` and `serve --doors-only` read the module's manifest as they open, so they start it then. `run` and a plain `serve` start it at the first call that needs the limiter. A module that speaks another protocol fails the open of the commands that read it at once, by name.
+- **`listen-fire connect limiter=@lf/postgres`** starts it, opens it once and drops it when the command ends.
+- **It is unloaded** when the process replaces the limiter, and when the process ends. Unloading closes every connection it holds.
+- **`listen-fire check` loads it and asks its manifest.** It opens no connection.
+- **A trap or a spin** (an endless loop, stopped at the time limit) fails every call in flight on the instance. The call that waited on it fails with the module's error text, and the next call starts a fresh instance.
+- **A call past 30 seconds** fails as timed out, the instance carries on, and every connection the instance holds is closed ([when listen-fire closes a connection](lent-connection.md#when-listen-fire-closes-a-connection)).
+- **A call is sent one at a time.** listen-fire sends every limiter call of a process through one thread, which waits for the answer before it sends the next. A loaded copy of a role module never has two calls in flight, apart from the manifest, which may be read beside one.
+  - One slow call holds up every other limiter call in that process until it ends, because each acquire, release and throttle waits its turn. A statement of `limiter=@lf/postgres` ends at 10 seconds, its wait for a row at 500 ms, and listen-fire ends any call at 30 seconds.
+  - Another process has its own copy and its own connection, and is not held up.
+  - A module that is sent a second call while one is in flight may refuse it. `limiter=@lf/postgres` answers at once, without waiting, with a `module_error` that may be tried again: `limiter=@lf/postgres serves one call at a time, and another call is in flight`. listen-fire never sends one.
+
+## Refusals of listen-fire
+
+| Code | Text |
+|---|---|
+| `MODULE_ROLE_NOT_SUPPORTED` | `{written} fills the {role} role. This release of listen-fire can {run or publish} an installed module that fills a role only in the limiter role.` For a role that does run, a command that does not take such a module yet says `{written} fills the limiter role. This command does not work with a module that fills a role yet.` |
+| `MODULE_CONTRACT_MISMATCH` | the five texts of check 1 |
+| `MODULE_CAPABILITIES_MISMATCH` | the text of check 2 |
+| `MODULE_CAPABILITY_NOT_LENT` | the text of check 3 |
+| `ADDRESS_SETTING_INVALID` | `{written}: the setting "{name}" gives the address it connects to, but its value is not a URL with a host (scheme://host[:port]/…). The value is not shown.` (and the text for a scheme that has a port of its own, in [the lent connection](lent-connection.md#which-addresses)) |
+| `TLS_ROOTS_INVALID` | `{written}: lf_tls_roots names {path}, which {why}` |
+| `LIMITER_NODE_RETIRED` | in `lf.yaml`: `{at}: core.limiter: postgres_limiter is the Postgres limiter that ran as a Node process before listen-fire 0.18. It is now an installed module: run listen-fire add limiter=@lf/postgres, then listen-fire connect limiter=@lf/postgres, and write core: { limiter: "@lf/postgres" }. (LIMITER_NODE_RETIRED)` |
+
+Other refusals have no code:
+
+- A module setting named `lf_tls_roots`, in any case: `module "{module}" declares a setting named lf_tls_roots, which listen-fire keeps for itself`.
+- `credential add --module` of an installed role module: `{written} fills the {role} role and takes no user credential: listen-fire connect {written} sets it up`.
+- A build with no WebAssembly support asked to run one: `{written} is an installed module, and this build of listen-fire has no WebAssembly support (install the full listen-fire)`.
+- `modules test` of a role module, by name or by folder, says the command does not work with a module that fills a role yet.
+
+`LIMITER_NODE_RETIRED` is the one place a project's own module name is refused: a project that names `postgres_limiter` under `core.limiter` gets the two commands to run.
+
+## What the commands print
+
+- `listen-fire add limiter=@lf/postgres --yes` prints what it stored, then `It may open connections, only to addresses you give it in its settings.`, and ends with `next: listen-fire connect limiter=@lf/postgres`.
+- `listen-fire connect limiter=@lf/postgres` ends with `limiter=@lf/postgres answered as a limiter`.
+- `listen-fire modules show limiter=@lf/postgres` prints the lock's facts, `fills the limiter role`, `connects to: the addresses in its setting url`, `settings: …` and `set up: yes (limiter_postgres)`, or `set up: no: listen-fire connect limiter=@lf/postgres`. It never prints a setting's value. `--json` adds `role`, `connects`, `addressSettings` and `setUp`.
+- `@listen-fire/embed`'s `loadInstalledModules` still refuses a module that fills a role: it runs adapters only.
+
+## Writing one
+
+[Writing a module](../writing-a-module.md#a-module-that-fills-a-role) says how: a Rust crate built against the `limiter-component` world, built to `wasm32-wasip2` by a `build.mjs` such as `role-modules/limiter-postgres/build.mjs`. The limiter's methods and the cases a limiter must pass are in [the limiter slot](limiter-slot.md).
+
+## Changes
+
+- **Unreleased** (listen-fire 0.18): the page is new. A module whose manifest names the role `limiter` is run, kept for the life of the process and sent the limiter slot's methods as one text each. It may declare `connect` and is lent `lf:module/net@0.1.0` ([the lent connection](lent-connection.md)). A manifest's setting may declare `address`. The install field `lf_tls_roots` is added. New refusals: `MODULE_CAPABILITY_NOT_LENT`, `ADDRESS_SETTING_INVALID`, `TLS_ROOTS_INVALID`, `LIMITER_NODE_RETIRED`. The text of `MODULE_ROLE_NOT_SUPPORTED` and the texts of `MODULE_CONTRACT_MISMATCH` for a file that offers another role's contract changed. Before this release a module that fills a role could be added and stored, and nothing ran it.
