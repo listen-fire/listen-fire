@@ -36,7 +36,9 @@ Gates everything accumulated on local main since the last gate.
      floor in its own changeset.
    - The Postgres leg: `pnpm --filter lf-cli test:postgres` with
      `LF_TEST_POSTGRES_URL` pointing at a throwaway `postgres:16` container
-     you start for the gate and remove after it.
+     you start for the gate and remove after it. The address ends
+     `?sslmode=disable`: the container has no TLS, and an address without that
+     mode requires it.
    - `cargo test --locked --workspace` (the crates' own suites and corpora).
    - The wasm rebuild check: `./scripts/build-movement-wasm.sh`, then
      `git status --short packages/movement-lang/wasm` must be empty (the

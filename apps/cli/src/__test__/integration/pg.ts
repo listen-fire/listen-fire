@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lfBinary } from '../lf_bin';
 
-export const POSTGRES_URL = process.env.LF_TEST_POSTGRES_URL ?? 'postgresql://listenfire:localdevpassword@localhost:9432/listenfire_test';
+export const POSTGRES_URL = process.env.LF_TEST_POSTGRES_URL ?? 'postgresql://listenfire:localdevpassword@localhost:9432/listenfire_test?sslmode=disable';
 
 /** One statement's rows, tab-separated, through psql. Throws when it fails. */
 export function psql(sql: string): string[][] {
