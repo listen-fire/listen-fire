@@ -312,6 +312,33 @@ mod tests {
         assert!(released, "the permit was released while its ticket is still open: {asked:?}");
     }
 
+    /// `body` posted to the door on `port` over HTTP: the answer's status, or 0 for none.
+    fn posted(port: u16, bearer: &str, body: &str) -> u16 {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        let path = "/api/public/adapter/%40acme%2Fcrm/limits";
+        write!(stream, "POST {path} HTTP/1.1\r\nhost: 127.0.0.1\r\nauthorization: {bearer}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer.split(' ').nth(1).and_then(|status| status.parse().ok()).unwrap_or(0)
+    }
+
+    /// Ruling A's attack through `serve`'s own listener over HTTP: a panic in the door's task would
+    /// leave the request unanswered (the release build aborts on one), and the listener answers after it.
+    #[test]
+    fn the_attacks_waits_through_the_listener_are_answered_and_the_listener_answers_after_them() {
+        use crate::limiter_module::{ModuleLimiter, tests::{client_at, limiter_serving}};
+        let (url, _) = limiter_serving(|method| Some(Ok(if method == "limiter.acquire" { Js::from(obj! { "granted" => Js::Bool(true), "permit" => Js::str("p1") }) } else { Js::Null })));
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, std::time::Duration::from_secs(5))));
+        let (_ticket, bearer) = ticket_for(&[], limiter);
+        let port = crate::listener::serving_the_limits_door();
+        for wait in ["1000000000000000", "200000000000000"] {
+            assert_eq!(posted(port, &bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{wait}}}"#)), 200, "{wait}");
+        }
+        assert_eq!(posted(port, &bearer, r#"{"op":"acquire"}"#), 200, "the listener answers after the attack");
+    }
+
     #[test]
     fn the_door_takes_only_an_open_ticket_at_its_own_modules_door() {
         let (_ticket, bearer) = ticket_for(&[], Arc::new(MemoryLimiter::with_random(|| 0.0)));

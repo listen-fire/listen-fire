@@ -687,6 +687,24 @@ fn callback_retired() -> Response {
     )
 }
 
+/// The limits door as `serve` answers it, on a loopback port of its own thread: the port.
+#[cfg(test)]
+pub(crate) fn serving_the_limits_door() -> u16 {
+    let (bound, port) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async move {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            bound.send(listener.local_addr().unwrap().port()).unwrap();
+            crate::http::serve(listener, body_limit, |request| async move {
+                limits_door_request(&request).await.unwrap_or_else(|| Response::json(404, &Js::Null))
+            })
+            .await;
+        });
+    });
+    port.recv().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
