@@ -191,6 +191,16 @@ async function keysOf(raw: ModuleStateStore, at: { tenant: string; stateId: stri
   return (await raw.entries({ ...at, module: KEEPER }, '', undefined)).entries.map((entry) => entry.key);
 }
 
+/** The keeper under another adapter type and state package (and, if asked, an OAuth 2 credential): a second module over the same component. */
+function keeperAs(options: { adapterType: string; oauth?: boolean }): AdapterModuleDefinition {
+  const base = options.oauth === true ? oauthKeeper() : keeper;
+  return { ...base, manifest: { ...base.manifest, adapterType: options.adapterType }, statePackage: options.adapterType };
+}
+
+async function keysIn(raw: ModuleStateStore, at: { tenant: string; stateId: string; module: string }): Promise<string[]> {
+  return (await raw.entries(at, '', undefined)).entries.map((entry) => entry.key);
+}
+
 describe('module state through the embedded host', () => {
   it("a connection's state outlives its runs, each page of a listing is lent the run's state, and a second connection keeps its own", async () => {
     const k = keeping();
@@ -337,6 +347,73 @@ describe('module state through the embedded host', () => {
     expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).not.toBe(old);
     expect(await keysOf(k.raw, { tenant: 'acme', stateId: old })).toEqual(['reads']);
     expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+  });
+
+  it("a connection replaced by another module's, then by the first module's with another key, never sees the first values, and none are left in the store", async () => {
+    const other = keeperAs({ adapterType: '@lf/keeper-b' });
+    const k = keeping({ modules: [keeper, other] });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    const first = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    await limitedModuleState(k.raw).set({ tenant: 'acme', stateId: first, module: KEEPER }, 'reads', '40');
+    await limitedModuleState(k.raw).set({ tenant: 'acme', stateId: first, module: '@lf/keeper-b' }, 'seen', '"b"');
+    await k.host.connect('acme', { name: 'k1', module: other, credential: { token: 'two' } });
+    const second = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    expect(second).not.toBe(first);
+    expect(await keysIn(k.raw, { tenant: 'acme', stateId: first, module: KEEPER })).toEqual([]);
+    expect(await keysIn(k.raw, { tenant: 'acme', stateId: first, module: '@lf/keeper-b' })).toEqual([]);
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'another account' } });
+    const third = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    expect([first, second]).not.toContain(third);
+    await saveLook({ k, tenant: 'acme', name: 'k1' });
+    expect(await reads({ k, tenant: 'acme', name: 'k1' })).toBe('reads=2');
+  });
+
+  it('an OAuth connection replaced by a static one of another module gets a new id, and the OAuth module\'s state under the old id is deleted', async () => {
+    const oauth = keeperAs({ adapterType: '@lf/keeper-oauth', oauth: true });
+    const k = keeping({ modules: [keeper, oauth] });
+    await k.host.connect('acme', { name: 'k1', module: oauth, credential: { access_token: 'first' } });
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    await limitedModuleState(k.raw).set({ tenant: 'acme', stateId: old, module: '@lf/keeper-oauth' }, 'reads', '40');
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).not.toBe(old);
+    expect(await keysIn(k.raw, { tenant: 'acme', stateId: old, module: '@lf/keeper-oauth' })).toEqual([]);
+  });
+
+  it("a connect that replaces a state id another connection holds (a vault seeded by hand) deletes nothing, and the other connection keeps its values", async () => {
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    await k.host.connect('acme', { name: 'k2', module: keeper, credential: { token: 'two' } });
+    const shared = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    k.vault.put(await refOf({ k, tenant: 'acme', name: 'k2' }), { token: 'two', lf_state_id: shared });
+    await saveLook({ k, tenant: 'acme', name: 'k2' });
+    expect(await reads({ k, tenant: 'acme', name: 'k2' })).toBe('reads=2');
+    await k.host.connect('acme', { name: 'k1', module: keeper });
+    // A delete would throw: none may be asked for.
+    deleting.failing.on = true;
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'three' } });
+    expect(deleting.deletes()).toBe(0);
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).not.toBe(shared);
+    expect(await keysOf(k.raw, { tenant: 'acme', stateId: shared })).toEqual(['reads']);
+    expect(await reads({ k, tenant: 'acme', name: 'k2' })).toBe('reads=4');
+  });
+
+  it('a connect again after one whose delete rejected asks for no delete and does not throw', async () => {
+    const raw = memoryModuleState();
+    const deleting = failingDeletes(raw);
+    const k = keeping({ raw, moduleState: deleting.store });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'one' } });
+    const old = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    await k.host.disconnect('acme', 'k1');
+    await limitedModuleState(raw).set({ tenant: 'acme', stateId: old, module: KEEPER }, 'reads', '40');
+    deleting.failing.on = true;
+    await expect(k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } })).rejects.toThrow(connectLeft({ name: 'k1', id: old }));
+    const asked = deleting.deletes();
+    const now = await stateIdOf({ k, tenant: 'acme', name: 'k1' });
+    await k.host.connect('acme', { name: 'k1', module: keeper, credential: { token: 'two' } });
+    expect(deleting.deletes()).toBe(asked);
+    expect(await stateIdOf({ k, tenant: 'acme', name: 'k1' })).toBe(now);
   });
 
   it("disconnect deletes the connection's state; connecting again starts afresh", async () => {

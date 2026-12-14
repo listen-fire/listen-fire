@@ -1226,17 +1226,28 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  when its id is not kept. The host makes the id, for every module (one
    *  that keeps no state today may later). A new OAuth sign in is a new
    *  account, so it gets a new id. A static credential keeps the id stored
-   *  at its ref only while a live connection of that name holds the ref: a
-   *  vault record outlives its connection, and its id may then have values
-   *  written under it that no delete has seen. */
-  const withStateId = async (input: { tenant: string; name: string; module: AdapterModuleDefinition; ref: string; credential: SecretFields }): Promise<{ fields: SecretFields; leftBehind?: StateAt }> => {
+   *  at its ref only while a live connection of that name holds the ref and
+   *  is a connection of this same module: a vault record outlives its
+   *  connection, and its id may then have values written under it that no
+   *  delete has seen; and state is kept per package under the id, so a
+   *  different module's connection would hand them to the next one. What is
+   *  left behind is the old id's state under the package of the module the
+   *  old connection was for and of this one, unless another connection of
+   *  the tenant holds the id. */
+  const withStateId = async (input: { tenant: string; name: string; module: AdapterModuleDefinition; ref: string; credential: SecretFields }): Promise<{ fields: SecretFields; leftBehind: StateAt[] }> => {
     const { tenant, name, module, ref, credential } = input;
     const stored = await storedStateId(ref);
-    const live = module.credentials[0]?.kind !== 'oauth2' && (await store.connections.list(tenant)).some((connection) => connection.name === name && connection.credentialRef === ref);
+    const connections = await store.connections.list(tenant);
+    const current = connections.find((connection) => connection.name === name);
+    const live = module.credentials[0]?.kind !== 'oauth2' && current?.credentialRef === ref && current.adapterType === module.manifest.adapterType;
     const kept = live ? stored : undefined;
     const fields = { ...credential, [STATE_ID_FIELD]: kept ?? randomUUID() };
-    if (kept !== undefined || stored === undefined || module.statePackage === undefined) return { fields };
-    return { fields, leftBehind: { tenant, stateId: stored, module: module.statePackage } };
+    if (kept !== undefined || stored === undefined) return { fields, leftBehind: [] };
+    for (const other of connections) {
+      if (other.name !== name && other.credentialRef !== undefined && (await storedStateId(other.credentialRef)) === stored) return { fields, leftBehind: [] };
+    }
+    const packages = new Set([modules.get(current?.adapterType ?? '')?.statePackage, module.statePackage]);
+    return { fields, leftBehind: [...packages].flatMap((statePackage) => (statePackage === undefined ? [] : [{ tenant, stateId: stored, module: statePackage }])) };
   };
 
   /** Deletes `at`'s state; a failure names the state it leaves, which no stored credential names any more. */
@@ -1264,7 +1275,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   const connectOrdered = async (tenant: string, { name, module, credential }: Parameters<EmbeddedHost['connect']>[1]): Promise<void> => {
     const stored: StoredConnection = { name, adapterType: module.manifest.adapterType };
-    let leftBehind: StateAt | undefined;
+    let leftBehind: StateAt[] = [];
     if (credential !== undefined) {
       if (Object.keys(credential).some((field) => field.toLowerCase() === STATE_ID_FIELD)) {
         throw new Error(`the credential for connection "${name}" names ${STATE_ID_FIELD}, which this host makes itself`);
@@ -1277,7 +1288,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     await store.connections.put(tenant, stored);
     forget(tenant, name);
     // After the new sign in is stored: a delete that fails leaves the old state under an id nothing reaches.
-    if (leftBehind !== undefined) await deleteLeft(leftBehind, `connection "${name}" stands, and the old values were not deleted`);
+    for (const at of leftBehind) await deleteLeft(at, `connection "${name}" stands, and the old values were not deleted`);
   };
 
   const disconnectOrdered = async (tenant: string, name: string): Promise<void> => {
