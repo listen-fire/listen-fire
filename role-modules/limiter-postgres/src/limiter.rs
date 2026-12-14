@@ -333,29 +333,42 @@ pub fn new_permit() -> Result<String, Refused> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `limiter.acquire`'s params: `key` a text, `cost` a whole number from 0, each limit's `calls`,
-/// `perMs` and `concurrent` whole numbers from 1 when given, its `burst` held to the contract
-/// (`sizing::burst_of`), no limit's key named twice, and `holdMs` a whole number from 1.
+/// `limiter.acquire`'s params, as every limiter reads them (the contract's `limiterContractCases`,
+/// with listen-fire's texts): `key` a text; `cost`, and each limit's `calls`, `perMs` and
+/// `concurrent` when given, whole numbers from 1 within the safe integers, a null read as absent;
+/// `calls` and `perMs` together; `burst` held to the contract (`sizing::burst_of`); no limit's key
+/// named twice; and `holdMs` a whole number from 1.
 pub fn acquire_request(params: &Value) -> Result<LimitRequest, Refused> {
     let wrong = |what: &str| Refused::bad_request(format!("limiter.acquire: {what}"));
     let text = |value: &Value, at: &str| value.as_str().map(str::to_string).ok_or_else(|| wrong(&format!("{at} is not a text")));
-    let whole = |value: &Value, at: &str, from: f64| whole_number(value).filter(|n| *n >= from).ok_or_else(|| wrong(&format!("{at} is not a whole number from {from}")));
-    let optional = |value: Option<&Value>, at: &str| value.map(|value| whole(value, at, 1.0)).transpose();
+    let counted = |value: Option<&Value>, at: &str| match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => whole_number(value).filter(|n| *n >= 1.0).map(Some).ok_or_else(|| wrong(&format!("{at}: {WHOLE_NUMBER}"))),
+    };
     let limits = params.get("limits").and_then(Value::as_array).ok_or_else(|| wrong("limits is not a list"))?;
+    let cost = counted(params.get("cost"), "cost")?.ok_or_else(|| wrong(&format!("cost: {WHOLE_NUMBER}")))?;
     let mut read: Vec<sizing::Limit> = Vec::with_capacity(limits.len());
     for (i, limit) in limits.iter().enumerate() {
         let key = text(&limit["key"], &format!("limits[{i}].key"))?;
         if read.iter().any(|earlier| earlier.key == key) {
             return Err(wrong(&format!("limits[{i}].key: {} is named twice", Value::from(key))));
         }
-        let calls = optional(limit.get("calls"), &format!("limits[{i}].calls"))?.map(|calls| calls as u64);
-        let per_ms = optional(limit.get("perMs"), &format!("limits[{i}].perMs"))?.map(|per_ms| per_ms as u64);
+        let calls = counted(limit.get("calls"), &format!("limits[{i}].calls"))?.map(|calls| calls as u64);
+        let per_ms = counted(limit.get("perMs"), &format!("limits[{i}].perMs"))?.map(|per_ms| per_ms as u64);
+        let concurrent = counted(limit.get("concurrent"), &format!("limits[{i}].concurrent"))?;
+        if calls.is_some() != per_ms.is_some() {
+            return Err(wrong(&format!("limits[{i}]: calls and perMs go together")));
+        }
         let burst = sizing::burst_of(calls, limit.get("burst")).map_err(|m| wrong(&format!("limits[{i}].{m}")))?;
         let rate = calls.zip(per_ms).map(|(calls, per_ms)| sizing::Rate { calls, per_ms, burst });
-        read.push(sizing::Limit { key, rate, concurrent: optional(limit.get("concurrent"), &format!("limits[{i}].concurrent"))? });
+        read.push(sizing::Limit { key, rate, concurrent });
     }
-    Ok(LimitRequest { key: text(&params["key"], "key")?, cost: whole(&params["cost"], "cost", 0.0)?, limits: read, hold_ms: whole(&params["holdMs"], "holdMs", 1.0)? })
+    let hold_ms = whole_number(&params["holdMs"]).filter(|n| *n >= 1.0).ok_or_else(|| wrong("holdMs is not a whole number from 1"))?;
+    Ok(LimitRequest { key: text(&params["key"], "key")?, cost, limits: read, hold_ms })
 }
+
+/// listen-fire's and the engine's text for a number a limiter counts.
+const WHOLE_NUMBER: &str = "expected a whole number from 1 to 9007199254740991";
 
 /// A JSON number that is a whole number, as zod's `int()` reads one (so `2.0` is 2).
 fn whole_number(value: &Value) -> Option<f64> {

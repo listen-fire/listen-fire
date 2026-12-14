@@ -99,7 +99,8 @@ fn an_acquire_is_read_with_each_limits_rate_burst_and_concurrency() {
             hold_ms: 60_000.0,
         }
     );
-    assert_eq!(acquire_of(json!({ "key": "k", "cost": 0, "limits": [], "holdMs": 1 })).map(|r| r.cost), Ok(0.0));
+    let nulls = acquire_of(json!({ "key": "k", "cost": 1, "limits": [{ "key": "r", "calls": null, "perMs": null, "concurrent": null, "burst": null }], "holdMs": 1 })).unwrap();
+    assert_eq!(nulls.limits, [Limit { key: "r".into(), rate: None, concurrent: None }], "a null is absent");
     for wrong in [
         json!({ "key": "k", "cost": -1, "limits": [], "holdMs": 1 }),
         json!({ "key": "k", "cost": 1.5, "limits": [], "holdMs": 1 }),
@@ -114,10 +115,32 @@ fn an_acquire_is_read_with_each_limits_rate_burst_and_concurrency() {
         let refused = acquire_of(wrong.clone()).unwrap_err();
         assert_eq!(refused.code, "bad_request", "{wrong}");
     }
-    assert_eq!(
-        acquire_of(json!({ "key": "k", "cost": 1, "limits": [{ "key": "r", "calls": 0 }], "holdMs": 1 })).unwrap_err().message,
-        "limiter.acquire: limits[0].calls is not a whole number from 1"
-    );
+}
+
+/// The contract's case on whole numbers, request for request, with listen-fire's texts.
+#[test]
+fn a_number_a_limiter_counts_is_a_whole_number_from_1_within_the_safe_integers_and_a_rate_is_given_whole() {
+    let unsafe_integer = 9_007_199_254_740_992u64;
+    let rate = |calls: Value, per_ms: Value| json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "calls": calls, "perMs": per_ms }] });
+    let concurrent = |n: Value| json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "concurrent": n }] });
+    let cost = |n: Value| json!({ "key": "k", "cost": n, "holdMs": 1, "limits": [] });
+    let whole = "expected a whole number from 1 to 9007199254740991";
+    let mut cases = Vec::new();
+    for n in [json!(0), json!(-1), json!(1.5), json!(unsafe_integer)] {
+        cases.push((rate(n.clone(), json!(60000)), format!("limits[0].calls: {whole}")));
+        cases.push((rate(json!(20), n.clone()), format!("limits[0].perMs: {whole}")));
+        cases.push((cost(n.clone()), format!("cost: {whole}")));
+        if n != json!(unsafe_integer) {
+            cases.push((concurrent(n), format!("limits[0].concurrent: {whole}")));
+        }
+    }
+    cases.push((json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "calls": 20 }] }), "limits[0]: calls and perMs go together".into()));
+    cases.push((json!({ "key": "k", "cost": 1, "holdMs": 1, "limits": [{ "key": "n", "perMs": 60000 }] }), "limits[0]: calls and perMs go together".into()));
+    assert_eq!(cases.len(), 17, "the contract's seventeen");
+    for (request, said) in cases {
+        let refused = acquire_of(request.clone()).unwrap_err();
+        assert_eq!((refused.code, refused.message), ("bad_request", format!("limiter.acquire: {said}")), "{request}");
+    }
 }
 
 /// As both built in limiters refuse it, with their text. The statement could not grant it: it
