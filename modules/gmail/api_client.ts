@@ -29,6 +29,8 @@ import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { z } from 'zod';
 
+import { decodeBase64 } from './base64';
+
 /** The scopes a mailbox is reached through: read and send, and compose only
  *  where the sign-in opted into drafts (`GMAIL_DRAFTS_SCOPES`). */
 export const GMAIL_READONLY_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
@@ -672,14 +674,14 @@ export class GmailApiClient {
   /** One attachment's bytes, base64url. Fetched on demand: Gmail serves them
    *  separately from the message, so a movement that never reads a file never
    *  pays for one. */
-  async getAttachment(input: { messageId: string; attachmentId: string }): Promise<Buffer> {
+  async getAttachment(input: { messageId: string; attachmentId: string }): Promise<Uint8Array> {
     const part = await this.call({
       operation: 'users.messages.attachments.get',
       scope: 'read',
       schema: attachmentSchema,
       path: mePath('messages', input.messageId, 'attachments', input.attachmentId),
     });
-    return Buffer.from(part.data ?? '', 'base64url');
+    return decodeBase64(part.data ?? '');
   }
 }
 

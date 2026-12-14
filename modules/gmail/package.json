@@ -17,7 +17,6 @@
   "types": "index.ts",
   "type": "commonjs",
   "dependencies": {
-    "@listen-fire/google-drive": "workspace:^",
     "@listen-fire/module-kit": "workspace:^",
     "html-to-text": "9.0.5",
     "zod": "4.6.7"

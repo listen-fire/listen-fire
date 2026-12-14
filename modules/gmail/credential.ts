@@ -29,10 +29,9 @@ import type { WireCredentialDeclarationShape } from 'engine-contracts';
 import type { CredentialFields, ModuleContext } from 'module-kit';
 import type { OAuth2Declaration } from 'movement-engine/public/secrets';
 
-import { GOOGLE_OAUTH2_ENDPOINTS, GOOGLE_OFFLINE_CONSENT } from '@listen-fire/google-drive/google_oauth';
-
 import { GMAIL_CONNECT_METHODS, GMAIL_DRAFTS_SCOPES, GMAIL_SCOPES, GmailApiClient, GmailApiError, type GmailConnectMethod, type GmailScope } from './api_client';
 import type { GmailClientSource } from './adapter';
+import { GOOGLE_OAUTH2_ENDPOINTS, GOOGLE_OFFLINE_CONSENT } from './google_oauth';
 
 /** How a mailbox is signed into: Google's endpoints, read and send, the
  *  client in the form body, with PKCE and offline consent. */

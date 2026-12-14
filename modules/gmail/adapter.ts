@@ -251,7 +251,13 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
   ): Promise<ResolveFileRefResult> {
     const bytes = await (await this.client()).getAttachment(pair);
     return {
-      stream: Readable.from(bytes),
+      // Node's served form; moving attachments over the file door replaces it.
+      stream: new Readable({
+        read() {
+          this.push(bytes);
+          this.push(null);
+        },
+      }),
       ...(contentType !== undefined ? { contentType } : {}),
       size: bytes.byteLength,
     };

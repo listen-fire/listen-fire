@@ -12,12 +12,9 @@
 // hundred lines with no configuration surface. A dependency here would be
 // carrying a whole SMTP client to format four headers.
 
-import { randomUUID } from 'node:crypto';
+import { encodeBase64, encodeBase64Lines, encodeBase64Url } from './base64';
 
 const CRLF = '\r\n';
-
-/** RFC 2045's ceiling on an encoded line. */
-const BASE64_LINE = 76;
 
 /** Where a header line is folded. RFC 5322 says 78 including the field name. */
 const HEADER_LINE = 78;
@@ -25,7 +22,7 @@ const HEADER_LINE = 78;
 export interface GmailOutboundAttachment {
   filename: string;
   contentType: string;
-  content: Buffer;
+  content: Uint8Array;
 }
 
 /** A message to send, in the terms the write path speaks. Addresses arrive as
@@ -55,6 +52,8 @@ export interface ComposeOptions {
   boundary?: () => string;
 }
 
+const utf8 = (value: string): Uint8Array => new TextEncoder().encode(value);
+
 function isAscii(value: string): boolean {
   // eslint-disable-next-line no-control-regex
   return /^[\x20-\x7e\t]*$/.test(value);
@@ -63,7 +62,7 @@ function isAscii(value: string): boolean {
 /** RFC 2047 encoded-word. Only reached for a value that is not plain ASCII —
  *  encoding an ASCII header would make it unreadable for no gain. */
 function encodedWord(value: string): string {
-  return `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`;
+  return `=?UTF-8?B?${encodeBase64(utf8(value))}?=`;
 }
 
 function headerText(value: string): string {
@@ -108,13 +107,11 @@ function addressHeader(name: string, addresses: string[]): string {
 }
 
 function base64Body(value: string): string {
-  const encoded = Buffer.from(value, 'utf8').toString('base64');
-  return (encoded.match(new RegExp(`.{1,${BASE64_LINE}}`, 'g')) ?? []).join(CRLF);
+  return encodeBase64Lines(utf8(value));
 }
 
-function base64Bytes(value: Buffer): string {
-  const encoded = value.toString('base64');
-  return (encoded.match(new RegExp(`.{1,${BASE64_LINE}}`, 'g')) ?? []).join(CRLF);
+function base64Bytes(value: Uint8Array): string {
+  return encodeBase64Lines(value);
 }
 
 /** One MIME entity: its own headers, then its body. */
@@ -159,7 +156,7 @@ function multipart(input: { subtype: string; parts: Part[]; boundary: string }):
 }
 
 function defaultBoundary(): string {
-  return `=_listen_fire_${randomUUID().replace(/-/g, '')}`;
+  return `=_listen_fire_${crypto.randomUUID().replace(/-/g, '')}`;
 }
 
 /**
@@ -240,5 +237,5 @@ export function buildRfc2822(
 
 /** What Gmail's `raw` field takes. */
 export function toGmailRaw(rfc2822: string): string {
-  return Buffer.from(rfc2822, 'utf8').toString('base64url');
+  return encodeBase64Url(utf8(rfc2822));
 }

@@ -2,7 +2,7 @@
 "@listen-fire/gmail": minor
 ---
 
-The Gmail module no longer uses `googleapis`. Each of its nine calls is a plain request to Gmail's REST paths through the host's fetch. A program does not change. Every id and page token in a request is encoded.
+The Gmail module no longer uses `googleapis`, Node's `Buffer` or `node:crypto`, and it depends on no other module. Each of its nine calls is a plain request to Gmail's REST paths through the host's fetch. Messages and attachments are bytes (`Uint8Array`), encoded by the module's own base64. A program does not change: the message Gmail is handed is the same text, byte for byte. Every id and page token in a request is encoded. Gmail keeps its own copy of Google's sign in constants, where it read them from another module's package.
 
 - A base URL override (the dev loop's fake) is now used whole, path included. It used to keep only its origin.
 - A message past 25 MiB (Gmail's own limit for one message) is refused by name before anything is sent, for a send and for a draft. The whole message still goes as one `raw` field.

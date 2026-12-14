@@ -529,9 +529,6 @@ importers:
 
   modules/gmail:
     dependencies:
-      '@listen-fire/google-drive':
-        specifier: workspace:^
-        version: link:../google-drive
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../../packages/module-kit

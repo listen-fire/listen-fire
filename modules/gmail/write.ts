@@ -344,16 +344,16 @@ function isServed(value: FileValue): boolean {
 async function fileBytes(
   value: FileValue,
   readFile: (ref: FileRef) => Promise<Uint8Array>,
-): Promise<{ body: Buffer; contentType: string } | null> {
+): Promise<{ body: Uint8Array; contentType: string } | null> {
   if (isServed(value)) {
     return {
-      body: Buffer.from(await readFile(value)),
+      body: await readFile(value),
       contentType: value.contentType ?? 'application/octet-stream',
     };
   }
   if (typeof value.content === 'string') {
     return {
-      body: Buffer.from(value.content, 'utf8'),
+      body: new TextEncoder().encode(value.content),
       contentType: value.contentType ?? 'text/plain',
     };
   }

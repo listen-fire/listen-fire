@@ -9,6 +9,7 @@
 import { convert as htmlToText } from 'html-to-text';
 
 import type { GmailMessage, GmailPart } from './api_client';
+import { decodeBase64 } from './base64';
 
 /** One file hanging off a message. The bytes are NOT here — Gmail serves them
  *  from their own endpoint, keyed by this id, so a movement that never opens a
@@ -64,7 +65,7 @@ export interface GmailMessageRecord {
 
 function decodeBase64Url(data: string | null | undefined): string {
   if (!data) return '';
-  return Buffer.from(data, 'base64url').toString('utf8');
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(decodeBase64(data));
 }
 
 /** A header's value, matched case-insensitively — Gmail preserves whatever
