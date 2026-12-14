@@ -18,7 +18,8 @@ pub struct ModuleLimiter {
     /// reaches the module as it opens and starts its process with the
     /// externals', rather than waiting on it first. A failed open is not kept: the
     /// next call asks again.
-    opened: std::sync::OnceLock<()>,
+    /// Concurrent first calls await the one open (`get_or_try_init`) rather than each sending one.
+    opened: tokio::sync::OnceCell<()>,
 }
 
 impl ModuleLimiter {
@@ -55,16 +56,12 @@ impl ModuleLimiter {
 
     /// The module, opened by its first call.
     pub fn reach(client: SlotClient) -> ModuleLimiter {
-        ModuleLimiter { client, opened: std::sync::OnceLock::new() }
+        ModuleLimiter { client, opened: tokio::sync::OnceCell::new() }
     }
 
     async fn open_awaited(&self) -> Result<(), LimiterError> {
-        if self.opened.get().is_some() {
-            return Ok(());
-        }
-        self.coded_awaited("limiter.open", obj! { "settings" => Js::from(self.client.settings()) }).await?;
-        let _ = self.opened.set(());
-        Ok(())
+        let opening = || async { self.coded_awaited("limiter.open", obj! { "settings" => Js::from(self.client.settings()) }).await.map(drop) };
+        self.opened.get_or_try_init(opening).await.map(drop)
     }
 
     async fn call_awaited(&self, method: &str, params: Obj) -> Result<Js, LimiterError> {
@@ -78,7 +75,7 @@ impl ModuleLimiter {
     }
 
     fn open(&self) -> Result<(), LimiterError> {
-        if self.opened.get().is_some() {
+        if self.opened.initialized() {
             return Ok(());
         }
         self.coded("limiter.open", obj! { "settings" => Js::from(self.client.settings()) })?;
@@ -512,6 +509,24 @@ pub(crate) mod tests {
         let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
         let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
         assert_eq!(limiter.acquire(&request), Err(LimiterError::Failed("the limiter module acme_limits: limiter.open: url: not a Postgres URL".into())));
+    }
+
+    /// Two first calls at once: one `limiter.open` reaches the module, and both wait for it.
+    #[test]
+    fn concurrent_first_calls_open_the_module_once() {
+        let (url, asked) = limiter_serving(|method| {
+            if method == "limiter.open" {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            Some(Ok(if method == "limiter.acquire" { grant() } else { Js::Null }))
+        });
+        let limiter = ModuleLimiter::reach(client_at(url, Duration::from_secs(5)));
+        let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (first, second) = runtime.block_on(async { tokio::join!(limiter.acquire_awaited(&request), limiter.acquire_awaited(&request)) });
+        assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+        let opens = asked.lock().unwrap().iter().filter(|(method, _)| method == "limiter.open").count();
+        assert_eq!(opens, 1);
     }
 
     /// A drop cannot await: a permit released from one against a silent limiter must not hold
