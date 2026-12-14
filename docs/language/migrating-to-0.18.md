@@ -246,25 +246,23 @@ The module no longer strips a title or letters after a name. `Dr Ada Veltha PhD`
 
 ### A person is written by first and last name
 
-A write names `First name` and `Last name`. A write that names `Full name` fails when the run writes it, before anything is created:
-
-```
-AffinityAdapter.createPerson: a person is written by `First name` and `Last name`, not `Full name`.
-```
+`Full name` is read only. A program reads it and filters by it. A write names `First name` and `Last name`, in what it sets and in what it matches by. `listen-fire check` refuses a set or a match that names `Full name` with the ordinary error for a field the type does not have.
 
 Before:
 
 ```
-write crm-[:Person]-> { `Full name`: "Ada Veltha" }
+write crm-[:Person]-> { `Full name`: "Jane Doe" }
+person = match crm-[:Person]-> { `Full name`: "Jane Doe" }
 ```
 
 After:
 
 ```
-write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha" }
+write crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
+person = match crm-[:Person]-> { `First name`: "Jane", `Last name`: "Doe" }
 ```
 
-A read of `Full name` works as before, and so does a match by it: `match crm-[:Person]-> { `Full name`: "Ada Veltha" }` finds Ada.
+A program that holds one text splits it with extraction first (below). The module compares the two names joined by one space with the exact name of a person Affinity holds, so the write above updates the existing Jane Doe when no email finds another person.
 
 ### A location is a record
 

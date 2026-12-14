@@ -118,9 +118,8 @@ describe('AffinityAdapter.describe', () => {
     expect(descriptor!.references[0].targetTypeId).toBe('Organization');
     expect(descriptor!.supportsFuzzyResolution).toBe(true);
     expect(descriptor!.uniquenessConstraints).toBeUndefined();
-    // A match may name the joined name, so the checker sees it as written; the
-    // module refuses a write that names it.
-    expect(byId.get('name')).toMatchObject({ displayName: 'Full name', writable: true });
+    // Read only, so the checker refuses a write or a match that names it.
+    expect(byId.get('name')).toMatchObject({ displayName: 'Full name', writable: false });
     expect(byId.get('firstName')!.writable).toBe(true);
     expect(byId.get('lastName')!.writable).toBe(true);
   });
@@ -1104,9 +1103,9 @@ describe('AffinityAdapter.resolveEntity', () => {
     });
   });
 
-  it('a match by `Full name` searches by that name', async () => {
+  it('the first and last name, with no email, search the two joined by one space', async () => {
     const { adapter, calls } = makeAdapter({ personMatch: { id: 77, first_name: 'Jane', last_name: 'Doe' } });
-    const result = await resolve(adapter, 'Person', { 'Full name': 'Jane Doe' });
+    const result = await resolve(adapter, 'Person', { 'First name': 'Jane', 'Last name': 'Doe' });
     expect(calls.findMatchingPerson).toEqual([{ name: 'Jane Doe', email: null }]);
     expect(result.candidates.map((c) => c.externalId)).toEqual(['77']);
   });
@@ -2035,21 +2034,6 @@ describe('AffinityAdapter.createRecord(person) — the authored name split', () 
         lastName: 'Wu',
       }),
     );
-  });
-
-  // A match may name `Full name`; a write may not, and is refused before
-  // anything is created.
-  it('refuses a write that names `Full name`', async () => {
-    const { adapter, calls } = makeAdapter();
-
-    await expect(
-      adapter.createRecord({
-        recordType: 'Person',
-        fields: { 'Full name': 'Grace Hopper' },
-        mutationContext: {} as never,
-      }),
-    ).rejects.toThrow('a person is written by `First name` and `Last name`, not `Full name`');
-    expect(calls.createOrUpdatePerson).toHaveLength(0);
   });
 });
 

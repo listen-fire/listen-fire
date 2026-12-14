@@ -592,22 +592,19 @@ export function readOrgBuiltins(fields: Record<string, unknown>): { name?: strin
   return { name: str(fields.name), domain: str(fields.domain) };
 }
 
-/** The person identity a write or a match carries. `name` is what MATCHING
- *  searches on: `Full name` as a match names it, else the halves joined. A
- *  CREATE writes the halves as the author gave them. `fullName` says the
- *  fields named `Full name`, which a write may not. */
+/** The person identity a write carries. `name` is what MATCHING searches on:
+ *  the halves joined by one space. A CREATE writes the halves as the author
+ *  gave them. */
 export function readPersonBuiltins(fields: Record<string, unknown>): {
   name?: string;
-  fullName?: string;
   firstName?: string;
   lastName?: string;
   email?: string;
 } {
   const firstName = str(fields.firstName);
   const lastName = str(fields.lastName);
-  const fullName = str(fields.name);
-  const name = fullName ?? ([firstName, lastName].filter(Boolean).join(' ') || undefined);
-  return { name, fullName, firstName, lastName, email: str(fields.email) };
+  const name = [firstName, lastName].filter(Boolean).join(' ') || undefined;
+  return { name, firstName, lastName, email: str(fields.email) };
 }
 
 // ── Current custom-field values (for the engine's write-semantics gate) ──────

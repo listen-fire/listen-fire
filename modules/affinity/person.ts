@@ -69,15 +69,7 @@ export async function createPerson(input: {
 }): Promise<UpdateWriteResult> {
   const { operations, write } = input;
   const { builtins, custom } = partitionFields('person', write.fields);
-  const { name, fullName, firstName, lastName, email } = readPersonBuiltins(builtins);
-
-  // A match may name `Full name`; a write may not, since Affinity keeps a
-  // first and a last name and splitting one name into the two is a guess.
-  if (fullName !== undefined) {
-    throw new Error(
-      'AffinityAdapter.createPerson: a person is written by `First name` and `Last name`, not `Full name`.',
-    );
-  }
+  const { name, firstName, lastName, email } = readPersonBuiltins(builtins);
 
   // A name is required to CREATE/search a person; an update pinned by
   // `affinityId` writes by id and may legitimately carry no name.

@@ -92,10 +92,7 @@ const ORG_BUILTINS: BuiltinField[] = [
 const PERSON_BUILTINS: BuiltinField[] = [
   { fieldId: 'firstName', displayName: 'First name', kind: 'string', writable: true },
   { fieldId: 'lastName', displayName: 'Last name', kind: 'string', writable: true },
-  // Writable to the checker only because a `match` may name it: the checker
-  // takes a match's fields from the type's written fields. The module refuses
-  // a write that names it (person.ts).
-  { fieldId: 'name', displayName: 'Full name', kind: 'string', writable: true, description: 'First name and last name together. A match may name it; a write names `First name` and `Last name`, and is refused when it names `Full name`.' },
+  { fieldId: 'name', displayName: 'Full name', kind: 'string', writable: false, description: 'First name and last name together. A write names `First name` and `Last name`.' },
   { fieldId: 'email', displayName: 'Email', kind: 'string', writable: true, description: 'Primary email — the natural key for person identity.' },
   { fieldId: 'emails', displayName: 'Emails', kind: 'string', cardinality: 'many', writable: false, description: 'All known email addresses for the person.' },
 ];

@@ -116,45 +116,59 @@ test("a global record with the written name is not adopted: the write creates th
   }
 });
 
-test('a match by `Full name` finds the person', async () => {
+// `Full name` is read only: a program reads it and filters by it, and a write
+// names `First name` and `Last name`, in what it sets and in what it matches by.
+test('`Full name` is read only: a set or a match by it is refused by check, a read and a filter check clean', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
-    const dir = affinityProject(
-      fake,
-      movement(`  person = match crm-[:Person]-> { \`Full name\`: "Ada Veltha" }
+    const set = lf(affinityProject(fake, movement('  write crm-[:Person]-> { `Full name`: "Grace Hopper" }')), 'check');
+    assert.notEqual(set.code, 0, set.out);
+    assert.match(set.out, /MOV_WRITE_UNKNOWN_FIELD Person has no field 'Full name' — it has: First name, Last name, Email, LinkedIn URL/);
+    const matched = lf(affinityProject(fake, movement('  person = match crm-[:Person]-> { `Full name`: "Ada Veltha" }')), 'check');
+    assert.notEqual(matched.code, 0, matched.out);
+    assert.match(matched.out, /MOV_WRITE_UNKNOWN_FIELD Person has no field 'Full name' — a match's fields are fields of the record it finds; it has: First name, Last name, Email, LinkedIn URL/);
+
+    const read = lf(affinityProject(fake, movement('  return count(crm-[p:Person WHERE p.`Full name` == "Ada Veltha"]->)')), 'check');
+    assert.equal(read.code, 0, read.out);
+    const filtered = lf(
+      affinityProject(
+        fake,
+        movement(`  person = match crm-[:Person]-> { \`First name\`: "Ada", \`Last name\`: "Veltha" }
   if (person == null) {
     return "nobody"
   } else {
-    return person.\`Last name\`
+    return person.\`Full name\`
   }`),
+      ),
+      'check',
     );
-    const checked = lf(dir, 'check');
-    assert.equal(checked.code, 0, checked.out);
+    assert.equal(filtered.code, 0, filtered.out);
+
+    assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
+    const dir = affinityProject(fake, movement('  write crm-[:Person]-> { `First name`: "Grace", `Last name`: "Hopper" }'));
+    assert.equal(lf(dir, 'check').code, 0);
     const ran = lf(dir, 'run', 'Deal Date');
     assert.equal(ran.code, 0, ran.out);
-    assert.match(ran.out, /returned "Veltha"/);
+    assert.equal(created(fake.requests(), '/persons'), 1, fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }
 });
 
-// The checker takes a match's fields from the fields a write may name, so
-// `Full name` checks in a write too; the module refuses the write when the run
-// makes it, before anything is created.
-test('a person is written by its first and last name: a write naming `Full name` is refused', async () => {
+test('a write of the first and last name of a person Affinity holds, with no email, updates that person', async () => {
   const fake = await fakeAffinity(mkdtempSync(join(tmpdir(), 'lf-affinity-fake-')));
   try {
-    const refused = lf(affinityProject(fake, movement('  write crm-[:Person]-> { `Full name`: "Grace Hopper" }')), 'run', 'Deal Date');
-    assert.notEqual(refused.code, 0, refused.out);
-    assert.match(refused.out, /a person is written by `First name` and `Last name`, not `Full name`/);
-    assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
-
-    const dir = affinityProject(fake, movement('  write crm-[:Person]-> { `First name`: "Grace", `Last name`: "Hopper" }'));
+    const dir = affinityProject(
+      fake,
+      movement('  write crm-[:Person]-> { `First name`: "Ada", `Last name`: "Veltha", `LinkedIn URL`: "https://www.linkedin.com/in/ada-v" }'),
+    );
     const checked = lf(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
     const ran = lf(dir, 'run', 'Deal Date');
     assert.equal(ran.code, 0, ran.out);
-    assert.equal(created(fake.requests(), '/persons'), 1, fake.requests().join('\n'));
+    assert.match(ran.out, /update affinity Person 5004/);
+    assert.doesNotMatch(ran.out, /create affinity Person/);
+    assert.equal(created(fake.requests(), '/persons'), 0, fake.requests().join('\n'));
   } finally {
     await fake.stop();
   }
