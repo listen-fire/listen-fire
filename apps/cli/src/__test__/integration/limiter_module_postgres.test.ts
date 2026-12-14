@@ -8,8 +8,8 @@
 // log (started with `-c log_statement=ddl`) or restart it; without it they are skipped.
 //
 // One bridge is one listen-fire process, which asks its module one call at a time; callers at once
-// are several bridges, each with its own instance of the module and its own pool of connections.
-// One instance's pool filled by callers at once is crates/lf's kept_module/postgres.rs.
+// are several bridges, each with its own instance of the module and its one connection. Calls
+// forced to overlap in one instance are crates/lf's kept_module/postgres.rs.
 // The bounds are the trial's (plans' DESIGN-token-bucket-3.md, section 3), checked by
 // limiter_bounds.ts, whose own tests show each check failing on its bound.
 
@@ -36,7 +36,7 @@ const CONTAINER = process.env.LF_TEST_POSTGRES_CONTAINER;
 const NO_CONTAINER = CONTAINER === undefined || CONTAINER === '' ? 'LF_TEST_POSTGRES_CONTAINER is not set: this case reads the server log or restarts the server' : undefined;
 
 const APPLICATION = 'listen-fire limiter=@lf/postgres';
-/** Bridges asking at once: the most connections one instance keeps. */
+/** Bridges asking at once. */
 const CALLERS = 8;
 const HOLD_MS = 60_000;
 /** How long the module's statements wait for a row another session holds. */
@@ -719,7 +719,7 @@ test('40 acquires across two processes at once grant exactly 5 of a limit of 5 a
   assert.equal(answers.filter((answer) => answer.granted).length, 5);
 });
 
-test('connections are kept: 20 acquires and releases through one bridge use at most 8, the oldest opened before the second acquire; stopping the bridge closes them within 2 s', { timeout: 60_000 }, async () => {
+test('the connection is kept: 20 acquires and releases through one bridge use one, opened before the second acquire; stopping the bridge closes it within 2 s', { timeout: 60_000 }, async () => {
   // Only this bridge's connections are counted: the others of the file are stopped first.
   await closed(opened.splice(0));
   for (const stopped = Date.now(); moduleSessions() > 0 && Date.now() - stopped < 5_000; ) await sleep(100);
@@ -738,8 +738,8 @@ test('connections are kept: 20 acquires and releases through one bridge use at m
   }
   const [count, oldest] = psql(`select count(*), extract(epoch from min(backend_start)) * 1000 from pg_stat_activity where application_name = '${APPLICATION}'`)[0] ?? [];
   console.log(`kept: ${count} connections after 20 acquires and releases`);
-  assert.ok(Number(count) >= 1 && Number(count) <= 8, `${count} connections`);
-  assert.ok(Number(oldest) < afterFirst, 'the oldest connection was opened before the second acquire');
+  assert.equal(Number(count), 1, `${count} connections`);
+  assert.ok(Number(oldest) < afterFirst, 'the connection was opened before the second acquire');
   await limiter.close();
   let left = moduleSessions();
   for (const stopped = Date.now(); left > 0 && Date.now() - stopped < 2_000; left = moduleSessions()) await sleep(100);
