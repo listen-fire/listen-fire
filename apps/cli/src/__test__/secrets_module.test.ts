@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { startFakeOAuthServer, type FakeOAuthServer } from 'movement-engine/public/secrets-testing';
 import { EXAMPLE } from './example';
 import { lf } from './interactive';
+import { withAnthropicModels } from './role_module';
 import { serveSecretsModule, type SecretsModule, type Seeded } from './secrets_module/serve';
 
 const EVENT = 'events/company_created.json';
@@ -88,8 +89,10 @@ test('listen-fire connect, listen-fire credential add and listen-fire credential
     seed: { ...acme({ access_token: 'vault-token' }), bob: { external: 'acme_crm', binding: { credential: 'acme_key' }, fields: { api_key: 'bob-key' } } },
   });
   try {
-    const dir = project(vault, { credentials: STATIC });
-    const connected = await lf(dir, ['connect', 'models=@builtin/anthropic'], { answers: ['sk-test-key', ''] }).done;
+    const at = await withAnthropicModels(project(vault, { credentials: STATIC }), { connect: false });
+    const { dir } = at;
+    const connected = await lf(dir, ['connect', 'models=@lf/anthropic'], { answers: ['sk-test-key', '', ''], env: at.env }).done;
+    await at.close();
     assert.equal(connected.code, 0, connected.out);
     assert.match(connected.out, /its settings are "models_anthropic" in the secrets module acme_vault/);
     const added = await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'ada'], { answers: ['ada-key', ''] }).done;
@@ -97,7 +100,7 @@ test('listen-fire connect, listen-fire credential add and listen-fire credential
     const deleted = await lf(dir, ['credential', 'delete', 'bob']).done;
     assert.equal(deleted.code, 0, deleted.out);
     const held = await vault.held();
-    assert.deepEqual(held.models_anthropic, { external: 'models=@builtin/anthropic', binding: 'install', fields: { api_key: 'sk-test-key' } });
+    assert.deepEqual(held.models_anthropic, { external: 'models=@lf/anthropic', binding: 'install', fields: { api_key: 'sk-test-key' } });
     const { lf_state_id: stateId, ...adaFields } = held.ada?.fields ?? {};
     assert.match(String(stateId), /^[0-9a-f-]{36}$/);
     assert.deepEqual({ ...held.ada, fields: adaFields }, { external: 'acme_crm', binding: { credential: 'acme_key' }, fields: { api_key: 'ada-key' } });
@@ -223,14 +226,16 @@ test('a read-only secrets module makes listen-fire connect, listen-fire credenti
     seed: { ...acme({ access_token: 'vault-token' }), bob: { external: 'acme_crm', binding: { credential: 'acme_key' }, fields: { api_key: 'bob-key' } } },
   });
   try {
-    const dir = project(vault, { credentials: STATIC });
+    const at = await withAnthropicModels(project(vault, { credentials: STATIC }), { connect: false });
+    const { dir } = at;
     const before = await vault.held();
     const refused = [
-      await lf(dir, ['connect', 'models=@builtin/anthropic'], { answers: ['sk-test-key', ''] }).done,
+      await lf(dir, ['connect', 'models=@lf/anthropic'], { answers: ['sk-test-key', '', ''], env: at.env }).done,
       await lf(dir, ['credential', 'add', '--module', 'acme_crm', 'ada'], { answers: ['ada-key', ''] }).done,
       await lf(dir, ['credential', 'update', 'bob'], { answers: ['new-key', ''] }).done,
       await lf(dir, ['credential', 'delete', 'bob']).done,
     ];
+    await at.close();
     for (const run of refused) {
       assert.equal(run.code, 2, run.out);
       assert.ok(run.out.includes(READ_ONLY(reason)), run.out);

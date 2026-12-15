@@ -13,6 +13,7 @@ import { parse } from 'yaml';
 
 import { lf as lfSync } from './example';
 import { lf, ok } from './interactive';
+import { withAnthropicModels } from './role_module';
 
 const REPO = resolve(__dirname, '../../../..');
 process.env.LF_MODULES_DIR ??= join(REPO, 'modules');
@@ -202,20 +203,25 @@ test('listen-fire connect --yes that lacks an answer fails at once naming the fl
   assert.deepEqual(installed(dir), ['gmail']);
 });
 
-test('listen-fire connect takes a module setting as --setting, names the one it lacks, and refuses one the module does not have', () => {
-  const dir = freshProject();
-  const missing = lfSync(dir, 'connect', 'models=@builtin/anthropic', '--yes');
-  assert.equal(missing.code, 1, missing.out);
-  assert.match(missing.out, /needs `--setting api_key=<value>` \(nothing was written\)/);
-  assert.deepEqual(secrets(dir), {});
+test('listen-fire connect takes a module setting as --setting, names the one it lacks, and refuses one the module does not have', async () => {
+  const at = await withAnthropicModels(freshProject(), { connect: false });
+  const { dir } = at;
+  try {
+    const missing = await at.run('connect', 'models=@lf/anthropic', '--yes');
+    assert.equal(missing.code, 1, missing.out);
+    assert.match(missing.out, /needs `--setting api_key=<value>` \(nothing was written\)/);
+    assert.deepEqual(secrets(dir), {});
 
-  const unknown = lfSync(dir, 'connect', 'models=@builtin/anthropic', '--yes', '--setting', 'api_key=sk-test', '--setting', 'nope=1');
-  assert.equal(unknown.code, 1, unknown.out);
-  assert.match(unknown.out, /--setting nope: models=@builtin\/anthropic has no such setting \(it has: api_key, base_url\)/);
+    const unknown = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', 'api_key=sk-test', '--setting', 'nope=1');
+    assert.equal(unknown.code, 1, unknown.out);
+    assert.match(unknown.out, /--setting nope: models=@lf\/anthropic has no such setting \(it has: api_key, lf_tls_roots, base_url_override\)/);
 
-  const given = lfSync(dir, 'connect', 'models=@builtin/anthropic', '--yes', '--setting', 'api_key=sk-test');
-  assert.equal(given.code, 0, given.out);
-  assert.equal(secrets(dir).models_anthropic?.api_key, 'sk-test');
+    const given = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', 'api_key=sk-test');
+    assert.equal(given.code, 0, given.out);
+    assert.equal(secrets(dir).models_anthropic?.api_key, 'sk-test');
+  } finally {
+    await at.close();
+  }
 });
 
 test('listen-fire connect without --yes whose input ends names the flag that would have answered', () => {

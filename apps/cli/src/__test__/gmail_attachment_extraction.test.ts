@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { renderPlainTextPdf } from '../../../../modules/pdf/plain_text_pdf';
 import { lf, served } from './example';
 import { fakeChannels, gmailProject } from './gmail_fixture';
+import { withAnthropicModels } from './role_module';
 
 /** The Messages API, answering an extraction with the total the prompt shows it, else null. */
 async function echoingAnthropic(): Promise<{ url: string; prompts: string[]; close(): Promise<void> }> {
@@ -59,17 +60,17 @@ listen to mail-[m:Messages WHERE List.includes(m.Labels, "INBOX")]-> fire invoic
 test('listen-fire serve: an extraction over a Gmail PDF attachment reads the PDF through Gmail, with no bytes-unavailable warning', async () => {
   const fake = await fakeChannels();
   const anthropic = await echoingAnthropic();
+  const at = await withAnthropicModels((await gmailProject(fake, 'gmail')).dir, { baseUrl: anthropic.url });
   try {
-    const { dir } = await gmailProject(fake, 'gmail');
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${anthropic.url}\n`);
+    const { dir, env } = at;
     writeFileSync(join(dir, 'movements/hello.mvt'), INVOICE);
     // Polled every second rather than the edge's minute, so the run comes soon.
     appendFileSync(join(dir, 'lf.yaml'), '\npollEvery:\n  henry_mail: 1s\n');
-    const checked = lf(dir, 'check');
+    const checked = await at.run('check');
     assert.equal(checked.code, 0, checked.out);
 
     const pdf = Buffer.from(renderPlainTextPdf('INVOICE PW-20417 from Pinewood Supplies Ltd, net thirty days. Amount due: TOTAL EUR 4,812.50').bytes);
-    const server = await served(dir);
+    const server = await served(dir, [], env);
     try {
       // The first poll sets the mark, and says so; mail after it fires.
       await server.waitFor(/^listen-fire: gmail: hello:invoice armed; it fires on changes from now$/);
@@ -86,5 +87,6 @@ test('listen-fire serve: an extraction over a Gmail PDF attachment reads the PDF
   } finally {
     await fake.stop();
     await anthropic.close();
+    await at.close();
   }
 });

@@ -1,7 +1,6 @@
-// A model call through the real `listen-fire` binary: the provider key and endpoint
-// come from the secrets file's `models=@builtin/anthropic` entry, the request reaches a
-// fake Anthropic Messages API, and the model's answer lands in the external's
-// write.
+// A model call through the real `listen-fire` binary: models=@lf/anthropic fills the models role,
+// connected with a key and the address of a fake Anthropic Messages API, and the model's answer
+// lands in the external's write.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { FAKE_TEXT as GEMINI_TEXT, fakeGemini } from '../../../../modules/models/__test__/fake_vendors';
 import { companies, lfCommand, project } from './example';
 import { ACME_LLM_ANSWER, withModelsModule } from './models_module/project';
+import { withAnthropicModels } from './role_module';
 
 const ANSWER = 'Vireo Robotics, welcomed by a model';
 
@@ -57,8 +57,12 @@ async function fakeAnthropic(outputTokens = 8, text = extractionReply(ANSWER)): 
 // Asynchronous rather than `lf()`'s spawnSync: the fake answers from this
 // process's event loop.
 function lfAsync(dir: string, ...args: string[]): Promise<{ code: number; out: string }> {
+  return lfAsyncIn({ dir, env: {} }, ...args);
+}
+
+function lfAsyncIn(at: { dir: string; env: Record<string, string> }, ...args: string[]): Promise<{ code: number; out: string }> {
   return new Promise((done) => {
-    const child = spawn(...lfCommand(args), { cwd: dir, env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+    const child = spawn(...lfCommand(args), { cwd: at.dir, env: { ...process.env, NODE_NO_WARNINGS: '1', ...at.env } });
     let out = '';
     child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
     child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString()));
@@ -81,12 +85,9 @@ const NODES = [
 
 test('listen-fire run: an extraction calls Anthropic on the secrets key and its answer is written', async () => {
   const fake = await fakeAnthropic();
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
   try {
-    const dir = project();
-    appendFileSync(
-      join(dir, '.lf/secrets.yaml'),
-      `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`,
-    );
+    const { dir } = at;
     writeFileSync(
       join(dir, 'movements/named.mvt'),
       [
@@ -105,7 +106,7 @@ test('listen-fire run: an extraction calls Anthropic on the secrets key and its 
       ].join('\n'),
     );
 
-    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
     assert.equal(run.code, 0, run.out);
 
     assert.equal(fake.received.length, 1, run.out);
@@ -116,6 +117,7 @@ test('listen-fire run: an extraction calls Anthropic on the secrets key and its 
     assert.ok(companies(dir).includes(ANSWER), `${companies(dir).join(', ')}\n${run.out}`);
   } finally {
     fake.close();
+    await at.close();
   }
 });
 
@@ -146,16 +148,17 @@ test('listen-fire run: a model call with no provider key fails naming the secret
 // more than the run has left is not made: the run pauses before it, as at its cap.
 test('listen-fire run: a call the run cannot afford is refused before it is made, and the run pauses', async () => {
   const fake = await fakeAnthropic();
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
   try {
-    const dir = project();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`);
+    const { dir } = at;
     appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.000001\n');
     writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
-    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
     assert.match(run.out, /^run \S+ named:name_it parked/m);
     assert.equal(fake.received.length, 0, run.out);
   } finally {
     fake.close();
+    await at.close();
   }
 });
 
@@ -165,9 +168,9 @@ test('listen-fire run: a call the run cannot afford is refused before it is made
 test('listen-fire run: lf.yaml maxRunCostUsd pauses a run at its cap; listen-fire resume carries on', async () => {
   // 100,000 output tokens is $1 at sonnet's price: the first answer spends past a cent's cap.
   const fake = await fakeAnthropic(100_000);
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
   try {
-    const dir = project();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`);
+    const { dir } = at;
     appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.01\n');
     writeFileSync(
       join(dir, 'movements/named.mvt'),
@@ -187,19 +190,20 @@ test('listen-fire run: lf.yaml maxRunCostUsd pauses a run at its cap; listen-fir
         '',
       ].join('\n'),
     );
-    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
     const paused = /^run (\S+) named:name_it parked/m.exec(run.out)?.[1];
     assert.ok(paused !== undefined, run.out);
     assert.equal(fake.received.length, 1, `the first call is made, the second waits:\n${run.out}`);
     assert.ok(!companies(dir).includes(ANSWER), companies(dir).join(', '));
 
-    const resumed = await lfAsync(dir, 'resume', paused);
+    const resumed = await lfAsyncIn(at, 'resume', paused);
     assert.match(resumed.out, new RegExp(`^run ${paused} named:name_it completed`, 'm'));
     assert.equal(fake.received.length, 2, resumed.out);
     assert.match(JSON.stringify(fake.received[1]?.body.messages), /the same line, shortened/);
     assert.ok(companies(dir).includes(ANSWER), `${companies(dir).join(', ')}\n${resumed.out}`);
   } finally {
     fake.close();
+    await at.close();
   }
 });
 
@@ -279,9 +283,9 @@ test('listen-fire run: a models module answer without its token usage is refused
 // tells the externals it starts where it is (LF_HOST_URL, LF_HOST_TOKEN).
 test('listen-fire run: a plugin module asks the host for a model call through the models door', async () => {
   const fake = await fakeAnthropic(8, ANSWER);
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
   try {
-    const dir = project();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${fake.url}\n`);
+    const { dir } = at;
     mkdirSync(join(dir, 'externals/greeter'));
     writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\n');
     writeFileSync(
@@ -328,13 +332,14 @@ test('listen-fire run: a plugin module asks the host for a model call through th
         '',
       ].join('\n'),
     );
-    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
     assert.equal(run.code, 0, run.out);
     assert.equal(fake.received.length, 1, run.out);
     assert.match(JSON.stringify(fake.received[0]?.body.messages), /Greet Vireo Robotics/);
     assert.ok(companies(dir).includes(ANSWER), `${companies(dir).join(', ')}\n${run.out}`);
   } finally {
     fake.close();
+    await at.close();
   }
 });
 

@@ -2,7 +2,8 @@
 // its written form from a fake registry and modules list, and lf.yaml's `core:` naming it.
 
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 
@@ -43,6 +44,12 @@ export async function roleModuleProject(options: RoleModule & { added?: boolean;
 /** The example project with each of `modules` added from one fake registry and modules list, named
  *  under lf.yaml's `core:` by its role, and connected with its settings. */
 export async function roleModulesProject(modules: RoleModule[], options: { added?: boolean; cacheDir?: string } = {}): Promise<RoleModuleProject> {
+  return withRoleModules(project(), modules, options);
+}
+
+/** `dir`, a project made elsewhere, with each of `modules` added and connected as `roleModulesProject`
+ *  does. A `core:` block lf.yaml already has gains the modules' roles. */
+export async function withRoleModules(dir: string, modules: RoleModule[], options: { added?: boolean; cacheDir?: string } = {}): Promise<RoleModuleProject> {
   const { added = true } = options;
   const registry = await startFakeRegistry();
   const list = await startFakeModulesList();
@@ -51,7 +58,6 @@ export async function roleModulesProject(modules: RoleModule[], options: { added
     list.follow(written, registry, listed ?? []);
   }
   const close = async () => void (await Promise.all([registry.close(), list.close()]));
-  const dir = project();
   const env = { LF_MODULES_LIST: list.base, LF_CACHE_DIR: options.cacheDir ?? join(dir, '.cache') };
   const run = (...args: string[]) => lf(dir, args, { env }).done;
   try {
@@ -64,7 +70,10 @@ export async function roleModulesProject(modules: RoleModule[], options: { added
       assert.equal(addition.code, 0, addition.out);
       core.push(`  ${role}: "${name}"`);
     }
-    appendFileSync(join(dir, 'lf.yaml'), `\ncore:\n${core.join('\n')}\n`);
+    const yaml = join(dir, 'lf.yaml');
+    const before = readFileSync(yaml, 'utf8');
+    if (/^core:$/m.test(before)) writeFileSync(yaml, before.replace(/^core:$/m, `core:\n${core.join('\n')}`));
+    else appendFileSync(yaml, `\ncore:\n${core.join('\n')}\n`);
     for (const { written, settings } of modules) {
       if (settings === undefined) continue;
       const given = Object.entries(settings).flatMap(([setting, value]) => ['--setting', `${setting}=${value}`]);
@@ -99,4 +108,41 @@ export async function postgresLimiterProject(
   const settings: Record<string, string> = { url, schema: options.schema };
   if (options.tlsRoots !== undefined) settings.lf_tls_roots = options.tlsRoots;
   return roleModuleProject({ wasm, written: `${declared.role}=${declared.name}`, manifest, settings: options.connect === false ? undefined : settings, cacheDir: options.cacheDir });
+}
+
+const MODELS_ANTHROPIC = join(REPOSITORY, 'role-modules/models-anthropic');
+const ModelsPackage = z.object({ lf: z.object({ name: z.string(), role: z.string(), component: z.string(), reaches: z.array(z.string()) }) });
+
+/** One cache folder for every project of this test process that runs models=@lf/anthropic, so its
+ *  file is compiled once. */
+let modelsCache: string | undefined;
+
+export interface AnthropicModels {
+  /** The fake Messages API the module is pointed at (its install field `base_url_override`). */
+  baseUrl?: string;
+  apiKey?: string;
+  /** `false` leaves the module added and not connected. */
+  connect?: boolean;
+  /** The hosts the module is lent in place of its package's (`[]`: none). */
+  reaches?: string[];
+}
+
+/** models=@lf/anthropic (role-modules/models-anthropic, built before the tests and never by them),
+ *  as `listen-fire add` takes it from the fake registry: its package's `lf` as its manifest, and
+ *  connected with `apiKey` and the fake's address. */
+export function anthropicModelsModule(options: AnthropicModels = {}): RoleModule {
+  const { lf: declared } = ModelsPackage.parse(JSON.parse(readFileSync(join(MODELS_ANTHROPIC, 'package.json'), 'utf8')));
+  const wasm = join(MODELS_ANTHROPIC, declared.component);
+  assert.ok(existsSync(wasm), `${wasm} is not built: run node role-modules/models-anthropic/build.mjs`);
+  const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: options.reaches ?? declared.reaches, role: declared.role, capabilities: [] };
+  const settings: Record<string, string> = { api_key: options.apiKey ?? 'test-key' };
+  if (options.baseUrl !== undefined) settings.base_url_override = options.baseUrl;
+  return { wasm, written: `${declared.role}=${declared.name}`, manifest, settings: options.connect === false ? undefined : settings, listed: declared.reaches };
+}
+
+/** `dir` with models=@lf/anthropic filling its models role before the repository's fake Messages API:
+ *  every command that runs the module takes the returned `env`. */
+export async function withAnthropicModels(dir: string, options: AnthropicModels = {}): Promise<RoleModuleProject> {
+  modelsCache ??= mkdtempSync(join(tmpdir(), 'lf-models-cache-'));
+  return withRoleModules(dir, [anthropicModelsModule(options)], { cacheDir: modelsCache });
 }

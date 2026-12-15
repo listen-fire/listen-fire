@@ -23,6 +23,7 @@ import { fakeDocumentAi, pageText, type FakeDocumentAi } from '../../../../modul
 import { fakeGemini, type FakeVendor } from '../../../../modules/models/__test__/fake_vendors';
 import { companies, lfCommand, project } from './example';
 import { lfBinary } from './lf_bin';
+import { withAnthropicModels } from './role_module';
 
 const MODULES = resolve(__dirname, '../../../../modules');
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -217,12 +218,12 @@ async function fakeAnthropic(answer: string): Promise<{ url: string; received: A
 test('listen-fire run: extractOne over a deck of screenshots reads the text the ocr slot gave it', async () => {
   const api = await fakeDocumentAi({ texts: ['ACME ROBOTICS', 'SERIES A: $4,000,000'] });
   const anthropic = await fakeAnthropic(JSON.stringify({ record: { name: { value: "Acme Robotics", evidence: "ACME ROBOTICS" } } }));
+  const at = await withAnthropicModels(documentAiProject(), { baseUrl: anthropic.url });
   try {
-    const dir = documentAiProject();
-    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: models=@builtin/anthropic\n  api_key: test-key\n  base_url: ${anthropic.url}\n`);
+    const { dir } = at;
     withScanner(dir);
     movement(dir, '  deck = scanner.scan()\n  d = extractOne([deck], node D: "the company" { name: <text> "the company\'s name" })\n  write crm-[:Company]-> { Name: coalesce(d?.name, "none") }');
-    const run = await lfRun(dir, documentAiEnv(api));
+    const run = await lfRun(dir, { ...documentAiEnv(api), ...at.env });
     assert.equal(run.code, 0, run.out);
     assert.equal(api.received.length, 1, run.out);
     assert.match(JSON.stringify(anthropic.received[0]), /ACME ROBOTICS[\s\S]*SERIES A: \$4,000,000/);
@@ -232,6 +233,7 @@ test('listen-fire run: extractOne over a deck of screenshots reads the text the 
   } finally {
     await api.close();
     await anthropic.close();
+    await at.close();
   }
 });
 
