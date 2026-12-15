@@ -543,16 +543,16 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
     let secrets = Secrets::open(project, &env)?;
     let built_in = project.core.filled().into_iter().filter(|part| part.is_built_in());
     let mut refused: Vec<crate::installed::Refusal> = built_in.filter_map(|part| crate::core::retired_entry(secrets.credentials(), part)).collect();
-    // The models role is asked only by a program that asks a model, so only then is its module held to being ready.
-    let asks_a_model = crate::models_role::first_asker(&Parsed::each(&scan_movements(project)?, &[]), &project.core).is_some();
     for part in project.core.filled() {
-        if part.slot == crate::core::Slot::Models && !asks_a_model {
+        // The models role is asked only by a program that asks a model: its rule is below.
+        if part.slot == crate::core::Slot::Models {
             continue;
         }
         if let crate::core::Fills::Installed(role) = &part.fills {
             refused.extend(installed_part_refused(project, part, role, secrets.credentials()));
         }
     }
+    refused.extend(crate::models_role::refused(project, &Parsed::each(&scan_movements(project)?, &[]), secrets.credentials()));
     Ok(refused)
 }
 

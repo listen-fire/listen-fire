@@ -986,7 +986,7 @@ mod tests {
 
     #[test]
     fn show_reads_a_written_role_form_as_a_name_though_it_holds_a_slash() {
-        for name in ["limiter=@lf/postgres", "models=@builtin/anthropic"] {
+        for name in ["limiter=@lf/postgres", "store=@builtin/sqlite"] {
             assert_eq!(showing(name), Showing::Name(name));
         }
         assert_eq!(showing("./limiter=@lf/postgres"), Showing::Path(Path::new("./limiter=@lf/postgres")));

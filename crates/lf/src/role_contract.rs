@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn this_release_runs_installed_modules_in_the_limiter_models_and_judge_roles() {
         assert_eq!(runs(Slot::Limiter).map(|c| c.call_deadline), Some(Duration::from_secs(30)));
-        // A model call may stream for minutes: the built in client's own request limit.
+        // A model call may stream for minutes: ten minutes, the limit the client listen-fire had built in kept.
         assert_eq!(runs(Slot::Models).map(|c| c.call_deadline), Some(Duration::from_secs(600)));
         assert_eq!(MODELS.host_waits(), Duration::from_secs(605));
         // The judge waits on one model call: past the host's wait for it, and its margin.

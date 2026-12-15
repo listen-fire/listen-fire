@@ -13,8 +13,6 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates crates
 COPY examples/rust-embed examples/rust-embed
 COPY examples/rust-module examples/rust-module
-# The binary embeds the model price list at compile time, from @lf/anthropic.
-COPY modules/anthropic/prices.json modules/anthropic/prices.json
 RUN cargo build --release --locked -p listen-fire \
   && cp target/release/listen-fire /listen-fire
 

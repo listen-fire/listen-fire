@@ -95,13 +95,25 @@ fn start_of(node: &Json) -> Option<Loc> {
     Some(Loc { line: usize::try_from(start.get("line")?.as_u64()?).ok()?, col: usize::try_from(start.get("col")?.as_u64()?).ok()? })
 }
 
-/// What the start of a run refuses, before any run starts, in a project that asks a model: a models
-/// module that `check` would refuse as not ready.
-pub fn refused(project: &crate::project::Project, files: &[Rc<Parsed>], credentials: &Credentials) -> Option<String> {
-    first_asker(files, &project.core)?;
-    let module = &project.core.models;
+/// What `check` and the start of a run refuse, before any run starts, in a project that asks a model:
+/// nothing in the models role (`MODELS_ROLE_EMPTY`), or an installed models module `check` would
+/// refuse as not ready (crate::check::installed_part_refused).
+pub fn refused(project: &crate::project::Project, files: &[Rc<Parsed>], credentials: &Credentials) -> Option<crate::installed::Refusal> {
+    let asker = first_asker(files, &project.core)?;
+    let Some(module) = project.core.models.as_ref() else { return Some(empty(project, &asker)) };
     let Fills::Installed(role) = &module.fills else { return None };
-    crate::check::installed_part_refused(project, module, role, credentials).map(|refusal| refusal.to_string())
+    crate::check::installed_part_refused(project, module, role, credentials)
+}
+
+fn empty(project: &crate::project::Project, asker: &Asker) -> crate::installed::Refusal {
+    let asks = match asker {
+        Asker::Extraction { path, at, spelled } => format!("{}:{}:{}: this program asks a model ({spelled})", path.display(), at.line, at.col),
+        Asker::Judge { written } => format!("{}: the judge module {written} asks a model", project.root.join("lf.yaml").display()),
+    };
+    crate::installed::Refusal {
+        code: "MODELS_ROLE_EMPTY",
+        message: format!("{asks}, and nothing fills the models role: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: {{ models: \"@lf/anthropic\" }}"),
+    }
 }
 
 #[cfg(test)]

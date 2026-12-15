@@ -6,8 +6,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { project } from './example';
 import { lf } from './interactive';
@@ -37,76 +35,6 @@ test('lf.yaml naming the SQLite store by its new name checks and runs', async ()
   const run = await lf(dir, ['run', '--event', EVENT]).done;
   assert.equal(run.code, 0, run.out);
   assert.ok(existsSync(join(dir, '.lf/state.db')), run.out);
-});
-
-// A fake Anthropic Messages API that counts the requests it is sent.
-async function fakeAnthropic(): Promise<{ url: string; requests: () => number; close: () => void }> {
-  let requests = 0;
-  const reply = JSON.stringify({ record: { Line: { value: 'Welcome, Vireo Robotics', evidence: { item: 0, quote: 'Vireo Robotics' } } } });
-  const server = createServer((req, res) => {
-    req.resume();
-    req.on('end', () => {
-      requests += 1;
-      const events: Array<[string, object]> = [
-        ['message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } }],
-        ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
-        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } }],
-        ['content_block_stop', { type: 'content_block_stop', index: 0 }],
-        ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } }],
-        ['message_stop', { type: 'message_stop' }],
-      ];
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
-    });
-  });
-  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
-  const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}`, requests: () => requests, close: () => server.close() };
-}
-
-const EXTRACTING = [
-  'import { acme_crm } from adapters',
-  'import { acme } from credentials',
-  '',
-  'crm = connect acme_crm using acme',
-  '',
-  'node Welcome: "a welcome for a company" {',
-  '  Line: <text> "one friendly line welcoming the company, by name"',
-  '}',
-  '',
-  'function name_it(company: <crm-[:Company]->>) {',
-  '  write crm-[:Company]-> { Name: extractOne([company.Name], Welcome)?.Line ?? "unnamed" }',
-  '}',
-  '',
-  'listen to crm-[:Company]-> fire name_it',
-  '',
-].join('\n');
-
-test('a secrets entry naming the Anthropic client by its old name is refused, and reaches Anthropic once renamed', async () => {
-  const fake = await fakeAnthropic();
-  try {
-    // A run takes its arrival even when it fails, so each run gets a project of its own.
-    const extracting = (name: string) => {
-      const dir = project();
-      writeFileSync(join(dir, 'movements/named.mvt'), EXTRACTING);
-      appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  external: "${name}"\n  api_key: k\n  base_url: ${fake.url}\n`);
-      return dir;
-    };
-    const refused = await lf(extracting('@lf/anthropic'), ['run', '--event', EVENT]).done;
-    assert.ok(
-      refused.out.includes(
-        'the secrets entry "anthropic" names @lf/anthropic, the name of the built in models part before listen-fire 0.18. It is now models=@builtin/anthropic: change the entry\'s external: to models=@builtin/anthropic (in the environment, LF_SECRET__ANTHROPIC__EXTERNAL=models=@builtin/anthropic). (BUILTIN_NAME_RETIRED)',
-      ),
-      refused.out,
-    );
-    assert.equal(fake.requests(), 0, 'nothing reached Anthropic');
-
-    const run = await lf(extracting('models=@builtin/anthropic'), ['run', '--event', EVENT]).done;
-    assert.equal(run.code, 0, run.out);
-    assert.equal(fake.requests(), 1, run.out);
-  } finally {
-    fake.close();
-  }
 });
 
 test('an environment entry naming the Postgres store by its old name is refused when the store reads its settings', async () => {
@@ -180,25 +108,6 @@ test('connect of a built in part by its name alone says how the part is written,
   assert.ok(!existsSync(join(dir, '.lf/secrets.yaml')) || !readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8').includes('nothing'), 'nothing was written');
 });
 
-test('connect of the Anthropic client by its written form keeps its entry under models_anthropic and lists it as set up under that form', async () => {
-  const dir = project();
-  const before = await lf(dir, ['connect']).done;
-  assert.equal(before.code, 0, before.out);
-  assert.match(before.out, /^models=@builtin\/anthropic {2}built-in models module; not set up \(listen-fire connect models=@builtin\/anthropic\)$/m);
-
-  const connected = await lf(dir, ['connect', 'models=@builtin/anthropic', '--yes', '--setting', 'api_key=sk-test']).done;
-  assert.equal(connected.code, 0, connected.out);
-  assert.match(readFileSync(join(dir, '.lf/secrets.yaml'), 'utf8'), /\nmodels_anthropic:\n {2}module: models=@builtin\/anthropic\n/);
-
-  const after = await lf(dir, ['connect']).done;
-  assert.match(after.out, /^models=@builtin\/anthropic {2}built-in models module; set up \(listen-fire connect models=@builtin\/anthropic\)$/m);
-  assert.doesNotMatch(after.out, /^@builtin\//m, 'no built in part is listed by a name without its role');
-
-  const listed = await lf(dir, ['modules', '--json']).done;
-  const modules: Array<{ name: string; setUp?: boolean }> = JSON.parse(listed.out).modules;
-  assert.equal(modules.find((m) => m.name === 'models=@builtin/anthropic')?.setUp, true, listed.out);
-});
-
 test('connect of the SQLite store with a path lists it as set up under its written form', async () => {
   const dir = project();
   mkdirSync(join(dir, 'state'));
@@ -218,10 +127,10 @@ test('credential add of a built in part says it takes no user credential and nam
 
 test('modules show of a built in part is its summary under the written form', async () => {
   const dir = project();
-  const shown = await lf(dir, ['modules', 'show', 'models=@builtin/anthropic']).done;
+  const shown = await lf(dir, ['modules', 'show', 'store=@builtin/postgres']).done;
   assert.equal(shown.code, 0, shown.out);
-  assert.match(shown.out, /^models=@builtin\/anthropic \(models slot\)$/m);
-  assert.match(shown.out, /setting: api_key \(secret\)/);
+  assert.match(shown.out, /^store=@builtin\/postgres \(store slot\)$/m);
+  assert.match(shown.out, /setting: url/);
 });
 
 const POSTGRES_NEEDS_ROLE = (command: string) =>
@@ -242,11 +151,11 @@ test('credential add of a built in part without its role, or by its old name, is
 
 test('an installed adapter that is really named like an old built in part is not refused as one', async () => {
   const dir = project();
-  mkdirSync(join(dir, 'externals/anthropic'));
-  writeFileSync(join(dir, 'externals/anthropic/lf-external.yaml'), 'name: "@lf/anthropic"\nkind: adapter\ncommand: [node, serve.mjs]\n');
-  const added = await lf(dir, ['credential', 'add', '--module', '@lf/anthropic', 'k1']).done;
+  mkdirSync(join(dir, 'externals/pg'));
+  writeFileSync(join(dir, 'externals/pg/lf-external.yaml'), 'name: "@lf/postgres-store"\nkind: adapter\ncommand: [node, serve.mjs]\n');
+  const added = await lf(dir, ['credential', 'add', '--module', '@lf/postgres-store', 'k1']).done;
   assert.ok(!added.out.includes('BUILTIN_NAME_RETIRED'), added.out);
-  const shown = await lf(dir, ['modules', 'show', '@lf/anthropic']).done;
+  const shown = await lf(dir, ['modules', 'show', '@lf/postgres-store']).done;
   assert.ok(!shown.out.includes('BUILTIN_NAME_RETIRED'), shown.out);
 });
 
@@ -271,14 +180,14 @@ test('lf.yaml writing a role in a core: value is refused: the key gives the role
 
 test('modules show and modules test of an old built in name that is not installed say its new name, and read no release folder', async () => {
   const dir = project();
-  const shown = await lf(dir, ['modules', 'show', '@lf/anthropic']).done;
+  const shown = await lf(dir, ['modules', 'show', '@lf/sqlite-store']).done;
   assert.notEqual(shown.code, 0, shown.out);
   assert.ok(
-    shown.out.includes('@lf/anthropic was the name of the built in models part before listen-fire 0.18. It is now models=@builtin/anthropic: listen-fire modules show models=@builtin/anthropic (BUILTIN_NAME_RETIRED)'),
+    shown.out.includes('@lf/sqlite-store was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/sqlite: listen-fire modules show store=@builtin/sqlite (BUILTIN_NAME_RETIRED)'),
     shown.out,
   );
   assert.ok(!shown.out.includes('serve-module'), shown.out);
-  const tested = await lf(dir, ['modules', 'test', '@lf/anthropic']).done;
+  const tested = await lf(dir, ['modules', 'test', '@lf/sqlite-store']).done;
   assert.notEqual(tested.code, 0, tested.out);
   assert.ok(tested.out.includes('(BUILTIN_NAME_RETIRED)'), tested.out);
   assert.ok(!tested.out.includes('declares no test kit facts'), tested.out);
@@ -286,19 +195,19 @@ test('modules show and modules test of an old built in name that is not installe
 
 test('modules test of an old built in name never says the name is retired, since it takes no installed adapter by name', async () => {
   const dir = project();
-  mkdirSync(join(dir, 'externals/anthropic'));
-  writeFileSync(join(dir, 'externals/anthropic/lf-external.yaml'), 'name: "@lf/anthropic"\nkind: adapter\ncommand: [node, serve.mjs]\n');
-  const shown = await lf(dir, ['modules', 'show', '@lf/anthropic']).done;
+  mkdirSync(join(dir, 'externals/pg'));
+  writeFileSync(join(dir, 'externals/pg/lf-external.yaml'), 'name: "@lf/postgres-store"\nkind: adapter\ncommand: [node, serve.mjs]\n');
+  const shown = await lf(dir, ['modules', 'show', '@lf/postgres-store']).done;
   assert.ok(!shown.out.includes('BUILTIN_NAME_RETIRED'), `an installed adapter of that name is shown: ${shown.out}`);
-  const tested = await lf(dir, ['modules', 'test', '@lf/anthropic']).done;
+  const tested = await lf(dir, ['modules', 'test', '@lf/postgres-store']).done;
   assert.notEqual(tested.code, 0, tested.out);
   assert.ok(
     tested.out.includes(
-      '@lf/anthropic was the name of the built in models part before listen-fire 0.18, which is now models=@builtin/anthropic; a built in part has no test kit facts to run. modules test does not test an adapter installed in a project by its name: to test one, give its folder. (BUILTIN_NAME_RETIRED)',
+      '@lf/postgres-store was the name of the built in store part before listen-fire 0.18, which is now store=@builtin/postgres; a built in part has no test kit facts to run. modules test does not test an adapter installed in a project by its name: to test one, give its folder. (BUILTIN_NAME_RETIRED)',
     ),
     tested.out,
   );
-  assert.ok(!tested.out.includes('It is now models=@builtin/anthropic: listen-fire modules show'), tested.out);
+  assert.ok(!tested.out.includes('It is now store=@builtin/postgres: listen-fire modules show'), tested.out);
 });
 
 test('modules test of a built in part says it is built in and has no test kit facts, naming it as written', async () => {
@@ -401,14 +310,6 @@ test('check counts a secrets entry under an old built in name as an error, as ru
   assert.match(checked.out, /^1 file\(s\), 1 error\(s\)$/m);
   assert.equal(checked.out.split('names @lf/postgres-store').length - 1, 1, `the refusal is printed once: ${checked.out}`);
   assert.ok(!checked.out.includes('waiting runs were not compared'), checked.out);
-
-  const models = project();
-  writeFileSync(join(models, 'movements/named.mvt'), EXTRACTING);
-  appendFileSync(join(models, '.lf/secrets.yaml'), '\nanthropic:\n  module: "@lf/anthropic"\n  api_key: k\n');
-  const refused = await lf(models, ['check']).done;
-  assert.notEqual(refused.code, 0, refused.out);
-  assert.ok(refused.out.includes('the secrets entry "anthropic" names @lf/anthropic, the name of the built in models part before listen-fire 0.18.'), refused.out);
-  assert.ok(refused.out.includes("change the entry's module: to models=@builtin/anthropic"), refused.out);
 
   const absent = project();
   appendFileSync(join(absent, 'lf.yaml'), 'core:\n  store: "@builtin/postgres"\n');

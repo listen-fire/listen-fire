@@ -51,7 +51,7 @@ async fn ask(module: &ComponentModule, method: &str, params: &str) -> Result<Str
     module.call_role(envelope.as_bytes()).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 
-/// A message as the provider streams it (anthropic.rs `stream_of`): one text block.
+/// A message as the provider streams it: one text block.
 fn stream_of(text: &str, stop_reason: &str, input: u64, output: u64) -> String {
     [
         format!(r#"{{"type":"message_start","message":{{"role":"assistant","usage":{{"input_tokens":{input},"output_tokens":0}}}}}}"#),

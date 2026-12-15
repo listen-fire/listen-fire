@@ -59,7 +59,7 @@ const TICK: Duration = Duration::from_millis(1000);
 const PUBLIC_CALLBACK_PATH: &str = "/oauth/callback";
 
 /// Open the models door alone, unless this process already serves its doors.
-pub async fn open_models_door(credentials: &crate::secrets::Credentials) -> Result<(), String> {
+pub async fn open_models_door() -> Result<(), String> {
     if externals_host_url().is_some() {
         return Ok(());
     }
@@ -67,13 +67,11 @@ pub async fn open_models_door(credentials: &crate::secrets::Credentials) -> Resu
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let _ = HOST_TOKEN.set(crate::http_out::hex(&crate::http_out::random_bytes(24)?));
     let _ = MODELS_DOOR_URL.set(format!("http://127.0.0.1:{port}"));
-    let credentials = Rc::new(credentials.clone());
     tokio::task::spawn_local(crate::http::serve(listener, body_limit, move |request| {
-        let credentials = credentials.clone();
         async move {
             if request.method == "POST" {
                 match segments(&request.path, "/api/public/adapter/").as_deref() {
-                    Some([_, "models"]) => return models_door(&credentials, &request).await,
+                    Some([_, "models"]) => return models_door(&request).await,
                     Some([_, "ocr"]) => return ocr_door(&request).await,
                     Some([_, crate::records_door::DOOR_VERB]) => return records_door(&request),
                     Some([module, crate::plugin_answers::DOOR_VERB]) => return plugins_door(module, &request),
@@ -444,7 +442,7 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
     }
 
     match segments(&request.path, "/api/public/adapter/").as_deref() {
-        Some([_, "models"]) => return Ok(models_door(session.secrets().credentials(), &request).await),
+        Some([_, "models"]) => return Ok(models_door(&request).await),
         Some([_, "ocr"]) => return Ok(ocr_door(&request).await),
         Some([_, crate::records_door::DOOR_VERB]) => return Ok(records_door(&request)),
         Some([module, crate::plugin_answers::DOOR_VERB]) => return Ok(plugins_door(module, &request)),
@@ -515,7 +513,7 @@ async fn hook_queued(session: &Session, delivery: Delivery<'_>, notify: &dyn Fn(
 /// The models door: a model call by the models slot's module, for an
 /// external this process started (it holds LF_HOST_TOKEN). Served by `listen-fire
 /// serve`'s listener, and alone outside it (`open_models_door`).
-async fn models_door(credentials: &crate::secrets::Credentials, request: &Request) -> Response {
+async fn models_door(request: &Request) -> Response {
     let presented = request.headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.as_str());
     let expected = host_token().map(|t| format!("Bearer {t}"));
     let held = matches!((presented, &expected), (Some(presented), Some(expected)) if crate::inbound::same_secret(presented, expected));
@@ -526,12 +524,7 @@ async fn models_door(credentials: &crate::secrets::Credentials, request: &Reques
         Ok(body) => body,
         Err(e) => return Response::json(400, &Js::Obj(obj! { "error" => Js::str("bad_request"), "message" => Js::Str(e) })),
     };
-    #[cfg(not(feature = "anthropic"))]
-    let _ = (&body, credentials);
-    #[cfg(not(feature = "anthropic"))]
-    return Response::json(502, &Js::Obj(obj! { "error" => Js::str("model_call_failed"), "message" => Js::str("this listen-fire was built without the `anthropic` feature, so its models slot is empty") }));
-    #[cfg(feature = "anthropic")]
-    match crate::llm_calls::host_model_call(&body, credentials).await {
+    match crate::llm_calls::host_model_call(&body, crate::remote_slots::models().as_deref()).await {
         Ok(answer) => Response::json(200, &answer),
         Err(message) => Response::json(502, &Js::Obj(obj! { "error" => Js::str("model_call_failed"), "message" => Js::Str(message) })),
     }

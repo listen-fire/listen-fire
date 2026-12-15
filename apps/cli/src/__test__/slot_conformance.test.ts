@@ -67,7 +67,6 @@ function emptyProject(): string {
 }
 
 const builtIns: Array<{ slot: Parameters<typeof commonSlotCases>[0]; args: () => string[]; methods: readonly string[]; cases: SlotConformanceCase[] }> = [
-  { slot: 'models', args: () => ['--contract-models'], methods: MODELS_METHODS, cases: modelsSlotCases },
   { slot: 'judge', args: () => ['--contract-judge'], methods: JUDGE_METHODS, cases: judgeSlotCases },
   { slot: 'files', args: () => ['--contract-files'], methods: FILES_METHODS, cases: filesSlotCases },
   { slot: 'store', args: () => ['--contract-store', join(mkdtempSync(join(tmpdir(), 'lf-slot-')), 'state.db')], methods: ['store.open', 'runs.start', 'work.claimDue'], cases: [] },
@@ -81,13 +80,11 @@ const builtIns: Array<{ slot: Parameters<typeof commonSlotCases>[0]; args: () =>
 for (const builtIn of builtIns) {
   for (const conformance of [...commonSlotCases(builtIn.slot, builtIn.methods), ...builtIn.cases]) {
     test(`listen-fire's built-in ${builtIn.slot} module: ${conformance.name}`, async () => {
-      const anthropic = builtIn.slot === 'models' ? await fakeAnthropic() : undefined;
       const module = await startModule(lfBinary(), builtIn.args());
       try {
-        await conformance.run(new SlotClient(module.address, anthropic !== undefined ? { api_key: 'test-key', base_url: anthropic.url } : {}));
+        await conformance.run(new SlotClient(module.address, {}));
       } finally {
         await module.close();
-        anthropic?.server.close();
       }
     });
   }

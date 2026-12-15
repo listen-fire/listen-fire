@@ -765,7 +765,7 @@ data: {"type":"message_stop"}"#,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@lf/anthropic").unwrap();
-        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Models, kept, fields: &fields(&[("api_key", "test-key-not-real")]), lends: Lends::Nothing }).unwrap()
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Models, kept, fields: &fields(&[("api_key", MODELS_KEY)]), lends: Lends::Nothing }).unwrap()
     }
 
     fn model_call() -> crate::json::Obj {
@@ -818,7 +818,7 @@ data: {"type":"message_stop"}"#,
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let refused = runtime.block_on(client.call_async("models.call", model_call())).unwrap_err();
         assert!(refused.contains("api.anthropic.com"), "{refused}");
-        assert!(!refused.contains("test-key-not-real"), "{refused}");
+        assert!(!refused.contains(MODELS_KEY), "{refused}");
     }
 
     /// A judge's contract for a test: this release runs no installed judge yet.
@@ -847,42 +847,108 @@ data: {"type":"message_stop"}"#,
     /// The key the models role is given in these tests; never real.
     const MODELS_KEY: &str = "sk-ant-test-not-real-0123456789";
 
-    #[cfg(feature = "anthropic")]
-    fn models_credentials(base_url: &str) -> crate::secrets::Credentials {
-        vec![crate::secrets::Credential {
-            name: "anthropic".into(),
-            external: "models=@builtin/anthropic".into(),
-            binding: crate::secrets::Binding::Legacy,
-            fields: [("api_key".to_string(), MODELS_KEY.to_string()), ("base_url".to_string(), base_url.to_string())].into_iter().collect(),
-            origin: crate::secrets::Origin::default(),
-        }]
+    /// models=@lf/anthropic before the fake Messages API at `url`, as the process keeps it for the models role.
+    fn models_role(url: &str) -> Arc<crate::remote_slots::ModelsModule> {
+        let client = models_client(models_anthropic(&["api.anthropic.com"]), Some(url.to_owned())).answering_within(crate::role_contract::MODELS.host_waits());
+        Arc::new(crate::remote_slots::ModelsModule::new(Arc::new(client), crate::remote_slots::Counted { module: "models=@lf/anthropic".into(), entry: Some("models_anthropic".into()) }))
     }
 
-    /// A judge's model call goes through the host's models role (here the built in client, before a fake
+    /// A door that answers through `models`, at most `in_flight` calls at once, its warnings on the error output.
+    fn serving(models: Arc<crate::remote_slots::ModelsModule>, in_flight: usize) -> crate::llm_calls::Serving {
+        crate::llm_calls::Serving { in_flight, warn: Rc::new(|line| eprintln!("{line}")), models: Rc::new(move || Some(models.clone())) }
+    }
+
+    /// What a scripted Messages API answers one request with.
+    enum Reply {
+        /// A streamed reply with this text, 1000 tokens in and 500 out.
+        Text(&'static str),
+        /// This status and body.
+        Status(u16, String),
+    }
+
+    /// A Messages API on loopback that answers the n-th request with the n-th reply, and keeps each request's body.
+    fn scripted_messages_api(replies: Vec<Reply>) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            let mut replies = replies.into_iter();
+            for mut stream in listener.incoming().flatten() {
+                let mut received = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let body = loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    received.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&received).to_string();
+                    if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                        if rest.len() >= length {
+                            break rest.to_owned();
+                        }
+                    }
+                    if n == 0 {
+                        break String::new();
+                    }
+                };
+                kept.lock().unwrap().push(body);
+                let (status, kind, body) = match replies.next() {
+                    Some(Reply::Text(text)) => {
+                        let delta = serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } });
+                        let events = [
+                            r#"event: message_start
+data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"fake","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":0}}}"#.to_owned(),
+                            r#"event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#.to_owned(),
+                            format!("event: content_block_delta\ndata: {delta}"),
+                            r#"event: content_block_stop
+data: {"type":"content_block_stop","index":0}"#.to_owned(),
+                            r#"event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":500}}"#.to_owned(),
+                            r#"event: message_stop
+data: {"type":"message_stop"}"#.to_owned(),
+                        ];
+                        (200, "text/event-stream", events.join("\n\n") + "\n\n")
+                    }
+                    Some(Reply::Status(status, body)) => (status, "application/json", body),
+                    None => (500, "application/json", r#"{"type":"error","error":{"type":"api_error","message":"the script is spent"}}"#.to_owned()),
+                };
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        (url, seen)
+    }
+
+    /// A judge's model call goes through the host's models role (models=@lf/anthropic before a fake
     /// Messages API on loopback): made on the thread that serves the door, its cost reported once on the
-    /// judge's own answer, and the models role's key in nothing the judge gets back, answer or refusal.
-    #[cfg(feature = "anthropic")]
+    /// judge's own answer. A vendor's 401 that quotes the key, whole and masked, reaches the judge as the
+    /// module words it, with nothing of the key; so does a call the module cannot send to its base address.
     #[test]
     fn a_judge_asks_the_models_role_through_the_host_and_reports_its_cost_once_without_the_models_key() {
-        use crate::anthropic::tests::{Scripted, fake_anthropic, stream_of};
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
-            let leaked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {MODELS_KEY}"}}}}"#);
-            let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "the same company")], "end_turn", (1000, 500))), Scripted::Status(401, leaked)]).await;
-            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::Serving::on_the_error_output(crate::llm_calls::ASKED_CALLS_IN_FLIGHT))));
+            let leaked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {MODELS_KEY} ({}...{})"}}}}"#, &MODELS_KEY[..8], &MODELS_KEY[MODELS_KEY.len() - 6..]);
+            let (url, seen) = scripted_messages_api(vec![Reply::Text("the same company"), Reply::Status(401, leaked)]);
+            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT))));
             let thread = std::thread::current().id();
             let answered = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
             assert_eq!(std::thread::current().id(), thread);
             // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
-            assert_eq!(answered, r#"{"answers":[{"text":"the same company"}],"cost":[{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]}"#);
+            assert_eq!(answered, r#"{"answers":[{"text":"the same company"}],"cost":[{"microdollars":7000,"label":"model:claude-sonnet-5"}]}"#);
             assert_eq!(seen.lock().unwrap().len(), 1);
             let refused = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
             eprintln!("refused by the vendor: {refused}");
             assert!(refused.contains(r#""refused":"#), "{refused}");
             let too_large = judge.call_async("probe.ask", crate::obj! { "size" => crate::json::Js::Num((4 * 1024 * 1024).into()) }).await.unwrap().to_json();
             assert!(too_large.contains("a model request is at most 4194304 bytes"), "{}", &too_large[..too_large.len().min(300)]);
-            for got in [&answered, &refused, &too_large] {
-                assert!(!got.contains(MODELS_KEY) && !got.contains("sk-ant-test"), "the models role's key reached the judge: {}", &got[..got.len().min(300)]);
+            let unreachable = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(serving(models_role("http://127.0.0.1:1"), crate::llm_calls::ASKED_CALLS_IN_FLIGHT))));
+            let unsent = unreachable.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
+            eprintln!("not sent: {unsent}");
+            assert!(unsent.contains(r#""refused":"#) && !unsent.contains("127.0.0.1"), "the base address reached the judge: {unsent}");
+            for got in [&answered, &refused, &too_large, &unsent] {
+                let shown = &got[..got.len().min(300)];
+                assert!((0..=MODELS_KEY.len() - 6).all(|at| !got.contains(&MODELS_KEY[at..at + 6])), "a part of the models role's key reached the judge: {shown}");
             }
         });
     }
@@ -986,23 +1052,22 @@ data: {"type":"message_stop"}"#,
         .unwrap()
     }
 
-    /// The installed judge asks the models role (the built in client, before a fake Messages API on
+    /// The installed judge asks the models role (models=@lf/anthropic, before a fake Messages API on
     /// loopback) once, picks a candidate, and answers that call's cost once, in the lines a run is charged.
     #[test]
     fn the_installed_judge_asks_the_models_role_once_and_answers_its_pick_with_that_calls_cost_once() {
-        use crate::anthropic::tests::{Scripted, fake_anthropic, stream_of};
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let verdict = r#"{"match_index":1,"confidence":0.9,"reasoning":"the same domain"}"#;
-            let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", verdict)], "end_turn", (1000, 500)))]).await;
-            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::Serving::on_the_error_output(crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let (url, seen) = scripted_messages_api(vec![Reply::Text(verdict)]);
+            let door = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
             let judge = judge_model(AskingModels::To(door), crate::role_contract::JUDGE.host_waits());
             let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
             // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
-            assert_eq!(answer, r#"{"index":1,"cost":[{"source":"anthropic/claude-sonnet-5","microdollars":7000}]}"#);
+            assert_eq!(answer, r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":7000}]}"#);
             let seen = seen.lock().unwrap();
             assert_eq!(seen.len(), 1);
-            let sent = seen[0].0.to_string();
+            let sent = &seen[0];
             assert!(sent.contains("Acme Holdings") && sent.contains("Acme Industries"), "{sent}");
         });
     }
@@ -1041,7 +1106,7 @@ data: {"type":"message_stop"}"#,
         let (url, asked, most) = gauged_messages_api(|_| Duration::from_millis(400));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
-            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::Serving::on_the_error_output(2));
+            let door = crate::llm_calls::serve_module_asks(serving(models_role(&url), 2));
             let judge = Rc::new(asking_judge(AskingModels::To(door)));
             let asking = judge.clone();
             let asked_three = tokio::task::spawn_local(async move { asking.call_async("probe.ask", crate::obj! { "times" => crate::json::Js::Num(3.into()) }).await });
@@ -1062,7 +1127,6 @@ data: {"type":"message_stop"}"#,
 
     /// A call made for an asker that is gone before the answer comes leaves one warning line, which names
     /// the model and the cost and nothing else.
-    #[cfg(feature = "anthropic")]
     #[test]
     fn an_answer_that_finds_its_asker_gone_leaves_the_warning_line() {
         use std::cell::RefCell;
@@ -1072,8 +1136,8 @@ data: {"type":"message_stop"}"#,
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let seen = warned.clone();
-            let serving = crate::llm_calls::Serving { in_flight: 2, warn: Rc::new(move |line| seen.borrow_mut().push(line)) };
-            let judge = Rc::new(asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url), serving))));
+            let serving = crate::llm_calls::Serving { warn: Rc::new(move |line| seen.borrow_mut().push(line)), ..serving(models_role(&url), 2) };
+            let judge = Rc::new(asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(serving))));
             let asking = judge.clone();
             let asked_once = tokio::task::spawn_local(async move { asking.call_async("probe.ask", crate::json::Obj::new()).await });
             let until = std::time::Instant::now() + Duration::from_secs(10);

@@ -1,20 +1,46 @@
-//! The engine's model requests, answered: `llm.extractCall.call` (the
-//! extraction call's, its prompt as blocks with cache breakpoints); the judge's
-//! `llm.arbitrateEntities` needs no model client (crate::remote_slots::judged).
-//! As @lf/anthropic's `llm_clients.ts` and
-//! movement-engine's `metered.ts` make them: each call runs under its request's
-//! budget, is priced from the shared price table and answers what it spent, and
-//! a call refused past its budget answers the refusal as data.
+//! The engine's model requests, answered by the module that fills the models role
+//! (crate::remote_slots): `llm.extractCall.call` (the extraction call's, its prompt as blocks
+//! with cache breakpoints); the judge's `llm.arbitrateEntities` needs no model client
+//! (crate::remote_slots::judged). As movement-engine's `metered.ts` makes them: each call runs
+//! under its request's budget, is charged what the module answers it cost, and a call refused
+//! past its budget answers the refusal as data.
 
 use std::cell::{Cell, RefCell};
 
 use serde_json::Value as Json;
 
-use crate::anthropic::{ChatError, ChatOptions, ChatReply, MAX_CHAT_CONTINUATIONS, Provider, UserBlock, UserMessage};
 use crate::json::{Js, Obj};
-use crate::models::{self, TokenCounts};
+use crate::models;
 use crate::obj;
-use crate::secrets::Credentials;
+use crate::remote_slots::ModelsModule;
+
+/// How many times a cut off reply is continued with the guard off (`MAX_CHAT_CONTINUATIONS`).
+pub const MAX_CHAT_CONTINUATIONS: u32 = 5;
+
+/// A user turn block: the end of one marked `cache_breakpoint` is a cache breakpoint.
+pub struct UserBlock {
+    pub text: String,
+    pub cache_breakpoint: bool,
+}
+
+pub enum UserMessage {
+    Text(String),
+    Blocks(Vec<UserBlock>),
+}
+
+/// Why a model call failed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatError {
+    /// The call's budget was spent before a request: nothing was sent.
+    BudgetSpent,
+    /// The module or its vendor failed; the message is the run's failure.
+    Failed(String),
+}
+
+/// What a model call meets when nothing fills the models role: `check` and the start of a run refuse
+/// a program that asks a model then (crate::models_role), so this is a call nothing announced, such
+/// as a plugin's through the models door.
+pub const MODELS_ROLE_EMPTY: &str = "nothing fills the models role, so no model can be asked: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: \"@lf/anthropic\" } (MODELS_ROLE_EMPTY)";
 
 // ── The output ceiling ──────────────────────────────────────────────────────
 //
@@ -72,23 +98,14 @@ pub enum Failed {
 
 /// Serve one `llm` request of the engine.
 /// `run_id`: the run the request is made inside, which a models module is told.
-pub async fn serve(label: &str, args: &Json, credentials: &Credentials, run_id: Option<&str>) -> Result<Js, Failed> {
-    serve_guarded(label, args, credentials, Guarded { output_budget: output_budget_on(), run_id }).await
-}
-
-struct Guarded<'a> {
-    output_budget: bool,
-    run_id: Option<&'a str>,
-}
-
-async fn serve_guarded(label: &str, args: &Json, credentials: &Credentials, guarded: Guarded<'_>) -> Result<Js, Failed> {
+pub async fn serve(label: &str, args: &Json, run_id: Option<&str>) -> Result<Js, Failed> {
     match label {
         "llm.extractCall.call" => {
             let mut request = ModelRequest::read(label, args).map_err(Failed::Fault)?;
-            request.output_budget = guarded.output_budget;
-            request.run_id = guarded.run_id.map(str::to_string);
+            request.output_budget = output_budget_on();
+            request.run_id = run_id.map(str::to_string);
             let meter = Meter::new(request.budget);
-            let answered = answer(&request, credentials, &meter).await;
+            let answered = answer(crate::remote_slots::models().as_deref(), &request, &meter).await;
             match answered {
                 Ok(mut answer) => {
                     answer.insert("cost".into(), meter.lines());
@@ -159,11 +176,13 @@ impl Meter {
 // ── The models door ─────────────────────────────────────────────────────────
 
 /// One call through the host's models door (protocol.ts `HostModelRequest`),
-/// made by the models slot's module for a module that asked: the reply's
+/// made by `models`, the models role's module, for a module that asked: the reply's
 /// text (and, for a `schema` request, the reply read as JSON in `data`), and
 /// its cost as `{ microdollars, label }` lines, for the module to report on
 /// its own answer. No budget: the run that pays is charged through that answer.
-pub async fn host_model_call(body: &Js, credentials: &Credentials) -> Result<Js, String> {
+/// The module's failure is passed on as it words it: an installed models module
+/// strips its key and its address from its own texts.
+pub async fn host_model_call(body: &Js, models: Option<&ModelsModule>) -> Result<Js, String> {
     let text = |name: &str| body.get(name).and_then(Js::as_str).map(str::to_string);
     let (Some(label), Some(system), Some(user)) = (text("label"), text("system"), text("userMessage")) else {
         return Err("a models door request is { label, system, userMessage, model?, effort?, maxTokens?, schema?, runId? }".into());
@@ -195,19 +214,19 @@ pub async fn host_model_call(body: &Js, credentials: &Credentials) -> Result<Js,
         run_id: text("runId"),
     };
     let meter = Meter::new(None);
-    let answered = answer(&request, credentials, &meter).await;
+    let answered = answer(models, &request, &meter).await;
     let cost = Js::Arr(
         meter
             .by_source
             .borrow()
             .iter()
-            .map(|(source, microdollars)| Js::Obj(obj! { "microdollars" => Js::Num((*microdollars).into()), "label" => Js::str(source.strip_prefix("model:").map(|m| format!("anthropic/{m}")).as_deref().unwrap_or(source)) }))
+            .map(|(source, microdollars)| Js::Obj(obj! { "microdollars" => Js::Num((*microdollars).into()), "label" => Js::str(source) }))
             .collect(),
     );
     let mut reply = match answered {
         Ok(reply) => reply,
         Err(ChatError::BudgetSpent) => return Err(BUDGET_SPENT.into()),
-        Err(ChatError::Failed(message)) => return Err(told_to_the_asker(message, credentials)),
+        Err(ChatError::Failed(message)) => return Err(message),
     };
     let mut out = Obj::new();
     out.insert("text".into(), reply.swap_remove("rawText").unwrap_or(Js::str("")));
@@ -220,30 +239,6 @@ pub async fn host_model_call(body: &Js, credentials: &Credentials) -> Result<Js,
     }
     Ok(Js::Obj(out))
 }
-
-/// What the module that asked is told when its call failed. The built in client's failures can carry
-/// what the module must not learn: a failure to build the request quotes the models role's base
-/// address, and a vendor that refuses a key may quote it in its body. So a failure that holds the
-/// base address, and a 401 or 403, become fixed texts; any other keeps its words with an exact copy of
-/// the key replaced. Another form of the key (masked, cut, spelled out) is not caught there.
-fn told_to_the_asker(message: String, credentials: &Credentials) -> String {
-    let key = models::provider_key(credentials).ok();
-    if key.as_ref().and_then(|key| key.base_url.as_deref()).is_some_and(|base| !base.is_empty() && message.contains(base)) {
-        return MODELS_ADDRESS_UNUSABLE.to_owned();
-    }
-    for status in ["401", "403"] {
-        if message.strip_prefix(status).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')) {
-            return format!("the models role's vendor refused its key ({status})");
-        }
-    }
-    match key {
-        Some(key) if !key.api_key.is_empty() => message.replace(&key.api_key, "[the models key]"),
-        _ => message,
-    }
-}
-
-/// What the module that asked is told when the models role's base address cannot be sent a request.
-const MODELS_ADDRESS_UNUSABLE: &str = "the models role's base address is not one listen-fire can send a model call to (the operator's setting)";
 
 /// The most model calls installed modules may have in flight through one door at once, whichever
 /// instances asked them: a judge's instance is held to `MODEL_CALLS_PER_INSTANCE`, and an instance that
@@ -262,8 +257,8 @@ thread_local! {
 /// reaches: the thread that opens it awaits the judge it lends it to (`SlotClient::call_async`), so
 /// it is free to serve the judge's asks while it waits.
 #[cfg(feature = "wasm")]
-pub fn open_module_asks(credentials: &Credentials) {
-    let door = serve_module_asks(credentials.clone(), Serving::on_the_error_output(ASKED_CALLS_IN_FLIGHT));
+pub fn open_module_asks() {
+    let door = serve_module_asks(Serving::on_the_error_output(ASKED_CALLS_IN_FLIGHT));
     MODULE_ASKS.with(|asks| *asks.borrow_mut() = Some(door));
 }
 
@@ -273,17 +268,22 @@ pub fn module_asks() -> Option<module_component::ModelsDoor> {
     MODULE_ASKS.with(|asks| asks.borrow().clone())
 }
 
-/// How a door serves its asks: at most `in_flight` calls at once, and where a warning goes.
+/// How a door serves its asks: at most `in_flight` calls at once, where a warning goes, and what
+/// answers them.
 #[cfg(feature = "wasm")]
 pub struct Serving {
     pub in_flight: usize,
     pub warn: std::rc::Rc<dyn Fn(String)>,
+    /// The models role's module when a call is made: read at each call, since the door is opened
+    /// before the role's module is reached (crate::runs::open_session).
+    pub models: std::rc::Rc<dyn Fn() -> Option<std::sync::Arc<ModelsModule>>>,
 }
 
 #[cfg(feature = "wasm")]
 impl Serving {
+    /// The process's models role, the warnings on the error output.
     pub fn on_the_error_output(in_flight: usize) -> Serving {
-        Serving { in_flight, warn: std::rc::Rc::new(|line| eprintln!("{line}")) }
+        Serving { in_flight, warn: std::rc::Rc::new(|line| eprintln!("{line}")), models: std::rc::Rc::new(crate::remote_slots::models) }
     }
 }
 
@@ -295,14 +295,13 @@ impl Serving {
 /// vendor or the host's wait ends it; its answer, and so its cost, then reach no run, and the line
 /// `unanswered` says what it cost.
 #[cfg(feature = "wasm")]
-pub fn serve_module_asks(credentials: Credentials, serving: Serving) -> module_component::ModelsDoor {
+pub fn serve_module_asks(serving: Serving) -> module_component::ModelsDoor {
     let (door, mut asks) = module_component::ModelsDoor::open();
-    let credentials = std::rc::Rc::new(credentials);
     let places = std::sync::Arc::new(tokio::sync::Semaphore::new(serving.in_flight));
-    let warn = serving.warn;
+    let Serving { warn, models, .. } = serving;
     tokio::task::spawn_local(async move {
         while let Some(module_component::ModelAsk { request, answer }) = asks.recv().await {
-            let credentials = credentials.clone();
+            let models = models.clone();
             let places = places.clone();
             let warn = warn.clone();
             tokio::task::spawn_local(async move {
@@ -314,7 +313,7 @@ pub fn serve_module_asks(credentials: Credentials, serving: Serving) -> module_c
                 }
                 let body = Js::parse(request.as_bytes());
                 let answered = match &body {
-                    Ok(body) => host_model_call(body, &credentials).await.map(|answer| answer.to_json()),
+                    Ok(body) => host_model_call(body, models().as_deref()).await.map(|answer| answer.to_json()),
                     // The parser's message may quote the request.
                     Err(_) => Err("the model request is not JSON".to_owned()),
                 };
@@ -399,65 +398,12 @@ impl ModelRequest {
     }
 }
 
-/// The reply the engine reads: `llm_clients.ts` `makeAnthropicExtractCallClient`.
-async fn answer(request: &ModelRequest, credentials: &Credentials, meter: &Meter) -> Result<Obj, ChatError> {
-    if let Some(module) = crate::remote_slots::models() {
-        return answer_by_module(&module, request, meter).await;
+/// The reply the engine reads, from the models role's module; with nothing in the role, the call fails.
+async fn answer(models: Option<&ModelsModule>, request: &ModelRequest, meter: &Meter) -> Result<Obj, ChatError> {
+    match models {
+        Some(module) => answer_by_module(module, request, meter).await,
+        None => Err(ChatError::Failed(MODELS_ROLE_EMPTY.to_owned())),
     }
-    if let Some(price) = models::builtin_prices().get(request.wire_model) {
-        if !meter.affords(input_floor(request, price)) {
-            return Err(ChatError::BudgetSpent);
-        }
-    }
-    let key = models::provider_key(credentials).map_err(ChatError::Failed)?;
-    let provider = Provider::new(key);
-    let max_tokens = output_ceiling(request);
-    let options = ChatOptions {
-        system: request.system.clone(),
-        user: match &request.user {
-            UserMessage::Text(text) => UserMessage::Text(text.clone()),
-            UserMessage::Blocks(blocks) => {
-                UserMessage::Blocks(blocks.iter().map(|b| UserBlock { text: b.text.clone(), cache_breakpoint: b.cache_breakpoint }).collect())
-            }
-        },
-        model: request.wire_model.to_string(),
-        max_tokens,
-        effort: request.effort.clone(),
-        max_continuations: max_continuations(request),
-    };
-    let reply = provider.chat_detailed(&options, &|| meter.open()).await;
-    // Charged as the call returns, truncated or not: the tokens were spent.
-    if let Ok(reply) = &reply {
-        charge_to_run(meter, request.wire_model, reply.usage);
-    }
-    let reply = reply?;
-    // A truncated body still parses and the damage would land as silently
-    // nulled fields: fail loudly instead.
-    if reply.truncated {
-        return Err(truncation_failure(request, &describe_truncation(&reply, max_tokens)));
-    }
-    let mut out = Obj::new();
-    out.insert("parsedJson".into(), parse_json_reply(&reply.text));
-    out.insert("rawText".into(), Js::Str(reply.text.clone()));
-    if let Some((from, to)) = &reply.stepped_down {
-        out.insert("effortSteppedDown".into(), Js::Obj(obj! { "from" => Js::str(from), "to" => Js::str(to) }));
-    }
-    if reply.continuations > 0 {
-        out.insert("continuations".into(), Js::Num(reply.continuations.into()));
-    }
-    if request.reports_usage {
-        let usage = reply.usage;
-        out.insert(
-            "usage".into(),
-            Js::Obj(obj! {
-                "inputTokens" => Js::Num(usage.input.into()),
-                "outputTokens" => Js::Num(usage.output.into()),
-                "cacheReadTokens" => Js::Num(usage.cache_read.into()),
-                "cacheCreationTokens" => Js::Num(usage.cache_creation.into()),
-            }),
-        );
-    }
-    Ok(out)
 }
 
 /// A call the models slot's module answers (crate::remote_slots): one
@@ -510,7 +456,7 @@ async fn answer_by_module(models: &crate::remote_slots::ModelsModule, request: &
     for (label, microdollars) in answered.cost {
         meter.charge(label, microdollars);
     }
-    // Charged first, as the built in client's is: the tokens were spent.
+    // Charged first: the tokens were spent.
     if truncated {
         let spent = format!("{continuations} continuation{}", if continuations == 1 { "" } else { "s" });
         return Err(truncation_failure(request, &format!("the model hit the {ceiling}-token output ceiling and was still truncated after {spent}")));
@@ -549,15 +495,6 @@ fn input_floor(request: &ModelRequest, price: &models::Price) -> f64 {
     ((request.system.chars().count() + user) as f64 / CHARS_PER_TOKEN).floor() * price.input
 }
 
-/// `chargeToRun`: the usage priced from the shared table, under `model:<wire model>`.
-fn charge_to_run(meter: &Meter, wire_model: &str, usage: TokenCounts) {
-    let key = format!("anthropic/{wire_model}");
-    match models::cost_microdollars(&key, usage) {
-        Some(microdollars) => meter.charge(format!("model:{wire_model}"), microdollars),
-        None => models::warn_unpriced_once(&key),
-    }
-}
-
 /// The caller's own ceiling where it named one, else the extraction's.
 fn output_ceiling(request: &ModelRequest) -> u64 {
     request.max_tokens.unwrap_or_else(|| if request.output_budget { extraction_max_tokens(&request.system, &request.user) } else { EXTRACTION_MAX_TOKENS })
@@ -573,16 +510,6 @@ fn truncation_failure(request: &ModelRequest, description: &str) -> ChatError {
         request.label,
         if request.output_budget { "on" } else { "off" }
     ))
-}
-
-/// `describeTruncation`.
-fn describe_truncation(reply: &ChatReply, ceiling: u64) -> String {
-    let spent = format!("{} continuation{}", reply.continuations, if reply.continuations == 1 { "" } else { "s" });
-    if reply.thinking_only {
-        let at = reply.effort.as_deref().map(|e| format!(" at effort {e}")).unwrap_or_default();
-        return format!("the model spent the whole {ceiling}-token output ceiling thinking{at} and produced no text, after {spent}");
-    }
-    format!("the model hit the {ceiling}-token output ceiling and was still truncated after {spent}")
 }
 
 // ── A reply's JSON ──────────────────────────────────────────────────────────
@@ -686,8 +613,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::anthropic::tests::{Scripted, fake_anthropic, stream_of};
-    use crate::secrets::{Binding, Credential, Origin};
 
     fn parsed(text: &str) -> String {
         parse_json_reply(text).to_json()
@@ -741,79 +666,8 @@ mod tests {
         }
     }
 
-    fn credentials(base_url: &str) -> Credentials {
-        vec![Credential {
-            name: "anthropic".into(),
-            external: "models=@builtin/anthropic".into(),
-            binding: Binding::Legacy,
-            fields: [("api_key".to_string(), "k".to_string()), ("base_url".to_string(), base_url.to_string())].into_iter().collect(),
-            origin: Origin::default(),
-        }]
-    }
-
     fn request(budget: Json) -> Json {
         json!({ "system": "s", "blocks": [{ "text": "u" }], "model": "sonnet", "label": "test", "wire": true, "segmentId": "seg", "budget": budget })
-    }
-
-    fn cost_of(answer: &Js) -> String {
-        answer.get("cost").unwrap().to_json()
-    }
-
-    #[tokio::test]
-    async fn a_call_answers_the_json_and_the_cost_the_shared_table_prices_its_tokens_at() {
-        let (url, _) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{\"a\":1}")], "end_turn", (1000, 500)))]).await;
-        let answer = serve("llm.extractCall.call", &request(json!({ "remainingMicrodollars": null })), &credentials(&url), None).await.ok().unwrap();
-        assert_eq!(answer.get("parsedJson").unwrap().to_json(), r#"{"a":1}"#);
-        // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
-        assert_eq!(cost_of(&answer), r#"[{"source":"model:claude-sonnet-5","microdollars":7000}]"#);
-    }
-
-    #[tokio::test]
-    async fn an_extraction_call_sends_blocks_with_breakpoints_and_answers_its_usage() {
-        let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{}")], "end_turn", (10, 2)))]).await;
-        let mut args = request(json!({ "remainingMicrodollars": 1_000_000 }));
-        args["blocks"] = json!([{ "text": "a", "cacheBreakpoint": true }, { "text": "b" }]);
-        let answer = serve("llm.extractCall.call", &args, &credentials(&url), None).await.ok().unwrap();
-        assert_eq!(answer.get("usage").unwrap().get("inputTokens"), Some(&Js::Num(10.into())));
-        let sent = &seen.lock().unwrap()[0].0["messages"][0]["content"];
-        assert_eq!(*sent, json!([{ "type": "text", "text": "a", "cache_control": { "type": "ephemeral" } }, { "type": "text", "text": "b" }]));
-    }
-
-    #[tokio::test]
-    async fn a_call_past_its_budget_answers_the_refusal_without_calling() {
-        let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{}")], "end_turn", (1, 1)))]).await;
-        let answer = serve("llm.extractCall.call", &request(json!({ "remainingMicrodollars": 0 })), &credentials(&url), None).await.ok().unwrap();
-        assert_eq!(answer.get("error").unwrap().get("kind"), Some(&Js::str("budget")));
-        assert_eq!(cost_of(&answer), "[]");
-        assert!(seen.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_truncated_extraction_fails_naming_the_ceiling() {
-        let (url, _) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{\"a\":")], "max_tokens", (1, 1)))]).await;
-        let mut args = request(json!({ "remainingMicrodollars": null }));
-        args["maxTokens"] = json!(50);
-        // Every continuation is cut off too, so the call ends truncated.
-        let Err(Failed::Run(message)) = serve("llm.extractCall.call", &args, &credentials(&url), None).await else { panic!("expected a run failure") };
-        assert_eq!(
-            message,
-            "Extraction 'test' produced no complete answer: the model hit the 50-token output ceiling and was still truncated after 5 continuations (EXTRACTION_OUTPUT_BUDGET off)."
-        );
-    }
-
-    #[tokio::test]
-    async fn with_the_output_budget_on_the_ceiling_follows_the_input_and_one_continuation_is_allowed() {
-        let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{\"a\":")], "max_tokens", (1, 1)))]).await;
-        let Err(Failed::Run(message)) = serve_guarded("llm.extractCall.call", &request(json!({ "remainingMicrodollars": null })), &credentials(&url), Guarded { output_budget: true, run_id: None }).await else {
-            panic!("expected a run failure")
-        };
-        // A two-character input is under the floor.
-        assert_eq!(
-            message,
-            "Extraction 'test' produced no complete answer: the model hit the 8000-token output ceiling and was still truncated after 1 continuation (EXTRACTION_OUTPUT_BUDGET on)."
-        );
-        let seen = seen.lock().unwrap();
-        assert_eq!((seen.len(), &seen[0].0["max_tokens"]), (2, &json!(8000)));
     }
 
     #[test]
@@ -833,65 +687,32 @@ mod tests {
         assert_eq!(extraction_max_tokens(&"😀".repeat(4_000), &user(4_000)), 12_000);
     }
 
+    /// With nothing in the models role a call fails naming what fills it; `check` and the start of a run
+    /// refuse a program that asks a model before this (crate::models_role).
     #[tokio::test]
-    async fn no_provider_key_fails_naming_the_secrets_entry() {
-        let Err(Failed::Run(message)) = serve("llm.extractCall.call", &request(json!({ "remainingMicrodollars": null })), &Vec::new(), None).await else {
-            panic!("expected a run failure")
-        };
-        assert!(message.starts_with("a model call needs a provider key"), "{message}");
+    async fn a_call_with_nothing_in_the_models_role_fails_naming_the_commands_that_fill_it() {
+        let request = ModelRequest::read("llm.extractCall.call", &request(json!({ "remainingMicrodollars": null }))).ok().unwrap();
+        let Err(ChatError::Failed(message)) = answer(None, &request, &Meter::new(None)).await else { panic!("expected a failure") };
+        assert_eq!(message, MODELS_ROLE_EMPTY);
+        let door = host_model_call(&Js::parse(br#"{"label":"l","system":"s","userMessage":"u"}"#).unwrap(), None).await.unwrap_err();
+        assert_eq!(door, MODELS_ROLE_EMPTY);
     }
 
+    /// The door answers through the models role's module: the text, the data, and the module's cost
+    /// lines under the labels it gave them.
     #[tokio::test]
-    async fn the_models_door_answers_the_text_the_data_and_the_cost_as_labelled_lines() {
-        let (url, _) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{\"city\":\"Paris\"}")], "end_turn", (1000, 500)))]).await;
-        let body = Js::parse(br#"{"label":"affinity.formatLocation","system":"s","userMessage":"u","model":"claude-sonnet-5","schema":{"type":"object"}}"#).unwrap();
-        let answer = host_model_call(&body, &credentials(&url)).await.unwrap();
-        assert_eq!(answer.get("data").and_then(|d| d.get("city")).and_then(Js::as_str), Some("Paris"));
-        assert_eq!(answer.get("cost").unwrap().to_json(), r#"[{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#);
-    }
-
-    fn keyed(base_url: &str, api_key: &str) -> Credentials {
-        let mut keyed = credentials(base_url);
-        keyed[0].fields.insert("api_key".to_string(), api_key.to_string());
-        keyed
-    }
-
-    fn asked() -> Js {
-        Js::parse(br#"{"label":"tg_entity_match","system":"s","userMessage":"u","model":"claude-sonnet-5"}"#).unwrap()
-    }
-
-    /// A base address the built in client cannot send to fails with a text that quotes it; the module
-    /// that asked is told a fixed text instead.
-    #[tokio::test]
-    async fn the_asker_is_not_told_the_models_base_address_when_it_cannot_be_reached() {
-        let refused = host_model_call(&asked(), &credentials("ftp://models.internal.example:9443/v1")).await.unwrap_err();
-        assert_eq!(refused, MODELS_ADDRESS_UNUSABLE);
-        assert!(!refused.contains("models.internal") && !refused.contains("9443"), "{refused}");
-    }
-
-    /// A vendor's 401 or 403 may quote the key in some form the exact strip misses; the asker is told
-    /// the status and nothing from the body.
-    #[tokio::test]
-    async fn a_refused_key_tells_the_asker_the_status_and_nothing_of_the_vendors_body() {
-        const KEY: &str = "sk-ant-test-0123456789abcdefwxyz";
-        for status in [401, 403] {
-            let masked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {}...{}"}}}}"#, &KEY[..6], &KEY[KEY.len() - 4..]);
-            let (url, _) = fake_anthropic(vec![Scripted::Status(status, masked)]).await;
-            let refused = host_model_call(&asked(), &keyed(&url, KEY)).await.unwrap_err();
-            assert_eq!(refused, format!("the models role's vendor refused its key ({status})"));
-            assert!(!refused.contains(&KEY[..6]) && !refused.contains(&KEY[KEY.len() - 4..]), "{refused}");
-        }
-    }
-
-    /// Any other failure keeps the vendor's words with an exact copy of the key replaced.
-    #[tokio::test]
-    async fn another_failure_keeps_the_vendors_words_with_the_exact_key_replaced() {
-        const KEY: &str = "sk-ant-test-0123456789abcdefwxyz";
-        let body = format!(r#"{{"type":"error","error":{{"type":"invalid_request_error","message":"bad request for {KEY}"}}}}"#);
-        let (url, _) = fake_anthropic(vec![Scripted::Status(400, body)]).await;
-        let refused = host_model_call(&asked(), &keyed(&url, KEY)).await.unwrap_err();
-        assert!(refused.contains("bad request for [the models key]"), "{refused}");
-        assert!(!refused.contains(KEY), "{refused}");
+    async fn the_models_door_answers_the_text_the_data_and_the_modules_cost_lines() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let replied = Js::parse(br#"{"text":"{\"city\":\"Paris\"}","cost":[{"label":"anthropic/claude-sonnet-5","microdollars":7000}],"usage":{"inputTokens":1000,"outputTokens":500}}"#).unwrap();
+                let (module, calls) = models_module(replied, None).await;
+                let body = Js::parse(br#"{"label":"affinity.formatLocation","system":"s","userMessage":"u","model":"claude-sonnet-5","schema":{"type":"object"}}"#).unwrap();
+                let answer = host_model_call(&body, Some(&module)).await.unwrap();
+                assert_eq!(answer.get("data").and_then(|d| d.get("city")).and_then(Js::as_str), Some("Paris"));
+                assert_eq!(answer.get("cost").unwrap().to_json(), r#"[{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#);
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            })
+            .await;
     }
 
     /// The line a paid call nobody waits for leaves: its model and cost lines, nothing of the prompt or
@@ -911,20 +732,6 @@ mod tests {
         let line = unanswered(&Unanswered { model: "claude-sonnet-5", answered: &failed });
         assert!(line.ends_with("its cost reached no run: none reported: the call failed"), "{line}");
         assert!(!line.contains("own words"), "{line}");
-    }
-
-    #[tokio::test]
-    async fn a_built_in_call_whose_prompt_alone_costs_more_than_is_left_is_refused_before_it_is_made() {
-        let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "{}")], "end_turn", (1, 1)))]).await;
-        // 4,000 characters is 1,000 tokens in; claude-sonnet-5's $2 per million makes 2,000 microdollars.
-        let mut args = request(json!({ "remainingMicrodollars": 1_999 }));
-        args["blocks"] = json!([{ "text": "x".repeat(3_999) }]);
-        let answer = serve("llm.extractCall.call", &args, &credentials(&url), None).await.ok().unwrap();
-        assert_eq!(answer.get("error").unwrap().get("kind"), Some(&Js::str("budget")));
-        assert!(seen.lock().unwrap().is_empty());
-        args["budget"] = json!({ "remainingMicrodollars": 2_000 });
-        let answer = serve("llm.extractCall.call", &args, &credentials(&url), None).await.ok().unwrap();
-        assert!(answer.get("error").is_none(), "{}", answer.to_json());
     }
 
     // ── A models module (crate::remote_slots) ──
@@ -1054,9 +861,9 @@ mod tests {
         (sent("maxTokens"), sent("maxContinuations"))
     }
 
-    // The built in client continues a cut off reply EXTRACTION_MAX_CONTINUATIONS times
-    // with the guard on and MAX_CHAT_CONTINUATIONS with it off, whatever ceiling the
-    // caller named (`output_budget` alone picks the count), so a module is sent the same.
+    // A cut off reply is continued EXTRACTION_MAX_CONTINUATIONS times with the guard on and
+    // MAX_CHAT_CONTINUATIONS with it off, whatever ceiling the caller named (`output_budget`
+    // alone picks the count).
     #[tokio::test]
     async fn a_module_is_sent_the_extraction_ceiling_and_five_continuations_with_the_guard_off() {
         tokio::task::LocalSet::new()

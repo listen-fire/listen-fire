@@ -156,6 +156,67 @@ test('listen-fire check and run: a program that asks no model is not refused for
   }
 });
 
+// Nothing fills the models role (the release bundles no models module): a program that asks a model
+// is refused by `check` and before any run, at the call that asks, naming the commands that fill it.
+const EMPTY = /named\.mvt:15:10: this program asks a model \(extractOne\), and nothing fills the models role: listen-fire add models=@lf\/anthropic, then listen-fire connect models=@lf\/anthropic, and write core: \{ models: "@lf\/anthropic" \} \(MODELS_ROLE_EMPTY\)/;
+
+test('listen-fire check and run: a program that asks a model with nothing in the models role is refused before any run, naming what fills it', async () => {
+  const dir = project();
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+  const checked = await lfAsync(dir, 'check');
+  assert.equal(checked.code, 1, checked.out);
+  assert.match(checked.out, EMPTY);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, EMPTY);
+  assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+});
+
+test('listen-fire check and run: a program that asks no model, with nothing in the models role, checks and runs clean', async () => {
+  const dir = project();
+  const checked = await lfAsync(dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  assert.doesNotMatch(run.out, /MODELS_ROLE_EMPTY/);
+});
+
+// A vendor that refuses the key and quotes it back, whole and masked, as a careless one might.
+async function refusingAnthropic(key: string): Promise<{ url: string; close: () => void }> {
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const message = `invalid x-api-key ${key} (${key.slice(0, 8)}...${key.slice(-6)})`;
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message } }));
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}`, close: () => server.close() };
+}
+
+test('listen-fire run: a vendor 401 that quotes the key fails the run, and no six characters of the key reach the output or the run record', async () => {
+  const key = 'sk-ant-test-not-real-0123456789abcdef';
+  const fake = await refusingAnthropic(key);
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url, apiKey: key });
+  try {
+    writeFileSync(join(at.dir, 'movements/named.mvt'), TWO_CALLS);
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
+    const runId = /^run (\S+) named:name_it failed/m.exec(run.out)?.[1];
+    assert.ok(runId !== undefined, run.out);
+    const shown = await at.run('runs', 'show', runId);
+    console.log(`the run as shown:\n${shown.out}`);
+    const seen = `${run.out}\n${shown.out}`;
+    for (let at = 0; at + 6 <= key.length; at += 1) {
+      assert.ok(!seen.includes(key.slice(at, at + 6)), `"${key.slice(at, at + 6)}" of the key was shown:\n${seen}`);
+    }
+  } finally {
+    fake.close();
+    await at.close();
+  }
+});
+
 // A call whose prompt alone, at the model's published input price, costs
 // more than the run has left is not made: the run pauses before it, as at its cap.
 test('listen-fire run: a call the run cannot afford is refused before it is made, and the run pauses', async () => {
@@ -262,7 +323,7 @@ test('listen-fire run: a models module fills the models slot; its cost is the ru
   assert.ok(!companies(capped).includes(ACME_LLM_ANSWER), companies(capped).join(', '));
 });
 
-test('listen-fire run: a models module that answers truncated fails the call with the built in client\'s text, and its tokens are charged', async () => {
+test('listen-fire run: a models module that answers truncated fails the call with the truncation text, and its tokens are charged', async () => {
   const dir = project();
   withModelsModule(dir, { ACME_LLM_TRUNCATED: '1', ACME_LLM_CONTINUATIONS: '5' });
   writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);

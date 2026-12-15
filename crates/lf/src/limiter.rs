@@ -2,7 +2,7 @@
 //! Henry 2026-10-18): what keeps listen-fire's calls to modules and models inside
 //! the provider's limits. The engine knows nothing of limits; listen-fire asks the
 //! slot before each call to a module (crate::credential_calls) and each
-//! model request (crate::anthropic), and holds the call until it is granted.
+//! call to the models role's module (crate::remote_slots), and holds the call until it is granted.
 //! A module that declares `hostLimits` asks instead, before each request to
 //! its provider, at the limits door (crate::limits_door).
 //!

@@ -99,8 +99,8 @@ mod tests {
     #[test]
     fn an_old_built_in_name_is_refused_with_the_new_one_and_no_claim_about_an_installed_adapter_before_the_release_folder_is_read() {
         assert_eq!(
-            kit_error("@lf/anthropic"),
-            "@lf/anthropic was the name of the built in models part before listen-fire 0.18, which is now models=@builtin/anthropic; a built in part has no test kit facts to run. modules test does not test an adapter installed in a project by its name: to test one, give its folder. (BUILTIN_NAME_RETIRED)"
+            kit_error("@lf/sqlite-store"),
+            "@lf/sqlite-store was the name of the built in store part before listen-fire 0.18, which is now store=@builtin/sqlite; a built in part has no test kit facts to run. modules test does not test an adapter installed in a project by its name: to test one, give its folder. (BUILTIN_NAME_RETIRED)"
         );
     }
 

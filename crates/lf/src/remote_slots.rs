@@ -65,12 +65,12 @@ pub fn install_models(project: &crate::project::Project, credentials: &crate::se
     Ok(())
 }
 
-/// The project's models module, when it is not the built in client: run as a process, or installed
-/// and kept for the process (crate::kept_module), each counted under the limits it declares.
+/// The project's models module, when one fills the role: run as a process, or installed and kept for
+/// the process (crate::kept_module), each counted under the limits it declares.
 pub fn models_module(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<Arc<ModelsModule>>, String> {
-    let module = &project.core.models;
+    let Some(module) = &project.core.models else { return Ok(None) };
     let client = match &module.fills {
-        crate::core::Fills::BuiltIn => return Ok(None),
+        crate::core::Fills::BuiltIn => return Err(format!("{} is not a models module this listen-fire has", module.written())),
         crate::core::Fills::Process(process) => SlotClient::start("models", &module.name, process, &crate::core::settings_of(credentials, module)?)?,
         // A model call needs no connection of its own: the module's web requests go to the hosts it is lent.
         crate::core::Fills::Installed(role) => crate::core::reach_installed(role, &crate::core::settings_of(credentials, module)?, crate::core::Lends::Nothing)?
@@ -197,7 +197,7 @@ pub struct ModelCall<'a> {
     /// blocks is answered as before.
     pub user_message: String,
     /// The same message in pieces, when the prompt has them.
-    pub blocks: Option<&'a [crate::anthropic::UserBlock]>,
+    pub blocks: Option<&'a [crate::llm_calls::UserBlock]>,
     pub model: &'a str,
     pub effort: Option<&'a str>,
     pub max_tokens: u64,

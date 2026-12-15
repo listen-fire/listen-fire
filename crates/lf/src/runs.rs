@@ -382,7 +382,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         return Err(missing.iter().map(|m| format!("{}:{}:{} {}", m.file.display(), m.line, m.column, m.message)).collect::<Vec<_>>().join("\n"));
     }
     if let Some(refused) = crate::models_role::refused(&project, &parsed, credentials) {
-        return Err(refused);
+        return Err(refused.to_string());
     }
     let registered =|e: &crate::externals::External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
     let externals = needed_externals(scan_externals(&project)?, &parsed, registered);
@@ -392,10 +392,10 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     // Before any call: the manifest calls below ask it too.
     crate::limiter::install(crate::limiter::of_project(&project, credentials)?);
     // Before the externals and the slots' modules start, so they are told where it is.
-    crate::listener::open_models_door(credentials).await?;
+    crate::listener::open_models_door().await?;
     // On this thread, which awaits the judge: an installed judge's model asks are answered here while it waits.
     #[cfg(feature = "wasm")]
-    crate::llm_calls::open_module_asks(credentials);
+    crate::llm_calls::open_module_asks();
     // Before the externals start too: a browser module's address is handed to them.
     crate::remote_slots::install(&project, credentials).await?;
     let due_offset_ms = due_clock_offset()?;
@@ -2976,7 +2976,7 @@ impl Session {
         }
         let credentials = secrets.credentials();
         if let Some(refused) = crate::models_role::refused(&self.project, &parsed, credentials) {
-            return self.refuse(log, pairs, vec![refused]);
+            return self.refuse(log, pairs, vec![refused.to_string()]);
         }
         let registered = |e: &External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
         let needed = needed_externals(scan_externals(&self.project)?, &parsed, registered);

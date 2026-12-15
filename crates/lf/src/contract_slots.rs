@@ -1,58 +1,20 @@
-//! `listen-fire --contract-models`, `--contract-judge`, `--contract-files`: listen-fire's
-//! built-in models, judge and files modules served as modules
+//! `listen-fire --contract-judge`, `--contract-files`: listen-fire's
+//! built-in judge and files modules served as modules
 //! (crate::slot_server), each slot's methods as adapter protocol 2 calls
-//! (docs/contracts/models-slot.md, judge-slot.md, files-slot.md), so the
+//! (docs/contracts/judge-slot.md, files-slot.md), so the
 //! language-neutral conformance suites (engine-contracts `slots/`) hold them
 //! to the meaning a third-party module filling the slot is held to.
 //!
-//! - models (`models=@builtin/anthropic`): its settings ride on each request
-//!   (`api_key`, `base_url`), as they would for any module; it publishes
-//!   its prices (`models.prices`).
 //! - judge (`judge=@builtin/none`): declines every question, saying why.
 //! - files (`files=@builtin/local`): a fresh folder of its own.
 
 use crate::documents::Documents;
 use crate::json::Js;
 use crate::obj;
-#[cfg(feature = "anthropic")]
-use crate::secrets::{Binding, Credential, Origin};
 use crate::slot_server::{Listen, Refusal};
 
-#[cfg(feature = "anthropic")]
-pub const MODELS_METHODS: &[&str] = &["models.call", "models.prices"];
 pub const JUDGE_METHODS: &[&str] = &["judge.arbitrate"];
 pub const FILES_METHODS: &[&str] = &["files.put", "files.owns", "files.open"];
-
-#[cfg(feature = "anthropic")]
-pub async fn serve_models(listen: Listen) -> Result<(), String> {
-    let manifest = crate::slot_server::manifest(crate::core::ANTHROPIC, "models", MODELS_METHODS);
-    crate::slot_server::serve_async(listen, manifest, |method: String, params: Js, settings: Js| async move {
-        match method.as_str() {
-            "models.call" => {}
-            "models.prices" => return Ok(crate::models::price_table_js(crate::models::builtin_prices())),
-            other => return Err(Refusal::unknown(other)),
-        }
-        let fields = match &settings {
-            Js::Obj(given) => given.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
-            _ => Default::default(),
-        };
-        let credentials = vec![Credential {
-            name: "anthropic".into(),
-            external: crate::core::builtin(crate::core::Slot::Models, crate::core::ANTHROPIC).expect("the Anthropic client is built in").written(),
-            binding: Binding::Legacy,
-            fields,
-            origin: Origin::default(),
-        }];
-        crate::llm_calls::host_model_call(&params, &credentials).await.map_err(|message| {
-            if message.starts_with("a models door request is") || message.contains("is not a model a call names") {
-                Refusal::bad_request(format!("models.call: {message}"))
-            } else {
-                Refusal::failed(message)
-            }
-        })
-    })
-    .await
-}
 
 pub async fn serve_judge(listen: Listen) -> Result<(), String> {
     let manifest = crate::slot_server::manifest(crate::core::JUDGE, "judge", JUDGE_METHODS);

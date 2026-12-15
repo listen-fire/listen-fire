@@ -183,8 +183,9 @@ pub fn bundled_packages() -> Vec<BundledModule> {
             let package = Js::parse(&std::fs::read(e.path().join("package.json")).ok()?).ok()?;
             let description = package.get("description")?.as_str()?;
             let first = description.split_once(". ").map_or(description, |(first, _)| first).trim_end_matches('.');
-            // The bundled TypeScript twin of a built in part (modules/anthropic) is no module `connect` installs.
-            (crate::core::retired(&reference).is_none()).then(|| BundledModule { reference, description: first.to_string() })
+            // modules/anthropic is the TypeScript model client other modules share, no module `connect`
+            // installs: its name is the installed models module's, models=@lf/anthropic.
+            (crate::core::retired(&reference).is_none() && reference != "@lf/anthropic").then(|| BundledModule { reference, description: first.to_string() })
         })
         .collect();
     modules.sort_by(|a, b| a.reference.cmp(&b.reference));
@@ -801,7 +802,7 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
     interview.prompter.print(&format!("connected {written}: its settings are \"{install_name}\" in {}", secrets.store().label()));
     let filling = match module.slot {
         crate::core::Slot::Store => Some(&project.core.store),
-        crate::core::Slot::Models => Some(&project.core.models),
+        crate::core::Slot::Models => project.core.models.as_ref(),
         crate::core::Slot::Judge => Some(&project.core.judge),
         crate::core::Slot::Files => Some(&project.core.files),
         crate::core::Slot::Limiter => Some(&project.core.limiter),

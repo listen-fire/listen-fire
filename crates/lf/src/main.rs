@@ -36,7 +36,7 @@
 //!   listen-fire --contract-judge-slot [--dir <project>]                   the project's judge slot, through listen-fire's client of it
 //!   listen-fire --contract-wake-slot [--dir <project>]                    the project's wake module, served through listen-fire's client of it
 //!   listen-fire --contract-ocr-slot [--dir <project>]                     the project's OCR module, served through listen-fire's client of it
-//!   listen-fire --contract-models | --contract-judge | --contract-files   the built-in models, judge, files module served
+//!   listen-fire --contract-judge | --contract-files                      the built-in judge, files module served
 //!     (each --contract-<slot> server speaks adapter protocol 2 on --listen unix:<path> | <port>, default a fresh socket)
 //!   listen-fire --contract-movements-slot [--dir <project>]               the project's movements module, served through listen-fire's client of it
 //!   listen-fire --contract-secrets <file|env>    a secrets store over stdio JSON-RPC
@@ -56,8 +56,6 @@
 #![cfg_attr(not(feature = "serve"), allow(dead_code))]
 
 mod address;
-#[cfg(feature = "anthropic")]
-mod anthropic;
 mod arrivals;
 mod backend;
 mod capabilities;
@@ -105,7 +103,6 @@ mod init;
 mod installed;
 mod lfjson;
 mod log;
-#[cfg(feature = "anthropic")]
 mod json_repair;
 #[cfg(feature = "wasm")]
 mod kept_module;
@@ -116,7 +113,6 @@ mod limiter_module;
 mod limits_door;
 mod loop_breaker;
 mod records_door;
-#[cfg(feature = "anthropic")]
 mod llm_calls;
 #[cfg(feature = "kit")]
 mod kit;
@@ -287,7 +283,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire --contract-judge-slot [--dir <project>]
        listen-fire --contract-wake-slot [--dir <project>]
        listen-fire --contract-ocr-slot [--dir <project>]
-       listen-fire --contract-models | --contract-judge | --contract-files
+       listen-fire --contract-judge | --contract-files
        listen-fire --contract-movements-slot [--dir <project>]
        listen-fire --contract-secrets <secrets file | env>
        listen-fire --contract-secrets-slot [--dir <project>]
@@ -325,7 +321,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   --contract-models-slot  serve the models module the project's models slot names, through listen-fire's client of it, on --listen; given a real key, it sends real requests to the vendor
   --contract-judge-slot  serve the judge module the project's judge slot names, through listen-fire's client of it, on --listen; its model calls go to the project's models role, which given a real key sends real requests to the vendor
   --contract-wake-slot  serve the wake module the project's wake slot names, through listen-fire's client of it, on --listen
-  --contract-models, --contract-judge, --contract-files  serve listen-fire's built-in models, judge or files module, on --listen (the slot conformance suites' bridges)
+  --contract-judge, --contract-files  serve listen-fire's built-in judge or files module, on --listen (the slot conformance suites' bridges)
   --contract-doors  serve the inbound doors over HTTP, their world arranged over stdin/stdout JSON-RPC (the inbound contract suite's bridge)
   --project-schema  project one adapter introspection (JSON on stdin) into its schema and notes (the projection's parity probe)
   --contract-secrets-slot  serve the secrets module the project's secrets slot names, through listen-fire's client of it, on --listen
@@ -380,7 +376,6 @@ struct Args {
     contract_movements_slot: bool,
     contract_ocr_slot: bool,
     doors_only: bool,
-    contract_models: bool,
     contract_judge: bool,
     contract_files: bool,
     listen: Option<String>,
@@ -435,7 +430,6 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         contract_movements_slot: false,
         contract_ocr_slot: false,
         doors_only: false,
-        contract_models: false,
         contract_judge: false,
         contract_files: false,
         listen: None,
@@ -499,7 +493,6 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--contract-movements-slot" => args.contract_movements_slot = true,
             "--contract-ocr-slot" => args.contract_ocr_slot = true,
             "--doors-only" => args.doors_only = true,
-            "--contract-models" => args.contract_models = true,
             "--contract-judge" => args.contract_judge = true,
             "--contract-files" => args.contract_files = true,
             "--listen" => args.listen = Some(value("--listen")?),
@@ -955,10 +948,10 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         contract_limiter::serve(limiter::of_project(&project, secrets::Secrets::open(&project, &env)?.credentials())?, listen()?).await?;
     } else if args.contract_models_slot {
         let (project, env) = project_env()?;
-        let Some(models) = remote_slots::models_module(&project, secrets::Secrets::open(&project, &env)?.credentials())? else {
-            return Err(format!("the project's models slot names the built in client ({}): serve it with --contract-models", project.core.models.written()));
+        let (Some(models), Some(module)) = (remote_slots::models_module(&project, secrets::Secrets::open(&project, &env)?.credentials())?, &project.core.models) else {
+            return Err(crate::llm_calls::MODELS_ROLE_EMPTY.to_owned());
         };
-        contract_models::serve(models, &project.core.models.written(), listen()?).await?;
+        contract_models::serve(models, &module.written(), listen()?).await?;
     } else if args.contract_judge_slot {
         let (project, env) = project_env()?;
         let secrets = secrets::Secrets::open(&project, &env)?;
@@ -967,16 +960,11 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         // serves the judge's asks from while it awaits the judge.
         remote_slots::install_models(&project, credentials)?;
         #[cfg(feature = "wasm")]
-        llm_calls::open_module_asks(credentials);
+        llm_calls::open_module_asks();
         let Some(judge) = remote_slots::judge_module(&project, credentials)? else {
             return Err(format!("the project's judge slot names the built in judge ({}): serve it with --contract-judge", project.core.judge.written()));
         };
         contract_judge::serve(judge, &project.core.judge.written(), listen()?).await?;
-    } else if args.contract_models {
-        #[cfg(feature = "anthropic")]
-        contract_slots::serve_models(listen()?).await?;
-        #[cfg(not(feature = "anthropic"))]
-        return Err("this listen-fire was built without the `anthropic` feature, so it has no built-in models module to serve".to_string());
     } else if args.contract_wake_slot {
         let (project, env) = project_env()?;
         let Some(module) = &project.core.wake else { return Err("the project's wake slot is empty: name a wake module in lf.yaml's `core: { wake: … }`".to_string()) };
@@ -1015,7 +1003,6 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         || args.contract_secrets_slot
         || args.contract_movements_slot
         || args.contract_ocr_slot
-        || args.contract_models
         || args.contract_judge
         || args.contract_files;
     if asked { Err(listener::NOT_BUILT.to_string()) } else { Ok(None) }

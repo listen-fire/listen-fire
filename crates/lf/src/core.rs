@@ -77,17 +77,16 @@ impl Slot {
     }
 
     /// The module a project gets when lf.yaml names none for the slot; None
-    /// for a slot that stays empty unless filled (the browser, the wake, OCR).
+    /// for a slot that stays empty unless filled (the models, the browser, the wake, OCR).
     pub fn default_module(self) -> Option<&'static CoreModule> {
         let name = match self {
-            Slot::Models => ANTHROPIC,
             Slot::Judge => JUDGE,
             Slot::Store => SQLITE_STORE,
             Slot::Files => LOCAL_FILES,
             Slot::Limiter => MEMORY_LIMITER,
             Slot::Secrets => FILE_SECRETS,
             Slot::Movements => FOLDER_MOVEMENTS,
-            Slot::Browser | Slot::Wake | Slot::Ocr => return None,
+            Slot::Models | Slot::Browser | Slot::Wake | Slot::Ocr => return None,
         };
         Some(builtin(self, name).expect("a slot's default is a built-in"))
     }
@@ -245,15 +244,9 @@ const fn built_in(name: &'static str, slot: Slot, settings: &'static [Setting]) 
     CoreModule { name: Cow::Borrowed(name), slot, settings: Cow::Borrowed(settings), fills: Fills::BuiltIn }
 }
 
-pub const ANTHROPIC: &str = "@builtin/anthropic";
 pub const JUDGE: &str = "@builtin/none";
 pub const SQLITE_STORE: &str = "@builtin/sqlite";
 pub const POSTGRES_STORE: &str = "@builtin/postgres";
-
-/// The key the Anthropic client's calls are counted under by the limiter:
-/// modules/anthropic/keyed_provider.ts counts under the same text, so the two
-/// clients share one count.
-pub const ANTHROPIC_LIMIT_KEY: &str = "@lf/anthropic";
 
 /// What a build without the `oauth` cargo feature says of a sign-in or a token
 /// refresh, so a light listen-fire refuses it by name.
@@ -269,15 +262,10 @@ pub const MEMORY_LIMITER: &str = "@builtin/memory";
 pub const FILE_SECRETS: &str = "@builtin/file";
 pub const FOLDER_MOVEMENTS: &str = "@builtin/folder";
 
-const ANTHROPIC_SETTINGS: &[Setting] = &[
-    setting("api_key", "your Anthropic API key", true, false),
-    setting("base_url", "another endpoint speaking the Messages API (empty: Anthropic's)", false, true),
-];
 const SQLITE_SETTINGS: &[Setting] = &[setting("path", "the state file, from the project folder (empty: .lf/state.db)", false, true)];
 const POSTGRES_SETTINGS: &[Setting] = &[setting("url", "the database URL (postgres://…; TLS is required unless the address ends ?sslmode=disable)", true, false)];
 
 pub const BUILTIN: &[CoreModule] = &[
-    built_in(ANTHROPIC, Slot::Models, ANTHROPIC_SETTINGS),
     // Declines every question today: an ambiguous match creates a new record.
     built_in(JUDGE, Slot::Judge, &[]),
     built_in(SQLITE_STORE, Slot::Store, SQLITE_SETTINGS),
@@ -344,7 +332,6 @@ pub struct Retired {
 }
 
 pub const RETIRED: &[Retired] = &[
-    Retired { old: "@lf/anthropic", slot: Slot::Models, name: ANTHROPIC },
     Retired { old: "@lf/judge", slot: Slot::Judge, name: JUDGE },
     Retired { old: "@lf/sqlite-store", slot: Slot::Store, name: SQLITE_STORE },
     Retired { old: "@lf/postgres-store", slot: Slot::Store, name: POSTGRES_STORE },
@@ -435,7 +422,8 @@ pub struct Choosing<'a> {
 /// The module filling each slot for one project.
 #[derive(Debug, Clone)]
 pub struct CoreChoice {
-    pub models: CoreModule,
+    /// None: a program that asks a model is refused before it runs (crate::models_role).
+    pub models: Option<CoreModule>,
     pub judge: CoreModule,
     pub store: CoreModule,
     pub files: CoreModule,
@@ -453,7 +441,7 @@ pub struct CoreChoice {
 impl Default for CoreChoice {
     fn default() -> Self {
         CoreChoice {
-            models: Slot::Models.default_module().expect("models has a default").clone(),
+            models: None,
             judge: Slot::Judge.default_module().expect("judge has a default").clone(),
             store: Slot::Store.default_module().expect("store has a default").clone(),
             files: Slot::Files.default_module().expect("files has a default").clone(),
@@ -506,7 +494,7 @@ impl CoreChoice {
                 (None, None) => return Err(format!("{at}: core.{slot_name}: {}", not_found(Missing { slot, value: module_name, installed_as: as_role.as_ref() }))),
             };
             match slot {
-                Slot::Models => choice.models = module,
+                Slot::Models => choice.models = Some(module),
                 Slot::Judge => choice.judge = module,
                 Slot::Store => choice.store = module,
                 Slot::Files => choice.files = module,
@@ -524,8 +512,8 @@ impl CoreChoice {
     /// Every module the project fills a role with.
     pub fn filled(&self) -> Vec<&CoreModule> {
         let CoreChoice { models, judge, store, files, limiter, browser, wake, ocr, secrets, movements } = self;
-        let mut filled = vec![models, judge, store, files, limiter, secrets, movements];
-        filled.extend([browser, wake, ocr].into_iter().flatten());
+        let mut filled = vec![judge, store, files, limiter, secrets, movements];
+        filled.extend([models, browser, wake, ocr].into_iter().flatten());
         filled
     }
 }
@@ -786,13 +774,11 @@ mod tests {
     }
 
     #[test]
-    fn every_slot_has_a_built_in_default() {
+    fn every_slot_but_the_empty_ones_has_a_built_in_default() {
         let choice = CoreChoice::of(&BTreeMap::new(), choosing(&[], &[])).unwrap();
-        assert_eq!([choice.models.written(), choice.store.written(), choice.secrets.written()], ["models=@builtin/anthropic", "store=@builtin/sqlite", "secrets=@builtin/file"]);
-        assert_eq!(
-            [choice.models.name, choice.judge.name, choice.store.name, choice.files.name, choice.limiter.name],
-            [ANTHROPIC, JUDGE, SQLITE_STORE, LOCAL_FILES, MEMORY_LIMITER]
-        );
+        assert_eq!([choice.store.written(), choice.secrets.written()], ["store=@builtin/sqlite", "secrets=@builtin/file"]);
+        assert_eq!([choice.judge.name, choice.store.name, choice.files.name, choice.limiter.name], [JUDGE, SQLITE_STORE, LOCAL_FILES, MEMORY_LIMITER]);
+        assert_eq!(choice.models, None, "nothing fills the models role unless lf.yaml names a module");
         assert_eq!(choice.secrets.name, FILE_SECRETS, "credentials are kept in the secrets file unless lf.yaml names a module");
         assert_eq!(choice.movements.name, FOLDER_MOVEMENTS, "movement files are read from the movements folder unless lf.yaml names a module");
     }
@@ -803,7 +789,6 @@ mod tests {
         assert_eq!(
             written,
             [
-                "models=@builtin/anthropic",
                 "judge=@builtin/none",
                 "store=@builtin/sqlite",
                 "store=@builtin/postgres",
@@ -826,7 +811,6 @@ mod tests {
         assert_eq!(
             pairs,
             [
-                ("@lf/anthropic", "models=@builtin/anthropic".to_string()),
                 ("@lf/judge", "judge=@builtin/none".to_string()),
                 ("@lf/sqlite-store", "store=@builtin/sqlite".to_string()),
                 ("@lf/postgres-store", "store=@builtin/postgres".to_string()),
@@ -886,9 +870,9 @@ mod tests {
             CoreChoice::of(&named(&[("store", "@lf/postgres-store")]), choosing(&[], &[])).unwrap_err(),
             "lf.yaml: core.store: \"@lf/postgres-store\" was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: write core: { store: \"@builtin/postgres\" }. (BUILTIN_NAME_RETIRED)"
         );
-        let refused = CoreChoice::of(&named(&[("judge", "@lf/anthropic")]), choosing(&[], &[])).unwrap_err();
-        assert!(refused.contains("It is now models=@builtin/anthropic"), "{refused}");
-        assert!(refused.starts_with("lf.yaml: core.judge: \"@lf/anthropic\""), "{refused}");
+        let refused = CoreChoice::of(&named(&[("judge", "@lf/sqlite-store")]), choosing(&[], &[])).unwrap_err();
+        assert!(refused.contains("It is now store=@builtin/sqlite"), "{refused}");
+        assert!(refused.starts_with("lf.yaml: core.judge: \"@lf/sqlite-store\""), "{refused}");
     }
 
     #[test]
@@ -900,8 +884,8 @@ mod tests {
             "lf.yaml: core.limiter: \"@builtin/postgres\" is not a built in limiter part (the built in limiter parts: @builtin/memory); @builtin/postgres is the built in store part: store=@builtin/postgres"
         );
         assert_eq!(CoreChoice::of(&named(&[("store", POSTGRES_STORE)]), choosing(&[], &[])).unwrap().store.name, POSTGRES_STORE);
-        assert!(CoreChoice::of(&named(&[("store", ANTHROPIC)]), choosing(&[], &[])).unwrap_err().contains("the built in store parts: @builtin/sqlite, @builtin/postgres"));
-        assert!(CoreChoice::of(&named(&[("vision", ANTHROPIC)]), choosing(&[], &[])).unwrap_err().contains("not a core slot"));
+        assert!(CoreChoice::of(&named(&[("store", LOCAL_FILES)]), choosing(&[], &[])).unwrap_err().contains("the built in store parts: @builtin/sqlite, @builtin/postgres"));
+        assert!(CoreChoice::of(&named(&[("vision", LOCAL_FILES)]), choosing(&[], &[])).unwrap_err().contains("not a core slot"));
     }
 
     #[test]
@@ -947,7 +931,7 @@ mod tests {
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["store=@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "a module of another role is not found: {refused}");
         let found = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &locked(&["models=@lf/anthropic"]))).unwrap();
-        assert!(matches!(&found.models.fills, Fills::Installed(role) if role.module == parsed("models=@lf/anthropic")), "a module installed under an old name's role is the module, not the retired part");
+        assert!(matches!(found.models.as_ref().map(|m| &m.fills), Some(Fills::Installed(role)) if role.module == parsed("models=@lf/anthropic")), "the installed module fills the role");
     }
 
     #[test]
@@ -955,7 +939,7 @@ mod tests {
         let refused = CoreChoice::of(&named(&[("models", "acme_llm")]), choosing(&[], &[])).unwrap_err();
         assert_eq!(
             refused,
-            "lf.yaml: core.models: \"acme_llm\" is not built in (the built in models parts: @builtin/anthropic), and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: acme_llm`"
+            "lf.yaml: core.models: \"acme_llm\" is not built in (the built in models parts: none), and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: acme_llm`"
         );
     }
 
@@ -1052,7 +1036,7 @@ mod tests {
         let project_modules = [process_module("acme_store", Slot::Store), process_module("acme_llm", Slot::Models), process_module("acme_limits", Slot::Limiter), process_module("acme_files", Slot::Files)];
         let choice = CoreChoice::of(&named(&[("store", "acme_store"), ("limiter", "acme_limits"), ("models", "acme_llm"), ("files", "acme_files")]), choosing(&project_modules, &[])).unwrap();
         assert_eq!(choice.store, project_modules[0]);
-        assert_eq!(choice.models, project_modules[1]);
+        assert_eq!(choice.models.as_ref(), Some(&project_modules[1]));
         assert_eq!(choice.limiter, project_modules[2]);
         assert_eq!(choice.files, project_modules[3]);
         assert!(CoreChoice::of(&named(&[("models", "acme_store")]), choosing(&project_modules, &[])).unwrap_err().contains("fills the store slot"));
@@ -1091,20 +1075,17 @@ mod tests {
             settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)),
             Err("the secrets entry \"postgres_store\" names @lf/postgres-store, the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: change the entry's module: to store=@builtin/postgres (in the environment, LF_SECRET__POSTGRES_STORE__MODULE=store=@builtin/postgres). (BUILTIN_NAME_RETIRED)".to_string())
         );
-        let credentials = vec![entry("anthropic", "@lf/anthropic", Binding::Legacy, &[("api_key", "k")])];
-        let refused = settings_of(&credentials, part(Slot::Models, ANTHROPIC)).unwrap_err();
-        assert!(refused.contains("change the entry's external: to models=@builtin/anthropic (in the environment, LF_SECRET__ANTHROPIC__EXTERNAL=models=@builtin/anthropic)"), "{refused}");
         assert_eq!(settings_of(&credentials, part(Slot::Store, SQLITE_STORE)), Ok(BTreeMap::new()), "only the part the old name was is refused");
     }
 
     #[test]
     fn an_adapters_credential_under_an_old_name_is_not_read_as_a_built_in_part() {
         let credentials = vec![
-            entry("alice", "@lf/anthropic", Binding::Credential("api".into()), &[("api_key", "alice-key")]),
-            entry("models_anthropic", "models=@builtin/anthropic", Binding::Install, &[("api_key", "install-key")]),
+            entry("alice", "@lf/postgres-store", Binding::Credential("api".into()), &[("url", "alice-url")]),
+            entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", "install-url")]),
         ];
-        assert_eq!(settings_of(&credentials, part(Slot::Models, ANTHROPIC)), Ok(named(&[("api_key", "install-key")])));
-        assert_eq!(settings_of(&credentials[..1], part(Slot::Models, ANTHROPIC)), Ok(BTreeMap::new()), "a user credential is no install, so it is neither read nor refused");
+        assert_eq!(settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)), Ok(named(&[("url", "install-url")])));
+        assert_eq!(settings_of(&credentials[..1], part(Slot::Store, POSTGRES_STORE)), Ok(BTreeMap::new()), "a user credential is no install, so it is neither read nor refused");
     }
 
     #[test]

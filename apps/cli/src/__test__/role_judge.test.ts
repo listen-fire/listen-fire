@@ -1,9 +1,8 @@
 // An installed module that fills the judge role, through the real binary: judge=@lf/model
 // (role-modules/judge-model, built before the tests and never by them) added from a fake registry and
 // named by lf.yaml's `core: { judge: "@lf/model" }`. A run's fuzzy write finds two candidates; the
-// judge asks the models role through listen-fire, which sends one request to a fake Messages API on
-// loopback; the judge picks one. Twice: with the built in models client, and with the installed models
-// module models=@lf/anthropic. Each run goes through `run --event`, the one shot path, where the thread
+// judge asks the models role, filled by the installed module models=@lf/anthropic, through listen-fire,
+// which sends one request to a fake Messages API on loopback; the judge picks one. Each run goes through `run --event`, the one shot path, where the thread
 // that awaits the judge is the one that answers the judge's model call. No request reaches a vendor.
 
 import assert from 'node:assert/strict';
@@ -148,7 +147,10 @@ function everythingKept(dir: string): string {
 async function judgedOnce(at: RoleModuleProject, fake: { received: Received[] }): Promise<void> {
   const run = await at.run('run', '--event', 'events/company_created.json', '--json');
   assert.equal(run.code, 0, run.out);
-  const runId = z.object({ runs: z.array(z.object({ runId: z.string() })).length(1) }).parse(JSON.parse(run.out)).runs[0]?.runId;
+  // The judge module's log lines share the output with the run's JSON, one line each.
+  const answer = run.out.split('\n').find((line) => line.startsWith('{"ok"'));
+  assert.ok(answer !== undefined, run.out);
+  const runId = z.object({ runs: z.array(z.object({ runId: z.string() })).length(1) }).parse(JSON.parse(answer)).runs[0]?.runId;
   assert.ok(runId !== undefined, run.out);
   assert.equal(fake.received.length, 1, `one request for the judge's one call\n${run.out}`);
   const sent = JSON.stringify(fake.received[0]?.body);
@@ -170,12 +172,17 @@ async function judgedOnce(at: RoleModuleProject, fake: { received: Received[] })
   assert.ok(!everythingKept(at.dir).includes(KEY), 'the key is in no run record or log, only its secrets entry');
 }
 
-test('an installed judge asks the built in models client once through listen-fire; the run is charged that call once', async () => {
-  const fake = await fakeMessagesApi();
+// The judge declares that it asks the models role, so a project whose programs ask no model asks one
+// through it: with nothing in the models role, `check` and the start of `run` refuse.
+test('an installed judge that asks the models role, with nothing in that role, is refused by check and before any run', async () => {
   const at = await judgedProject([]);
-  const connected = await at.run('connect', 'models=@builtin/anthropic', '--yes', '--setting', `api_key=${KEY}`, '--setting', `base_url=${fake.url}`);
-  assert.equal(connected.code, 0, connected.out);
-  await judgedOnce(at, fake);
+  const empty = /lf\.yaml: the judge module judge=@lf\/model asks a model, and nothing fills the models role: listen-fire add models=@lf\/anthropic, then listen-fire connect models=@lf\/anthropic, and write core: \{ models: "@lf\/anthropic" \} \(MODELS_ROLE_EMPTY\)/;
+  const checked = await at.run('check');
+  assert.equal(checked.code, 1, checked.out);
+  assert.match(checked.out, empty);
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, empty);
 });
 
 test('an installed judge asks the installed models module once through listen-fire; the run is charged that call once', async () => {
