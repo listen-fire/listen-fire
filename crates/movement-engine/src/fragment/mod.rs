@@ -368,6 +368,8 @@ fn declares_wrapper(statement: &Statement) -> bool {
 #[cfg(test)]
 mod check_tests;
 #[cfg(test)]
+mod fire_tests;
+#[cfg(test)]
 mod fixture;
 #[cfg(test)]
 mod record_tests;

@@ -88,6 +88,7 @@ pub struct Hosts<'h> {
     modules: Option<&'h mut dyn Modules>,
     secrets: Option<&'h mut dyn Secrets>,
     clock: Option<&'h mut dyn Clock>,
+    runs: Option<&'h mut dyn Runs>,
     trace: Option<&'h mut dyn Trace>,
 }
 
@@ -128,6 +129,14 @@ impl<'h> Hosts<'h> {
         self.clock = Some(clock);
         self
     }
+    /// Without one, a `fire` fails its run: nothing here starts another.
+    pub fn runs(mut self, runs: &'h mut dyn Runs) -> Self {
+        self.runs = Some(runs);
+        self
+    }
+    pub(crate) fn has_runs(&self) -> bool {
+        self.runs.is_some()
+    }
     pub fn trace(mut self, trace: &'h mut dyn Trace) -> Self {
         self.trace = Some(trace);
         self
@@ -145,6 +154,9 @@ impl<'h> Hosts<'h> {
         }
         if self.modules.is_some() {
             serves.push("llm.transforms.invoke");
+        }
+        if self.runs.is_some() {
+            serves.push("runs.fire");
         }
         if self.store.as_deref().is_some_and(Store::keeps_parks) {
             serves.extend([
@@ -1037,6 +1049,31 @@ mod tests {
             assert!(matches!(found[0].judge(&hit(twin, false), at_zero), ListenVerdict::Undecided { .. }), "{twin}, unscoped");
         }
         assert_eq!(found[0].judge(&hit("sword-cursed", true), at_zero), ListenVerdict::Fires, "the host listed the cursed sword and kept the hit to it");
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        asked: Vec<FireRequest>,
+    }
+    impl Runs for Recorder {
+        fn fire(&mut self, fire: FireRequest) -> HostFuture<FireAnswer> {
+            self.asked.push(fire);
+            ready(Ok(FireAnswer::Started("run_1".into())))
+        }
+    }
+
+    #[test]
+    fn hosts_with_a_runs_hook_serve_a_fire() {
+        let source = "import { email } from adapters\ninbox = connect email\nfunction g(msg: <inbox-[:message]->>) {\n  return msg.`subject`\n}\nfunction m(msg: <inbox-[:message]->>) {\n  fire g(msg)\n}\nlisten to inbox-[:message]-> fire m\n";
+        let input = RunInput { source: source.into(), ..input() };
+        let mut hook = Recorder::default();
+        let mut inbox = Inbox;
+        let outcome = block_on(run(&mut Hosts::new().adapters(&mut inbox).runs(&mut hook), &input)).unwrap();
+        assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        assert_eq!((hook.asked[0].function.as_str(), hook.asked[0].file.as_deref(), hook.asked[0].imported), ("g", None, false));
+        assert_eq!(hook.asked[0].args.len(), 1);
+        assert!(Hosts::new().serves().iter().all(|path| *path != "runs.fire"), "a host without the hook serves no fire");
+        assert!(Hosts::new().runs(&mut hook).serves().contains(&"runs.fire"));
     }
 
     /// A host with no store cannot park: the run fails naming what it

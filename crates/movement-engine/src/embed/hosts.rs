@@ -490,6 +490,49 @@ pub trait Clock {
     fn mint_ids(&mut self, count: usize) -> HostFuture<Vec<String>>;
 }
 
+// ── runs ──
+
+/// A fire's request: the function to start and what to start it with, as
+/// the engine writes them (docs/contracts/host-families.md, `runs.fire`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FireRequest {
+    /// The file that declares the function, as an import names it; None is
+    /// the asking run's own root program.
+    pub file: Option<String>,
+    pub function: String,
+    /// Reached through an import, so only an exported function may be started.
+    pub imported: bool,
+    /// One saved descriptor per parameter, to hand back untouched as the new
+    /// run's `RunInput::args`.
+    pub args: Vec<serde_json::Value>,
+    /// The same each time the same statement fires in the same place.
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FireAnswer {
+    /// The id of the run it started.
+    Started(String),
+    Refused { refusal: FireRefusalKind, message: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FireRefusalKind {
+    /// The run has started as many runs as the host lets one start.
+    Cap,
+    /// The function is not there to start: gone, or no longer exported.
+    Missing,
+    /// The arguments do not fit the function as its file reads now.
+    Misfit,
+}
+
+/// The runs slot: the host starts the run a `fire` asks for. Without one, a
+/// `fire` fails its run naming that this host starts none.
+pub trait Runs {
+    /// Start a run of `fire.function`; the asking run does not wait for it.
+    fn fire(&mut self, fire: FireRequest) -> HostFuture<FireAnswer>;
+}
+
 // ── trace ──
 
 #[derive(Debug, Clone, PartialEq)]

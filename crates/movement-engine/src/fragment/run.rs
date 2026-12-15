@@ -11,7 +11,7 @@ use super::wrapper::{self, WRAPPER};
 use super::{FragmentCheck, FragmentEffects, FragmentLimits, FragmentRefusal, FragmentResult, FragmentReturn, FragmentRun, FragmentRunInput, PieceKind, check_fragment, values};
 
 pub(crate) async fn run(hosts: &mut Hosts<'_>, input: &FragmentRunInput<'_>) -> FragmentRun {
-    let run_input = match prepare(input) {
+    let run_input = match prepare(input, hosts.has_runs()) {
         Ok(run_input) => run_input,
         Err(refusal) => return FragmentRun::Refused(refusal),
     };
@@ -36,7 +36,7 @@ pub(crate) async fn run(hosts: &mut Hosts<'_>, input: &FragmentRunInput<'_>) -> 
 }
 
 /// The run's input, or the first refusal, in the order a caller can act on them.
-fn prepare(input: &FragmentRunInput<'_>) -> Result<RunInput, FragmentRefusal> {
+fn prepare(input: &FragmentRunInput<'_>, has_runs: bool) -> Result<RunInput, FragmentRefusal> {
     let piece = &input.piece;
     match piece.kind {
         PieceKind::Expression | PieceKind::Block => {}
@@ -46,7 +46,7 @@ fn prepare(input: &FragmentRunInput<'_>) -> Result<RunInput, FragmentRefusal> {
     if effects.suspends {
         return Err(FragmentRefusal::Suspends);
     }
-    if effects.fires {
+    if effects.fires && !has_runs {
         return Err(FragmentRefusal::FiresWithoutHook);
     }
     let wrapped = wrapper::wrap(piece, input.scope);

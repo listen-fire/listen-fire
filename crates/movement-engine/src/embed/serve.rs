@@ -380,6 +380,29 @@ impl Session {
                     None => json!({}),
                 }))
             }),
+            "runs.fire" => {
+                let runs = hosts.runs.as_deref_mut().ok_or_else(|| unserved_failure(label))?;
+                let answer = runs.fire(FireRequest {
+                    file: args.get("file").and_then(Json::as_str).map(str::to_string),
+                    function: text(args, "function", label)?.to_string(),
+                    imported: args.get("imported") == Some(&json!(true)),
+                    args: args.get("args").and_then(Json::as_array).cloned().ok_or_else(|| HostFailure::new(format!("{label}: args are a list")))?,
+                    key: text(args, "key", label)?.to_string(),
+                });
+                then(answer, |answer| {
+                    Ok(Some(match answer {
+                        FireAnswer::Started(run) => json!({ "run": run }),
+                        FireAnswer::Refused { refusal, message } => {
+                            let refused = match refusal {
+                                FireRefusalKind::Cap => "cap",
+                                FireRefusalKind::Missing => "missing",
+                                FireRefusalKind::Misfit => "misfit",
+                            };
+                            json!({ "refused": refused, "message": message })
+                        }
+                    }))
+                })
+            }
             other => return Err(unserved_failure(other)),
         })
     }
