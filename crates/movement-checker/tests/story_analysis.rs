@@ -93,7 +93,8 @@ fn the_analysis_is_versioned_and_its_diagnostics_are_the_check_s() {
     }
 }
 
-/// One check answers both: what `analyze` settles and what `analyze_story` records.
+/// One check answers both: what `analyze` settles and what `analyze_story`
+/// records, with every top level function typed as a value.
 #[test]
 fn analyze_with_story_answers_what_analyze_and_analyze_story_do() {
     let catalog = CatalogSnapshot::load(CATALOG).unwrap();
@@ -102,7 +103,9 @@ fn analyze_with_story_answers_what_analyze_and_analyze_story_do() {
         let (both, story) = analyze_with_story(&program, &catalog, options());
         let alone = analyze(&program, &catalog, options());
         assert_eq!(both.diagnostics, alone.diagnostics, "{name}");
-        assert_eq!(both.function_values.len(), alone.function_values.len(), "{name}");
+        assert!(alone.function_values.keys().all(|id| both.function_values.contains_key(id)), "{name}");
+        let functions = program.statements.iter().filter(|s| matches!(s, movement_parser::ast::Statement::Movement(_))).count();
+        assert_eq!(both.function_values.len(), functions, "{name}: every top level function is typed");
         assert_eq!(story.to_json(), movement_checker::story::analyze_story(&program, &catalog, options()).to_json(), "{name}");
     }
 }
