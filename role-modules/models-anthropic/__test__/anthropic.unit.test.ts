@@ -187,6 +187,15 @@ test('an error event in the stream is retried when the provider is overloaded, a
   expect(refusing.seen.length).toBe(1);
 });
 
+test('a 401 or 403 that arrives as an error event inside the stream gives the text a 401 or 403 status gives', async () => {
+  const event = (kind: string) => `event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\nevent: error\ndata: {"type":"error","error":{"type":"${kind}","message":"invalid x-api-key sk-ant-echoed"}}\n\n`;
+  for (const [kind, status] of [['authentication_error', 401], ['permission_error', 403]] as const) {
+    const refusing = await fake([{ stream: event(kind) }]);
+    expect(await failure(chatDetailed(options(), transportTo(refusing.url)))).toBe(`the Anthropic API answered ${status} to the api_key setting: check that it is a current Anthropic API key that may use this model`);
+    expect(refusing.seen.length).toBe(1);
+  }
+});
+
 test('a stream that ends before its stop reason is a connection error: retried, then failed with a fixed text', async () => {
   const whole = streamOf([['text', 'half a reply']], 'end_turn', { input: 1, output: 1 });
   const cut: Scripted = { stream: whole.slice(0, whole.indexOf('event: message_delta')) };

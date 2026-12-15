@@ -235,6 +235,15 @@ describe('the reply is read as the provider reads it', () => {
     expect(reply.usage).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
   });
 
+  test('a reply with no answer and no usage is the retried "no answer" failure, not an empty reply', async () => {
+    const empty: Scripted = { stream: streamOf({ text: '', usage: null }) };
+    const api = await fake([empty, ok()]);
+    expect((await chatDetailed(options(), transportTo(api.url))).text).toBe('ok');
+    expect(api.seen.length).toBe(2);
+    const always = await fake([empty]);
+    expect(await failure(chatDetailed(options(), transportTo(always.url)))).toBe('the model stream carried no answer and no usage');
+  });
+
   test('a reply holding a function call is a tool use whatever it finished on, as the provider takes it', async () => {
     for (const finish of ['STOP', 'MAX_TOKENS', null]) {
       const stream = streamOf({ calls: [{ name: 'answer', args: { greeting: 'hello' } }], finish });

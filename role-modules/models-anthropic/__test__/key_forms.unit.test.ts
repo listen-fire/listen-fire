@@ -127,6 +127,12 @@ test('an answer that succeeds carries no run of the key in its cost or usage', a
 describe('withoutKey', () => {
   const key = 'sk-ant-api03-Zq8vK2mXe7LpR4nT9wYb';
 
+  test('cuts a vendor message past 2,000 characters before it looks for the key, and says it was cut', () => {
+    const long = `${'x'.repeat(3_000_000)}${key}`;
+    const kept = withoutKey(long, key);
+    expect(kept).toBe(`${'x'.repeat(2_000)}… (cut at 2,000 characters)`);
+  });
+
   test('removes the whole key, its masked form, and its first half', () => {
     for (const [, echo] of FORMS) expect(withoutKey(`saw ${echo} here`, key)).not.toContain(echo.slice(0, 6));
     expect(withoutKey(`saw ${key} here`, key)).toBe('saw [the api_key setting] here');

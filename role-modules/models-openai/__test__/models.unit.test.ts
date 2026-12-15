@@ -113,7 +113,9 @@ describe('the install\'s settings', () => {
 
   test('a call with no key is refused before any request', async () => {
     const api = await fake([ok()]);
-    expect(await ask(reachingTo(api.url), 'models.call', call, {})).toMatchObject({ ok: false, error: { code: 'bad_setting' } });
+    expect(await ask(reachingTo(api.url), 'models.call', call, {})).toMatchObject({ ok: false, error: { code: 'missing_setting' } });
+    expect(await ask(reachingTo(api.url), 'models.call', call, { api_key: '' })).toMatchObject({ ok: false, error: { code: 'missing_setting' } });
+    expect(await ask(reachingTo(api.url), 'models.call', call, { api_key: 7 })).toMatchObject({ ok: false, error: { code: 'bad_setting' } });
     expect(api.seen.length).toBe(0);
   });
 
@@ -253,6 +255,20 @@ describe('a model that takes no reasoning effort (a map line sends a Claude name
     expect(next).toMatchObject({ effortSteppedDown: { from: 'medium', to: 'none' } });
     await call_({ ...call, effort: 'low' }, { api_key: 'test-key', model_map: JSON.stringify({ 'claude-sonnet-5': 'openai/gpt-5' }) });
     expect(sent(api, 3).reasoning_effort).toBe('low');
+  });
+
+  test('is remembered for the base address that refused it: another install of the same model at another address still sends its effort', async () => {
+    const refusing = await fake([refusal, ok()]);
+    const taking = await fake([ok()]);
+    let reached = refusing.url;
+    const answer = modelsAnswer(() => reachingTo(reached));
+    const call_ = async (params: Record<string, unknown>) =>
+      ModelsCallAnswer.parse(resultOf((await answerSlotRequest(MANIFEST, answer, { protocolVersion: PROTOCOL_VERSION, method: 'models.call', params, settings })).body));
+    await call_({ ...call, effort: 'high' });
+    reached = taking.url;
+    const other = await call_({ ...call, effort: 'high' });
+    expect(sent(taking, 0).reasoning_effort).toBe('high');
+    expect(other).not.toHaveProperty('effortSteppedDown');
   });
 
   test('a call that asked for no effort has nothing to say about one', async () => {

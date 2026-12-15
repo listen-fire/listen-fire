@@ -286,6 +286,9 @@ function messageOfStream(body: string): Read {
       case 'error': {
         const error = field(value, 'error');
         const kind = text(field(error, 'type')) ?? '';
+        // The vendor's types for a 401 and a 403: the same text as that status, with nothing of its message.
+        const refusedKey = kind === 'authentication_error' ? 401 : kind === 'permission_error' ? 403 : undefined;
+        if (refusedKey !== undefined) return { ok: false, error: { kind: 'stream', message: authRefusal(refusedKey), retryable: false } };
         const words = text(field(error, 'message')) ?? `the model stream reported an error${kind === '' ? '' : ` of type ${kind}`}`;
         return { ok: false, error: { kind: 'stream', message: words, retryable: kind === 'overloaded_error' || kind === 'api_error' } };
       }
@@ -300,13 +303,17 @@ function messageOfStream(body: string): Read {
   return { ok: true, message };
 }
 
+function authRefusal(status: 401 | 403): string {
+  return `the Anthropic API answered ${status} to the api_key setting: check that it is a current Anthropic API key that may use this model`;
+}
+
 /** A failed status as the SDK's `APIError` words it: the status, then the
  *  message the body carries. The body itself is never shown: a proxy's or a
  *  fake's may repeat the request's headers. A 401 or 403 is a text of the
  *  module's own, with nothing from the body: that answer is the one that
  *  repeats a key. */
 function httpErrorMessage(status: number, body: string): string {
-  if (status === 401 || status === 403) return `the Anthropic API answered ${status} to the api_key setting: check that it is a current Anthropic API key that may use this model`;
+  if (status === 401 || status === 403) return authRefusal(status);
   const trimmed = body.trim();
   if (trimmed === '') return `${status} status code (no body)`;
   const json = parsed(trimmed);
@@ -434,13 +441,20 @@ const KEY_MARK = '[the api_key setting]';
 /** The shortest run of the key that is taken out wherever it appears. */
 const KEY_RUN = 6;
 
+/** The most of a message shown, and what ends one that was cut there. */
+const MOST_SHOWN = 2_000;
+const CUT_MARK = '… (cut at 2,000 characters)';
+
 /** `words` with every run of 6 or more characters that also appears in the key
  *  taken out (each stretch of such runs becomes one mark). That covers the key
  *  whole, a masked copy that keeps its first characters, and a piece of it. A
  *  key shorter than 6 characters is taken out only where it appears whole. */
-export function withoutKey(words: string, apiKey: string): string {
-  if (apiKey === '') return words;
-  if (apiKey.length < KEY_RUN) return words.split(apiKey).join(KEY_MARK);
+export function withoutKey(whole: string, apiKey: string): string {
+  // A vendor's body may run to megabytes; no message needs more than this, and nothing past it is scanned.
+  const words = whole.length > MOST_SHOWN ? whole.slice(0, MOST_SHOWN) : whole;
+  const ending = words === whole ? '' : CUT_MARK;
+  if (apiKey === '') return `${words}${ending}`;
+  if (apiKey.length < KEY_RUN) return `${words.split(apiKey).join(KEY_MARK)}${ending}`;
   const runs = new Set<string>();
   for (let at = 0; at + KEY_RUN <= apiKey.length; at += 1) runs.add(apiKey.slice(at, at + KEY_RUN));
   const taken = new Array<boolean>(words.length).fill(false);
@@ -452,7 +466,7 @@ export function withoutKey(words: string, apiKey: string): string {
     if (!taken[at]) kept += words[at];
     else if (at === 0 || !taken[at - 1]) kept += KEY_MARK;
   }
-  return kept;
+  return `${kept}${ending}`;
 }
 
 /** A failure of the call, its text with the key's runs taken out. */

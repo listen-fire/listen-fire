@@ -230,9 +230,10 @@ export async function callModel(request: ModelsCallRequestShape, context: CallCo
 
 function apiKeyOf(settings: Record<string, unknown>): string {
   const key = settings.api_key;
-  if (typeof key !== 'string' || key === '') {
-    throw new SlotRefusal('bad_setting', 'a model call needs the api_key setting, a Gemini API key: the Google Cloud mode (a service account) comes in a later release, and an API key is needed today');
+  if (key === undefined || key === null || key === '') {
+    throw new SlotRefusal('missing_setting', 'a model call needs the api_key setting, a Gemini API key: the Google Cloud mode (a service account) comes in a later release, and an API key is needed today');
   }
+  if (typeof key !== 'string') throw new SlotRefusal('bad_setting', 'the api_key setting is not a text');
   return key;
 }
 

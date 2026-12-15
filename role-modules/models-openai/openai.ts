@@ -272,6 +272,8 @@ function turnOfStream(body: string): Read {
     const error = field(json.value, 'error');
     if (error !== undefined && error !== null) {
       const kind = text(field(error, 'type')) ?? '';
+      const refusedKey = refusedKeyOf(error);
+      if (refusedKey !== undefined) return { ok: false, error: { kind: 'stream', message: authRefusal(refusedKey), retryable: false } };
       const words = text(field(error, 'message')) ?? `the model stream reported an error${kind === '' ? '' : ` of type ${kind}`}`;
       return { ok: false, error: { kind: 'stream', message: words, retryable: kind === 'server_error' } };
     }
@@ -281,13 +283,26 @@ function turnOfStream(body: string): Read {
   return { ok: true, turn };
 }
 
+function authRefusal(status: 401 | 403): string {
+  return `the OpenAI API answered ${status} to the api_key setting: check that it is a current OpenAI API key that may use this model`;
+}
+
+/** The status an error inside a stream stands for when it refuses the key: OpenAI's code for a bad
+ *  key, or the status a compatible vendor or proxy puts in `code`. */
+function refusedKeyOf(error: unknown): 401 | 403 | undefined {
+  const code = field(error, 'code');
+  if (code === 'invalid_api_key' || code === 401) return 401;
+  if (code === 403) return 403;
+  return undefined;
+}
+
 /** A failed status as the SDK's `APIError` words it: the status, then the
  *  message the body carries. The body itself is never shown: a proxy's or a
  *  fake's may repeat the request's headers. A 401 or 403 is a text of the
  *  module's own, with nothing from the body: that answer is the one that
  *  repeats a key (partly masked). */
 function httpErrorMessage(status: number, body: string): string {
-  if (status === 401 || status === 403) return `the OpenAI API answered ${status} to the api_key setting: check that it is a current OpenAI API key that may use this model`;
+  if (status === 401 || status === 403) return authRefusal(status);
   const trimmed = body.trim();
   if (trimmed === '') return `${status} status code (no body)`;
   const json = parsed(trimmed);
@@ -418,13 +433,20 @@ const KEY_MARK = '[the api_key setting]';
 /** The shortest run of the key that is taken out wherever it appears. */
 const KEY_RUN = 6;
 
+/** The most of a message shown, and what ends one that was cut there. */
+const MOST_SHOWN = 2_000;
+const CUT_MARK = '… (cut at 2,000 characters)';
+
 /** `words` with every run of 6 or more characters that also appears in the key
  *  taken out (each stretch of such runs becomes one mark). That covers the key
  *  whole, a masked copy that keeps its first characters, and a piece of it. A
  *  key shorter than 6 characters is taken out only where it appears whole. */
-export function withoutKey(words: string, apiKey: string): string {
-  if (apiKey === '') return words;
-  if (apiKey.length < KEY_RUN) return words.split(apiKey).join(KEY_MARK);
+export function withoutKey(whole: string, apiKey: string): string {
+  // A vendor's body may run to megabytes; no message needs more than this, and nothing past it is scanned.
+  const words = whole.length > MOST_SHOWN ? whole.slice(0, MOST_SHOWN) : whole;
+  const ending = words === whole ? '' : CUT_MARK;
+  if (apiKey === '') return `${words}${ending}`;
+  if (apiKey.length < KEY_RUN) return `${words.split(apiKey).join(KEY_MARK)}${ending}`;
   const runs = new Set<string>();
   for (let at = 0; at + KEY_RUN <= apiKey.length; at += 1) runs.add(apiKey.slice(at, at + KEY_RUN));
   const taken = new Array<boolean>(words.length).fill(false);
@@ -436,7 +458,7 @@ export function withoutKey(words: string, apiKey: string): string {
     if (!taken[at]) kept += words[at];
     else if (at === 0 || !taken[at - 1]) kept += KEY_MARK;
   }
-  return kept;
+  return `${kept}${ending}`;
 }
 
 /** A failure of the call, its text with the key's runs taken out. */
@@ -454,13 +476,17 @@ interface Finished {
 /** A turn that carried a usable ending, or the retry that its absence is. */
 type Settled = { ok: true; finished: Finished } | { ok: false; error: RequestError };
 
+const NO_ANSWER = 'the model stream carried no answer and no usage';
+
 function settle(turn: Turn): Settled {
   if (turn.refusal !== '') return { ok: false, error: { kind: 'stream', message: `the model refused: ${turn.refusal}`, retryable: false } };
   if (!turn.started) return { ok: false, error: { kind: 'connection', message: 'stream ended without producing a chat completion', retryable: true } };
   if (turn.finish === undefined) return { ok: false, error: { kind: 'connection', message: STREAM_CUT, retryable: true } };
   const ending = endingOf(turn.finish, turn.calls.size > 0);
   if (typeof ending === 'object') return { ok: false, error: { kind: 'stream', message: ending.failed, retryable: false } };
-  // A reply with an answer and no counts was paid for: it keeps its answer and counts zero.
+  // A reply with an answer and no counts was paid for: it keeps its answer and counts zero. One
+  // with neither is no reply at all, and is asked again.
+  if (turn.usage === undefined && turn.text === '' && turn.calls.size === 0) return { ok: false, error: { kind: 'connection', message: NO_ANSWER, retryable: true } };
   return { ok: true, finished: { ending, usage: turn.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 } } };
 }
 

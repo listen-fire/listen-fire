@@ -245,6 +245,15 @@ describe('a turn the provider raises on is the call\'s failure', () => {
     expect([reply.text, reply.usage, api.seen.length]).toEqual(['the answer', { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }, 1]);
   });
 
+  test('a stream with no answer and no usage is the retried "no answer" failure, not an empty reply', async () => {
+    const empty: Scripted = { stream: streamOf({ text: '', finish: 'stop', usage: null }) };
+    const api = await fake([empty, ok()]);
+    expect((await chatDetailed(options(), transportTo(api.url))).text).toBe('ok');
+    expect(api.seen.length).toBe(2);
+    const always = await fake([empty]);
+    expect(await failure(chatDetailed(options(), transportTo(always.url)))).toBe('the model stream carried no answer and no usage');
+  });
+
   test('usage with only some of its counts keeps the counts it has', async () => {
     const stream = `data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7}}\n\ndata: [DONE]\n\n`;
     const api = await fake([{ stream }]);
@@ -350,6 +359,19 @@ test('an error event in the stream is retried when the vendor\'s server failed, 
   const refusing = await fake([{ stream: event('invalid_request_error') }]);
   expect(await failure(chatDetailed(options(), transportTo(refusing.url)))).toBe('stream invalid_request_error');
   expect(refusing.seen.length).toBe(1);
+});
+
+test('a 401 or 403 that arrives as an error event inside the stream gives the text a 401 or 403 status gives', async () => {
+  const events = [
+    [`data: {"error":{"type":"invalid_request_error","code":"invalid_api_key","message":"Incorrect API key provided: sk-proj-echoed"}}\n\n`, 401],
+    [`data: {"error":{"code":401,"message":"Unauthorized sk-proj-echoed"}}\n\n`, 401],
+    [`data: {"error":{"code":403,"message":"Forbidden sk-proj-echoed"}}\n\n`, 403],
+  ] as const;
+  for (const [stream, status] of events) {
+    const refusing = await fake([{ stream }]);
+    expect(await failure(chatDetailed(options(), transportTo(refusing.url)))).toBe(`the OpenAI API answered ${status} to the api_key setting: check that it is a current OpenAI API key that may use this model`);
+    expect(refusing.seen.length).toBe(1);
+  }
 });
 
 test('a stream cut in the second turn of a continued reply keeps the first turn and retries only the cut one', async () => {

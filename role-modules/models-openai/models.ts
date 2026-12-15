@@ -187,7 +187,7 @@ function userTextOf(request: ModelsCallRequestShape): string {
 /** Where a call reaches the vendor, less the key the call's settings give. */
 export type Reaching = Omit<Transport, 'apiKey'>;
 
-/** What a call is made with: the install's settings, where it reaches the vendor, and the wire models this loaded copy has learnt take no reasoning effort. */
+/** What a call is made with: the install's settings, where it reaches the vendor, and the wire models this loaded copy has learnt take no reasoning effort, each at the base address that refused it (`effortKey`). */
 export interface CallContext {
   settings: Record<string, unknown>;
   reaching: Reaching;
@@ -213,14 +213,15 @@ export async function callModel(request: ModelsCallRequestShape, context: CallCo
       answer = { text: JSON.stringify(reply.data), data: reply.data, usage: reply.usage };
     } else {
       const asked = request.effort !== undefined && readsEffort(registry) ? request.effort : undefined;
-      const sends = asked !== undefined && !takesNoEffort.has(model);
+      const remembered = effortKey({ baseUrl: reaching.baseUrl, model });
+      const sends = asked !== undefined && !takesNoEffort.has(remembered);
       const options: ChatOptions = {
         ...base,
         maxContinuations: request.maxContinuations ?? behaviour.maxChatContinuations,
         ...(sends ? { reasoningEffort: reasoningEffortOf(asked) } : {}),
       };
       const reply = await chatDetailed(options, transport);
-      if (reply.effortDropped === true) takesNoEffort.add(model);
+      if (reply.effortDropped === true) takesNoEffort.add(remembered);
       answer = {
         text: reply.text,
         usage: reply.usage,
@@ -248,9 +249,16 @@ export async function callModel(request: ModelsCallRequestShape, context: CallCo
   };
 }
 
+/** One loaded copy serves every install, and a proxy or a compatible vendor at one install's base
+ *  address may refuse an effort the vendor at another takes: what was refused is kept per address. */
+function effortKey(at: { baseUrl: string; model: string }): string {
+  return JSON.stringify([at.baseUrl, at.model]);
+}
+
 function apiKeyOf(settings: Record<string, unknown>): string {
   const key = settings.api_key;
-  if (typeof key !== 'string' || key === '') throw new SlotRefusal('bad_setting', 'a model call needs the api_key setting: the OpenAI API key');
+  if (key === undefined || key === null || key === '') throw new SlotRefusal('missing_setting', 'a model call needs the api_key setting: the OpenAI API key');
+  if (typeof key !== 'string') throw new SlotRefusal('bad_setting', 'the api_key setting is not a text');
   return key;
 }
 
