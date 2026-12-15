@@ -6,6 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { project } from './example';
 import { lf } from './interactive';
@@ -14,6 +16,8 @@ import { withModelsModule } from './models_module/project';
 import { withAnthropicModels } from './role_module';
 
 const EVENT = 'events/company_created.json';
+
+const lfIn = (at: { dir: string; env: Record<string, string> }, args: string[]) => lf(at.dir, args, { env: at.env }).done;
 
 test('lf.yaml naming a built in part by its old name is refused with the new one', async () => {
   const dir = project();
@@ -70,6 +74,90 @@ test('lf.yaml naming the models module @lf/anthropic before it is added is told 
   assert.ok(checked.out.includes('core.models: "@lf/anthropic" is not built in (the built in models parts: none), not installed as models=@lf/anthropic'), checked.out);
   assert.ok(checked.out.includes('To install it: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic'), checked.out);
   assert.ok(!checked.out.includes('BUILTIN_NAME_RETIRED'), checked.out);
+});
+
+test('lf.yaml naming the models part by its 0.18 built in name is told it is not built in', async () => {
+  const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  models: "@builtin/anthropic"\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.equal(checked.code, 1, checked.out);
+  assert.ok(checked.out.includes('core.models: "@builtin/anthropic" is not built in (the built in models parts: none)'), checked.out);
+});
+
+// A fake Anthropic Messages API that counts the requests it is sent.
+async function fakeAnthropic(): Promise<{ url: string; requests: () => number; close: () => void }> {
+  let requests = 0;
+  const reply = JSON.stringify({ record: { Line: { value: 'Welcome, Vireo Robotics', evidence: { item: 0, quote: 'Vireo Robotics' } } } });
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      requests += 1;
+      const events: Array<[string, object]> = [
+        ['message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } }],
+        ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+        ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: reply } }],
+        ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+        ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } }],
+        ['message_stop', { type: 'message_stop' }],
+      ];
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  const { port } = server.address() as AddressInfo;
+  return { url: `http://127.0.0.1:${port}`, requests: () => requests, close: () => server.close() };
+}
+
+test('the secrets entry of 0.17 is refused, and the module reaches Anthropic once its entry has the new name', async () => {
+  const fake = await fakeAnthropic();
+  try {
+    // A run takes its arrival even when it fails, so each run gets a project of its own.
+    const extracting = async (entry: string) => {
+      const at = await withAnthropicModels(project(), { connect: false });
+      writeFileSync(join(at.dir, 'movements/named.mvt'), EXTRACTING);
+      appendFileSync(join(at.dir, '.lf/secrets.yaml'), `\n${entry}`);
+      return at;
+    };
+    const old = await extracting(`anthropic:\n  external: "@lf/anthropic"\n  api_key: k\n  base_url: ${fake.url}\n`);
+    try {
+      const refused = await lfIn(old, ['run', '--event', EVENT]);
+      assert.ok(refused.out.includes(CLIENT_ENTRY_OF_0_17), refused.out);
+      assert.equal(fake.requests(), 0, 'nothing reached Anthropic');
+    } finally {
+      await old.close();
+    }
+
+    const renamed = await extracting(`models_anthropic:\n  module: models=@lf/anthropic\n  api_key: k\n  base_url_override: ${fake.url}\n`);
+    try {
+      const run = await lfIn(renamed, ['run', '--event', EVENT]);
+      assert.equal(run.code, 0, run.out);
+      assert.equal(fake.requests(), 1, run.out);
+    } finally {
+      await renamed.close();
+    }
+  } finally {
+    fake.close();
+  }
+});
+
+test('connect of the installed models module keeps its entry under models_anthropic and lists it as set up under its written form', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    const before = await at.run('connect');
+    assert.equal(before.code, 0, before.out);
+    assert.match(before.out, /^models=@lf\/anthropic .*not set up \(listen-fire connect models=@lf\/anthropic\)$/m);
+
+    const connected = await at.run('connect', 'models=@lf/anthropic', '--yes', '--setting', 'api_key=sk-test');
+    assert.equal(connected.code, 0, connected.out);
+    assert.match(readFileSync(join(at.dir, '.lf/secrets.yaml'), 'utf8'), /\nmodels_anthropic:\n(?: {2}.*\n)* {2}module: models=@lf\/anthropic\n/);
+
+    const after = await at.run('connect');
+    assert.match(after.out, /^models=@lf\/anthropic .*set up \(listen-fire connect models=@lf\/anthropic\)$/m);
+    assert.doesNotMatch(after.out, /^models=@lf\/anthropic .*not set up/m);
+  } finally {
+    await at.close();
+  }
 });
 
 test('the secrets entry of 0.17 for the Anthropic client is refused by check and before any run, naming the new entry and the commands', async () => {
