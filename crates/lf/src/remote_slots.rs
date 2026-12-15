@@ -318,6 +318,18 @@ pub async fn judged(question: &Js) -> Js {
 /// `asserted`, `candidates`, `recordType`, `constraints`, `languageVersion`),
 /// answered `{ index, judgeUnavailable?, cost }`.
 pub async fn arbitrate(client: &SlotClient, question: &Js) -> Js {
+    arbitrate_warning(Arbitrating { client, question, warn: &|line| eprintln!("{line}") }).await
+}
+
+/// One `judge.arbitrate`, and where the line goes when the host stops waiting for it.
+pub struct Arbitrating<'a> {
+    pub client: &'a SlotClient,
+    pub question: &'a Js,
+    pub warn: &'a dyn Fn(String),
+}
+
+pub async fn arbitrate_warning(arbitrating: Arbitrating<'_>) -> Js {
+    let Arbitrating { client, question, warn } = arbitrating;
     let mut params = Obj::new();
     for key in ["asserted", "candidates", "recordType", "constraints", "languageVersion"] {
         if let Some(value) = question.get(key) {
@@ -327,7 +339,7 @@ pub async fn arbitrate(client: &SlotClient, question: &Js) -> Js {
     let declined = |why: String| Js::from(obj! { "index" => Js::Null, "judgeUnavailable" => Js::str(why), "cost" => Js::Arr(Vec::new()) });
     match client.call_async_coded("judge.arbitrate", params).await.map_err(|error| {
         if error.code == crate::slot_client::UNANSWERED_CODE {
-            eprintln!("{}", judge_wait_ended(client));
+            warn(judge_wait_ended(client));
         }
         client.text("judge.arbitrate", error)
     }) {

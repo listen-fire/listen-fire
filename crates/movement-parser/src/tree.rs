@@ -571,6 +571,21 @@ pub fn member_reads(tree: &MExpr) -> Vec<(&MExpr, &Name, bool)> {
     found
 }
 
+/// Every call `tree` holds whose callee is a bare name, in source order: the name as written.
+pub fn named_calls(tree: &MExpr) -> Vec<&Name> {
+    fn visit<'a>(expr: &'a MExpr, found: &mut Vec<&'a Name>) {
+        if let MExpr::Call { callee, .. } = expr
+            && let MExpr::Name { name, .. } = callee.as_ref()
+        {
+            found.push(name);
+        }
+        shared::expr(expr, &mut |child| visit(child, found));
+    }
+    let mut found = Vec::new();
+    visit(tree, &mut found);
+    found
+}
+
 /// The longest chain a tree may hold: members, calls and indexes on one
 /// object, operands of one operator run, a path's hops, a call's arguments.
 /// Each link is a level of the tree (a hop is a level of its lowering), and

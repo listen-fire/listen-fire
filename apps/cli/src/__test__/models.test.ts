@@ -121,27 +121,39 @@ test('listen-fire run: an extraction calls Anthropic on the secrets key and its 
   }
 });
 
-test('listen-fire run: a model call with no provider key fails naming the secrets entry', async () => {
-  const dir = project();
-  writeFileSync(
-    join(dir, 'movements/named.mvt'),
-    [
-      'import { acme_crm } from adapters',
-      'import { acme } from credentials',
-      '',
-      'crm = connect acme_crm using acme',
-      '',
-      ...NODES,
-      'function name_it(company: <crm-[:Company]->>) {',
-      '  write crm-[:Company]-> { Name: extractOne([company.Name], Welcome)?.Line ?? "unnamed" }',
-      '}',
-      '',
-      'listen to crm-[:Company]-> fire name_it',
-      '',
-    ].join('\n'),
-  );
-  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
-  assert.match(run.out, /a model call needs a provider key/);
+// The models module is added and named, and its key was never given: `check` and the start of
+// `run` refuse, naming the role, the module, the setting and the one command that gives it.
+const NOT_CONNECTED = /the models role's module models=@lf\/anthropic has no value for its setting api_key \(Anthropic API key\): run listen-fire connect models=@lf\/anthropic \(ROLE_MODULE_NOT_READY\)/;
+
+test('listen-fire check and run: a program that asks a model of a models module added and not connected is refused before any run, naming the command', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    const { dir } = at;
+    writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+    const checked = await at.run('check');
+    assert.equal(checked.code, 1, checked.out);
+    assert.match(checked.out, NOT_CONNECTED);
+
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
+    assert.notEqual(run.code, 0, run.out);
+    assert.match(run.out, NOT_CONNECTED);
+    assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+  } finally {
+    await at.close();
+  }
+});
+
+test('listen-fire check and run: a program that asks no model is not refused for a models module added and not connected', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    const checked = await at.run('check');
+    assert.equal(checked.code, 0, checked.out);
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
+    assert.equal(run.code, 0, run.out);
+    assert.doesNotMatch(run.out, /ROLE_MODULE_NOT_READY/);
+  } finally {
+    await at.close();
+  }
 });
 
 // A call whose prompt alone, at the model's published input price, costs

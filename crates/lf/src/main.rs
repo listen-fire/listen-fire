@@ -192,6 +192,7 @@ mod module_argument;
 mod module_name;
 mod module_source;
 mod models;
+mod models_role;
 mod module_hosts;
 mod module_transport;
 mod movements_slot;

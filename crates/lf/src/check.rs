@@ -543,7 +543,12 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
     let secrets = Secrets::open(project, &env)?;
     let built_in = project.core.filled().into_iter().filter(|part| part.is_built_in());
     let mut refused: Vec<crate::installed::Refusal> = built_in.filter_map(|part| crate::core::retired_entry(secrets.credentials(), part)).collect();
+    // The models role is asked only by a program that asks a model, so only then is its module held to being ready.
+    let asks_a_model = crate::models_role::first_asker(&Parsed::each(&scan_movements(project)?, &[]), &project.core).is_some();
     for part in project.core.filled() {
+        if part.slot == crate::core::Slot::Models && !asks_a_model {
+            continue;
+        }
         if let crate::core::Fills::Installed(role) = &part.fills {
             refused.extend(installed_part_refused(project, part, role, secrets.credentials()));
         }
@@ -554,8 +559,9 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
 /// An installed module that fills a role, checked as a run would set it up, but lent no connection and
 /// asked nothing but its manifest: it loads, its manifest answer names its role and its name, every
 /// setting it needs is in its entry, and every address it would be lent, and the roots it would check
-/// TLS against, can be read.
-fn installed_part_refused(project: &Project, part: &crate::core::CoreModule, role: &crate::core::InstalledRole, credentials: &Credentials) -> Option<crate::installed::Refusal> {
+/// TLS against, can be read. The start of a run refuses a models module by the same rule
+/// (crate::models_role::refused).
+pub(crate) fn installed_part_refused(project: &Project, part: &crate::core::CoreModule, role: &crate::core::InstalledRole, credentials: &Credentials) -> Option<crate::installed::Refusal> {
     let not_ready = |message: String| crate::installed::Refusal { code: "ROLE_MODULE_NOT_READY", message };
     let settings = match crate::core::settings_of(credentials, part) {
         Ok(settings) => settings,
@@ -567,7 +573,13 @@ fn installed_part_refused(project: &Project, part: &crate::core::CoreModule, rol
         Err(why) => return Some(not_ready(why)),
     };
     if let Some(missing) = declared.iter().find(|setting| !setting.optional && !settings.contains_key(setting.name.as_ref())) {
-        return crate::core::required(&settings, part, &missing.name).err().map(not_ready);
+        let written = part.written();
+        let label = if missing.label.is_empty() { String::new() } else { format!(" ({})", missing.label) };
+        return Some(not_ready(format!(
+            "the {} role's module {written} has no value for its setting {}{label}: run listen-fire connect {written}",
+            part.slot.name(),
+            missing.name
+        )));
     }
     #[cfg(feature = "wasm")]
     if let Err(refusal) = crate::lent_connections::connecting(crate::lent_connections::Lending { written: &part.written(), declared: &declared, settings: &settings, project_root: &project.root }) {

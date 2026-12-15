@@ -1017,13 +1017,17 @@ data: {"type":"message_stop"}"#,
             let (door, mut asks) = module_component::ModelsDoor::open();
             let judge = judge_model(AskingModels::To(door), Duration::from_millis(300));
             let held = tokio::task::spawn_local(async move { asks.recv().await });
-            let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
+            let warned = std::cell::RefCell::new(Vec::new());
+            let warn = |line: String| warned.borrow_mut().push(line);
+            let arbitrating = crate::remote_slots::Arbitrating { client: &judge, question: &two_candidates(), warn: &warn };
+            let answer = crate::remote_slots::arbitrate_warning(arbitrating).await.to_json();
             assert_eq!(answer, r#"{"index":null,"judgeUnavailable":"the judge module judge=@lf/model: judge.arbitrate: did not answer within 300ms","cost":[]}"#);
             let asked = held.await.unwrap().expect("the judge asked before its deadline");
             assert!(!asked.answer.is_closed(), "the judge's instance still waits for the model call");
             assert_eq!(
-                crate::remote_slots::judge_wait_ended(&judge),
-                "listen-fire: warning: the judge module judge=@lf/model did not answer within 300ms; a model call it asked for may still be running, and its cost will reach no run"
+                warned.into_inner(),
+                ["listen-fire: warning: the judge module judge=@lf/model did not answer within 300ms; a model call it asked for may still be running, and its cost will reach no run"],
+                "the line is printed once, when the host's wait ends"
             );
         });
     }
