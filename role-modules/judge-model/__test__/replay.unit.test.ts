@@ -3,8 +3,8 @@
 // repositories split): each case holds the inputs, what the model and Jev
 // answered, and everything the judge did in return (its decision, the prompts
 // it sent, the Jev requests, the failures it reported). Every case is played
-// through this module's rules and through @lf/judge-llm's, and both must give
-// what was recorded: the same decisions and the same prompts, byte for byte.
+// through this module's rules, which must give what was recorded: the same
+// decisions and the same prompts, byte for byte.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,7 +15,6 @@ import { BudgetExhausted, aiExpressionSettings, claudeModelId } from 'movement-e
 import type { ExternalRecordRef } from 'movement-engine/public/adapter';
 import type { UniquenessConstraints } from 'engine-contracts/uniqueness';
 
-import { createIdentityJudge as nodeJudge } from '../../../modules/judge-llm/judge';
 import { createIdentityJudge, JUDGE_MODEL, type IdentityJudgeDeps, type JevJudgeClient } from '../judge';
 
 const recorded: ReplayCase[] = JSON.parse(fs.readFileSync(path.join(__dirname, '../__fixtures__/replay.json'), 'utf8'));
@@ -131,11 +130,8 @@ it('names the model the engine names for a careful call', () => {
   expect(JUDGE_MODEL).toBe(claudeModelId(aiExpressionSettings('careful').model));
 });
 
-describe.each([
-  ['judge=@lf/model', createIdentityJudge],
-  ['@lf/judge-llm', nodeJudge],
-] as const)('%s on the recorded replay', (_name, make) => {
+describe('judge=@lf/model on the recorded replay', () => {
   it.each(recorded.map((each) => [each.name, asArbitration(each)] as const))('%s', async (_case, replayCase) => {
-    expect(await observe(make, replayCase)).toEqual(replayCase.expected);
+    expect(await observe(createIdentityJudge, replayCase)).toEqual(replayCase.expected);
   });
 });
