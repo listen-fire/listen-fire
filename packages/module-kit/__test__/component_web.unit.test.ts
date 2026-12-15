@@ -395,11 +395,14 @@ describe('fetch', () => {
     expect(String(Reflect.get(Object(failure), 'message'))).toBe('fetch in a component needs an absolute http or https URL, not "ftp://example.com/"');
   });
 
-  test('a host the module may not reach is a policy refusal, named without user info or port', async () => {
+  // With its port: a role module may be lent one port of a host (its base address override's) and not another.
+  test('a host the module may not reach is a policy refusal, named with its port and without user info', async () => {
     const { fetch } = host({ respond: async () => Promise.reject(wasiError({ tag: 'HTTP-request-denied' })) });
     const failure = await fetch('https://user:pw@evil.example:8443/x').catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(FetchFailure);
-    expect(failure).toMatchObject({ code: POLICY_REFUSAL_CODE, message: 'this module may not reach evil.example: the host refused the request' });
+    expect(failure).toMatchObject({ code: POLICY_REFUSAL_CODE, message: 'this module may not reach evil.example:8443: the host refused the request' });
+    const plain = await fetch('https://evil.example/x').catch((error: unknown) => error);
+    expect(plain).toMatchObject({ message: 'this module may not reach evil.example: the host refused the request' });
   });
 
   test('a failure whose case carries a record says what it holds', async () => {

@@ -346,7 +346,8 @@ export function failureOf(error: unknown, authority: string): FetchFailure {
   if (typeof tag !== 'string') {
     return new FetchFailure(`the request to ${host} failed: ${error instanceof Error ? error.message : String(error)}`, 'internal-error');
   }
-  if (tag === 'HTTP-request-denied') return new FetchFailure(`this module may not reach ${host}: the host refused the request`, POLICY_REFUSAL_CODE);
+  // Named with its port when it has one: a module may be lent one port of a host and not another.
+  if (tag === 'HTTP-request-denied') return new FetchFailure(`this module may not reach ${authority.slice(authority.lastIndexOf('@') + 1)}: the host refused the request`, POLICY_REFUSAL_CODE);
   const detail = detailOf(field(payload, 'val'));
   return new FetchFailure(`the request to ${host} failed: ${tag}${detail === '' ? '' : ` (${detail})`}`, tag);
 }

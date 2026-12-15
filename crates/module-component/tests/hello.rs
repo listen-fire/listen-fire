@@ -165,11 +165,11 @@ fn fetch(address: SocketAddr) -> String {
 
 /// Reaches the test server as the user's own base URL would let it.
 fn the_users_host() -> Reaches {
-    Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()] }
+    Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new() }
 }
 
 fn airtable_only() -> Reaches {
-    Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![] }
+    Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![], origins: Vec::new() }
 }
 
 async fn call(module: &ComponentModule, tenant: &str, envelope: &str) -> Result<String, ComponentError> {
@@ -215,7 +215,7 @@ fn an_unlisted_host_is_refused_by_name() {
         let envelope = format!(r#"{{"url":"http://{address}/hello","retrying":true}}"#);
         assert_eq!(
             call(&module, "tenant-a", &envelope).await.unwrap(),
-            r#"{"error":"this module may not reach 127.0.0.1: the host refused the request","code":"LF_POLICY_REFUSAL","attempts":1}"#
+            format!(r#"{{"error":"this module may not reach {address}: the host refused the request","code":"LF_POLICY_REFUSAL","attempts":1}}"#)
         );
         assert_eq!(accepted.get(), 0);
     });
@@ -224,7 +224,7 @@ fn an_unlisted_host_is_refused_by_name() {
 #[test]
 fn a_url_handed_to_the_host_may_reach_only_what_the_module_may() {
     let wasm = hello_wasm();
-    let reaches = Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec!["127.0.0.1".to_owned()] };
+    let reaches = Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec!["127.0.0.1".to_owned()], origins: Vec::new() };
     let module = ComponentModule::load(&wasm, Loading::new(reaches)).unwrap();
     let may = |url: &str| module.may_reach(&url.parse().unwrap());
     assert!(may("https://api.airtable.com/v0/file"));
@@ -242,7 +242,7 @@ fn a_declared_host_is_refused_over_plain_http() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(hi, 1).await;
-        let module = ComponentModule::load(&wasm, Loading::new(Reaches { declared: vec!["127.0.0.1".to_owned()], user: vec![] })).unwrap();
+        let module = ComponentModule::load(&wasm, Loading::new(Reaches { declared: vec!["127.0.0.1".to_owned()], user: vec![], origins: Vec::new() })).unwrap();
         let answer = call(&module, "tenant-a", &fetch(address)).await.unwrap();
         assert!(answer.contains("LF_POLICY_REFUSAL"), "{answer}");
         assert_eq!(accepted.get(), 0);

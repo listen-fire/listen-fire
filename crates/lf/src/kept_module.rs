@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{mpsc as waiting, Arc};
 
-use module_component::{AskingModels, ComponentError, ComponentModule, Connecting, Contract, Loading, Reaches};
+use module_component::{AskingModels, ComponentError, ComponentModule, Connecting, Contract, Loading, Origin, Reaches};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::core::{InstalledRole, Lends};
@@ -29,7 +29,7 @@ pub struct Keeping<'a> {
     pub contract: &'static RoleContract,
     pub connecting: Connecting,
     pub cache_dir: Option<PathBuf>,
-    /// The install's `base_url_override`: the module is lent its host besides the ones it declares.
+    /// The install's `base_url_override`: the module is lent its origin besides the hosts it declares.
     pub base_url_override: Option<String>,
     /// What it is lent of the models role: a judge that declares `models` is handed a door the host serves
     /// (crate::llm_calls::serve_module_asks); every other module is refused at load before it could ask.
@@ -90,10 +90,12 @@ impl KeptModule {
         let Keeping { written, ready, contract, connecting, cache_dir, base_url_override, asking_models } = keeping;
         let crate::installed::Ready { checked, capabilities, reaches, .. } = ready;
         let label = format!("the {} module {written}", contract.slot.name());
-        // Lent web requests to the hosts its package declares, and to the host the operator's override names.
-        let user = base_url_override.as_deref().and_then(|url| url::Url::parse(url).ok()?.host_str().map(str::to_string)).into_iter().collect();
+        // Lent web requests to the hosts its package declares, and to the origin (scheme, host and port)
+        // the operator's override names: an override that names a local proxy lends that proxy, not every
+        // service on its host.
+        let origins = base_url_override.as_deref().and_then(Origin::of).into_iter().collect();
         let loading = Loading {
-            reaches: Reaches { declared: reaches, user },
+            reaches: Reaches { declared: reaches, user: Vec::new(), origins },
             base_url_override,
             call_deadline: contract.call_deadline,
             cache_dir,

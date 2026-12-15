@@ -130,9 +130,38 @@ pub struct Reaches {
     /// The hosts its package declares (`lf.reaches`): over HTTPS, on the
     /// default port, only.
     pub declared: Vec<String>,
-    /// The host of a base URL the module's user gave it (a fake, a proxy):
+    /// The host of a base URL an adapter's user gave it (a fake, a proxy):
     /// over any scheme, on any port, as the user wrote it.
     pub user: Vec<String>,
+    /// The origin of a base URL a role module's operator gave it: that scheme,
+    /// host and port only, on any path.
+    pub origins: Vec<Origin>,
+}
+
+/// A scheme, host and port: what a role module's base address override lends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+impl Origin {
+    /// The origin of `url` (`http://127.0.0.1:8080/v1`), with its scheme's default port when it writes
+    /// none; None for a URL with no host, or of a scheme other than http and https.
+    pub fn of(url: &str) -> Option<Origin> {
+        Origin::of_uri(&url.parse().ok()?)
+    }
+
+    fn of_uri(uri: &http::Uri) -> Option<Origin> {
+        let scheme = uri.scheme_str()?.to_ascii_lowercase();
+        let default = match scheme.as_str() {
+            "http" => 80,
+            "https" => 443,
+            _ => return None,
+        };
+        Some(Origin { host: uri.host()?.to_ascii_lowercase(), port: uri.port_u16().unwrap_or(default), scheme })
+    }
 }
 
 impl Reaches {
@@ -140,7 +169,8 @@ impl Reaches {
         let Some(host) = uri.host() else { return false };
         let named = |hosts: &[String]| hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host));
         let https_default = uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.port_u16().is_none_or(|port| port == 443);
-        named(&self.user) || (https_default && named(&self.declared))
+        let lent_origin = Origin::of_uri(uri).is_some_and(|origin| self.origins.contains(&origin));
+        named(&self.user) || lent_origin || (https_default && named(&self.declared))
     }
 }
 
@@ -861,7 +891,7 @@ impl WasiHttpHooks for Hooks {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lent, Reaches, swap_call_header, with_host_part};
+    use super::{Lent, Origin, Reaches, swap_call_header, with_host_part};
     use std::sync::atomic::AtomicBool;
 
     fn headers(call: &str) -> http::HeaderMap {
@@ -906,7 +936,7 @@ mod tests {
     }
 
     fn reaches() -> Reaches {
-        Reaches { declared: vec!["api.airtable.com".into()], user: vec!["127.0.0.1".into()] }
+        Reaches { declared: vec!["api.airtable.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new() }
     }
 
     #[test]
@@ -924,7 +954,7 @@ mod tests {
     /// own host is compared whole, on any scheme and port. A URL `http` cannot read is refused.
     #[test]
     fn the_host_check_at_its_edges() {
-        let reaches = Reaches { declared: vec!["api.openai.com".into()], user: vec!["127.0.0.1".into()] };
+        let reaches = Reaches { declared: vec!["api.openai.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new() };
         let rows: [(&str, bool); 16] = [
             ("https://api.openai.com/v1/chat", true),
             ("https://API.OpenAI.COM/v1/chat", true),
@@ -945,6 +975,38 @@ mod tests {
         ];
         let seen: Vec<(&str, bool)> = rows.iter().map(|(uri, _)| (*uri, uri.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri)))).collect();
         assert_eq!(seen, rows);
+    }
+
+    /// A role module's base address override lends its origin: that scheme, host and port (the scheme's
+    /// default when none is written), on any path, and nothing else of the host.
+    #[test]
+    fn an_overrides_origin_at_its_edges() {
+        let reaches = Reaches {
+            declared: vec!["api.openai.com".into()],
+            user: Vec::new(),
+            origins: ["http://127.0.0.1:8080/v1", "https://Proxy.Example/v1"].iter().filter_map(|url| Origin::of(url)).collect(),
+        };
+        let rows: [(&str, bool); 15] = [
+            ("http://127.0.0.1:8080/v1/chat", true),
+            ("http://127.0.0.1:8080/admin/console", true),
+            ("http://127.0.0.1:8080", true),
+            ("http://127.0.0.1:9/v1/chat", false),
+            ("http://127.0.0.1/v1/chat", false),
+            ("https://127.0.0.1:8080/v1/chat", false),
+            ("http://localhost:8080/v1/chat", false),
+            ("https://proxy.example/v1", true),
+            ("https://proxy.example:443/other", true),
+            ("https://PROXY.example/v1", true),
+            ("http://proxy.example/v1", false),
+            ("http://proxy.example:443/v1", false),
+            ("https://proxy.example:8443/v1", false),
+            ("https://api.openai.com/v1/chat", true),
+            ("http://api.openai.com/v1/chat", false),
+        ];
+        let seen: Vec<(&str, bool)> = rows.iter().map(|(uri, _)| (*uri, uri.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri)))).collect();
+        assert_eq!(seen, rows);
+        assert_eq!(Origin::of("ftp://127.0.0.1:21/"), None);
+        assert_eq!(Origin::of("/v1"), None);
     }
 
     #[test]

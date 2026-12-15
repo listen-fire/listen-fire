@@ -111,7 +111,7 @@ async fn fake_openai(script: Vec<String>) -> (String, Rc<RefCell<Vec<String>>>) 
 fn the_module_fills_the_models_role_and_declares_its_key_and_its_limit() {
     assert!(exports_of(&models_openai(), None).unwrap().contains(&MODELS.to_string()));
     on_listen_fires_runtime(async {
-        let module = load(Reaches { declared: declared(), user: vec![] }, None);
+        let module = load(Reaches { declared: declared(), user: vec![], origins: Vec::new() }, None);
         let manifest = ask(&module, "manifest", "{}").await.unwrap();
         assert!(manifest.starts_with(r#"{"ok":true,"result":{"#), "{manifest}");
         for part in [r#""slot":"models""#, r#""methods":["models.call","models.prices"]"#, r#""name":"api_key""#, r#""secret":true"#, r#""name":"model_map""#, r#""optional":true"#, r#""limits":[{"scope":"credential","concurrent":8}]"#] {
@@ -126,7 +126,7 @@ fn the_module_fills_the_models_role_and_declares_its_key_and_its_limit() {
 fn a_call_is_answered_through_the_chat_completions_api_at_the_hosts_base_url() {
     on_listen_fires_runtime(async {
         let (url, seen) = fake_openai(vec![stream_of("part one, ", "length", 10, 100), stream_of("part two", "stop", 30, 2)]).await;
-        let module = load(Reaches { declared: declared(), user: vec!["127.0.0.1".to_owned()] }, Some(url));
+        let module = load(Reaches { declared: declared(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new() }, Some(url));
         let call = r#"{"label":"extract","system":"sys","userMessage":"hi","blocks":[{"text":"hi","cacheBreakpoint":true}],"model":"sonnet","maxTokens":100,"maxContinuations":5}"#;
         let answer = ask(&module, "models.call", call).await.unwrap();
         assert_eq!(
@@ -147,7 +147,7 @@ fn a_host_the_module_may_not_reach_is_refused_before_any_connection() {
     on_listen_fires_runtime(async {
         let (url, seen) = fake_openai(vec![stream_of("ok", "stop", 1, 1)]).await;
         let refused = format!("the host did not let this module reach {} (the OpenAI API)", url.trim_start_matches("http://"));
-        let module = load(Reaches { declared: declared(), user: vec![] }, Some(url));
+        let module = load(Reaches { declared: declared(), user: vec![], origins: Vec::new() }, Some(url));
         // Instantiating takes its own time; the call is what is timed.
         ask(&module, "manifest", "{}").await.unwrap();
         let started = std::time::Instant::now();

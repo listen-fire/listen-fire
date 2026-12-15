@@ -470,8 +470,8 @@ mod tests {
     /// The fixture models module `@acme/echo` (packages/module-kit/__test__/fixtures/models-echo),
     /// declaring one call at a time for each credential (`limited`) or nothing (`unlimited`), kept as
     /// a run keeps an installed models module and counted under `counted_as`, a name of the test's own
-    /// so no other test shares its places.
-    fn echo(which: &str, counted_as: &str, host_waits: Option<Duration>) -> ModelsModule {
+    /// so no other test shares its places, and lent the origin of `lent` (a fake's address).
+    fn echo(which: &str, counted_as: &str, host_waits: Option<Duration>, lent: &str) -> ModelsModule {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../packages/module-kit/__test__/fixtures/models-echo/echo-{which}.wasm"));
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node packages/module-kit/__test__/fixtures/models-echo/build.mjs {which}): {e}", path.display()));
         let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } };
@@ -481,8 +481,7 @@ mod tests {
             contract: &crate::role_contract::MODELS,
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
-            // Lends the module the fakes' host, 127.0.0.1, on any port.
-            base_url_override: Some("http://127.0.0.1:1".to_owned()),
+            base_url_override: Some(lent.to_owned()),
             asking_models: module_component::AskingModels::Refused(crate::kept_module::MODELS_NOT_LENT.to_owned()),
         })
         .unwrap();
@@ -542,7 +541,7 @@ mod tests {
     #[test]
     fn a_models_module_that_declares_one_call_at_a_time_has_its_second_call_start_after_the_first_ends() {
         let (url, seen) = slow_fake(|_| Duration::from_millis(500));
-        let (first, second) = two_at_once(&echo("limited", "models=@acme/echo#one-at-a-time", None), &url);
+        let (first, second) = two_at_once(&echo("limited", "models=@acme/echo#one-at-a-time", None, &url), &url);
         assert_eq!((first.unwrap().to_json(), second.unwrap().to_json()), (r#"{"fetched":"hi"}"#.to_owned(), r#"{"fetched":"hi"}"#.to_owned()));
         let seen = seen.lock().unwrap().clone();
         eprintln!("seen: {seen:?}");
@@ -553,7 +552,7 @@ mod tests {
     #[test]
     fn a_models_module_that_declares_no_limit_has_two_calls_overlap() {
         let (url, seen) = slow_fake(|_| Duration::from_millis(500));
-        let (first, second) = two_at_once(&echo("unlimited", "models=@acme/echo#no-limit", None), &url);
+        let (first, second) = two_at_once(&echo("unlimited", "models=@acme/echo#no-limit", None, &url), &url);
         assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
         let seen = seen.lock().unwrap().clone();
         eprintln!("seen: {seen:?}");
@@ -570,7 +569,7 @@ mod tests {
     #[test]
     fn the_place_a_failed_models_call_held_is_released() {
         let (url, _) = slow_fake(|_| Duration::ZERO);
-        let module = echo("limited", "models=@acme/echo#failed", None);
+        let module = echo("limited", "models=@acme/echo#failed", None, &url);
         let failed = next_call_within(&module, "http://localhost:9/not-lent", Duration::from_secs(5));
         assert!(failed.as_ref().is_err_and(|why| !why.contains("still waited")), "the call failed in the module: {failed:?}");
         assert_eq!(next_call_within(&module, &url, Duration::from_secs(5)).unwrap().to_json(), r#"{"fetched":"hi"}"#);
@@ -579,7 +578,7 @@ mod tests {
     #[test]
     fn the_place_a_models_call_held_is_released_when_the_hosts_wait_for_it_ends() {
         let (url, seen) = slow_fake(|nth| if nth == 0 { Duration::from_secs(4) } else { Duration::ZERO });
-        let module = echo("limited", "models=@acme/echo#host-wait", Some(Duration::from_millis(300)));
+        let module = echo("limited", "models=@acme/echo#host-wait", Some(Duration::from_millis(300)), &url);
         let ended = next_call_within(&module, &url, Duration::from_secs(5)).unwrap_err();
         assert_eq!(ended, "the models module models=@acme/echo: models.call: did not answer within 300ms");
         let started = Instant::now();
