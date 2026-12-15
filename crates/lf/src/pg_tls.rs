@@ -108,26 +108,56 @@ pub struct RustlsConnect {
 
 impl RustlsConnect {
     /// What to do about a connection that failed, when it failed on TLS: the refusal of a server
-    /// that offers none, or of a certificate. None for any other failure.
+    /// that offers none, or of a certificate. None for any other failure. A certificate's refusal
+    /// names the kind of fault in the host's own words: the library's text of it can carry text
+    /// the server chose (the names its certificate lists), so that text goes to the debug log only.
     pub fn refusal_of(&self, error: &tokio_postgres::Error) -> Option<String> {
-        let cause = std::error::Error::source(error)?.to_string();
-        if cause.contains("does not support TLS") {
+        // tokio-postgres says "no TLS here" only as the text of a boxed string: its error's kind is
+        // private and the source has no type to match. Its wording changing fails the test
+        // `a_server_that_offers_no_tls_is_sent_nothing_after_the_request_unless_the_address_says_disable`.
+        if std::error::Error::source(error).is_some_and(|cause| cause.to_string().contains("does not support TLS")) {
             return Some(
                 "postgres: the server does not offer TLS. From 0.18.0 an address without sslmode=disable requires TLS, and nothing is sent to a server that does not offer it. Turn TLS on at the database, or add ?sslmode=disable to the address."
                     .to_string(),
             );
         }
-        if cause.contains("invalid peer certificate") {
-            let lead = match self.named {
-                Named::Require | Named::VerifyCa => "From 0.18.0 sslmode=require and sslmode=verify-ca check the certificate's chain and host name, as sslmode=verify-full does.",
-                Named::Unnamed | Named::Prefer | Named::VerifyFull => "The address's sslmode checks the certificate's chain and host name.",
-                Named::Disable => return None,
-            };
-            return Some(format!(
-                "postgres: the server's certificate was refused ({cause}). {lead} For a certificate from a private authority, name the authority's PEM file with sslrootcert=/path/to/ca.pem in the address; connect by a host name the certificate lists."
-            ));
+        let fault = certificate_fault(error)?;
+        crate::log::debug(|| format!("postgres: the server's certificate was refused: {fault}"));
+        let lead = match self.named {
+            Named::Require | Named::VerifyCa => "From 0.18.0 sslmode=require and sslmode=verify-ca check the certificate's chain and host name, as sslmode=verify-full does.",
+            Named::Unnamed | Named::Prefer | Named::VerifyFull => "The address's sslmode checks the certificate's chain and host name.",
+            Named::Disable => return None,
+        };
+        Some(format!(
+            "postgres: the server's certificate was refused: {}. {lead} For a certificate from a private authority, name the authority's PEM file with sslrootcert=/path/to/ca.pem in the address; connect by a host name the certificate lists.",
+            fault_kind(fault)
+        ))
+    }
+}
+
+/// The certificate fault rustls refused the handshake for, found down the connection error's
+/// sources: tokio-rustls hands it up inside an `io::Error`, whose own `source` skips it.
+fn certificate_fault(error: &tokio_postgres::Error) -> Option<&rustls::CertificateError> {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let inner = cause.downcast_ref::<io::Error>().and_then(io::Error::get_ref).map_or(cause, |inner| inner as &(dyn std::error::Error + 'static));
+        if let Some(rustls::Error::InvalidCertificate(fault)) = inner.downcast_ref::<rustls::Error>() {
+            return Some(fault);
         }
-        None
+        source = cause.source();
+    }
+    None
+}
+
+/// The kind of a certificate fault, in words of the host's own.
+fn fault_kind(fault: &rustls::CertificateError) -> &'static str {
+    use rustls::CertificateError as Fault;
+    match fault {
+        Fault::NotValidForName | Fault::NotValidForNameContext { .. } => "the certificate is for another name",
+        Fault::UnknownIssuer => "the certificate's authority is not known",
+        Fault::Expired | Fault::ExpiredContext { .. } | Fault::NotValidYet | Fault::NotValidYetContext { .. } => "the certificate has expired or is not yet valid",
+        // rustls marks the enum non exhaustive: a fault it adds later has to land somewhere.
+        _ => "the certificate has another fault",
     }
 }
 
@@ -305,9 +335,14 @@ mod tests {
     /// A server with the fixture's certificate (for localhost, 127.0.0.1 and ::1, signed by
     /// ca.pem): the startup message it was sent over TLS, or None when the handshake failed.
     fn serve_tls(listener: TcpListener) -> std::thread::JoinHandle<Option<Vec<u8>>> {
+        serve_tls_with(listener, fixture)
+    }
+
+    /// `serve_tls` presenting the certificate in the folder `at` names.
+    fn serve_tls_with(listener: TcpListener, at: fn(&str) -> PathBuf) -> std::thread::JoinHandle<Option<Vec<u8>>> {
         use base64::Engine as _;
         let der = |name: &str, label: &str| {
-            let text = std::fs::read_to_string(fixture(name)).unwrap();
+            let text = std::fs::read_to_string(at(name)).unwrap();
             let body = text.split(&format!("-----BEGIN {label}-----")).nth(1).unwrap().split("-----END").next().unwrap().split_whitespace().collect::<String>();
             base64::engine::general_purpose::STANDARD.decode(body).unwrap()
         };
@@ -377,13 +412,37 @@ mod tests {
         }
     }
 
+    /// testdata/tls_marker: a certificate whose only name is the marker, signed by its own ca.pem.
+    fn marker_fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/tls_marker").join(name)
+    }
+
+    const MARKER: &str = "marker-q7v2-chosen-by-the-server";
+
+    /// The names a certificate lists are the server's to choose: a refusal names the kind of
+    /// fault in the host's own words and never repeats them.
+    #[test]
+    fn a_refused_certificates_names_are_not_in_the_refusal_which_says_it_is_for_another_name() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = serve_tls_with(listener, marker_fixture);
+        let query = format!("?sslmode=verify-full&sslrootcert={}", marker_fixture("ca.pem").display());
+        let refused = connect_client(&tls_url("localhost", port, &query)).err().expect("connected").to_string();
+        assert_eq!(
+            refused,
+            "postgres: the server's certificate was refused: the certificate is for another name. The address's sslmode checks the certificate's chain and host name. For a certificate from a private authority, name the authority's PEM file with sslrootcert=/path/to/ca.pem in the address; connect by a host name the certificate lists."
+        );
+        assert!(!refused.contains(MARKER));
+        assert_eq!(server.join().unwrap(), None);
+    }
+
     #[test]
     fn a_certificate_from_an_authority_the_web_does_not_know_is_refused_unless_sslrootcert_names_it() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = serve_tls(listener);
         let refused = connect_client(&tls_url("localhost", port, "?sslmode=require")).err().expect("connected").to_string();
-        assert!(refused.contains("From 0.18.0") && refused.contains("UnknownIssuer") && refused.contains("sslrootcert="), "{refused}");
+        assert!(refused.contains("From 0.18.0") && refused.contains("the certificate's authority is not known") && refused.contains("sslrootcert="), "{refused}");
         assert_eq!(server.join().unwrap(), None);
     }
 
@@ -403,9 +462,9 @@ mod tests {
         for mode in ["", "sslmode=prefer&", "sslmode=require&", "sslmode=verify-ca&", "sslmode=verify-full&"] {
             connects(at("localhost", &format!("?{mode}sslrootcert={ca}"))).unwrap_or_else(|e| panic!("{mode}: {e}"));
             let refused = connects(at("127.0.0.1", &format!("?{mode}sslrootcert={ca}"))).unwrap_err();
-            assert!(refused.contains("not valid for name") && refused.contains("sslrootcert="), "{mode}: {refused}");
+            assert!(refused.contains("the certificate is for another name") && refused.contains("sslrootcert="), "{mode}: {refused}");
             let unknown_authority = connects(at("localhost", &format!("?{}", mode.trim_end_matches('&')))).unwrap_err();
-            assert!(unknown_authority.contains("UnknownIssuer"), "{mode}: {unknown_authority}");
+            assert!(unknown_authority.contains("the certificate's authority is not known"), "{mode}: {unknown_authority}");
         }
         connects(at("localhost", "?sslmode=disable")).expect("plain text, because the address says disable");
     }
