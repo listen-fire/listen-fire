@@ -657,9 +657,12 @@ fn arrivals_params(log: &DeliveryArrivals<'_>) -> Obj {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "serve")]
     use super::*;
+    #[cfg(feature = "serve")]
     use crate::slot_server::{Listen, Refusal};
 
+    #[cfg(feature = "serve")]
     /// A store module that answers `store.open` and nothing else, as one
     /// written before a run could fire another does, on a socket of its own
     /// served from a thread of its own (the client blocks its caller).
@@ -687,6 +690,7 @@ mod tests {
         ProcessStore::start("acme_store", &process, &Default::default()).unwrap()
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn a_store_module_without_parked_states_cannot_serve_them_and_that_is_not_an_error() {
         let store = store_module_that_predates_fire();
@@ -694,6 +698,7 @@ mod tests {
         assert!(store.parked_states(Some(("run-1", "a")), 10).unwrap().is_none());
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn a_store_module_that_cannot_count_fired_runs_fails_the_count() {
         let store = store_module_that_predates_fire();

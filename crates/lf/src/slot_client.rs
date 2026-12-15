@@ -759,6 +759,7 @@ mod tests {
         assert!(started.elapsed() >= limit);
     }
 
+    #[cfg(feature = "serve")]
     /// A limiter module at a url that answers every request: its manifest, or `{}`.
     fn limiter_answering() -> String {
         use std::io::{Read, Write};
@@ -796,6 +797,7 @@ mod tests {
         url
     }
 
+    #[cfg(feature = "serve")]
     /// A session's open reads a slot's manifest on its thread while an external's start, on the
     /// same thread, calls the limiter and waits: the read it started is never driven again until
     /// that call is answered.

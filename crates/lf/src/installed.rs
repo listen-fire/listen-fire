@@ -2030,7 +2030,7 @@ mod tests {
         let err = remove_command(&project, Removing { name: "@lf/airtable", out: &mut Vec::new() }).unwrap_err();
         assert_eq!(
             err,
-            "@lf/airtable's module state could not be deleted (this listen-fire was built without the `wasm` feature, so it has no module runtime and cannot delete the module's state; a listen-fire with the module runtime (the full build) removes it). Nothing was removed."
+            "@lf/airtable's module state could not be deleted (this listen-fire was built without the `wasm` feature, so it has no module runtime and cannot delete the module's state; a listen-fire with the module runtime (the full build) removes it). Nothing was removed. (MODULE_STATE_NOT_DELETED)"
         );
         assert_eq!(std::fs::read(root.join(LOCK_FILE)).unwrap(), lock_before);
         assert!(root.join("lf-modules/@lf/airtable").exists());

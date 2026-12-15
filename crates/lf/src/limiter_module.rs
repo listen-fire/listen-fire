@@ -298,9 +298,11 @@ pub(crate) mod tests {
     use super::*;
     use crate::core::ProcessModule;
     use std::path::PathBuf;
+    #[cfg(feature = "serve")]
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    #[cfg(feature = "serve")]
     /// A limiter module at a url: each request's method and params are recorded, and `answer` says
     /// what comes back, a refusal as its code and message (`None` leaves the request unanswered for
     /// a while).
@@ -384,6 +386,7 @@ pub(crate) mod tests {
         assert_eq!(sent, fixture);
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn an_open_that_failed_is_asked_again_by_the_next_call() {
         let opens = Arc::new(Mutex::new(0));
@@ -403,6 +406,7 @@ pub(crate) mod tests {
         assert_eq!(*opens.lock().unwrap(), 2);
     }
 
+    #[cfg(feature = "serve")]
     /// The review of ruling C: the quiet time after a silence is every call's, a release's too.
     #[test]
     fn no_call_is_sent_in_the_quiet_after_a_call_went_unanswered_a_release_included() {
@@ -418,6 +422,7 @@ pub(crate) mod tests {
         assert_eq!(asked.lock().unwrap().iter().map(|(method, _)| method.as_str()).collect::<Vec<_>>(), ["limiter.open", "limiter.acquire"]);
     }
 
+    #[cfg(feature = "serve")]
     /// LIMITER-ATTACK.md finding 5: while a limiter module is silent, the caller's runtime runs its
     /// other tasks, and acquires asked together end within about one time limit.
     #[test]
@@ -450,6 +455,7 @@ pub(crate) mod tests {
         });
     }
 
+    #[cfg(feature = "serve")]
     /// The review of ruling C: the quiet time after a silence is every call's, releases included.
     /// Ten permits let go while ten acquires are asked, against a limiter gone silent, end within
     /// about one time limit, not one for each release queued among them.
@@ -493,6 +499,7 @@ pub(crate) mod tests {
         });
     }
 
+    #[cfg(feature = "serve")]
     /// Review point 5: a limiter's own wait has no cap (a limit of so many a month has long waits
     /// by right), but the longest the wire carries neither panics nor wraps on this host's clock.
     #[test]
@@ -507,6 +514,7 @@ pub(crate) mod tests {
         assert!(waited.is_err(), "still waiting, about 285,000 years from now");
     }
 
+    #[cfg(feature = "serve")]
     /// The review of ruling D: the operator's settings refused at `limiter.open` are not the caller's
     /// bad request, and keep the text and code they had before.
     #[test]
@@ -517,6 +525,7 @@ pub(crate) mod tests {
         assert_eq!(limiter.acquire(&request), Err(LimiterError::Failed("the limiter module acme_limits: limiter.open: url: not a Postgres URL".into())));
     }
 
+    #[cfg(feature = "serve")]
     /// Two first calls at once: one `limiter.open` reaches the module, and both wait for it.
     #[test]
     fn concurrent_first_calls_open_the_module_once() {
@@ -535,6 +544,7 @@ pub(crate) mod tests {
         assert_eq!(opens, 1);
     }
 
+    #[cfg(feature = "serve")]
     /// A drop cannot await: a permit released from one against a silent limiter must not hold
     /// the dropping thread for the limiter's time limit.
     #[test]
@@ -554,6 +564,7 @@ pub(crate) mod tests {
         assert!(asked.lock().unwrap().iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p1")), "the release was still sent");
     }
 
+    #[cfg(feature = "serve")]
     /// A one shot command ends right after its last call: what it waits for on the way out.
     #[test]
     fn a_release_handed_to_the_runtime_is_sent_before_releases_sent_returns() {
@@ -569,6 +580,7 @@ pub(crate) mod tests {
         assert!(asked.lock().unwrap().iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p1")), "the release was sent before the wait ended");
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn the_wait_on_the_way_out_ends_within_the_clients_limit_against_a_limiter_that_never_answers_a_release() {
         let (url, _) = limiter_serving(|method| (method != "limiter.release").then(grant).map(Ok));
@@ -586,6 +598,7 @@ pub(crate) mod tests {
         assert!(waited < limit + Duration::from_millis(1000), "the wait on the way out took {waited:?}");
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn a_throttle_past_what_the_wire_carries_is_refused_one_already_ended_is_not_sent_and_neither_panics() {
         let (url, asked) = limiter_serving(|_| Some(Ok(Js::Null)));
@@ -597,6 +610,7 @@ pub(crate) mod tests {
         assert!(asked.lock().unwrap().iter().all(|(method, _)| method != "limiter.throttle"), "nothing reached the module");
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn a_throttle_tells_the_module_how_long() {
         let (url, asked) = limiter_serving(|_| Some(Ok(Js::Null)));

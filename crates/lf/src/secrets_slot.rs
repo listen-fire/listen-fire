@@ -665,6 +665,7 @@ mod tests {
         (path, module)
     }
 
+    #[cfg(feature = "serve")]
     /// A secrets module at a url that never answers `secrets.resolve` and takes
     /// every write back, whose requests the test reads back.
     fn module_stalling_on_resolve() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -711,6 +712,7 @@ mod tests {
         (url, methods)
     }
 
+    #[cfg(feature = "serve")]
     /// The token was rotated at the provider while another call stalled: the
     /// write back that follows is the only copy of the new one.
     #[test]

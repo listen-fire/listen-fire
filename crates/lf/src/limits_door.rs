@@ -320,6 +320,7 @@ mod tests {
         asked.iter().filter(|(method, _)| method == "limiter.throttle").map(|(_, params)| hold(params)).collect()
     }
 
+    #[cfg(feature = "serve")]
     /// The attack's sequence (LIMITER-ATTACK.md, findings 1 and 3): a module names a wait past what
     /// an instant holds, then one of thousands of years. A panic here fails the test, as it would
     /// stop a release build.
@@ -354,6 +355,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "serve")]
     /// The review of ruling C: a module closes its connection to the door while its acquire is on its
     /// way. The permit the limiter then grants must not stay held, by nobody, until its `holdMs` lapses.
     #[test]
@@ -381,6 +383,7 @@ mod tests {
         assert!(released, "the permit was released while its ticket is still open: {asked:?}");
     }
 
+    #[cfg(feature = "serve")]
     /// An acquire still on its way when the process exits: the permit it is granted after the exit
     /// let the tickets go is released, and the exit waits for that release.
     #[test]
@@ -456,6 +459,7 @@ mod tests {
         answer.split(' ').nth(1).and_then(|status| status.parse().ok()).unwrap_or(0)
     }
 
+    #[cfg(feature = "serve")]
     /// Ruling A's attack through `serve`'s own listener over HTTP: a panic in the door's task would
     /// leave the request unanswered (the release build aborts on one), and the listener answers after it.
     #[test]

@@ -300,6 +300,7 @@ mod tests {
         assert_eq!((status, body.get("error")), (503, Some(&Js::str("ocr_slot_empty"))));
     }
 
+    #[cfg(feature = "serve")]
     /// An OCR module on a socket of its own, answering every `ocr.read` with
     /// `answer` (or refusing with `refusal`) and `ocr.prices` with `per_page`
     /// (none: not listed), counting the reads. Run inside a `LocalSet`.
@@ -333,6 +334,7 @@ mod tests {
         Js::parse(format!(r#"{{"text":{},"pages":{pages},"cost":[{{"label":"acme/ocr","microdollars":{microdollars}}}]}}"#, Js::str(text).to_json()).as_bytes()).unwrap()
     }
 
+    #[cfg(feature = "serve")]
     #[tokio::test]
     async fn a_scanned_pdf_is_read_by_the_module_and_its_cost_charged_to_the_run() {
         tokio::task::LocalSet::new()
@@ -345,6 +347,7 @@ mod tests {
             .await;
     }
 
+    #[cfg(feature = "serve")]
     #[tokio::test]
     async fn a_read_the_run_cannot_afford_at_the_published_price_is_refused_before_it_is_made() {
         tokio::task::LocalSet::new()
@@ -360,6 +363,7 @@ mod tests {
             .await;
     }
 
+    #[cfg(feature = "serve")]
     #[tokio::test]
     async fn pages_read_at_no_cost_fail_the_run_unless_the_module_is_published_free() {
         tokio::task::LocalSet::new()
@@ -373,6 +377,7 @@ mod tests {
             .await;
     }
 
+    #[cfg(feature = "serve")]
     #[tokio::test]
     async fn a_modules_refusal_reads_as_why_the_file_is_unreadable() {
         tokio::task::LocalSet::new()
@@ -389,6 +394,7 @@ mod tests {
             .await;
     }
 
+    #[cfg(feature = "serve")]
     #[tokio::test]
     async fn a_blank_scan_is_no_text_and_still_costs_what_it_cost() {
         tokio::task::LocalSet::new()

@@ -337,6 +337,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(feature = "serve")]
     /// A files module reached at its url, keeping documents in memory, whose
     /// request log the test reads back.
     fn fake_files_module() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -393,6 +394,7 @@ mod tests {
         (url, methods)
     }
 
+    #[cfg(feature = "serve")]
     #[test]
     fn a_files_module_keeps_the_documents_instead_of_the_folder() {
         let (url, methods) = fake_files_module();

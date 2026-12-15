@@ -428,6 +428,8 @@ movements/named.mvt:15:10: this program asks a model (extractOne), and nothing f
 
 A judge module that asks a model, such as `judge=@lf/model`, is refused the same way, at `lf.yaml`. A project that asks no model needs nothing.
 
+A plugin that listen-fire runs as a process, and that your programs use, may ask a model without the program saying so. With the module added and no key given, the start of a run refuses it too: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (…) (ROLE_MODULE_NOT_READY)`.
+
 What to do:
 
 1. `listen-fire add models=@lf/anthropic`.
