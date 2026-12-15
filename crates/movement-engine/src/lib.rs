@@ -40,6 +40,9 @@ pub mod eval;
 pub mod executor;
 pub mod extract;
 pub mod file;
+// Native only, as `embed` is: a piece of listen-fire inside another language's file.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod fragment;
 pub mod is_test;
 pub mod filter;
 pub mod fire;
