@@ -7,6 +7,7 @@ import {
   METHODS,
   PROTOCOL_VERSION,
   RpcRequest,
+  HostLimitRequest,
   RpcResponse,
   WireManifestResult,
   WireModuleSetting,
@@ -332,5 +333,12 @@ describe('a setting that gives an address', () => {
       expect(WireModuleSetting.safeParse({ name: 'url', address: { defaultPort } }).success).toBe(false);
     }
     expect(WireModuleSetting.safeParse({ name: 'url', address: {} }).success).toBe(false);
+  });
+});
+
+describe('the limits door\'s throttle request', () => {
+  it('admits a fraction of a millisecond count, which the door reads as every named wait is read', () => {
+    const throttle = { op: 'throttle', retryAfterMs: 1.5 };
+    expect(HostLimitRequest.parse(throttle)).toEqual(throttle);
   });
 });

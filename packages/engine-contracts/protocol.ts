@@ -310,8 +310,10 @@ export function writeFailureUnder(err: unknown): { code: typeof WRITE_NOT_APPLIE
 
 /** The provider's throttle signal, in seconds: it asked for no further call
  *  on this credential (or install) for that long. The host's limiter holds
- *  every call there until then. */
-export const WireRetryAfter = z.number().nonnegative();
+ *  every call there until then. Whatever arrived is kept: the one reader of a
+ *  named wait (module-runtime's `namedWait`) says what it is, so a value it
+ *  cannot read costs the call a logged one second hold, not its whole answer. */
+export const WireRetryAfter = z.unknown().optional();
 
 // `credentialUpdate` rides a failure too: a module that refreshed and was then
 // refused must still hand back the rotated refresh token, or it is lost.
@@ -323,14 +325,14 @@ export const RpcResponse = z.discriminatedUnion('ok', [
     result: z.unknown().optional(),
     credentialUpdate: WireCredentialUpdate.optional(),
     cost: z.array(WireCostLine).optional(),
-    retryAfter: WireRetryAfter.optional(),
+    retryAfter: WireRetryAfter,
   }),
   z.object({
     ok: z.literal(false),
     error: RpcError,
     credentialUpdate: WireCredentialUpdate.optional(),
     cost: z.array(WireCostLine).optional(),
-    retryAfter: WireRetryAfter.optional(),
+    retryAfter: WireRetryAfter,
   }),
 ]);
 export type RpcResponseShape = z.infer<typeof RpcResponse>;
@@ -1593,7 +1595,8 @@ export type HostModelAnswerShape = z.infer<typeof HostModelAnswer>;
 export const HostLimitRequest = z.discriminatedUnion('op', [
   z.object({ op: z.literal('acquire') }),
   z.object({ op: z.literal('release'), permit: z.string().min(1) }),
-  z.object({ op: z.literal('throttle'), retryAfterMs: z.number().int().nonnegative() }),
+  // Any value: the host's door reads it as every named wait is read (module-runtime's `namedWait`).
+  z.object({ op: z.literal('throttle'), retryAfterMs: z.unknown() }),
 ]);
 export type HostLimitRequestShape = z.infer<typeof HostLimitRequest>;
 
