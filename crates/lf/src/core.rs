@@ -350,6 +350,17 @@ fn limiter_node_retired(at: &str) -> String {
     )
 }
 
+/// The Node judge the releases before 0.18 bundled, which a project named without installing anything.
+/// Only a name nothing else answers to is refused with its replacement: a folder of the project's own
+/// that is named so, or a module installed as `judge=`, still fills the role.
+const RETIRED_BUNDLED_JUDGES: [&str; 2] = ["@listen-fire/judge-llm", "@lf/judge-llm"];
+
+fn bundled_judge_retired(at: &str, old: &str) -> String {
+    format!(
+        "{at}: core.judge: \"{old}\" was the Node judge the release bundled before listen-fire 0.18, and the release no longer bundles it. Its replacement is an installed module: run listen-fire add judge=@lf/model, then write core: {{ judge: \"@lf/model\" }}. (MODULE_NOT_INSTALLED)"
+    )
+}
+
 pub fn retired(old: &str) -> Option<&'static Retired> {
     RETIRED.iter().find(|r| r.old == old)
 }
@@ -491,6 +502,7 @@ impl CoreChoice {
                 (Some(module), _) => module.clone(),
                 (None, Some(held)) if crate::role_contract::runs(slot).is_some() => CoreModule::installed(held, slot),
                 (None, Some(held)) => return Err(format!("{at}: core.{slot_name}: {}", role_not_supported(&held.module, Doing::Run))),
+                (None, None) if slot == Slot::Judge && RETIRED_BUNDLED_JUDGES.contains(&module_name.as_str()) => return Err(bundled_judge_retired(at, module_name)),
                 (None, None) => return Err(format!("{at}: core.{slot_name}: {}", not_found(Missing { slot, value: module_name, installed_as: as_role.as_ref() }))),
             };
             match slot {
@@ -1066,6 +1078,20 @@ mod tests {
         );
         let secrets = [process_module(RETIRED_NODE_LIMITER, Slot::Secrets)];
         assert_eq!(CoreChoice::of(&named(&[("secrets", RETIRED_NODE_LIMITER)]), choosing(&secrets, &[])).unwrap().secrets, secrets[0]);
+    }
+
+    #[test]
+    fn the_node_judge_the_old_bundle_held_is_refused_by_name_with_its_replacement_but_a_folder_of_that_name_still_fills_the_role() {
+        for old in RETIRED_BUNDLED_JUDGES {
+            let refused = CoreChoice::of(&named(&[("judge", old)]), choosing(&[], &[])).unwrap_err();
+            assert_eq!(
+                refused,
+                format!("lf.yaml: core.judge: \"{old}\" was the Node judge the release bundled before listen-fire 0.18, and the release no longer bundles it. Its replacement is an installed module: run listen-fire add judge=@lf/model, then write core: {{ judge: \"@lf/model\" }}. (MODULE_NOT_INSTALLED)")
+            );
+            let own = [process_module(old, Slot::Judge)];
+            assert_eq!(CoreChoice::of(&named(&[("judge", old)]), choosing(&own, &[])).unwrap().judge, own[0]);
+            assert!(CoreChoice::of(&named(&[("store", old)]), choosing(&[], &[])).unwrap_err().contains("is not built in"));
+        }
     }
 
     fn entry(name: &str, external: &str, binding: Binding, fields: &[(&str, &str)]) -> Credential {

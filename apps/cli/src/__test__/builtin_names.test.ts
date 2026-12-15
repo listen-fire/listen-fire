@@ -33,6 +33,22 @@ test('lf.yaml naming a built in part by its old name is refused with the new one
   );
 });
 
+// The release before 0.18 bundled the Node judge, so a project named it without installing anything.
+for (const old of ['@listen-fire/judge-llm', '@lf/judge-llm']) {
+  test(`lf.yaml naming the Node judge ${old} of the old bundle is refused, by check and by run, with the two steps that replace it`, async () => {
+    const dir = project();
+    appendFileSync(join(dir, 'lf.yaml'), `core:\n  judge: "${old}"\n`);
+    const at = join(realpathSync(dir), 'lf.yaml');
+    const refusal = `${at}: core.judge: "${old}" was the Node judge the release bundled before listen-fire 0.18, and the release no longer bundles it. Its replacement is an installed module: run listen-fire add judge=@lf/model, then write core: { judge: "@lf/model" }. (MODULE_NOT_INSTALLED)`;
+    const checked = await lf(dir, ['check']).done;
+    assert.equal(checked.code, 1, checked.out);
+    assert.ok(checked.out.includes(refusal), checked.out);
+    const run = await lf(dir, ['run', '--event', EVENT]).done;
+    assert.equal(run.code, 1, run.out);
+    assert.ok(run.out.includes(refusal), run.out);
+  });
+}
+
 test('lf.yaml naming the SQLite store by its new name checks and runs', async () => {
   const dir = project();
   appendFileSync(join(dir, 'lf.yaml'), 'core:\n  store: "@builtin/sqlite"\n');
