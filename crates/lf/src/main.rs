@@ -317,7 +317,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   --contract-store-slot  the same, over the store module the project's store slot names
   --contract-limiter  serve listen-fire's built-in limiter as a limiter module, on --listen
   --contract-limiter-slot  the same, over the limiter module the project's limiter slot names
-  --contract-models-slot  serve the models module the project's models slot names, through listen-fire's client of it, on --listen
+  --contract-models-slot  serve the models module the project's models slot names, through listen-fire's client of it, on --listen; given a real key, it sends real requests to the vendor
   --contract-wake-slot  serve the wake module the project's wake slot names, through listen-fire's client of it, on --listen
   --contract-models, --contract-judge, --contract-files  serve listen-fire's built-in models, judge or files module, on --listen (the slot conformance suites' bridges)
   --contract-doors  serve the inbound doors over HTTP, their world arranged over stdin/stdout JSON-RPC (the inbound contract suite's bridge)

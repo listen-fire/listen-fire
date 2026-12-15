@@ -563,6 +563,7 @@ pub(crate) mod tests {
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
             drop(crate::limiter::acquire(&limiter, &request).await.unwrap());
+            // `releases_sent` alone, not the exit's `on_the_way_out`: that would also release the limits door's places, which other tests running beside this one hold.
             crate::limiter::releases_sent().await;
         });
         assert!(asked.lock().unwrap().iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p1")), "the release was sent before the wait ended");
@@ -578,6 +579,7 @@ pub(crate) mod tests {
             let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
             drop(crate::limiter::acquire(&limiter, &request).await.unwrap());
             let started = std::time::Instant::now();
+            // As above: the exit's wait would release other tests' places at the limits door.
             crate::limiter::releases_sent().await;
             started.elapsed()
         });

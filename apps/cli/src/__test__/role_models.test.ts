@@ -7,7 +7,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
@@ -60,7 +59,9 @@ async function fakeMessagesApi(text = extractionReply(ANSWER)): Promise<{ url: s
     });
   });
   await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
-  const made = { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, received, close: () => void server.close() };
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object', 'the fake listens on a port');
+  const made = { url: `http://127.0.0.1:${address.port}`, received, close: () => void server.close() };
   opened.push(made);
   return made;
 }
@@ -120,7 +121,7 @@ test('a run asks the installed models module, which reaches the operator base UR
   assert.ok(companies(at.dir).includes(ANSWER), `${companies(at.dir).join(', ')}\n${run.out}`);
   const db = new DatabaseSync(join(at.dir, '.lf', 'state.db'));
   try {
-    const spent = (db.prepare('select spent_microdollars as spent from run').all() as Array<{ spent: number }>).map((r) => r.spent).sort((a, b) => a - b);
+    const spent = z.array(z.object({ spent: z.number() })).parse(db.prepare('select spent_microdollars as spent from run').all()).map((r) => r.spent).sort((a, b) => a - b);
     assert.equal(spent.length, 2, 'the example movement runs too, and calls no model');
     assert.equal(spent[0], 0);
     assert.ok((spent[1] ?? 0) > 0, `the call is charged at the module's prices: ${spent.join(', ')}`);

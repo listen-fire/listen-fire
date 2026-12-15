@@ -161,13 +161,13 @@ Other refusals have no code:
 
 ## A models module
 
-`models=@lf/anthropic`, `models=@lf/openai` and `models=@lf/gemini` fill the models role. lf.yaml names one under `core: { models: "@lf/anthropic" }`, and every model call of a run goes to it.
+`models=@lf/anthropic`, `models=@lf/openai` and `models=@lf/gemini` fill the models role. lf.yaml names one under `core: { models: "@lf/anthropic" }`, and every model call of a run goes to it. listen-fire's built in client is still the default: an installed models module is used only when the project names it.
 
 - **Its web requests go only to the hosts it is lent.** Those are the hosts its manifest's `reaches` names, and the host of the install's `base_url_override` when one is set. A request to any other host is refused before anything is sent. The call then fails with the module's text, which names the host: `the host did not let this module reach api.anthropic.com (the Anthropic API)`.
 - **`listen-fire connect models=@lf/anthropic`** asks the settings the module declares (`api_key`), the install field `lf_tls_roots`, and `base_url_override`: the address the module reaches its vendor at in place of the vendor's own, for a proxy or a test fake. `--setting base_url_override=http://127.0.0.1:8080` gives it. Anything but an http(s) URL is refused.
 - **`listen-fire check`** loads the module and reads its manifest. It sends nothing to the vendor.
 - **Calls overlap.** Calls from runs in flight at once go to the one loaded copy side by side. The copy answers each when its vendor does, so a slow answer holds up no other call. A limiter module's calls, by contrast, are sent one at a time (above).
-- **A call ends at 600 seconds** inside the copy. listen-fire waits 605 seconds for the answer.
+- **A call ends at 600 seconds** inside the copy. listen-fire waits 605 seconds for the answer, then fails the call (`did not answer within 605s`) and releases its place. The request goes on inside the copy until it ends there, and the copy answers later calls as before.
 - **Calls are counted under the limits the module declares**, as an adapter's calls are. The models modules declare 8 calls at once for each credential. A call is counted under the module's written form and the secrets entry its settings are kept under, so two entries of one module are counted apart. Its place is released when the call ends, and before the process exits when the call was dropped.
 - **A vendor's "slow down"** is read by the module, which waits as the vendor asks (at least 1 second, at most 120) and tries the call again. listen-fire does not hold the module's limits for it.
 - **The contract bridge `--contract-models-slot [--dir <project>]`** serves the project's models module through listen-fire's own client of it, counted as a run counts it. The slot's conformance cases reach it there.
