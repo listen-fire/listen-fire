@@ -161,6 +161,16 @@ mod tests {
         assert_eq!(f.span.start, AT);
     }
 
+    /// The form doubles a U+FDD0, but the parser counts it once: a column
+    /// after one is the column the caller wrote.
+    #[test]
+    fn a_column_after_u_fdd0_is_the_written_column() {
+        assert_eq!(parse_expression_at("\"\u{FDD0}\" + )", AT).unwrap_err().loc, Loc { line: 7, col: 13 + 6 });
+        assert_eq!(parse_block_at("x = 1\ny = \"\u{FDD0}\" )", AT).unwrap_err().loc, Loc { line: 8, col: 9 });
+        let parsed = parse_expression_at("\"\u{FDD0}\"\n == n", AT).unwrap();
+        assert_eq!(parsed.loc_of(8), Loc { line: 8, col: 5 }); // the `n`, on the line after one U+FDD0
+    }
+
     #[test]
     fn loc_at_byte_counts_utf16_columns() {
         assert_eq!(loc_at_byte("ab\n😀x", 7), Some(Loc { line: 2, col: 3 }));
