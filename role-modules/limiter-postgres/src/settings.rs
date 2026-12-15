@@ -434,6 +434,26 @@ mod tests {
         }
     }
 
+    /// Where this module and listen-fire's store read an address differently, on purpose: the table's `module` column.
+    #[test]
+    fn where_the_two_readers_differ_the_module_gives_its_column_of_the_shared_table() {
+        let table: Value = serde_json::from_str(include_str!("../../../crates/lf/testdata/postgres_sslmode_cases.json")).unwrap();
+        let rows = table["readersDiffer"].as_array().unwrap();
+        assert!(rows.len() >= 8);
+        for row in rows {
+            let url = row["url"].as_str().unwrap().replace("{ca}", "/etc/ca.pem");
+            let got = match opening(&settings(json!({ "url": url }))) {
+                Ok(Some(opening)) => match opening.tls {
+                    Tls::Off => "plain",
+                    Tls::Required => "tls",
+                },
+                Ok(None) => panic!("{url}: no url"),
+                Err(_) => "refused",
+            };
+            assert_eq!(got, row["module"].as_str().unwrap(), "{url}");
+        }
+    }
+
     #[test]
     fn a_url_tokio_postgres_cannot_read_is_refused_without_the_url() {
         let message = refused(json!({ "url": format!("postgres://u:{PASSWORD}@db.example.com:port/x") })).message;

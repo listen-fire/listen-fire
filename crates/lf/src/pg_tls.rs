@@ -260,6 +260,23 @@ mod tests {
         }
     }
 
+    /// Where the store and the module read an address differently, on purpose: the table's `store` column.
+    #[test]
+    fn where_the_two_readers_differ_the_store_gives_its_column_of_the_shared_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../testdata/postgres_sslmode_cases.json")).unwrap();
+        let rows = table["readersDiffer"].as_array().unwrap();
+        assert!(rows.len() >= 8);
+        for row in rows {
+            let url = row["url"].as_str().unwrap().replace("{ca}", &fixture("ca.pem").display().to_string());
+            let got = match config_of(&url) {
+                Ok((config, _)) if config.get_ssl_mode() == SslMode::Disable => "plain",
+                Ok(_) => "tls",
+                Err(_) => "refused",
+            };
+            assert_eq!(got, row["store"].as_str().unwrap(), "{url}");
+        }
+    }
+
     #[test]
     fn the_store_keeps_sslrootcert_and_the_other_options_the_module_does_not_read() {
         let ca = fixture("ca.pem");

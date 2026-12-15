@@ -25,5 +25,16 @@
     { "query": "?%73%73%6C%6D%6F%64%65=%64%69%73%61%62%6C%65", "result": "plain", "why": "every letter percent encoded" },
     { "query": "?sslmode=%72equire", "result": "tls" },
     { "query": "?%73slmode=require", "result": "tls" }
+  ],
+  "readersDifferAbout": "Where the two readers read an address differently, on purpose: each reader's test gives its own column. {ca} stands for a PEM file of certificate authorities. The store reads what tokio-postgres reads, and sslrootcert; the module reads fewer options and refuses the rest by name, because it connects through the host's lent connection and takes its authorities from the install field lf_tls_roots.",
+  "readersDiffer": [
+    { "url": "postgres://u:p@db.example.com/x?sslrootcert={ca}", "store": "tls", "module": "refused", "why": "the store's private authority; the module's is lf_tls_roots" },
+    { "url": "postgres://u:p@db.example.com/x?hostaddr=127.0.0.1", "store": "tls", "module": "refused", "why": "the module connects to the URL's host only" },
+    { "url": "postgres://u:p@db.example.com/x?sslcert=/c.pem", "store": "refused", "module": "refused", "why": "a client certificate: read by neither" },
+    { "url": "postgres://u:p@db.example.com/x?sslkey=/k.pem", "store": "refused", "module": "refused", "why": "a client key: read by neither" },
+    { "url": "postgres://u:p@db.example.com/x?ssl=true", "store": "refused", "module": "refused", "why": "ssl=true is the Node driver's, read by neither" },
+    { "url": "postgres://u:p@db.example.com/x?no_such_option=1", "store": "refused", "module": "refused", "why": "an option neither knows" },
+    { "url": "postgres://u:p?w@db.example.com/x", "store": "refused", "module": "refused", "why": "a ? before the first @: where the options begin is read two ways" },
+    { "url": "postgres://u:p/w@db.example.com/x", "store": "refused", "module": "refused", "why": "a / before the first @: where the path begins is read two ways" }
   ]
 }
