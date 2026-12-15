@@ -7,6 +7,7 @@ The handbook teaches the language itself: [`packages/handbook`](../packages/hand
 - [`lf-json.md`](lf-json.md): the JSON each `listen-fire` command prints under `--json`, for an agent that drives it.
 - [`writing-a-module.md`](writing-a-module.md): write a module for a system listen-fire has no module for, test it and publish it.
 - [`embedding.md`](embedding.md): run the engine inside your own product.
+- [`embedding-fragments.md`](embedding-fragments.md): check and run a piece of listen-fire written inside a file of your own language, from Rust.
 - [`editor-zed.md`](editor-zed.md): highlighting, errors and completion for `.mvt` files in the Zed editor.
 - [`contracts/`](contracts/README.md): the versioned formats and protocols between the engine, the code that runs it and the modules, such as the adapter protocol a module serves, with the versions each release supports and deprecates.
 
