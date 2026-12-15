@@ -6,7 +6,7 @@ The models role answered by OpenAI's Chat Completions API, as a TypeScript modul
 - One streamed request per turn to `POST /chat/completions`, read whole and reassembled from its events.
 - A reply cut off at `maxTokens` is continued where it stopped, up to `maxContinuations` times. Still cut off after that, the answer says `truncated: true` and how many continuations it made.
 - A call with a `schema` is asked for as one forced function call. The function's arguments are the answer, as `data` and as text. One request, no continuations; a call severed at the ceiling is a failure, never data.
-- An `effort` is sent as OpenAI's `reasoning_effort` (`xhigh` as `high`, which is the top of OpenAI's ladder) for the model names the platform sends one to. For any other name it is left out.
+- An `effort` is sent as OpenAI's `reasoning_effort` (`xhigh` as `high`, which is the top of OpenAI's ladder) for the model names the platform sends one to. For any other name it is left out. When OpenAI answers 400 and the error's `param` field is `reasoning_effort` (the model takes none), the request is made once more without it, and this loaded copy of the module sends none to that model afterwards. The answer says so as `effortSteppedDown: { from: <the effort asked>, to: 'none' }`, on that call and on every later one that asked for an effort.
 - A failed request is retried with the attempts and delays of `modules/anthropic/behaviour.json`, the numbers the shared client retries by. Only a timeout, a conflict, a 429, a 5xx, a lost connection or a cut stream is retried; a 400, 401, 403, 404, a refusal by the model or a `content_filter` finish is the call's failure at once. A 429 waits the provider's `Retry-After` (else the file's rate limit wait).
 - A failure's text holds no run of 6 or more characters of the `api_key` setting. A 401 or 403 answers a text of the module's own, and a `fetch` that throws answers a text by its kind (could not connect, timed out, the connection was cut, the host refused it), with nothing from the vendor's body or the thrown message. Any other failed answer keeps the OpenAI API's own message, with every run of 6 or more characters that also appears in the key taken out. That covers the key whole, a masked copy that keeps its first characters, and a piece of it. A key rewritten some other way (reversed, spelled out, split apart) is not caught. The same removal is applied to a refusal's text and to the cost line's label.
 - Each answer carries its usage and its cost, priced from `modules/anthropic/prices.json`, the table the shared client bills from. `models.prices` publishes the prices of the OpenAI models the install sends the names to.
@@ -33,7 +33,7 @@ The manifest declares at most 8 requests at once for each key. The module keeps 
 - listen-fire does not yet run it for the models role. That path is later work.
 - It does not read the provider's rate limit headers.
 - It does not send the `OpenAI-Organization` header.
-- It has no step down of effort: OpenAI returns no reasoning to tell a call that only thought from one that wrote nothing, so an answer never says `effortSteppedDown`.
+- It has no step down of effort to a lower rung: OpenAI returns no reasoning to tell a call that only thought from one that wrote nothing. `effortSteppedDown` is said only when the effort was dropped altogether.
 - It sends no `temperature` or stop sequences: the models contract has none.
 - A run's budget is checked by the host before the call, not between the turns of one call.
 

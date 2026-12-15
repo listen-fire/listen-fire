@@ -385,3 +385,51 @@ test('a request the host refuses is not retried', async () => {
   expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach the OpenAI API');
   expect([asked, sleeps]).toEqual([1, []]);
 });
+
+describe('a model that takes no reasoning effort', () => {
+  const refusedEffort = (more: Record<string, unknown> = { param: 'reasoning_effort' }): Scripted => ({
+    status: 400,
+    body: JSON.stringify({ error: { message: 'Unsupported parameter', type: 'invalid_request_error', code: 'unsupported_parameter', ...more } }),
+  });
+
+  test('is asked again once without it when the vendor refuses the field, and the reply says it was dropped', async () => {
+    const api = await fake([refusedEffort(), ok('answered')]);
+    const reply = await chatDetailed(options({ reasoningEffort: 'high' }), transportTo(api.url));
+    expect([reply.text, reply.effortDropped, api.seen.length]).toEqual(['answered', true, 2]);
+    expect(api.seen[0].body).toHaveProperty('reasoning_effort', 'high');
+    expect(api.seen[1].body).not.toHaveProperty('reasoning_effort');
+  });
+
+  test('stays without it for the turns of a continued reply', async () => {
+    const api = await fake([refusedEffort(), cutOff('part'), ok('rest')]);
+    const reply = await chatDetailed(options({ reasoningEffort: 'low' }), transportTo(api.url));
+    expect([reply.text, reply.continuations, api.seen.length]).toEqual(['partrest', 1, 3]);
+    expect(api.seen[2].body).not.toHaveProperty('reasoning_effort');
+  });
+
+  test('is a failure at once when the 400 names another field, whatever its message says', async () => {
+    const api = await fake([refusedEffort({ param: 'max_completion_tokens', message: 'reasoning_effort is fine, max_completion_tokens is not' })]);
+    expect(await failure(chatDetailed(options({ reasoningEffort: 'high' }), transportTo(api.url)))).toBe('400 reasoning_effort is fine, max_completion_tokens is not');
+    expect(api.seen.length).toBe(1);
+  });
+
+  test('is a failure at once when the 400 names no field, or names it null', async () => {
+    for (const more of [{}, { param: null }]) {
+      const api = await fake([refusedEffort(more)]);
+      await failure(chatDetailed(options({ reasoningEffort: 'high' }), transportTo(api.url)));
+      expect(api.seen.length).toBe(1);
+    }
+  });
+
+  test('is a failure when the vendor refuses the field in a call that sent none', async () => {
+    const api = await fake([refusedEffort()]);
+    await failure(chatDetailed(options(), transportTo(api.url)));
+    expect(api.seen.length).toBe(1);
+  });
+
+  test('is a failure if the second request is refused too, with no third', async () => {
+    const api = await fake([refusedEffort(), refusedEffort({ param: 'something_else' })]);
+    await failure(chatDetailed(options({ reasoningEffort: 'high' }), transportTo(api.url)));
+    expect(api.seen.length).toBe(2);
+  });
+});

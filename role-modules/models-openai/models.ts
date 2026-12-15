@@ -187,7 +187,15 @@ function userTextOf(request: ModelsCallRequestShape): string {
 /** Where a call reaches the vendor, less the key the call's settings give. */
 export type Reaching = Omit<Transport, 'apiKey'>;
 
-export async function callModel(request: ModelsCallRequestShape, settings: Record<string, unknown>, reaching: Reaching): Promise<ModelsCallAnswerShape> {
+/** What a call is made with: the install's settings, where it reaches the vendor, and the wire models this loaded copy has learnt take no reasoning effort. */
+export interface CallContext {
+  settings: Record<string, unknown>;
+  reaching: Reaching;
+  takesNoEffort: Set<string>;
+}
+
+export async function callModel(request: ModelsCallRequestShape, context: CallContext): Promise<ModelsCallAnswerShape> {
+  const { settings, reaching, takesNoEffort } = context;
   const apiKey = apiKeyOf(settings);
   const install = readInstall(settings);
   const asked = request.model ?? 'sonnet';
@@ -198,19 +206,28 @@ export async function callModel(request: ModelsCallRequestShape, settings: Recor
   }
   const base = { system: request.system, user: userTextOf(request), model, maxTokens: request.maxTokens ?? DEFAULT_MAX_TOKENS };
   const transport: Transport = { ...reaching, apiKey };
-  let answer: { text: string; data?: unknown; usage: TokenCounts; truncated?: true; continuations?: number };
+  let answer: { text: string; data?: unknown; usage: TokenCounts; truncated?: true; continuations?: number; effortSteppedDown?: { from: string; to: string } };
   try {
     if (request.schema !== undefined) {
       const reply = await chatStructured({ ...base, structured: { name: request.toolName ?? 'answer', description: request.toolDescription ?? 'The answer, in the shape asked for.', schema: request.schema } }, transport);
       answer = { text: JSON.stringify(reply.data), data: reply.data, usage: reply.usage };
     } else {
+      const asked = request.effort !== undefined && readsEffort(registry) ? request.effort : undefined;
+      const sends = asked !== undefined && !takesNoEffort.has(model);
       const options: ChatOptions = {
         ...base,
         maxContinuations: request.maxContinuations ?? behaviour.maxChatContinuations,
-        ...(request.effort !== undefined && readsEffort(registry) ? { reasoningEffort: reasoningEffortOf(request.effort) } : {}),
+        ...(sends ? { reasoningEffort: reasoningEffortOf(asked) } : {}),
       };
       const reply = await chatDetailed(options, transport);
-      answer = { text: reply.text, usage: reply.usage, ...(reply.truncated ? { truncated: true as const, continuations: reply.continuations } : reply.continuations > 0 ? { continuations: reply.continuations } : {}) };
+      if (reply.effortDropped === true) takesNoEffort.add(model);
+      answer = {
+        text: reply.text,
+        usage: reply.usage,
+        ...(reply.truncated ? { truncated: true as const, continuations: reply.continuations } : reply.continuations > 0 ? { continuations: reply.continuations } : {}),
+        // The contract's field for an effort the call ran below the one asked: `none` is the rung under the lowest.
+        ...(asked !== undefined && (!sends || reply.effortDropped === true) ? { effortSteppedDown: { from: asked, to: 'none' } } : {}),
+      };
     }
   } catch (error) {
     if (error instanceof ChatFailure) throw new SlotRefusal('model_failed', error.message);
@@ -227,6 +244,7 @@ export async function callModel(request: ModelsCallRequestShape, settings: Recor
     usage: answer.usage,
     ...(answer.truncated !== undefined ? { truncated: answer.truncated } : {}),
     ...(answer.continuations !== undefined ? { continuations: answer.continuations } : {}),
+    ...(answer.effortSteppedDown !== undefined ? { effortSteppedDown: answer.effortSteppedDown } : {}),
   };
 }
 
@@ -254,12 +272,14 @@ export function modelsAnswer(reaching: () => Reaching): SlotAnswer {
 }
 
 function answerOf(reaching: () => Reaching): SlotAnswer {
+  // What the vendor has refused a reasoning effort for lasts as long as this loaded copy does.
+  const takesNoEffort = new Set<string>();
   return async (method, params, settings) => {
     switch (method) {
       case 'models.call': {
         const request = ModelsCallRequest.safeParse(params);
         if (!request.success) throw new SlotRefusal('bad_request', `models.call: ${request.error.issues.map((issue) => `${issue.path.join('.') || 'request'}: ${issue.message}`).join('; ')}`);
-        return callModel(request.data, settings, reaching());
+        return callModel(request.data, { settings, reaching: reaching(), takesNoEffort });
       }
       case MODELS_PRICES_METHOD:
         return prices(settings);

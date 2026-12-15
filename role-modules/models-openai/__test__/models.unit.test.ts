@@ -222,6 +222,52 @@ describe('effort', () => {
   });
 });
 
+describe('a model that takes no reasoning effort (a map line sends a Claude name to it)', () => {
+  const refusal: Scripted = { status: 400, body: JSON.stringify({ error: { message: 'Unsupported parameter', type: 'invalid_request_error', param: 'reasoning_effort' } }) };
+  const settings = { api_key: 'test-key', model_map: JSON.stringify({ 'claude-sonnet-5': 'openai/gpt-4.1' }) };
+
+  async function asking(api: Fake) {
+    const answer = modelsAnswer(() => reachingTo(api.url));
+    return async (params: Record<string, unknown>, own: Record<string, unknown> = settings) => {
+      const answered = await answerSlotRequest(MANIFEST, answer, { protocolVersion: PROTOCOL_VERSION, method: 'models.call', params, settings: own });
+      return ModelsCallAnswer.parse(resultOf(answered.body));
+    };
+  }
+
+  test('is asked again without the effort, and the answer says the effort was dropped', async () => {
+    const api = await fake([refusal, ok({ text: 'answered' })]);
+    const answer = await (await asking(api))({ ...call, effort: 'high' });
+    expect(answer).toMatchObject({ text: 'answered', effortSteppedDown: { from: 'high', to: 'none' } });
+    expect(api.seen.length).toBe(2);
+    expect(sent(api, 0).reasoning_effort).toBe('high');
+    expect(sent(api, 1)).not.toHaveProperty('reasoning_effort');
+  });
+
+  test('is remembered by the loaded copy for that model: the next call sends no effort, and a call to another model still does', async () => {
+    const api = await fake([refusal, ok(), ok(), ok()]);
+    const call_ = await asking(api);
+    await call_({ ...call, effort: 'high' });
+    const next = await call_({ ...call, effort: 'medium' });
+    expect(api.seen.length).toBe(3);
+    expect(sent(api, 2)).not.toHaveProperty('reasoning_effort');
+    expect(next).toMatchObject({ effortSteppedDown: { from: 'medium', to: 'none' } });
+    await call_({ ...call, effort: 'low' }, { api_key: 'test-key', model_map: JSON.stringify({ 'claude-sonnet-5': 'openai/gpt-5' }) });
+    expect(sent(api, 3).reasoning_effort).toBe('low');
+  });
+
+  test('a call that asked for no effort has nothing to say about one', async () => {
+    const api = await fake([ok()]);
+    expect(await (await asking(api))(call)).not.toHaveProperty('effortSteppedDown');
+  });
+
+  test('a 400 for another field fails the call at once', async () => {
+    const api = await fake([{ status: 400, body: JSON.stringify({ error: { message: 'bad reasoning_effort?', type: 'invalid_request_error', param: 'messages' } }) }]);
+    const answered = await answerSlotRequest(MANIFEST, modelsAnswer(() => reachingTo(api.url)), { protocolVersion: PROTOCOL_VERSION, method: 'models.call', params: { ...call, effort: 'high' }, settings });
+    expect(answered.body).toMatchObject({ ok: false, error: { code: 'model_failed' } });
+    expect(api.seen.length).toBe(1);
+  });
+});
+
 describe('a schema', () => {
   const schema = { type: 'object', properties: { greeting: { type: 'string' } } };
 

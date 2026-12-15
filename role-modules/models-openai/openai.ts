@@ -69,6 +69,8 @@ export interface ChatReply {
   truncated: boolean;
   /** Continuation turns made. */
   continuations: number;
+  /** The vendor refused `reasoning_effort` for this model: the call was asked again without it, and its turns after that sent none. */
+  effortDropped?: true;
   usage: TokenCounts;
 }
 
@@ -110,6 +112,9 @@ export interface Transport {
 
 /** A chat call that failed: the message is the run's failure, and holds no run of 6 or more characters of the key. */
 export class ChatFailure extends Error {
+  /** The request field a 400 named as the one it refused (the error's `param`), compared as a field, never searched for in its message. */
+  refusedParam: string | undefined;
+
   constructor(message: string) {
     super(message);
     this.name = 'ChatFailure';
@@ -228,7 +233,7 @@ function take(turn: Turn, choices: unknown, usage: unknown): void {
 }
 
 type RequestError =
-  | { kind: 'http'; status: number; message: string; retryAfterMs?: number }
+  | { kind: 'http'; status: number; message: string; retryAfterMs?: number; param?: string }
   /** The connection, a hung request, or an answer that could not be read. Not retried when the host refused the request. */
   | { kind: 'connection'; message: string; retryable: boolean }
   /** An `error` event in the stream, or a reply the call cannot use. */
@@ -287,6 +292,12 @@ function httpErrorMessage(status: number, body: string): string {
     if (message !== undefined) return `${status} ${message}`;
   }
   return `${status} status code (the body is not shown)`;
+}
+
+/** The request field a failed answer says it refused: the error's `param`. */
+function refusedParamOf(body: string): string | undefined {
+  const json = parsed(body.trim());
+  return json.ok ? text(field(field(json.value, 'error'), 'param')) : undefined;
 }
 
 /** A `Retry-After` value (whole seconds, or an HTTP date) as the wait it asks
@@ -361,7 +372,8 @@ async function requestOnce(transport: Transport, body: string): Promise<Read> {
     if (reply.status < 200 || reply.status >= 300) {
       const retryAfter = reply.headers.get('retry-after');
       const retryAfterMs = retryAfter === null ? undefined : vendorWaitMs(retryAfter, transport.now());
-      return { ok: false, error: { kind: 'http', status: reply.status, message: httpErrorMessage(reply.status, answered), ...(retryAfterMs !== undefined ? { retryAfterMs } : {}) } };
+      const param = refusedParamOf(answered);
+      return { ok: false, error: { kind: 'http', status: reply.status, message: httpErrorMessage(reply.status, answered), ...(retryAfterMs !== undefined ? { retryAfterMs } : {}), ...(param !== undefined ? { param } : {}) } };
     }
     return (reply.headers.get('content-type') ?? '').startsWith('application/json') ? turnOfJson(answered) : turnOfStream(answered);
   })();
@@ -454,7 +466,11 @@ async function oneTurn(transport: Transport, request: Record<string, unknown>): 
   const { backoff } = transport;
   for (let attempt = 1; ; attempt += 1) {
     const read = await requestWithBackoff(transport, body);
-    if (!read.ok) throw failed(read.error.message, transport.apiKey);
+    if (!read.ok) {
+      const failure = failed(read.error.message, transport.apiKey);
+      if (read.error.kind === 'http' && read.error.status === 400) failure.refusedParam = read.error.param;
+      throw failure;
+    }
     const outcome = settle(read.turn);
     if (outcome.ok) return { turn: read.turn, finished: outcome.finished };
     // A turn that arrives unsettled (a cut stream, a missing usage) is retried as a connection error is.
@@ -477,20 +493,31 @@ function messagesFor(options: { system: string; user: string }): Array<{ role: s
 
 // ── A chat call ─────────────────────────────────────────────────────────────
 
-/** The turns of one call, continued where the ceiling cut a reply off (`anthropicChatDetailed`'s loop). */
+/** The turns of one call, continued where the ceiling cut a reply off (`anthropicChatDetailed`'s loop). A model that refuses `reasoning_effort` (a 400 whose `param` is that field) is asked the same turn again without it, once; the turns after that send none. */
 export async function chatDetailed(options: ChatOptions, transport: Transport): Promise<ChatReply> {
   const messages = messagesFor(options);
   let accumulated = '';
   const usage: TokenCounts = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
   let cut = false;
   let continuations = 0;
+  let effort = options.reasoningEffort;
+  let effortDropped = false;
   for (;;) {
-    const { turn, finished } = await oneTurn(transport, {
-      model: options.model,
-      max_completion_tokens: options.maxTokens,
-      messages,
-      ...(options.reasoningEffort !== undefined ? { reasoning_effort: options.reasoningEffort } : {}),
-    });
+    let settled: { turn: Turn; finished: Finished };
+    try {
+      settled = await oneTurn(transport, {
+        model: options.model,
+        max_completion_tokens: options.maxTokens,
+        messages,
+        ...(effort !== undefined ? { reasoning_effort: effort } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof ChatFailure && effort !== undefined && error.refusedParam === 'reasoning_effort')) throw error;
+      effort = undefined;
+      effortDropped = true;
+      continue;
+    }
+    const { turn, finished } = settled;
     accumulated += turn.text;
     addUsage(usage, finished.usage);
     cut = finished.ending === 'max_tokens';
@@ -502,7 +529,7 @@ export async function chatDetailed(options: ChatOptions, transport: Transport): 
     continuations += 1;
     messages.push({ role: 'assistant', content: turn.text }, { role: 'user', content: CONTINUE });
   }
-  return { text: accumulated, truncated: cut, continuations, usage };
+  return { text: accumulated, truncated: cut, continuations, ...(effortDropped ? { effortDropped: true as const } : {}), usage };
 }
 
 /** A structured answer: one request, the function forced, its arguments the data. */
