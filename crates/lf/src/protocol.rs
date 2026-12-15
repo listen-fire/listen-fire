@@ -325,7 +325,7 @@ fn log_line(module: &Module<'_>, level: &str, message: &str) {
 /// One line a module logged, as serve-module writes it; a role module's lines go the same way.
 #[cfg(feature = "wasm")]
 pub fn module_log(module: &str, level: &str, message: &str) {
-    eprintln!("{}", json!({ "level": level, "module": module, "message": message }));
+    crate::module_log::write(json!({ "level": level, "module": module, "message": message }).to_string());
 }
 
 /// A component's failure as the fault a module process that crashed, failed

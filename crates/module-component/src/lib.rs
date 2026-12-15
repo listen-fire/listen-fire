@@ -129,6 +129,51 @@ pub struct LogLine {
     pub message: String,
 }
 
+/// The most bytes of one line a module logs that listen-fire keeps; the rest is cut, and the line says so.
+pub const LOG_LINE_BYTES: usize = 16 * 1024;
+/// The most lines of a module's that listen-fire keeps between two takings (each call's end): the rest
+/// are dropped, and one line says how many.
+pub const LOG_LINES: usize = 1000;
+
+/// What a module logged since its lines were last taken, held to `LOG_LINES` lines of `LOG_LINE_BYTES`,
+/// so a module that logs in a loop holds the host's memory to that.
+#[derive(Default)]
+struct Logs {
+    lines: Vec<LogLine>,
+    dropped: u64,
+}
+
+impl Logs {
+    fn push(&mut self, level: String, message: String) {
+        if self.lines.len() >= LOG_LINES {
+            self.dropped += 1;
+            return;
+        }
+        self.lines.push(LogLine { level, message: cut(message) });
+    }
+
+    fn take(&mut self) -> Vec<LogLine> {
+        let mut lines = std::mem::take(&mut self.lines);
+        let dropped = std::mem::take(&mut self.dropped);
+        if dropped > 0 {
+            let message = format!("{dropped} more lines were dropped: listen-fire keeps at most {LOG_LINES} lines of a module's for each call");
+            lines.push(LogLine { level: "warn".to_owned(), message });
+        }
+        lines
+    }
+}
+
+fn cut(message: String) -> String {
+    if message.len() <= LOG_LINE_BYTES {
+        return message;
+    }
+    let mut end = LOG_LINE_BYTES;
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{} [cut: the line was {} bytes; listen-fire keeps the first {LOG_LINE_BYTES}]", &message[..end], message.len())
+}
+
 /// The hosts a module may reach. A request to any other fails before it is
 /// sent, as `HTTP-request-denied`, which the module's `fetch` marks so
 /// `retryingFetch` does not retry it.
@@ -247,7 +292,7 @@ struct Loaded {
     reaches: Arc<Reaches>,
     base_url_override: Option<String>,
     deadline: Duration,
-    logs: Arc<Mutex<Vec<LogLine>>>,
+    logs: Arc<Mutex<Logs>>,
     capabilities: Capabilities,
     contract: Contract,
     connecting: Arc<Connecting>,
@@ -413,7 +458,7 @@ impl ComponentModule {
                 host.func_wrap(
                     "log",
                     |mut store: wasmtime::StoreContextMut<'_, Guest>, (level, message): (String, String)| {
-                        store.data_mut().logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(LogLine { level, message });
+                        store.data_mut().logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(level, message);
                         Ok(())
                     },
                 )?;
@@ -535,10 +580,10 @@ impl ComponentModule {
         web && self.loaded.reaches.allow(uri)
     }
 
-    /// The lines logged so far, by every instance, oldest first; taking them
-    /// empties the log.
+    /// The lines logged so far, by every instance, oldest first, at most `LOG_LINES` and a line that
+    /// counts those dropped; taking them empties the log.
     pub fn take_logs(&self) -> Vec<LogLine> {
-        std::mem::take(&mut *self.loaded.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        self.loaded.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take()
     }
 
     /// The running instance's queue, or a fresh instance's when the last one
@@ -815,7 +860,7 @@ struct Guest {
     wasi: WasiCtx,
     http: WasiHttpCtx,
     hooks: Hooks,
-    logs: Arc<Mutex<Vec<LogLine>>>,
+    logs: Arc<Mutex<Logs>>,
     base_url_override: Option<String>,
     turns: Turns,
     /// Set once a spinning guest was stopped.
@@ -932,7 +977,7 @@ impl WasiHttpHooks for Hooks {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lent, Origin, Reaches, swap_call_header, with_host_part};
+    use super::{LOG_LINE_BYTES, LOG_LINES, Lent, Logs, Origin, Reaches, swap_call_header, with_host_part};
     use std::sync::atomic::AtomicBool;
 
     fn headers(call: &str) -> http::HeaderMap {
@@ -1048,6 +1093,22 @@ mod tests {
         assert_eq!(seen, rows);
         assert_eq!(Origin::of("ftp://127.0.0.1:21/"), None);
         assert_eq!(Origin::of("/v1"), None);
+    }
+
+    #[test]
+    fn a_module_keeps_at_most_its_lines_for_a_call_each_cut_to_the_most_a_line_holds_and_says_how_many_it_dropped() {
+        let mut logs = Logs::default();
+        for n in 0..LOG_LINES + 5 {
+            logs.push("info".to_owned(), format!("line {n}"));
+        }
+        let lines = logs.take();
+        assert_eq!(lines.len(), LOG_LINES + 1);
+        assert_eq!(lines[LOG_LINES - 1].message, format!("line {}", LOG_LINES - 1));
+        assert_eq!((lines[LOG_LINES].level.as_str(), lines[LOG_LINES].message.as_str()), ("warn", "5 more lines were dropped: listen-fire keeps at most 1000 lines of a module's for each call"));
+        assert!(logs.take().is_empty(), "the count starts again after a taking");
+        logs.push("info".to_owned(), format!("{}é{}", "a".repeat(LOG_LINE_BYTES - 1), "b".repeat(100)));
+        let cut = &logs.take()[0].message;
+        assert_eq!(cut, &format!("{} [cut: the line was {} bytes; listen-fire keeps the first {LOG_LINE_BYTES}]", "a".repeat(LOG_LINE_BYTES - 1), LOG_LINE_BYTES + 101));
     }
 
     #[test]
