@@ -1,5 +1,4 @@
-// The Anthropic Messages API as listen-fire's built in client calls it
-// (crates/lf/src/anthropic.rs, the authority on behaviour): one streamed
+// The Anthropic Messages API, as the models module calls it: one streamed
 // request per turn, read whole and reassembled from its server sent events; a
 // reply cut off at the output ceiling continued where it stopped; a reply that
 // spent the whole ceiling thinking asked again one effort lower; a failed
@@ -22,7 +21,6 @@ const API_VERSION = '2023-06-01';
 /** A request that has not finished after this long has hung (the SDK's own default timeout). */
 export const REQUEST_TIMEOUT_MS = 600_000;
 const CONTINUE = 'Continue exactly where you left off.';
-/** The built in client's text for the same failure (`STREAM_CUT` in crates/lf/src/anthropic.rs). */
 const STREAM_CUT = "the model stream ended before the reply's stop reason";
 
 const CONNECT_FAILED = 'could not connect to the Anthropic API';
@@ -485,7 +483,7 @@ function firstTurn(user: ChatOptions['user']): unknown {
   return user.map((block) => ({ type: 'text', text: block.text, ...(block.cacheBreakpoint === true ? { cache_control: { type: 'ephemeral' } } : {}) }));
 }
 
-/** `chat_detailed`: the turns of one call, continued and stepped down as the built in client does. */
+/** `chat_detailed`: the turns of one call, continued and stepped down. */
 export async function chatDetailed(options: ChatOptions, transport: Transport): Promise<ChatReply> {
   // An empty system text block is a 400 at the API.
   const system = options.system === '' ? undefined : [{ type: 'text', text: options.system, cache_control: { type: 'ephemeral' } }];

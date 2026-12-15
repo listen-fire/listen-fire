@@ -1,6 +1,6 @@
 // The models role's answers over the Anthropic client: `models.call` and
 // `models.prices`, priced from @lf/anthropic's table (modules/anthropic/
-// prices.json), the very file listen-fire's built in client bills from.
+// prices.json), which the build reads.
 
 import { chatModelNames } from 'engine-contracts/model_names';
 import type { WireDeclaredLimitShape, WireModuleSettingShape } from 'engine-contracts/protocol';
@@ -21,7 +21,7 @@ import pricing from '../../modules/anthropic/prices.json';
 
 import { ChatFailure, chatDetailed, withoutKey, type ChatOptions, type TokenCounts, type Transport } from './anthropic';
 
-/** The output ceiling of one request when the host names none (the built in client's extraction ceiling). */
+/** The output ceiling of one request when the host names none (the ceiling for an extraction). */
 const DEFAULT_MAX_TOKENS = 32_000;
 
 /**
@@ -58,8 +58,8 @@ export function priceFor(key: string): ModelPriceShape | undefined {
   return Object.hasOwn(PRICES, key) ? PRICES[key] : undefined;
 }
 
-/** What a call cost in microdollars (`costMicrodollars`); the sum is taken in
- *  the built in client's order, so the rounding agrees to the microdollar. */
+/** What a call cost in microdollars (`costMicrodollars`); the four kinds of
+ *  tokens are added, then rounded once. */
 export function costMicrodollars(key: string, tokens: TokenCounts): number | undefined {
   const price = priceFor(key);
   if (price === undefined) return undefined;
@@ -70,7 +70,7 @@ export function costMicrodollars(key: string, tokens: TokenCounts): number | und
   return Math.round(input + output + cacheRead + cacheCreation);
 }
 
-/** `models.prices`: every name a call may write, at its wire model's price (`builtin_prices`). */
+/** `models.prices`: every name a call may write, at its wire model's price. */
 export function prices(): ModelsPricesAnswerShape {
   const table: Record<string, ModelPriceShape> = {};
   for (const name of [...Object.keys(TIERS), ...chatModelNames]) {
@@ -83,7 +83,7 @@ export function prices(): ModelsPricesAnswerShape {
 
 // ── One call ────────────────────────────────────────────────────────────────
 
-/** A schema is asked for in words and the reply read as JSON, as the built in models door does. */
+/** A schema is asked for in words and the reply read as JSON, as the models door does. */
 function systemFor(request: ModelsCallRequestShape): string {
   if (request.schema === undefined) return request.system;
   return `${request.system}\n\nAnswer with one JSON value matching this JSON schema, and nothing else:\n${JSON.stringify(request.schema)}`;
@@ -135,8 +135,7 @@ export async function callModel(request: ModelsCallRequestShape, context: CallCo
     throw error;
   }
   const microdollars = costMicrodollars(`anthropic/${model}`, reply.usage);
-  // The line the built in client charges a run (`charge_to_run` in
-  // crates/lf/src/llm_calls.rs), so a run's cost lines read as they did.
+  // The cost line the run is charged: `model:` and the model's name.
   const label = withoutKey(`model:${model}`, apiKey);
   return {
     text: reply.text,

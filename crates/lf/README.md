@@ -8,7 +8,7 @@ write to others. This crate is the front door:
   repository).
 - `cargo install listen-fire --no-default-features --features cli` installs a
   light `listen-fire`: the SQLite store, local and `serve-module` modules, `check` and
-  `run`, without the Anthropic client (`anthropic`), OAuth sign-in and
+  `run`, without OAuth sign-in and
   refresh (`oauth`), the Postgres store (`postgres`), or the inbound doors and
   `listen-fire serve` (`serve`), and so without the TLS stack. Add any of those
   features back by name; a project that needs a missing one is refused by

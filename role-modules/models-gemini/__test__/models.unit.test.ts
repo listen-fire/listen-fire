@@ -303,7 +303,7 @@ describe('the answers are the repository\'s own models module\'s, for the same c
   }
 
   const same = (answer: ModelsCallAnswerShape, reference: ModelsCallAnswerShape) => {
-    // Only the cost's label differs: this module's lines read as the built in client's (`model:<wire>`).
+    // Only the cost's label differs: this module's lines read `model:<wire>`.
     expect({ ...answer, cost: answer.cost.map((line) => line.microdollars) }).toEqual({ ...reference, cost: reference.cost.map((line) => line.microdollars) });
   };
 

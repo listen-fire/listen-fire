@@ -38,8 +38,6 @@ The manifest declares at most 8 requests at once for each key. The module keeps 
 ## What it does not do yet
 
 - A request that has timed out is abandoned, not ended: the component's `fetch` takes no abort signal (`packages/module-kit/component/web.ts`), so the module stops waiting and asks again while the first request may still be running. It does not end it.
-- It is not the models role's default: the built in Anthropic client still is.
-- listen-fire does not yet run it for the models role. That path is later work.
 - It does not read the provider's rate limit headers.
 - It does not send the `OpenAI-Organization` header.
 - It has no step down of effort to a lower rung: OpenAI returns no reasoning to tell a call that only thought from one that wrote nothing. `effortSteppedDown` is said only when the effort was dropped altogether.

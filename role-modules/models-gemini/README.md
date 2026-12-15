@@ -38,8 +38,6 @@ The manifest declares at most 8 requests at once for each key. The module keeps 
 
 - It does not refuse a priced model that is not a chat model (`gemini-embedding-001` is in the price table): neither the price table nor anything else the module reads says which priced models are chat models. A `model` or `model_map` line that names one is accepted and fails at the vendor.
 - A request that has timed out is abandoned, not ended: the component's `fetch` takes no abort signal (`packages/module-kit/component/web.ts`), so the module stops waiting and asks again while the first request may still be running. It does not end it.
-- It is not the models role's default: the built in Anthropic client still is.
-- listen-fire does not yet run it for the models role. That path is later work.
 - It has no Google Cloud mode (a service account, a project and a region).
 - It does not read the provider's rate limit headers, and does not honour `retry-after-ms`.
 - It sends no `temperature` or stop sequences: the models contract has none.

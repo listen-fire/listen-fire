@@ -1,7 +1,7 @@
 // The role's answers, through the slot envelope rules the component answers by,
 // against a fake Messages API: the request fields the host sends (E2's
 // widened contract), the prices and cost lines of fixtures/cost_cases.json
-// (the cases the built in client bills by), and no part of the key in any
+// (the cases a call is billed by), and no part of the key in any
 // failure.
 
 import { PROTOCOL_VERSION } from 'engine-contracts';
@@ -64,7 +64,7 @@ test('models.prices publishes every name a call may write at its wire model\'s p
   expect(asked).toBe(0);
 });
 
-describe('each cost case bills to the microdollar the built in client bills', () => {
+describe('each cost case bills to the microdollar its fixture says', () => {
   for (const { key, tokens, microdollars } of costCases.cases) {
     const [inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens] = tokens;
     const counts = { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens };

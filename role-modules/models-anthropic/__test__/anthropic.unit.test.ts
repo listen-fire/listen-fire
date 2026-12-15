@@ -1,7 +1,5 @@
-// The client against a fake Messages API, case for case with the built in
-// client's tests (crates/lf/src/anthropic.rs `mod tests`): the same scripted
-// answers, the same expectations. The retries' delays come from
-// modules/anthropic/behaviour.json, which the built in client is held to.
+// The client against a fake Messages API: scripted answers and what each
+// must produce. The retries' delays come from modules/anthropic/behaviour.json.
 
 import behaviour from '../../../modules/anthropic/behaviour.json';
 import { BEHAVIOUR_BACKOFF, ChatFailure, chatDetailed, vendorWaitMs, type ChatOptions, type ChatReply, type Effort } from '../anthropic';

@@ -4,7 +4,7 @@ The judge role answered by a language model, as a TypeScript module that the mod
 
 - It exports `lf:module/judge@0.1.0` and answers `judge.arbitrate` ([the judge slot's methods](../../docs/contracts/judge-slot.md)).
 - Its rules and prompts are `@lf/judge-llm`'s (`modules/judge-llm`), carried over unchanged. The recorded replay (`__fixtures__/replay.json`) holds the two equal: the same decisions and the same prompts. The plain code is held to all 86 recorded cases; the built component is held to 40 of them, because the other 46 go down paths the component does not ship (45 need a setting from the environment, and 1 is the budget case).
-- It asks its one model call of the host's models role (`lf.capabilities: ["models"]`), so it runs on whatever fills that role: the built in Anthropic client, or an installed models module. It names no key and is given none.
+- It asks its one model call of the host's models role (`lf.capabilities: ["models"]`), so it runs on whichever installed models module fills that role. It names no key and is given none.
 - It sends the model the record being written and the candidates' records, and nothing else.
 - What each call cost comes back with the call's answer, and the judge reports it on its own answer's `cost`, so the run is charged once.
 - A model call that fails declines the match (a new record is created) and says why, in the answer's `judgeUnavailable`.

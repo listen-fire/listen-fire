@@ -1,6 +1,4 @@
-// A fake Messages API on this machine, the TypeScript twin of the fake the
-// built in client is tested against (crates/lf/src/anthropic.rs `fake_anthropic`,
-// `stream_of`): it answers a script in order, then repeats its last answer, and
+// A fake Messages API on this machine: it answers a script in order, then repeats its last answer, and
 // keeps every request it saw.
 
 import http from 'node:http';

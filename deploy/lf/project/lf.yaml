@@ -28,7 +28,7 @@ core:
 #   LF_SECRET__LIMITER_POSTGRES__URL=postgres://…?sslmode=verify-full
 # then run `listen-fire connect limiter=@lf/postgres` once with the same environment
 # (it creates the module's tables), as for the store.
-# Models on another vendor than Anthropic, and reading scanned PDFs and images
+# Models, and reading scanned PDFs and images
 # (the ocr slot, empty by default: a scanned file is refused, saying so). On
 # Gemini, through Google Cloud's own identity where the container has one:
 #   core:

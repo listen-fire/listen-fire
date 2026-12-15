@@ -23,7 +23,7 @@ import pricing from '../../modules/anthropic/prices.json';
 
 import { ChatFailure, chatDetailed, chatStructured, withoutKey, type ChatOptions, type Effort, type ReasoningEffort, type TokenCounts, type Transport } from './openai';
 
-/** The output ceiling of one request when the host names none (the built in client's extraction ceiling). */
+/** The output ceiling of one request when the host names none (the ceiling for an extraction). */
 const DEFAULT_MAX_TOKENS = 32_000;
 /** The model every name goes to when the install names none. */
 const DEFAULT_MODEL = 'gpt-5-mini';
@@ -69,8 +69,8 @@ export function priceFor(key: string): ModelPriceShape | undefined {
   return Object.hasOwn(PRICES, key) ? PRICES[key] : undefined;
 }
 
-/** What a call cost in microdollars; the sum is taken in the built in client's
- *  order, so the rounding agrees to the microdollar. */
+/** What a call cost in microdollars; the four kinds of
+ *  tokens are added, then rounded once. */
 export function costMicrodollars(key: string, tokens: TokenCounts): number | undefined {
   const price = priceFor(key);
   if (price === undefined) return undefined;
@@ -235,8 +235,7 @@ export async function callModel(request: ModelsCallRequestShape, context: CallCo
     throw error;
   }
   const microdollars = costMicrodollars(`${PROVIDER}/${model}`, answer.usage);
-  // The line the built in client charges a run (`charge_to_run` in
-  // crates/lf/src/llm_calls.rs), so a run's cost lines read as they did.
+  // The cost line the run is charged: `model:` and the model's name.
   const label = withoutKey(`model:${model}`, apiKey);
   return {
     text: answer.text,
