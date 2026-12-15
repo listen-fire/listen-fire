@@ -56,9 +56,9 @@ async function countedProject(): Promise<{ at: RoleModuleProject; schema: string
   copyFileSync(resolve(__dirname, '../counted_module/serve.mjs'), join(folder, 'serve.mjs'));
   writeFileSync(join(folder, 'lf-external.yaml'), 'name: notes\nkind: adapter\ncommand: [node, serve.mjs]\n');
   const secretsPath = join(at.dir, '.lf/secrets.yaml');
-  const secrets = parse(readFileSync(secretsPath, 'utf8')) as Record<string, unknown>;
-  secrets.alpha_notes = { module: 'notes', credential: 'workspace', workspace: 'alpha' };
-  writeFileSync(secretsPath, stringify(secrets), { mode: 0o600 });
+  const secrets: unknown = parse(readFileSync(secretsPath, 'utf8'));
+  if (typeof secrets !== 'object' || secrets === null) throw new Error('.lf/secrets.yaml is not a mapping');
+  writeFileSync(secretsPath, stringify({ ...secrets, alpha_notes: { module: 'notes', credential: 'workspace', workspace: 'alpha' } }), { mode: 0o600 });
   rmSync(join(at.dir, 'movements/companies.mvt'));
   writeFileSync(
     join(at.dir, 'movements/notes.mvt'),

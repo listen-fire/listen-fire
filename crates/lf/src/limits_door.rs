@@ -46,12 +46,32 @@ pub struct Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        let Some(open) = open().remove(&self.ticket) else { return };
-        for permit in open.permits {
-            let module = open.module.clone();
-            crate::limiter::release_dropped(open.limiter.clone(), permit, move |message| eprintln!("listen-fire: the limiter did not release a permit \"{module}\" left held: {message}"));
-        }
+        let Some(call) = open().remove(&self.ticket) else { return };
+        release_held(call);
     }
+}
+
+fn release_held(call: Open) {
+    for permit in call.permits {
+        let module = call.module.clone();
+        crate::limiter::release_dropped(call.limiter.clone(), permit, move |message| eprintln!("listen-fire: the limiter did not release a permit \"{module}\" left held: {message}"));
+    }
+}
+
+/// The places the door holds for calls still in flight when the process ends: the tickets live in
+/// a static, which drops nothing at exit. Released as a call's ending releases them, before the
+/// exit waits for releases on their way (`limiter::releases_sent`).
+pub fn release_open_at_exit() {
+    release_open(|_| true);
+}
+
+fn release_open(which: impl Fn(&Open) -> bool) {
+    let calls: Vec<Open> = {
+        let mut open = open();
+        let tickets: Vec<String> = open.iter().filter(|(_, call)| which(call)).map(|(ticket, _)| ticket.clone()).collect();
+        tickets.iter().filter_map(|ticket| open.remove(ticket)).collect()
+    };
+    calls.into_iter().for_each(release_held);
 }
 
 /// The door to hand a call to the module at `base_url` (its `hostLimits`),
@@ -257,6 +277,23 @@ mod tests {
         assert_eq!(ask(&bearer, r#"{"op":"acquire"}"#).0, 401, "the ticket ends with its call");
         let (_next, bearer) = ticket_for(&limits, limiter);
         assert_eq!(outcome(&ask(&bearer, r#"{"op":"acquire"}"#)), "granted");
+    }
+
+    /// A call still in flight when the process ends holds its places in a static, which drops
+    /// nothing: the exit releases them, and the call's ticket ending later finds nothing to do.
+    #[test]
+    fn the_places_held_for_calls_in_flight_are_released_at_exit() {
+        const IN_FLIGHT: &str = "@acme/in-flight-at-exit";
+        let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
+        let limits = [DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(1) }];
+        let (ticket, bearer) = ticket_for(&limits, limiter.clone());
+        open().get_mut(bearer.trim_start_matches("Bearer ")).unwrap().module = IN_FLIGHT.into();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(outcome(&runtime.block_on(answer(IN_FLIGHT, Some(&bearer), &Js::parse(br#"{"op":"acquire"}"#).unwrap()))), "granted");
+        assert!(matches!(limiter.acquire(&caller().request(&limits)).unwrap(), Grant::Refused { .. }), "the call holds the one place");
+        release_open(|call| call.module == IN_FLIGHT);
+        assert!(matches!(limiter.acquire(&caller().request(&limits)).unwrap(), Grant::Granted { .. }), "the place was released at exit");
+        drop(ticket);
     }
 
     #[test]

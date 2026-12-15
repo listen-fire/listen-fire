@@ -895,7 +895,9 @@ fn main() {
         runtime.block_on(tokio::task::LocalSet::new().run_until(async {
             let code = run(argv).await;
             // A one shot command ends right after its last call: the releases still on their way
-            // go first, while the limiter they go to still runs.
+            // go first, while the limiter they go to still runs. So do the places the limits door
+            // holds for calls still in flight.
+            limits_door::release_open_at_exit();
             limiter::releases_sent().await;
             // process::exit runs no destructor: the module processes go now.
             module_hosts::stop_all();

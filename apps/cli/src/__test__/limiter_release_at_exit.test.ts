@@ -10,14 +10,25 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHmac } from 'node:crypto';
 import { test } from 'node:test';
-import { lf, project } from './example';
+import { lf, project, served } from './example';
 import { fillLimiterSlot } from './limiter_module/project';
 
 interface Asked {
   method: string;
   granted?: boolean;
-  unanswered?: true;
+  unanswered?: boolean;
+}
+
+function askedOf(line: string): Asked {
+  const parsed: unknown = JSON.parse(line);
+  if (typeof parsed !== 'object' || parsed === null || !('method' in parsed) || typeof parsed.method !== 'string') throw new Error(`not a call the limiter logged: ${line}`);
+  return {
+    method: parsed.method,
+    ...('granted' in parsed && typeof parsed.granted === 'boolean' ? { granted: parsed.granted } : {}),
+    ...('unanswered' in parsed && typeof parsed.unanswered === 'boolean' ? { unanswered: parsed.unanswered } : {}),
+  };
 }
 
 function asked(log: string): Asked[] {
@@ -26,7 +37,7 @@ function asked(log: string): Asked[] {
     .trim()
     .split('\n')
     .filter((line) => line !== '')
-    .map((line) => JSON.parse(line) as Asked);
+    .map(askedOf);
 }
 
 const grants = (calls: Asked[]): number => calls.filter((call) => call.method === 'limiter.acquire' && call.granted === true).length;
@@ -48,7 +59,7 @@ test('run --event with a limiter process: every place granted is released before
   assert.equal(releases(calls), grants(calls), `grants and releases the limiter saw: ${JSON.stringify(calls)}`);
 });
 
-test('run --event with a limiter process that never answers the last release: the process exits within the limiter client limit, and says the release was not made', () => {
+test('run --event with a limiter process that never answers the last release: the process exits within the limiter client limit, and says the release was not made', { timeout: 120_000 }, () => {
   const learned = limitedProject();
   assert.equal(lf(learned.dir, 'run', '--event', 'events/company_created.json').code, 0);
   const placesPerRun = grants(asked(learned.log));
@@ -63,4 +74,24 @@ test('run --event with a limiter process that never answers the last release: th
   assert.ok(tookMs < 40_000, `the process exited after ${tookMs} ms`);
   const said = ran.out.split('\n').filter((line) => /acme_limits/.test(line) && /release/.test(line));
   assert.equal(said.length, 1, `one line names the limiter and the release not made:\n${ran.out}`);
+});
+
+test('serve stopped by SIGTERM after a run called through the limiter: every place granted is released when it exits', async () => {
+  const { dir, log } = limitedProject();
+  const serving = await served(dir, ['--ephemeral']);
+  try {
+    const body = readFileSync(join(dir, 'events/webhook_body.json'));
+    const signature = createHmac('sha256', 'dev-acme-webhook-secret').update(body).digest('hex');
+    const response = await fetch(`http://127.0.0.1:${serving.port}/hooks/acme_crm/acme`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-listen-fire-signature': signature },
+      body,
+    });
+    assert.equal(response.status, 202);
+  } finally {
+    await serving.stop();
+  }
+  const calls = asked(log);
+  assert.ok(grants(calls) > 0, `the limiter granted nothing: ${JSON.stringify(calls)}`);
+  assert.equal(releases(calls), grants(calls), `grants and releases the limiter saw: ${JSON.stringify(calls)}`);
 });
