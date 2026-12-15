@@ -560,13 +560,13 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
 
 /// The secrets entries of each installed module that fills a role, when there are several: a run reads
 /// one of them (crate::secrets::install_of), and each of the others is a warning that names the one used.
-fn entries_unread(project: &Project) -> Result<Vec<String>, String> {
+fn entries_unread(project: &Project) -> Result<Vec<crate::installed::Refusal>, String> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::open(project, &env)?;
     Ok(project.core.filled().into_iter().filter(|part| matches!(part.fills, crate::core::Fills::Installed(_))).flat_map(|part| unread_entries(secrets.credentials(), &part.written())).collect())
 }
 
-fn unread_entries(credentials: &Credentials, written: &str) -> Vec<String> {
+fn unread_entries(credentials: &Credentials, written: &str) -> Vec<crate::installed::Refusal> {
     let Some(read) = crate::secrets::install_of(credentials, written) else { return Vec::new() };
     let entries = credentials.iter().filter(|entry| {
         entry.external == written
@@ -577,8 +577,9 @@ fn unread_entries(credentials: &Credentials, written: &str) -> Vec<String> {
     });
     entries
         .filter(|entry| entry.name != read.name)
-        .map(|entry| {
-            format!("warning: the secrets entries \"{}\" and \"{}\" both name {written}: listen-fire reads \"{}\" and not \"{}\"; remove the one you do not mean (SECRETS_ENTRY_UNREAD)", read.name, entry.name, read.name, entry.name)
+        .map(|entry| crate::installed::Refusal {
+            code: "SECRETS_ENTRY_UNREAD",
+            message: format!("the secrets entries \"{}\" and \"{}\" both name {written}: listen-fire reads \"{}\" and not \"{}\"; remove the one you do not mean", read.name, entry.name, read.name, entry.name),
         })
         .collect()
 }
@@ -637,7 +638,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     let installed_errors = installed.iter().filter(|f| f.severity == InstalledSeverity::Error).count();
     if json {
         if installed_errors > 0 {
-            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed, parts: &[], waiting: &[] }), 1);
+            return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &[], installed: &installed, parts: &[], unread: &[], waiting: &[] }), 1);
         }
     } else {
         for f in &installed {
@@ -649,12 +650,13 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
     }
     let parts = parts_refused(project)?;
+    let unread = entries_unread(project)?;
     if !json {
         for refusal in &parts {
             writeln!(out, "{refusal}").map_err(|e| e.to_string())?;
         }
-        for warning in entries_unread(project)? {
-            writeln!(out, "{warning}").map_err(|e| e.to_string())?;
+        for warning in &unread {
+            writeln!(out, "warning: {warning}").map_err(|e| e.to_string())?;
         }
     }
     // The modules a check asks (`describe`, `listEntryPoints`) may read their state, never write it.
@@ -671,7 +673,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     let checking = match open_checking(project).await? {
         Opened::MissingCredentials(missing) => {
             if json {
-                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, waiting: &[] }), 1);
+                return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, unread: &unread, waiting: &[] }), 1);
             }
             for m in &missing {
                 writeln!(out, "{}", missing_line(m)).map_err(|e| e.to_string())?;
@@ -702,7 +704,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     let waiting = report.warnings;
     let code = if errors > 0 { 1 } else { 0 };
     if json {
-        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed, parts: &parts, waiting: &waiting }), code);
+        return crate::lfjson::emit(out, &crate::lfjson::check_doc(&checked, Found { project_root: &project.root, missing: &[], installed: &installed, parts: &parts, unread: &unread, waiting: &waiting }), code);
     }
     for w in &waiting {
         writeln!(out, "{}", diagnostic_line(&w.path, &w.diagnostic)).map_err(|e| e.to_string())?;
@@ -730,7 +732,10 @@ mod tests {
         ];
         assert_eq!(
             unread_entries(&credentials, "models=@lf/anthropic"),
-            [r#"warning: the secrets entries "models_anthropic" and "spare" both name models=@lf/anthropic: listen-fire reads "models_anthropic" and not "spare"; remove the one you do not mean (SECRETS_ENTRY_UNREAD)"#]
+            [crate::installed::Refusal {
+                code: "SECRETS_ENTRY_UNREAD",
+                message: r#"the secrets entries "models_anthropic" and "spare" both name models=@lf/anthropic: listen-fire reads "models_anthropic" and not "spare"; remove the one you do not mean"#.into()
+            }]
         );
         assert!(unread_entries(&credentials, "models=@lf/openai").is_empty());
         assert!(unread_entries(&credentials, "judge=@lf/model").is_empty());

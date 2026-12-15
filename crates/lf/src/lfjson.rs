@@ -70,6 +70,8 @@ pub struct Found<'a> {
     pub installed: &'a [Finding],
     /// Built in parts whose settings a run would refuse, filed under `lf.yaml`, whose `core:` fills them.
     pub parts: &'a [crate::installed::Refusal],
+    /// Secrets entries a run does not read, filed under `lf.yaml` as warnings: they do not fail the check.
+    pub unread: &'a [crate::installed::Refusal],
     pub waiting: &'a [WaitingDiagnostic],
 }
 
@@ -89,11 +91,11 @@ fn installed_diagnostic(project_root: &std::path::Path, f: &Finding) -> Js {
     })
 }
 
-fn part_diagnostic(project_root: &std::path::Path, refusal: &crate::installed::Refusal) -> Js {
+fn part_diagnostic(project_root: &std::path::Path, refusal: &crate::installed::Refusal, severity: &str) -> Js {
     let span = obj! { "line" => num(1), "column" => num(1), "endLine" => num(1), "endColumn" => num(1) };
     Js::Obj(obj! {
         "code" => Js::str(refusal.code),
-        "severity" => Js::str("error"),
+        "severity" => Js::str(severity),
         "file" => Js::str(project_root.join("lf.yaml").display().to_string()),
         "span" => Js::Obj(span),
         "message" => Js::str(&refusal.message),
@@ -116,7 +118,8 @@ fn waiting_diagnostic(w: &WaitingDiagnostic) -> Js {
 
 pub fn check_doc(files: &[(PathBuf, Vec<FileDiagnostic>)], found: Found<'_>) -> Js {
     let mut diagnostics: Vec<Js> = found.installed.iter().map(|f| installed_diagnostic(found.project_root, f)).collect();
-    diagnostics.extend(found.parts.iter().map(|refusal| part_diagnostic(found.project_root, refusal)));
+    diagnostics.extend(found.parts.iter().map(|refusal| part_diagnostic(found.project_root, refusal, "error")));
+    diagnostics.extend(found.unread.iter().map(|refusal| part_diagnostic(found.project_root, refusal, "warning")));
     diagnostics.extend(found.missing.iter().map(missing_diagnostic));
     for (path, found) in files {
         diagnostics.extend(found.iter().map(|d| diagnostic(&path.display().to_string(), d)));

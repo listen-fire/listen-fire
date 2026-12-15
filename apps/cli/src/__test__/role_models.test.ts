@@ -175,6 +175,20 @@ test('check warns when two secrets entries name the models module, naming the on
   assert.ok(checked.out.includes('"spare"') && checked.out.includes('"models_anthropic"'), checked.out);
 });
 
+test('check --json carries the same warning as a diagnostic of severity warning, which does not fail the check', async () => {
+  const at = await anthropicProject({ api_key: KEY });
+  const checked = await lf(at.dir, ['check', '--json'], { env: { ...at.env, LF_SECRET__SPARE__MODULE: 'models=@lf/anthropic', LF_SECRET__SPARE__API_KEY: 'another' } }).done;
+  assert.equal(checked.code, 0, checked.out);
+  const Doc = z.object({ ok: z.boolean(), errors: z.number(), diagnostics: z.array(z.object({ code: z.string(), severity: z.string(), message: z.string() })) });
+  const doc = Doc.parse(JSON.parse(checked.out));
+  assert.equal(doc.ok, true);
+  assert.equal(doc.errors, 0);
+  const warned = doc.diagnostics.filter((d) => d.code === 'SECRETS_ENTRY_UNREAD');
+  assert.equal(warned.length, 1, checked.out);
+  assert.equal(warned[0]?.severity, 'warning');
+  assert.match(warned[0]?.message ?? '', /the secrets entries "models_anthropic" and "spare" both name models=@lf\/anthropic: listen-fire reads "models_anthropic" and not "spare"/);
+});
+
 test('a module asked to reach a host it was not lent fails the run naming the host, and sends nothing', async () => {
   // Added with no hosts lent and no override, so the module's own default, the vendor's address, is
   // refused before anything is sent: no request leaves the machine.
