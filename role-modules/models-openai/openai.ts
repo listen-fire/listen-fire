@@ -212,7 +212,8 @@ function usageOf(usage: unknown): TokenCounts | undefined {
 }
 
 /** One chunk (or one non streamed `message`) folded into the turn. */
-function take(turn: Turn, choices: unknown, usage: unknown): void {
+function take(turn: Turn, chunk: { choices: unknown; usage: unknown }): void {
+  const { choices, usage } = chunk;
   const counted = usageOf(usage);
   if (counted !== undefined) turn.usage = counted;
   for (const choice of Array.isArray(choices) ? choices : []) {
@@ -252,7 +253,7 @@ function turnOfJson(body: string): Read {
   if (!Array.isArray(choices) || choices.length === 0) return unreadable('the model endpoint answered with no choices');
   const turn = emptyTurn();
   turn.started = true;
-  take(turn, choices, field(json.value, 'usage'));
+  take(turn, { choices, usage: field(json.value, 'usage') });
   return { ok: true, turn };
 }
 
@@ -275,7 +276,7 @@ function turnOfStream(body: string): Read {
       return { ok: false, error: { kind: 'stream', message: words, retryable: kind === 'server_error' } };
     }
     turn.started = true;
-    take(turn, field(json.value, 'choices'), field(json.value, 'usage'));
+    take(turn, { choices: field(json.value, 'choices'), usage: field(json.value, 'usage') });
   }
   return { ok: true, turn };
 }

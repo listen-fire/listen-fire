@@ -1,6 +1,6 @@
 # models=@lf/anthropic
 
-The models role answered by Anthropic's Messages API, as a TypeScript module that the module kit builds into a WebAssembly component. It does what listen-fire's built in Anthropic client does (`crates/lf/src/anthropic.rs`), over the component's `fetch`.
+The models role answered by Anthropic's Messages API, as a TypeScript module that the module kit builds into a WebAssembly component. It follows listen-fire's built in Anthropic client (`crates/lf/src/anthropic.rs`) over the component's `fetch`, and differs from it where the section "Where it differs" says.
 
 - It exports `lf:module/models@0.1.0` and answers `models.call` and `models.prices` ([the models slot's methods](../../docs/contracts/models-slot.md)).
 - One streamed request per turn, read whole and reassembled from its events.
@@ -17,6 +17,13 @@ The models role answered by Anthropic's Messages API, as a TypeScript module tha
 - `api_key` (secret): the Anthropic API key.
 
 The module reaches `api.anthropic.com`, or the base URL the host lends it.
+
+## Where it differs from the built in client
+
+- The request goes through the component's `fetch`, not the client's own HTTP stack, and `fetch` takes no abort signal: a request that times out is abandoned, not ended.
+- A 401 or 403, and a `fetch` that throws, answer a text of the module's own. Every other failure keeps the vendor's message with the key's runs taken out (see above). The built in client's wording of these failures is not copied.
+- A reply with an answer and no token counts keeps its answer and counts zero.
+- The module refuses a missing `api_key` as `bad_setting`.
 
 ## Limits
 

@@ -1,6 +1,6 @@
 # models=@lf/gemini
 
-The models role answered by Google's Gemini API with an API key, as a TypeScript module that the module kit builds into a WebAssembly component. It does what listen-fire's TypeScript Gemini provider does (`packages/model-providers/providers/gemini.ts`), with the Google SDK replaced by the component's `fetch`.
+The models role answered by Google's Gemini API with an API key, as a TypeScript module that the module kit builds into a WebAssembly component. It follows listen-fire's TypeScript Gemini provider (`packages/model-providers/providers/gemini.ts`), with the Google SDK replaced by the component's `fetch`, and differs from it where the section "Where it differs" says.
 
 - It exports `lf:module/models@0.1.0` and answers `models.call` and `models.prices` ([the models slot's methods](../../docs/contracts/models-slot.md)).
 - One streamed request per turn to `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`, read whole and reassembled from its events. The key goes in the `x-goog-api-key` header, so no address holds it.
@@ -20,9 +20,15 @@ The models role answered by Google's Gemini API with an API key, as a TypeScript
 - `model` (optional): the Gemini model every name goes to. Default `gemini-3.8-flash`.
 - `model_map` (optional): a JSON object from a chat model name to `gemini/<model>`, for the names that go to another model than `model`, for example `{"claude-sonnet-5": "gemini/gemini-3.1-pro-preview"}`. A tier name (`sonnet`, `opus`, `opus5`, `haiku`) follows its registry model's line. Every model must have a price in the table, else the call is refused before any request.
 
-The module reaches `generativelanguage.googleapis.com`, or the base URL the host lends it. A base URL is the API root without the version (`https://generativelanguage.googleapis.com` is the default); the module adds `/v1beta/models/...`.
+The module reaches `generativelanguage.googleapis.com`, or the base URL the host lends it. A base URL is the API root without the version (`https://generativelanguage.googleapis.com` is the default); the module adds `/v1beta/models/...`. The module writes no log lines.
 
-No failure's text holds the key: a failure is worded from fields read out of the vendor's answer, never from its raw body, and any copy of the key is taken out of the text last. The module writes no log lines.
+## Where it differs from the provider
+
+- The SDK's own retries are replaced by the attempts and delays of `modules/anthropic/behaviour.json`, and its connection handling by the component's `fetch`, which takes no abort signal: a request that times out is abandoned, not ended.
+- A 401 or 403 (as a status or as an error event in the stream), and a `fetch` that throws, answer a text of the module's own. Every other failure keeps the vendor's message with the key's runs taken out (see above). The SDK's wording of these failures is not copied.
+- A reply with an answer and no token counts keeps its answer and counts zero, and a later chunk of a stream whose usage holds no counts leaves the counts an earlier chunk gave as they were.
+- The module refuses a missing `api_key` as `bad_setting`, and does not refuse a priced model that is not a chat model.
+- It has no Google Cloud mode.
 
 ## Limits
 
@@ -39,7 +45,6 @@ The manifest declares at most 8 requests at once for each key. The module keeps 
 - It sends no `temperature` or stop sequences: the models contract has none.
 - It sends a schema as the request gave it. The shared client adds `$schema` and an empty `additionalProperties` to it first; this module does not add them.
 - A reply that holds a function call counts as a tool use whatever it finished on, as the provider takes it.
-- A reply with no usage counts none, as the provider does (the other role modules fail such a reply).
 - A run's budget is checked by the host before the call, not between the turns of one call.
 
 ## Building and testing

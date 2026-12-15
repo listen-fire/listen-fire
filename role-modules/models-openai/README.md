@@ -1,6 +1,6 @@
 # models=@lf/openai
 
-The models role answered by OpenAI's Chat Completions API, as a TypeScript module that the module kit builds into a WebAssembly component. It does what listen-fire's TypeScript OpenAI provider does (`packages/model-providers/providers/openai.ts`), with the OpenAI SDK replaced by the component's `fetch`.
+The models role answered by OpenAI's Chat Completions API, as a TypeScript module that the module kit builds into a WebAssembly component. It follows listen-fire's TypeScript OpenAI provider (`packages/model-providers/providers/openai.ts`), with the OpenAI SDK replaced by the component's `fetch`, and differs from it where the section "Where it differs" says.
 
 - It exports `lf:module/models@0.1.0` and answers `models.call` and `models.prices` ([the models slot's methods](../../docs/contracts/models-slot.md)).
 - One streamed request per turn to `POST /chat/completions`, read whole and reassembled from its events.
@@ -22,6 +22,14 @@ The models role answered by OpenAI's Chat Completions API, as a TypeScript modul
 - `model_map` (optional): a JSON object from a chat model name to `openai/<model>`, for the names that go to another model than `model`, for example `{"claude-sonnet-5": "openai/gpt-5"}`. A tier name (`sonnet`, `opus`, `opus5`, `haiku`) follows its registry model's line. Every model must have a price in the table, else the call is refused before any request.
 
 The module reaches `api.openai.com`, or the base URL the host lends it. A base URL is the API root as the OpenAI SDK reads it, `/v1` included (`https://api.openai.com/v1` is the default); the module adds `/chat/completions`.
+
+## Where it differs from the provider
+
+- The SDK's own retries are replaced by the attempts and delays of `modules/anthropic/behaviour.json`, and its connection handling by the component's `fetch`, which takes no abort signal: a request that times out is abandoned, not ended.
+- A 401 or 403, and a `fetch` that throws, answer a text of the module's own. Every other failure keeps the vendor's message with the key's runs taken out (see above). The SDK's wording of these failures is not copied.
+- A model that refuses `reasoning_effort` is asked again without it, and remembered for the life of the loaded module. The provider has no such step.
+- A reply with an answer and no token counts keeps its answer and counts zero. A JSON reply with no `choices` is asked again as a transient fault.
+- The module refuses a missing `api_key` as `bad_setting`.
 
 ## Limits
 

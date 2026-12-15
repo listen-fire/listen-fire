@@ -171,7 +171,14 @@ function userTextOf(request: ModelsCallRequestShape): string {
 /** Where a call reaches the vendor, less the key the call's settings give. */
 export type Reaching = Omit<Transport, 'apiKey'>;
 
-export async function callModel(request: ModelsCallRequestShape, settings: Record<string, unknown>, reaching: Reaching): Promise<ModelsCallAnswerShape> {
+/** What a call is made with: the install's settings, and where it reaches the vendor. */
+export interface CallContext {
+  settings: Record<string, unknown>;
+  reaching: Reaching;
+}
+
+export async function callModel(request: ModelsCallRequestShape, context: CallContext): Promise<ModelsCallAnswerShape> {
+  const { settings, reaching } = context;
   const apiKey = apiKeyOf(settings);
   const install = readInstall(settings);
   const asked = request.model ?? 'sonnet';
@@ -253,7 +260,7 @@ function answerOf(reaching: () => Reaching): SlotAnswer {
       case 'models.call': {
         const request = ModelsCallRequest.safeParse(params);
         if (!request.success) throw new SlotRefusal('bad_request', `models.call: ${request.error.issues.map((issue) => `${issue.path.join('.') || 'request'}: ${issue.message}`).join('; ')}`);
-        return callModel(request.data, settings, reaching());
+        return callModel(request.data, { settings, reaching: reaching() });
       }
       case MODELS_PRICES_METHOD:
         return prices(settings);

@@ -106,7 +106,14 @@ function dataOf(reply: string): unknown {
 /** Where a call reaches the vendor, less the key the call's settings give. */
 export type Reaching = Omit<Transport, 'apiKey'>;
 
-export async function callModel(request: ModelsCallRequestShape, apiKey: string, reaching: Reaching): Promise<ModelsCallAnswerShape> {
+/** What a call is made with: the key its settings give, and where it reaches the vendor. */
+export interface CallContext {
+  apiKey: string;
+  reaching: Reaching;
+}
+
+export async function callModel(request: ModelsCallRequestShape, context: CallContext): Promise<ModelsCallAnswerShape> {
+  const { apiKey, reaching } = context;
   const asked = request.model ?? 'sonnet';
   const model = wireModel(asked);
   if (model === undefined) throw new SlotRefusal('bad_request', `models.call: model "${asked}" is not a model name (${[...Object.keys(TIERS), ...chatModelNames].join(', ')})`);
@@ -170,7 +177,7 @@ function answerOf(reaching: () => Reaching): SlotAnswer {
       case 'models.call': {
         const request = ModelsCallRequest.safeParse(params);
         if (!request.success) throw new SlotRefusal('bad_request', `models.call: ${request.error.issues.map((issue) => `${issue.path.join('.') || 'request'}: ${issue.message}`).join('; ')}`);
-        return callModel(request.data, apiKeyOf(settings), reaching());
+        return callModel(request.data, { apiKey: apiKeyOf(settings), reaching: reaching() });
       }
       case MODELS_PRICES_METHOD:
         return prices();

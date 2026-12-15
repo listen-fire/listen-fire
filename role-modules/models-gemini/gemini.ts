@@ -404,7 +404,8 @@ function addressOf(transport: Transport, model: string): string {
   return `${transport.baseUrl.replace(/\/+$/, '')}/${API_VERSION}/${name}:streamGenerateContent?alt=sse`;
 }
 
-async function requestOnce(transport: Transport, model: string, body: string): Promise<Read> {
+async function requestOnce(transport: Transport, request: { model: string; body: string }): Promise<Read> {
+  const { model, body } = request;
   const url = addressOf(transport, model);
   const headers = {
     'content-type': 'application/json',
@@ -449,14 +450,14 @@ async function requestOnce(transport: Transport, model: string, body: string): P
 /** One request, retried with the backoff. A 429 waits out the provider's
  *  `Retry-After` (else `rateLimitWaitMs`) and starts the retries afresh, at
  *  most `attempts` times in all. */
-async function requestWithBackoff(transport: Transport, model: string, body: string): Promise<Read> {
+async function requestWithBackoff(transport: Transport, request: { model: string; body: string }): Promise<Read> {
   const { backoff } = transport;
   let rateLimits = 1;
   for (;;) {
     let attempt = 1;
     let error: RequestError;
     for (;;) {
-      const read = await requestOnce(transport, model, body);
+      const read = await requestOnce(transport, request);
       if (read.ok) return read;
       error = read.error;
       if (rateLimited(error) || !retryable(error) || attempt >= backoff.attempts) break;
@@ -526,7 +527,7 @@ async function oneTurn(transport: Transport, request: { model: string; body: Rec
   const body = JSON.stringify(request.body);
   const { backoff } = transport;
   for (let attempt = 1; ; attempt += 1) {
-    const read = await requestWithBackoff(transport, request.model, body);
+    const read = await requestWithBackoff(transport, { model: request.model, body });
     if (!read.ok) throw failed(read.error.message, transport.apiKey);
     const outcome = settle(read.turn);
     if (outcome.ok) return { turn: read.turn, finished: outcome.finished };
