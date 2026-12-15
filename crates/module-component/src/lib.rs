@@ -903,6 +903,34 @@ mod tests {
         assert!(!allow("https://api.airtable.com./v0/meta"));
     }
 
+    /// The edges of the host check, each a row: the address a module asks for, and whether it is let
+    /// through. A declared host is compared whole, without case, over HTTPS on port 443; the user's
+    /// own host is compared whole, on any scheme and port. A URL `http` cannot read is refused.
+    #[test]
+    fn the_host_check_at_its_edges() {
+        let reaches = Reaches { declared: vec!["api.openai.com".into()], user: vec!["127.0.0.1".into()] };
+        let rows: [(&str, bool); 16] = [
+            ("https://api.openai.com/v1/chat", true),
+            ("https://API.OpenAI.COM/v1/chat", true),
+            ("https://api.openai.com:443/v1/chat", true),
+            ("https://api.openai.com.evil.example/v1/chat", false),
+            ("https://evilapi.openai.com/v1/chat", false),
+            ("https://evil.example/api.openai.com", false),
+            ("https://api.openai.com@evil.example/", false),
+            ("https://user:pass@api.openai.com/v1/chat", true),
+            ("https://api.openai.com./v1/chat", false),
+            ("https://api.openai.com:8443/v1/chat", false),
+            ("http://api.openai.com/v1/chat", false),
+            ("http://api.openai.com:443/v1/chat", false),
+            ("http://127.0.0.1:9/x", true),
+            ("https://127.0.0.1.evil.example/x", false),
+            ("http://localhost:9/x", false),
+            ("/v1/chat", false),
+        ];
+        let seen: Vec<(&str, bool)> = rows.iter().map(|(uri, _)| (*uri, uri.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri)))).collect();
+        assert_eq!(seen, rows);
+    }
+
     #[test]
     fn the_users_own_host_is_reached_on_any_scheme_and_port() {
         let allow = |uri: &str| reaches().allow(&uri.parse().unwrap());
