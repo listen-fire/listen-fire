@@ -606,12 +606,18 @@ pub fn loop_guard_retired() -> &'static str {
 pub fn settings_of(credentials: &[Credential], module: &CoreModule) -> Result<BTreeMap<String, String>, String> {
     if let Some(install) = install_of(credentials, &module.written()) {
         // A value of spaces alone is no value, so a module that needs it is not ready.
-        return Ok(install.fields.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect());
+        return Ok(install.fields.iter().filter(|(_, v)| !no_value(v)).map(|(k, v)| (k.clone(), v.clone())).collect());
     }
     match retired_entry(credentials, module) {
         Some(refusal) => Err(refusal.to_string()),
         None => Ok(BTreeMap::new()),
     }
+}
+
+/// A setting of white space, or of characters that only shape how text is set and show nothing (a zero
+/// width space or joiner, a word joiner, a byte order mark), holds no value.
+fn no_value(value: &str) -> bool {
+    value.chars().all(|c| c.is_whitespace() || matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
 }
 
 /// The refusal `settings_of` meets when the part has no entry under its written form but one
@@ -1116,6 +1122,17 @@ mod tests {
             let credentials = vec![entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", blank), ("schema", "lf")])];
             assert_eq!(settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)), Ok(named(&[("schema", "lf")])), "{blank:?}");
         }
+    }
+
+    /// E21 finding 8: a setting of characters that show nothing is no value either.
+    #[test]
+    fn a_setting_of_format_characters_alone_is_no_value() {
+        for blank in ["\u{200B}", "\u{200C}", "\u{200D}", "\u{2060}", "\u{FEFF}", " \u{200B}\u{FEFF} "] {
+            let credentials = vec![entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", blank), ("schema", "lf")])];
+            assert_eq!(settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)), Ok(named(&[("schema", "lf")])), "{blank:?}");
+        }
+        let credentials = vec![entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", "\u{FEFF}postgres://db/lf")])];
+        assert_eq!(settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)), Ok(named(&[("url", "\u{FEFF}postgres://db/lf")])));
     }
 
     #[test]

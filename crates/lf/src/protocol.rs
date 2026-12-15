@@ -284,8 +284,8 @@ pub async fn post_rpc_carrying(call: Call<'_>, carried: Carried) -> Answered {
 
 fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration) -> RpcError {
     RpcError::Unreachable(format!(
-        "Remote adapter at {base_url} did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)",
-        limit.as_secs()
+        "Remote adapter at {base_url} did not answer \"{method}\" within {} (lf.yaml's `callTimeout` allows longer)",
+        crate::module_hosts::seconds(limit)
     ))
 }
 
@@ -342,7 +342,7 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
     let name = module.name;
     match error {
         ComponentError::TimedOut(limit) => {
-            RpcError::Unanswered(format!("module \"{name}\" did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)", limit.as_secs()))
+            RpcError::Unanswered(format!("module \"{name}\" did not answer \"{method}\" within {} (lf.yaml's `callTimeout` allows longer)", crate::module_hosts::seconds(limit)))
         }
         ComponentError::Crashed(trap) => {
             log_line(module, "error", &format!("crashed during \"{method}\": {trap}"));

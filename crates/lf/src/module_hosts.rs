@@ -51,6 +51,11 @@ pub fn call_timeout() -> Duration {
     Duration::from_millis(CALL_TIMEOUT_MS.load(Ordering::Relaxed))
 }
 
+/// A time limit as a message names it: `2s`, and `0.3s` for one that is not whole seconds.
+pub fn seconds(limit: Duration) -> String {
+    format!("{}s", limit.as_secs_f64())
+}
+
 fn idle_timeout() -> Duration {
     Duration::from_millis(IDLE_TIMEOUT_MS.load(Ordering::Relaxed))
 }
@@ -524,8 +529,8 @@ async fn spawn(label: &str, launch: &Launch, socket: Option<&std::path::Path>) -
     .await
     .map_err(|_| {
         format!(
-            "{label} did not print \"listening <port>\" or \"listening unix:<socket>\" within {}s (lf.yaml's `startTimeout`, or --start-timeout, waits longer)",
-            waited.as_secs()
+            "{label} did not print \"listening <port>\" or \"listening unix:<socket>\" within {} (lf.yaml's `startTimeout`, or --start-timeout, waits longer)",
+            seconds(waited)
         )
     })??;
     let socket = socket.map(std::path::Path::to_path_buf);
@@ -761,6 +766,14 @@ fn terminate(_pid: u32) {}
 
 #[cfg(test)]
 mod tests {
+    /// E21 finding 9: a limit under a second, or not whole, is named as it was set.
+    #[test]
+    fn a_time_limit_is_named_with_its_fraction() {
+        assert_eq!(super::seconds(std::time::Duration::from_millis(300)), "0.3s");
+        assert_eq!(super::seconds(std::time::Duration::from_millis(2_500)), "2.5s");
+        assert_eq!(super::seconds(std::time::Duration::from_secs(2)), "2s");
+    }
+
     use super::*;
 
 

@@ -547,52 +547,66 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
     let Some((provider, subscription_id)) = hook_target(session, &external, install.as_deref()) else {
         return Ok(Response::json(404, &Js::Obj(obj! { "error" => Js::str("unknown_provider") })));
     };
-    let delivery = Delivery {
-        provider: &provider,
-        subscription_id: &subscription_id,
-        raw_body: &request.body,
-        headers: &request.headers,
-        method: "POST",
-        path: &request.path,
-        query: &request.query,
-        source: DeliverySource::Hook,
-    };
     // Past the places, a delivery is never refused: queued, its runs wait for this process's drain.
     let place = match listening.doors_only {
         true => None,
         false => listening.hook_places.clone().try_acquire_owned().ok(),
     };
-    let Some(place) = place else { return Ok(hook_queued(session, delivery, &notify).await) };
-    // In a task of its own: a sender that stops waiting drops the request's future, and a run dropped
-    // with it would neither end nor keep its lease, while its arrival stays marked as run.
-    let running = {
-        let (session, poke) = (listening.session.clone(), listening.poke.clone());
-        let (fired, in_flight) = listening.hooks_in_flight.enter();
-        tokio::task::spawn_local(async move {
-            let notify = || poke.notify_one();
-            let delivery = Delivery {
-                provider: &provider,
-                subscription_id: &subscription_id,
-                raw_body: &request.body,
-                headers: &request.headers,
-                method: "POST",
-                path: &request.path,
-                query: &request.query,
-                source: DeliverySource::Hook,
-            };
-            let answer = deliver_noting(Noting { session: &session, fired: &fired, notify: &notify }, delivery).await;
-            drop((place, in_flight));
-            let fired = fired.borrow();
-            log_runs(&fired.outcomes);
-            hook_ran(answer, &fired, &notify)
-        })
+    let taking = match place {
+        Some(place) => {
+            let (fired, in_flight) = listening.hooks_in_flight.enter();
+            Taking::Inline { place, fired, in_flight }
+        }
+        None => Taking::Queued,
     };
+    // In a task of its own: a sender that stops waiting drops the request's future. A run dropped with it
+    // would neither end nor keep its lease, while its arrival stays marked as run; a queued delivery dropped
+    // with it would leave no trace.
+    let (session, poke) = (listening.session.clone(), listening.poke.clone());
+    let running = tokio::task::spawn_local(async move {
+        let notify = || poke.notify_one();
+        let delivery = Delivery {
+            provider: &provider,
+            subscription_id: &subscription_id,
+            raw_body: &request.body,
+            headers: &request.headers,
+            method: "POST",
+            path: &request.path,
+            query: &request.query,
+            source: DeliverySource::Hook,
+        };
+        match taking {
+            Taking::Queued => hook_queued(&session, delivery, &notify).await,
+            Taking::Inline { place, fired, in_flight } => {
+                let answer = deliver_noting(Noting { session: &session, fired: &fired, notify: &notify }, delivery).await;
+                drop((place, in_flight));
+                let fired = fired.borrow();
+                log_runs(&fired.outcomes);
+                hook_ran(Ran { answer, fired: &fired, notify: &notify })
+            }
+        }
+    });
     running.await.map_err(|e| format!("the delivery's runs stopped: {e}"))
+}
+
+/// How a `/hooks` delivery is taken: its runs run in this process, in one of the places; or, past them, it
+/// is queued for the drain.
+enum Taking {
+    Inline { place: tokio::sync::OwnedSemaphorePermit, fired: Rc<RefCell<crate::runs::Fired>>, in_flight: InFlight },
+    Queued,
+}
+
+/// A `/hooks` delivery whose runs ran in this process: how it was answered, what it fired, and the drain's poke.
+struct Ran<'a> {
+    answer: Answer,
+    fired: &'a crate::runs::Fired,
+    notify: &'a dyn Fn(),
 }
 
 /// The answer to a `/hooks` delivery whose runs ran in this process, the drain poked as it asks: in the
 /// delivery's own task, so a sender that stopped waiting does not stop the poke.
-fn hook_ran(answer: Answer, fired: &crate::runs::Fired, notify: &dyn Fn()) -> Response {
+fn hook_ran(ran: Ran<'_>) -> Response {
+    let Ran { answer, fired, notify } = ran;
     if answer.status != 200 {
         return send(answer, notify);
     }
@@ -905,6 +919,38 @@ mod tests {
             assert_eq!(ran_for, delivered, "each delivery ran exactly once");
             let settled: Vec<(&str, &str)> = runs.iter().map(|run| (run.movement.as_str(), run.status.as_str())).collect();
             assert_eq!(settled, [("noted", "completed"); 3]);
+        });
+    }
+
+    /// E21 finding 6: a delivery past the places is kept in a task of its own, so a sender that hangs up at
+    /// once does not drop it. With the one place held, a delivery whose request is dropped after its first
+    /// turn is kept, and the drain runs it once.
+    #[test]
+    fn a_queued_hooks_delivery_whose_sender_hangs_up_at_once_is_kept_and_runs_once() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET, in_local, signed};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        in_local(async {
+            let session = Rc::new(project.session().await);
+            let listening = Listening { session: session.clone(), poke: Rc::new(Notify::new()), doors_only: false, hook_places: std::sync::Arc::new(tokio::sync::Semaphore::new(1)), hooks_in_flight: Rc::default(), stopping: Default::default() };
+            let held = listening.hook_places.clone().try_acquire_owned().unwrap();
+            let body = br#"{"notes":[{"id":"n-1","Title":"hello"}]}"#.to_vec();
+            let headers = signed(&body, "d-1");
+            let request = Request { method: "POST".into(), path: "/hooks/inbox".into(), query: String::new(), headers, body, too_large: false };
+            // The sender hangs up at once: the request's future is polled once, then dropped.
+            let answered = {
+                let mut routing = std::pin::pin!(route(&listening, request));
+                routing.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())).is_ready()
+            };
+            eprintln!("the delivery was answered within its first turn: {answered}");
+            drop(held);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            crate::drain::drain(&session, &crate::drain::DrainOptions { until_idle: true, max_seconds: None }, &mut Vec::new()).await.unwrap();
+            let kept = session.store.deliveries(&crate::store::DeliveryQuery { subscription_id: None, since: None, limit: 10 }).unwrap();
+            let runs = session.store.runs(10).unwrap();
+            let settled: Vec<(&str, &str)> = runs.iter().map(|run| (run.movement.as_str(), run.status.as_str())).collect();
+            eprintln!("kept {} deliveries; runs {settled:?}", kept.len());
+            assert_eq!(kept.len(), 1, "the delivery was kept");
+            assert_eq!(settled, [("noted", "completed")], "it ran once");
         });
     }
 

@@ -40,7 +40,7 @@ Every event carries the same fields:
 | kind | about | listen-fire reports it |
 |---|---|---|
 | `Run Failed` | a run that ended failed (never a rehearsal) | yes |
-| `Run Paused` | a run paused at its cost limit | never: it fails a run at its cost cap (`maxRunCostUsd`) instead |
+| `Run Paused` | a run paused at its cost limit | never: a run at its cost cap (`maxRunCostUsd`) is parked, and `listen-fire resume` carries it on, but listen-fire reports no event of it |
 | `Wait Lost Its Record` | a wait parked on a deleted record ([stranded-waits.md](stranded-waits.md)) | yes |
 | `Arrival Not Judged` | a listen that could not tell whether an arrival fires it (below) | yes |
 | `Release Applied` | a release the host first runs under | yes: once per store, when `serve` or `drain` first opens it under a new release |
