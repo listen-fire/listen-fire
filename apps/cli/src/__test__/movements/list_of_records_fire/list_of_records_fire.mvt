@@ -1,0 +1,11 @@
+crm = connect #acme_crm using acme
+
+function decide(cs: <crm-[:Company]->[]>) {
+  write crm-[:Company]-> { Name: "fired ${Text.join(map(cs, (c) => c.Name), ",")}" }
+}
+
+function welcome(company: <crm-[:Company]->>) {
+  fire decide([company, company])
+}
+
+listen to crm-[:Company]-> fire welcome
