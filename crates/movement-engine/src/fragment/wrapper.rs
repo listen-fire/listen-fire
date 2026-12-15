@@ -9,7 +9,7 @@ use super::{FragmentScope, Piece, PieceKind};
 /// The one name the facade reserves: the function a piece becomes the body of.
 pub(crate) const WRAPPER: &str = "lf_fragment";
 
-const FIRST: Loc = Loc { line: 1, col: 1 };
+pub(crate) const FIRST: Loc = Loc { line: 1, col: 1 };
 
 /// The program's text, as the caller's texts are written (not yet in the
 /// engine's text form), and where each of them sits in it.
@@ -49,15 +49,15 @@ impl Writer {
 
     /// The connections, one line each, then the companion as written.
     fn prelude(&mut self, scope: &FragmentScope) {
-        for (index, (name, connect)) in scope.connections.iter().enumerate() {
-            self.push(name);
+        for (index, connection) in scope.connections.iter().enumerate() {
+            self.push(&connection.name);
             self.push(" = ");
-            self.caller(Owner::Connection(index), connect, FIRST);
+            self.caller(Owner::Connection(index), &connection.text, connection.origin.unwrap_or(FIRST));
             self.push("\n");
         }
         if let Some(companion) = &scope.companion {
-            self.caller(Owner::Companion, companion, FIRST);
-            if !companion.ends_with('\n') {
+            self.caller(Owner::Companion, &companion.text, companion.origin.unwrap_or(FIRST));
+            if !companion.text.ends_with('\n') {
                 self.push("\n");
             }
         }
@@ -68,18 +68,18 @@ impl Writer {
         self.push("function ");
         self.push(WRAPPER);
         self.push("(");
-        for (index, (name, written)) in scope.names.iter().enumerate() {
+        for (index, named) in scope.names.iter().enumerate() {
             if index > 0 {
                 self.push(", ");
             }
-            self.push(name);
+            self.push(&named.name);
             self.push(": ");
-            self.caller(Owner::Name(index), written, FIRST);
+            self.caller(Owner::Name(index), &named.type_text, named.origin.unwrap_or(FIRST));
         }
         self.push(")");
         if let Some(expected) = piece.expected {
             self.push(": ");
-            self.caller(Owner::Expected, expected, FIRST);
+            self.caller(Owner::Expected, expected.text, expected.origin.unwrap_or(FIRST));
         }
         self.push(" {\n");
     }

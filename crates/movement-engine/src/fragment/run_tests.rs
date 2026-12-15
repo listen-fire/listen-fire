@@ -19,7 +19,7 @@ fn piece(kind: PieceKind, text: &str) -> Piece<'_> {
 }
 
 fn names(named: &[(&str, &str)]) -> FragmentScope {
-    FragmentScope { names: named.iter().map(|(name, ty)| (name.to_string(), ty.to_string())).collect(), ..fixture::scope() }
+    FragmentScope { names: named.iter().map(|(name, ty)| ScopeName::new(*name, *ty)).collect(), ..fixture::scope() }
 }
 
 fn num(n: f64) -> FragmentValue {
@@ -55,7 +55,7 @@ fn finished(kind: PieceKind, text: &str) -> FragmentResult {
 }
 
 fn run_with_companion(text: &str, companion: &str) -> FragmentRun {
-    let scope = FragmentScope { companion: Some(companion.into()), ..names(&[("n", "<number>")]) };
+    let scope = FragmentScope { companion: Some(ScopeCompanion::new(companion)), ..names(&[("n", "<number>")]) };
     let input = run_input(piece(PieceKind::Block, text), &scope, vec![("n", num(3.0))], FragmentLimits::default());
     block_on(run_fragment(&mut Hosts::new(), &input))
 }

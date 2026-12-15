@@ -26,8 +26,8 @@ impl Runs for Hook {
 
 fn scope() -> FragmentScope {
     FragmentScope {
-        names: vec![("invoice".into(), "<billing-[:Invoice]->>".into())],
-        companion: Some(COMPANION.into()),
+        names: vec![ScopeName::new("invoice", "<billing-[:Invoice]->>")],
+        companion: Some(ScopeCompanion::new(COMPANION)),
         ..fixture::scope()
     }
 }

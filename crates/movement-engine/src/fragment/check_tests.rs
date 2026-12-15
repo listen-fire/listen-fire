@@ -14,7 +14,7 @@ fn piece(kind: PieceKind, text: &str) -> Piece<'_> {
 }
 
 fn names(named: &[(&str, &str)]) -> FragmentScope {
-    FragmentScope { names: named.iter().map(|(name, ty)| (name.to_string(), ty.to_string())).collect(), ..fixture::scope() }
+    FragmentScope { names: named.iter().map(|(name, ty)| ScopeName::new(*name, *ty)).collect(), ..fixture::scope() }
 }
 
 fn only(checked: Result<FragmentCheck, FragmentRefusal>) -> FragmentDiagnostic {
@@ -41,7 +41,7 @@ fn a_clean_expression_has_its_type_and_no_note() {
 #[test]
 fn a_companion_function_taking_a_record_has_no_note() {
     let mut scope = fixture::scope();
-    scope.companion = Some("function settle(i: <billing-[:Invoice]->>) {\n  return i.Total\n}\n".into());
+    scope.companion = Some(ScopeCompanion::new("function settle(i: <billing-[:Invoice]->>) {\n  return i.Total\n}\n"));
     let checked = check_fragment(&piece(PieceKind::Expression, "1"), &scope).unwrap();
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
 }
@@ -51,7 +51,7 @@ fn a_spelled_type_reads_back_as_an_expected_type() {
     let scope = names(&[("i", "<billing-[:Invoice]->>")]);
     for text in ["[1, 2]", "i", "i.Total ?? 0"] {
         let spelled = check_fragment(&piece(PieceKind::Expression, text), &scope).unwrap().result_type.unwrap();
-        let again = check_fragment(&Piece { expected: Some(&spelled), ..piece(PieceKind::Expression, text) }, &scope).unwrap();
+        let again = check_fragment(&Piece { expected: Some(spelled.as_str().into()), ..piece(PieceKind::Expression, text) }, &scope).unwrap();
         assert!(again.diagnostics.is_empty(), "{text}: {spelled}: {:?}", again.diagnostics);
     }
 }
@@ -65,7 +65,7 @@ fn a_record_is_spelled_as_a_parameter_of_its_connection_is_written() {
     assert_eq!(spelled("i").as_deref(), Some("<billing-[:Invoice]->>"));
     let maybe = spelled("m").unwrap();
     assert_eq!(maybe, "<billing-[:Invoice]-> | null>");
-    let again = check_fragment(&Piece { expected: Some(&maybe), ..piece(PieceKind::Expression, "m") }, &scope).unwrap();
+    let again = check_fragment(&Piece { expected: Some(maybe.as_str().into()), ..piece(PieceKind::Expression, "m") }, &scope).unwrap();
     assert!(again.diagnostics.is_empty(), "{:?}", again.diagnostics);
 }
 
@@ -110,8 +110,8 @@ fn a_fix_is_placed_in_the_piece() {
 #[test]
 fn diagnostics_in_a_name_a_connection_and_the_companion_are_placed_there() {
     let mut scope = names(&[("i", "<billing-[:Nope]->>")]);
-    scope.connections.push(("crm".into(), "connect `@lf/nope`".into()));
-    scope.companion = Some("function f() {\n  return nope\n}\n".into());
+    scope.connections.push(ScopeConnection::new("crm", "connect `@lf/nope`"));
+    scope.companion = Some(ScopeCompanion::new("function f() {\n  return nope\n}\n"));
     let checked = check_fragment(&piece(PieceKind::Expression, "1"), &scope).unwrap();
     assert!(checked.diagnostics.iter().any(|d| matches!(d.place, FragmentPlace::Name { index: 0, .. })), "{:?}", checked.diagnostics);
     assert!(checked.diagnostics.iter().any(|d| matches!(d.place, FragmentPlace::Connection { index: 1, .. }) && d.code == "MOV_NAME_UNRESOLVED"), "{:?}", checked.diagnostics);
@@ -120,7 +120,7 @@ fn diagnostics_in_a_name_a_connection_and_the_companion_are_placed_there() {
 
 #[test]
 fn an_expected_type_mismatch_is_the_checkers_error_at_the_piece() {
-    let d = only(check_fragment(&Piece { expected: Some("<boolean>"), ..piece(PieceKind::Expression, "n + 1") }, &names(&[("n", "<number>")])));
+    let d = only(check_fragment(&Piece { expected: Some("<boolean>".into()), ..piece(PieceKind::Expression, "n + 1") }, &names(&[("n", "<number>")])));
     assert_eq!(d.code, "MOV_RETURN_TYPE");
     assert!(matches!(d.place, FragmentPlace::Piece(_)), "{d:?}");
 }
@@ -134,7 +134,7 @@ fn a_type_declaration_in_a_block_keeps_its_code() {
 #[test]
 fn a_companion_using_the_wrapper_name_is_refused() {
     let mut scope = fixture::scope();
-    scope.companion = Some("function lf_fragment() {\n  return 1\n}\n".into());
+    scope.companion = Some(ScopeCompanion::new("function lf_fragment() {\n  return 1\n}\n"));
     assert!(matches!(
         check_fragment(&piece(PieceKind::Expression, "1"), &scope),
         Err(FragmentRefusal::WrapperNameTaken { place: FragmentPlace::Companion(_) })
@@ -159,7 +159,7 @@ fn a_pin_this_release_does_not_read_is_refused() {
 #[test]
 fn effects_say_what_the_piece_reads_writes_waits_on_and_fires() {
     let mut scope = names(&[("i", "<billing-[:Invoice]->>")]);
-    scope.companion = Some("function notify(x: <billing-[:Invoice]->>) {\n  return 1\n}\n".into());
+    scope.companion = Some(ScopeCompanion::new("function notify(x: <billing-[:Invoice]->>) {\n  return 1\n}\n"));
     let effects = |text: &str| check_fragment(&piece(PieceKind::Block, text), &scope).unwrap().effects.unwrap();
     assert_eq!(effects("return count(i-[:Documents]->) > 0").reads, ["billing"]);
     assert_eq!(effects("write i { Status: \"sent\" }").writes, ["billing"]);
@@ -172,7 +172,7 @@ fn effects_say_what_the_piece_reads_writes_waits_on_and_fires() {
 #[test]
 fn a_fire_in_a_companion_function_the_piece_calls_fires() {
     let mut scope = names(&[("i", "<billing-[:Invoice]->>")]);
-    scope.companion = Some("function notify(x: <billing-[:Invoice]->>) {\n  return 1\n}\nfunction tell(x: <billing-[:Invoice]->>) {\n  fire notify(x)\n}\n".into());
+    scope.companion = Some(ScopeCompanion::new("function notify(x: <billing-[:Invoice]->>) {\n  return 1\n}\nfunction tell(x: <billing-[:Invoice]->>) {\n  fire notify(x)\n}\n"));
     let effects = check_fragment(&piece(PieceKind::Block, "tell(i)"), &scope).unwrap().effects.unwrap();
     assert!(effects.fires);
 }
@@ -198,6 +198,40 @@ fn a_connect_line_and_a_type_each_check_in_place() {
 #[test]
 fn the_program_text_is_the_connections_and_the_companion() {
     let mut scope = fixture::scope();
-    scope.companion = Some("function f() {\n  return 1\n}".into());
+    scope.companion = Some(ScopeCompanion::new("function f() {\n  return 1\n}"));
     assert_eq!(scope.program_text(), "billing = connect `@acme/billing` using acme_billing\nfunction f() {\n  return 1\n}\n");
+}
+
+#[test]
+fn a_scope_text_given_an_origin_is_placed_in_the_outer_file() {
+    let mut scope = FragmentScope { names: vec![ScopeName::new("i", "<billing-[:Nope]->>").at(Loc { line: 1, col: 18 })], ..fixture::scope() };
+    scope.connections.push(ScopeConnection::new("crm", "connect `@lf/nope`").at(Loc { line: 2, col: 19 }));
+    scope.companion = Some(ScopeCompanion::new("function f() {\n  return nope\n}\n").at(Loc { line: 10, col: 1 }));
+    let checked = check_fragment(&piece(PieceKind::Expression, "1"), &scope).unwrap();
+    let found = |wanted: fn(&FragmentPlace) -> bool| checked.diagnostics.iter().map(|d| d.place).find(wanted).unwrap_or_else(|| panic!("{:?}", checked.diagnostics));
+    assert!(matches!(found(|p| matches!(p, FragmentPlace::Name { .. })), FragmentPlace::Name { index: 0, span } if span.start.line == 1 && span.start.col >= 18));
+    assert!(matches!(found(|p| matches!(p, FragmentPlace::Connection { .. })), FragmentPlace::Connection { index: 1, span } if span.start.line == 2 && span.start.col >= 19));
+    assert!(matches!(found(|p| matches!(p, FragmentPlace::Companion(_))), FragmentPlace::Companion(span) if span.start == Loc { line: 11, col: 10 }));
+}
+
+#[test]
+fn a_scope_text_without_an_origin_is_placed_from_its_own_first_line() {
+    let scope = names(&[("i", "<billing-[:Nope]->>")]);
+    let d = only(check_fragment(&piece(PieceKind::Expression, "1"), &scope));
+    assert!(matches!(d.place, FragmentPlace::Name { index: 0, span } if span.start.line == 1 && span.start.col < 18), "{d:?}");
+}
+
+#[test]
+fn an_expected_type_given_an_origin_is_placed_in_the_outer_file() {
+    let expected = ExpectedType { text: "<Nope>", origin: Some(Loc { line: 3, col: 21 }) };
+    let d = only(check_fragment(&Piece { expected: Some(expected), ..piece(PieceKind::Expression, "1") }, &fixture::scope()));
+    assert!(matches!(d.place, FragmentPlace::Expected(span) if span.start.line == 3 && span.start.col >= 21), "{d:?}");
+}
+
+#[test]
+fn a_wrapper_name_taken_is_placed_at_the_text_s_origin() {
+    let scope = FragmentScope { names: vec![ScopeName::new("lf_fragment", "<number>").at(Loc { line: 4, col: 9 })], ..fixture::scope() };
+    let refused = check_fragment(&piece(PieceKind::Expression, "1"), &scope);
+    let end = Loc { line: 4, col: 9 + "<number>".len() };
+    assert!(matches!(refused, Err(FragmentRefusal::WrapperNameTaken { place: FragmentPlace::Name { index: 0, span } }) if span == Span { start: Loc { line: 4, col: 9 }, end }), "{refused:?}");
 }

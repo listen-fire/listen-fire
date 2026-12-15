@@ -24,8 +24,8 @@ use std::task::{Context, Poll, Waker};
 
 use listen_fire::engine::embed::{Catalog, Data, Hosts, LANGUAGE_VERSION, Severity};
 use listen_fire::fragment::{
-    self, FragmentLimits, FragmentPlace, FragmentRecord, FragmentRefusal, FragmentRun, FragmentRunInput, FragmentScope, FragmentValue, Piece, PieceKind, check_fragment, loc_at_byte,
-    run_fragment,
+    self, FragmentLimits, FragmentPlace, FragmentRecord, FragmentRefusal, FragmentRun, FragmentRunInput, FragmentScope, FragmentValue, Piece, PieceKind, ScopeCompanion, ScopeConnection,
+    ScopeName, check_fragment, loc_at_byte, run_fragment,
 };
 use listen_fire::parser::ast::Loc;
 
@@ -55,7 +55,7 @@ pub struct Text {
 
 impl Text {
     fn piece(&self, kind: PieceKind, expected: Option<&'static str>) -> Piece<'_> {
-        Piece { kind, text: &self.text, origin: self.origin, expected }
+        Piece { kind, text: &self.text, origin: self.origin, expected: expected.map(Into::into) }
     }
 }
 
@@ -87,9 +87,9 @@ impl Machine {
         FragmentScope {
             language_version: LANGUAGE_VERSION.to_string(),
             catalog: catalog.clone(),
-            connections: self.connections.iter().map(|(name, text)| (name.clone(), text.text.clone())).collect(),
-            names: vec![(self.subject.clone(), self.subject_type.text.clone())],
-            companion: self.companion.as_ref().map(|c| c.text.clone()),
+            connections: self.connections.iter().map(|(name, text)| ScopeConnection::new(name.clone(), text.text.clone())).collect(),
+            names: vec![ScopeName::new(self.subject.clone(), self.subject_type.text.clone())],
+            companion: self.companion.as_ref().map(|c| ScopeCompanion::new(c.text.clone())),
         }
     }
 

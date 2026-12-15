@@ -12,14 +12,14 @@ use crate::fire::{FireRefusal, FireTarget, fire_fits};
 use crate::js::Js;
 
 use super::wrapper::WRAPPER;
-use super::{FragmentRecord, FragmentRefusal, FragmentScope, FragmentValue, parse_connect_at};
+use super::{FragmentRecord, FragmentRefusal, FragmentScope, FragmentValue, ScopeConnection, ScopeName, parse_connect_at};
 
 /// One descriptor per name of `scope`, in its order, from `values`.
 /// `wrapper`: the generated program's text, as the caller's texts are written.
 pub(crate) fn descriptors(scope: &FragmentScope, values: &[(String, FragmentValue)], wrapper: &str) -> Result<Vec<Json>, FragmentRefusal> {
     let connections = Connections::of(scope);
     let mut descriptors = Vec::with_capacity(scope.names.len());
-    for (name, _) in &scope.names {
+    for ScopeName { name, .. } in &scope.names {
         let mut given = values.iter().filter(|(given, _)| given == name);
         let Some((_, value)) = given.next() else { return Err(FragmentRefusal::MissingValue(name.clone())) };
         if given.next().is_some() {
@@ -27,7 +27,7 @@ pub(crate) fn descriptors(scope: &FragmentScope, values: &[(String, FragmentValu
         }
         descriptors.push(argument_descriptor(value, &connections).map_err(|why| FragmentRefusal::UnsupportedValue { name: name.clone(), why })?);
     }
-    if let Some((name, _)) = values.iter().find(|(name, _)| !scope.names.iter().any(|(named, _)| named == name)) {
+    if let Some((name, _)) = values.iter().find(|(name, _)| !scope.names.iter().any(|named| &named.name == name)) {
         return Err(FragmentRefusal::UnknownValue(name.clone()));
     }
     let target = FireTarget { source: wrapper, function: WRAPPER, exported: false };
@@ -51,9 +51,9 @@ impl Connections {
             scope
                 .connections
                 .iter()
-                .map(|(name, connect)| {
+                .map(|ScopeConnection { name, text, .. }| {
                     // The run reads the program in the engine's text form, and so does this.
-                    let instance = parse_connect_at(&form_of_text(connect), Loc { line: 1, col: 1 })
+                    let instance = parse_connect_at(&form_of_text(text), Loc { line: 1, col: 1 })
                         .map(|construct| crate::run::instance_binding_of(snapshot, name, &construct, &|local| local.to_string()))
                         .map_err(|refusal| format!("the connection '{name}' does not read: {}", refusal.message));
                     (name.clone(), instance)

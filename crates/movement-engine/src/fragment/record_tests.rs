@@ -20,7 +20,7 @@ fn piece(kind: PieceKind, text: &str) -> Piece<'_> {
 }
 
 fn names(named: &[(&str, &str)]) -> FragmentScope {
-    FragmentScope { names: named.iter().map(|(name, ty)| (name.to_string(), ty.to_string())).collect(), ..fixture::scope() }
+    FragmentScope { names: named.iter().map(|(name, ty)| ScopeName::new(*name, *ty)).collect(), ..fixture::scope() }
 }
 
 fn num(n: f64) -> FragmentValue {

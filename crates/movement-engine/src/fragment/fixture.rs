@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::embed::{AdapterCall, AdapterInstance, AdapterReply, AdapterRequest, Adapters, Catalog, Data, HostFuture, LANGUAGE_VERSION, ready};
 
-use super::FragmentScope;
+use super::{FragmentScope, ScopeConnection};
 
 pub(crate) const BILLING: &str = r#"{
   "adapters": { "billing": { "package": "@acme/billing", "canFire": true,
@@ -26,7 +26,7 @@ pub(crate) fn scope() -> FragmentScope {
     FragmentScope {
         language_version: LANGUAGE_VERSION.to_string(),
         catalog: Catalog::from_json(BILLING).expect("the billing catalog reads"),
-        connections: vec![("billing".into(), "connect `@acme/billing` using acme_billing".into())],
+        connections: vec![ScopeConnection::new("billing", "connect `@acme/billing` using acme_billing")],
         names: Vec::new(),
         companion: None,
     }

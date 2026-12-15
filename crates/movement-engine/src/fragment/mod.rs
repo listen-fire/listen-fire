@@ -36,18 +36,78 @@ use wrapper::WRAPPER;
 pub struct FragmentScope {
     pub language_version: String,
     pub catalog: Catalog,
-    /// `("billing", "connect `@acme/billing` using acme_billing")`.
-    pub connections: Vec<(String, String)>,
-    /// `("invoice", "<billing-[:Invoice]->>")`.
-    pub names: Vec<(String, String)>,
+    pub connections: Vec<ScopeConnection>,
+    pub names: Vec<ScopeName>,
     /// Listen-fire source of top level functions and types a piece may use.
-    pub companion: Option<String>,
+    pub companion: Option<ScopeCompanion>,
 }
 
 impl FragmentScope {
     /// The connections and the companion as one program: the text a fired function runs on.
     pub fn program_text(&self) -> String {
         wrapper::program_text(self)
+    }
+}
+
+/// A connection a piece may use: `name` (`billing`) bound to the `connect`
+/// line `text` (`` connect `@acme/billing` using acme_billing ``).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeConnection {
+    pub name: String,
+    pub text: String,
+    /// Where `text` starts in the outer file. Given, a place reported in
+    /// `text` is a line and column of the outer file; `None`, it counts from
+    /// line 1, column 1 of `text` itself.
+    pub origin: Option<Loc>,
+}
+
+impl ScopeConnection {
+    pub fn new(name: impl Into<String>, text: impl Into<String>) -> ScopeConnection {
+        ScopeConnection { name: name.into(), text: text.into(), origin: None }
+    }
+
+    pub fn at(self, origin: Loc) -> ScopeConnection {
+        ScopeConnection { origin: Some(origin), ..self }
+    }
+}
+
+/// A name a piece may use (`invoice`) and its type (`<billing-[:Invoice]->>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeName {
+    pub name: String,
+    pub type_text: String,
+    /// Where `type_text` starts in the outer file. Given, a place reported in
+    /// it is a line and column of the outer file; `None`, it counts from line
+    /// 1, column 1 of `type_text` itself.
+    pub origin: Option<Loc>,
+}
+
+impl ScopeName {
+    pub fn new(name: impl Into<String>, type_text: impl Into<String>) -> ScopeName {
+        ScopeName { name: name.into(), type_text: type_text.into(), origin: None }
+    }
+
+    pub fn at(self, origin: Loc) -> ScopeName {
+        ScopeName { origin: Some(origin), ..self }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeCompanion {
+    pub text: String,
+    /// Where `text` starts in the outer file. Given, a place reported in
+    /// `text` is a line and column of the outer file; `None`, it counts from
+    /// line 1, column 1 of `text` itself.
+    pub origin: Option<Loc>,
+}
+
+impl ScopeCompanion {
+    pub fn new(text: impl Into<String>) -> ScopeCompanion {
+        ScopeCompanion { text: text.into(), origin: None }
+    }
+
+    pub fn at(self, origin: Loc) -> ScopeCompanion {
+        ScopeCompanion { origin: Some(origin), ..self }
     }
 }
 
@@ -66,8 +126,24 @@ pub struct Piece<'a> {
     pub text: &'a str,
     /// Where the piece's first character sits in the outer file.
     pub origin: Loc,
-    /// The type an expression or a block must produce (`"<boolean>"`).
-    pub expected: Option<&'a str>,
+    /// The type an expression or a block must produce, written as the
+    /// language writes a type (`"<boolean>".into()`).
+    pub expected: Option<ExpectedType<'a>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpectedType<'a> {
+    pub text: &'a str,
+    /// Where `text` starts in the outer file. Given, a place reported in
+    /// `text` is a line and column of the outer file; `None`, it counts from
+    /// line 1, column 1 of `text` itself.
+    pub origin: Option<Loc>,
+}
+
+impl<'a> From<&'a str> for ExpectedType<'a> {
+    fn from(text: &'a str) -> ExpectedType<'a> {
+        ExpectedType { text, origin: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,18 +167,19 @@ pub struct FragmentDiagnostic {
 }
 
 /// Where in the caller's texts something sits. Lines and columns are 1
-/// based, columns in UTF-16 units.
+/// based, columns in UTF-16 units. A place in a text given an origin is in
+/// the outer file; in one without, it counts from that text's first line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FragmentPlace {
     /// In the outer file.
     Piece(Span),
-    /// Within that connection's text.
+    /// In that connection's text.
     Connection { index: usize, span: Span },
-    /// Within that name's type text.
+    /// In that name's type text.
     Name { index: usize, span: Span },
-    /// Within the expected type's text.
+    /// In the expected type's text.
     Expected(Span),
-    /// Within the companion's text.
+    /// In the companion's text.
     Companion(Span),
     /// Generated text the caller never wrote.
     Wrapper,
@@ -342,16 +419,26 @@ fn written_record(position: &Position) -> WrittenType {
 
 /// The first caller text that spells the one name the facade reserves.
 fn wrapper_name_taken(scope: &FragmentScope) -> Option<FragmentPlace> {
-    let whole = |text: &str| Span { start: Loc { line: 1, col: 1 }, end: loc_at_byte(text, text.len()).unwrap_or(Loc { line: 1, col: 1 }) };
-    if let Some(index) = scope.connections.iter().position(|(name, _)| name == WRAPPER) {
-        return Some(FragmentPlace::Connection { index, span: whole(&scope.connections[index].1) });
+    if let Some(index) = scope.connections.iter().position(|connection| connection.name == WRAPPER) {
+        let connection = &scope.connections[index];
+        return Some(FragmentPlace::Connection { index, span: whole(&connection.text, connection.origin) });
     }
-    if let Some(index) = scope.names.iter().position(|(name, _)| name == WRAPPER) {
-        return Some(FragmentPlace::Name { index, span: whole(&scope.names[index].1) });
+    if let Some(index) = scope.names.iter().position(|named| named.name == WRAPPER) {
+        let named = &scope.names[index];
+        return Some(FragmentPlace::Name { index, span: whole(&named.type_text, named.origin) });
     }
     // A companion that does not parse is checked as written, where its parse error is placed.
-    let companion = parse_script_at(scope.companion.as_deref()?, Loc { line: 1, col: 1 }).ok()?;
-    companion.statements.iter().find(|statement| declares_wrapper(statement)).map(|statement| FragmentPlace::Companion(statement.span()))
+    let companion = scope.companion.as_ref()?;
+    let parsed = parse_script_at(&companion.text, companion.origin.unwrap_or(wrapper::FIRST)).ok()?;
+    parsed.statements.iter().find(|statement| declares_wrapper(statement)).map(|statement| FragmentPlace::Companion(statement.span()))
+}
+
+/// All of `text`, starting at `origin`.
+fn whole(text: &str, origin: Option<Loc>) -> Span {
+    let origin = origin.unwrap_or(wrapper::FIRST);
+    let end = loc_at_byte(text, text.len()).unwrap_or(wrapper::FIRST);
+    let end = if end.line == 1 { Loc { line: origin.line, col: origin.col + end.col - 1 } } else { Loc { line: origin.line + end.line - 1, col: end.col } };
+    Span { start: origin, end }
 }
 
 fn declares_wrapper(statement: &Statement) -> bool {
