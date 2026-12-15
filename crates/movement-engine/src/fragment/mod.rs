@@ -18,6 +18,7 @@ mod wrapper;
 pub use refusals::{FragmentError, FragmentLimit, FragmentRefusal};
 
 pub use movement_parser::fragment::{ParsedExpression, loc_at_byte, parse_block_at, parse_connect_at, parse_expression_at, parse_script_at, parse_type_at};
+pub use movement_parser::ast::{Loc, Span};
 pub use movement_parser::stmt::ParseError;
 
 use movement_checker::families::names::spell_name;
@@ -25,7 +26,7 @@ use movement_checker::host::native::NativeZones;
 use movement_checker::types::field::{Ty, written_position, written_type};
 use movement_checker::types::position::{Position, ReturnShape};
 use movement_checker::{CheckOptions, codes, language_version_diagnostic, query};
-use movement_parser::ast::{Loc, Span, Statement};
+use movement_parser::ast::Statement;
 use movement_parser::catalog::written_type::WrittenType;
 use movement_parser::util::form::{external_text, form_of_text};
 
