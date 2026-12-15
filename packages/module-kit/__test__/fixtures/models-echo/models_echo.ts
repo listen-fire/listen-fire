@@ -21,7 +21,7 @@ async function misbehaving(how: string): Promise<unknown> {
   throw new SlotRefusal('bad_misbehaving', `no way "${how}"`);
 }
 
-const answer: SlotAnswer = async (method, params) => {
+export const answer: SlotAnswer = async (method, params) => {
   if (method === 'probe.misbehave') return misbehaving(String(params.how));
   if (method !== 'models.call') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
   const url = params.fetch;

@@ -25,6 +25,16 @@ export async function buildJudgeEcho() {
   return judgeEchoWasm;
 }
 
+// The same answer under the name @acme/echo, declaring one call at a time for
+// each credential (`limited`) or no limit (`unlimited`).
+export async function buildEchoDeclaring(which) {
+  const out = path.join(here, `echo-${which}.wasm`);
+  await buildComponent({ entry: path.join(here, `${which}_component.ts`), out, role: 'models' });
+  return out;
+}
+
+const builds = { judge: buildJudgeEcho, limited: () => buildEchoDeclaring('limited'), unlimited: () => buildEchoDeclaring('unlimited') };
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  console.log(await (process.argv[2] === 'judge' ? buildJudgeEcho() : buildModelsEcho()));
+  console.log(await (builds[process.argv[2]] ?? buildModelsEcho)());
 }

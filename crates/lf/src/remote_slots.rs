@@ -322,3 +322,138 @@ pub async fn arbitrate(client: &SlotClient, question: &Js) -> Js {
         Err(message) => declined(message),
     }
 }
+
+#[cfg(all(test, feature = "wasm"))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use module_component::Connecting;
+
+    use super::{Counted, ModelsModule};
+    use crate::json::Js;
+    use crate::kept_module::{KeptModule, Keeping, LENDS_NO_CONNECTIONS};
+    use crate::obj;
+    use crate::slot_client::SlotClient;
+
+    /// The fixture models module `@acme/echo` (packages/module-kit/__test__/fixtures/models-echo),
+    /// declaring one call at a time for each credential (`limited`) or nothing (`unlimited`), kept as
+    /// a run keeps an installed models module and counted under `counted_as`, a name of the test's own
+    /// so no other test shares its places.
+    fn echo(which: &str, counted_as: &str, host_waits: Option<Duration>) -> ModelsModule {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../packages/module-kit/__test__/fixtures/models-echo/echo-{which}.wasm"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node packages/module-kit/__test__/fixtures/models-echo/build.mjs {which}): {e}", path.display()));
+        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let kept = KeptModule::start(Keeping {
+            written: "models=@acme/echo",
+            ready,
+            contract: &crate::role_contract::MODELS,
+            connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
+            cache_dir: None,
+            // Lends the module the fakes' host, 127.0.0.1, on any port.
+            base_url_override: Some("http://127.0.0.1:1".to_owned()),
+        })
+        .unwrap();
+        let module = crate::module_name::ModuleName::parse("models=@acme/echo").unwrap();
+        let client = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: crate::core::Slot::Models, kept, fields: &BTreeMap::new(), lends: crate::core::Lends::Nothing }).unwrap();
+        let client = match host_waits {
+            Some(within) => client.answering_within(within),
+            None => client,
+        };
+        ModelsModule::new(Arc::new(client), Counted { module: counted_as.to_owned(), entry: Some("echo-credential".to_owned()) })
+    }
+
+    /// When each request reached a fake, and when it was answered.
+    type Seen = Arc<Mutex<Vec<(Instant, Instant)>>>;
+
+    /// A fake vendor on loopback answering each GET with "hi" after `delay(n)` for the n-th request.
+    fn slow_fake(delay: impl Fn(usize) -> Duration + Send + Sync + 'static) -> (String, Seen) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/slow", listener.local_addr().unwrap());
+        let seen: Seen = Arc::default();
+        let (delay, kept) = (Arc::new(delay), seen.clone());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (delay, seen, asked) = (delay.clone(), kept.clone(), asked.clone());
+                std::thread::spawn(move || {
+                    let mut received = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => received.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let started = Instant::now();
+                    std::thread::sleep(delay(asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+                    seen.lock().unwrap().push((started, Instant::now()));
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi");
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    fn fetching(url: &str) -> crate::json::Obj {
+        obj! { "fetch" => Js::str(url) }
+    }
+
+    /// Two slow calls asked together, through the one counted path every `models.call` takes.
+    fn two_at_once(module: &ModelsModule, url: &str) -> (Result<Js, String>, Result<Js, String>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ask = || async { module.counted(module.client.call_async("models.call", fetching(url))).await.and_then(|answered| answered) };
+        runtime.block_on(async { tokio::join!(ask(), ask()) })
+    }
+
+    #[test]
+    fn a_models_module_that_declares_one_call_at_a_time_has_its_second_call_start_after_the_first_ends() {
+        let (url, seen) = slow_fake(|_| Duration::from_millis(500));
+        let (first, second) = two_at_once(&echo("limited", "models=@acme/echo#one-at-a-time", None), &url);
+        assert_eq!((first.unwrap().to_json(), second.unwrap().to_json()), (r#"{"fetched":"hi"}"#.to_owned(), r#"{"fetched":"hi"}"#.to_owned()));
+        let seen = seen.lock().unwrap().clone();
+        eprintln!("seen: {seen:?}");
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].0 >= seen[0].1, "the fake saw the second request only after it answered the first: {seen:?}");
+    }
+
+    #[test]
+    fn a_models_module_that_declares_no_limit_has_two_calls_overlap() {
+        let (url, seen) = slow_fake(|_| Duration::from_millis(500));
+        let (first, second) = two_at_once(&echo("unlimited", "models=@acme/echo#no-limit", None), &url);
+        assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+        let seen = seen.lock().unwrap().clone();
+        eprintln!("seen: {seen:?}");
+        assert!(seen[1].0 < seen[0].1, "the fake saw the second request while the first was still waiting: {seen:?}");
+    }
+
+    /// A held place would keep the next call waiting for good; each next call is bounded to fail fast instead.
+    fn next_call_within(module: &ModelsModule, url: &str, within: Duration) -> Result<Js, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let next = module.counted(module.client.call_async("models.call", fetching(url)));
+        runtime.block_on(async { tokio::time::timeout(within, next).await }).map_err(|_| "the next call still waited for a place".to_owned()).and_then(|counted| counted).and_then(|answered| answered)
+    }
+
+    #[test]
+    fn the_place_a_failed_models_call_held_is_released() {
+        let (url, _) = slow_fake(|_| Duration::ZERO);
+        let module = echo("limited", "models=@acme/echo#failed", None);
+        let failed = next_call_within(&module, "http://localhost:9/not-lent", Duration::from_secs(5));
+        assert!(failed.as_ref().is_err_and(|why| !why.contains("still waited")), "the call failed in the module: {failed:?}");
+        assert_eq!(next_call_within(&module, &url, Duration::from_secs(5)).unwrap().to_json(), r#"{"fetched":"hi"}"#);
+    }
+
+    #[test]
+    fn the_place_a_models_call_held_is_released_when_the_hosts_wait_for_it_ends() {
+        let (url, seen) = slow_fake(|nth| if nth == 0 { Duration::from_secs(4) } else { Duration::ZERO });
+        let module = echo("limited", "models=@acme/echo#host-wait", Some(Duration::from_millis(300)));
+        let ended = next_call_within(&module, &url, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(ended, "the models module models=@acme/echo: models.call: did not answer within 300ms");
+        let started = Instant::now();
+        assert_eq!(next_call_within(&module, &url, Duration::from_secs(3)).unwrap().to_json(), r#"{"fetched":"hi"}"#);
+        assert!(started.elapsed() < Duration::from_secs(2), "the next call did not wait for the first request to end: {:?}", started.elapsed());
+        assert_eq!(seen.lock().unwrap().len(), 1, "only the second request has been answered yet; the first still runs in the loaded copy");
+    }
+}

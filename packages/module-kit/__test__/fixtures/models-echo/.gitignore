@@ -3,3 +3,5 @@ models-echo.wasm
 models-echo.wasm.*
 judge-echo.wasm
 judge-echo.wasm.*
+echo-limited.wasm
+echo-unlimited.wasm
