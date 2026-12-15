@@ -716,7 +716,7 @@ impl Unanswered {
         use crate::credential_calls::SendError;
         use crate::protocol::RpcError;
         match error {
-            SendError::Rpc(error @ (RpcError::Unreachable(_) | RpcError::Transport { .. })) => Unanswered::Unreachable(error.message()),
+            SendError::Rpc(error @ (RpcError::Unreachable(_) | RpcError::Unanswered(_) | RpcError::Transport { .. })) => Unanswered::Unreachable(error.message()),
             other => Unanswered::Refused(String::from(other)),
         }
     }

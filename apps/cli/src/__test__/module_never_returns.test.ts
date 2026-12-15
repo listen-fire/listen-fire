@@ -162,11 +162,9 @@ function deliverCompany(port: number, id: string, name: string): Promise<number>
 
 const Listed = z.object({ runs: z.array(z.object({ runId: z.string(), status: z.string() })) });
 
-// E18: two webhooks' runs in one `serve` each write through the kit's keeper fixture (a component), on the
-// one copy of it the server's thread keeps. Run 1's write runs past the 2 s limit while run 2's write is in
-// flight on that copy. Run 1 fails as timed out; run 2's write is left to end, is made once, and its run
-// completes. (E17 stopped the copy at run 1's limit, and run 2's write failed with it.)
-test('a call past its time limit leaves another run\'s write in flight on the same copy to end, made once', async () => {
+/** The example project with a listen on its companies that writes each company's name to the kit's keeper
+ *  fixture (a component), whose `slow:<ms>` write takes that long and logs `keeper slow write=` once made. */
+async function keeperProject(lfYaml: string): Promise<{ dir: string; env: Record<string, string>; inProject: (...args: string[]) => string }> {
   const dir = project();
   const modules = join(dir, 'lf-modules');
   mkdirSync(join(modules, 'keeper'), { recursive: true });
@@ -175,7 +173,7 @@ test('a call past its time limit leaves another run\'s write in flight on the sa
   writeFileSync(join(modules, 'keeper', 'package.json'), JSON.stringify({ name: '@lf/keeper', version: '0.0.0', lf: { component: 'keeper.wasm', reaches: [], capabilities: ['state'] } }));
   mkdirSync(join(dir, 'externals', 'keeper'), { recursive: true });
   writeFileSync(join(dir, 'externals', 'keeper', 'lf-external.yaml'), 'name: keeper\ncomponent: "@lf/keeper"\n');
-  appendFileSync(join(dir, 'lf.yaml'), 'callTimeout: 2\n');
+  appendFileSync(join(dir, 'lf.yaml'), lfYaml);
   const env = { LF_MODULES_DIR: modules };
   await ok(lf(dir, ['credential', 'add', '--module', 'keeper', 'k1'], { answers: ['secret-token'], env }));
   rmSync(join(dir, 'movements', 'companies.mvt'));
@@ -199,6 +197,15 @@ listen to crm-[:Company]-> fire noted
     const run = spawnSync(...lfCommand(args), { cwd: dir, env: { ...process.env, ...env, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
     return `${run.stdout}${run.stderr}`;
   };
+  return { dir, env, inProject };
+}
+
+// E18: two webhooks' runs in one `serve` each write through the kit's keeper fixture (a component), on the
+// one copy of it the server's thread keeps. Run 1's write runs past the 2 s limit while run 2's write is in
+// flight on that copy. Run 1 fails as timed out; run 2's write is left to end, is made once, and its run
+// completes. (E17 stopped the copy at run 1's limit, and run 2's write failed with it.)
+test('a call past its time limit leaves another run\'s write in flight on the same copy to end, made once', async () => {
+  const { dir, env, inProject } = await keeperProject('callTimeout: 2\n');
   const serving = await served(dir, [], env);
   try {
     const first = deliverCompany(serving.port, 'c-1', 'late:5000');
@@ -209,8 +216,19 @@ listen to crm-[:Company]-> fire noted
     console.log(`the two runs: ${JSON.stringify(runs.map(({ status }) => status))}`);
     assert.deepEqual(runs.map(({ status }) => status).sort(), ['completed', 'failed']);
     const failed = runs.find(({ status }) => status === 'failed');
-    assert.match(inProject('runs', 'show', failed?.runId ?? '', '--json'), /did not answer \\"createRecord\\" within 2s/);
+    const shown = inProject('runs', 'show', failed?.runId ?? '', '--json');
+    assert.match(shown, /did not answer \\"createRecord\\" within 2s/);
     assert.equal(serving.lines.filter((line) => line.includes('keeper slow write=')).length, 1, serving.lines.join('\n'));
+
+    // E21: the write that timed out may have been applied, so it is marked, and a rerun asks for --force.
+    assert.match(shown, /"writeFailed":\s*"mayHaveApplied"/, shown);
+    const refused = inProject('runs', 'rerun', failed?.runId ?? '');
+    console.log(`runs rerun: ${refused}`);
+    assert.match(refused, /failed on a write that may have been applied, which a rerun from the start may make again/);
+    assert.match(refused, /--force/);
+    const forced = inProject('runs', 'rerun', failed?.runId ?? '', '--force');
+    console.log(`runs rerun --force: ${forced}`);
+    assert.match(forced, /attempt 2/);
   } finally {
     await serving.stop();
     rmSync(dir, { recursive: true, force: true });

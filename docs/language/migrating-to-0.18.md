@@ -21,6 +21,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [8. Affinity asks no model](#8-affinity-asks-no-model)
 - [9. Postgres addresses require TLS unless they say `sslmode=disable`](#9-postgres-addresses-require-tls-unless-they-say-sslmodedisable)
 - [10. The Anthropic client is a module you add](#10-the-anthropic-client-is-a-module-you-add)
+- [11. A write that timed out needs `--force` to run again](#11-a-write-that-timed-out-needs---force-to-run-again)
 
 ## 1. How the pin moves
 
@@ -476,3 +477,7 @@ Run `listen-fire connect models=@lf/anthropic` once with them set.
   Run `listen-fire add judge=@lf/model` and write `core: { judge: "@lf/model" }`. The judge then asks a model through the models role, so that role must be filled and connected.
 - The judge's model calls are charged to the run that asked, and the run's cap is checked before each one. `listen-fire add judge=@lf/model` needs no Node.
 - `listen-fire --contract-models` is removed. `listen-fire --contract-models-slot` serves the installed module to the models slot's conformance cases.
+
+## 11. A write that timed out needs `--force` to run again
+
+A write to a module built as a WebAssembly component can end without the module's answer. Its call ran past `callTimeout`, its copy was stopped, or the module trapped. The write may have been made all the same. Such a failed run is now marked `writeFailed: mayHaveApplied`, as a write the module itself says may have been applied is. `listen-fire runs rerun <run>` then refuses it, and `listen-fire runs rerun <run> --force` runs it again. Before, the run carried no mark and ran again without a word, so the write could be made twice. A read that times out is not marked. A module served as its own process is not marked either: its call that runs past `callTimeout` fails as before.

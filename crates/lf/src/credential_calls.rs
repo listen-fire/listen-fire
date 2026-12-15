@@ -74,13 +74,13 @@ impl From<SendError> for String {
 impl From<SendError> for CallFailure {
     fn from(error: SendError) -> CallFailure {
         match error {
-            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None, code: None, refusal: None },
+            SendError::Before(message) => CallFailure::Adapter { message, name: None, status: None, code: None, refusal: None, unanswered: false },
             // Refused as it stood and not refreshed: the module said the vendor
             // refused the credential, so the call was refused, not applied.
             SendError::Secret(error @ SecretError::RefusedUnrefreshed { .. }) => {
-                CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: Some(CREDENTIAL_REFUSED_CODE.to_string()), refusal: None }
+                CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: Some(CREDENTIAL_REFUSED_CODE.to_string()), refusal: None, unanswered: false }
             }
-            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: None, refusal: None },
+            SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: None, refusal: None, unanswered: false },
             SendError::Rpc(error) => error.into(),
         }
     }
@@ -524,7 +524,7 @@ mod tests {
         let name = refused.name().to_string();
         assert_eq!(
             CallFailure::from(SendError::Secret(refused)),
-            CallFailure::Adapter { message, name: Some(name.clone()), status: None, code: Some("credential_refused".to_string()), refusal: None }
+            CallFailure::Adapter { message, name: Some(name.clone()), status: None, code: Some("credential_refused".to_string()), refusal: None, unanswered: false }
         );
         assert_eq!(name, "SecretRefreshFailed");
         let failed = SecretError::RefreshFailed { reference: "acme".into(), detail: "no refresh token".into() };

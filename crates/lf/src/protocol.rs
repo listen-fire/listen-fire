@@ -195,6 +195,9 @@ pub struct Call<'a> {
 pub enum RpcError {
     /// `fetch` itself failed: nothing answered.
     Unreachable(String),
+    /// The call reached a module run in this process, which ended without its answer: it ran out its
+    /// time, its copy was stopped, or it trapped. A write may have been applied.
+    Unanswered(String),
     /// `RemoteTransportError`: a non-2xx answer.
     Transport { status: u16, method: String },
     /// `RemoteProtocolError`: the server's `{ ok: false, error }`.
@@ -216,7 +219,7 @@ pub fn refusal_kind(refusal: &Js) -> Option<&str> {
 impl RpcError {
     pub fn message(&self) -> String {
         match self {
-            RpcError::Unreachable(message) | RpcError::Shape(message) => message.clone(),
+            RpcError::Unreachable(message) | RpcError::Unanswered(message) | RpcError::Shape(message) => message.clone(),
             RpcError::Transport { status, method } => format!("Remote adapter transport error (HTTP {status}) for method \"{method}\""),
             RpcError::Protocol { code, message, method, refusal } => match refusal.as_ref().and_then(refusal_kind) {
                 Some(kind) => format!("Remote adapter error for method \"{method}\": {code} ({kind}) — {message}"),
@@ -228,7 +231,7 @@ impl RpcError {
     /// The TypeScript error's `name`.
     pub fn name(&self) -> &'static str {
         match self {
-            RpcError::Unreachable(_) => "TypeError",
+            RpcError::Unreachable(_) | RpcError::Unanswered(_) => "TypeError",
             RpcError::Transport { .. } => "RemoteTransportError",
             RpcError::Protocol { .. } => "RemoteProtocolError",
             RpcError::Shape(_) => "RemoteResponseShapeError",
@@ -330,23 +333,26 @@ pub fn module_log(module: &str, level: &str, message: &str) {
 }
 
 /// A component's failure as the fault a module process that crashed, failed
-/// to start or did not answer gives: unreachable, so the run retries. A
-/// trap's backtrace goes to the log, not into the run's error.
+/// to start or did not answer gives, so the run retries as it would. A call
+/// that ended without the module's answer is `Unanswered`: a write may have
+/// been applied. A trap's backtrace goes to the log, not into the run's error.
 #[cfg(feature = "wasm")]
 fn component_fault(module: &Module<'_>, method: &str, error: module_component::ComponentError) -> RpcError {
     use module_component::ComponentError;
     let name = module.name;
-    RpcError::Unreachable(match error {
+    match error {
         ComponentError::TimedOut(limit) => {
-            format!("module \"{name}\" did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)", limit.as_secs())
+            RpcError::Unanswered(format!("module \"{name}\" did not answer \"{method}\" within {}s (lf.yaml's `callTimeout` allows longer)", limit.as_secs()))
         }
         ComponentError::Crashed(trap) => {
             log_line(module, "error", &format!("crashed during \"{method}\": {trap}"));
-            format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call")
+            RpcError::Unanswered(format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call"))
         }
-        ComponentError::Load(why) => format!("module \"{name}\" could not be loaded: {why}"),
-        ComponentError::OutOfMemory(most) => format!("module \"{name}\" asked for more memory during \"{method}\" than the {most} bytes one copy of it may have; it starts afresh on the next call"),
-    })
+        ComponentError::Load(why) => RpcError::Unreachable(format!("module \"{name}\" could not be loaded: {why}")),
+        ComponentError::OutOfMemory(most) => RpcError::Unanswered(format!(
+            "module \"{name}\" asked for more memory during \"{method}\" than the {most} bytes one copy of it may have; it starts afresh on the next call"
+        )),
+    }
 }
 
 #[derive(Default)]

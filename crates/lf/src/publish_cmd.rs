@@ -182,7 +182,7 @@ fn fault_of(error: RpcError) -> ManifestFault {
     match error {
         RpcError::Protocol { code, message, method: _, refusal: _ } => ManifestFault::ModuleSaid(shown(&format!("{code}: {message}"))),
         RpcError::Shape(text) => ManifestFault::ModuleSaid(shown(&text)),
-        RpcError::Unreachable(_) | RpcError::Transport { .. } => ManifestFault::Ours(escaped(&error.message())),
+        RpcError::Unreachable(_) | RpcError::Unanswered(_) | RpcError::Transport { .. } => ManifestFault::Ours(escaped(&error.message())),
     }
 }
 

@@ -255,6 +255,13 @@ impl WriteOutcome {
         }
     }
 
+    /// The kind of a failed call: as the module's own code says, else, for a write that reached its
+    /// module and ended without the module's answer, that it may have been applied.
+    pub fn of_failed(method: &str, failed: &crate::remote::CallFailure) -> Option<WriteOutcome> {
+        let unanswered_write = failed.unanswered() && WRITE_METHODS.contains(&method);
+        WriteOutcome::of(method, failed.code()).or(unanswered_write.then_some(WriteOutcome::MayHaveApplied))
+    }
+
     /// As a run's JSON spells it (`writeFailed`).
     pub fn json_name(self) -> &'static str {
         match self {
@@ -1776,7 +1783,7 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         Err(failed) => {
             let message = failed.message().to_string();
             let mut errors = host.host_errors.borrow_mut();
-            let write = WriteOutcome::of(&method, failed.code());
+            let write = WriteOutcome::of_failed(&method, &failed);
             let refused = WriteRefused::of_call(&method, FailedWrite { write, refusal_kind: failed.refusal_kind(), record_type: call_args.get("recordType").and_then(Hv::as_str) });
             errors.push(HostFailure { message, name: failed.name().map(str::to_string), lease_lost: false, write, refused });
             let mut error = match failed.answer() {
@@ -1996,6 +2003,20 @@ mod tests {
         assert_eq!(WriteOutcome::MayHaveApplied.json_name(), "mayHaveApplied");
         assert_eq!(WriteOutcome::from_json_name("mayHaveApplied"), Some(WriteOutcome::MayHaveApplied));
         assert_eq!(WriteOutcome::from_json_name("applied"), None);
+    }
+
+    /// E21: a write that reached its module and ended without the module's answer may have been applied; a
+    /// read that did is no write, and a call that never reached its module was not applied by it.
+    #[test]
+    fn a_write_that_ended_without_its_modules_answer_may_have_applied() {
+        use crate::protocol::RpcError;
+        use crate::remote::CallFailure;
+        let unanswered = || CallFailure::from(RpcError::Unanswered("module \"tick\" did not answer \"createRecord\" within 2s".into()));
+        assert_eq!(WriteOutcome::of_failed("createRecord", &unanswered()), Some(WriteOutcome::MayHaveApplied));
+        assert_eq!(WriteOutcome::of_failed("deleteRecord", &unanswered()), Some(WriteOutcome::MayHaveApplied));
+        assert_eq!(WriteOutcome::of_failed("getRelated", &unanswered()), None);
+        let unreachable = CallFailure::from(RpcError::Unreachable("module \"tick\" could not be loaded: no file".into()));
+        assert_eq!(WriteOutcome::of_failed("createRecord", &unreachable), None);
     }
 
     #[test]

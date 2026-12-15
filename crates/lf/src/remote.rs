@@ -126,12 +126,13 @@ pub enum CallFailure {
     /// own name, the HTTP status it carries, and the module's error code
     /// (which says whether a failed write was applied), and the `refusal` it
     /// sent as the engine's error detail carries it (`refusal_detail`).
-    Adapter { message: String, name: Option<String>, status: Option<u16>, code: Option<String>, refusal: Option<Js> },
+    /// `unanswered`: the call reached the module and ended without its answer (`RpcError::Unanswered`).
+    Adapter { message: String, name: Option<String>, status: Option<u16>, code: Option<String>, refusal: Option<Js>, unanswered: bool },
 }
 
 impl CallFailure {
     fn adapter(message: impl Into<String>) -> CallFailure {
-        CallFailure::Adapter { message: message.into(), name: None, status: None, code: None, refusal: None }
+        CallFailure::Adapter { message: message.into(), name: None, status: None, code: None, refusal: None, unanswered: false }
     }
 
     pub fn message(&self) -> &str {
@@ -145,6 +146,14 @@ impl CallFailure {
         match self {
             CallFailure::Ceiling(_) => None,
             CallFailure::Adapter { code, .. } => code.as_deref(),
+        }
+    }
+
+    /// The call reached the module and ended without its answer.
+    pub fn unanswered(&self) -> bool {
+        match self {
+            CallFailure::Ceiling(_) => false,
+            CallFailure::Adapter { unanswered, .. } => *unanswered,
         }
     }
 
@@ -168,7 +177,7 @@ impl CallFailure {
     pub fn answer(&self) -> Js {
         match self {
             CallFailure::Ceiling(message) => Js::Obj(obj! { "kind" => Js::str("call_ceiling"), "message" => Js::str(message) }),
-            CallFailure::Adapter { message, name, status, code, refusal } => {
+            CallFailure::Adapter { message, name, status, code, refusal, unanswered: _ } => {
                 let mut out = obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message) };
                 if let Some(name) = name {
                     out.insert("name".into(), Js::str(name));
@@ -196,9 +205,10 @@ impl From<RpcError> for CallFailure {
     fn from(error: RpcError) -> CallFailure {
         let (code, refusal) = match &error {
             RpcError::Protocol { code, message, refusal, .. } => (Some(code.clone()), refusal.as_ref().and_then(|r| refusal_detail(r, message))),
-            RpcError::Unreachable(_) | RpcError::Transport { .. } | RpcError::Shape(_) => (None, None),
+            RpcError::Unreachable(_) | RpcError::Unanswered(_) | RpcError::Transport { .. } | RpcError::Shape(_) => (None, None),
         };
-        CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status(), code, refusal }
+        let unanswered = matches!(error, RpcError::Unanswered(_));
+        CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status(), code, refusal, unanswered }
     }
 }
 
@@ -446,7 +456,7 @@ impl<'s> SegmentAdapters<'s> {
         let signer = signer_of(ext.credentials, &running.external.manifest.name, credential);
         let raw = send(&target, ext.credentials, credential, signer, sending).await?;
         wire_results::check(method, &running.external.manifest.name, &raw)
-            .map_err(|message| CallFailure::Adapter { message, name: Some("RemoteResponseShapeError".into()), status: None, code: None, refusal: None })
+            .map_err(|message| CallFailure::Adapter { message, name: Some("RemoteResponseShapeError".into()), status: None, code: None, refusal: None, unanswered: false })
     }
 
     fn count(&self) -> Result<(), CallFailure> {
@@ -591,6 +601,7 @@ impl<'s> SegmentAdapters<'s> {
                 status: None,
                 code: None,
                 refusal: None,
+                unanswered: false,
             }
         })?;
         // The first field the catalog names so decides, as `find` does.
