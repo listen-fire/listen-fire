@@ -66,7 +66,19 @@ pub struct WalkTyped {
 
 /// Checks `program` and keeps what the walk settled.
 pub fn analyze(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> Analysis {
-    let (diagnostics, mut checker) = crate::run_check(program, catalog, options);
+    let (diagnostics, checker) = crate::run_check(program, catalog, options);
+    analysis_of(diagnostics, checker)
+}
+
+/// `analyze` and `story::analyze_story` from one check: a caller needing a
+/// symbol's type and its effects pays for the walk once.
+pub fn analyze_with_story(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> (Analysis, crate::story::StoryAnalysis) {
+    let (diagnostics, checker) = crate::run_check_with(program, catalog, options, crate::Noting { story: true, ..crate::Noting::default() });
+    let story = crate::story::StoryAnalysis::written(diagnostics.clone(), &checker, program);
+    (analysis_of(diagnostics, checker), story)
+}
+
+fn analysis_of(diagnostics: Vec<crate::Diagnostic>, mut checker: crate::checker::Checker<'_>) -> Analysis {
     let imports = checker
         .imports
         .link()

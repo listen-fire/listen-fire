@@ -531,6 +531,11 @@ pub struct StoryAnalysis {
 }
 
 impl StoryAnalysis {
+    /// What a check made with the recorder on recorded.
+    pub(crate) fn written(diagnostics: Vec<Diagnostic>, checker: &Checker<'_>, program: &Program) -> StoryAnalysis {
+        StoryAnalysis { diagnostics, json: Writer::new(checker, program).write() }
+    }
+
     /// `{storyAnalysisVersion, diagnostics, scopes, symbols, writes, nodes, bodies, shapes}`.
     pub fn to_json(&self) -> Json {
         let mut answer = self.json.clone();
@@ -558,8 +563,7 @@ pub fn refused_story_analysis(pin: &str) -> Option<Json> {
 /// Checks `program` with the recorder on, and answers what the walk recorded.
 pub fn analyze_story(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> StoryAnalysis {
     let (diagnostics, checker) = crate::run_check_with(program, catalog, options, crate::Noting { story: true, ..crate::Noting::default() });
-    let json = Writer::new(&checker, program).write();
-    StoryAnalysis { diagnostics, json }
+    StoryAnalysis::written(diagnostics, &checker, program)
 }
 
 /// The story analysis as JSON, or `{error}` for a source that does not parse

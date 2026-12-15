@@ -7,7 +7,7 @@
 use serde_json::{Value as Json, json};
 
 use movement_checker::CheckOptions;
-use movement_checker::query::analyze;
+use movement_checker::query::{analyze, analyze_with_story};
 use movement_checker::story::{STORY_ANALYSIS_VERSION, refused_story_analysis, story_analysis_json};
 use movement_parser::ast::Loc;
 use movement_parser::catalog::types::CatalogSnapshot;
@@ -90,6 +90,20 @@ fn the_analysis_is_versioned_and_its_diagnostics_are_the_check_s() {
         assert_eq!(answer["diagnostics"], json!(checked), "{name}");
         // The fixtures are clean programs: what is recorded is what a valid story draws.
         assert!(checked.iter().all(|d| !d.is_error()), "{name}: {checked:?}");
+    }
+}
+
+/// One check answers both: what `analyze` settles and what `analyze_story` records.
+#[test]
+fn analyze_with_story_answers_what_analyze_and_analyze_story_do() {
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    for (name, text) in FIXTURES {
+        let program = movement_parser::stmt::parse_program(text, false).unwrap();
+        let (both, story) = analyze_with_story(&program, &catalog, options());
+        let alone = analyze(&program, &catalog, options());
+        assert_eq!(both.diagnostics, alone.diagnostics, "{name}");
+        assert_eq!(both.function_values.len(), alone.function_values.len(), "{name}");
+        assert_eq!(story.to_json(), movement_checker::story::analyze_story(&program, &catalog, options()).to_json(), "{name}");
     }
 }
 
