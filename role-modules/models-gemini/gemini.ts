@@ -241,8 +241,11 @@ function emptyTurn(): Turn {
 
 /** Gemini counts cached content inside `promptTokenCount` and Anthropic does
  *  not; subtracting keeps the cached tokens from being priced twice. Thoughts
- *  are billed as output. Gemini's implicit cache has no write step. */
-function usageOf(usage: unknown): TokenCounts {
+ *  are billed as output. Gemini's implicit cache has no write step. Metadata
+ *  that holds none of the counts holds nothing to take. */
+function usageOf(usage: unknown): TokenCounts | undefined {
+  const given = ['promptTokenCount', 'cachedContentTokenCount', 'candidatesTokenCount', 'thoughtsTokenCount'].map((name) => count(field(usage, name)));
+  if (given.every((one) => one === undefined)) return undefined;
   const prompt = count(field(usage, 'promptTokenCount')) ?? 0;
   const cached = Math.min(prompt, count(field(usage, 'cachedContentTokenCount')) ?? 0);
   const output = (count(field(usage, 'candidatesTokenCount')) ?? 0) + (count(field(usage, 'thoughtsTokenCount')) ?? 0);
@@ -252,8 +255,7 @@ function usageOf(usage: unknown): TokenCounts {
 /** One chunk of the stream folded into the turn. */
 function take(turn: Turn, chunk: unknown): void {
   turn.started = true;
-  const usage = field(chunk, 'usageMetadata');
-  if (typeof usage === 'object' && usage !== null) turn.usage = usageOf(usage);
+  turn.usage = usageOf(field(chunk, 'usageMetadata')) ?? turn.usage;
   turn.blockReason = text(field(field(chunk, 'promptFeedback'), 'blockReason')) ?? turn.blockReason;
   const candidates = field(chunk, 'candidates');
   const candidate = Array.isArray(candidates) ? candidates[0] : undefined;

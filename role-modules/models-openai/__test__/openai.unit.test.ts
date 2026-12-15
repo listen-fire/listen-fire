@@ -239,13 +239,22 @@ describe('a turn the provider raises on is the call\'s failure', () => {
     expect(await failure(chatDetailed(options(), transportTo(api.url)))).toBe('the model finished with a reason this module does not know');
   });
 
-  test('a stream with no usage is retried, then failed: a call is never billed as free', async () => {
-    const noUsage: Scripted = { stream: streamOf({ text: 'x', finish: 'stop', usage: null }) };
-    const retried = await fake([noUsage, ok()]);
-    expect((await chatDetailed(options(), transportTo(retried.url))).text).toBe('ok');
-    const always = await fake([noUsage]);
-    expect(await failure(chatDetailed(options(), transportTo(always.url)))).toBe('the model stream carried no usage');
-    expect(always.seen.length).toBe(behaviour.retry.attempts);
+  test('a stream with an answer and no usage keeps its answer, counts zero, and is not asked again', async () => {
+    const api = await fake([{ stream: streamOf({ text: 'the answer', finish: 'stop', usage: null }) }, ok('a second, paid answer')]);
+    const reply = await chatDetailed(options(), transportTo(api.url));
+    expect([reply.text, reply.usage, api.seen.length]).toEqual(['the answer', { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }, 1]);
+  });
+
+  test('usage with only some of its counts keeps the counts it has', async () => {
+    const stream = `data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7}}\n\ndata: [DONE]\n\n`;
+    const api = await fake([{ stream }]);
+    expect((await chatDetailed(options(), transportTo(api.url))).usage).toEqual({ inputTokens: 7, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 });
+  });
+
+  test('a structured answer with no usage keeps its data', async () => {
+    const api = await fake([{ stream: streamOf({ calls: [{ name: 'answer', arguments: '{"a":1}' }], finish: 'stop', usage: null }) }]);
+    const reply = await chatStructured({ ...options(), structured: { name: 'answer', description: 'd', schema: { type: 'object' } } }, transportTo(api.url));
+    expect([reply.data, reply.usage.inputTokens, api.seen.length]).toEqual([{ a: 1 }, 0, 1]);
   });
 
   test('a stream with no finish reason is a cut stream: retried, then failed with a fixed text', async () => {

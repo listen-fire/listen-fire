@@ -252,3 +252,25 @@ test('a request the host refuses is not retried', async () => {
   expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach the Anthropic API');
   expect([asked, sleeps]).toEqual([1, []]);
 });
+
+describe('a reply that carries an answer but no token counts', () => {
+  const zero = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
+
+  test('keeps its answer and counts zero, without asking again', async () => {
+    const whole = streamOf([['text', 'the answer']], 'end_turn', { input: 10, output: 4 });
+    const noCounts = whole.replace(/"usage":\{[^}]*\}/g, '"usage":{}');
+    expect(noCounts).not.toBe(whole);
+    const api = await fake([{ stream: noCounts }, ok('a second, paid answer')]);
+    const reply = await chatDetailed(options(), transportTo(api.url));
+    expect([reply.text, reply.usage, api.seen.length]).toEqual(['the answer', zero, 1]);
+  });
+
+  test('a later event whose usage has no counts does not overwrite the counts an earlier event gave', async () => {
+    const whole = streamOf([['text', 'the answer']], 'end_turn', { input: 10, output: 4 });
+    const emptied = whole.replace('"usage":{"output_tokens":4}', '"usage":{}');
+    expect(emptied).not.toBe(whole);
+    const api = await fake([{ stream: emptied }]);
+    const reply = await chatDetailed(options(), transportTo(api.url));
+    expect([reply.text, reply.usage.inputTokens, reply.usage.outputTokens]).toEqual(['the answer', 10, 0]);
+  });
+});

@@ -250,6 +250,13 @@ describe('a schema', () => {
   });
 });
 
+test('a reply with an answer and no token counts is answered with its text, counting zero, and is not asked again', async () => {
+  const api = await fake([answering({ text: 'the answer', finish: 'stop', usage: null }), ok()]);
+  const answer = ModelsCallAnswer.parse(resultOf(await ask(reachingTo(api.url), 'models.call', call)));
+  expect([answer.text, answer.usage, api.seen.length]).toEqual(['the answer', { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }, 1]);
+  expect(answer.cost).toEqual([{ label: 'model:gpt-5-mini', microdollars: 0 }]);
+});
+
 describe('no part of the key is in what any failure answers', () => {
   const key = 'sk-proj-madeup-7Qx9ZpL2vR4mN8kT';
   const parts = [key, 'madeup-7Qx9', '7Qx9ZpL2vR4mN8kT', 'ZpL2vR4m'];
@@ -267,7 +274,6 @@ describe('no part of the key is in what any failure answers', () => {
     ['a refusal from the model that repeats the key', [answering({ refusal: `I will not repeat ${key}`, finish: 'stop' })]],
     ['a finish reason that repeats the key', [answering({ text: key, finish: key })]],
     ['a stream cut short whose text repeats the key', [answering({ text: key, finish: null })]],
-    ['a reply with no usage whose text repeats the key', [answering({ text: key, finish: 'stop', usage: null })]],
     ['a function call that is not JSON and repeats the key', [answering({ calls: [{ name: 'answer', arguments: `${key} not json` }], finish: 'stop' })]],
   ];
   for (const [name, script] of cases) {

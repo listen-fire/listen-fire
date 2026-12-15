@@ -485,3 +485,20 @@ test('a request the host refuses is not retried', async () => {
   expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach the Gemini API');
   expect([asked, sleeps]).toEqual([1, []]);
 });
+
+describe('a reply that carries an answer but no token counts', () => {
+  const zero = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 };
+
+  test('keeps its answer and counts zero, without asking again', async () => {
+    const api = await fake([{ stream: streamOf({ text: 'the answer', usage: null }) }, ok('a second, paid answer')]);
+    const reply = await chatDetailed(options(), transportTo(api.url));
+    expect([reply.text, reply.usage, api.seen.length]).toEqual(['the answer', zero, 1]);
+  });
+
+  test('a later chunk whose usage metadata has no counts does not overwrite the counts an earlier chunk gave', async () => {
+    const stream = `${streamOf({ text: 'the answer', usage: { prompt: 10, candidates: 4 } })}data: {"usageMetadata":{}}\r\n\r\n`;
+    const api = await fake([{ stream }]);
+    const reply = await chatDetailed(options(), transportTo(api.url));
+    expect([reply.text, reply.usage.inputTokens, reply.usage.outputTokens]).toEqual(['the answer', 10, 4]);
+  });
+});

@@ -196,13 +196,14 @@ function emptyTurn(): Turn {
 
 /** OpenAI's prompt count includes what was read from its cache and Anthropic's
  *  does not; subtracting keeps the cached tokens from being priced twice. OpenAI
- *  charges nothing to write its cache. */
+ *  charges nothing to write its cache. A usage object that gives neither the
+ *  prompt nor the completion count holds nothing to take. */
 function usageOf(usage: unknown): TokenCounts | undefined {
   const prompt = count(field(usage, 'prompt_tokens'));
   const completion = count(field(usage, 'completion_tokens'));
-  if (prompt === undefined || completion === undefined) return undefined;
-  const cached = Math.min(prompt, count(field(field(usage, 'prompt_tokens_details'), 'cached_tokens')) ?? 0);
-  return { inputTokens: prompt - cached, outputTokens: completion, cacheReadTokens: cached, cacheCreationTokens: 0 };
+  if (prompt === undefined && completion === undefined) return undefined;
+  const cached = Math.min(prompt ?? 0, count(field(field(usage, 'prompt_tokens_details'), 'cached_tokens')) ?? 0);
+  return { inputTokens: (prompt ?? 0) - cached, outputTokens: completion ?? 0, cacheReadTokens: cached, cacheCreationTokens: 0 };
 }
 
 /** One chunk (or one non streamed `message`) folded into the turn. */
@@ -434,18 +435,17 @@ interface Finished {
   usage: TokenCounts;
 }
 
-/** A turn that carried a usable ending and usage, or the retry that its absence is. */
+/** A turn that carried a usable ending, or the retry that its absence is. */
 type Settled = { ok: true; finished: Finished } | { ok: false; error: RequestError };
 
 function settle(turn: Turn): Settled {
   if (turn.refusal !== '') return { ok: false, error: { kind: 'stream', message: `the model refused: ${turn.refusal}`, retryable: false } };
   if (!turn.started) return { ok: false, error: { kind: 'connection', message: 'stream ended without producing a chat completion', retryable: true } };
-  // Silence here would bill the call as free.
-  if (turn.usage === undefined) return { ok: false, error: { kind: 'connection', message: 'the model stream carried no usage', retryable: true } };
   if (turn.finish === undefined) return { ok: false, error: { kind: 'connection', message: STREAM_CUT, retryable: true } };
   const ending = endingOf(turn.finish, turn.calls.size > 0);
   if (typeof ending === 'object') return { ok: false, error: { kind: 'stream', message: ending.failed, retryable: false } };
-  return { ok: true, finished: { ending, usage: turn.usage } };
+  // A reply with an answer and no counts was paid for: it keeps its answer and counts zero.
+  return { ok: true, finished: { ending, usage: turn.usage ?? { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 } } };
 }
 
 /** One request, retried, whose answer is a settled turn; a failure is the call's, with no key in it. */
