@@ -4,22 +4,24 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { namedWaitMs } from 'module-runtime/vendor_wait';
+import { namedWait, type NamedWait } from 'module-runtime/vendor_wait';
 import { MemoryLimiter, budgetAfter, limitRequest, throttleAfter, vendorBudget, vendorWaitMs } from '../../../public/limiter';
 
 // The two bounds listen-fire's host holds a wait to as well (its `vendor_wait_ms`), read by both languages' tests.
-const BOUNDS: { leastMs: number; mostMs: number; nowMs: number; named: Array<{ ms?: unknown; seconds?: unknown; header?: string; waitMs: number | null }> } = JSON.parse(
+const BOUNDS: { leastMs: number; mostMs: number; nowMs: number; named: Array<{ ms?: unknown; seconds?: unknown; header?: unknown; absent?: string; waitMs?: number; outcome?: string }> } = JSON.parse(
   readFileSync(join(__dirname, '../../../../engine-contracts/conformance/vendor-wait.json'), 'utf8'),
 );
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
 
-describe('namedWaitMs', () => {
+describe('namedWait', () => {
   it('reads every named wait in the table listen-fire is held to as well', () => {
-    expect(BOUNDS.named.length).toBeGreaterThan(20);
+    expect(BOUNDS.named.length).toBeGreaterThan(30);
     for (const row of BOUNDS.named) {
-      const named = row.header !== undefined ? { header: row.header } : 'seconds' in row ? { seconds: row.seconds } : { ms: row.ms };
-      expect([row, namedWaitMs(named, BOUNDS.nowMs) ?? null]).toEqual([row, row.waitMs]);
+      const named: NamedWait =
+        row.absent === 'header' ? { header: undefined } : row.absent === 'seconds' ? { seconds: undefined } : row.absent === 'ms' ? { ms: undefined } : 'header' in row ? { header: row.header } : 'seconds' in row ? { seconds: row.seconds } : { ms: row.ms };
+      const expected = row.waitMs !== undefined ? { kind: 'wait', ms: row.waitMs } : { kind: row.outcome };
+      expect([row, namedWait(named, BOUNDS.nowMs)]).toEqual([row, expected]);
     }
   });
 });

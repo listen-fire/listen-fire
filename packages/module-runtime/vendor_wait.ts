@@ -12,45 +12,56 @@ function clamp(ms: number): number {
 }
 
 /** A wait a vendor or a module names, as it names it: milliseconds (the limits door's
- *  `retryAfterMs`), seconds (a module answer's `retryAfter`), or a vendor's `Retry-After` header. */
-export type NamedWait = { ms: unknown } | { seconds: unknown } | { header: string };
+ *  `retryAfterMs`), seconds (a module answer's `retryAfter`), or a vendor's `Retry-After` header.
+ *  The value is whatever arrived: this reader decides what it is. */
+export type NamedWait = { ms: unknown } | { seconds: unknown } | { header: unknown };
+
+/** What a named wait is: a length of time held to the bounds, no wait named (absent or null), or
+ *  not a wait at all. */
+export type NamedWaitRead = { kind: 'wait'; ms: number } | { kind: 'none' } | { kind: 'unreadable' };
 
 /** An HTTP date, as RFC 2822 writes one (`Wed, 21 Oct 2015 07:28:00 GMT`): anything else
  *  `Date.parse` would take (`-1`, `2015`) is not a date a header names. */
 const HTTP_DATE = /^(?:[A-Za-z]{3}, )?\d{1,2} [A-Za-z]{3} \d{4} \d{2}:\d{2}(?::\d{2})? (?:GMT|UT|UTC|[+-]\d{4})$/;
 
-function nonNegative(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+const NONE: NamedWaitRead = { kind: 'none' };
+const UNREADABLE: NamedWaitRead = { kind: 'unreadable' };
+
+function held(ms: number): NamedWaitRead {
+  return { kind: 'wait', ms: clamp(ms) };
+}
+
+function readNumber(value: unknown, unit: number): NamedWaitRead {
+  if (value === undefined || value === null) return NONE;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? held(value * unit) : UNREADABLE;
 }
 
 /**
  * Every wait a vendor or a module names is read here: a number of at least 0, whole or not, or
- * for a header a date (one already past is the least wait), held to [1s, 120s]. Undefined is "not
- * readable" (a negative number, text, null, a header that is neither seconds nor a date): the
- * door refuses it, and where nobody can be told, it is logged and taken as the least wait. The
- * cases are engine-contracts' vendor-wait.json, which listen-fire's `named_wait_ms` is held to too.
+ * for a header a date (one already past is the least wait), held to [1s, 120s]. Absent or null
+ * names no wait. Anything else (a negative number, text that is not a number, a header that is
+ * neither seconds nor a date, an object) is unreadable: the limits door answers a bad request,
+ * and where nobody can be told (`namedWaitOrLeastMs`) it is logged and taken as the least wait.
+ * The cases are engine-contracts' vendor-wait.json, which listen-fire's `named_wait_ms` is held to too.
  */
-export function namedWaitMs(named: NamedWait, now: number = Date.now()): number | undefined {
-  if ('ms' in named) {
-    const ms = nonNegative(named.ms);
-    return ms === undefined ? undefined : clamp(ms);
-  }
-  if ('seconds' in named) {
-    const seconds = nonNegative(named.seconds);
-    return seconds === undefined ? undefined : clamp(seconds * SECOND);
-  }
+export function namedWait(named: NamedWait, now: number = Date.now()): NamedWaitRead {
+  if ('ms' in named) return readNumber(named.ms, 1);
+  if ('seconds' in named) return readNumber(named.seconds, SECOND);
+  if (named.header === undefined || named.header === null) return NONE;
+  if (typeof named.header !== 'string') return UNREADABLE;
   const text = named.header.trim();
-  if (/^\d+(\.\d+)?$/.test(text)) return clamp(Number(text) * SECOND);
+  if (/^\d+(\.\d+)?$/.test(text)) return held(Number(text) * SECOND);
   const date = HTTP_DATE.test(text) ? Date.parse(text) : NaN;
-  return Number.isNaN(date) ? undefined : clamp(date - now);
+  return Number.isNaN(date) ? UNREADABLE : held(date - now);
 }
 
-/** A named wait where nobody can be told it is not readable: said, and taken as the least wait,
- *  since the other side did ask for one. */
-export function namedWaitOrLeastMs(named: NamedWait, where: string, now: number = Date.now()): number {
-  const read = namedWaitMs(named, now);
-  if (read !== undefined) return read;
-  console.warn(`${where}: a wait that cannot be read (${JSON.stringify(Object.values(named)[0])}), taken as the least wait, ${MIN_WAIT_MS / SECOND}s`);
+/** A named wait where nobody can be told it is not readable: said (`where` names the sender), and
+ *  taken as the least wait, since the other side did ask for one. Undefined when none was named. */
+export function namedWaitOrLeastMs(named: NamedWait, options: { where: string; now?: number }): number | undefined {
+  const read = namedWait(named, options.now);
+  if (read.kind === 'wait') return read.ms;
+  if (read.kind === 'none') return undefined;
+  console.warn(`${options.where}: a wait that cannot be read (${JSON.stringify(Object.values(named)[0])}), taken as the least wait, ${MIN_WAIT_MS / SECOND}s`);
   return MIN_WAIT_MS;
 }
 
@@ -92,7 +103,7 @@ function fromRetryInfo(text: string): number | undefined {
  */
 export function vendorWaitMs(e: unknown, now: number = Date.now()): number | undefined {
   const header = readHeader(field(e, 'headers'), 'retry-after') ?? readHeader(field(field(e, 'response'), 'headers'), 'retry-after');
-  if (header !== undefined) return namedWaitOrLeastMs({ header }, 'Retry-After', now);
+  if (header !== undefined) return namedWaitOrLeastMs({ header }, { where: 'Retry-After', now });
 
   const text = e instanceof Error ? e.message : undefined;
   const fromBody = text === undefined ? undefined : fromRetryInfo(text);

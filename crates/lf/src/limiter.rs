@@ -389,44 +389,73 @@ pub fn held_wait_ms(ms: f64) -> i64 {
     ms.round().clamp(LEAST_WAIT_MS as f64, MOST_WAIT_MS as f64) as i64
 }
 
-/// A wait a vendor or a module names, as it names it.
+/// A wait a vendor or a module names, as it names it. A member that is absent is `None`: whatever
+/// arrived is read by `named_wait_ms`.
 #[derive(Debug, Clone, Copy)]
 pub enum NamedWait<'a> {
     /// Milliseconds: the limits door's `retryAfterMs`.
-    Ms(&'a Js),
+    Ms(Option<&'a Js>),
     /// Seconds: a module answer's `retryAfter`.
-    Seconds(&'a Js),
+    Seconds(Option<&'a Js>),
     /// A vendor's `Retry-After` header: seconds, or an HTTP date.
-    Header(&'a str),
+    Header(Option<&'a str>),
+}
+
+/// What a named wait is: a length of time held to its bounds, no wait named (absent or null), or
+/// not a wait at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedRead {
+    Wait(i64),
+    None,
+    Unreadable,
 }
 
 /// Every wait a vendor or a module names is read here: a number of at least 0, whole or not, or
 /// for a header a date (one already past is the least wait), held to `LEAST_WAIT_MS` and
-/// `MOST_WAIT_MS`. None is "not readable" (a negative number, text, null, a header that is neither
-/// seconds nor a date): the door refuses it, and a module's answer and a vendor's header, where
-/// nobody can be told, log it and take the least wait, since the other side did ask for a wait.
-/// The cases are vendor-wait.json's, which the TypeScript `namedWaitMs` is held to as well.
-pub fn named_wait_ms(named: NamedWait<'_>, now_ms: i64) -> Option<i64> {
+/// `MOST_WAIT_MS`. Absent or null names no wait. Anything else (a negative number, text that is
+/// not a number, a header that is neither seconds nor a date, an object) is unreadable: the limits
+/// door answers a bad request, and where nobody can be told (`named_wait_or_least_ms`) it is logged
+/// and taken as the least wait. The cases are vendor-wait.json's, which the TypeScript `namedWait`
+/// is held to as well.
+pub fn named_wait_ms(named: NamedWait<'_>, now_ms: i64) -> NamedRead {
     static HTTP_DATE: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
-    let number = |value: &Js| match value {
-        Js::Num(n) => n.as_f64().filter(|n| n.is_finite() && *n >= 0.0),
-        _ => None,
+    let number = |value: Option<&Js>, unit: f64| match value {
+        None | Some(Js::Null) => NamedRead::None,
+        Some(Js::Num(n)) => match n.as_f64().filter(|n| n.is_finite() && *n >= 0.0) {
+            Some(n) => NamedRead::Wait(held_wait_ms(n * unit)),
+            None => NamedRead::Unreadable,
+        },
+        Some(_) => NamedRead::Unreadable,
     };
-    let ms = match named {
-        NamedWait::Ms(value) => number(value)?,
-        NamedWait::Seconds(value) => number(value)? * 1000.0,
-        NamedWait::Header(text) => {
+    match named {
+        NamedWait::Ms(value) => number(value, 1.0),
+        NamedWait::Seconds(value) => number(value, 1000.0),
+        NamedWait::Header(None) => NamedRead::None,
+        NamedWait::Header(Some(text)) => {
             let text = text.trim();
             let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
             let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-            if digits(whole) && digits(fraction) {
-                text.parse::<f64>().ok()? * 1000.0
+            let ms = if digits(whole) && digits(fraction) {
+                text.parse::<f64>().ok().map(|seconds| seconds * 1000.0)
             } else {
-                (HTTP_DATE.parse_timestamp(text).ok()?.as_millisecond().saturating_sub(now_ms)) as f64
-            }
+                HTTP_DATE.parse_timestamp(text).ok().map(|at| at.as_millisecond().saturating_sub(now_ms) as f64)
+            };
+            ms.map_or(NamedRead::Unreadable, |ms| NamedRead::Wait(held_wait_ms(ms)))
         }
-    };
-    Some(held_wait_ms(ms))
+    }
+}
+
+/// A named wait where nobody can be told it is not readable: `say` is called, and the least wait
+/// is taken, since the other side did ask for one. None when no wait was named.
+pub fn named_wait_or_least_ms(named: NamedWait<'_>, now_ms: i64, say: impl FnOnce()) -> Option<i64> {
+    match named_wait_ms(named, now_ms) {
+        NamedRead::Wait(ms) => Some(ms),
+        NamedRead::None => None,
+        NamedRead::Unreadable => {
+            say();
+            Some(LEAST_WAIT_MS)
+        }
+    }
 }
 
 /// The instant a wait of `wait_ms`, named by a vendor or a module, ends from
@@ -1053,18 +1082,23 @@ mod tests {
             other => panic!("nowMs: {other:?}"),
         };
         let rows = table.get("named").and_then(Js::as_array).unwrap();
-        assert!(rows.len() > 20, "{} rows", rows.len());
+        assert!(rows.len() > 30, "{} rows", rows.len());
         for row in rows {
-            let named = match (row.get("ms"), row.get("seconds"), row.get("header")) {
-                (Some(ms), None, None) => NamedWait::Ms(ms),
-                (None, Some(seconds), None) => NamedWait::Seconds(seconds),
-                (None, None, Some(header)) => NamedWait::Header(header.as_str().unwrap()),
+            let named = match (row.get("absent").and_then(Js::as_str), row.get("ms"), row.get("seconds"), row.get("header")) {
+                (Some("ms"), None, None, None) => NamedWait::Ms(None),
+                (Some("seconds"), None, None, None) => NamedWait::Seconds(None),
+                (Some("header"), None, None, None) => NamedWait::Header(None),
+                (None, Some(ms), None, None) => NamedWait::Ms(Some(ms)),
+                (None, None, Some(seconds), None) => NamedWait::Seconds(Some(seconds)),
+                (None, None, None, Some(Js::Null)) => NamedWait::Header(None),
+                (None, None, None, Some(header)) => NamedWait::Header(Some(header.as_str().unwrap())),
                 _ => panic!("a row names one form: {}", row.to_json()),
             };
-            let expected = match row.get("waitMs") {
-                Some(Js::Null) => None,
-                Some(Js::Num(ms)) => Some(ms.as_i64().unwrap()),
-                other => panic!("waitMs: {other:?}"),
+            let expected = match (row.get("waitMs"), row.get("outcome").and_then(Js::as_str)) {
+                (Some(Js::Num(ms)), None) => NamedRead::Wait(ms.as_i64().unwrap()),
+                (None, Some("none")) => NamedRead::None,
+                (None, Some("unreadable")) => NamedRead::Unreadable,
+                other => panic!("a row says one outcome: {other:?}"),
             };
             assert_eq!(named_wait_ms(named, now), expected, "{}", row.to_json());
         }

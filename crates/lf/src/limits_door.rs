@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::json::Js;
-use crate::limiter::{Acquire, Grant, Limiter, NamedWait, named_wait_ms, now_ms};
+use crate::limiter::{Acquire, Grant, Limiter, NamedRead, NamedWait, named_wait_ms, now_ms};
 use crate::obj;
 
 /// The door's last path segment: `{host}/api/public/adapter/{module}/limits`.
@@ -184,7 +184,8 @@ async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js)
         Some("throttle") => {
             // Read as every named wait is (`named_wait_ms`): the asker is here to be told one it cannot read.
             let now = now_ms();
-            let Some(after) = body.get("retryAfterMs").and_then(|ms| named_wait_ms(NamedWait::Ms(ms), now)) else {
+            // A throttle that names no length asked for a hold and named none: refused as an unreadable one is.
+            let NamedRead::Wait(after) = named_wait_ms(NamedWait::Ms(body.get("retryAfterMs")), now) else {
                 return bad("throttle: expected `retryAfterMs`, a number of milliseconds of at least 0");
             };
             match limiter.throttle_awaited(&request.key, now.saturating_add(after)).await {
@@ -305,7 +306,9 @@ mod tests {
         assert_eq!(ask(&bearer, r#"{"op":"throttle","retryAfterMs":1e300}"#).0, 200);
         let held = *holds_sent(&asked).last().unwrap();
         assert!((120_000 - (now_ms() - from)..=120_000).contains(&held), "1e300 held {held} ms");
-        for refused in ["-5", "\"5\"", "null"] {
+        // A throttle that names no length asked for a hold and named none.
+        assert_eq!(ask(&bearer, r#"{"op":"throttle"}"#).0, 400);
+        for refused in ["-5", "\"5\"", "null", "{}"] {
             let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{refused}}}"#));
             assert_eq!((answer.0, answer.1.get("error").and_then(Js::as_str)), (400, Some("bad_request")), "{refused}");
         }

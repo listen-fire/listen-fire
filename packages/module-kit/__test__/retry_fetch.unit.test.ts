@@ -431,11 +431,28 @@ describe('a wait the vendor states in the answer, read by the module', () => {
   });
 
   test('a body the function cannot read answers nothing and does not fail the call', async () => {
-    for (const ask of [statedInBody, async () => { throw new Error('unreadable'); }, () => undefined, () => Number.NaN]) {
+    for (const ask of [statedInBody, async () => { throw new Error('unreadable'); }, () => undefined]) {
       const c = clock();
       const response = await retryingFetch(script([{ status: 429, body: 'not json' }, { status: 200 }]).impl, { ...c, baseDelayMs: 100, askedWaitSeconds: ask })(URL_);
       expect(response.status).toBe(200);
       expect(c.waits).toEqual([100]);
+    }
+  });
+
+  test('a number the function answers that is not a wait is said and taken as the least wait', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      for (const ask of [() => Number.NaN, () => -1]) {
+        warn.mockClear();
+        const c = clock();
+        const response = await retryingFetch(script([{ status: 429, body: 'x' }, { status: 200 }]).impl, { ...c, baseDelayMs: 100, askedWaitSeconds: ask })(URL_);
+        expect(response.status).toBe(200);
+        expect(c.waits).toEqual([1000]);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(String(warn.mock.calls[0][0])).toMatch(/askedWaitSeconds: a wait that cannot be read/);
+      }
+    } finally {
+      warn.mockRestore();
     }
   });
 

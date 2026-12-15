@@ -26,7 +26,7 @@
 // server answered with a Retry-After has already been reported there as a
 // throttle by the time this waits.
 
-import { namedWaitMs, vendorWaitMs } from 'module-runtime/vendor_wait';
+import { namedWaitOrLeastMs, vendorWaitMs } from 'module-runtime/vendor_wait';
 
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from './write_outcome';
 
@@ -74,7 +74,8 @@ export interface RetryFetchOptions {
    *  nothing when the answer does not say: the wait is then the same as with no
    *  function. A wait you answer is used as a `Retry-After` of that many seconds
    *  would be: at least 1 s, at most 120 s, and a wait past the budget fails the
-   *  call at once. A function that throws answers nothing. */
+   *  call at once. A function that throws answers nothing; a number that is
+   *  not a wait (NaN, below 0) is logged and taken as 1 s. */
   askedWaitSeconds?: (answer: Response) => number | undefined | Promise<number | undefined>;
   /** The most all waiting may add up to; a Retry-After past what is left
    *  fails at once rather than waiting. Default: 20000. */
@@ -263,14 +264,15 @@ function transient(status: number): boolean {
 }
 
 /** The module's own reading of a wait the vendor stated outside `Retry-After`, put through the one reader of a named wait
- *  (`namedWaitMs`) so it gets the header's clamps. A number its own function could not give (NaN) is that function's to say: nothing is asked. */
+ *  (`namedWaitOrLeastMs`) so it gets the header's clamps. A function that answers nothing or throws asks nothing; a number it
+ *  answers that is not a wait (NaN, below 0) is said and taken as the least wait. */
 async function statedWaitMs(response: Response, read: RetryFetchOptions['askedWaitSeconds'], at: number): Promise<number | undefined> {
   if (read === undefined) return undefined;
   // A response from a WebAssembly component has no `clone`, and its body can be read again as it is.
   const answer = typeof Reflect.get(response, 'clone') === 'function' ? response.clone() : response;
   try {
     const stated = await read(answer);
-    return stated === undefined ? undefined : namedWaitMs({ seconds: stated }, at);
+    return namedWaitOrLeastMs({ seconds: stated }, { where: 'askedWaitSeconds', now: at });
   } catch {
     return undefined;
   } finally {

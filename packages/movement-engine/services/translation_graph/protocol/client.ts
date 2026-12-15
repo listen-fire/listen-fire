@@ -154,7 +154,10 @@ export async function postRpc(opts: {
   if (body.credentialUpdate !== undefined && opts.onCredentialUpdate !== undefined) {
     await opts.onCredentialUpdate(body.credentialUpdate);
   }
-  if (body.retryAfter !== undefined && opts.onThrottle !== undefined) await opts.onThrottle(namedWaitOrLeastMs({ seconds: body.retryAfter }, `${opts.baseUrl}: retryAfter`));
+  if (opts.onThrottle !== undefined) {
+    const asked = namedWaitOrLeastMs({ seconds: body.retryAfter }, { where: `${opts.baseUrl}: retryAfter` });
+    if (asked !== undefined) await opts.onThrottle(asked);
+  }
   // What the module spent on paid services is the run's, whether or not the
   // call then failed: charged to the call being served, so the run's cost
   // cap counts it.

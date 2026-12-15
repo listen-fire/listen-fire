@@ -393,15 +393,15 @@ async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<J
     read_answer(&call, &answer.body, beside)
 }
 
-/// A module answer's `retryAfter`, read as every named wait is (`named_wait_ms`). Nobody is here to
-/// be told one that cannot be read, and the module did ask for a wait: logged, and the least.
-fn retry_after_ms(call: &Call<'_>, seconds: &Js) -> u64 {
-    let read = crate::limiter::named_wait_ms(crate::limiter::NamedWait::Seconds(seconds), crate::limiter::now_ms());
-    let ms = read.unwrap_or_else(|| {
-        eprintln!("listen-fire: module \"{}\" answered \"{}\" with a retryAfter that cannot be read ({}): taken as the least wait, 1s", call.base_url, call.method, seconds.to_json());
-        crate::limiter::LEAST_WAIT_MS
-    });
-    ms.unsigned_abs()
+/// A module answer's `retryAfter`, read as every named wait is (`named_wait_ms`): none when it
+/// names none (absent or null). Nobody is here to be told one that cannot be read, and the module
+/// did ask for a wait: logged, and the least.
+fn retry_after_ms(call: &Call<'_>, seconds: Option<&Js>) -> Option<u64> {
+    let say = || {
+        let shown = seconds.map_or_else(String::new, Js::to_json);
+        eprintln!("listen-fire: module \"{}\" answered \"{}\" with a retryAfter that cannot be read ({shown}): taken as the least wait, 1s", call.base_url, call.method);
+    };
+    crate::limiter::named_wait_or_least_ms(crate::limiter::NamedWait::Seconds(seconds), crate::limiter::now_ms(), say).map(i64::unsigned_abs)
 }
 
 /// The module's answer envelope: its result or its error, with what it
@@ -411,7 +411,7 @@ fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js,
         RpcError::Shape(format!("Remote adapter \"{}\" answered \"{}\" with a body that is not JSON: {e}", call.base_url, call.method))
     })?;
     beside.update = envelope.get("credentialUpdate").cloned();
-    beside.retry_after_ms = envelope.get("retryAfter").map(|seconds| retry_after_ms(call, seconds));
+    beside.retry_after_ms = retry_after_ms(call, envelope.get("retryAfter"));
     record_cost(&envelope);
     match envelope.get("ok") {
         Some(Js::Bool(true)) => Ok(envelope.get("result").cloned().unwrap_or(Js::Null)),
@@ -629,8 +629,8 @@ mod tests {
             read_answer(&call, format!(r#"{{"ok":true,"result":null,"retryAfter":{value}}}"#).as_bytes(), &mut beside).unwrap();
             beside.retry_after_ms
         };
-        let read: Vec<Option<u64>> = ["0", "1.5", "1e15", "-1", "\"5\"", "null"].into_iter().map(retry_after).collect();
-        assert_eq!(read, [1_000, 1_500, 120_000, 1_000, 1_000, 1_000].map(Some));
+        let read: Vec<Option<u64>> = ["0", "1.5", "1e15", "-1", "\"5\"", "{}", "null"].into_iter().map(retry_after).collect();
+        assert_eq!(read, [Some(1_000), Some(1_500), Some(120_000), Some(1_000), Some(1_000), Some(1_000), None], "null names no wait, as an absent member does");
         let mut beside = Beside::default();
         read_answer(&Call { base_url: "http://m", bearer: None, team_id: "t", method: "m", cache_scope_id: "c", params: serde_json::Value::Null, auth: None, kit_label: None }, br#"{"ok":true,"result":null}"#, &mut beside).unwrap();
         assert_eq!(beside.retry_after_ms, None, "a module that names no wait asks for none");

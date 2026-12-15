@@ -119,10 +119,9 @@ impl RequestError {
 /// (`crate::limiter::named_wait_ms`). Nobody is here to be told one that cannot be read, and the
 /// vendor did ask for a wait: logged, and the least.
 fn vendor_wait(value: &str, now_ms: i64) -> Duration {
-    let ms = crate::limiter::named_wait_ms(crate::limiter::NamedWait::Header(value), now_ms).unwrap_or_else(|| {
-        eprintln!("listen-fire: the model provider answered 429 with a Retry-After that cannot be read ({value:?}): taken as the least wait, 1s");
-        crate::limiter::LEAST_WAIT_MS
-    });
+    let say = || eprintln!("listen-fire: the model provider answered 429 with a Retry-After that cannot be read ({value:?}): taken as the least wait, 1s");
+    // The header is here, so a wait is always named.
+    let ms = crate::limiter::named_wait_or_least_ms(crate::limiter::NamedWait::Header(Some(value)), now_ms, say).unwrap_or(crate::limiter::LEAST_WAIT_MS);
     Duration::from_millis(ms.unsigned_abs())
 }
 
@@ -1048,7 +1047,7 @@ pub mod tests {
         assert_eq!(vendor_wait("600", now), Duration::from_secs(120));
         assert_eq!(vendor_wait("0", now), Duration::from_secs(1));
         // One that cannot be read is the least wait: the vendor did ask for one (LIMITER-ATTACK-RECHECK.md, N2).
-        assert_eq!([vendor_wait("soon", now), vendor_wait("-1", now)], [Duration::from_secs(1); 2]);
+        assert_eq!([vendor_wait("soon", now), vendor_wait("-1", now), vendor_wait("", now)], [Duration::from_secs(1); 3]);
     }
 
     #[test]

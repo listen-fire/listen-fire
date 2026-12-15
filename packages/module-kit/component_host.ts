@@ -683,7 +683,8 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       await ctx.credential.update(ownFields(body.credentialUpdate.fields));
     }
     for (const line of body.cost ?? []) ctx.spend.charge(line);
-    if (body.retryAfter !== undefined) quietUntil = Math.max(quietUntil, Date.now() + namedWaitOrLeastMs({ seconds: body.retryAfter }, `module "${module}": retryAfter`));
+    const asked = namedWaitOrLeastMs({ seconds: body.retryAfter }, { where: `module "${module}": retryAfter` });
+    if (asked !== undefined) quietUntil = Math.max(quietUntil, Date.now() + asked);
     return body;
   };
 
