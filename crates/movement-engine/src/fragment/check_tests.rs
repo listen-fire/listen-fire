@@ -185,7 +185,7 @@ fn a_piece_ending_in_a_comment_checks_clean() {
 #[test]
 fn an_empty_expression_is_refused_at_its_origin() {
     let d = only(check_fragment(&at(PieceKind::Expression, "", Loc { line: 4, col: 9 }), &fixture::scope()));
-    assert_eq!(d.code, "MOV_EXPR_PARSE"); // the statement parses; its expression is the checker's to read
+    assert_eq!(d.code, "MOV_PARSE");
     assert!(matches!(d.place, FragmentPlace::Piece(span) if span.start == Loc { line: 4, col: 9 }), "{d:?}");
 }
 
@@ -234,4 +234,22 @@ fn a_wrapper_name_taken_is_placed_at_the_text_s_origin() {
     let refused = check_fragment(&piece(PieceKind::Expression, "1"), &scope);
     let end = Loc { line: 4, col: 9 + "<number>".len() };
     assert!(matches!(refused, Err(FragmentRefusal::WrapperNameTaken { place: FragmentPlace::Name { index: 0, span } }) if span == Span { start: Loc { line: 4, col: 9 }, end }), "{refused:?}");
+}
+
+/// A caller that parses a piece first reports the code the check would.
+#[test]
+fn the_parser_entries_and_the_check_agree_on_a_broken_piece() {
+    let origin = Loc { line: 7, col: 13 };
+    let broken: [(PieceKind, &str, fn(&str, Loc) -> Option<ParseError>); 5] = [
+        (PieceKind::Expression, "a + )", |text, at| parse_expression_at(text, at).err()),
+        (PieceKind::Expression, "1 +", |text, at| parse_expression_at(text, at).err()),
+        (PieceKind::Expression, "", |text, at| parse_expression_at(text, at).err()),
+        (PieceKind::Block, "x = 1\ny = )", |text, at| parse_block_at(text, at).err()),
+        (PieceKind::Block, "if n > 0 {", |text, at| parse_block_at(text, at).err()),
+    ];
+    for (kind, text, parse) in broken {
+        let error = parse(text, origin).unwrap_or_else(|| panic!("{text:?} parses"));
+        let d = only(check_fragment(&at(kind, text, origin), &names(&[("n", "<number>")])));
+        assert_eq!((d.code.as_str(), d.place), (error.code(), FragmentPlace::Piece(Span { start: error.loc, end: error.loc })), "{text:?}");
+    }
 }

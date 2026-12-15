@@ -34,6 +34,13 @@ pub struct ParseError {
     pub loc: Loc,
 }
 
+impl ParseError {
+    /// The code a check reports for this error, as every listen-fire tool reports it.
+    pub fn code(&self) -> &'static str {
+        "MOV_PARSE"
+    }
+}
+
 pub type SResult<T> = Result<T, ParseError>;
 
 /// The statement forms that ACT. None of them is an expression, so none can

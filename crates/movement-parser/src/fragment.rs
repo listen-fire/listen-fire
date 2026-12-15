@@ -172,6 +172,11 @@ mod tests {
     }
 
     #[test]
+    fn a_parse_error_carries_the_code_a_check_reports() {
+        assert_eq!(parse_block_at("x = )", AT).unwrap_err().code(), "MOV_PARSE");
+    }
+
+    #[test]
     fn loc_at_byte_counts_utf16_columns() {
         assert_eq!(loc_at_byte("ab\n😀x", 7), Some(Loc { line: 2, col: 3 }));
         assert_eq!(loc_at_byte("😀", 1), None);

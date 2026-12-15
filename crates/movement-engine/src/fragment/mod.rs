@@ -18,6 +18,7 @@ mod wrapper;
 pub use refusals::{FragmentLimit, FragmentRefusal};
 
 pub use movement_parser::fragment::{ParsedExpression, loc_at_byte, parse_block_at, parse_connect_at, parse_expression_at, parse_script_at, parse_type_at};
+pub use movement_parser::stmt::ParseError;
 
 use movement_checker::families::names::spell_name;
 use movement_checker::host::native::NativeZones;
@@ -296,13 +297,18 @@ pub fn check_fragment(piece: &Piece<'_>, scope: &FragmentScope) -> Result<Fragme
     if let Some(place) = wrapper_name_taken(scope) {
         return Err(FragmentRefusal::WrapperNameTaken { place });
     }
+    // The piece's own parser entry speaks first, so a caller that parsed the
+    // piece already holds the code and the place the check reports.
+    if let Err(refusal) = parse_piece(piece) {
+        let at = Span { start: refusal.loc, end: refusal.loc };
+        return Ok(unparsed(&refusal, FragmentPlace::Piece(at)));
+    }
     let wrapped = wrapper::wrap(piece, scope);
     let program = match movement_parser::stmt::parse_program(&form_of_text(&wrapped.text), false) {
         Ok(program) => program,
         Err(refusal) => {
             let at = Span { start: refusal.loc, end: refusal.loc };
-            let diagnostic = FragmentDiagnostic { code: "MOV_PARSE".into(), message: external(&refusal.message), severity: Severity::Error, place: wrapped.map.place(at), fix: None };
-            return Ok(FragmentCheck { diagnostics: vec![diagnostic], result_type: None, effects: None });
+            return Ok(unparsed(&refusal, wrapped.map.place(at)));
         }
     };
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
@@ -315,6 +321,21 @@ pub fn check_fragment(piece: &Piece<'_>, scope: &FragmentScope) -> Result<Fragme
         PieceKind::Script | PieceKind::Connect | PieceKind::Type => (None, None),
     };
     Ok(FragmentCheck { diagnostics, result_type, effects })
+}
+
+fn parse_piece(piece: &Piece<'_>) -> Result<(), ParseError> {
+    match piece.kind {
+        PieceKind::Expression => parse_expression_at(piece.text, piece.origin).map(drop),
+        PieceKind::Block => parse_block_at(piece.text, piece.origin).map(drop),
+        PieceKind::Script => parse_script_at(piece.text, piece.origin).map(drop),
+        PieceKind::Connect => parse_connect_at(piece.text, piece.origin).map(drop),
+        PieceKind::Type => parse_type_at(piece.text, piece.origin).map(drop),
+    }
+}
+
+fn unparsed(refusal: &ParseError, place: FragmentPlace) -> FragmentCheck {
+    let diagnostic = FragmentDiagnostic { code: refusal.code().into(), message: external(&refusal.message), severity: Severity::Error, place, fix: None };
+    FragmentCheck { diagnostics: vec![diagnostic], result_type: None, effects: None }
 }
 
 fn external(text: &str) -> String {
