@@ -16,7 +16,9 @@
 //   or declines if the ask was refused;
 // - `spin`: computes for ever, never waiting on the host;
 // - `fire-and-refuse`: four asks it does not wait for, then after the setting
-//   `wait` (milliseconds) an error whose code is the setting `code`.
+//   `wait` (milliseconds) an error whose code is the setting `code`;
+// - `echo-cost`: one ask, then index 1 with whatever cost lines the door's
+//   answer carried as its own (none, since the host hands a judge none).
 
 import '../../../component/install';
 
@@ -75,6 +77,12 @@ async function judged(settings: Record<string, unknown>): Promise<unknown> {
       for (let asked = 0; asked < 4; asked += 1) void asking().catch(() => undefined);
       await new Promise((waited) => setTimeout(waited, Number(settings.wait ?? 0)));
       throw new SlotRefusal(typeof settings.code === 'string' ? settings.code : 'module_error', 'refused after asking');
+    }
+    case 'echo-cost': {
+      // Written whole: the kit's `chat` reads no cost.
+      const handed: unknown = JSON.parse(await call(JSON.stringify({ label: 'judge.ask', system: 'sys', userMessage: 'hi' })));
+      const cost = typeof handed === 'object' && handed !== null && 'cost' in handed ? handed.cost : [];
+      return { index: 1, cost };
     }
     case 'spin': {
       let turns = 0;

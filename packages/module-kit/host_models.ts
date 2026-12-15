@@ -1,13 +1,12 @@
 // The host's models, as a module reaches them: a module served as a process
-// POSTs each call to the host's models door (`hostModels`); a component that
-// fills the judge role and declares `models` hands it to the host through
-// `lf:module/host-models` (component/host_models.ts). Both send one
-// `HostModelRequest` and read one `HostModelAnswer`, which the host answers
-// through its models role. The host bills nothing itself; each answer's cost
-// is charged to the call that asked, so it rides that call's response `cost`
-// to the run.
+// POSTs each call to the host's models door (`hostModels`) and reads one
+// `HostModelAnswer`; the host bills nothing itself, so each answer's cost is
+// charged to the call that asked and rides that call's response `cost` to the
+// run. A component that fills the judge role and declares `models` hands each
+// call to the host through `lf:module/host-models` (component/host_models.ts)
+// and reads its answer without a cost: the host charges that call itself.
 
-import { HostModelAnswer, type HostModelRequestShape } from 'engine-contracts/protocol';
+import { HostModelAnswer, type HostDoorModelAnswerShape, type HostModelRequestShape } from 'engine-contracts/protocol';
 import { z } from 'zod';
 
 import type { ModuleChat, ModuleModels, ModuleSpend } from './define';
@@ -22,34 +21,40 @@ export interface HostModelsDoor {
 /** Carries one request to the host and answers what the host answered, unread. */
 export type AskingHost = (request: HostModelRequestShape) => Promise<unknown>;
 
+/** Carries one request to the host and answers what it answered, read. */
+export type AnsweringHost = (request: HostModelRequestShape) => Promise<HostDoorModelAnswerShape>;
+
+/** The models a module reaches through `answered`. */
+export function modelsAnswering(answered: AnsweringHost): ModuleModels {
+  const base = (input: ModuleChat): HostModelRequestShape => ({
+    label: input.label,
+    system: input.system,
+    userMessage: input.userMessage,
+    ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.effort !== undefined ? { effort: input.effort } : {}),
+  });
+  return {
+    chat: async (input) => (await answered(base(input))).text,
+    chatStructured: async (input) => {
+      const answer = await answered({
+        ...base(input),
+        schema: z.toJSONSchema(input.schema),
+        toolName: input.toolName,
+        toolDescription: input.toolDescription,
+      });
+      return input.schema.parse(answer.data);
+    },
+  };
+}
+
 /** The models a module reaches through `ask`, each answer's cost charged to `spend`. */
 export function modelsAsking(ask: AskingHost): (spend: ModuleSpend) => ModuleModels {
-  return (spend) => {
-    const answered = async (request: HostModelRequestShape) => {
+  return (spend) =>
+    modelsAnswering(async (request) => {
       const answer = HostModelAnswer.parse(await ask(request));
       for (const line of answer.cost) spend.charge(line);
       return answer;
-    };
-    const base = (input: ModuleChat): HostModelRequestShape => ({
-      label: input.label,
-      system: input.system,
-      userMessage: input.userMessage,
-      ...(input.model !== undefined ? { model: input.model } : {}),
-      ...(input.effort !== undefined ? { effort: input.effort } : {}),
     });
-    return {
-      chat: async (input) => (await answered(base(input))).text,
-      chatStructured: async (input) => {
-        const answer = await answered({
-          ...base(input),
-          schema: z.toJSONSchema(input.schema),
-          toolName: input.toolName,
-          toolDescription: input.toolDescription,
-        });
-        return input.schema.parse(answer.data);
-      },
-    };
-  };
 }
 
 export function hostModels(door: HostModelsDoor): (spend: ModuleSpend) => ModuleModels {

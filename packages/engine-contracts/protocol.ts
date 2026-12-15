@@ -1586,6 +1586,12 @@ export const HostModelAnswer = z.object({
 });
 export type HostModelAnswerShape = z.infer<typeof HostModelAnswer>;
 
+/** The models door's answer to a component that fills the judge role (`lf:module/host-models`): no
+ *  `cost`. The host charges each call it makes there to the run whose judgment asked it, so a judge
+ *  handed its cost could report it again on its own answer. */
+export const HostDoorModelAnswer = HostModelAnswer.omit({ cost: true });
+export type HostDoorModelAnswerShape = z.infer<typeof HostDoorModelAnswer>;
+
 /** One question at the limits door a call handed the module (`hostLimits`
  *  on the request: `POST {url}`, `Authorization: Bearer {ticket}`): may I
  *  send a request to my provider now; I am done with that permit; the

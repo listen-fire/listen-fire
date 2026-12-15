@@ -1633,6 +1633,20 @@ data: {"type":"message_stop"}"#.to_owned(),
         });
     }
 
+    /// E15 finding 4: a judge that repeats on its own answer whatever the door handed it. The door hands a
+    /// judge no cost lines, so its run is charged the call once.
+    #[test]
+    fn a_judge_that_echoes_what_the_door_handed_it_is_charged_its_call_once() {
+        let (url, _, _) = gauged_messages_api(|_| Duration::ZERO);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "echo-cost")]);
+            let late = Rc::new(crate::llm_calls::LateCharges::default());
+            assert_eq!(judged_for(&judge, &served, "run-1", &late).await, ANSWERED_ONE_CALL);
+        });
+    }
+
     /// A judge's contract whose call deadline is short enough for a test to wait it out.
     static SHORT_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(1) };
 

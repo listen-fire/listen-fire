@@ -277,3 +277,14 @@ test('a judge that fires asks and then answers the code unanswered is waited for
   assert.doesNotMatch(run.out, /reached no run|on no run/, 'every call was charged to the run');
 });
 
+// E15 finding 4: a judge that repeats on its own answer the cost lines the door handed it. The door
+// hands a judge none, so the run is charged the call once.
+test('a judge that echoes everything the door handed it is charged its call once', async () => {
+  const fake = await fakeMessagesApi();
+  const at = await judgedProject([roleModule('models-anthropic', { api_key: KEY, base_url_override: fake.url })], askingJudge('echo-cost'));
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(fake.received.length, 1, run.out);
+  const runs = runsKept(at.dir);
+  console.log(`the run: ${JSON.stringify(runs)}`);
+  assert.deepEqual(runs, [{ status: 'completed', spent: ONE_JUDGE_CALL }], run.out);
+});

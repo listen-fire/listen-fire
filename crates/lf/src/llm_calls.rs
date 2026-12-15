@@ -603,7 +603,7 @@ async fn make_asked(making: Making<'_>) {
     let cost = meter.charged();
     let failed = answered.is_err();
     let reached_a_run = judgment.charge(&cost);
-    let _ = answer.send(answered.map(|answer| answer.to_json()).map_err(|refused| match refused {
+    let _ = answer.send(answered.map(door_answer).map_err(|refused| match refused {
         ChatError::BudgetSpent => BUDGET_SPENT.to_owned(),
         ChatError::Failed(message) => message,
     }));
@@ -611,6 +611,20 @@ async fn make_asked(making: Making<'_>) {
         let model = body.as_ref().ok().and_then(|body| body.get("model")).and_then(Js::as_str).unwrap_or("sonnet").to_owned();
         warn(unanswered(&Unanswered { model: &model, cost: &cost, failed }));
     }
+}
+
+/// What the door hands the judge back: the answer without its cost. The host has charged that cost to the
+/// run itself; a judge handed it could report it again on its own answer, and it would be charged twice.
+#[cfg(feature = "wasm")]
+fn door_answer(answer: Js) -> String {
+    let answer = match answer {
+        Js::Obj(mut answer) => {
+            answer.shift_remove("cost");
+            Js::Obj(answer)
+        }
+        other => other,
+    };
+    answer.to_json()
 }
 
 /// A model call a judge asked for, made and not yet ended: the judge whose judgment asked it, and the run.

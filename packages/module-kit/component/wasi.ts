@@ -82,6 +82,6 @@ declare module 'lf:module/host@0.1.0' {
 }
 
 declare module 'lf:module/host-models@0.1.0' {
-  /** One `HostModelRequest` as JSON; the `HostModelAnswer` as JSON. Throws the host's refusal or failure as text. */
+  /** One `HostModelRequest` as JSON; the answer as JSON, without a cost (`HostDoorModelAnswer`). Throws the host's refusal or failure as text. */
   export function call(request: string): Promise<string>;
 }
