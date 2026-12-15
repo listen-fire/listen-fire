@@ -7,6 +7,7 @@
 //! - [`parser`]: source text to the syntax tree ([`listen-fire-parser`](https://crates.io/crates/listen-fire-parser)).
 //! - [`checker`]: the checker's diagnostics for a movement ([`listen-fire-checker`](https://crates.io/crates/listen-fire-checker)).
 //! - [`engine`]: runs a movement against a host you supply ([`listen-fire-engine`](https://crates.io/crates/listen-fire-engine)).
+//! - [`fragment`]: parse, check and run a piece of listen-fire inside another language's file (the engine's `fragment` module, so the one path serves a caller).
 //!
 //! To embed the engine in your own program, depend on this crate without its
 //! `cli` feature (`listen-fire = { version = "…", default-features = false }`)
@@ -56,4 +57,5 @@
 
 pub use movement_checker as checker;
 pub use movement_engine as engine;
+pub use movement_engine::fragment;
 pub use movement_parser as parser;

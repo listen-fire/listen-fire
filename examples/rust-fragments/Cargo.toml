@@ -1,0 +1,11 @@
+[package]
+name = "rust-fragments-example"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+license.workspace = true
+description = "A toy state machine file whose conditions and effects are pieces of listen-fire, checked and run where they sit"
+
+[dependencies]
+# The facade without its `cli` feature: the three library crates alone.
+listen-fire = { path = "../../crates/lf", default-features = false }
