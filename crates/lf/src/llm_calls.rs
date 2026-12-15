@@ -608,7 +608,8 @@ fn escape_interior_quotes(json: &str) -> String {
     result
 }
 
-#[cfg(test)]
+// Its fake models modules answer over crate::slot_server, which only the `serve` feature builds.
+#[cfg(all(test, feature = "serve"))]
 mod tests {
     use serde_json::json;
 

@@ -141,7 +141,7 @@ mod listener;
 mod listener {
     pub const NOT_BUILT: &str = "this listen-fire was built without the `serve` feature, so it has no listener (install the full listen-fire to serve inbound doors)";
 
-    pub async fn open_models_door(_: &crate::secrets::Credentials) -> Result<(), String> {
+    pub async fn open_models_door() -> Result<(), String> {
         Ok(())
     }
 }
