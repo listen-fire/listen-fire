@@ -552,14 +552,18 @@ impl Checker<'_> {
         self.set_types(body, name, SymbolTypes { pos: plane.pos.map(|p| *p), field: plane.field, ..SymbolTypes::default() });
     }
 
-    /// `asParameter` on a parameter's plane: a record parameter carries its
-    /// function's cell for it, shared by every walk of the body.
+    /// `asParameter` on a parameter's plane: a record parameter, and every
+    /// record a value parameter holds, carries its function's cell for it,
+    /// shared by every walk of the body.
     pub fn parameter_plane(&self, of: &ParamOf, param: &str, plane: PlaneType) -> PlaneType {
-        let (Some(pos), Some(owner)) = (plane.pos.as_ref(), of.owner) else { return plane };
-        let pos = (**pos).clone();
+        let Some(owner) = of.owner else { return plane };
         let mut needs = self.param_needs.borrow_mut();
         let cells = needs.entry(owner).or_default();
-        PlaneType { pos: Some(Box::new(crate::types::position::as_parameter(pos, cells, &of.function, param))), field: plane.field }
+        let place = crate::types::position::ParamPlace { function: &of.function, param: param.to_string() };
+        PlaneType {
+            pos: plane.pos.map(|pos| Box::new(crate::types::position::as_parameter(*pos, cells, &of.function, param))),
+            field: plane.field.map(|field| crate::types::position::with_parameter_cells(field, cells, &place)),
+        }
     }
 
     /// `planeTypeOf`: a written type, on whichever plane it lives.

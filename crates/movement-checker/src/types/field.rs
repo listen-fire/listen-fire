@@ -1826,11 +1826,11 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if matches!(source, Ty::Never) || field_type_equals(source, target) {
         return true;
     }
-    // A list fits one whose members may be absent, or are one of several
-    // records, where its members fit them: TypeScript's `number[]` and
-    // `null[]` into `(number | null)[]`, `Monster[]` into `(Monster | Note)[]`.
+    // A list fits one whose members may be absent, or are records, where its
+    // members fit them: TypeScript's `number[]` and `null[]` into
+    // `(number | null)[]`, `Monster[]` into `(Monster | Note)[]`.
     if let (Ty::List { of, .. }, Ty::List { of: target_of, .. }) = (source, target)
-        && (may_be_absent(target_of) || matches!(strip_absent(target_of), Ty::Record(Some(asked)) if matches!(**asked, Position::OneOf(_))))
+        && (may_be_absent(target_of) || holds_record_arguments(target_of))
     {
         return field_assignable(of, target_of);
     }
@@ -1881,10 +1881,11 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if matches!(source, Ty::Json) {
         return false;
     }
-    // TypeScript's `Monster` into `Monster | Note`: a record held as a value
-    // fits one of several records as a record argument does.
+    // TypeScript's `Monster` into `Monster | Note`, and a system's record
+    // into a declared node it carries the fields of: a record held as a value
+    // fits a record as a record argument does.
     if let (Ty::Record(Some(record)), Ty::Record(Some(asked))) = (source, target)
-        && matches!(**asked, Position::OneOf(_))
+        && takes_a_record_argument(asked)
     {
         return matches!(crate::families::arg_fit::record_arg_fit(record, asked), Some(Ok(())));
     }
@@ -1907,6 +1908,23 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     }
     let category = comparison_category(source);
     category.meets(comparison_category(target)) && category != ComparisonCategory::Structural
+}
+
+/// Records, or lists of them at any depth, each held as a record argument is.
+fn holds_record_arguments(ty: &Ty) -> bool {
+    match strip_absent(ty) {
+        Ty::List { of, .. } => holds_record_arguments(of),
+        Ty::Record(Some(asked)) => takes_a_record_argument(asked),
+        _ => false,
+    }
+}
+
+/// A record type a record argument is held to (`record_arg_fit`).
+fn takes_a_record_argument(asked: &Position) -> bool {
+    match asked {
+        Position::Position(_) | Position::Union(_) | Position::OneOf(_) => true,
+        Position::Meta { .. } | Position::Handle(_) | Position::Extract { .. } | Position::Closure(_) | Position::MaybeEmpty(_) | Position::Local(_) => false,
+    }
 }
 
 /// `fieldAssignable` as it was before 0.17.1 began telling a list whose

@@ -2648,6 +2648,8 @@ impl Checker<'_> {
         // A parameter handed back is the caller's record again: what this
         // body needs of it was said at the call that handed it over.
         returned.plane.pos = returned.plane.pos.map(|pos| Box::new(crate::types::position::without_parameter(*pos)));
+        returned.plane.field = returned.plane.field.map(crate::types::position::without_parameter_cells);
+        returned.may_hold = returned.may_hold.map(crate::types::position::without_parameter_cells);
         if let Some(Position::Local(local)) = returned.plane.pos.as_deref_mut() {
             local.label = format!("the value of '{}'", movement.name);
         }

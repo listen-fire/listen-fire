@@ -292,7 +292,9 @@ impl Checker<'_> {
     pub fn closure_returns(&self, closure: &ClosureExpression, inferred: ReturnShape, scope: ScopeId) -> ReturnShape {
         let Some(written) = closure.return_type.as_ref() else {
             let pos = inferred.plane.pos.map(|pos| Box::new(crate::types::position::without_parameter(*pos)));
-            return ReturnShape { plane: PlaneType { pos, ..inferred.plane }, ..inferred };
+            let field = inferred.plane.field.map(crate::types::position::without_parameter_cells);
+            let may_hold = inferred.may_hold.map(crate::types::position::without_parameter_cells);
+            return ReturnShape { plane: PlaneType { pos, field }, may_hold, ..inferred };
         };
         ReturnShape { returns: true, plane: self.plane_type_of(written, scope), may_hold: None }
     }

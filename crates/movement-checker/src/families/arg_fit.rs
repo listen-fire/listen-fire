@@ -330,6 +330,13 @@ impl Checker<'_> {
         if let Some(param) = fit.field_type() {
             let value = handed.record.as_ref().map(crate::types::field::value_of_record).or_else(|| handed.value.clone());
             self.check_value_arg_fit(fit, param, value.as_ref(), (handed.may_hold.as_ref(), slot, span), handed.call.as_deref());
+            if let Some(value) = &value {
+                for (need, record) in records_at_cells(param, value) {
+                    if self.report_fields_in_hand_shortfall(fit, &need, &record, span) {
+                        break;
+                    }
+                }
+            }
         } else if let Some(param) = fit.pos_type() {
             self.fit_record_value((handed.record.as_ref(), handed.value.as_ref(), handed.may_hold.as_ref()), param, &taker(fit), (written, span));
             let in_hand = handed.record.clone().or_else(|| crate::types::field::record_in(handed.value.as_ref()).flatten());
@@ -345,8 +352,14 @@ impl Checker<'_> {
     /// need instead: its callers answer for it.
     fn check_arg_fields_in_hand(&mut self, fit: &ArgFit, arg: Option<&Position>, span: Span) {
         let (Some(need), Some(arg)) = (crate::types::position::parameter_need_of(fit.pos_type()), arg) else { return };
+        self.report_fields_in_hand_shortfall(fit, &need, arg, span);
+    }
+
+    /// One record an argument hands over against one cell of its parameter;
+    /// true when it falls short (and that is reported).
+    fn report_fields_in_hand_shortfall(&mut self, fit: &ArgFit, need: &crate::types::position::NeedRef, arg: &Position, span: Span) -> bool {
         let param = need.borrow().param.clone();
-        let Some(shortfall) = self.fields_in_hand_shortfall(&need, arg, &format!("passes it to '{}' as '{param}' (line {})", fit.callee, span.start.line)) else { return };
+        let Some(shortfall) = self.fields_in_hand_shortfall(need, arg, &format!("passes it to '{}' as '{param}' (line {})", fit.callee, span.start.line)) else { return false };
         self.report(
             codes::CALL_ARG_OPAQUE_RECORD,
             format!(
@@ -360,6 +373,7 @@ impl Checker<'_> {
             ),
             span,
         );
+        true
     }
 
     /// `fieldsInHandShortfall`: what `record` falls short of `need` by, if
@@ -466,6 +480,119 @@ pub enum RecordMisfit {
     Declared { node: String, misfit: String },
     /// Another record type, or a record of another system.
     Position,
+}
+
+/// Each record a value hands over, with the cell of the place in the
+/// parameter's value type it stands at (`with_parameter_cells`): a list's
+/// members by the list's, a written record's keys by their own. Where the two
+/// types do not line up, every record the value holds answers to every cell
+/// the parameter's place carries, so nothing handed over goes unjudged.
+pub fn records_at_cells(param: &Ty, handed: &Ty) -> Vec<(crate::types::position::NeedRef, Position)> {
+    let mut found = Vec::new();
+    let mut cells = Vec::new();
+    cells_within(param, &mut cells, &mut std::collections::HashSet::new());
+    if !cells.is_empty() {
+        pair_records(param, handed, &mut found, &mut std::collections::HashSet::new());
+    }
+    found
+}
+
+/// A pair of parts an inferred type shares is met once (`seen`).
+fn pair_records(param: &Ty, handed: &Ty, found: &mut Vec<(crate::types::position::NeedRef, Position)>, seen: &mut std::collections::HashSet<(*const Ty, *const Ty)>) {
+    if !seen.insert((std::ptr::from_ref(param), std::ptr::from_ref(handed))) {
+        return;
+    }
+    match (strip_absent(param), strip_absent(handed)) {
+        (_, Ty::Union(members)) => members.iter().for_each(|member| pair_records(param, member, found, seen)),
+        (_, Ty::Branded { of, .. }) => pair_records(param, of, found, seen),
+        (Ty::Branded { of, .. }, _) => pair_records(of, handed, found, seen),
+        (Ty::List { of, .. }, Ty::List { of: members, .. }) => pair_records(of, members, found, seen),
+        (Ty::List { of: asked, .. }, Ty::Tuple { .. }) => each_member(handed, &mut |slot| pair_records(asked, slot, found, seen)),
+        (Ty::Dict { of, shape: Some(keys) }, Ty::Dict { shape: Some(handed_keys), .. }) => {
+            for (key, member) in &handed_keys.0 {
+                let Some(member) = member else { continue };
+                match keys.0.get(key).and_then(Option::as_ref) {
+                    Some(asked) => pair_records(asked, member, found, seen),
+                    None => pair_records(of, member, found, seen),
+                }
+            }
+        }
+        (Ty::Record(Some(asked)), Ty::Record(Some(record))) => {
+            if let Some(need) = crate::types::position::parameter_need_of(Some(asked)) {
+                found.push((need, (**record).clone()));
+            }
+        }
+        (asked, held) => {
+            let mut cells = Vec::new();
+            cells_within(asked, &mut cells, &mut std::collections::HashSet::new());
+            if cells.is_empty() {
+                return;
+            }
+            let mut records = Vec::new();
+            records_within(held, &mut records, &mut std::collections::HashSet::new());
+            for need in &cells {
+                found.extend(records.iter().map(|record| (need.clone(), record.clone())));
+            }
+        }
+    }
+}
+
+/// Every parameter cell a value type carries; a shared part is met once.
+fn cells_within(ty: &Ty, cells: &mut Vec<crate::types::position::NeedRef>, seen: &mut std::collections::HashSet<*const Ty>) {
+    if !seen.insert(std::ptr::from_ref(ty)) {
+        return;
+    }
+    match ty {
+        Ty::Record(Some(position)) => {
+            if let Some(need) = crate::types::position::parameter_need_of(Some(position)) {
+                cells.push(need);
+            }
+        }
+        other => each_member(other, &mut |member| cells_within(member, cells, seen)),
+    }
+}
+
+/// Every record a value holds, at any depth; a part an inferred type
+/// shares is met once (`seen`).
+fn records_within(ty: &Ty, records: &mut Vec<Position>, seen: &mut std::collections::HashSet<*const Ty>) {
+    if !seen.insert(std::ptr::from_ref(ty)) {
+        return;
+    }
+    match ty {
+        Ty::Record(Some(position)) if !matches!(**position, Position::Closure(_)) => records.push((**position).clone()),
+        other => each_member(other, &mut |member| records_within(member, records, seen)),
+    }
+}
+
+/// The value types one level inside `ty`.
+fn each_member(ty: &Ty, visit: &mut dyn FnMut(&Ty)) {
+    match ty {
+        Ty::List { of, .. } | Ty::MaybeAbsent(of) | Ty::Branded { of, .. } => visit(of),
+        Ty::Union(members) => members.iter().for_each(|member| visit(member)),
+        Ty::Tuple { of, rest } => {
+            of.iter().flatten().for_each(|slot| visit(slot));
+            if let Some(of) = rest.as_ref().and_then(|rest| rest.of.as_ref()) {
+                visit(of);
+            }
+        }
+        Ty::Dict { of, shape } => {
+            visit(of);
+            shape.iter().flat_map(|shape| shape.0.values().flatten()).for_each(|member| visit(member));
+        }
+        Ty::Record(_)
+        | Ty::Text
+        | Ty::Number
+        | Ty::Boolean
+        | Ty::Date
+        | Ty::Datetime
+        | Ty::File
+        | Ty::Json
+        | Ty::Absent
+        | Ty::Never
+        | Ty::Enum { .. }
+        | Ty::Owned(_)
+        | Ty::HeldRecord(_) => {}
+    }
 }
 
 /// Whether a record at `arg` stands where `param` asks for one, as a call's
