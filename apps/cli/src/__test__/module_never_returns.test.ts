@@ -201,23 +201,24 @@ listen to crm-[:Company]-> fire noted
 }
 
 // E18: two webhooks' runs in one `serve` each write through the kit's keeper fixture (a component), on the
-// one copy of it the server's thread keeps. Run 1's write runs past the 2 s limit while run 2's write is in
-// flight on that copy. Run 1 fails as timed out; run 2's write is left to end, is made once, and its run
+// one copy of it the server's thread keeps. Run 1's write runs past the 3 s limit while run 2's write is in
+// flight on that copy: run 2 starts 2 s in and its write ends 4 s in, a second past run 1's limit and a
+// second within its own. Run 1 fails as timed out; run 2's write is left to end, is made once, and its run
 // completes. (E17 stopped the copy at run 1's limit, and run 2's write failed with it.)
 test('a call past its time limit leaves another run\'s write in flight on the same copy to end, made once', async () => {
-  const { dir, env, inProject } = await keeperProject('callTimeout: 2\n');
+  const { dir, env, inProject } = await keeperProject('callTimeout: 3\n');
   const serving = await served(dir, [], env);
   try {
-    const first = deliverCompany(serving.port, 'c-1', 'late:5000');
-    await pause(1_000);
-    const second = deliverCompany(serving.port, 'c-2', 'slow:1500');
+    const first = deliverCompany(serving.port, 'c-1', 'late:8000');
+    await pause(2_000);
+    const second = deliverCompany(serving.port, 'c-2', 'slow:2000');
     assert.deepEqual(await Promise.all([first, second]), [202, 202]);
     const { runs } = Listed.parse(JSON.parse(inProject('runs', '--json')));
     console.log(`the two runs: ${JSON.stringify(runs.map(({ status }) => status))}`);
     assert.deepEqual(runs.map(({ status }) => status).sort(), ['completed', 'failed']);
     const failed = runs.find(({ status }) => status === 'failed');
     const shown = inProject('runs', 'show', failed?.runId ?? '', '--json');
-    assert.match(shown, /did not answer \\"createRecord\\" within 2s/);
+    assert.match(shown, /did not answer \\"createRecord\\" within 3s/);
     assert.equal(serving.lines.filter((line) => line.includes('keeper slow write=')).length, 1, serving.lines.join('\n'));
 
     // E21: the write that timed out may have been applied, so it is marked, and a rerun asks for --force.

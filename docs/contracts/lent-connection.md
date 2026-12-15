@@ -101,7 +101,7 @@ A function answers its error as text. A host, a server name or an error text tha
 | any use of a connection whose handshake failed | `TLS did not start on this connection, so it is closed` |
 | the handshake failed | `TLS with {server-name}: {the error}` |
 | the handshake took longer than 10 seconds | `TLS with {server-name} did not finish within 10 s` |
-| a connection listen-fire closed (below) | `this connection was closed by listen-fire: a call passed its time limit`, or `this connection was closed by listen-fire: the module was unloaded` |
+| a connection listen-fire closed (below) | `this connection was closed by listen-fire: a call passed its time limit`, `this connection was closed by listen-fire: the module's copy trapped`, or `this connection was closed by listen-fire: the module was unloaded` |
 | an instance that has opened every connection number it has | `this instance has opened every connection number it has` |
 
 ## The limits

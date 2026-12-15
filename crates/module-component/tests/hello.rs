@@ -446,8 +446,10 @@ fn a_call_past_its_deadline_leaves_its_neighbour_to_answer_and_its_copy_ends_wit
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (never, accepted) = serve_never().await;
-        let slow = serve_after(Duration::from_millis(600)).await;
-        let loading = Loading { call_deadline: Duration::from_secs(1), ..Loading::new(the_users_host()) };
+        // The neighbour starts 1.2 s in and is answered about 2.45 s in: alive 0.45 s past the waiting call's
+        // deadline, and 0.75 s within its own.
+        let slow = serve_after(Duration::from_millis(1_200)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(2), ..Loading::new(the_users_host()) };
         let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
         assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1");
         let spawn = |envelope: String| {
@@ -458,9 +460,9 @@ fn a_call_past_its_deadline_leaves_its_neighbour_to_answer_and_its_copy_ends_wit
         while accepted.get() == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
         let neighbour = spawn(fetch(slow));
-        assert_eq!(waiting.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        assert_eq!(waiting.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(2)));
         assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1", "a call made after the deadline is served by a fresh copy");
         assert_eq!(module.instances(), module_component::InstanceCount { made: 2, alive: 2 }, "the old copy is still serving its neighbour");
         assert_eq!(neighbour.await.unwrap().unwrap(), "late", "the neighbour was answered");
@@ -593,8 +595,10 @@ fn a_third_old_copy_stops_the_oldest_at_once() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         let (never, _) = serve_never().await;
-        let slow = serve_after(Duration::from_millis(700)).await;
-        let loading = Loading { call_deadline: Duration::from_secs(1), ..Loading::new(the_users_host()) };
+        // The neighbours start about 1.3 s in and are answered about 2.85 s in: 0.6 s past the last waiting
+        // call's deadline, and 0.45 s within their own.
+        let slow = serve_after(Duration::from_millis(1_500)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(2), ..Loading::new(the_users_host()) };
         let first = ComponentModule::load(&wasm, loading).unwrap();
         let refused = || module_component::Connecting::Refused("none".to_owned());
         let modules: Vec<Rc<ComponentModule>> = vec![Rc::new(first.lending(refused()).unwrap()), Rc::new(first.lending(refused()).unwrap()), Rc::new(first)];
@@ -608,12 +612,12 @@ fn a_third_old_copy_stops_the_oldest_at_once() {
         let mut waiting = Vec::new();
         for module in &modules {
             waiting.push(spawn(module, fetch(never)));
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
         let neighbours: Vec<_> = modules.iter().map(|module| spawn(module, fetch(slow))).collect();
         for waited in waiting {
-            assert_eq!(waited.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+            assert_eq!(waited.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(2)));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(modules[0].instances().alive, 2, "two old copies are left to their neighbours");
@@ -621,7 +625,7 @@ fn a_third_old_copy_stops_the_oldest_at_once() {
         for neighbour in neighbours {
             answers.push(neighbour.await.unwrap());
         }
-        assert_eq!(answers, vec![Err(another_ran_past(1)), Ok("late".to_owned()), Ok("late".to_owned())]);
+        assert_eq!(answers, vec![Err(another_ran_past(2)), Ok("late".to_owned()), Ok("late".to_owned())]);
         assert_eq!(alive_down_to(&modules[0], 0).await.alive, 0);
     });
 }

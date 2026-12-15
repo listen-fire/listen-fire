@@ -874,6 +874,8 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let own_stop = store.data().own_stop.clone();
     let base_url_override = loaded.base_url_override.as_deref();
     let memory_limit = loaded.memory_limit;
+    // Whether the module's own code trapped, which its connections are closed for, whatever else held.
+    let trapped = std::cell::Cell::new(false);
     let failed = |trap: &wasmtime::Error| {
         if stopping.is_stopped() {
             return stopped_by_its_host();
@@ -884,7 +886,10 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         match (stopped.load(Ordering::Relaxed), out_of_memory.load(Ordering::Relaxed)) {
             (true, _) => ComponentError::TimedOut(deadline),
             (false, true) => ComponentError::OutOfMemory(memory_limit),
-            (false, false) => ComponentError::Crashed(trap.root_cause().to_string()),
+            (false, false) => {
+                trapped.set(true);
+                ComponentError::Crashed(trap.root_cause().to_string())
+            }
         }
     };
     // Whether a call on it passed its deadline, so its connections are closed for that reason as it ends.
@@ -1009,7 +1014,11 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         Ok(why) => why,
         Err(trap) => failed(&trap),
     };
-    table.close(if old.get() { Closed::TimeLimit } else { Closed::Unloaded });
+    table.close(match (trapped.get(), old.get()) {
+        (true, _) => Closed::Trapped,
+        (false, true) => Closed::TimeLimit,
+        (false, false) => Closed::Unloaded,
+    });
     for (id, owed) in owed.borrow_mut().drain() {
         // A call that had itself run out its time is told so, whatever ended the instance.
         let answer = if calls_in_flight.is_past(id, deadline) { ComponentError::TimedOut(deadline) } else { why.clone() };

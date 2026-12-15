@@ -249,23 +249,24 @@ fn a_late_write_during_the_drain_is_refused_and_none_runs_after_the_copy_is_stop
     keeper_wasm();
     on_listen_fire_runtime(async {
         let store = Arc::new(Memory::default());
-        let module = keeper(Loading { call_deadline: Duration::from_secs(2), ..loading() });
+        let module = keeper(Loading { call_deadline: Duration::from_secs(3), ..loading() });
         call(&module, r#"{"op":"echo"}"#, read_write(&store, "w")).await.unwrap();
         let started = Instant::now();
         let spawn = |envelope: &'static str, state: &'static str| {
             let (module, store) = (module.clone(), store.clone());
             tokio::task::spawn_local(async move { call(&module, envelope, read_write(&store, state)).await })
         };
-        // Due during the drain (the neighbour answers about 2.6 s in), and after it.
-        let late = spawn(r#"{"op":"late-set","key":"late","afterMs":2300,"answerAfterMs":5000}"#, "l");
-        let later = spawn(r#"{"op":"late-set","key":"later","afterMs":4500,"answerAfterMs":5000}"#, "l");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let neighbour = spawn(r#"{"op":"set-get","key":"n","value":"1","pauseMs":1600}"#, "n");
-        assert_eq!(late.await.unwrap(), Err(ComponentError::TimedOut(Duration::from_secs(2))));
-        assert_eq!(later.await.unwrap(), Err(ComponentError::TimedOut(Duration::from_secs(2))));
+        // Due during the drain, 0.45 s past its call's deadline and about 0.45 s before the neighbour answers
+        // (about 3.9 s in, 0.6 s within its own deadline); and after the copy is stopped.
+        let late = spawn(r#"{"op":"late-set","key":"late","afterMs":3450,"answerAfterMs":8000}"#, "l");
+        let later = spawn(r#"{"op":"late-set","key":"later","afterMs":6000,"answerAfterMs":8000}"#, "l");
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let neighbour = spawn(r#"{"op":"set-get","key":"n","value":"1","pauseMs":2400}"#, "n");
+        assert_eq!(late.await.unwrap(), Err(ComponentError::TimedOut(Duration::from_secs(3))));
+        assert_eq!(later.await.unwrap(), Err(ComponentError::TimedOut(Duration::from_secs(3))));
         assert_eq!(neighbour.await.unwrap().unwrap(), "ok|ok:1", "the neighbour was left to answer");
         let drained = started.elapsed();
-        tokio::time::sleep(Duration::from_secs(5).saturating_sub(started.elapsed()) + Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_secs(8).saturating_sub(started.elapsed()) + Duration::from_millis(300)).await;
         let logs: Vec<String> = module.take_logs().into_iter().map(|line| line.message).filter(|message| message.starts_with("late-set")).collect();
         eprintln!("the neighbour answered {drained:?} in; late lines: {logs:?}; alive: {:?}", module.instances());
         assert_eq!(logs, vec![format!("late-set late: err:{ENDED}")], "the late write due during the drain ran and was refused; the one due after never ran");

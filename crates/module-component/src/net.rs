@@ -59,6 +59,7 @@ const LOOKING_UP: &str = "listen-fire is looking up 8 names already, the most it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closed {
     TimeLimit,
+    Trapped,
     Unloaded,
 }
 
@@ -66,6 +67,7 @@ impl Closed {
     fn text(self) -> &'static str {
         match self {
             Closed::TimeLimit => "this connection was closed by listen-fire: a call passed its time limit",
+            Closed::Trapped => "this connection was closed by listen-fire: the module's copy trapped",
             Closed::Unloaded => "this connection was closed by listen-fire: the module was unloaded",
         }
     }
