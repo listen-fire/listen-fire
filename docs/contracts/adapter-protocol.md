@@ -1925,11 +1925,9 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   - `throttle` reports a provider's "too many requests" (HTTP 429) and its
     `Retry-After`. Every request counted as the same credential (or install)
     is held until then, the host's own calls included.
-  - `retryAfterMs` is a whole number of milliseconds from 1; anything else
-    is refused as `bad_request` (HTTP 400). A wait under 1 second is held
-    for 1 second and one above 120 seconds for 120 seconds, the bounds
-    `vendorWaitMs` holds a vendor's wait to, and so is the `retryAfter` a
-    module answers beside its result.
+  - `retryAfterMs` is a wait read by the rule under Throttle below, in
+    milliseconds: a throttle with none, or a `retryAfterMs` that cannot be
+    read, is refused as `bad_request` (HTTP 400).
   - The ticket names the call to the host. The host counts under the
     module, install, credential and team it resolved for that call; the
     module sees no counter and no scope's value.
@@ -1962,13 +1960,18 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   read by name.
 - **Throttle.** An answer (on success or failure) may carry `retryAfter`, in
   seconds: the provider asked for quiet. The host sends no further call as
-  that credential (or install, without one) until then, for 1 second at
-  least and 120 seconds at most. `retryAfter` is a number of at least 0,
-  whole or not. Any other value (a negative number, text, `null`) cannot be
-  read: the host logs it and holds the call for 1 second, since the module
-  did ask for a wait. A vendor's `Retry-After` header is read the same way
-  (seconds, or an HTTP date; a date already past is 1 second), and the limits
-  door refuses a `retryAfterMs` it cannot read as `bad_request`.
+  that credential (or install, without one) until then. One rule reads every
+  wait a module or a vendor names (an answer's `retryAfter`, the limits door's
+  `retryAfterMs`, a vendor's `Retry-After` header), in both languages:
+  - A number of 0 or more is a length of time, whole or not, held to 1 second
+    at least and 120 seconds at most. A header may also be an HTTP date; one
+    already past is 1 second.
+  - Absent, or `null`, names no wait.
+  - Anything else (a negative number, text that is not a number, an object)
+    cannot be read. The limits door answers `bad_request`, as it does to a
+    throttle that names no wait. Where nobody can be told (an answer's
+    `retryAfter`, a vendor's header), the host logs it once and holds the call
+    for 1 second, since the other side did ask for a wait.
 
   ```json
   { "ok": false, "error": { "code": "rate_limited", "message": "429", "retryable": true }, "retryAfter": 30 }
