@@ -76,14 +76,14 @@ function modelsCaller(provider: ChatProvider): Caller {
 }
 
 /** Requests in flight at once, per key: `@lf/anthropic`'s own declared limit,
- *  kept by the limiter slot (services/limiter), as listen-fire's Rust client keeps it.
+ *  kept by the limiter slot (services/limiter).
  *  A request holds its place through its retries, but not through a vendor's
  *  rate limit: that is a throttle on the caller, waited out in the queue. */
 function modelsRequest(caller: Caller) {
   return limitRequest(caller, [{ scope: 'credential', concurrent: behaviour.concurrentRequests }]);
 }
 
-// behaviour.json, which the Rust listen-fire's client is held to as well.
+// behaviour.json, which the models=@lf/anthropic module reads too.
 const RETRY_LIMIT = behaviour.retry.attempts;
 const INITIAL_DELAY = behaviour.retry.initialDelayMs;
 const TIME_MULTIPLE = behaviour.retry.multiple;

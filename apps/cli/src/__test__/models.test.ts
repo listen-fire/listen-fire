@@ -17,6 +17,13 @@ import { withAnthropicModels } from './role_module';
 
 const ANSWER = 'Vireo Robotics, welcomed by a model';
 
+// A refused run leaves no run in the project's state file.
+async function assertNoRunRecorded(dir: string): Promise<void> {
+  const listed = await lfAsync(dir, 'runs', '--json');
+  assert.equal(listed.code, 0, listed.out);
+  assert.deepEqual(JSON.parse(listed.out).runs, [], 'no run was recorded');
+}
+
 interface Received {
   headers: IncomingHttpHeaders;
   body: { model: string; messages: Array<{ content: unknown }> };
@@ -137,7 +144,7 @@ test('listen-fire check and run: a program that asks a model of a models module 
     const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
     assert.notEqual(run.code, 0, run.out);
     assert.match(run.out, NOT_CONNECTED);
-    assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+    await assertNoRunRecorded(at.dir);
   } finally {
     await at.close();
   }
@@ -182,7 +189,7 @@ test('listen-fire check and run: a program that asks a model with nothing in the
   const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
   assert.notEqual(run.code, 0, run.out);
   assert.match(run.out, EMPTY);
-  assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+  await assertNoRunRecorded(dir);
 });
 
 test('listen-fire check and run: a program that asks no model, with nothing in the models role, checks and runs clean', async () => {
@@ -366,7 +373,7 @@ test('listen-fire run: a models module answer without its token usage is refused
 
 // A plugin module in the project's externals that asks the host for a model call (`ctx.models`), and a
 // program that imports it. `dir` is the example project, whose own program is taken away.
-function writeGreeterPlugin(dir: string): void {
+function writeGreeterPlugin(dir: string, options: { asksModel: boolean } = { asksModel: true }): void {
   rmSync(join(dir, 'movements/companies.mvt'));
   mkdirSync(join(dir, 'externals/greeter'));
   writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\n');
@@ -390,7 +397,7 @@ function writeGreeterPlugin(dir: string): void {
   }],
   create: (ctx: { models: { chat(input: { label: string; system: string; userMessage: string }): Promise<string> } }) => ({
     invokePlugin: async ({ config }: { config: Record<string, unknown> }) => ({
-      text: await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: \`Greet \${String(config.name)}\` }),
+      text: ${options.asksModel ? "await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: 'Greet ' + String(config.name) })" : "'Welcome, ' + String(config.name)"},
     }),
   }),
 };
@@ -444,7 +451,7 @@ test('listen-fire run: a plugin that may ask a model, with the models module add
     const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
     assert.notEqual(run.code, 0, run.out);
     assert.match(run.out, NOT_CONNECTED);
-    assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+    await assertNoRunRecorded(at.dir);
   } finally {
     await at.close();
   }
@@ -461,6 +468,48 @@ test('listen-fire run: a plugin no program imports does not make an unconnected 
   } finally {
     await at.close();
   }
+});
+
+// A process plugin declares nowhere whether it asks a model, so any plugin a program imports holds an
+// added models module to being connected, whether or not this plugin ever asks. The refusal names the command.
+test('listen-fire run: a plugin that asks no model, with the models module added and not connected, is refused before any run, naming the command', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    writeGreeterPlugin(at.dir, { asksModel: false });
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
+    assert.notEqual(run.code, 0, run.out);
+    assert.match(run.out, NOT_CONNECTED);
+    await assertNoRunRecorded(at.dir);
+  } finally {
+    await at.close();
+  }
+});
+
+test('listen-fire run: the same plugin with no models module added runs clean: nothing fills the models role and nothing asks', async () => {
+  const dir = project();
+  writeGreeterPlugin(dir, { asksModel: false });
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  assert.doesNotMatch(run.out, /ROLE_MODULE_NOT_READY|MODELS_ROLE_EMPTY/);
+  assert.ok(companies(dir).includes('Welcome, Vireo Robotics'), `${companies(dir).join(', ')}\n${run.out}`);
+});
+
+// `check` reads the project's externals before it looks at the models role, so an external entry that
+// cannot be read is now reported even where the credentials the program names are missing too.
+test('listen-fire check: a malformed external entry is an error, whether or not the program names a credential the project lacks', async () => {
+  const dir = project();
+  mkdirSync(join(dir, 'externals/broken'));
+  writeFileSync(join(dir, 'externals/broken/lf-external.yaml'), 'name: [\n');
+  const malformed = await lfAsync(dir, 'check');
+  assert.equal(malformed.code, 1, malformed.out);
+  assert.match(malformed.out, /broken/);
+  const lacking = project();
+  mkdirSync(join(lacking, 'externals/broken'));
+  writeFileSync(join(lacking, 'externals/broken/lf-external.yaml'), 'name: [\n');
+  writeFileSync(join(lacking, '.lf/secrets.yaml'), '');
+  const withoutCredentials = await lfAsync(lacking, 'check');
+  assert.equal(withoutCredentials.code, 1, withoutCredentials.out);
+  assert.match(withoutCredentials.out, /broken/);
 });
 
 // @lf/models (modules/models) filling the models slot on Gemini, its settings

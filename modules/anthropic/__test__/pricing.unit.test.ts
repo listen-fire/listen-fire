@@ -1,6 +1,6 @@
-// What a call costs under the price table, case by case from the fixture the
-// Rust listen-fire's pricing test reads too (crates/lf/src/models.rs): the two bill a
-// call to the same microdollar.
+// What a call costs under the price table, case by case from the fixture
+// models=@lf/anthropic's tests read too: the two bill a call to the same
+// microdollar.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

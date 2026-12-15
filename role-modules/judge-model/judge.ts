@@ -26,11 +26,7 @@ import { fillSlots, promptText } from './prompts';
 
 export type { ArbitrationAnswer, EntityArbitration };
 
-// The judge runs on the SAME model `AI()`'s "careful" tier names — reused
-// rather than hard-coded so a self-hosted deployment with only
-// ANTHROPIC_API_KEY (no OpenAI key) can still resolve FUZZY writes: an
-// unnamed model here would route through the shell's OpenAI-only default
-// and every ambiguous match would fail closed into a silent duplicate create.
+// The judge asks the model the engine's "careful" tier names.
 // Exported so a test can pin it without hard-coding the id a second time.
 // A component cannot load the engine's model tiers (they carry the in-process
 // spend meter, which needs Node), so the name is written here; a test holds it
