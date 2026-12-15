@@ -5,3 +5,4 @@ judge-echo.wasm
 judge-echo.wasm.*
 echo-limited.wasm
 echo-unlimited.wasm
+asker.wasm

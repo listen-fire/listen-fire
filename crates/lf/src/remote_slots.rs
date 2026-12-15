@@ -353,6 +353,7 @@ mod tests {
             cache_dir: None,
             // Lends the module the fakes' host, 127.0.0.1, on any port.
             base_url_override: Some("http://127.0.0.1:1".to_owned()),
+            asking_models: module_component::AskingModels::Refused(crate::kept_module::MODELS_NOT_LENT_YET.to_owned()),
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@acme/echo").unwrap();

@@ -40,5 +40,18 @@ test('a role the kit does not build fails the build and names the roles it build
 });
 
 test('a role module keeps no state', async () => {
-  expect(await worldOf({ role: 'models', capabilities: ['state'] })).toEqual({ error: 'lf.role "models" and lf.capabilities cannot be declared together: a module that fills a role keeps no state' });
+  expect(await worldOf({ role: 'models', capabilities: ['state'] })).toEqual({
+    error: 'lf.role "models" declares lf.capabilities ["state"]: a module that fills a role declares at most ["models"], and keeps no state',
+  });
+});
+
+test('a judge that declares models is built to ask the models role, and no other module is', async () => {
+  expect(await worldOf({ role: 'judge', capabilities: ['models'] })).toEqual({ world: 'judge-component-models' });
+  expect(await worldOf({ role: 'models', capabilities: ['models'] })).toEqual({
+    error: 'lf.role "models" cannot declare lf.capabilities ["models"]: only a module that fills the judge role asks the models role',
+  });
+  expect(await worldOf({ capabilities: ['models'] })).toEqual({ error: 'lf.capabilities names "models", which only a module that fills the judge role declares' });
+  expect(await worldOf({ role: 'judge', capabilities: ['models', 'state'] })).toEqual({
+    error: 'lf.role "judge" declares lf.capabilities ["models","state"]: a module that fills a role declares at most ["models"], and keeps no state',
+  });
 });

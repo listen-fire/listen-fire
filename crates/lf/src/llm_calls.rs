@@ -207,7 +207,7 @@ pub async fn host_model_call(body: &Js, credentials: &Credentials) -> Result<Js,
     let mut reply = match answered {
         Ok(reply) => reply,
         Err(ChatError::BudgetSpent) => return Err(BUDGET_SPENT.into()),
-        Err(ChatError::Failed(message)) => return Err(message),
+        Err(ChatError::Failed(message)) => return Err(without_models_key(message, credentials)),
     };
     let mut out = Obj::new();
     out.insert("text".into(), reply.swap_remove("rawText").unwrap_or(Js::str("")));
@@ -219,6 +219,40 @@ pub async fn host_model_call(body: &Js, credentials: &Credentials) -> Result<Js,
         out.insert("usage".into(), usage);
     }
     Ok(Js::Obj(out))
+}
+
+/// `message` with the built in client's key taken out: a vendor may quote the key it refused, and the
+/// module that asked must not learn it.
+fn without_models_key(message: String, credentials: &Credentials) -> String {
+    match models::provider_key(credentials) {
+        Ok(key) if !key.api_key.is_empty() => message.replace(&key.api_key, "[the models key]"),
+        _ => message,
+    }
+}
+
+/// Serves, on this thread's task set, the model calls a module asks through `lf:module/host-models`
+/// (module_component's `ModelsDoor`): each is `host_model_call`, the answer a served module's door
+/// gives, made here and never on the asking module's thread. A call whose module stopped waiting runs
+/// to its end, so it holds its place under the models role's limits until the vendor or the host's
+/// wait ends it; its answer, and so its cost, then reach no run.
+#[cfg(feature = "wasm")]
+pub fn serve_module_asks(credentials: Credentials) -> module_component::ModelsDoor {
+    let (door, mut asks) = module_component::ModelsDoor::open();
+    let credentials = std::rc::Rc::new(credentials);
+    tokio::task::spawn_local(async move {
+        while let Some(module_component::ModelAsk { request, answer }) = asks.recv().await {
+            let credentials = credentials.clone();
+            tokio::task::spawn_local(async move {
+                let answered = match Js::parse(request.as_bytes()) {
+                    Ok(body) => host_model_call(&body, &credentials).await.map(|answer| answer.to_json()),
+                    // The parser's message may quote the request.
+                    Err(_) => Err("the model request is not JSON".to_owned()),
+                };
+                let _ = answer.send(answered);
+            });
+        }
+    });
+    door
 }
 
 // ── The request ─────────────────────────────────────────────────────────────

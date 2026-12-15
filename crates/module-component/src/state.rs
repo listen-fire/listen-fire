@@ -125,6 +125,8 @@ pub struct Capabilities {
     pub state: bool,
     /// It imports `lf:module/net`: it asks to be lent connections.
     pub connect: bool,
+    /// It imports `lf:module/host-models`: it asks the models role.
+    pub models: bool,
 }
 
 impl Capabilities {
@@ -133,13 +135,14 @@ impl Capabilities {
         let imports: Vec<&str> = imports.into_iter().collect();
         let state = imports.contains(&CALL_SCOPE);
         let connect = imports.contains(&super::net::NET);
+        let models = imports.contains(&super::host_models::HOST_MODELS);
         if state && exports.into_iter().any(|name| name == super::ADAPTER) {
             return Err(format!(
                 "the component imports {CALL_SCOPE} and also exports {}; a module that keeps state exports only {SCOPED_ADAPTER}",
                 super::ADAPTER
             ));
         }
-        Ok(Capabilities { state, connect })
+        Ok(Capabilities { state, connect, models })
     }
 }
 
@@ -464,9 +467,10 @@ mod tests {
 
     #[test]
     fn state_is_what_the_component_imports() {
-        assert_eq!(Capabilities::of([HOST, CALL_SCOPE], [SCOPED_ADAPTER]), Ok(Capabilities { state: true, connect: false }));
-        assert_eq!(Capabilities::of([HOST], [ADAPTER]), Ok(Capabilities { state: false, connect: false }));
-        assert_eq!(Capabilities::of([HOST, "lf:module/net@0.1.0"], ["lf:module/limiter@0.1.0"]), Ok(Capabilities { state: false, connect: true }));
+        assert_eq!(Capabilities::of([HOST, CALL_SCOPE], [SCOPED_ADAPTER]), Ok(Capabilities { state: true, connect: false, models: false }));
+        assert_eq!(Capabilities::of([HOST], [ADAPTER]), Ok(Capabilities { state: false, connect: false, models: false }));
+        assert_eq!(Capabilities::of([HOST, "lf:module/net@0.1.0"], ["lf:module/limiter@0.1.0"]), Ok(Capabilities { state: false, connect: true, models: false }));
+        assert_eq!(Capabilities::of([HOST, "lf:module/host-models@0.1.0"], ["lf:module/judge@0.1.0"]), Ok(Capabilities { state: false, connect: false, models: true }));
     }
 
     /// A store whose `get` holds its thread until the test opens the gate.

@@ -52,6 +52,14 @@ interface net {
   connect: async func(host: string, port: u16) -> result<connection, string>;
 }
 
+/// A call to the host's models role, lent to a module that fills the judge
+/// role and declares the capability `models`. The request is engine-contracts'
+/// `HostModelRequest` as JSON; the answer is the models door's answer
+/// (`HostModelAnswer`) as JSON, or why the host refused or failed it.
+interface host-models {
+  call: async func(request: string) -> result<string, string>;
+}
+
 /// The limiter role's contract: one slot request in, one answer out
 /// (docs/contracts/limiter-slot.md has the methods).
 interface limiter {
@@ -112,5 +120,16 @@ world judge-component {
   import wasi:http/client@0.3.0;
   import wasi:clocks/monotonic-clock@0.3.0;
   import wasi:random/random@0.3.0;
+  export judge;
+}
+
+/// A judge that asks the models role (`lf.capabilities: ["models"]`).
+world judge-component-models {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import host-models;
   export judge;
 }

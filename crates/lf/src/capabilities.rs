@@ -7,15 +7,18 @@ use crate::json::Js;
 pub enum Capability {
     State,
     Connect,
+    /// It asks the host's models role (`lf:module/host-models`): lent only to a judge (crate::role_contract).
+    Models,
 }
 
 impl Capability {
-    pub const LENT: [Capability; 2] = [Capability::State, Capability::Connect];
+    pub const LENT: [Capability; 3] = [Capability::State, Capability::Connect, Capability::Models];
 
     pub fn name(self) -> &'static str {
         match self {
             Capability::State => "state",
             Capability::Connect => "connect",
+            Capability::Models => "models",
         }
     }
 
@@ -66,6 +69,7 @@ pub fn compare(comparing: Comparing<'_>) -> Result<(), String> {
         .filter(|capability| match capability {
             Capability::State => imported.state,
             Capability::Connect => imported.connect,
+            Capability::Models => imported.models,
         })
         .collect();
     let list = |capabilities: &[Capability]| capabilities.iter().map(|capability| capability.name()).collect::<Vec<_>>().join(", ");
@@ -103,11 +107,12 @@ mod tests {
     #[test]
     fn connect_is_declared_by_name() {
         assert_eq!(declared_names(["connect", "state", "connect"]), Ok(vec![Capability::Connect, Capability::State]));
+        assert_eq!(declared_names(["models"]), Ok(vec![Capability::Models]));
     }
 
     #[test]
     fn a_capability_this_release_does_not_lend_is_refused() {
-        assert_eq!(declared(Some(&lf(r#"{"capabilities":["files"]}"#))), Err("lf.capabilities names \"files\", which this listen-fire does not lend (it lends: state, connect)".to_string()));
+        assert_eq!(declared(Some(&lf(r#"{"capabilities":["files"]}"#))), Err("lf.capabilities names \"files\", which this listen-fire does not lend (it lends: state, connect, models)".to_string()));
         assert!(declared(Some(&lf(r#"{"capabilities":"state"}"#))).is_err());
         assert!(declared(Some(&lf(r#"{"capabilities":[1]}"#))).is_err());
     }
@@ -115,7 +120,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_declaration_that_differs_from_the_imports_names_the_module() {
-        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state, connect: false } });
+        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state, connect: false, models: false } });
         assert_eq!(
             compared(&[], true),
             Err("module \"@acme/keeper\" declares capabilities [] in its package, but its component imports [state]: rebuild it with the module kit, or correct lf.capabilities".to_string())
@@ -131,7 +136,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_declared_connection_is_compared_with_the_net_import() {
-        let compared = |declared: &[Capability], connect| compare(Comparing { module: "limiter=@lf/postgres", declared, imported: module_component::Capabilities { state: false, connect } });
+        let compared = |declared: &[Capability], connect| compare(Comparing { module: "limiter=@lf/postgres", declared, imported: module_component::Capabilities { state: false, connect, models: false } });
         assert_eq!(compared(&[Capability::Connect], true), Ok(()));
         assert_eq!(
             compared(&[], true),

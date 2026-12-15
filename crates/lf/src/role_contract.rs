@@ -196,7 +196,26 @@ fn offers_agree(declaring: Declaring<'_>, exports: Option<&[String]>) -> Result<
             message: format!("{written} declares the capability connect, which listen-fire lends only to a module that fills a role."),
         });
     }
+    if declared.contains(&crate::capabilities::Capability::Models) {
+        if let Some(why) = models_not_lent(role) {
+            return Err(Refusal { code: "MODULE_CAPABILITY_NOT_LENT", message: format!("{written} declares the capability models, {why}.") });
+        }
+    }
     Ok(())
+}
+
+/// Why a module that fills `role` (none: an adapter or a plugin) is not lent the models role; None for the
+/// judge, the one role that asks it. The models role would ask itself. A limiter's calls hold the limiter's one
+/// place in line while the model call it asked waits to be counted by that same limiter.
+#[cfg(feature = "wasm")]
+fn models_not_lent(role: Option<Slot>) -> Option<&'static str> {
+    const ONLY_THE_JUDGE: &str = "which listen-fire lends only to a module that fills the judge role";
+    let Some(role) = role else { return Some(ONLY_THE_JUDGE) };
+    match role {
+        Slot::Judge => None,
+        Slot::Models => Some("which listen-fire does not lend to a module that fills the models role: it would ask itself"),
+        Slot::Limiter | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements => Some(ONLY_THE_JUDGE),
+    }
 }
 
 #[cfg(feature = "wasm")]
@@ -220,6 +239,26 @@ mod tests {
 
     const LIMITER: Agreeing<'static> = Agreeing { written: "limiter=@lf/postgres", name: "@lf/postgres", role: Some(Slot::Limiter) };
     const PLAIN: Agreeing<'static> = Agreeing { written: "@lf/postgres", name: "@lf/postgres", role: None };
+
+    /// Checked as a module is published, added and loaded: the models role is lent to a judge alone.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn only_a_judge_may_declare_the_capability_models() {
+        let declaring = |written, role| offers_agree(Declaring { written, role, declared: &[crate::capabilities::Capability::Models] }, None).map_err(|refusal| refusal.to_string());
+        assert_eq!(declaring("judge=@acme/asker", Some(Slot::Judge)), Ok(()));
+        assert_eq!(
+            declaring("models=@acme/asker", Some(Slot::Models)),
+            Err("models=@acme/asker declares the capability models, which listen-fire does not lend to a module that fills the models role: it would ask itself. (MODULE_CAPABILITY_NOT_LENT)".to_owned())
+        );
+        assert_eq!(
+            declaring("limiter=@acme/asker", Some(Slot::Limiter)),
+            Err("limiter=@acme/asker declares the capability models, which listen-fire lends only to a module that fills the judge role. (MODULE_CAPABILITY_NOT_LENT)".to_owned())
+        );
+        assert_eq!(
+            declaring("@acme/asker", None),
+            Err("@acme/asker declares the capability models, which listen-fire lends only to a module that fills the judge role. (MODULE_CAPABILITY_NOT_LENT)".to_owned())
+        );
+    }
 
     #[test]
     fn a_roles_export_is_named_for_the_role_and_the_interface_version() {
@@ -294,7 +333,7 @@ mod tests {
 
         let exports = module_component::exports_of(&bytes, None).unwrap();
         assert_eq!(offered(&exports), Offered::Role { slot: Slot::Limiter, export: "lf:module/limiter@0.1.0".into() });
-        assert_eq!(module_component::capabilities_of(&bytes, None).unwrap(), module_component::Capabilities { state: false, connect: true });
+        assert_eq!(module_component::capabilities_of(&bytes, None).unwrap(), module_component::Capabilities { state: false, connect: true, models: false });
         let written = module.written();
         assert_eq!(component_agrees(&bytes, Declaring { written: &written, role: module.role, declared: &module.capabilities }), Ok(()));
     }

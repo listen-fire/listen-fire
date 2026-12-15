@@ -1,0 +1,137 @@
+//! A module that fills the judge role and asks the host's models role (`lf:module/host-models`),
+//! built with module-kit (packages/module-kit/__test__/fixtures/models-echo/asking_component.ts). The
+//! host's side is a door each test serves itself: the module's instance hands each request over and
+//! waits, and never makes the call.
+
+mod listeners;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use listeners::on_listen_fires_runtime;
+use module_component::{
+    AskingModels, Capabilities, ComponentError, ComponentModule, Contract, Loading, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelsDoor, Reaches, capabilities_of,
+};
+
+const JUDGE: &str = "lf:module/judge@0.1.0";
+
+fn asker() -> Vec<u8> {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    let path = BUILT.get_or_init(|| {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/__test__/fixtures/models-echo/build.mjs");
+        let output = Command::new("node")
+            .arg(&script)
+            .arg("asking")
+            .output()
+            .unwrap_or_else(|e| panic!("running `node {}` (needs Node and `pnpm install`): {e}", script.display()));
+        assert!(output.status.success(), "`node {}` failed:\n{}", script.display(), String::from_utf8_lossy(&output.stderr));
+        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+    });
+    std::fs::read(path).unwrap()
+}
+
+fn judge(models: AskingModels) -> ComponentModule {
+    ComponentModule::load_bytes(&asker(), Loading { contract: Contract::Role { export: JUDGE.to_owned() }, models, ..Loading::new(Reaches::default()) }).unwrap()
+}
+
+/// A door that answers every ask after `delay` with a fixed answer and one cost line, and counts the asks.
+fn door_answering(delay: Duration) -> (AskingModels, std::rc::Rc<std::cell::Cell<usize>>) {
+    let (door, mut asks) = ModelsDoor::open();
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = asked.clone();
+    tokio::task::spawn_local(async move {
+        while let Some(ModelAsk { request, answer }) = asks.recv().await {
+            counted.set(counted.get() + 1);
+            assert!(request.starts_with(r#"{"label":"judge.ask""#), "{request}");
+            tokio::task::spawn_local(async move {
+                tokio::time::sleep(delay).await;
+                let _ = answer.send(Ok(r#"{"text":"answered","cost":[{"microdollars":5,"label":"fake/model"}]}"#.to_owned()));
+            });
+        }
+    });
+    (AskingModels::To(door), asked)
+}
+
+async fn ask(module: &ComponentModule, params: &str) -> String {
+    let envelope = format!(r#"{{"protocolVersion":"2","method":"probe.ask","params":{params},"settings":{{}}}}"#);
+    String::from_utf8(module.call_role(envelope.as_bytes()).await.unwrap()).unwrap()
+}
+
+#[test]
+fn a_judge_that_asks_the_models_role_imports_it() {
+    assert_eq!(capabilities_of(&asker(), None).unwrap(), Capabilities { state: false, connect: false, models: true });
+}
+
+#[test]
+fn an_ask_is_answered_by_the_hosts_door_and_its_cost_is_charged_once() {
+    on_listen_fires_runtime(async {
+        let (models, asked) = door_answering(Duration::ZERO);
+        let module = judge(models);
+        assert_eq!(ask(&module, "{}").await, r#"{"ok":true,"result":{"answers":[{"text":"answered"}],"cost":[{"microdollars":5,"label":"fake/model"}]}}"#);
+        assert_eq!(asked.get(), 1);
+    });
+}
+
+#[test]
+fn a_request_over_four_mebibytes_is_refused_before_it_reaches_the_host() {
+    on_listen_fires_runtime(async {
+        let (models, asked) = door_answering(Duration::ZERO);
+        let module = judge(models);
+        let answered = ask(&module, &format!(r#"{{"size":{}}}"#, 4 * 1024 * 1024)).await;
+        assert!(answered.contains(r#""refused":"a model request is at most 4194304 bytes; this one is 41943"#), "{}", &answered[..answered.len().min(300)]);
+        assert_eq!(asked.get(), 0);
+    });
+}
+
+#[test]
+fn a_fifth_call_in_flight_from_one_instance_is_refused() {
+    on_listen_fires_runtime(async {
+        let (models, asked) = door_answering(Duration::from_millis(300));
+        let module = judge(models);
+        let answered = ask(&module, r#"{"times":5}"#).await;
+        let answers = answered.split(r#""cost""#).next().unwrap();
+        assert_eq!(answers.matches(r#"{"text":"answered"}"#).count(), 4, "{answered}");
+        assert_eq!(answers.matches(r#"{"refused":"this module has 4 model calls in flight already, the most one module may at once"}"#).count(), 1, "{answered}");
+        assert_eq!(asked.get(), 4);
+        assert_eq!(ask(&module, r#"{"times":4}"#).await.matches(r#"{"text":"answered"}"#).count(), 4, "the places are free again once the calls end");
+    });
+}
+
+#[test]
+fn a_module_lent_no_model_calls_is_answered_why() {
+    on_listen_fires_runtime(async {
+        let module = judge(AskingModels::Refused("this host lends no model calls here".to_owned()));
+        assert_eq!(ask(&module, "{}").await, r#"{"ok":true,"result":{"answers":[{"refused":"this host lends no model calls here"}],"cost":[]}}"#);
+    });
+}
+
+#[test]
+fn an_adapter_is_never_lent_model_calls() {
+    let (door, _asks) = ModelsDoor::open();
+    let refused = ComponentModule::load_bytes(&asker(), Loading { models: AskingModels::To(door), ..Loading::new(Reaches::default()) }).err().unwrap();
+    assert_eq!(refused, ComponentError::Load(MODELS_ONLY_TO_A_ROLE.to_owned()));
+}
+
+/// The caller stops waiting: the instance still waits for the host's answer, as a call past its
+/// deadline runs to its end. Once the instance itself ends (here its task set is dropped, as a kept
+/// module's thread drops it), the host's side finds no one waiting.
+#[test]
+fn an_ask_is_waited_for_while_its_instance_lives_and_no_longer_once_it_ends() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let tasks = tokio::task::LocalSet::new();
+    let (door, mut asks) = ModelsDoor::open();
+    let asked = tasks.block_on(&runtime, async {
+        let module = judge(AskingModels::To(door));
+        let asking = tokio::task::spawn_local(async move { ask(&module, "{}").await });
+        let asked = tokio::time::timeout(Duration::from_secs(5), asks.recv()).await.unwrap().unwrap();
+        asking.abort();
+        let _ = asking.await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        asked
+    });
+    assert!(!asked.answer.is_closed(), "the instance still waits for the answer after its caller stopped");
+    drop(tasks);
+    assert!(asked.answer.is_closed(), "the instance is gone, and its wait with it");
+}

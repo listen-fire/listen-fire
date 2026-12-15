@@ -80,3 +80,8 @@ declare module 'lf:module/host@0.1.0' {
   export function log(level: 'debug' | 'info' | 'warn' | 'error', message: string): void;
   export function baseUrlOverride(): string | undefined;
 }
+
+declare module 'lf:module/host-models@0.1.0' {
+  /** One `HostModelRequest` as JSON; the `HostModelAnswer` as JSON. Throws the host's refusal or failure as text. */
+  export function call(request: string): Promise<string>;
+}

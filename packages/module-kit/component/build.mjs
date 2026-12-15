@@ -123,6 +123,10 @@ export function worldFor(capabilities) {
 
 const ROLE_WORLDS = { models: 'models-component', judge: 'judge-component' };
 
+/** The roles that may ask the models role, and the world each is built against when it declares `models`.
+ *  The models role itself may not: it would ask itself. */
+const ASKING_WORLDS = { judge: 'judge-component-models' };
+
 /** The world a module that fills `role` is built against. */
 export function roleWorldFor(role) {
   if (typeof role !== 'string') throw new Error(`lf.role must be the name of one role, for example "models"; it is ${JSON.stringify(role)}`);
@@ -133,11 +137,21 @@ export function roleWorldFor(role) {
 /** The world a module is built against: its role's when `lf.role` names one,
  *  else the one its `lf.capabilities` ask for. */
 export function worldOf({ role, capabilities }) {
-  if (role === undefined) return worldFor(capabilities);
-  if (capabilities !== undefined && !(Array.isArray(capabilities) && capabilities.length === 0)) {
-    throw new Error(`lf.role ${JSON.stringify(role)} and lf.capabilities cannot be declared together: a module that fills a role keeps no state`);
+  if (role === undefined) {
+    if (Array.isArray(capabilities) && capabilities.includes('models')) {
+      throw new Error('lf.capabilities names "models", which only a module that fills the judge role declares');
+    }
+    return worldFor(capabilities);
   }
-  return roleWorldFor(role);
+  const world = roleWorldFor(role);
+  if (capabilities === undefined || (Array.isArray(capabilities) && capabilities.length === 0)) return world;
+  if (Array.isArray(capabilities) && capabilities.length === 1 && capabilities[0] === 'models') {
+    if (!Object.hasOwn(ASKING_WORLDS, role)) {
+      throw new Error(`lf.role ${JSON.stringify(role)} cannot declare lf.capabilities ["models"]: only a module that fills the judge role asks the models role`);
+    }
+    return ASKING_WORLDS[role];
+  }
+  throw new Error(`lf.role ${JSON.stringify(role)} declares lf.capabilities ${JSON.stringify(capabilities)}: a module that fills a role declares at most ["models"], and keeps no state`);
 }
 
 /** Bundles `entry` and writes its component to `out`; the bytes' size. */

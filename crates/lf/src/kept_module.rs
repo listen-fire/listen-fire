@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{mpsc as waiting, Arc};
 
-use module_component::{ComponentError, ComponentModule, Connecting, Contract, Loading, Reaches};
+use module_component::{AskingModels, ComponentError, ComponentModule, Connecting, Contract, Loading, Reaches};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::core::{InstalledRole, Lends};
@@ -31,6 +31,9 @@ pub struct Keeping<'a> {
     pub cache_dir: Option<PathBuf>,
     /// The install's `base_url_override`: the module is lent its host besides the ones it declares.
     pub base_url_override: Option<String>,
+    /// What it is lent of the models role: a judge that declares `models` is handed a door the host serves
+    /// (crate::llm_calls::serve_module_asks); every other module is refused at load before it could ask.
+    pub asking_models: AskingModels,
 }
 
 /// Where one call's answer goes: to a caller waiting on its own thread, or to one awaiting it.
@@ -81,7 +84,7 @@ impl KeptModule {
     /// contract and imports what its manifest declares (crate::role_contract), or why not. The one compile
     /// serves both.
     pub fn start(keeping: Keeping<'_>) -> Result<Arc<KeptModule>, String> {
-        let Keeping { written, ready, contract, connecting, cache_dir, base_url_override } = keeping;
+        let Keeping { written, ready, contract, connecting, cache_dir, base_url_override, asking_models } = keeping;
         let crate::installed::Ready { checked, capabilities, reaches, .. } = ready;
         let label = format!("the {} module {written}", contract.slot.name());
         // Lent web requests to the hosts its package declares, and to the host the operator's override names.
@@ -93,6 +96,7 @@ impl KeptModule {
             cache_dir,
             contract: Contract::Role { export: contract.slot.export() },
             connecting,
+            models: asking_models,
         };
         let bytes = checked.bytes;
         let (jobs, queue) = mpsc::unbounded_channel();
@@ -242,6 +246,10 @@ pub struct Reaching<'a> {
     pub lends: Lends,
 }
 
+/// Why a role this release runs is lent no model calls: only a judge may ask the models role, and this
+/// release runs no installed judge; a module that declares `models` for another role is refused at load.
+pub const MODELS_NOT_LENT_YET: &str = "this listen-fire runs no installed module that may ask the models role";
+
 /// What a module is lent while it answers its manifest, before the command knows which of its
 /// settings give an address.
 pub const LENDS_NO_CONNECTIONS: &str = "this command lends no connections";
@@ -264,6 +272,7 @@ pub fn reach(role: &InstalledRole, reaching: Reaching<'_>) -> Result<SlotClient,
         connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
         base_url_override: settings.get(crate::externals::BASE_URL_OVERRIDE_FIELD).cloned(),
+        asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
     })?;
     SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, lends })
 }
@@ -313,6 +322,7 @@ mod tests {
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override: None,
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
         })
         .unwrap()
     }
@@ -619,6 +629,7 @@ mod tests {
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override: None,
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
         })
         .err()
         .expect("a file that imports what its manifest does not declare is refused");
@@ -700,6 +711,7 @@ data: {"type":"message_stop"}"#,
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override,
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@lf/anthropic").unwrap();
@@ -759,6 +771,90 @@ data: {"type":"message_stop"}"#,
         assert!(!refused.contains("test-key-not-real"), "{refused}");
     }
 
+    /// A judge's contract for a test: this release runs no installed judge yet.
+    static ASKING_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(30) };
+
+    /// The kit's fixture judge that asks the models role (packages/module-kit/__test__/fixtures/models-echo,
+    /// `node build.mjs asking`), kept and lent `asking`.
+    fn asking_judge(asking_models: AskingModels) -> SlotClient {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/__test__/fixtures/models-echo/asker.wasm");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node packages/module-kit/__test__/fixtures/models-echo/build.mjs asking): {e}", path.display()));
+        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let kept = KeptModule::start(Keeping {
+            written: "judge=@acme/asker",
+            ready,
+            contract: &ASKING_JUDGE,
+            connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
+            cache_dir: None,
+            base_url_override: None,
+            asking_models,
+        })
+        .unwrap();
+        let module = crate::module_name::ModuleName::parse("judge=@acme/asker").unwrap();
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &BTreeMap::new(), lends: Lends::Nothing }).unwrap()
+    }
+
+    /// The key the models role is given in these tests; never real.
+    const MODELS_KEY: &str = "sk-ant-test-not-real-0123456789";
+
+    #[cfg(feature = "anthropic")]
+    fn models_credentials(base_url: &str) -> crate::secrets::Credentials {
+        vec![crate::secrets::Credential {
+            name: "anthropic".into(),
+            external: "models=@builtin/anthropic".into(),
+            binding: crate::secrets::Binding::Legacy,
+            fields: [("api_key".to_string(), MODELS_KEY.to_string()), ("base_url".to_string(), base_url.to_string())].into_iter().collect(),
+            origin: crate::secrets::Origin::default(),
+        }]
+    }
+
+    /// A judge's model call goes through the host's models role (here the built in client, before a fake
+    /// Messages API on loopback): made on the thread that serves the door, its cost reported once on the
+    /// judge's own answer, and the models role's key in nothing the judge gets back, answer or refusal.
+    #[cfg(feature = "anthropic")]
+    #[test]
+    fn a_judge_asks_the_models_role_through_the_host_and_reports_its_cost_once_without_the_models_key() {
+        use crate::anthropic::tests::{Scripted, fake_anthropic, stream_of};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let leaked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {MODELS_KEY}"}}}}"#);
+            let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "the same company")], "end_turn", (1000, 500))), Scripted::Status(401, leaked)]).await;
+            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url))));
+            let thread = std::thread::current().id();
+            let answered = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
+            assert_eq!(std::thread::current().id(), thread);
+            // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
+            assert_eq!(answered, r#"{"answers":[{"text":"the same company"}],"cost":[{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]}"#);
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            let refused = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
+            eprintln!("refused by the vendor: {refused}");
+            assert!(refused.contains(r#""refused":"#), "{refused}");
+            let too_large = judge.call_async("probe.ask", crate::obj! { "size" => crate::json::Js::Num((4 * 1024 * 1024).into()) }).await.unwrap().to_json();
+            assert!(too_large.contains("a model request is at most 4194304 bytes"), "{}", &too_large[..too_large.len().min(300)]);
+            for got in [&answered, &refused, &too_large] {
+                assert!(!got.contains(MODELS_KEY) && !got.contains("sk-ant-test"), "the models role's key reached the judge: {}", &got[..got.len().min(300)]);
+            }
+        });
+    }
+
+    /// The models role is lent to the judge alone: a models module that declares it is refused as it is
+    /// loaded, before it could ask itself.
+    #[test]
+    fn a_models_module_that_declares_models_is_refused_as_it_is_loaded() {
+        let refused = KeptModule::start(Keeping {
+            written: "models=@lf/anthropic",
+            ready: crate::installed::Ready { capabilities: vec![crate::capabilities::Capability::Models], ..models_anthropic(&[]) },
+            contract: &crate::role_contract::MODELS,
+            connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
+            cache_dir: None,
+            base_url_override: None,
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
+        })
+        .err()
+        .unwrap();
+        assert_eq!(refused, "models=@lf/anthropic declares the capability models, which listen-fire does not lend to a module that fills the models role: it would ask itself. (MODULE_CAPABILITY_NOT_LENT)");
+    }
+
     #[test]
     fn a_file_that_does_not_compile_is_refused_at_start_by_the_modules_name_with_the_error_shown() {
         let refused = KeptModule::start(Keeping {
@@ -768,6 +864,7 @@ data: {"type":"message_stop"}"#,
             connecting: Connecting::Refused("none".to_owned()),
             cache_dir: None,
             base_url_override: None,
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
         })
         .err()
         .unwrap();

@@ -56,9 +56,11 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 
 pub use http::{HeaderName, HeaderValue};
 
+mod host_models;
 mod net;
 mod state;
 
+pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelsDoor};
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
     WRITE_BYTES, Within, shown,
@@ -176,6 +178,8 @@ pub struct Loading {
     /// What the module is lent of `lf:module/net`. No default: every loader
     /// says what it lends.
     pub connecting: Connecting,
+    /// What the module is lent of `lf:module/host-models`.
+    pub models: AskingModels,
 }
 
 impl Loading {
@@ -189,6 +193,7 @@ impl Loading {
             cache_dir: None,
             contract: Contract::Adapter,
             connecting: Connecting::Refused(LENDS_ONLY_TO_A_ROLE.to_owned()),
+            models: AskingModels::Refused(MODELS_ONLY_TO_A_ROLE.to_owned()),
         }
     }
 }
@@ -206,6 +211,7 @@ struct Loaded {
     capabilities: Capabilities,
     contract: Contract,
     connecting: Arc<Connecting>,
+    models: Arc<AskingModels>,
     tables: Mutex<Tables>,
 }
 
@@ -343,10 +349,14 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
+        }
+        match (&contract, &models) {
+            (Contract::Adapter, AskingModels::To(_)) => return Err(ComponentError::Load(MODELS_ONLY_TO_A_ROLE.to_owned())),
+            (Contract::Adapter, AskingModels::Refused(_)) | (Contract::Role { .. }, _) => {}
         }
         let engine = engine(cache_dir.as_deref())?;
         let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
@@ -373,6 +383,7 @@ impl ComponentModule {
             .map_err(|e| ComponentError::load("linking lf:module/host", e))?;
         state::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", state::CALL_SCOPE), e))?;
         net::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", net::NET), e))?;
+        host_models::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {HOST_MODELS}"), e))?;
         let loaded = Loaded {
             engine,
             linker,
@@ -384,6 +395,7 @@ impl ComponentModule {
             capabilities,
             contract,
             connecting: Arc::new(connecting),
+            models: Arc::new(models),
             tables: Mutex::default(),
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
@@ -409,6 +421,7 @@ impl ComponentModule {
             capabilities: loaded.capabilities,
             contract: loaded.contract.clone(),
             connecting: Arc::new(connecting),
+            models: loaded.models.clone(),
             tables: Mutex::default(),
         };
         Ok(Self { loaded: Rc::new(lent), driver: RefCell::new(None) })
@@ -706,6 +719,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         stopped: Arc::default(),
         handles: Arc::default(),
         net,
+        models: host_models::Asking::new(loaded.models.clone()),
     };
     let mut store = Store::new(&loaded.engine, guest);
     // Every tick a running guest yields to the runtime, so a module that
@@ -762,6 +776,8 @@ struct Guest {
     handles: Arc<state::Handles>,
     /// The instance's lent connections.
     net: Arc<net::Table>,
+    /// The instance's lent model calls.
+    models: host_models::Asking,
 }
 
 impl WasiView for Guest {
