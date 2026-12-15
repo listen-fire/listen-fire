@@ -224,7 +224,7 @@ export async function callModel(request: ModelsCallRequestShape, settings: Recor
 function apiKeyOf(settings: Record<string, unknown>): string {
   const key = settings.api_key;
   if (typeof key !== 'string' || key === '') {
-    throw new SlotRefusal('bad_settings', 'a model call needs the api_key setting, a Gemini API key: the Google Cloud mode (a service account) comes in a later release, and an API key is needed today');
+    throw new SlotRefusal('bad_setting', 'a model call needs the api_key setting, a Gemini API key: the Google Cloud mode (a service account) comes in a later release, and an API key is needed today');
   }
   return key;
 }

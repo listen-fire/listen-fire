@@ -143,7 +143,7 @@ export async function callModel(request: ModelsCallRequestShape, apiKey: string,
 
 function apiKeyOf(settings: Record<string, unknown>): string {
   const key = settings.api_key;
-  if (typeof key !== 'string' || key === '') throw new SlotRefusal('bad_settings', 'a model call needs the api_key setting: the Anthropic API key');
+  if (typeof key !== 'string' || key === '') throw new SlotRefusal('bad_setting', 'a model call needs the api_key setting: the Anthropic API key');
   return key;
 }
 

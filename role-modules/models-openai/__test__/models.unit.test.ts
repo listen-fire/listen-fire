@@ -113,7 +113,7 @@ describe('the install\'s settings', () => {
 
   test('a call with no key is refused before any request', async () => {
     const api = await fake([ok()]);
-    expect(await ask(reachingTo(api.url), 'models.call', call, {})).toMatchObject({ ok: false, error: { code: 'bad_settings' } });
+    expect(await ask(reachingTo(api.url), 'models.call', call, {})).toMatchObject({ ok: false, error: { code: 'bad_setting' } });
     expect(api.seen.length).toBe(0);
   });
 

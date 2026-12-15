@@ -144,7 +144,7 @@ test('a schema is asked for in words and the reply read as JSON', async () => {
 
 test('a call with no key is refused before any request', async () => {
   const api = await fake([{ stream: streamOf([['text', 'ok']], 'end_turn', { input: 1, output: 1 }) }]);
-  expect(await ask(reachingTo(api.url), 'models.call', call, {})).toMatchObject({ ok: false, error: { code: 'bad_settings' } });
+  expect(await ask(reachingTo(api.url), 'models.call', call, {})).toMatchObject({ ok: false, error: { code: 'bad_setting' } });
   expect(api.seen.length).toBe(0);
 });
 

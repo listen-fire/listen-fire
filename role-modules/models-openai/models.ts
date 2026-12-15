@@ -232,7 +232,7 @@ export async function callModel(request: ModelsCallRequestShape, settings: Recor
 
 function apiKeyOf(settings: Record<string, unknown>): string {
   const key = settings.api_key;
-  if (typeof key !== 'string' || key === '') throw new SlotRefusal('bad_settings', 'a model call needs the api_key setting: the OpenAI API key');
+  if (typeof key !== 'string' || key === '') throw new SlotRefusal('bad_setting', 'a model call needs the api_key setting: the OpenAI API key');
   return key;
 }
 

@@ -125,7 +125,7 @@ describe('the install\'s settings', () => {
     const api = await fake([ok()]);
     for (const settings of [{}, { api_key: '' }, { google_project: 'a-project', google_client_email: 'robot@example.com', google_private_key: 'pk' }]) {
       const body = await ask(reachingTo(api.url), 'models.call', call, settings);
-      expect(body).toMatchObject({ ok: false, error: { code: 'bad_settings' } });
+      expect(body).toMatchObject({ ok: false, error: { code: 'bad_setting' } });
       expect(JSON.stringify(body)).toContain('Google Cloud mode');
       expect(JSON.stringify(body)).toContain('later release');
       expect(JSON.stringify(body)).toContain('an API key is needed today');
