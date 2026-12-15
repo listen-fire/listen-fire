@@ -49,13 +49,31 @@ pub(crate) async fn answer(answering: Answering<'_>) -> Result<Js, Refusal> {
         let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments: &judgments, judge: kept, opening: crate::llm_calls::Opening::default(), judging: judge.call_async_coded(method, params) }).await;
         let as_lines = |lines: &mut dyn Iterator<Item = &(String, i64)>| -> Vec<Js> { lines.map(|(label, micro)| Js::from(crate::obj! { "microdollars" => Js::Num((*micro).into()), "label" => Js::str(label) })).collect() };
         // The caller is charged only through an answer's cost: with no answer, the asked calls' cost is said here or nowhere.
+        let lines = || Js::Arr(as_lines(&mut asked.lines.iter())).to_json();
+        // The judge answered: the judgment waited for every call it asked for to end first.
         let unclaimed = |what: &str| {
             if !asked.lines.is_empty() {
-                let lines = Js::Arr(as_lines(&mut asked.lines.iter())).to_json();
-                warn(format!("listen-fire: warning: {} answered {method} {what} after the model calls it asked for ended; no run takes their cost: {lines}", judge.label));
+                warn(format!("listen-fire: warning: {} answered {method} {what} after the model calls it asked for ended; no run takes their cost: {}", judge.label, lines()));
             }
         };
-        let answered = answered.map_err(refusal).inspect_err(|_| unclaimed("with an error"))?;
+        let answered = match answered {
+            Ok(answered) => answered,
+            // The host stopped waiting: only the calls that ended by then are counted, and any still running were left to end.
+            Err(error) if error.host_gave_up() => {
+                if !asked.lines.is_empty() {
+                    warn(format!(
+                        "listen-fire: warning: listen-fire stopped waiting for {} to answer {method}; no run takes the cost of the model calls it asked for that ended before then: {}. A call it asked for that was still running was left to end, and a warning of its own says its cost when it ends",
+                        judge.label,
+                        lines()
+                    ));
+                }
+                return Err(refusal(error));
+            }
+            Err(error) => {
+                unclaimed("with an error");
+                return Err(refusal(error));
+            }
+        };
         let Js::Obj(mut answer) = answered else {
             unclaimed("with no object");
             return Err(Refusal { code: "module_error".into(), message: format!("{}: {method} answered no object", judge.label), data: None });

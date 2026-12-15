@@ -442,6 +442,19 @@ fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js,
 mod tests {
     use super::*;
 
+    /// The cost limit where a module's answer reports what it spent: a line past the most one may be,
+    /// negative, unlabelled or not a number is dropped; the others are spent.
+    #[test]
+    fn an_answers_cost_line_past_the_limit_is_dropped() {
+        let envelope = Js::parse(
+            br#"{"ok":true,"cost":[{"label":"ocr","microdollars":5},{"label":"ocr","microdollars":1e30},{"label":"ocr","microdollars":-5},{"microdollars":5},{"label":"ocr","microdollars":"5"},{"label":"vision","microdollars":1000000000000}]}"#,
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let ((), spent) = runtime.block_on(spending(async { record_cost(&envelope) }));
+        assert_eq!(spent, vec![("ocr".to_owned(), 5.0), ("vision".to_owned(), 1e12)]);
+    }
+
     /// module-wire carries its own copy of the parser's key order (it does
     /// not depend on the parser, so it releases on its own); the two must
     /// agree on every key.

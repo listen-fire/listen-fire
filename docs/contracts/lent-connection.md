@@ -127,7 +127,7 @@ A function answers its error as text. A host, a server name or an error text tha
 
 listen-fire closes a connection in these cases, and a read or a write waiting on it answers the text above.
 
-- **A call passes its time limit.** A call of a role module has 30 seconds (the limiter role). When it passes them, listen-fire closes every connection of that instance, not only the one the call used, because a kept connection belongs to no call. A module that wants a connection again opens a new one.
+- **A call passes its time limit.** A call of a role module has 30 seconds (the limiter role). When it passes them, the instance takes no new call. Once no other call on it is still running, the instance ends, and listen-fire closes every connection of it, not only the one the call used, because a kept connection belongs to no call. The next call starts a fresh instance, which opens a new connection when it wants one.
 - **The instance ends.** A trap, a spin that the time limit stops, or the module being unloaded closes every connection of the instance. After a trap or a spin, the next call starts a fresh instance.
 - **The module lets a connection go.** The host closes the socket when the module drops its end.
 - **The module is unloaded.** That happens when the process replaces the limiter, and when a command that started the module ends (`listen-fire connect` opens it once and drops it).

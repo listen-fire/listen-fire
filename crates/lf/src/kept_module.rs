@@ -1555,8 +1555,10 @@ data: {"type":"message_stop"}"#.to_owned(),
     #[test]
     fn a_late_ask_from_a_retired_copy_takes_no_place_among_the_asked_calls_in_flight() {
         use std::sync::atomic::Ordering::SeqCst;
-        // The late ask comes half a second after its judgment ended; the next run's ask a second after that. Had
-        // the late ask kept the one place, the next run's ask would wait out its fifteen seconds for it.
+        // The late ask comes half a second after its judgment ended; the next run's ask about a second after
+        // that, then its three second call: about 4.5 s from the next judgment's start. Had the late ask
+        // kept the one place, held by its own three second call, the next run's ask would wait for it, and
+        // the next judgment would take about 6.2 s. The fresh copy is warmed first, so its start is not timed.
         let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(3_000));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
@@ -1567,12 +1569,13 @@ data: {"type":"message_stop"}"#.to_owned(),
             let (first_late, second_late) = (Rc::new(crate::llm_calls::LateCharges::default()), Rc::new(crate::llm_calls::LateCharges::default()));
             let first = judged_for(&late, &served, "run-1", &first_late).await;
             assert!(first.contains("did not answer within 1s"), "{first}");
+            warmed(&later).await;
             let started = Instant::now();
             let second = judged_for(&later, &served, "run-2", &second_late).await;
             let took = started.elapsed();
             eprintln!("the next run's judgment took {took:?}: {second}");
             assert_eq!(second, ANSWERED_ONE_CALL);
-            assert!(took < Duration::from_secs(10), "the next run's ask had the one place when it asked: {took:?}");
+            assert!(took < Duration::from_millis(5_300), "the next run's ask had the one place when it asked: {took:?}");
             tokio::time::sleep(Duration::from_millis(1_500)).await;
         });
         assert_eq!(asked.load(SeqCst), 1, "the late ask was never made");
@@ -1594,10 +1597,9 @@ data: {"type":"message_stop"}"#.to_owned(),
             for run in ["run-2", "run-3", "run-4"] {
                 assert_eq!(judged_for(&once, &served, run, &charged).await, ANSWERED_ONE_CALL, "{run}");
             }
-            let instances = late.kept_module().unwrap().instances().await;
-            assert_eq!(instances.made, 2, "one fresh instance, kept for the three: {instances:?}");
             // E17 R4: the retired copy, whose code would still wait on its model call, was stopped.
-            assert_eq!(instances.alive, 1, "only the fresh copy is alive: {instances:?}");
+            let (instances, _) = alive_down_to(&late, 1, Instant::now()).await;
+            assert_eq!(instances, module_component::InstanceCount { made: 2, alive: 1 }, "one fresh instance, kept for the three, and only it alive");
         });
     }
 
@@ -1750,6 +1752,33 @@ data: {"type":"message_stop"}"#.to_owned(),
         });
         let warned = warned.borrow();
         assert_eq!(*warned, [r#"listen-fire: warning: the judge module judge=@acme/asker answered judge.arbitrate with an error after the model calls it asked for ended; no run takes their cost: [{"microdollars":104,"label":"model:claude-sonnet-5"}]"#]);
+    }
+
+    /// When the host stops waiting for the judge, the bridge's line says so, never that the judge answered: the
+    /// calls that ended before then are counted, and one still running is left to end.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn the_judge_bridge_says_the_host_stopped_waiting_when_it_did() {
+        use std::cell::RefCell;
+        let (url, _, _) = gauged_messages_api(|_| Duration::from_millis(300));
+        let warned: Rc<RefCell<Vec<String>>> = Rc::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "fire-and-refuse"), ("wait", "3000"), ("code", "module_error")])
+                .answering_within(Duration::from_secs(1));
+            let seen = warned.clone();
+            let warn = move |line: String| seen.borrow_mut().push(line);
+            let params = crate::json::Js::Obj(crate::json::Obj::new());
+            crate::llm_calls::serve_these_asks(served.clone());
+            let refused = crate::contract_judge::answer(crate::contract_judge::Answering { judge: &judge, method: "judge.arbitrate", params, warn: &warn }).await.unwrap_err();
+            assert!(refused.message.contains("did not answer within 1s"), "{}", refused.message);
+        });
+        let warned = warned.borrow();
+        assert_eq!(
+            *warned,
+            [r#"listen-fire: warning: listen-fire stopped waiting for the judge module judge=@acme/asker to answer judge.arbitrate; no run takes the cost of the model calls it asked for that ended before then: [{"microdollars":104,"label":"model:claude-sonnet-5"}]. A call it asked for that was still running was left to end, and a warning of its own says its cost when it ends"#]
+        );
     }
 
     /// A judge's contract whose call deadline is far longer than any wait of these tests.

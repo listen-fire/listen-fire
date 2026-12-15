@@ -41,13 +41,14 @@ use crate::protocol::PROTOCOL_VERSION;
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a call failed: the module's own `{ code, message, data? }`, or the host's own fault. Which of
-/// the two is `decided`, set where the failure happens, never read from the code.
+/// the two is `decided`, set where the failure happens, never read from the code. It is private, so
+/// only this module's constructors make one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotError {
     pub code: String,
     pub message: String,
     pub data: Option<Js>,
-    pub decided: Decided,
+    decided: Decided,
 }
 
 /// Who decided a call failed. A module's answer can only ever be `ByTheModule`: whether the host gave
@@ -118,6 +119,11 @@ impl SlotError {
             Decided::Unreached | Decided::HostGaveUp => true,
             Decided::ByTheModule | Decided::HostRefused => false,
         }
+    }
+
+    /// Who decided the call failed.
+    pub fn decided(&self) -> Decided {
+        self.decided
     }
 
     /// The host stopped waiting for the call's answer.

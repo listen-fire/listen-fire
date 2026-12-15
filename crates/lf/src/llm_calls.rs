@@ -690,6 +690,14 @@ pub fn still_running_at_exit() -> Vec<String> {
         .collect()
 }
 
+/// `still_running_at_exit`, written to stderr.
+#[cfg(feature = "wasm")]
+pub fn warn_of_calls_still_running() {
+    for line in still_running_at_exit() {
+        eprintln!("{line}");
+    }
+}
+
 /// A model call an installed module asked for, ended after the judgment that asked it was answered,
 /// when its run could no longer be charged.
 pub struct Unanswered<'a> {

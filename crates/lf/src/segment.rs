@@ -470,13 +470,17 @@ impl<'s> SegmentHost<'s> {
 
     /// Charge a priced call's cost lines to the segment's account.
     fn charge(&self, cost: Option<&Js>) {
-        let mut spent = self.spent.borrow_mut();
-        for line in cost.and_then(Js::as_array).into_iter().flatten() {
-            if let (Some(source), Some(Js::Num(microdollars))) = (line.get("source").and_then(Js::as_str), line.get("microdollars")) {
-                // A malformed line charges nothing, as an adapter's are dropped (crate::protocol).
-                if let Some(Ok(microdollars)) = microdollars.as_f64().map(crate::remote_slots::cost_line_microdollars) {
-                    *spent.entry(source.to_string()).or_insert(0.0) += microdollars;
-                }
+        add_cost(&mut self.spent.borrow_mut(), cost);
+    }
+}
+
+/// `cost`'s lines added to `spent`, by source.
+fn add_cost(spent: &mut BTreeMap<String, f64>, cost: Option<&Js>) {
+    for line in cost.and_then(Js::as_array).into_iter().flatten() {
+        if let (Some(source), Some(Js::Num(microdollars))) = (line.get("source").and_then(Js::as_str), line.get("microdollars")) {
+            // A malformed line charges nothing, as an adapter's are dropped (crate::protocol).
+            if let Some(Ok(microdollars)) = microdollars.as_f64().map(crate::remote_slots::cost_line_microdollars) {
+                *spent.entry(source.to_string()).or_insert(0.0) += microdollars;
             }
         }
     }
@@ -1623,28 +1627,26 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     // What the answer's `cost` says it spent rides the engine's own cost
     // lines; on a failure there are none to ride, so it goes to the run's
     // account directly.
-    let mut lines = cost_lines(&spent);
+    let failed = |why: String| -> Result<Answer, Fault> {
+        charge_run(host, &spent).map_err(Fault)?;
+        Ok(Err(failure(why)))
+    };
     let answer = match answer {
         Ok(answer) => answer,
-        Err(unanswered) => {
-            charge_run(host, &spent).map_err(Fault)?;
-            return Ok(Err(failure(String::from(unanswered))));
-        }
+        Err(unanswered) => return failed(String::from(unanswered)),
     };
     let Js::Obj(answered) = &answer else {
-        return Ok(Err(failure(format!("plugin \"{plugin}\": invokePlugin answered something other than an object"))));
+        return failed(format!("plugin \"{plugin}\": invokePlugin answered something other than an object"));
+    };
+    let lines = match plugin_cost(&plugin, answered, &spent) {
+        Ok(lines) => lines,
+        Err(why) => return failed(why),
     };
     let mut out = Obj::new();
     for key in ["text", "data", "records", "outcome", "warnings"] {
         if let Some(value) = answered.get(key) {
             out.insert(key.into(), value.clone());
         }
-    }
-    if let Some(Js::Num(microdollars)) = answered.get("costMicrodollars") {
-        if let Err(why) = microdollars.as_f64().ok_or("a malformed cost: a line whose microdollars are not a number").and_then(crate::remote_slots::cost_line_microdollars) {
-            return Ok(Err(failure(format!("plugin \"{plugin}\": invokePlugin answered {why}"))));
-        }
-        lines.insert(0, Js::Obj(obj! { "source" => Js::Str(format!("plugin:{plugin}")), "microdollars" => Js::Num(microdollars.clone()) }));
     }
     if !lines.is_empty() {
         out.insert("cost".into(), Js::Arr(lines));
@@ -1672,6 +1674,22 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         Err(message) => return Ok(Err(failure(format!("plugin \"{plugin}\": {message}")))),
     }
     Ok(Ok(Some(host.wire.borrow().write(&value))))
+}
+
+/// The cost lines a plugin's answer rides: its own `costMicrodollars` under `plugin:<name>`, then what its
+/// module's answers said they spent. A malformed `costMicrodollars` is why the call fails instead; the
+/// caller then charges that spending to the run directly, as it does for any failed call.
+fn plugin_cost(plugin: &str, answered: &Obj, spent: &[(String, f64)]) -> Result<Vec<Js>, String> {
+    let mut lines = cost_lines(spent);
+    if let Some(Js::Num(microdollars)) = answered.get("costMicrodollars") {
+        microdollars
+            .as_f64()
+            .ok_or("a malformed cost: a line whose microdollars are not a number")
+            .and_then(crate::remote_slots::cost_line_microdollars)
+            .map_err(|why| format!("plugin \"{plugin}\": invokePlugin answered {why}"))?;
+        lines.insert(0, Js::Obj(obj! { "source" => Js::Str(format!("plugin:{plugin}")), "microdollars" => Js::Num(microdollars.clone()) }));
+    }
+    Ok(lines)
 }
 
 /// The files a plugin made (`files`, by the `data` field each becomes),
@@ -1987,6 +2005,35 @@ mod tests {
         let chain: Vec<String> = (0..14).map(|i| format!("f{i}")).collect();
         let chain: Vec<&str> = chain.iter().map(String::as_str).collect();
         assert_eq!(describe_chain(&chain), "f0 → f1 → f2 → f3 → … 4 more … → f8 → f9 → f10 → f11 → f12 → f13");
+    }
+
+    /// A plugin's own cost rides its answer under `plugin:<name>`, before its module's spending; one that is
+    /// malformed or past the most one cost line may be fails the call, and the spending its module's
+    /// answers reported is what the run is charged then (`charge_run`).
+    #[test]
+    fn a_plugins_cost_rides_its_answer_and_a_malformed_one_fails_the_call() {
+        let spent = vec![("ocr".to_owned(), 7.0)];
+        let answered = |cost: Js| obj! { "text" => Js::str("t"), "costMicrodollars" => cost };
+        let lines = plugin_cost("p", &answered(Js::Num(serde_json::Number::from(5))), &spent).unwrap();
+        assert_eq!(Js::Arr(lines).to_json(), r#"[{"source":"plugin:p","microdollars":5},{"source":"adapter:ocr","microdollars":7.0}]"#);
+        for (cost, why) in [
+            (1e30, "a malformed cost: a line of more than 1000000000000 microdollars, the most one cost line may be"),
+            (-5.0, "a malformed cost: a line of negative microdollars"),
+        ] {
+            let malformed = plugin_cost("p", &answered(Js::Num(serde_json::Number::from_f64(cost).unwrap())), &spent).unwrap_err();
+            assert_eq!(malformed, format!("plugin \"p\": invokePlugin answered {why}"));
+        }
+        assert_eq!(cost_lines(&spent).len(), 1, "the spending charged on that failure");
+    }
+
+    /// The cost limit where a segment charges a cost line: a line past the most one may be, negative, or not
+    /// a number charges nothing; the others are added by source.
+    #[test]
+    fn a_cost_line_past_the_limit_is_charged_nothing() {
+        let cost = Js::parse(br#"[{"source":"plugin:p","microdollars":5},{"source":"plugin:p","microdollars":1e30},{"source":"plugin:p","microdollars":-5},{"source":"plugin:q","microdollars":"5"},{"source":"model:m","microdollars":1000000000000}]"#).unwrap();
+        let mut spent = BTreeMap::new();
+        add_cost(&mut spent, Some(&cost));
+        assert_eq!(spent, BTreeMap::from([("model:m".to_owned(), 1e12), ("plugin:p".to_owned(), 5.0)]));
     }
 
     #[test]
