@@ -227,7 +227,8 @@ for (const conformance of [...commonSlotCases('judge', JUDGE_METHODS), ...judgeS
 // The attack's probe (E11 finding 1) through `run --event`: a judge that asks the models role one call
 // after another and reports no cost of its own. Under a cap that three calls exceed, listen-fire checks
 // the run's budget before each asked call and charges each to the run: the calls stop at the cap, the
-// run's cost is what they spent, and the run ends as a run over its cap ends.
+// run's cost is what they spent, and the run ends as any run over an lf.yaml cap ends: parked, to be
+// resumed (models.test.ts, "maxRunCostUsd pauses a run at its cap").
 test('a judge that asks in a loop is stopped at the run cost cap, and the run is charged what its calls spent', async () => {
   const fake = await fakeMessagesApi();
   const at = await judgedProject([roleModule('models-anthropic', { api_key: KEY, base_url_override: fake.url })], askingJudge('loop'));
@@ -235,12 +236,12 @@ test('a judge that asks in a loop is stopped at the run cost cap, and the run is
   writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\nmaxRunCostUsd: 0.02\n`);
   const run = await at.run('run', '--event', 'events/company_created.json');
   assert.equal(fake.received.length, 3, `the fourth ask was refused before it was sent\n${run.out}`);
-  assert.match(run.out, /Run cost cap reached: this run has spent \$0\.02 on model calls and paid services, and lf\.yaml's maxRunCostUsd is \$0\.02/);
+  assert.match(run.out, /^run \S+ add:add parked/m);
   const db = new DatabaseSync(join(at.dir, '.lf', 'state.db'));
   try {
     const runs = z.array(z.object({ status: z.string(), spent: z.number() })).parse(db.prepare('select status, spent_microdollars as spent from run').all());
     console.log(`the run: ${JSON.stringify(runs)}`);
-    assert.deepEqual(runs, [{ status: 'failed', spent: 3 * ONE_JUDGE_CALL }]);
+    assert.deepEqual(runs, [{ status: 'parked', spent: 3 * ONE_JUDGE_CALL }]);
   } finally {
     db.close();
   }
