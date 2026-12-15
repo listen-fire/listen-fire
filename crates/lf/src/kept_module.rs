@@ -4,13 +4,13 @@
 //! module lives on a thread of its own, with its own single thread runtime: every call is a job on
 //! its queue, and every job is answered, whatever happens to the instance.
 //!
-//! The module runtime (module_component) keeps one instance for every call: a trap or a spin fails
-//! the calls in flight on it and the next call starts a fresh instance; a call past its deadline is
-//! answered `TimedOut` and the instance carries on.
+//! The module runtime (module_component) keeps one instance for every call: a trap, or a call past its
+//! deadline, stops the instance and fails the calls in flight on it, and the next call starts a fresh
+//! instance.
 //!
 //! A judge's copy whose judgment the host gave up on (its deadline, or a cancelled run) is retired
-//! (`retire`): its door to the models role is closed, and the next call starts a fresh instance with a
-//! door of its own. An answer or an error of the judge's own keeps the copy.
+//! (`retire`): its door to the models role is closed, its instance is stopped, and the next call starts a
+//! fresh instance with a door of its own. An answer or an error of the judge's own keeps the copy.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -185,8 +185,8 @@ impl KeptModule {
 
     /// Retires the copy loaded now: its door is closed, so an ask it sends from now on is answered
     /// `RETIRED` and never reaches the host, and the next call starts a fresh instance of the same
-    /// compiled component with a door of its own. The retired instance goes once the calls already sent
-    /// to it have ended, each by its deadline at the latest.
+    /// compiled component with a door of its own. The retired instance is stopped as the keeping thread
+    /// takes the retirement: its running code is interrupted, and the calls still on it fail.
     pub fn retire(&self) {
         let mut lent = self.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let fresh = match &*lent {
@@ -295,6 +295,8 @@ fn keep(kept: Kept) {
                 Work::Restart { models } => {
                     // Refused only for an adapter, which no kept module is: the copy is then kept as it is.
                     if let Ok(restarted) = module.restarting(models) {
+                        // The host stopped waiting for the retired copy, so nothing of it runs on beside the fresh one.
+                        module.stop();
                         module = Rc::new(restarted);
                     }
                     continue;
@@ -1594,6 +1596,8 @@ data: {"type":"message_stop"}"#.to_owned(),
             }
             let instances = late.kept_module().unwrap().instances().await;
             assert_eq!(instances.made, 2, "one fresh instance, kept for the three: {instances:?}");
+            // E17 R4: the retired copy, whose code would still wait on its model call, was stopped.
+            assert_eq!(instances.alive, 1, "only the fresh copy is alive: {instances:?}");
         });
     }
 
@@ -1748,20 +1752,21 @@ data: {"type":"message_stop"}"#.to_owned(),
         assert_eq!(*warned, [r#"listen-fire: warning: the judge module judge=@acme/asker answered judge.arbitrate with an error after the model calls it asked for ended; no run takes their cost: [{"microdollars":104,"label":"model:claude-sonnet-5"}]"#]);
     }
 
-    /// A judge's contract whose call deadline is short enough for a test to wait it out.
-    static SHORT_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(1) };
+    /// A judge's contract whose call deadline is far longer than any wait of these tests.
+    static LONG_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(60) };
 
-    /// How long a retired copy lives: until its call's deadline (here one second), whether its code spins
-    /// without ever waiting on the host or waits for a minute. Meanwhile the next judgment is answered by
-    /// the fresh instance; after it, one instance runs, and the thread that keeps them answers at once.
+    /// E17 R4: a retired copy is stopped as it is retired, long before its call's deadline (here a minute),
+    /// whether its code spins without ever waiting on the host or waits for a minute. The next judgment is
+    /// answered by the fresh instance; after it, one instance runs, and the thread that keeps them answers
+    /// at once.
     #[test]
-    fn a_retired_copy_ends_by_its_calls_deadline_whether_it_spins_or_waits() {
+    fn a_retired_copy_is_stopped_at_once_whether_it_spins_or_waits() {
         for (mode, wait) in [("spin", "0"), ("late", "60000")] {
             let (url, _, _) = gauged_messages_api(|_| Duration::ZERO);
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             tokio::task::LocalSet::new().block_on(&runtime, async {
                 let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
-                let stuck = asking_judge_under(&SHORT_JUDGE, AskingModels::To(served.door.clone()), &[("mode", mode), ("wait", wait)]).answering_within(Duration::from_millis(300));
+                let stuck = asking_judge_under(&LONG_JUDGE, AskingModels::To(served.door.clone()), &[("mode", mode), ("wait", wait)]).answering_within(Duration::from_millis(300));
                 warmed(&stuck).await;
                 let once = same_module(&stuck, &[("mode", "once")], Duration::from_secs(10));
                 let charged = Rc::new(crate::llm_calls::LateCharges::default());
@@ -1774,8 +1779,8 @@ data: {"type":"message_stop"}"#.to_owned(),
                 eprintln!("{mode}: the next judgment answered {answered_at:?} after the first began; the retired copy ended by {ended_at:?}: {count:?}; {second}");
                 assert_eq!(second, ANSWERED_ONE_CALL, "{mode}");
                 assert_eq!(count, module_component::InstanceCount { made: 2, alive: 1 }, "{mode}");
-                // Its code would spin for ever, or wait a minute: ending within seconds is its call's deadline.
-                assert!(ended_at < Duration::from_secs(8), "{mode}: ended by its call's deadline: {ended_at:?}");
+                // Its code would spin for ever, or wait a minute, and its call's deadline is a minute away.
+                assert!(ended_at < Duration::from_secs(3), "{mode}: stopped as it was retired: {ended_at:?}");
                 let quick = Instant::now();
                 assert_eq!(judged_for(&once, &served, "run-3", &charged).await, ANSWERED_ONE_CALL, "{mode}");
                 assert!(quick.elapsed() < Duration::from_secs(2), "{mode}: the keeping thread is free: {:?}", quick.elapsed());

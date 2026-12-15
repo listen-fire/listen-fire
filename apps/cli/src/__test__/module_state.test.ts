@@ -344,9 +344,10 @@ test('a call past its time limit fails as timed out', async () => {
   assert.match(late.run.error ?? late.out, /did not answer "createRecord" within 1s/);
 });
 
-// The write is made by the module after the host closed the call's handle, in a process that
-// stays up: a polled listen fires the function inside `serve`, which has state lent with write.
-test('a write started after the call has ended is refused, and nothing is kept', async () => {
+// The write would be made 1.5 s into a call whose limit is 1 s, in a process that stays up: a polled
+// listen fires the function inside `serve`, which has state lent with write. The module's copy is
+// stopped at the limit (E17), so the write never starts.
+test('a call past its time limit is stopped then: its late write never runs, and nothing is kept', async () => {
   const project = await setUp({ callTimeoutSeconds: 1 });
   writeFileSync(
     join(project.dir, 'movements', 'late_polled.mvt'),
@@ -365,9 +366,11 @@ listen to far-[:Notes]-> fire late_polled
   );
   const serving = await served(project.dir, [], project.env);
   try {
-    const line = await serving.waitFor(/keeper late write=/, 30_000);
-    assert.ok(line.includes('late write=this call has ended'), line);
-    // The process that logged it is the one that outlived the call: it still answers.
+    await serving.waitFor(/late_polled failed/, 30_000);
+    // The write was due half a second after the run failed.
+    await new Promise((waited) => setTimeout(waited, 2_500));
+    assert.ok(!serving.lines.some((line) => line.includes('keeper late write=')), serving.lines.join('\n'));
+    // The process that stopped the module's code still answers.
     const answer = await fetch(`http://127.0.0.1:${serving.port}/hooks/keeper/k1`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10_000) });
     await answer.text();
     const listed: unknown = JSON.parse(inProject(project, 'runs', '--json').out);

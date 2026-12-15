@@ -463,21 +463,41 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
     let Some((provider, subscription_id)) = hook_target(session, &external, install.as_deref()) else {
         return Ok(Response::json(404, &Js::Obj(obj! { "error" => Js::str("unknown_provider") })));
     };
-    let delivery = Delivery {
-        provider: &provider,
-        subscription_id: &subscription_id,
-        raw_body: &request.body,
-        headers: &request.headers,
-        method: "POST",
-        path: &request.path,
-        query: &request.query,
-        source: DeliverySource::Hook,
-    };
     if listening.doors_only {
+        let delivery = Delivery {
+            provider: &provider,
+            subscription_id: &subscription_id,
+            raw_body: &request.body,
+            headers: &request.headers,
+            method: "POST",
+            path: &request.path,
+            query: &request.query,
+            source: DeliverySource::Hook,
+        };
         return Ok(hook_queued(session, delivery, &notify).await);
     }
-    let (answer, fired) = deliver_inline(session, delivery, &notify).await;
-    log_runs(&fired.outcomes);
+    // In a task of its own: a sender that stops waiting drops the request's future, and a run dropped
+    // with it would neither end nor keep its lease, while its arrival stays marked as run.
+    let running = {
+        let (session, poke) = (listening.session.clone(), listening.poke.clone());
+        tokio::task::spawn_local(async move {
+            let notify = || poke.notify_one();
+            let delivery = Delivery {
+                provider: &provider,
+                subscription_id: &subscription_id,
+                raw_body: &request.body,
+                headers: &request.headers,
+                method: "POST",
+                path: &request.path,
+                query: &request.query,
+                source: DeliverySource::Hook,
+            };
+            let (answer, fired) = deliver_inline(&session, delivery, &notify).await;
+            log_runs(&fired.outcomes);
+            (answer, fired)
+        })
+    };
+    let (answer, fired) = running.await.map_err(|e| format!("the delivery's runs stopped: {e}"))?;
     if answer.status != 200 {
         return Ok(send(answer, notify));
     }
