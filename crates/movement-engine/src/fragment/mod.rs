@@ -409,9 +409,9 @@ fn result_type(analysis: &query::Analysis) -> Option<String> {
     Some(format!("<{}>", external(&written.spell())))
 }
 
-/// `ty` as a parameter's type is written. A list's, a key's or a tuple's
-/// members are bare names, and so are a union's beside a value, and a
-/// catalog record has no name that reads back: a record there has no form.
+/// `ty` as a parameter's type is written. A list of records, and a key
+/// holding one, read back; a record in a list of lists or a tuple, beside a
+/// value in a union, or from a catalog without a name has no form.
 fn written(ty: &Ty) -> Option<WrittenType> {
     if !holds_record(ty) {
         return Some(written_type(ty));
@@ -420,10 +420,32 @@ fn written(ty: &Ty) -> Option<WrittenType> {
         Ty::Record(Some(position)) => Some(written_record(position)),
         Ty::HeldRecord(held) => Some(written_record(&held.position)),
         Ty::MaybeAbsent(of) => written(of).map(WrittenType::or_null),
-        Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Absent | Ty::Record(Some(_)) | Ty::HeldRecord(_))) => {
-            members.iter().map(written).collect::<Option<Vec<_>>>().map(WrittenType::union)
+        Ty::Union(members) if members.iter().all(is_record_or_absent) => members.iter().map(written).collect::<Option<Vec<_>>>().map(WrittenType::union),
+        Ty::List { of, .. } if is_list_member(of) => written(of).map(|member| WrittenType::List(Box::new(member))),
+        // A literal `[i]` inside a key is a tuple; read as the list its slots make.
+        Ty::Tuple { of, rest: None } if !of.is_empty() && of.iter().all(|slot| slot.as_ref().is_some_and(is_list_member)) => {
+            let members = of.iter().flatten().map(written).collect::<Option<Vec<_>>>()?;
+            Some(WrittenType::List(Box::new(WrittenType::union(members))))
         }
+        Ty::Dict { shape: Some(shape), .. } => shape
+            .iter()
+            .map(|(key, slot)| Some((key.clone(), written(slot.as_ref()?)?)))
+            .collect::<Option<Vec<_>>>()
+            .map(WrittenType::keys),
         _ => None,
+    }
+}
+
+fn is_record_or_absent(ty: &Ty) -> bool {
+    matches!(ty, Ty::Absent | Ty::Record(Some(_)) | Ty::HeldRecord(_))
+}
+
+/// What a list of records may hold: records, or records that may be absent.
+fn is_list_member(ty: &Ty) -> bool {
+    match ty {
+        Ty::MaybeAbsent(of) => is_list_member(of),
+        Ty::Union(members) => members.iter().all(is_record_or_absent),
+        other => is_record_or_absent(other),
     }
 }
 

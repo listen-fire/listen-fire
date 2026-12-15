@@ -40,9 +40,9 @@ let piece = Piece { kind: PieceKind::Expression, text: condition, origin, expect
 let checked = check_fragment(&piece, &scope)?;
 ```
 
-An expected type is written the way the language writes types, as in `<boolean>`.
+An expected type is written the way the language writes types, as in `<boolean>`. A list of records is `<billing-[:Invoice]->[]>`, and one whose members may be absent is `<(billing-[:Invoice]-> | null)[]>`.
 
-`checked.diagnostics` are the checker's own, with their usual codes. Each one has a `place`: in the piece, in one of the connections, in one of the names' types, in the expected type or in the companion source. A place in the piece is a line and column of your file. So is a place in any other text you gave a position with `.at(…)`. A place in a text without one counts from that text's first line. `checked.result_type` is the type of the expression, written the way a name's type is written. `checked.effects` says what the piece does: the connections it reads and writes, whether it calls an AI model, reads the clock, waits or fires. A condition that must not write checks `effects.writes.is_empty()`.
+`checked.diagnostics` are the checker's own, with their usual codes. Each one has a `place`: in the piece, in one of the connections, in one of the names' types, in the expected type or in the companion source. A place in the piece is a line and column of your file. So is a place in any other text you gave a position with `.at(…)`. A place in a text without one counts from that text's first line. `checked.result_type` is the type of the expression, written the way a name's type is written, so you can give it back as a name's type: `[invoice]` returns `<billing-[:Invoice]->[]>`. It is `None` where no such text exists, as for `[[invoice]]`, a list of lists. `checked.effects` says what the piece does: the connections it reads and writes, whether it calls an AI model, reads the clock, waits or fires. A condition that must not write checks `effects.writes.is_empty()`.
 
 `check_fragment` returns `Ok` even when the piece has errors. It returns `Err` when it cannot check at all: the version pin is one this release does not read, or a name in the scope is `lf_fragment`, which the check uses for itself. Every `FragmentRefusal` has a `code()` that starts with `FRAGMENT_` and a sentence you can show as it is. `effects` is `None` when the piece has errors, and when it does not, `None` means the check could not see into a call, so it says nothing about what the piece does.
 
@@ -72,6 +72,7 @@ let done = run_fragment(&mut hosts, &input).await.into_result()?;
 ```
 
 - A plain value is `FragmentValue::Data`. A record is `FragmentValue::Record`: its connection, its type, its id and the fields you hold. The fields travel with the record, and a piece that reads one asks the module, which answers from them. A piece that follows an edge (`invoice-[:Documents]->`) asks the module too.
+- Several invoices are a `FragmentValue::List` of records, for a name typed `<billing-[:Invoice]->[]>`. `Number.sum(invoices.Total)` then reads each one's `Total`.
 - `hosts` is the same `Hosts` the engine's embedding takes. Fill in only what the piece needs, usually the adapters of the connections.
 - A piece that reads through a module waits for the module's answer, so drive the future with your executor.
 - `into_result()` gives a `FragmentError` when the run did not finish. It has a sentence, a `code()` and the writes made before it stopped.
@@ -109,7 +110,6 @@ The `FireRequest` names the function and carries its arguments. Run it with `emb
 ## What is not supported
 
 - A piece that waits (`await`) is refused. The check says so in `effects.suspends`, and `run_fragment` refuses it with `FragmentRefusal::Suspends`. A saved run that resumes later needs the same text again, and a piece has no run to save.
-- A value that is a list of records cannot be supplied, because no type you can write today holds one. A list of plain values can be.
 - A closure cannot be a value. It can be named in the scope for checking.
 - A failed run has no line and column.
 - A deadline stops the run before its next call to a module. It cannot stop a call in flight or a long calculation between two calls.

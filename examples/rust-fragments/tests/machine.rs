@@ -2,7 +2,10 @@ use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
 use listen_fire::engine::embed::{Data, FireAnswer, FireRequest, HostFuture, Hosts, Runs, ready};
-use listen_fire::fragment::{FragmentLimits, FragmentRecord, FragmentValue, parse_expression_at};
+use listen_fire::engine::embed::{Catalog, LANGUAGE_VERSION};
+use listen_fire::fragment::{
+    FragmentLimits, FragmentRecord, FragmentRun, FragmentRunInput, FragmentScope, FragmentValue, Piece, PieceKind, ScopeConnection, ScopeName, check_fragment, parse_expression_at, run_fragment,
+};
 use listen_fire::parser::ast::Loc;
 use rust_fragments_example::billing::{self, Billing};
 use rust_fragments_example::{Machine, Session, check_machine, read_machine};
@@ -163,4 +166,34 @@ fn a_fire_without_the_hook_is_refused() {
     let mut module = Billing::default();
     let mut session = Session::new(&machine, &billing::catalog(), Hosts::new().adapters(&mut module));
     assert_eq!(block_on(session.enter("ready", &invoice("inv_1"))).unwrap_err().code, "FRAGMENT_FIRES_WITHOUT_HOOK");
+}
+
+fn billing_scope(catalog: &Catalog, names: Vec<ScopeName>) -> FragmentScope {
+    FragmentScope {
+        language_version: LANGUAGE_VERSION.to_string(),
+        catalog: catalog.clone(),
+        connections: vec![ScopeConnection::new("billing", "connect `@acme/billing` using acme_billing")],
+        names,
+        companion: None,
+    }
+}
+
+#[test]
+fn a_list_of_invoices_is_named_supplied_and_returned() {
+    let catalog = billing::catalog();
+    let origin = Loc { line: 1, col: 1 };
+    // The type a check returns for `[invoice]` is the text a name takes back.
+    let one = billing_scope(&catalog, vec![ScopeName::new("invoice", "<billing-[:Invoice]->>")]);
+    let piece = Piece { kind: PieceKind::Expression, text: "[invoice]", origin, expected: None };
+    let returned = check_fragment(&piece, &one).unwrap().result_type.expect("a list of records is spelled");
+    assert_eq!(returned, "<billing-[:Invoice]->[]>");
+
+    let many = billing_scope(&catalog, vec![ScopeName::new("invoices", returned)]);
+    let piece = Piece { kind: PieceKind::Expression, text: "Number.sum(invoices.Total)", origin, expected: Some("<number>".into()) };
+    assert!(check_fragment(&piece, &many).unwrap().diagnostics.is_empty());
+    let invoices = FragmentValue::List(vec![FragmentValue::Record(invoice("inv_1")), FragmentValue::Record(invoice("inv_2"))]);
+    let input = FragmentRunInput { piece, scope: &many, values: vec![("invoices".into(), invoices)], now: "2026-12-15T12:00:00.000Z".into(), limits: FragmentLimits::default() };
+    let mut module = Billing::default();
+    let FragmentRun::Finished(done) = block_on(run_fragment(&mut Hosts::new().adapters(&mut module), &input)) else { panic!("the piece finishes") };
+    assert_eq!(done.value.as_data(), Some(&Data::Number(240.0)));
 }

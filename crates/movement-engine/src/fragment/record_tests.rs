@@ -191,13 +191,47 @@ fn a_union_of_records_is_spelled_as_their_walks_and_reads_back() {
     reads_back_as_a_name(&maybe);
 }
 
-// The type grammar's lists, keys and unions with a value hold bare names,
-// and a catalog record has none: no spelling of these reads back.
+// A list of lists of records, a tuple, and a record beside a value have no
+// form the type grammar reads back, so they say nothing rather than a wrong type.
 #[test]
-fn a_record_inside_a_list_keys_or_beside_a_value_has_no_spelled_type() {
-    for text in ["[i]", "[m]", "[i, m]", "{ a: i }", "[[i]]", "b ? i : 1"] {
-        assert_eq!(spelled(text, &records_scope()), None, "{text}");
+fn a_record_beside_a_value_or_in_a_list_of_lists_still_has_no_spelled_type() {
+    let scope = names(&[("i", "<billing-[:Invoice]->>"), ("d", "<billing-[:Document]->>"), ("b", "<boolean>")]);
+    for text in ["[[i]]", "b ? i : 1"] {
+        assert_eq!(spelled(text, &scope), None, "{text}");
     }
+}
+
+#[test]
+fn a_list_of_records_has_a_spelled_type_that_reads_back() {
+    for (text, spelled_as) in [
+        ("[i]", "<billing-[:Invoice]->[]>"),
+        ("[i, i]", "<billing-[:Invoice]->[]>"),
+        ("i-[:Documents]->", "<billing-[:Document]->[]>"),
+        ("{ a: [i] }", "<{ a: billing-[:Invoice]->[] }>"),
+        ("[i, null]", "<(billing-[:Invoice]-> | null)[]>"),
+        ("[i, d]", "<(billing-[:Invoice]-> | billing-[:Document]->)[]>"),
+    ] {
+        assert_eq!(spelled(text, &records_scope()).as_deref(), Some(spelled_as), "{text}");
+        reads_back_as_a_name(spelled_as);
+        let expected = Piece { expected: Some(spelled_as.into()), ..piece(PieceKind::Expression, text) };
+        let again = check_fragment(&expected, &records_scope()).unwrap();
+        assert!(again.diagnostics.is_empty(), "{spelled_as}: {:?}", again.diagnostics);
+    }
+}
+
+#[test]
+fn a_list_of_records_is_supplied_as_a_value() {
+    let scope = names(&[("invoices", "<billing-[:Invoice]->[]>")]);
+    let (outcome, _) = run_named("Number.sum(invoices.Total)", &scope, vec![("invoices", FragmentValue::List(vec![invoice("a", 1.0), invoice("b", 2.0)]))], PieceKind::Expression);
+    assert_eq!(value_of(outcome), Data::Number(3.0));
+}
+
+// What a record's key holds, read back as a name's type, then run.
+#[test]
+fn a_key_holding_a_record_has_a_pinned_spelling() {
+    let found = spelled("{ a: i }", &records_scope());
+    assert_eq!(found.as_deref(), Some("<{ a: billing-[:Invoice]-> }>"));
+    reads_back_as_a_name(found.as_deref().unwrap());
 }
 
 // A list of records is judged as a fire's argument is, member by member.
