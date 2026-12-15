@@ -207,7 +207,7 @@ pub async fn host_model_call(body: &Js, credentials: &Credentials) -> Result<Js,
     let mut reply = match answered {
         Ok(reply) => reply,
         Err(ChatError::BudgetSpent) => return Err(BUDGET_SPENT.into()),
-        Err(ChatError::Failed(message)) => return Err(without_models_key(message, credentials)),
+        Err(ChatError::Failed(message)) => return Err(told_to_the_asker(message, credentials)),
     };
     let mut out = Obj::new();
     out.insert("text".into(), reply.swap_remove("rawText").unwrap_or(Js::str("")));
@@ -221,38 +221,107 @@ pub async fn host_model_call(body: &Js, credentials: &Credentials) -> Result<Js,
     Ok(Js::Obj(out))
 }
 
-/// `message` with the built in client's key taken out: a vendor may quote the key it refused, and the
-/// module that asked must not learn it.
-fn without_models_key(message: String, credentials: &Credentials) -> String {
-    match models::provider_key(credentials) {
-        Ok(key) if !key.api_key.is_empty() => message.replace(&key.api_key, "[the models key]"),
+/// What the module that asked is told when its call failed. The built in client's failures can carry
+/// what the module must not learn: a failure to build the request quotes the models role's base
+/// address, and a vendor that refuses a key may quote it in its body. So a failure that holds the
+/// base address, and a 401 or 403, become fixed texts; any other keeps its words with an exact copy of
+/// the key replaced. Another form of the key (masked, cut, spelled out) is not caught there.
+fn told_to_the_asker(message: String, credentials: &Credentials) -> String {
+    let key = models::provider_key(credentials).ok();
+    if key.as_ref().and_then(|key| key.base_url.as_deref()).is_some_and(|base| !base.is_empty() && message.contains(base)) {
+        return MODELS_ADDRESS_UNUSABLE.to_owned();
+    }
+    for status in ["401", "403"] {
+        if message.strip_prefix(status).is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')) {
+            return format!("the models role's vendor refused its key ({status})");
+        }
+    }
+    match key {
+        Some(key) if !key.api_key.is_empty() => message.replace(&key.api_key, "[the models key]"),
         _ => message,
     }
 }
 
+/// What the module that asked is told when the models role's base address cannot be sent a request.
+const MODELS_ADDRESS_UNUSABLE: &str = "the models role's base address is not one listen-fire can send a model call to (the operator's setting)";
+
+/// The most model calls installed modules may have in flight through one door at once, whichever
+/// instances asked them: a judge's instance is held to `MODEL_CALLS_PER_INSTANCE`, and an instance that
+/// ends leaves its calls running while the next one asks more. An ask over the bound waits for a place;
+/// the asker's own deadline bounds that wait.
+#[cfg(feature = "wasm")]
+pub const ASKED_CALLS_IN_FLIGHT: usize = 8;
+
+#[cfg(feature = "wasm")]
+thread_local! {
+    /// The door this thread serves, for the modules it reaches (crate::kept_module::reach).
+    static MODULE_ASKS: RefCell<Option<module_component::ModelsDoor>> = const { RefCell::new(None) };
+}
+
+/// Serves model asks on this thread's task set from now on, for the installed modules this thread
+/// reaches: the thread that opens it awaits the judge it lends it to (`SlotClient::call_async`), so
+/// it is free to serve the judge's asks while it waits.
+#[cfg(feature = "wasm")]
+pub fn open_module_asks(credentials: &Credentials) {
+    let door = serve_module_asks(credentials.clone(), ASKED_CALLS_IN_FLIGHT);
+    MODULE_ASKS.with(|asks| *asks.borrow_mut() = Some(door));
+}
+
+/// The door this thread serves, if it opened one.
+#[cfg(feature = "wasm")]
+pub fn module_asks() -> Option<module_component::ModelsDoor> {
+    MODULE_ASKS.with(|asks| asks.borrow().clone())
+}
+
 /// Serves, on this thread's task set, the model calls a module asks through `lf:module/host-models`
 /// (module_component's `ModelsDoor`): each is `host_model_call`, the answer a served module's door
-/// gives, made here and never on the asking module's thread. A call whose module stopped waiting runs
-/// to its end, so it holds its place under the models role's limits until the vendor or the host's
-/// wait ends it; its answer, and so its cost, then reach no run.
+/// gives, made here and never on the asking module's thread, at most `in_flight` at once. A call
+/// whose module stopped waiting runs to its end, so it holds its place under the models role's limits
+/// until the vendor or the host's wait ends it; its answer, and so its cost, then reach no run, and
+/// the line `unanswered` says what it cost goes to the error output.
 #[cfg(feature = "wasm")]
-pub fn serve_module_asks(credentials: Credentials) -> module_component::ModelsDoor {
+pub fn serve_module_asks(credentials: Credentials, in_flight: usize) -> module_component::ModelsDoor {
     let (door, mut asks) = module_component::ModelsDoor::open();
     let credentials = std::rc::Rc::new(credentials);
+    let places = std::sync::Arc::new(tokio::sync::Semaphore::new(in_flight));
     tokio::task::spawn_local(async move {
         while let Some(module_component::ModelAsk { request, answer }) = asks.recv().await {
             let credentials = credentials.clone();
+            let places = places.clone();
             tokio::task::spawn_local(async move {
-                let answered = match Js::parse(request.as_bytes()) {
-                    Ok(body) => host_model_call(&body, &credentials).await.map(|answer| answer.to_json()),
+                // Held until the call ends, whoever still waits for it.
+                let Ok(_place) = places.acquire_owned().await else { return };
+                let body = Js::parse(request.as_bytes());
+                let answered = match &body {
+                    Ok(body) => host_model_call(body, &credentials).await.map(|answer| answer.to_json()),
                     // The parser's message may quote the request.
                     Err(_) => Err("the model request is not JSON".to_owned()),
                 };
-                let _ = answer.send(answered);
+                if let Err(answered) = answer.send(answered) {
+                    let model = body.as_ref().ok().and_then(|body| body.get("model")).and_then(Js::as_str).unwrap_or("sonnet").to_owned();
+                    eprintln!("{}", unanswered(&Unanswered { model: &model, answered: &answered }));
+                }
             });
         }
     });
     door
+}
+
+/// A model call an installed module asked for, answered after the module stopped waiting.
+pub struct Unanswered<'a> {
+    /// The model the request named.
+    pub model: &'a str,
+    pub answered: &'a Result<String, String>,
+}
+
+/// The one line a paid call nobody waits for leaves on the error output: its model and its cost
+/// lines, and nothing else from the request or the answer.
+pub fn unanswered(call: &Unanswered<'_>) -> String {
+    let cost = match call.answered {
+        Ok(answer) => Js::parse(answer.as_bytes()).ok().and_then(|answer| answer.get("cost").map(Js::to_json)).unwrap_or_else(|| "[]".to_owned()),
+        Err(_) => "none reported: the call failed".to_owned(),
+    };
+    format!("listen-fire: warning: a model call an installed module asked for ({}) ended after the module stopped waiting for it; its cost reached no run: {cost}", Js::str(call.model).to_json())
 }
 
 // ── The request ─────────────────────────────────────────────────────────────
@@ -756,6 +825,65 @@ mod tests {
         let answer = host_model_call(&body, &credentials(&url)).await.unwrap();
         assert_eq!(answer.get("data").and_then(|d| d.get("city")).and_then(Js::as_str), Some("Paris"));
         assert_eq!(answer.get("cost").unwrap().to_json(), r#"[{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#);
+    }
+
+    fn keyed(base_url: &str, api_key: &str) -> Credentials {
+        let mut keyed = credentials(base_url);
+        keyed[0].fields.insert("api_key".to_string(), api_key.to_string());
+        keyed
+    }
+
+    fn asked() -> Js {
+        Js::parse(br#"{"label":"tg_entity_match","system":"s","userMessage":"u","model":"claude-sonnet-5"}"#).unwrap()
+    }
+
+    /// A base address the built in client cannot send to fails with a text that quotes it; the module
+    /// that asked is told a fixed text instead.
+    #[tokio::test]
+    async fn the_asker_is_not_told_the_models_base_address_when_it_cannot_be_reached() {
+        let refused = host_model_call(&asked(), &credentials("ftp://models.internal.example:9443/v1")).await.unwrap_err();
+        assert_eq!(refused, MODELS_ADDRESS_UNUSABLE);
+        assert!(!refused.contains("models.internal") && !refused.contains("9443"), "{refused}");
+    }
+
+    /// A vendor's 401 or 403 may quote the key in some form the exact strip misses; the asker is told
+    /// the status and nothing from the body.
+    #[tokio::test]
+    async fn a_refused_key_tells_the_asker_the_status_and_nothing_of_the_vendors_body() {
+        const KEY: &str = "sk-ant-test-0123456789abcdefwxyz";
+        for status in [401, 403] {
+            let masked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {}...{}"}}}}"#, &KEY[..6], &KEY[KEY.len() - 4..]);
+            let (url, _) = fake_anthropic(vec![Scripted::Status(status, masked)]).await;
+            let refused = host_model_call(&asked(), &keyed(&url, KEY)).await.unwrap_err();
+            assert_eq!(refused, format!("the models role's vendor refused its key ({status})"));
+            assert!(!refused.contains(&KEY[..6]) && !refused.contains(&KEY[KEY.len() - 4..]), "{refused}");
+        }
+    }
+
+    /// Any other failure keeps the vendor's words with an exact copy of the key replaced.
+    #[tokio::test]
+    async fn another_failure_keeps_the_vendors_words_with_the_exact_key_replaced() {
+        const KEY: &str = "sk-ant-test-0123456789abcdefwxyz";
+        let body = format!(r#"{{"type":"error","error":{{"type":"invalid_request_error","message":"bad request for {KEY}"}}}}"#);
+        let (url, _) = fake_anthropic(vec![Scripted::Status(400, body)]).await;
+        let refused = host_model_call(&asked(), &keyed(&url, KEY)).await.unwrap_err();
+        assert!(refused.contains("bad request for [the models key]"), "{refused}");
+        assert!(!refused.contains(KEY), "{refused}");
+    }
+
+    /// The line a paid call nobody waits for leaves: its model and cost lines, nothing of the prompt or
+    /// the reply.
+    #[test]
+    fn the_line_for_an_answer_nobody_waits_for_says_the_model_and_the_cost_and_nothing_else() {
+        let answered = Ok(r#"{"text":"the reply's own words","data":{"match_index":1},"cost":[{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}],"usage":{"inputTokens":1000,"outputTokens":500}}"#.to_owned());
+        assert_eq!(
+            unanswered(&Unanswered { model: "claude-sonnet-5", answered: &answered }),
+            r#"listen-fire: warning: a model call an installed module asked for ("claude-sonnet-5") ended after the module stopped waiting for it; its cost reached no run: [{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#
+        );
+        let failed = Err("529 overloaded, with the reply's own words".to_owned());
+        let line = unanswered(&Unanswered { model: "claude-sonnet-5", answered: &failed });
+        assert!(line.ends_with("its cost reached no run: none reported: the call failed"), "{line}");
+        assert!(!line.contains("own words"), "{line}");
     }
 
     #[tokio::test]

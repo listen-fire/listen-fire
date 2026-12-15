@@ -22,35 +22,51 @@ export interface RoleModuleProject {
   list: FakeModulesList;
 }
 
-/** `added: false` leaves the module unadded and lf.yaml as it was: a project that has not run `listen-fire add`.
- *  `cacheDir` is shared by projects that run one module, so its file is compiled once. */
-export async function roleModuleProject(options: {
+/** One installed module of a project: its file, its written form, the manifest the registry holds,
+ *  and the settings `connect` is given (none: added, not connected). */
+export interface RoleModule {
   wasm: string;
   written: string;
   manifest: object;
   settings?: Record<string, string>;
-  added?: boolean;
-  cacheDir?: string;
   /** The hosts the module's entry in the modules list allows (none by default). */
   listed?: string[];
-}): Promise<RoleModuleProject> {
-  const { wasm, written, manifest, settings, added = true } = options;
-  const [role, name] = written.split('=');
-  assert.ok(role !== undefined && name !== undefined, `${written} is written role=@scope/name`);
+}
+
+/** `added: false` leaves the module unadded and lf.yaml as it was: a project that has not run `listen-fire add`.
+ *  `cacheDir` is shared by projects that run one module, so its file is compiled once. */
+export async function roleModuleProject(options: RoleModule & { added?: boolean; cacheDir?: string }): Promise<RoleModuleProject> {
+  const { added = true, cacheDir, ...module } = options;
+  return roleModulesProject([module], { added, cacheDir });
+}
+
+/** The example project with each of `modules` added from one fake registry and modules list, named
+ *  under lf.yaml's `core:` by its role, and connected with its settings. */
+export async function roleModulesProject(modules: RoleModule[], options: { added?: boolean; cacheDir?: string } = {}): Promise<RoleModuleProject> {
+  const { added = true } = options;
   const registry = await startFakeRegistry();
   const list = await startFakeModulesList();
-  registry.push(repositoryOf(written), '1.0.0', { manifest: { version: '1.0.0', ...manifest }, wasm: readFileSync(wasm) });
-  list.follow(written, registry, options.listed ?? []);
+  for (const { wasm, written, manifest, listed } of modules) {
+    registry.push(repositoryOf(written), '1.0.0', { manifest: { version: '1.0.0', ...manifest }, wasm: readFileSync(wasm) });
+    list.follow(written, registry, listed ?? []);
+  }
   const close = async () => void (await Promise.all([registry.close(), list.close()]));
   const dir = project();
   const env = { LF_MODULES_LIST: list.base, LF_CACHE_DIR: options.cacheDir ?? join(dir, '.cache') };
   const run = (...args: string[]) => lf(dir, args, { env }).done;
   try {
     if (!added) return { dir, env, run, close, registry, list };
-    const addition = await run('add', written, '--yes');
-    assert.equal(addition.code, 0, addition.out);
-    appendFileSync(join(dir, 'lf.yaml'), `\ncore:\n  ${role}: "${name}"\n`);
-    if (settings !== undefined) {
+    const core: string[] = [];
+    for (const { written } of modules) {
+      const [role, name] = written.split('=');
+      assert.ok(role !== undefined && name !== undefined, `${written} is written role=@scope/name`);
+      const addition = await run('add', written, '--yes');
+      assert.equal(addition.code, 0, addition.out);
+      core.push(`  ${role}: "${name}"`);
+    }
+    appendFileSync(join(dir, 'lf.yaml'), `\ncore:\n${core.join('\n')}\n`);
+    for (const { written, settings } of modules) {
+      if (settings === undefined) continue;
       const given = Object.entries(settings).flatMap(([setting, value]) => ['--setting', `${setting}=${value}`]);
       const connected = await run('connect', written, '--yes', ...given);
       assert.equal(connected.code, 0, connected.out);

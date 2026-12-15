@@ -246,9 +246,12 @@ pub struct Reaching<'a> {
     pub lends: Lends,
 }
 
-/// Why a role this release runs is lent no model calls: only a judge may ask the models role, and this
-/// release runs no installed judge; a module that declares `models` for another role is refused at load.
-pub const MODELS_NOT_LENT_YET: &str = "this listen-fire runs no installed module that may ask the models role";
+/// Why a module of another role is lent no model calls: only a judge may ask the models role. A module
+/// that declares `models` for another role is refused at load, so this is never asked.
+pub const MODELS_NOT_LENT: &str = "listen-fire lends the models role only to a module that fills the judge role";
+
+/// Why a judge reached by a command that serves no model calls (`check`, `connect`) is lent none.
+pub const NO_MODEL_CALLS_HERE: &str = "this command of listen-fire answers no model calls";
 
 /// What a module is lent while it answers its manifest, before the command knows which of its
 /// settings give an address.
@@ -272,9 +275,21 @@ pub fn reach(role: &InstalledRole, reaching: Reaching<'_>) -> Result<SlotClient,
         connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
         base_url_override: settings.get(crate::externals::BASE_URL_OVERRIDE_FIELD).cloned(),
-        asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
+        asking_models: models_lent(slot),
     })?;
     SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, lends })
+}
+
+/// What a module that fills `slot` is lent of the models role: a judge, the door this thread serves
+/// (crate::llm_calls::open_module_asks), whose asks this thread answers while it awaits the judge.
+fn models_lent(slot: crate::core::Slot) -> AskingModels {
+    if slot != crate::core::Slot::Judge {
+        return AskingModels::Refused(MODELS_NOT_LENT.to_owned());
+    }
+    match crate::llm_calls::module_asks() {
+        Some(door) => AskingModels::To(door),
+        None => AskingModels::Refused(NO_MODEL_CALLS_HERE.to_owned()),
+    }
 }
 
 /// One kept module reached from this thread: its slot (`kind`: the slot's name), and the module as
@@ -322,7 +337,7 @@ mod tests {
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override: None,
-            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
         })
         .unwrap()
     }
@@ -629,7 +644,7 @@ mod tests {
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override: None,
-            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
         })
         .err()
         .expect("a file that imports what its manifest does not declare is refused");
@@ -652,7 +667,17 @@ mod tests {
 
     /// `slow_messages_api`, the n-th request (from 0) answered after `delay(n)`.
     fn messages_api(delay: impl Fn(usize) -> Duration + Send + Sync + 'static) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let (url, asked, _) = gauged_messages_api(delay);
+        (url, asked)
+    }
+
+    /// `messages_api`, and the most requests it held unanswered at any one moment.
+    fn gauged_messages_api(delay: impl Fn(usize) -> Duration + Send + Sync + 'static) -> (String, Arc<std::sync::atomic::AtomicUsize>, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let delay = Arc::new(delay);
+        let holding = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let gauge = (holding.clone(), most.clone());
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -662,6 +687,7 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 let counted = counted.clone();
                 let delay = delay.clone();
+                let (holding, most) = (gauge.0.clone(), gauge.1.clone());
                 std::thread::spawn(move || {
                     let mut received = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -679,8 +705,10 @@ mod tests {
                             return;
                         }
                     }
-                    let nth = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let nth = counted.fetch_add(1, SeqCst);
+                    most.fetch_max(holding.fetch_add(1, SeqCst) + 1, SeqCst);
                     std::thread::sleep(delay(nth));
+                    holding.fetch_sub(1, SeqCst);
                     let events = [
                         r#"event: message_start
 data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"fake","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":0}}}"#,
@@ -700,7 +728,7 @@ data: {"type":"message_stop"}"#,
                 });
             }
         });
-        (url, asked)
+        (url, asked, most)
     }
 
     fn models_client(ready: crate::installed::Ready, base_url_override: Option<String>) -> SlotClient {
@@ -711,7 +739,7 @@ data: {"type":"message_stop"}"#,
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override,
-            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@lf/anthropic").unwrap();
@@ -819,7 +847,7 @@ data: {"type":"message_stop"}"#,
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let leaked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {MODELS_KEY}"}}}}"#);
             let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "the same company")], "end_turn", (1000, 500))), Scripted::Status(401, leaked)]).await;
-            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url))));
+            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT)));
             let thread = std::thread::current().id();
             let answered = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
             assert_eq!(std::thread::current().id(), thread);
@@ -848,7 +876,7 @@ data: {"type":"message_stop"}"#,
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override: None,
-            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
         })
         .err()
         .unwrap();
@@ -864,11 +892,175 @@ data: {"type":"message_stop"}"#,
             connecting: Connecting::Refused("none".to_owned()),
             cache_dir: None,
             base_url_override: None,
-            asking_models: AskingModels::Refused(MODELS_NOT_LENT_YET.to_owned()),
+            asking_models: AskingModels::Refused(MODELS_NOT_LENT.to_owned()),
         })
         .err()
         .unwrap();
         assert!(refused.starts_with("the limiter module limiter=@acme/probe: compiling the component"), "{refused}");
         assert!(!refused.chars().any(char::is_control), "{refused:?}");
+    }
+
+    /// judge=@lf/model (role-modules/judge-model, `node build.mjs`), kept under the judge's contract and
+    /// lent `asking_models`, its client waiting `within` for an answer.
+    fn judge_model(asking_models: AskingModels, within: Duration) -> SlotClient {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/judge-model.wasm");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node role-modules/judge-model/build.mjs): {e}", path.display()));
+        let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let kept = KeptModule::start(Keeping {
+            written: "judge=@lf/model",
+            ready,
+            contract: &crate::role_contract::JUDGE,
+            connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
+            cache_dir: None,
+            base_url_override: None,
+            asking_models,
+        })
+        .unwrap();
+        let module = crate::module_name::ModuleName::parse("judge=@lf/model").unwrap();
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &BTreeMap::new(), lends: Lends::Nothing }).unwrap().answering_within(within)
+    }
+
+    /// A fuzzy write of "Acme" whose search found two near names, as a run asks the judge.
+    fn two_candidates() -> crate::json::Js {
+        crate::json::Js::parse(
+            br#"{"asserted":{"Name":"Acme","Domain":"acme.example"},"candidates":[{"adapterType":"companies","externalId":"co-1","data":{"Name":"Acme Holdings","Domain":"acme-holdings.example"}},{"adapterType":"companies","externalId":"co-2","data":{"Name":"Acme Industries","Domain":"acme.example"}}],"recordType":"Company","constraints":{"any":[{"all":[{"field":"Name","fuzzy":true}]}]},"languageVersion":"0.18.0"}"#,
+        )
+        .unwrap()
+    }
+
+    /// The installed judge asks the models role (the built in client, before a fake Messages API on
+    /// loopback) once, picks a candidate, and answers that call's cost once, in the lines a run is charged.
+    #[test]
+    fn the_installed_judge_asks_the_models_role_once_and_answers_its_pick_with_that_calls_cost_once() {
+        use crate::anthropic::tests::{Scripted, fake_anthropic, stream_of};
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let verdict = r#"{"match_index":1,"confidence":0.9,"reasoning":"the same domain"}"#;
+            let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", verdict)], "end_turn", (1000, 500)))]).await;
+            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT);
+            let judge = judge_model(AskingModels::To(door), crate::role_contract::JUDGE.host_waits());
+            let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
+            // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
+            assert_eq!(answer, r#"{"index":1,"cost":[{"source":"anthropic/claude-sonnet-5","microdollars":7000}]}"#);
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            let sent = seen[0].0.to_string();
+            assert!(sent.contains("Acme Holdings") && sent.contains("Acme Industries"), "{sent}");
+        });
+    }
+
+    /// What a run records when the judge's deadline ends before its model call is answered: the judge
+    /// declined, saying the module did not answer in time, and nothing was charged. The model call is
+    /// still waited for on the door's side; its answer reaches nobody.
+    #[test]
+    fn a_judge_whose_deadline_ends_first_is_recorded_as_declined_with_no_cost() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let (door, mut asks) = module_component::ModelsDoor::open();
+            let judge = judge_model(AskingModels::To(door), Duration::from_millis(300));
+            let held = tokio::task::spawn_local(async move { asks.recv().await });
+            let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
+            assert_eq!(answer, r#"{"index":null,"judgeUnavailable":"the judge module judge=@lf/model: judge.arbitrate: did not answer within 300ms","cost":[]}"#);
+            let asked = held.await.unwrap().expect("the judge asked before its deadline");
+            assert!(!asked.answer.is_closed(), "the judge's instance still waits for the model call");
+        });
+    }
+
+    /// Asked calls are bounded on the host's side, whichever instances asked them: three asks with a
+    /// bound of 2, their asker gone before any is answered, and the vendor never holds more than 2.
+    #[test]
+    fn asked_calls_are_bounded_on_the_hosts_side_and_an_ask_over_the_bound_waits_for_a_place() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, asked, most) = gauged_messages_api(|_| Duration::from_millis(400));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), 2);
+            let judge = Rc::new(asking_judge(AskingModels::To(door)));
+            let asking = judge.clone();
+            let asked_three = tokio::task::spawn_local(async move { asking.call_async("probe.ask", crate::obj! { "times" => crate::json::Js::Num(3.into()) }).await });
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while asked.load(SeqCst) < 2 && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The asker goes: its call is dropped and its module with it, so no instance waits for the three.
+            asked_three.abort();
+            let _ = asked_three.await;
+            drop(judge);
+            while asked.load(SeqCst) < 3 && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        });
+        assert_eq!(asked.load(SeqCst), 3, "the third ask waited for a place and was then made");
+        assert_eq!(most.load(SeqCst), 2, "never more than the bound at once");
+    }
+
+    /// The recorded replay (role-modules/judge-model/__fixtures__/replay.json) through the built
+    /// component: every case that needs neither Jev nor an in-process budget, asked as a run asks the
+    /// judge, its model calls answered by the door as the recording's model answered. The judge's
+    /// decision, its failure and each prompt it sent are the recorded ones.
+    #[test]
+    fn the_judge_component_gives_the_recorded_replay() {
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+        use serde_json::{json, Value};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/__fixtures__/replay.json");
+        let text = std::fs::read_to_string(path).unwrap();
+        let cases: Vec<Value> = serde_json::from_str(&text).unwrap();
+        // The records go to the judge in their written field order, which only the host's own JSON keeps.
+        let ordered = crate::json::Js::parse(text.as_bytes()).unwrap();
+        let ordered = ordered.as_array().unwrap();
+        let script: Rc<RefCell<VecDeque<Value>>> = Rc::default();
+        let sent: Rc<RefCell<Vec<Value>>> = Rc::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let played = tokio::task::LocalSet::new().block_on(&runtime, async {
+            let (door, mut asks) = module_component::ModelsDoor::open();
+            let (answering, seeing) = (script.clone(), sent.clone());
+            tokio::task::spawn_local(async move {
+                while let Some(module_component::ModelAsk { request, answer }) = asks.recv().await {
+                    seeing.borrow_mut().push(serde_json::from_str(&request).unwrap());
+                    let step = answering.borrow_mut().pop_front().unwrap_or(json!({ "throws": "replay script exhausted" }));
+                    let _ = answer.send(match (step.get("returns"), step.get("throws").and_then(Value::as_str)) {
+                        (Some(verdict), _) => Ok(json!({ "text": verdict.to_string(), "data": verdict, "cost": [] }).to_string()),
+                        (None, Some(message)) => Err(message.to_owned()),
+                        (None, None) => panic!("a step the replay does not play: {step}"),
+                    });
+                }
+            });
+            let judge = judge_model(AskingModels::To(door), Duration::from_secs(30));
+            let mut played = 0;
+            for (case, kept) in cases.iter().zip(ordered) {
+                let scripted_budget = case["model"].as_array().unwrap().iter().any(|step| step.get("throwsBudgetExhausted").is_some());
+                if case["env"].as_object().is_some_and(|env| !env.is_empty()) || scripted_budget {
+                    continue;
+                }
+                let name = case["name"].as_str().unwrap();
+                let input = &case["input"];
+                // A judge case is asked as a run asks it: a fuzzy constraint on a field neither side has, so no rule decides first.
+                let constraints = input.get("constraints").cloned().unwrap_or(json!({ "any": [{ "all": [{ "field": "__replayed__", "fuzzy": true }] }] }));
+                let kept_input = kept.get("input").unwrap();
+                let mut question = crate::json::Obj::new();
+                for key in ["asserted", "candidates", "recordType"] {
+                    question.insert(key.into(), kept_input.get(key).unwrap().clone());
+                }
+                question.insert("constraints".into(), crate::json::Js::parse(constraints.to_string().as_bytes()).unwrap());
+                question.insert("languageVersion".into(), crate::json::Js::str("0.18.0"));
+                *script.borrow_mut() = case["model"].as_array().unwrap().iter().cloned().collect();
+                sent.borrow_mut().clear();
+                let answer: Value = serde_json::from_str(&crate::remote_slots::arbitrate(&judge, &crate::json::Js::Obj(question)).await.to_json()).unwrap();
+                let expected = &case["expected"];
+                let (index, unavailable) = match &expected["outcome"]["result"] {
+                    Value::Object(metered) => (metered["index"].clone(), metered.get("judgeUnavailable").cloned()),
+                    plain => (plain.clone(), expected["unavailable"].as_array().unwrap().first().cloned()),
+                };
+                assert_eq!(answer["index"], index, "{name}");
+                assert_eq!(answer.get("judgeUnavailable").cloned(), unavailable, "{name}");
+                let prompts: Vec<Value> = sent.borrow().iter().map(|asked| json!({ "name": asked["label"], "model": asked["model"], "system": asked["system"], "user": asked["userMessage"] })).collect();
+                assert_eq!(Value::Array(prompts), expected["modelCalls"], "{name}");
+                played += 1;
+            }
+            played
+        });
+        assert_eq!(played, 40, "every case that needs neither Jev nor a budget");
     }
 }

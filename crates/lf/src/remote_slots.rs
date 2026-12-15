@@ -42,8 +42,8 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
         let fields = crate::core::settings_of(credentials, module)?;
         SlotClient::start(kind, &module.name, process, &fields).map(|c| Some(Arc::new(c)))
     };
-    *MODELS.write().unwrap_or_else(|p| p.into_inner()) = models_module(project, credentials)?;
-    *JUDGE.write().unwrap_or_else(|p| p.into_inner()) = reach("judge", &core.judge)?;
+    install_models(project, credentials)?;
+    *JUDGE.write().unwrap_or_else(|p| p.into_inner()) = judge_module(project, credentials)?;
     crate::ocr::install(match &core.ocr {
         Some(module) => reach("ocr", module)?,
         None => None,
@@ -56,6 +56,12 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
         None => None,
     };
     *BROWSER_HELD.lock().unwrap_or_else(|p| p.into_inner()) = held;
+    Ok(())
+}
+
+/// The project's models module, kept for the process: what a model call is made through.
+pub fn install_models(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<(), String> {
+    *MODELS.write().unwrap_or_else(|p| p.into_inner()) = models_module(project, credentials)?;
     Ok(())
 }
 
@@ -72,6 +78,21 @@ pub fn models_module(project: &crate::project::Project, credentials: &crate::sec
     };
     let entry = crate::secrets::install_of(credentials, &module.written()).map(|entry| entry.name.clone());
     Ok(Some(Arc::new(ModelsModule::new(Arc::new(client), Counted { module: module.written(), entry }))))
+}
+
+/// The project's judge module, when it is not the built in one: run as a process, or installed and kept
+/// for the process (crate::kept_module). An installed judge asks the models role through the door
+/// this thread serves (crate::llm_calls::open_module_asks), so its asks are answered while this
+/// thread awaits it.
+pub fn judge_module(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<Arc<SlotClient>>, String> {
+    let module = &project.core.judge;
+    let client = match &module.fills {
+        crate::core::Fills::BuiltIn => return Ok(None),
+        crate::core::Fills::Process(process) => SlotClient::start("judge", &module.name, process, &crate::core::settings_of(credentials, module)?)?,
+        crate::core::Fills::Installed(role) => crate::core::reach_installed(role, &crate::core::settings_of(credentials, module)?, crate::core::Lends::Nothing)?
+            .answering_within(crate::role_contract::JUDGE.host_waits()),
+    };
+    Ok(Some(Arc::new(client)))
 }
 
 /// The files slot's module, when it is not listen-fire's own folder.
@@ -353,7 +374,7 @@ mod tests {
             cache_dir: None,
             // Lends the module the fakes' host, 127.0.0.1, on any port.
             base_url_override: Some("http://127.0.0.1:1".to_owned()),
-            asking_models: module_component::AskingModels::Refused(crate::kept_module::MODELS_NOT_LENT_YET.to_owned()),
+            asking_models: module_component::AskingModels::Refused(crate::kept_module::MODELS_NOT_LENT.to_owned()),
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("models=@acme/echo").unwrap();

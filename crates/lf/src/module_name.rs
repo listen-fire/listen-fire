@@ -234,9 +234,9 @@ mod tests {
 
     #[test]
     fn a_role_this_release_does_not_run_is_refused_naming_the_roles_it_runs() {
-        let refused = role_not_supported(&ModuleName::parse("judge=@lf/model").unwrap(), Doing::Run);
+        let refused = role_not_supported(&ModuleName::parse("ocr=@lf/document-ai").unwrap(), Doing::Run);
         assert_eq!(refused.code, "MODULE_ROLE_NOT_SUPPORTED");
-        assert_eq!(refused.message, "judge=@lf/model fills the judge role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles.");
+        assert_eq!(refused.message, "ocr=@lf/document-ai fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles.");
     }
 
     #[test]

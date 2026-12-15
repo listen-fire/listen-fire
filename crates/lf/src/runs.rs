@@ -390,6 +390,9 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     crate::limiter::install(crate::limiter::of_project(&project, credentials)?);
     // Before the externals and the slots' modules start, so they are told where it is.
     crate::listener::open_models_door(credentials).await?;
+    // On this thread, which awaits the judge: an installed judge's model asks are answered here while it waits.
+    #[cfg(feature = "wasm")]
+    crate::llm_calls::open_module_asks(credentials);
     // Before the externals start too: a browser module's address is handed to them.
     crate::remote_slots::install(&project, credentials).await?;
     let due_offset_ms = due_clock_offset()?;

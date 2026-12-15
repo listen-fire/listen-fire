@@ -656,7 +656,7 @@ pub mod tests {
     }
 
     /// One request read whole: its body as JSON, and its headers.
-    async fn read_request(socket: &mut TcpStream) -> (Json, Vec<(String, String)>) {
+    pub async fn read_request(socket: &mut TcpStream) -> (Json, Vec<(String, String)>) {
         let mut raw = Vec::new();
         let mut buf = [0u8; 4096];
         let (head_end, length) = loop {
@@ -683,7 +683,7 @@ pub mod tests {
         (serde_json::from_slice(&raw[head_end..]).unwrap_or(Json::Null), headers)
     }
 
-    async fn write_reply(socket: &mut TcpStream, status: u16, content_type: &str, payload: &str) {
+    pub async fn write_reply(socket: &mut TcpStream, status: u16, content_type: &str, payload: &str) {
         let reply = format!("HTTP/1.1 {status} X\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}", payload.len());
         let _ = socket.write_all(reply.as_bytes()).await;
         let _ = socket.shutdown().await;

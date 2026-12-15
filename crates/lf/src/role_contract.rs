@@ -27,20 +27,25 @@ pub const MODELS: RoleContract = RoleContract { slot: Slot::Models, call_deadlin
 const PAST_DEADLINE: Duration = Duration::from_secs(5);
 
 /// `deadline` and the margin after it (`PAST_DEADLINE`).
-pub fn after_deadline(deadline: Duration) -> Duration {
-    deadline + PAST_DEADLINE
+pub const fn after_deadline(deadline: Duration) -> Duration {
+    deadline.saturating_add(PAST_DEADLINE)
 }
 
 impl RoleContract {
     /// How long the host waits for a kept module's answer: past the module's own deadline, so the
     /// module has ended a call (answered or let it go) before the host's next call reaches it.
-    pub fn host_waits(&self) -> Duration {
+    pub const fn host_waits(&self) -> Duration {
         after_deadline(self.call_deadline)
     }
 }
 
+/// The judge role's contract: its one model call is asked of the models role, which the host waits
+/// for up to `MODELS.host_waits()`. The judge's own deadline comes after that wait and its margin, so
+/// the model call has ended, answered or not, before the judge's call does.
+pub const JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: after_deadline(MODELS.host_waits()) };
+
 /// The roles whose installed modules this release runs.
-pub const RUNS: &[RoleContract] = &[LIMITER, MODELS];
+pub const RUNS: &[RoleContract] = &[LIMITER, MODELS, JUDGE];
 
 /// The adapter contract, with and without module state. Named here as well as in the module runtime
 /// because the light build, which has no runtime, still says which contract a module offers.
@@ -57,7 +62,7 @@ pub fn runs(slot: Slot) -> Option<&'static RoleContract> {
     RUNS.iter().find(|contract| contract.slot == slot)
 }
 
-/// The roles `RUNS` holds, as a sentence ends: `the limiter role`, `the limiter and models roles`.
+/// The roles `RUNS` holds, as a sentence ends: `the limiter role`, `the limiter, models and judge roles`.
 pub fn runs_in_words() -> String {
     let names: Vec<&str> = RUNS.iter().map(|contract| contract.slot.name()).collect();
     match names.split_last() {
@@ -339,19 +344,23 @@ mod tests {
     }
 
     #[test]
-    fn this_release_runs_installed_modules_in_the_limiter_and_models_roles() {
+    fn this_release_runs_installed_modules_in_the_limiter_models_and_judge_roles() {
         assert_eq!(runs(Slot::Limiter).map(|c| c.call_deadline), Some(Duration::from_secs(30)));
         // A model call may stream for minutes: the built in client's own request limit.
         assert_eq!(runs(Slot::Models).map(|c| c.call_deadline), Some(Duration::from_secs(600)));
-        assert!(runs(Slot::Judge).is_none());
-        assert_eq!(runs_in_words(), "the limiter and models roles");
+        assert_eq!(MODELS.host_waits(), Duration::from_secs(605));
+        // The judge waits on one model call: past the host's wait for it, and its margin.
+        assert_eq!(runs(Slot::Judge).map(|c| c.call_deadline), Some(Duration::from_secs(610)));
+        assert_eq!(JUDGE.host_waits(), Duration::from_secs(615));
+        assert!(runs(Slot::Ocr).is_none());
+        assert_eq!(runs_in_words(), "the limiter, models and judge roles");
         assert_eq!(
-            role_not_supported(&parsed("judge=@lf/model"), Doing::Run).message,
-            "judge=@lf/model fills the judge role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles."
+            role_not_supported(&parsed("ocr=@lf/document-ai"), Doing::Run).message,
+            "ocr=@lf/document-ai fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles."
         );
         assert_eq!(
             role_not_supported(&parsed("store=@lf/pg"), Doing::Publish).message,
-            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter and models roles."
+            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models and judge roles."
         );
     }
 }

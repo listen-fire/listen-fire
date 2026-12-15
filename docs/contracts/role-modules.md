@@ -103,7 +103,7 @@ One request goes in as a JSON text and one answer comes out, as [the limiter slo
 | `limiter` | `lf:module/limiter@0.1.0` | 30 seconds |
 | `models` | `lf:module/models@0.1.0` | 600 seconds |
 
-Any other role is refused as it is run: `{written} fills the {role} role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles.` (`MODULE_ROLE_NOT_SUPPORTED`). Under `core:` it reads `lf.yaml: core.judge: judge=@lf/x fills the judge role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles. (MODULE_ROLE_NOT_SUPPORTED)`. `modules publish` says `publish` where this says `run`.
+Any other role is refused as it is run: `{written} fills the {role} role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles.` (`MODULE_ROLE_NOT_SUPPORTED`). Under `core:` it reads `lf.yaml: core.ocr: ocr=@lf/x fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles. (MODULE_ROLE_NOT_SUPPORTED)`. `modules publish` says `publish` where this says `run`.
 
 ## How it is loaded and kept
 
@@ -131,7 +131,7 @@ listen-fire compiles the module once, on a thread of its own, and keeps it for t
 
 | Code | Text |
 |---|---|
-| `MODULE_ROLE_NOT_SUPPORTED` | `{written} fills the {role} role. This release of listen-fire can {run or publish} an installed module that fills a role only in the limiter and models roles.` For a role that does run, a command that does not take such a module yet says `{written} fills the limiter role. This command does not work with a module that fills a role yet.` |
+| `MODULE_ROLE_NOT_SUPPORTED` | `{written} fills the {role} role. This release of listen-fire can {run or publish} an installed module that fills a role only in the limiter, models and judge roles.` For a role that does run, a command that does not take such a module yet says `{written} fills the limiter role. This command does not work with a module that fills a role yet.` |
 | `MODULE_CONTRACT_MISMATCH` | the five texts of check 1 |
 | `MODULE_CAPABILITIES_MISMATCH` | the text of check 2 |
 | `MODULE_CAPABILITY_NOT_LENT` | the text of check 3 |
@@ -176,12 +176,15 @@ Other refusals have no code:
 
 A module that fills the judge role and declares `models` in `lf.capabilities` imports `lf:module/host-models@0.1.0` (the module kit builds it so, and its `componentModels` gives it the `chat` and `chatStructured` a served module's `ctx.models` has). Its one function hands the host one request, the models door's `HostModelRequest` as JSON, and answers the door's `HostModelAnswer` as JSON, or the text of why not.
 
-- **The host makes the call, not the module.** The request goes to the thread that serves the models door and is answered there by the same function that answers a served module's door, through whatever fills the project's models role. Its key, settings and base address are that role's: the judge never sees them, and the models module never sees the judge's.
+- **The host makes the call, not the module.** The request goes to the thread that awaits the judge (in `run`, `drain` and `serve`, listen-fire's one main thread; the judge runs on a thread of its own) and is answered there by the same function that answers a served module's door, through whatever fills the project's models role. The judge is handed no key, setting or base address of that role, and the models module none of the judge's.
+- **What the judge is told of a failed call.** A failure that would quote the models role's base address is a fixed text. A 401 or 403 from the vendor is `the models role's vendor refused its key (401)` (or 403), with nothing from the vendor's body. Any other failure keeps the vendor's words with an exact copy of the built in client's key replaced by `[the models key]`; another form of the key (masked, cut, spelled out) is not replaced.
+- **At most 8 asked calls are in flight across the process**, whichever instances asked them, besides the 4 one instance may have. An ask over the 8 waits for a place; the judge's own deadline bounds that wait.
 - **The answer's `cost` is the judge's to report** on its own answer's `cost`, as a served judge does. The models role records nothing for the call itself, so a run is charged for it once, through the judge's answer.
 - **Bounds.** A request is at most 4,194,304 bytes: `a model request is at most 4194304 bytes; this one is {n}`. One instance has at most 4 calls in flight: `this module has 4 model calls in flight already, the most one module may at once`. Each call is held to the models role's own limits: the limits its module declares, and its deadline.
-- **When the judge stops waiting.** A call whose judge call passed its deadline is still waited for inside the judge's instance, as any call past its deadline runs to its end. A call whose instance ends (a trap, a spin, the process ending) is no longer waited for; the host still runs it to its end, holding its place under the models role's limits until then, and its cost reaches no run.
+- **When the judge stops waiting.** A call whose judge call passed its deadline is still waited for inside the judge's instance, as any call past its deadline runs to its end. A call whose instance ends (a trap, a spin, the process ending) is no longer waited for; the host still runs it to its end, holding its place under the models role's limits until then, and its cost reaches no run. Such a call leaves one line on the error output, with its model and its cost lines and nothing else: `listen-fire: warning: a model call an installed module asked for ("claude-sonnet-5") ended after the module stopped waiting for it; its cost reached no run: [{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]`. The run records the judge as declined: `judgeUnavailable` says the judge module did not answer in time, and nothing is charged.
+- **Deadlines.** An installed judge's call ends at 610 seconds: past the 605 seconds the host waits for the one model call it asks (the models role's 600 and a 5 second margin), and its margin. The host waits for the judge 615 seconds.
 - **What stops a chain.** Only a judge is lent the models role, and nothing lends a module the judge. A models module that declares `models` is refused, so it cannot ask itself, and a limiter is refused, because a model call waits on the limiter.
-- This release runs no installed judge yet: a judge that declares `models` is checked at `add` and `modules publish`, and is run from the next step.
+- **`judge=@lf/model`** is such a judge: the rules and prompts of `@lf/judge-llm`, carried over unchanged. It is run when a project names it, `core: { judge: "@lf/model" }`; otherwise the project's judge is what it was. `check` loads it and asks nothing of the models role, and `listen-fire --contract-judge-slot` serves it to the judge slot's conformance cases.
 
 ## Changes
 

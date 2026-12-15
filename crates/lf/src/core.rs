@@ -660,7 +660,16 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             client.declared_settings()?;
             Ok(vec![format!("{} answered as a models module", module.written())])
         }
-        (Fills::Installed(role), Slot::Judge | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements) => {
+        (Fills::Installed(role), Slot::Judge) => {
+            // Its manifest answer is read and checked, and nothing is asked of the models role.
+            let client = match reached {
+                Some(client) => client,
+                None => reach_installed(role, settings, Lends::Nothing)?,
+            };
+            client.declared_settings()?;
+            Ok(vec![format!("{} answered as a judge module", module.written())])
+        }
+        (Fills::Installed(role), Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements) => {
             Err(role_not_supported(&role.module, Doing::Run).to_string())
         }
         (Fills::Process(process), Slot::Limiter) => {
@@ -930,8 +939,8 @@ mod tests {
     #[test]
     fn a_module_installed_under_a_role_this_release_does_not_run_is_found_and_refused() {
         assert_eq!(
-            CoreChoice::of(&named(&[("judge", "@lf/x")]), choosing(&[], &locked(&["judge=@lf/x"]))).unwrap_err(),
-            "lf.yaml: core.judge: judge=@lf/x fills the judge role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles. (MODULE_ROLE_NOT_SUPPORTED)"
+            CoreChoice::of(&named(&[("ocr", "@lf/x")]), choosing(&[], &locked(&["ocr=@lf/x"]))).unwrap_err(),
+            "lf.yaml: core.ocr: ocr=@lf/x fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles. (MODULE_ROLE_NOT_SUPPORTED)"
         );
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "an adapter is never found by a role: {refused}");

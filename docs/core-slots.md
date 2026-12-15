@@ -16,7 +16,7 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 | `store` | where your runs are kept, with the runs that are waiting and the work queued for workers | `@builtin/sqlite`, in `.lf/state.db` | `@builtin/postgres` |
 | `models` | which AI models answer `extract(…)` | `@builtin/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
 | `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
-| `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model |
+| `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model; or the same judge installed as `judge=@lf/model` |
 | `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `limiter=@lf/postgres`: one count for all your workers, an installed module ([below](#a-slot-filled-by-an-installed-module)) |
 | `ocr` | the text of a scanned PDF or an image, for `extract(…)`, `File.read` and a plugin's `ctx.ocr` ([ocr-slot.md](contracts/ocr-slot.md)) | empty: a file with no text can't be read, and the error says the slot is empty | `@listen-fire/document-ai` (Google Document AI), or `@listen-fire/models` on Gemini |
 | `wake` | starting a worker as soon as work is due ([wake-slot.md](contracts/wake-slot.md)) | empty: work waits for the next scheduled `listen-fire drain` | `@listen-fire/wake-cloud-tasks`, which starts a Cloud Run job through Google Cloud Tasks ([its README](../modules/wake-cloud-tasks/README.md)) |
@@ -76,7 +76,7 @@ listen-fire connect store=@builtin/postgres   # elsewhere, role=@scope/name
 
 - Your programs keep their model names (`sonnet`, `claude-opus-5`), and the module sends each one to a model of its vendor. Every name goes to one model, `model` (by default `gemini-3.8-flash` or `gpt-5-mini`), unless `model_map` sends it elsewhere.
 - Each answer is priced, so `maxRunCostUsd` counts these calls too. listen-fire refuses a call whose prompt alone costs more than the run has left.
-- The judge needs no Anthropic key either. `@builtin/none` asks no model. `@listen-fire/judge-llm` (installed as `externals/judge_llm`, named with `core: { judge: judge_llm }`) sends its questions to whatever fills `models`.
+- The judge needs no Anthropic key either. `@builtin/none` asks no model. `@listen-fire/judge-llm` (installed as `externals/judge_llm`, named with `core: { judge: judge_llm }`) sends its questions to whatever fills `models`. So does `judge=@lf/model`, the same judge as an installed module: `listen-fire add judge=@lf/model`, then `core: { judge: "@lf/model" }`. A project that does not name it keeps the judge it had.
 
 ## The limiter
 
