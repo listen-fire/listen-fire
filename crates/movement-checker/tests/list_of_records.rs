@@ -57,10 +57,25 @@ fn a_typed_variable_a_return_and_a_record_key_take_a_list_of_records() {
     clean(&called("pick: <(ms: <Mo[]>) => <number>>", "  n = pick([])", "f((ms) => count(ms))"));
 }
 
-// The grouped form `<(Mo | null)[]>` is the parser's (task A2); the alias spelling reaches the same type.
 #[test]
 fn a_list_whose_members_may_be_absent_takes_null() {
     clean("type Maybe = <game-[:Monster]-> | null>\nfunction g(ms: <Maybe[]>) {\n  return count(ms)\n}\n");
+    clean(&called("ms: <(Mo | null)[]>", "  n = count(ms)", "f([monster, null])"));
+}
+
+#[test]
+fn a_list_of_records_written_in_place_checks_as_by_name() {
+    clean(&called("ms: <game-[:Monster]->[]>", "  n = count(ms.Name)", "f([monster])"));
+    clean(&called("ns: <(game-[:Note]-> | null)[]>", "  n = count(ns)", "f([null])"));
+    clean(&called("rs: <(game-[:Monster]-> | game-[:Note]->)[]>", "  n = count(rs)", "f([monster])"));
+    clean(&called("rs: <(Mo | No)[]>", "  n = count(rs)", "f(monster-[:Lair]->)"));
+}
+
+#[test]
+fn a_list_mixing_records_and_values_is_refused() {
+    let said = told(&called("rs: <(Mo | text)[]>", "  n = 1", "f([])"));
+    assert_eq!(said.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_UNKNOWN_TYPE_NAME"]);
+    assert!(said[0].message.contains("a list holds one kind of thing: records, or values — 'text' is a value"), "{}", said[0].message);
 }
 
 #[test]
@@ -76,4 +91,10 @@ fn an_unknown_name_in_a_list_suggests_a_name_in_scope_never_itself() {
 #[test]
 fn a_closure_type_name_in_a_list_is_left_as_it_was() {
     clean("type F = <() => <text>>\nfunction g(fs: <F[]>) {\n  return 1\n}\n");
+}
+#[test]
+fn a_list_of_one_of_several_records_takes_a_list_of_any_of_them_and_no_other() {
+    clean(&format!("type U = <Mo | No>\n{}", called("rs: <U[]>", "  n = count(rs)", "f([monster])")));
+    clean(&called("rs: <(No | Entry)[]>", "  n = count(rs)", "f(monster-[:Lair]->)"));
+    assert_eq!(codes(&called("rs: <(No | Entry)[]>", "  n = count(rs)", "f([monster])")), ["MOV_CALL_ARG_TYPE"]);
 }

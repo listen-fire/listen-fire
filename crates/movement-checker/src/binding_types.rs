@@ -485,7 +485,8 @@ impl Checker<'_> {
 
     fn report_absent_in_value(&mut self, value: &ValueType, scope: ScopeId) {
         match value {
-            ValueType::Name { .. } | ValueType::Choices { .. } => {}
+            // A union's member that may be absent is refused as a union parameter's is (`alias_member_refusal`).
+            ValueType::Name { .. } | ValueType::Choices { .. } | ValueType::RecordOf { .. } => {}
             ValueType::List { of, .. } | ValueType::Branded { of, .. } => self.report_absent_in_value(of, scope),
             ValueType::Nullable { of, .. } => {
                 if let ValueType::Name { name, span } = of.as_ref() {
@@ -700,6 +701,7 @@ impl Checker<'_> {
             ValueType::List { of, .. } => self.value_member_type(of, scope).map(Ty::list),
             ValueType::Nullable { of, .. } => self.value_member_type(of, scope).map(maybe_absent),
             ValueType::Choices { options, .. } => Some(Ty::Enum { options: options.clone(), open: None }),
+            ValueType::RecordOf { of, .. } => self.plane_type_of(&ParamTypeRef::from(of), scope).pos.map(|position| crate::types::field::value_of_record(&position)),
             ValueType::Branded { of, brands, .. } => self.value_member_type(of, scope).map(|of| crate::types::field::branded(of, brands.iter().cloned())),
             ValueType::Record { keys, .. } => {
                 let mut shape = Vec::new();
@@ -880,6 +882,7 @@ fn names_in_value(value: &ValueType, names: &mut Vec<String>) {
     match value {
         ValueType::Name { name, .. } => names.push(name.clone()),
         ValueType::Choices { .. } => {}
+        ValueType::RecordOf { of, .. } => names_in_type(&ParamTypeRef::from(of), names),
         ValueType::List { of, .. } | ValueType::Nullable { of, .. } | ValueType::Branded { of, .. } => names_in_value(of, names),
         ValueType::Record { keys, .. } => keys.iter().for_each(|key| names_in_value(&key.type_, names)),
         ValueType::Closure { params, returns, .. } => {

@@ -1826,10 +1826,11 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if matches!(source, Ty::Never) || field_type_equals(source, target) {
         return true;
     }
-    // A list fits one whose members may be absent where its members fit
-    // them: TypeScript's `number[]` and `null[]` into `(number | null)[]`.
+    // A list fits one whose members may be absent, or are one of several
+    // records, where its members fit them: TypeScript's `number[]` and
+    // `null[]` into `(number | null)[]`, `Monster[]` into `(Monster | Note)[]`.
     if let (Ty::List { of, .. }, Ty::List { of: target_of, .. }) = (source, target)
-        && may_be_absent(target_of)
+        && (may_be_absent(target_of) || matches!(strip_absent(target_of), Ty::Record(Some(asked)) if matches!(**asked, Position::OneOf(_))))
     {
         return field_assignable(of, target_of);
     }
@@ -1879,6 +1880,13 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     }
     if matches!(source, Ty::Json) {
         return false;
+    }
+    // TypeScript's `Monster` into `Monster | Note`: a record held as a value
+    // fits one of several records as a record argument does.
+    if let (Ty::Record(Some(record)), Ty::Record(Some(asked))) = (source, target)
+        && matches!(**asked, Position::OneOf(_))
+    {
+        return matches!(crate::families::arg_fit::record_arg_fit(record, asked), Some(Ok(())));
     }
     if base_kind(source) == Some(BaseKind::Record) || base_kind(target) == Some(BaseKind::Record) {
         return false;

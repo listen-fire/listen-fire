@@ -347,6 +347,7 @@ impl<'p> DeclaringFile<'p> {
             ValueType::Branded { of, .. } => self.wanted_value(of),
             ValueType::Nullable { of, .. } => Wanted::OrAbsent(Box::new(self.wanted_value(of))),
             ValueType::Choices { options, .. } => Wanted::Value(ValueKind::OneOf(options.clone())),
+            ValueType::RecordOf { of, .. } => self.wanted(&ParamTypeRef::from(of), None),
         }
     }
 

@@ -517,7 +517,7 @@ impl Checker<'_> {
     /// member's type is read as the type core reads it, so a closure type
     /// stops at its first parameter nobody could type, as the TypeScript does.
     pub fn report_value_type(&mut self, value: &movement_parser::ast::ValueType, scope: ScopeId) {
-        use movement_parser::ast::{ParamTypeRef, ValueType};
+        use movement_parser::ast::{ParamTypeRef, RecordTypeRef, ValueType};
         match value {
             ValueType::Name { name, span } => {
                 if crate::types::Ty::from_scalar_name(name).is_none() && self.declared_type_in(name, scope).is_none() && self.record_named(name, scope).is_none() {
@@ -535,6 +535,26 @@ impl Checker<'_> {
             }
             ValueType::Branded { of, .. } | ValueType::Nullable { of, .. } => self.report_value_type(of, scope),
             ValueType::Choices { .. } => {}
+            ValueType::RecordOf { of: RecordTypeRef::One(reference), .. } => {
+                let type_ = ParamTypeRef::Name(reference.clone());
+                self.check_param_type(&type_, scope);
+                self.report_param_position(&type_, scope);
+            }
+            // A union held in a list: a value among its members is refused in
+            // the list's words, the rest as a union parameter's members are.
+            ValueType::RecordOf { of: RecordTypeRef::Union(union), .. } => {
+                let mut records = union.clone();
+                records.members.retain(|member| match self.value_member_name(member, scope) {
+                    Some(value) => {
+                        self.report(codes::UNKNOWN_TYPE_NAME, format!("a list holds one kind of thing: records, or values — '{value}' is a value"), member.span);
+                        false
+                    }
+                    None => true,
+                });
+                let type_ = ParamTypeRef::Union(records);
+                self.check_param_type(&type_, scope);
+                self.report_param_position(&type_, scope);
+            }
             ValueType::List { of, span } => {
                 if matches!(**of, ValueType::Closure { .. }) {
                     self.report(codes::CLOSURE_NOT_DATA, crate::types::field::closure_not_data_message("a list's element is typed as"), *span);
@@ -575,6 +595,17 @@ impl Checker<'_> {
                 report_plane(self, returns);
             }
         }
+    }
+
+    /// The name a union member is written as, where it names a value: a
+    /// primitive, or a `type` that names no record.
+    fn value_member_name(&self, member: &movement_parser::ast::TypeRef, scope: ScopeId) -> Option<String> {
+        if member.hops_raw.is_some() || member.position.is_some() {
+            return None;
+        }
+        let names_value = crate::types::Ty::from_scalar_name(&member.graph).is_some()
+            || self.declared_plane_in(&member.graph, scope).is_some_and(|plane| plane.pos.is_none() && plane.field.is_some());
+        names_value.then(|| member.graph.clone())
     }
 
     /// `typeNamesInScope`: the primitives, then every `type` and declared node in scope.
