@@ -513,7 +513,37 @@ A role module is one WebAssembly file that answers the role's requests. listen-f
 
 The models role has [three such modules](contracts/role-modules.md#a-models-module), and the judge role has one. `role-modules/judge-model` is the smallest. This builds a small judge of the same shape, from outside this repository.
 
-**What you need.** The module kit's role support is in this repository's `packages/module-kit`. A published version of `@listen-fire/module-kit` before 0.18 does not build a role module, so until 0.18 is published, depend on a checkout of this repository's package (a `file:` path). Everything below imports from the kit's packages, never from a path in this repository:
+**What you need.** The module kit's role support is in this repository's `packages/module-kit`, and a published `@listen-fire/module-kit` before 0.18 does not build a role module. So until 0.18 is published, clone this repository, run `pnpm install` in it, and depend on three of its packages by `file:` path. A `file:` path links the folder as it is, so the checkout's own installed packages are the ones your code loads.
+
+Make a folder for your module next to the clone. Its `package.json` names the three packages, `tsx` to run the test, and, for a reader who type checks, `@types/node`:
+
+```json
+{
+  "name": "@acme/judge",
+  "version": "0.1.0",
+  "lf": {
+    "name": "@acme/judge",
+    "role": "judge",
+    "component": "judge.wasm",
+    "capabilities": ["models"]
+  },
+  "dependencies": {
+    "@listen-fire/engine-contracts": "file:../listen-fire/packages/engine-contracts",
+    "@listen-fire/module-kit": "file:../listen-fire/packages/module-kit",
+    "@listen-fire/module-runtime": "file:../listen-fire/packages/module-runtime"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "componentize-qjs": "^0.6.1",
+    "esbuild": "^0.27.4",
+    "tsx": "4.21.0"
+  }
+}
+```
+
+Run `npm install`. Do not write `"type": "module"`: the files below are TypeScript that `tsx` runs as it finds it. `componentize-qjs` and `esbuild` are for the build step at the end.
+
+Everything below imports from the kit's packages, never from a path in this repository:
 
 | You import | From |
 |---|---|
@@ -523,20 +553,7 @@ The models role has [three such modules](contracts/role-modules.md#a-models-modu
 | `SlotRefusal`, `SlotAnswer` | `@listen-fire/module-runtime/module_wire/slot_answer` |
 | `serveSlot`, `SlotClient`, `commonSlotCases`, `judgeSlotCases` (the conformance cases) | `@listen-fire/module-runtime/module-wire` |
 
-Add `componentize-qjs`, `esbuild` and `tsx` as dev dependencies, at the versions the kit's `peerDependencies` name.
-
-**The `lf` block** in your `package.json` names the role, the file the build writes, and what it is lent:
-
-```json
-"lf": {
-  "name": "@acme/judge",
-  "role": "judge",
-  "component": "judge.wasm",
-  "capabilities": ["models"]
-}
-```
-
-A models module lists the hosts it sends requests to instead, as `"reaches": ["api.example.com"]`. Only a judge may declare `models`, which lets it ask the project's models role for a model call ([a judge asks the models role](contracts/role-modules.md#a-judge-asks-the-models-role)).
+The `lf` block in that `package.json` names the role, the file the build writes, and what the module is lent. A models module lists the hosts it sends requests to instead, as `"reaches": ["api.example.com"]`. Only a judge may declare `models`, which lets it ask the project's models role for a model call ([a judge asks the models role](contracts/role-modules.md#a-judge-asks-the-models-role)).
 
 **The answer function** in `judge_role.ts` takes the method name and its parameters and returns the result. It refuses with a `SlotRefusal` and a code, such as `bad_request`:
 
@@ -578,9 +595,10 @@ import { MANIFEST, judgeAnswer } from './judge_role';
 export const judge = componentRole({ manifest: MANIFEST, answer: judgeAnswer(componentModels) });
 ```
 
-**Test it against the contract cases.** The slot's conformance cases run against your answer function with no WebAssembly in between, and against a fake of the models role. In `judge.test.ts`, with the Jest or Node test runner you already use:
+**Test it against the contract cases.** The slot's conformance cases run against your answer function with no WebAssembly in between, and against a fake of the models role. Write `judge.test.ts`, and run it with `node --import tsx --test judge.test.ts`:
 
 ```ts
+import { it } from 'node:test';
 import { JUDGE_METHODS } from '@listen-fire/engine-contracts/slots';
 import { SlotClient, commonSlotCases, judgeSlotCases, serveSlot } from '@listen-fire/module-runtime/module-wire';
 import { MANIFEST, judgeAnswer } from './judge_role';
