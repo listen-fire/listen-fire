@@ -19,13 +19,10 @@
 
 pub mod billing;
 
-use std::future::Future;
-use std::task::{Context, Poll, Waker};
-
 use listen_fire::engine::embed::{Catalog, Data, Hosts, LANGUAGE_VERSION, Severity};
 use listen_fire::fragment::{
-    self, FragmentLimits, FragmentPlace, FragmentRecord, FragmentRefusal, FragmentRun, FragmentRunInput, FragmentScope, FragmentValue, Piece, PieceKind, ScopeCompanion, ScopeConnection,
-    ScopeName, check_fragment, loc_at_byte, run_fragment,
+    self, FragmentError, FragmentLimits, FragmentPlace, FragmentRecord, FragmentRun, FragmentRunInput, FragmentScope, FragmentValue, Piece, PieceKind, ScopeCompanion, ScopeConnection, ScopeName,
+    check_fragment, loc_at_byte, run_fragment, run_fragment_now,
 };
 use listen_fire::parser::ast::Loc;
 
@@ -87,25 +84,45 @@ impl Machine {
         FragmentScope {
             language_version: LANGUAGE_VERSION.to_string(),
             catalog: catalog.clone(),
-            connections: self.connections.iter().map(|(name, text)| ScopeConnection::new(name.clone(), text.text.clone())).collect(),
-            names: vec![ScopeName::new(self.subject.clone(), self.subject_type.text.clone())],
-            companion: self.companion.as_ref().map(|c| ScopeCompanion::new(c.text.clone())),
+            connections: self.connections.iter().map(|(name, call)| ScopeConnection::new(name.clone(), call.text.clone()).at(call.origin)).collect(),
+            names: vec![ScopeName::new(self.subject.clone(), self.subject_type.text.clone()).at(self.subject_type.origin)],
+            companion: self.companion.as_ref().map(|c| ScopeCompanion::new(c.text.clone()).at(c.origin)),
         }
     }
 
-    /// Where a place in the generated program sits in the outer file.
-    fn outer_place(&self, place: FragmentPlace, piece_origin: Loc) -> Loc {
-        match place {
-            FragmentPlace::Piece(span) => span.start,
-            FragmentPlace::Connection { index, .. } => self.connections[index].1.origin,
-            FragmentPlace::Name { .. } => self.subject_type.origin,
-            FragmentPlace::Companion(span) => match &self.companion {
-                Some(companion) => Loc { line: companion.origin.line + span.start.line - 1, col: span.start.col },
-                None => piece_origin,
-            },
-            FragmentPlace::Expected(_) | FragmentPlace::Wrapper => piece_origin,
+    /// The state the first condition that holds leads to, run without hosts:
+    /// a condition that reads or writes anything is refused, so give it to a [`Session`].
+    pub fn step_now(&self, catalog: &Catalog, state: &str, subject: FragmentValue) -> Result<Option<String>, OuterError> {
+        let scope = self.scope(catalog);
+        for transition in self.transitions.iter().filter(|t| t.from == state) {
+            let piece = transition.condition.piece(PieceKind::Expression, Some("<boolean>"));
+            let input = FragmentRunInput { piece, scope: &scope, values: vec![(self.subject.clone(), subject.clone())], now: NOW.into(), limits: FragmentLimits::default() };
+            if holds(piece, run_fragment_now(&input))? {
+                return Ok(Some(transition.to.clone()));
+            }
         }
+        Ok(None)
     }
+}
+
+/// Every text of the scope was given its origin, so a place is already a
+/// place in the file; only the expected type is this crate's own.
+fn outer_place(place: FragmentPlace, piece_origin: Loc) -> Loc {
+    match place {
+        FragmentPlace::Piece(span) | FragmentPlace::Connection { span, .. } | FragmentPlace::Name { span, .. } | FragmentPlace::Companion(span) => span.start,
+        FragmentPlace::Expected(_) | FragmentPlace::Wrapper => piece_origin,
+    }
+}
+
+/// A run that did not finish has no position: it points at the start of its piece.
+fn failed(piece: Piece<'_>, error: FragmentError) -> OuterError {
+    OuterError::at(piece.origin, error.code().unwrap_or("EXAMPLE_FAILED"), error.to_string())
+}
+
+/// Whether a condition's run returned true.
+fn holds(piece: Piece<'_>, run: FragmentRun) -> Result<bool, OuterError> {
+    let done = run.into_result().map_err(|error| failed(piece, error))?;
+    done.value.as_bool().ok_or_else(|| OuterError::at(piece.origin, "EXAMPLE_NOT_BOOLEAN", format!("a condition returned {:?}", done.value)))
 }
 
 /// Parses the file. Every syntax error comes back at its line and column of `text`.
@@ -120,8 +137,8 @@ struct Reader<'a> {
     errors: Vec<OuterError>,
 }
 
-fn parse_error(at: Loc, message: String) -> OuterError {
-    OuterError::at(at, "MOV_PARSE", message)
+fn parse_error(error: fragment::ParseError) -> OuterError {
+    OuterError::at(error.loc, error.code(), error.message)
 }
 
 impl Reader<'_> {
@@ -167,12 +184,12 @@ impl Reader<'_> {
                 machine.subject = name.to_string();
                 machine.subject_type = self.text(start_of(ty), line_end);
                 let parsed = fragment::parse_type_at(ty, machine.subject_type.origin);
-                self.errors.extend(parsed.err().map(|e| parse_error(e.loc, e.message)));
+                self.errors.extend(parsed.err().map(parse_error));
             } else if let Some(rest) = line.strip_prefix("connect ") {
                 let Some((name, call)) = rest.split_once(" = ") else { self.syntax(line_start, "expected `connect name = connect …`"); continue };
                 let call = self.text(start_of(call), line_end);
                 let parsed = fragment::parse_connect_at(&call.text, call.origin);
-                self.errors.extend(parsed.err().map(|e| parse_error(e.loc, e.message)));
+                self.errors.extend(parsed.err().map(parse_error));
                 machine.connections.push((name.to_string(), call));
             } else if let Some(rest) = line.strip_prefix("when ") {
                 let Some((from, rest)) = rest.split_once(": ") else { self.syntax(line_start, "expected `when state: condition -> state`"); continue };
@@ -180,7 +197,7 @@ impl Reader<'_> {
                 let start = start_of(rest);
                 let condition = self.text(start, start + condition.len());
                 let parsed = fragment::parse_expression_at(&condition.text, condition.origin);
-                self.errors.extend(parsed.err().map(|e| parse_error(e.loc, e.message)));
+                self.errors.extend(parsed.err().map(parse_error));
                 machine.transitions.push(Transition { from: from.to_string(), condition, to: to.to_string() });
             } else if let Some(rest) = line.strip_prefix("effect ") {
                 let Some((state, first)) = rest.split_once(": ") else { self.syntax(line_start, "expected `effect state: statements`"); continue };
@@ -194,7 +211,7 @@ impl Reader<'_> {
                 }
                 let block = self.text(start, end);
                 let parsed = fragment::parse_block_at(&block.text, block.origin);
-                self.errors.extend(parsed.err().map(|e| parse_error(e.loc, e.message)));
+                self.errors.extend(parsed.err().map(parse_error));
                 machine.effects.push(Effect { state: state.to_string(), block });
             } else {
                 self.syntax(line_start, &format!("unknown line `{line}`"));
@@ -217,12 +234,12 @@ pub fn check_machine(machine: &Machine, catalog: &Catalog) -> Vec<OuterError> {
         let checked = match check_fragment(&piece, &scope) {
             Ok(checked) => checked,
             Err(refusal) => {
-                errors.push(OuterError::at(text.origin, "EXAMPLE_REFUSED", format!("{refusal:?}")));
+                errors.push(OuterError::at(text.origin, refusal.code(), refusal.to_string()));
                 continue;
             }
         };
         let diagnostics = checked.diagnostics.iter().filter(|d| d.severity == Severity::Error);
-        errors.extend(diagnostics.map(|d| OuterError::at(machine.outer_place(d.place, text.origin), &d.code, d.message.clone())));
+        errors.extend(diagnostics.map(|d| OuterError::at(outer_place(d.place, text.origin), &d.code, d.message.clone())));
         let Some(effects) = checked.effects else { continue };
         let mut forbid = |banned: bool, what: &str| {
             if banned {
@@ -257,10 +274,8 @@ impl<'a, 'h> Session<'a, 'h> {
     pub async fn step(&mut self, state: &str, subject: &FragmentRecord) -> Result<Option<String>, OuterError> {
         for transition in self.machine.transitions.iter().filter(|t| t.from == state) {
             let piece = transition.condition.piece(PieceKind::Expression, Some("<boolean>"));
-            match self.run(piece, subject).await? {
-                (Some(Data::Bool(true)), _) => return Ok(Some(transition.to.clone())),
-                (Some(Data::Bool(false)), _) => {}
-                (other, _) => return Err(OuterError::at(piece.origin, "EXAMPLE_NOT_BOOLEAN", format!("a condition returned {other:?}"))),
+            if holds(piece, self.run(piece, subject).await)? {
+                return Ok(Some(transition.to.clone()));
             }
         }
         Ok(None)
@@ -270,37 +285,16 @@ impl<'a, 'h> Session<'a, 'h> {
     pub async fn enter(&mut self, state: &str, subject: &FragmentRecord) -> Result<Vec<Data>, OuterError> {
         let mut writes = Vec::new();
         for effect in self.machine.effects.iter().filter(|e| e.state == state) {
-            writes.extend(self.run(effect.block.piece(PieceKind::Block, None), subject).await?.1);
+            let piece = effect.block.piece(PieceKind::Block, None);
+            let done = self.run(piece, subject).await.into_result().map_err(|error| failed(piece, error))?;
+            writes.extend(done.writes);
         }
         Ok(writes)
     }
 
-    async fn run(&mut self, piece: Piece<'_>, subject: &FragmentRecord) -> Result<(Option<Data>, Vec<Data>), OuterError> {
+    async fn run(&mut self, piece: Piece<'_>, subject: &FragmentRecord) -> FragmentRun {
         let values = vec![(self.machine.subject.clone(), FragmentValue::Record(subject.clone()))];
         let input = FragmentRunInput { piece, scope: &self.scope, values, now: NOW.into(), limits: self.limits };
-        match run_fragment(&mut self.hosts, &input).await {
-            FragmentRun::Finished(done) => Ok((Some(done.value).and_then(returned), done.writes)),
-            FragmentRun::Failed { failure, .. } => Err(OuterError::at(piece.origin, failure.code.as_deref().unwrap_or("EXAMPLE_FAILED"), failure.message)),
-            FragmentRun::Refused(FragmentRefusal::LimitReached { limit, .. }) => Err(OuterError::at(piece.origin, "EXAMPLE_LIMIT", format!("{limit:?}"))),
-            FragmentRun::Refused(FragmentRefusal::Suspends) => Err(OuterError::at(piece.origin, "EXAMPLE_WAITS", "the piece waits, and this machine keeps no saved runs")),
-            FragmentRun::Refused(other) => Err(OuterError::at(piece.origin, "EXAMPLE_REFUSED", format!("{other:?}"))),
-        }
-    }
-}
-
-fn returned(value: fragment::FragmentReturn) -> Option<Data> {
-    match value {
-        fragment::FragmentReturn::Value(data) => Some(data),
-        fragment::FragmentReturn::Nothing | fragment::FragmentReturn::Unwritable(_) => None,
-    }
-}
-
-/// Every host here answers from memory, so one poll finishes a run; a host
-/// that answered over the network would hand the run to its own executor.
-pub fn block_on<F: Future>(future: F) -> F::Output {
-    let future = std::pin::pin!(future);
-    match future.poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a host answered later than now"),
+        run_fragment(&mut self.hosts, &input).await
     }
 }

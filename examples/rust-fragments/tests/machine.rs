@@ -1,8 +1,21 @@
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
+
 use listen_fire::engine::embed::{Data, FireAnswer, FireRequest, HostFuture, Hosts, Runs, ready};
-use listen_fire::fragment::{FragmentLimits, FragmentRecord, parse_expression_at};
+use listen_fire::fragment::{FragmentLimits, FragmentRecord, FragmentValue, parse_expression_at};
 use listen_fire::parser::ast::Loc;
 use rust_fragments_example::billing::{self, Billing};
-use rust_fragments_example::{Machine, Session, block_on, check_machine, read_machine};
+use rust_fragments_example::{Machine, Session, check_machine, read_machine};
+
+/// Every host here answers from memory, so one poll finishes a run; a host
+/// that answered over the network would hand the run to its own executor.
+fn block_on<F: Future>(future: F) -> F::Output {
+    let future = std::pin::pin!(future);
+    match future.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(output) => output,
+        Poll::Pending => panic!("a host answered later than now"),
+    }
+}
 
 const HEADER: &str = "subject invoice: <billing-[:Invoice]->>\nconnect billing = connect `@acme/billing` using acme_billing\n";
 const NOTIFY: &str = "function notify(i: <billing-[:Invoice]->>) {\n  write i { Status: \"sent\" }\n}\n";
@@ -30,8 +43,8 @@ fn step(machine: &Machine, documents: &[&str]) -> Option<String> {
 fn a_syntax_error_lands_on_the_outer_line_and_column() {
     let condition = "count(invoice-[:Documents]-> > 0";
     let errors = read_machine(&format!("{HEADER}when draft: {condition} -> ready\n")).unwrap_err();
-    let alone = parse_expression_at(condition, Loc { line: 1, col: 1 }).unwrap_err().loc.col;
-    assert_eq!((errors[0].line, errors[0].column), (3, alone + "when draft: ".len()));
+    let alone = parse_expression_at(condition, Loc { line: 1, col: 1 }).unwrap_err();
+    assert_eq!((errors[0].line, errors[0].column, errors[0].code.as_str()), (3, alone.loc.col + "when draft: ".len(), alone.code()));
 }
 
 #[test]
@@ -56,6 +69,26 @@ fn an_error_in_the_functions_section_lands_on_its_line_in_the_file() {
     let broken = machine("when draft: ok(invoice) -> ready\nfunctions:\nfunction ok(i: <billing-[:Invoice]->>) {\n  return i.Missing\n}\n");
     let errors = check_machine(&broken, &billing::catalog());
     assert_eq!(errors[0].line, 6, "{errors:?}");
+}
+
+#[test]
+fn an_error_in_a_connection_lands_on_its_line_and_column_in_the_file() {
+    let broken = read_machine("subject invoice: <billing-[:Invoice]->>\nconnect billing = connect `@acme/nope` using acme_billing\nwhen draft: true -> ready\n").unwrap();
+    let errors = check_machine(&broken, &billing::catalog());
+    assert!(errors.iter().any(|e| e.line == 2 && e.column >= "connect billing = ".len() + 1), "{errors:?}");
+}
+
+#[test]
+fn a_condition_over_a_plain_subject_steps_without_an_executor() {
+    let machine = read_machine("subject n: <number>\nwhen draft: n > 0 -> ready\n").unwrap();
+    assert_eq!(machine.step_now(&billing::catalog(), "draft", FragmentValue::Data(Data::Number(3.0))), Ok(Some("ready".into())));
+}
+
+#[test]
+fn a_condition_that_reads_needs_a_session() {
+    let machine = with_condition("count(invoice-[:Documents]->) > 0");
+    let refused = machine.step_now(&billing::catalog(), "draft", FragmentValue::Record(invoice("inv_1"))).unwrap_err();
+    assert_eq!(refused.code, "FRAGMENT_NEEDS_HOSTS");
 }
 
 #[test]
@@ -86,7 +119,7 @@ fn a_piece_that_waits_is_refused() {
     assert_eq!(errors[0].code, "EXAMPLE_EFFECT_WAITS");
     let mut module = Billing::default();
     let mut session = Session::new(&machine, &billing::catalog(), Hosts::new().adapters(&mut module));
-    assert_eq!(block_on(session.enter("ready", &invoice("inv_1"))).unwrap_err().code, "EXAMPLE_WAITS");
+    assert_eq!(block_on(session.enter("ready", &invoice("inv_1"))).unwrap_err().code, "FRAGMENT_WAITS");
     assert!(module.calls.is_empty());
 }
 
@@ -97,7 +130,7 @@ fn a_run_that_reaches_the_module_call_ceiling_is_stopped() {
     let mut module = Billing::default();
     let mut session = Session::new(&machine, &billing::catalog(), Hosts::new().adapters(&mut module));
     session.limits = FragmentLimits { module_calls: Some(1), deadline: None };
-    assert_eq!(block_on(session.step("draft", &invoice("inv_1"))).unwrap_err().code, "EXAMPLE_LIMIT");
+    assert_eq!(block_on(session.step("draft", &invoice("inv_1"))).unwrap_err().code, "FRAGMENT_LIMIT_REACHED");
     assert_eq!(module.calls.len(), 1);
 }
 
@@ -129,5 +162,5 @@ fn a_fire_without_the_hook_is_refused() {
     let machine = machine(&format!("effect ready: fire notify(invoice)\nfunctions:\n{NOTIFY}"));
     let mut module = Billing::default();
     let mut session = Session::new(&machine, &billing::catalog(), Hosts::new().adapters(&mut module));
-    assert_eq!(block_on(session.enter("ready", &invoice("inv_1"))).unwrap_err().code, "EXAMPLE_REFUSED");
+    assert_eq!(block_on(session.enter("ready", &invoice("inv_1"))).unwrap_err().code, "FRAGMENT_FIRES_WITHOUT_HOOK");
 }
