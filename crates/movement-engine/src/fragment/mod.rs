@@ -22,6 +22,7 @@ use movement_checker::types::field::{Ty, written_position, written_type};
 use movement_checker::types::position::{Position, ReturnShape};
 use movement_checker::{CheckOptions, codes, language_version_diagnostic, query};
 use movement_parser::ast::{Loc, Span, Statement};
+use movement_parser::catalog::written_type::WrittenType;
 use movement_parser::util::form::{external_text, form_of_text};
 
 use crate::embed::{Catalog, Data, Hosts, RunFailure, Severity};
@@ -174,6 +175,22 @@ pub struct FragmentLimits {
 #[derive(Debug, Clone, PartialEq)]
 pub enum FragmentValue {
     Data(Data),
+    Record(FragmentRecord),
+    /// A list that holds records; a plain list is `Data(Data::List(…))`.
+    List(Vec<FragmentValue>),
+}
+
+/// A record of one of the scope's connections, as its module knows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FragmentRecord {
+    /// A name in `FragmentScope::connections`.
+    pub connection: String,
+    /// The catalog's name for its type (`"Invoice"`).
+    pub record_type: String,
+    pub id: String,
+    /// Travel with the record as its position's data: a field read asks the
+    /// module, which answers from them as the adapter protocol says.
+    pub fields: Vec<(String, Data)>,
 }
 
 pub struct FragmentRunInput<'a> {
@@ -265,43 +282,61 @@ fn placed(diagnostic: &movement_checker::Diagnostic, map: &SourceMap) -> Fragmen
     }
 }
 
-/// The wrapper's return type, spelled so it reads back as a parameter's type.
+/// The wrapper's return type, spelled so it reads back as a parameter's
+/// type; `None` where it returns nothing or the grammar has no form for it.
 fn result_type(analysis: &query::Analysis) -> Option<String> {
     let id = analysis.scopes.scope(analysis.file_scope).symbols.get(WRAPPER)?;
     let ReturnShape { returns, plane, may_hold } = &analysis.function_values.get(id)?.returns;
     if !returns {
         return None;
     }
-    let spelled = match (may_hold, &plane.pos, &plane.field) {
-        (Some(held), _, _) => spelled_type(held),
-        (None, Some(position), _) => walk_type(position).unwrap_or_else(|| written_position(position).spell()),
-        (None, None, Some(field)) => spelled_type(field),
+    let written = match (may_hold, &plane.pos, &plane.field) {
+        (Some(held), _, _) => written(held)?,
+        (None, Some(position), _) => written_record(position),
+        (None, None, Some(field)) => written(field)?,
         (None, None, None) => return None,
     };
-    Some(format!("<{}>", external(&spelled)))
+    Some(format!("<{}>", external(&written.spell())))
 }
 
-fn spelled_type(ty: &Ty) -> String {
-    let record = match ty {
-        Ty::Record(Some(position)) => walk_type(position),
-        Ty::HeldRecord(held) => walk_type(&held.position),
-        Ty::MaybeAbsent(of) => match &**of {
-            Ty::Record(Some(position)) => walk_type(position).map(|walk| format!("{walk} | null")),
-            _ => None,
-        },
+/// `ty` as a parameter's type is written. A list's, a key's or a tuple's
+/// members are bare names, and so are a union's beside a value, and a
+/// catalog record has no name that reads back: a record there has no form.
+fn written(ty: &Ty) -> Option<WrittenType> {
+    if !holds_record(ty) {
+        return Some(written_type(ty));
+    }
+    match ty {
+        Ty::Record(Some(position)) => Some(written_record(position)),
+        Ty::HeldRecord(held) => Some(written_record(&held.position)),
+        Ty::MaybeAbsent(of) => written(of).map(WrittenType::or_null),
+        Ty::Union(members) if members.iter().all(|member| matches!(member, Ty::Absent | Ty::Record(Some(_)) | Ty::HeldRecord(_))) => {
+            members.iter().map(written).collect::<Option<Vec<_>>>().map(WrittenType::union)
+        }
         _ => None,
-    };
-    record.unwrap_or_else(|| written_type(ty).spell())
+    }
+}
+
+fn holds_record(ty: &Ty) -> bool {
+    match ty {
+        Ty::Record(_) | Ty::HeldRecord(_) => true,
+        Ty::List { of, .. } | Ty::MaybeAbsent(of) | Ty::Branded { of, .. } | Ty::Dict { of, shape: None } => holds_record(of),
+        Ty::Dict { of, shape: Some(shape) } => holds_record(of) || shape.iter().any(|(_, slot)| slot.as_ref().is_some_and(holds_record)),
+        Ty::Tuple { of, rest } => of.iter().flatten().any(holds_record) || rest.as_ref().and_then(|rest| rest.of.as_deref()).is_some_and(holds_record),
+        Ty::Union(members) => members.iter().any(holds_record),
+        Ty::Text | Ty::Number | Ty::Boolean | Ty::Date | Ty::Datetime | Ty::File | Ty::Json | Ty::Absent | Ty::Never | Ty::Enum { .. } | Ty::Owned(_) => false,
+    }
 }
 
 /// A record of a connection's as a parameter's type is written
 /// (`billing-[:Invoice]->`): the name a message shows (`Invoice`) does not
 /// read back as one. A record of a node the companion declares is named.
-fn walk_type(position: &Position) -> Option<String> {
+fn written_record(position: &Position) -> WrittenType {
     match position {
-        Position::Position(record) if record.instance.declared.is_none() => Some(format!("{}-[:{}]->", spell_name(&record.instance.name), spell_name(&record.position))),
-        Position::MaybeEmpty(of) => walk_type(of).map(|walk| format!("{walk} | null")),
-        _ => None,
+        Position::Position(record) if record.instance.declared.is_none() => WrittenType::Words(format!("{}-[:{}]->", spell_name(&record.instance.name), spell_name(&record.position))),
+        Position::MaybeEmpty(of) => WrittenType::or_null(written_record(of)),
+        Position::OneOf(members) => WrittenType::union(members.iter().map(written_record)),
+        _ => written_position(position),
     }
 }
 
@@ -334,5 +369,7 @@ fn declares_wrapper(statement: &Statement) -> bool {
 mod check_tests;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod run_tests;

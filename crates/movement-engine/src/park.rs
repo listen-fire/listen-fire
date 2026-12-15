@@ -999,7 +999,7 @@ pub(crate) fn landing_shape_of(edge: &Js) -> Option<LandingShape> {
 }
 
 /// `serializeInstanceIdentity`.
-fn identity(instance: &InstanceBinding) -> Js {
+pub(crate) fn identity(instance: &InstanceBinding) -> Js {
     let mut identity = vec![("name", Js::str(instance.name.clone())), ("adapterSlug", Js::str(instance.adapter_slug.clone()))];
     if let Some(credential) = &instance.credential_name {
         identity.push(("credentialName", Js::str(credential.clone())));
