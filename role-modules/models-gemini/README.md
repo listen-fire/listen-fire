@@ -33,7 +33,7 @@ The manifest declares at most 8 requests at once for each key. The module keeps 
 - It has no Google Cloud mode (a service account, a project and a region).
 - It does not read the provider's rate limit headers, and does not honour `retry-after-ms`.
 - It sends no `temperature` or stop sequences: the models contract has none.
-- It sends a schema as the request gave it. The shared client adds `$schema` and an empty `additionalProperties` to it first; Gemini reads the schema the same either way.
+- It sends a schema as the request gave it. The shared client adds `$schema` and an empty `additionalProperties` to it first; this module does not add them.
 - A reply that holds a function call counts as a tool use whatever it finished on, as the provider takes it.
 - A reply with no usage counts none, as the provider does (the other role modules fail such a reply).
 - A run's budget is checked by the host before the call, not between the turns of one call.
