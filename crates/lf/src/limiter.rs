@@ -549,7 +549,7 @@ pub fn release_dropped(limiter: Arc<dyn Limiter>, permit: String, failed: impl F
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) if limiter.released().is_none() => {
             let reached = limiter.reached().unwrap_or_else(|| Reached { name: "the limiter".into(), within: crate::role_contract::LIMITER.host_waits() });
-            let sending = Sending::start(reached);
+            let sending = SENDING.start(reached);
             runtime.spawn(async move {
                 let released = limiter.release_awaited(&permit).await;
                 if let Err(error) = released {
@@ -573,50 +573,92 @@ struct Sending {
     pending: HashMap<u64, Reached>,
 }
 
-static SENDING: std::sync::LazyLock<Mutex<Sending>> = std::sync::LazyLock::new(Mutex::default);
-/// Told each time a release is answered: `releases_sent` awaits it, `releases_sent_blocking` waits on it.
-static ANSWERED: std::sync::LazyLock<Notify> = std::sync::LazyLock::new(Notify::new);
-static ANSWERED_BLOCKING: std::sync::Condvar = std::sync::Condvar::new();
+/// The table of releases on their way, with the means to wait for it to empty. One table serves
+/// the process (`SENDING`); a test makes its own, so releases of other tests are not waited for.
+#[derive(Default)]
+struct Table {
+    sending: Mutex<Sending>,
+    /// Told each time a release is answered: `wait` awaits it, `wait_blocking` waits on it.
+    answered: Notify,
+    answered_blocking: std::sync::Condvar,
+}
 
-impl Sending {
-    fn lock() -> std::sync::MutexGuard<'static, Sending> {
-        SENDING.lock().unwrap_or_else(|p| p.into_inner())
+static SENDING: std::sync::LazyLock<Arc<Table>> = std::sync::LazyLock::new(Arc::default);
+
+impl Table {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Sending> {
+        self.sending.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn start(reached: Reached) -> OnItsWay {
-        let mut sending = Sending::lock();
+    fn start(self: &Arc<Self>, reached: Reached) -> OnItsWay {
+        let mut sending = self.lock();
         sending.next += 1;
         let id = sending.next;
         sending.pending.insert(id, reached);
-        OnItsWay(id)
+        OnItsWay { table: self.clone(), id }
     }
 
-    /// How long the exit waits: the longest client limit among the limiters still sent to.
+    /// How long the exit waits: the longest client limit among the limiters sent to when it begins.
     fn bound(&self) -> Option<Duration> {
-        self.pending.values().map(|reached| reached.within).max()
+        self.lock().pending.values().map(|reached| reached.within).max()
     }
 
+    /// Waits until no release is on its way at the moment it looks, which it does again after each
+    /// is answered, so one handed over meanwhile is waited for too; or until `bound`, taken once by
+    /// the caller, ends. Then one line per limiter that still has releases on their way.
+    async fn wait(&self, bound: Duration) -> Vec<String> {
+        let deadline = tokio::time::Instant::now() + bound;
+        loop {
+            let answered = self.answered.notified();
+            tokio::pin!(answered);
+            answered.as_mut().enable();
+            if self.lock().pending.is_empty() {
+                return Vec::new();
+            }
+            if tokio::time::timeout_at(deadline, answered).await.is_err() {
+                return self.lock().unsent_lines(bound);
+            }
+        }
+    }
+
+    /// `wait` for a thread that is not the runtime's.
+    fn wait_blocking(&self, bound: Duration) -> Vec<String> {
+        let deadline = std::time::Instant::now() + bound;
+        let mut sending = self.lock();
+        while !sending.pending.is_empty() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return sending.unsent_lines(bound);
+            }
+            sending = self.answered_blocking.wait_timeout(sending, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        Vec::new()
+    }
+}
+
+impl Sending {
     /// One line per limiter that still has releases on their way.
-    fn say_unsent(&self, waited: Duration) {
+    fn unsent_lines(&self, waited: Duration) -> Vec<String> {
         let mut unsent: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for reached in self.pending.values() {
             *unsent.entry(&reached.name).or_default() += 1;
         }
-        for (name, count) in unsent {
-            eprintln!("{}", unsent_line(name, count, waited));
-        }
+        unsent.into_iter().map(|(name, count)| unsent_line(name, count, waited)).collect()
     }
 }
 
-/// One release in `SENDING`, until dropped: when it is answered, or when the runtime sending it
+/// One release in a `Table`, until dropped: when it is answered, or when the runtime sending it
 /// goes and drops its task, since such a release is never sent and nothing should wait for it.
-struct OnItsWay(u64);
+struct OnItsWay {
+    table: Arc<Table>,
+    id: u64,
+}
 
 impl Drop for OnItsWay {
     fn drop(&mut self) {
-        Sending::lock().pending.remove(&self.0);
-        ANSWERED.notify_waiters();
-        ANSWERED_BLOCKING.notify_all();
+        self.table.lock().pending.remove(&self.id);
+        self.table.answered.notify_waiters();
+        self.table.answered_blocking.notify_all();
     }
 }
 
@@ -627,37 +669,21 @@ fn unsent_line(limiter: &str, count: usize, waited: Duration) -> String {
 
 /// Waits until every release handed to the runtime is answered, at most the longest client limit
 /// among their limiters; then names each limiter whose releases were not sent, and how many.
-/// Awaited on the runtime that sends them, so it drives them meanwhile.
+/// Awaited on the runtime that sends them, so it drives them meanwhile. The client's own limit ends
+/// each release first, so the bound is a backstop.
 pub async fn releases_sent() {
-    let Some(bound) = Sending::lock().bound() else { return };
-    let deadline = tokio::time::Instant::now() + bound;
-    loop {
-        let answered = ANSWERED.notified();
-        tokio::pin!(answered);
-        answered.as_mut().enable();
-        if Sending::lock().pending.is_empty() {
-            return;
-        }
-        if tokio::time::timeout_at(deadline, answered).await.is_err() {
-            break;
-        }
+    let Some(bound) = SENDING.bound() else { return };
+    for line in SENDING.wait(bound).await {
+        eprintln!("{line}");
     }
-    Sending::lock().say_unsent(bound);
 }
 
 /// `releases_sent` for a thread that is not the runtime's, which goes on sending meanwhile: never
 /// call it on the runtime's own thread, whose tasks would then stand still for the whole bound.
 pub fn releases_sent_blocking() {
-    let mut sending = Sending::lock();
-    let Some(bound) = sending.bound() else { return };
-    let deadline = std::time::Instant::now() + bound;
-    while !sending.pending.is_empty() {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() {
-            sending.say_unsent(bound);
-            return;
-        }
-        sending = ANSWERED_BLOCKING.wait_timeout(sending, left).unwrap_or_else(|p| p.into_inner()).0;
+    let Some(bound) = SENDING.bound() else { return };
+    for line in SENDING.wait_blocking(bound) {
+        eprintln!("{line}");
     }
 }
 
@@ -1601,6 +1627,55 @@ mod tests {
             unsent_line("the limiter module acme_limits", 2, Duration::from_secs(30)),
             "listen-fire: 2 releases to the limiter module acme_limits not answered within 30s, so not sent before listen-fire exits; the place each holds lapses at its holdMs"
         );
+    }
+
+    fn on_its_way(table: &Arc<Table>, limiter: &str) -> OnItsWay {
+        table.start(Reached { name: limiter.to_string(), within: Duration::from_secs(30) })
+    }
+
+    /// The exit's own bound, a backstop behind the client's limit: a release that never finishes
+    /// is given up at the bound passed in, with the line that names it.
+    #[tokio::test]
+    async fn the_wait_on_the_way_out_ends_at_its_bound_with_a_line_for_a_release_that_never_finishes() {
+        let table = Arc::new(Table::default());
+        let _never = on_its_way(&table, "the limiter module acme_limits");
+        let bound = Duration::from_millis(60);
+        let from = std::time::Instant::now();
+        let lines = table.wait(bound).await;
+        assert!(from.elapsed() >= bound && from.elapsed() < Duration::from_secs(5), "{:?}", from.elapsed());
+        assert_eq!(lines, [unsent_line("the limiter module acme_limits", 1, bound)]);
+    }
+
+    #[test]
+    fn the_blocking_wait_ends_at_its_bound_with_the_same_line() {
+        let table = Arc::new(Table::default());
+        let _never = on_its_way(&table, "the limiter module acme_limits");
+        let bound = Duration::from_millis(60);
+        let from = std::time::Instant::now();
+        let lines = table.wait_blocking(bound);
+        assert!(from.elapsed() >= bound && from.elapsed() < Duration::from_secs(5), "{:?}", from.elapsed());
+        assert_eq!(lines, [unsent_line("the limiter module acme_limits", 1, bound)]);
+    }
+
+    /// A release handed over while the wait waits on another is waited for too, and nothing is said.
+    #[tokio::test]
+    async fn a_release_handed_over_after_the_wait_began_is_waited_for_too() {
+        let table = Arc::new(Table::default());
+        let first = on_its_way(&table, "the limiter module acme_limits");
+        let from = std::time::Instant::now();
+        let ((lines, ended), _) = tokio::join!(
+            async { (table.wait(Duration::from_secs(20)).await, from.elapsed()) },
+            async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                let second = on_its_way(&table, "the limiter module acme_limits");
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                drop(first);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                drop(second);
+            }
+        );
+        assert_eq!(lines, Vec::<String>::new());
+        assert!(ended >= Duration::from_millis(110), "ended at {ended:?}, before the release handed over later was answered");
     }
 
     #[tokio::test]
