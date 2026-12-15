@@ -642,8 +642,8 @@ impl Wanted {
                     mismatch(named)
                 }
             }
-            (Wanted::List(of), Arrived::Data(Json::Array(list))) => list.iter().enumerate().find_map(|(i, item)| of.misfit(&Arrived::Data(item.clone()), &format!("{at}, item {i},"), catalog)),
-            (Wanted::List(of), Arrived::List(list)) => list.iter().enumerate().find_map(|(i, item)| of.misfit(item, &format!("{at}, item {i},"), catalog)),
+            (Wanted::List(of), Arrived::Data(Json::Array(list))) => list.iter().enumerate().find_map(|(i, item)| of.misfit(&Arrived::Data(item.clone()), &inside(at, &format!("item {i}")), catalog)),
+            (Wanted::List(of), Arrived::List(list)) => list.iter().enumerate().find_map(|(i, item)| of.misfit(item, &inside(at, &format!("item {i}")), catalog)),
             (Wanted::Object(keys), Arrived::Data(Json::Object(object))) => {
                 let entries: Vec<(String, Arrived)> = object.iter().map(|(k, v)| (k.clone(), Arrived::Data(v.clone()))).collect();
                 object_misfit(keys, &entries, at, catalog)
@@ -654,13 +654,18 @@ impl Wanted {
     }
 }
 
+/// `at` is the sentence's place so far; a nested one already ends in a comma.
+fn inside(at: &str, place: &str) -> String {
+    format!("{}, {place},", at.trim_end_matches(','))
+}
+
 fn object_misfit(keys: &[(String, bool, Wanted)], entries: &[(String, Arrived)], at: &str, catalog: &CatalogSnapshot) -> Option<String> {
     keys.iter().find_map(|(name, optional, wanted)| {
         let value = entries.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         match value {
             None | Some(Arrived::Data(Json::Null)) if *optional => None,
-            None => wanted.misfit(&Arrived::Data(Json::Null), &format!("{at}, key `{name}`,"), catalog),
-            Some(value) => wanted.misfit(value, &format!("{at}, key `{name}`,"), catalog),
+            None => wanted.misfit(&Arrived::Data(Json::Null), &inside(at, &format!("key `{name}`")), catalog),
+            Some(value) => wanted.misfit(value, &inside(at, &format!("key `{name}`")), catalog),
         }
     })
 }
@@ -1205,6 +1210,8 @@ mod tests {
             }
             let message = misfit(fits(&format!("{head}function Decide(ds: <c-[:Deal]->[]>) {{\n}}\n"), "Decide", &[sent.clone()]));
             assert_eq!(message, "Decide's parameter `ds`, item 0, takes a Deal record of `c`, and a Company record arrived");
+            let message = misfit(fits(&format!("{head}function Decide(b: <{{ cs: c-[:Deal]->[] }}>) {{\n}}\n"), "Decide", &[sent_boxed.clone()]));
+            assert_eq!(message, "Decide's parameter `b`, key `cs`, item 0, takes a Deal record of `c`, and a Company record arrived");
             let message = misfit(fits(&format!("{head}function Decide(b: <{{ cs: c-[:Deal]->[] }}>) {{\n}}\n"), "Decide", &[sent_boxed.clone()]));
             assert!(message.ends_with("item 0, takes a Deal record of `c`, and a Company record arrived") && message.contains("key `cs`"), "{message}");
             assert_eq!(fits(&format!("{head}function Decide(cs: <c-[:Company]->[]>) {{\n}}\n"), "Decide", &[empty.clone()]), Ok(()));
