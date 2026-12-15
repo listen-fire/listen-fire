@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::embed::Data;
+use crate::embed::{Data, RunFailure};
 
 use super::{FragmentDiagnostic, FragmentPlace, PieceKind};
 
@@ -96,6 +96,50 @@ impl fmt::Display for FragmentRefusal {
 }
 
 impl std::error::Error for FragmentRefusal {}
+
+/// A run of a piece that did not finish, as an error.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FragmentError {
+    /// The run failed; `writes` are the ones it made before.
+    Failed { failure: RunFailure, writes: Vec<Data> },
+    Refused(FragmentRefusal),
+}
+
+impl FragmentError {
+    /// The writes the run made before it stopped: none when nothing ran.
+    pub fn writes(&self) -> &[Data] {
+        match self {
+            FragmentError::Failed { writes, .. } | FragmentError::Refused(FragmentRefusal::LimitReached { writes, .. }) => writes,
+            FragmentError::Refused(_) => &[],
+        }
+    }
+
+    /// The engine's code for a failure, absent for a host's own; a refusal's `FRAGMENT_` code.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            FragmentError::Failed { failure, .. } => failure.code.as_deref(),
+            FragmentError::Refused(refusal) => Some(refusal.code()),
+        }
+    }
+}
+
+impl fmt::Display for FragmentError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FragmentError::Failed { failure, .. } => f.write_str(&failure.message),
+            FragmentError::Refused(refusal) => refusal.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for FragmentError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            FragmentError::Failed { .. } => None,
+            FragmentError::Refused(refusal) => Some(refusal),
+        }
+    }
+}
 
 fn taker(place: &FragmentPlace) -> &'static str {
     match place {

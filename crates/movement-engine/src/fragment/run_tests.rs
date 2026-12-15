@@ -143,3 +143,24 @@ fn a_check_that_cannot_say_what_the_piece_does_refuses_the_run() {
     let checked = FragmentCheck { diagnostics: Vec::new(), result_type: None, effects: None };
     assert_eq!(run::effects_of(checked), Err(FragmentRefusal::EffectsUnknown));
 }
+
+#[test]
+fn a_finished_run_is_ok_and_its_boolean_reads_directly() {
+    let result = run(PieceKind::Expression, "n > 0").into_result().expect("it finishes");
+    assert_eq!(result.value.as_bool(), Some(true));
+    assert_eq!(finished(PieceKind::Block, "return n * 2").value.as_data().and_then(Data::as_number), Some(6.0));
+    assert_eq!(FragmentReturn::Nothing.as_bool(), None);
+}
+
+#[test]
+fn a_failed_or_refused_run_is_an_error_carrying_its_writes() {
+    let write = Data::map([("Status", Data::text("sent"))]);
+    let failed = FragmentRun::Failed { failure: RunFailure { code: Some("MOVENG_RUNTIME".into()), message: "the module refused the write".into(), host: None }, writes: vec![write.clone()] };
+    let error = failed.into_result().unwrap_err();
+    assert_eq!((error.to_string(), error.code(), error.writes()), ("the module refused the write".to_string(), Some("MOVENG_RUNTIME"), &[write.clone()][..]));
+    let stopped = FragmentRun::Refused(FragmentRefusal::LimitReached { limit: FragmentLimit::Deadline, writes: vec![write.clone()] });
+    let error = stopped.into_result().unwrap_err();
+    assert_eq!((error.code(), error.writes()), (Some("FRAGMENT_LIMIT_REACHED"), &[write][..]));
+    let error: Box<dyn std::error::Error> = Box::new(run(PieceKind::Script, "x = 1\n").into_result().unwrap_err());
+    assert_eq!(error.to_string(), "a script cannot run; only an expression or a block can");
+}

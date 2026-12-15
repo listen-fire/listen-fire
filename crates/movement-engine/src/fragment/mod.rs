@@ -15,7 +15,7 @@ mod run;
 mod values;
 mod wrapper;
 
-pub use refusals::{FragmentLimit, FragmentRefusal};
+pub use refusals::{FragmentError, FragmentLimit, FragmentRefusal};
 
 pub use movement_parser::fragment::{ParsedExpression, loc_at_byte, parse_block_at, parse_connect_at, parse_expression_at, parse_script_at, parse_type_at};
 pub use movement_parser::stmt::ParseError;
@@ -265,6 +265,16 @@ pub enum FragmentRun {
     Refused(FragmentRefusal),
 }
 
+impl FragmentRun {
+    pub fn into_result(self) -> Result<FragmentResult, FragmentError> {
+        match self {
+            FragmentRun::Finished(result) => Ok(result),
+            FragmentRun::Failed { failure, writes } => Err(FragmentError::Failed { failure, writes }),
+            FragmentRun::Refused(refusal) => Err(FragmentError::Refused(refusal)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FragmentResult {
     pub value: FragmentReturn,
@@ -278,6 +288,23 @@ pub enum FragmentReturn {
     Value(Data),
     /// It returned a value with no plain form; why.
     Unwritable(String),
+}
+
+impl FragmentReturn {
+    /// The value it returned; read a number or a text with `Data`'s own accessors.
+    pub fn as_data(&self) -> Option<&Data> {
+        match self {
+            FragmentReturn::Value(data) => Some(data),
+            FragmentReturn::Nothing | FragmentReturn::Unwritable(_) => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self.as_data() {
+            Some(Data::Bool(value)) => Some(*value),
+            Some(Data::Null | Data::Number(_) | Data::Text(_) | Data::List(_) | Data::Map(_) | Data::File(_) | Data::Record(_)) | None => None,
+        }
+    }
 }
 
 /// Runs `piece` with a value for each name of its scope against `hosts`.
