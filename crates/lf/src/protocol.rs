@@ -167,7 +167,7 @@ fn record_cost(envelope: &Js) {
         .into_iter()
         .flatten()
         .filter_map(|line| Some((line.get("label")?.as_str()?.to_string(), match line.get("microdollars")? { Js::Num(n) => n.as_f64()?, _ => return None })))
-        .filter(|(_, micro)| micro.is_finite() && *micro >= 0.0)
+        .filter(|(_, micro)| crate::remote_slots::cost_line_microdollars(*micro).is_ok())
         .collect();
     if lines.is_empty() {
         return;

@@ -343,6 +343,46 @@ test('listen-fire run: a models module fills the models slot; its cost is the ru
   assert.ok(!companies(capped).includes(ACME_LLM_ANSWER), companies(capped).join(', '));
 });
 
+/** Each run of `dir`: its status and what it was charged. */
+function runsOf(dir: string): Array<{ status: string; spent: number }> {
+  const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
+  try {
+    return (db.prepare('select status, spent_microdollars as spent from run').all() as Array<{ status: string; spent: number }>).sort((a, b) => a.spent - b.spent);
+  } finally {
+    db.close();
+  }
+}
+
+// The second attack's probes (E15 finding 3): cost lines whose sum a 64 bit whole number cannot hold
+// made this build panic and left the run running. One line is at most a million dollars: two lines of
+// 5 × 10^18 microdollars are malformed and fail the call, and the run fails.
+test('listen-fire run: a models module that answers two cost lines over a million dollars fails the call, and the run fails', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_COST: JSON.stringify([{ label: 'acme_llm/a', microdollars: 5e18 }, { label: 'acme_llm/b', microdollars: 5e18 }]) });
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.notEqual(run.code, 101, `no panic\n${run.out}`);
+  assert.match(run.out, /models\.call answered a malformed cost: a line of more than 1000000000000 microdollars/);
+  const runs = runsOf(dir);
+  console.log(`the runs: ${JSON.stringify(runs)}`);
+  assert.deepEqual(runs.map((r) => r.status).sort(), ['completed', 'failed'], run.out);
+  assert.ok(runs.every((r) => r.spent >= 0), JSON.stringify(runs));
+});
+
+// Two lines just under the most, on each of the two calls: added up whole, and the cap parks the run
+// after the first call, as any run over its cap.
+test('listen-fire run: cost lines just under a million dollars each are charged whole and the cap parks the run', async () => {
+  const dir = project();
+  withModelsModule(dir, { ACME_LLM_COST: JSON.stringify([{ label: 'acme_llm/a', microdollars: 999_999_999_999 }, { label: 'acme_llm/b', microdollars: 999_999_999_999 }]) });
+  appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 1000\n');
+  writeFileSync(join(dir, 'movements/named.mvt'), TWO_CALLS);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /^run \S+ named:name_it parked/m, run.out);
+  const runs = runsOf(dir);
+  console.log(`the runs: ${JSON.stringify(runs)}`);
+  assert.deepEqual(runs, [{ status: 'completed', spent: 0 }, { status: 'parked', spent: 1_999_999_999_998 }]);
+});
+
 test('listen-fire run: a models module that answers truncated fails the call with the truncation text, and its tokens are charged', async () => {
   const dir = project();
   withModelsModule(dir, { ACME_LLM_TRUNCATED: '1', ACME_LLM_CONTINUATIONS: '5' });

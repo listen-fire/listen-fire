@@ -473,7 +473,10 @@ impl<'s> SegmentHost<'s> {
         let mut spent = self.spent.borrow_mut();
         for line in cost.and_then(Js::as_array).into_iter().flatten() {
             if let (Some(source), Some(Js::Num(microdollars))) = (line.get("source").and_then(Js::as_str), line.get("microdollars")) {
-                *spent.entry(source.to_string()).or_insert(0.0) += microdollars.as_f64().unwrap_or(0.0);
+                // A malformed line charges nothing, as an adapter's are dropped (crate::protocol).
+                if let Some(Ok(microdollars)) = microdollars.as_f64().map(crate::remote_slots::cost_line_microdollars) {
+                    *spent.entry(source.to_string()).or_insert(0.0) += microdollars;
+                }
             }
         }
     }
@@ -1638,6 +1641,9 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         }
     }
     if let Some(Js::Num(microdollars)) = answered.get("costMicrodollars") {
+        if let Err(why) = microdollars.as_f64().ok_or("a malformed cost: a line whose microdollars are not a number").and_then(crate::remote_slots::cost_line_microdollars) {
+            return Ok(Err(failure(format!("plugin \"{plugin}\": invokePlugin answered {why}"))));
+        }
         lines.insert(0, Js::Obj(obj! { "source" => Js::Str(format!("plugin:{plugin}")), "microdollars" => Js::Num(microdollars.clone()) }));
     }
     if !lines.is_empty() {

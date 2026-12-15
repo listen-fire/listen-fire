@@ -135,7 +135,7 @@ impl OcrModule {
         };
         let cost = crate::remote_slots::checked_cost_lines(answer.get("cost"))
             .map_err(|why| Refused::Module(SlotError::of_the_module(MODULE_ERROR_CODE, format!("{}: ocr.read answered {why}", self.client.label), None)))?;
-        let charged: i64 = cost.iter().map(|(_, micro)| micro).sum();
+        let charged = crate::remote_slots::summed(&cost);
         if pages > 0 && charged == 0 {
             let free = self.per_page().await.map_err(|message| Refused::Module(SlotError::of_the_module(MODULE_ERROR_CODE, message, None)))? == Some(0.0);
             if !free {

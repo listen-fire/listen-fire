@@ -154,10 +154,10 @@ impl Meter {
     }
 
     fn charge(&self, source: String, microdollars: i64) {
-        self.spent.set(self.spent.get() + microdollars);
+        self.spent.set(self.spent.get().saturating_add(microdollars));
         let mut by_source = self.by_source.borrow_mut();
         match by_source.iter_mut().find(|(name, _)| *name == source) {
-            Some((_, total)) => *total += microdollars,
+            Some((_, total)) => *total = total.saturating_add(microdollars),
             None => by_source.push((source, microdollars)),
         }
     }
@@ -268,7 +268,7 @@ impl LateCharges {
         if self.closed.get() {
             return false;
         }
-        self.microdollars.set(self.microdollars.get() + lines.iter().map(|(_, microdollars)| microdollars).sum::<i64>());
+        self.microdollars.set(self.microdollars.get().saturating_add(crate::remote_slots::summed(lines)));
         true
     }
 }
@@ -796,7 +796,7 @@ async fn answer_by_module(models: &crate::remote_slots::ModelsModule, request: &
     let answered = models.call(&call).await.map_err(ChatError::Failed)?;
     let spent = answered.usage;
     let tokens = spent.input + spent.output + spent.cache_read + spent.cache_creation;
-    let charged: i64 = answered.cost.iter().map(|(_, microdollars)| microdollars).sum();
+    let charged = crate::remote_slots::summed(&answered.cost);
     let (truncated, continuations, stepped_down) = (answered.truncated, answered.continuations, answered.effort_stepped_down.clone());
     // Refused rather than let through with a warning: a call the cap counts
     // as free is a cap that no longer holds, and a module that prices
@@ -1077,7 +1077,7 @@ pub(crate) mod tests {
         tokio::task::LocalSet::new()
             .run_until(async {
                 for (cost, why) in [
-                    (r#"[{"label":"model:x","microdollars":1e30}]"#, "a malformed cost: a line of more microdollars than a cost holds"),
+                    (r#"[{"label":"model:x","microdollars":1e30}]"#, "a malformed cost: a line of more than 1000000000000 microdollars, the most one cost line may be"),
                     (r#"[{"label":"model:x","microdollars":-5}]"#, "a malformed cost: a line of negative microdollars"),
                     (r#"[{"microdollars":5}]"#, "a malformed cost: a line with no label"),
                 ] {
@@ -1087,6 +1087,49 @@ pub(crate) mod tests {
                     let failed = host_model_call(&body, Some(&module)).await.unwrap_err();
                     assert!(failed.contains(&format!("models.call answered {why}")), "{failed}");
                 }
+            })
+            .await;
+    }
+
+    /// E15 finding 3: two cost lines each below what one line could hold overflowed their sum. Every sum
+    /// of costs stops at the most a cost holds.
+    #[test]
+    fn every_sum_of_costs_stops_at_the_most_a_cost_holds_rather_than_overflowing() {
+        let meter = Meter::new(None);
+        meter.charge("model:a".into(), i64::MAX);
+        meter.charge("model:a".into(), i64::MAX);
+        meter.charge("model:b".into(), 1);
+        assert_eq!(meter.spent.get(), i64::MAX);
+        assert_eq!(meter.charged(), [("model:a".to_owned(), i64::MAX), ("model:b".to_owned(), 1)]);
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn late_charges_stop_at_the_most_a_cost_holds_rather_than_overflowing() {
+        let late = LateCharges::default();
+        assert!(late.charge(&[("model:a".to_owned(), i64::MAX), ("model:b".to_owned(), i64::MAX)]));
+        assert!(late.charge(&[("model:a".to_owned(), i64::MAX)]));
+        assert_eq!(late.close(), i64::MAX);
+    }
+
+    /// The attack's probe (E15 finding 3): a models module answers two cost lines of 5×10^18 microdollars.
+    /// One line is at most a million dollars (`COST_LINE_MOST`): either is malformed, and the call fails.
+    /// A line of exactly the most is taken.
+    #[tokio::test]
+    async fn a_cost_line_over_a_million_dollars_is_malformed_and_two_huge_lines_fail_the_call_without_a_panic() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let body = Js::parse(br#"{"label":"l","system":"s","userMessage":"u","model":"claude-sonnet-5"}"#).unwrap();
+                for cost in [r#"[{"label":"model:x","microdollars":5e18},{"label":"model:y","microdollars":5e18}]"#, r#"[{"label":"model:x","microdollars":1000000000001}]"#] {
+                    let replied = Js::parse(format!(r#"{{"text":"hi","cost":{cost},"usage":{{"inputTokens":1,"outputTokens":1}}}}"#).as_bytes()).unwrap();
+                    let (module, _) = models_module(replied, None).await;
+                    let failed = host_model_call(&body, Some(&module)).await.unwrap_err();
+                    assert!(failed.contains("models.call answered a malformed cost: a line of more than 1000000000000 microdollars"), "{failed}");
+                }
+                let most = Js::parse(br#"{"text":"hi","cost":[{"label":"model:x","microdollars":1000000000000},{"label":"model:y","microdollars":1000000000000}],"usage":{"inputTokens":1,"outputTokens":1}}"#).unwrap();
+                let (module, _) = models_module(most, None).await;
+                let answer = host_model_call(&body, Some(&module)).await.unwrap();
+                assert_eq!(answer.get("cost").unwrap().to_json(), r#"[{"microdollars":1000000000000,"label":"model:x"},{"microdollars":1000000000000,"label":"model:y"}]"#);
             })
             .await;
     }

@@ -372,11 +372,24 @@ fn arbitrate_params(question: &Js) -> Obj {
     params
 }
 
-/// The most microdollars one cost line may hold: what the run's spend, a whole number, can.
-const COST_LINE_MOST: f64 = i64::MAX as f64;
+/// The most one cost line may be: 1,000,000,000,000 microdollars, one million dollars. A line over it is
+/// malformed; held under it, no sum of the lines a run could be charged comes near what a cost holds.
+pub const COST_LINE_MOST: i64 = 1_000_000_000_000;
+
+/// One cost line's microdollars as a module reported them, checked by the one rule every place a module
+/// reports a cost reads them by: a number, not negative, and not over `COST_LINE_MOST`.
+pub fn cost_line_microdollars(microdollars: f64) -> Result<f64, &'static str> {
+    if !microdollars.is_finite() || microdollars > COST_LINE_MOST as f64 {
+        return Err("a malformed cost: a line of more than 1000000000000 microdollars, the most one cost line may be");
+    }
+    if microdollars < 0.0 {
+        return Err("a malformed cost: a line of negative microdollars");
+    }
+    Ok(microdollars)
+}
 
 /// `[{ microdollars, label }]`, every line read or the whole refused: a line with no label, or whose
-/// microdollars are not a number, are negative, or are more than a cost holds, is malformed. None
+/// microdollars are not a number, are negative, or are more than one line may be, is malformed. None
 /// reported is no cost.
 pub fn checked_cost_lines(cost: Option<&Js>) -> Result<Vec<(String, i64)>, String> {
     let Some(cost) = cost else { return Ok(Vec::new()) };
@@ -389,16 +402,15 @@ pub fn checked_cost_lines(cost: Option<&Js>) -> Result<Vec<(String, i64)>, Strin
                 Some(Js::Num(n)) => n.as_f64().ok_or("a malformed cost: a line whose microdollars are not a number")?,
                 _ => return Err("a malformed cost: a line whose microdollars are not a number"),
             };
-            if !microdollars.is_finite() || microdollars >= COST_LINE_MOST {
-                return Err("a malformed cost: a line of more microdollars than a cost holds");
-            }
-            if microdollars < 0.0 {
-                return Err("a malformed cost: a line of negative microdollars");
-            }
-            Ok((label.to_string(), microdollars.round() as i64))
+            Ok((label.to_string(), cost_line_microdollars(microdollars)?.round() as i64))
         })
         .collect::<Result<Vec<_>, &str>>()
         .map_err(str::to_owned)
+}
+
+/// What cost lines add up to: at most what a cost holds, never past it.
+pub fn summed(lines: &[(String, i64)]) -> i64 {
+    lines.iter().fold(0, |total, (_, microdollars)| total.saturating_add(*microdollars))
 }
 
 /// One `judge.arbitrate`: the engine's question as it asked it (its

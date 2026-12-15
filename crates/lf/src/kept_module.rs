@@ -1160,7 +1160,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
             for (cost, why) in [
                 (r#"[{"microdollars":-900000000,"label":"model:e11"}]"#, "a malformed cost: a line of negative microdollars"),
-                (r#"[{"microdollars":1e30,"label":"model:e11"}]"#, "a malformed cost: a line of more microdollars than a cost holds"),
+                (r#"[{"microdollars":1e30,"label":"model:e11"}]"#, "a malformed cost: a line of more than 1000000000000 microdollars, the most one cost line may be"),
                 (r#"[{"microdollars":"5","label":"model:e11"}]"#, "a malformed cost: a line whose microdollars are not a number"),
                 (r#"{"microdollars":5}"#, "a malformed cost: not a list of { microdollars, label } lines"),
             ] {
