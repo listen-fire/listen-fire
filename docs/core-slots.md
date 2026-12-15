@@ -1,6 +1,6 @@
 # Core slots
 
-A new project keeps its runs in a SQLite file, sends `extract(…)` to Anthropic, and keeps files under `.lf/files/`. You can keep runs in Postgres instead, use Gemini or OpenAI, or keep files in a bucket. Each of these is a slot, and you choose the module that fills it under `core:` in `lf.yaml`:
+A new project keeps its runs in a SQLite file and keeps files under `.lf/files/`. To use `extract(…)`, you add a models module, such as Anthropic's. You can keep runs in Postgres instead, use Gemini or OpenAI, or keep files in a bucket. Each of these is a slot, and you choose the module that fills it under `core:` in `lf.yaml`:
 
 ```yaml
 core:
@@ -14,7 +14,7 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 | slot | what it decides | default | other modules |
 |---|---|---|---|
 | `store` | where your runs are kept, with the runs that are waiting and the work queued for workers | `@builtin/sqlite`, in `.lf/state.db` | `@builtin/postgres` |
-| `models` | which AI models answer `extract(…)` | `@builtin/anthropic` | `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
+| `models` | which AI models answer `extract(…)` | empty: a program that asks a model is refused before it runs, and the error names the commands that fill the slot | `models=@lf/anthropic`, `models=@lf/openai` or `models=@lf/gemini`, installed modules ([below](#a-slot-filled-by-an-installed-module)); `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
 | `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
 | `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model; or the same judge installed as `judge=@lf/model` |
 | `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `limiter=@lf/postgres`: one count for all your workers, an installed module ([below](#a-slot-filled-by-an-installed-module)) |
@@ -31,7 +31,7 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 
 ```
 listen-fire connect                             # lists the modules listen-fire knows, and which are set up
-listen-fire connect models=@builtin/anthropic   # asks for api_key, and base_url for another Messages API endpoint
+listen-fire connect models=@lf/anthropic       # after listen-fire add models=@lf/anthropic; asks for api_key
 listen-fire connect store=@builtin/postgres     # asks for url (postgres://…?sslmode=verify-full), creates the schema
 ```
 
@@ -92,14 +92,14 @@ Every call to a module and every model request waits until the limiter lets it t
   ```
 
 - When a provider's answer carries `retryAfter` (in seconds), every call with that credential waits that long.
-- `@builtin/anthropic` sends at most 8 requests at once for each credential. A request keeps its place through its retries.
+- The models modules send at most 8 requests at once for each credential. A request keeps its place through its retries.
 - `@builtin/memory` counts inside one listen-fire process, so two workers draining one store each keep their own count. `limiter=@lf/postgres` keeps one count in Postgres for all of them ([below](#a-slot-filled-by-an-installed-module); [deploy/lf](../deploy/lf/README.md) shows the settings). A module of your own speaks [the limiter's wire](contracts/limiter-slot.md).
 - A limit of `calls` per `per` is a token bucket, in every limiter. For "900 a minute", 95% of the calls are usable (855). A quarter of those go at once (213.75), and the rest refill steadily (641.25 a minute), so no minute passes more than 854. A module may set how many go at once with `burst`. [The limiter's contract](contracts/limiter-slot.md#running-a-fleet-on-it) has the rules, and what to do when workers on two releases run together.
 - A limiter changes how long a call waits, never what a program does.
 
 ## A slot filled by an installed module
 
-The limiter is the one slot this release fills with a module you install from the registry. The module is a WebAssembly file, so listen-fire keeps it in its own process and needs no Node for it.
+The limiter, the models and the judge slots take a module you install from the registry. The module is a WebAssembly file, so listen-fire keeps it in its own process and needs no Node for it.
 
 ```
 listen-fire add limiter=@lf/postgres        # fetches it into lf-modules/ and pins it in lf.lock
@@ -115,6 +115,21 @@ core:
 - In containers and CI, set the entry from the environment: `LF_SECRET__LIMITER_POSTGRES__MODULE=limiter=@lf/postgres` and `LF_SECRET__LIMITER_POSTGRES__URL=postgres://…?sslmode=verify-full`.
 - A project that still names the Node limiter, `core: { limiter: postgres_limiter }`, is refused with these two commands (`LIMITER_NODE_RETIRED`).
 - What the module declares, how it is checked, loaded and kept, and every refusal: [A module that fills a role](contracts/role-modules.md).
+
+A models module is added and connected the same way:
+
+```
+listen-fire add models=@lf/anthropic        # or models=@lf/openai, models=@lf/gemini
+listen-fire connect models=@lf/anthropic    # asks for api_key, writes the entry models_anthropic
+```
+
+```yaml
+core:
+  models: "@lf/anthropic"
+```
+
+- In containers and CI: `LF_SECRET__MODELS_ANTHROPIC__MODULE=models=@lf/anthropic` and `LF_SECRET__MODELS_ANTHROPIC__API_KEY=…`.
+- A program that asks a model while nothing fills the slot is refused by `check` and before any run, at the line that asks: `named.mvt:15:10: this program asks a model (extractOne), and nothing fills the models role: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: "@lf/anthropic" } (MODELS_ROLE_EMPTY)`. A program that asks no model runs without one.
 
 ## OCR
 

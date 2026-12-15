@@ -4,7 +4,7 @@
 
 Most of what 0.18 changes is in the modules a program connects, not in the language:
 
-- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`, and the Telegram module's linked identities. Each removed module's records live on in another module, or the section says what replaces it.
+- **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`, the Telegram module's linked identities, and the Anthropic client built into listen-fire, which is now a module you add. Each removed module's records live on in another module, or the section says what replaces it.
 - **Renamed:** the parts built into listen-fire, which are now named for the role they fill, and the Slack module's three environment variables, which are now settings.
 - **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules.
 - **Stricter:** every Postgres address listen-fire reads requires TLS and checks the certificate, unless it says `sslmode=disable`.
@@ -20,6 +20,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [7. Slack's lookup settings and exports](#7-slacks-lookup-settings-and-exports)
 - [8. Affinity asks no model](#8-affinity-asks-no-model)
 - [9. Postgres addresses require TLS unless they say `sslmode=disable`](#9-postgres-addresses-require-tls-unless-they-say-sslmodedisable)
+- [10. The Anthropic client is a module you add](#10-the-anthropic-client-is-a-module-you-add)
 
 ## 1. How the pin moves
 
@@ -215,13 +216,12 @@ A program that read `Sender Email`, or passed it to a team check, needs another 
 
 A module that fills a role is now written `role=@scope/name`, and the parts built into listen-fire have new names under `@builtin/`. No program changes. The names to change are in `lf.yaml` and in stored secrets.
 
-Why: a module that fills a role is now named for it, so an adapter can take a name such as `@lf/anthropic`, and a name under `@builtin/` cannot be installed.
+Why: a module that fills a role is now named for it, so an adapter can take a name such as `@lf/postgres` beside `limiter=@lf/postgres`, and a name under `@builtin/` cannot be installed.
 
 The roles are `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` and `movements`. Under `core:` in `lf.yaml` the key is the role, as before, and the value is the plain name. Everywhere else the role leads the name and `=` joins them: `listen-fire connect store=@builtin/postgres`, a key in `lf.lock`, a folder under `lf-modules/`, a secrets entry's `module:`.
 
 | before 0.18 | under `core:` | written form |
 |---|---|---|
-| `@lf/anthropic` | `models: "@builtin/anthropic"` | `models=@builtin/anthropic` |
 | `@lf/judge` | `judge: "@builtin/none"` | `judge=@builtin/none` |
 | `@lf/sqlite-store` | `store: "@builtin/sqlite"` | `store=@builtin/sqlite` |
 | `@lf/postgres-store` | `store: "@builtin/postgres"` | `store=@builtin/postgres` |
@@ -236,7 +236,7 @@ Nothing is read under an old name in silence.
 
 - In `lf.yaml`, a project whose file says `core: { store: "@lf/postgres-store" }` stops at load. `check` and `run` print: `lf.yaml: core.store: "@lf/postgres-store" was the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: write core: { store: "@builtin/postgres" }. (BUILTIN_NAME_RETIRED)`. The fix is that line of `lf.yaml`.
 - A secrets entry that names an old name is refused when that part reads its settings (`BUILTIN_NAME_RETIRED`), and `listen-fire check` counts it as an error. A deployment that sets `LF_SECRET__POSTGRES_STORE__EXTERNAL=@lf/postgres-store` gets: `the secrets entry "postgres_store" names @lf/postgres-store, the name of the built in store part before listen-fire 0.18. It is now store=@builtin/postgres: change the entry's external: to store=@builtin/postgres (in the environment, LF_SECRET__POSTGRES_STORE__EXTERNAL=store=@builtin/postgres).` Change the value of the entry's `module:` or `external:` field to the written form; in the environment that is `LF_SECRET__<ENTRY>__MODULE` or `LF_SECRET__<ENTRY>__EXTERNAL`. The entry keeps its own name and its other fields.
-- `listen-fire connect @lf/postgres-store` is refused with the new name (`BUILTIN_NAME_RETIRED`), and `listen-fire connect @builtin/postgres` with the written form (`BUILTIN_NEEDS_ROLE`). `credential add --module` and `modules show` give the same two refusals when no module of that name is installed. `modules show` and `modules test` refuse an old built in name before they look at the release's own folder. `modules test` takes no adapter installed in a project by its name: test an adapter by giving its folder. An adapter that really is named `@lf/anthropic`, with credentials that say `module: "@lf/anthropic"`, is untouched.
+- `listen-fire connect @lf/postgres-store` is refused with the new name (`BUILTIN_NAME_RETIRED`), and `listen-fire connect @builtin/postgres` with the written form (`BUILTIN_NEEDS_ROLE`). `credential add --module` and `modules show` give the same two refusals when no module of that name is installed. `modules show` and `modules test` refuse an old built in name before they look at the release's own folder. `modules test` takes no adapter installed in a project by its name: test an adapter by giving its folder. An adapter that really is named `@lf/postgres-store`, with credentials that say `module: "@lf/postgres-store"`, is untouched.
 
 `connect` now writes a built in part's entry under its role and name, such as `store_postgres`. This repository's example deployment (`deploy/lf`) names its entry `STORE_POSTGRES` for that reason.
 
@@ -413,3 +413,56 @@ What to do, for each case it touches:
 - **A database without TLS** (a container, a local database): end the address with `?sslmode=disable`, or turn TLS on at the database. The refusal says so: "From 0.18.0 an address without sslmode=disable requires TLS".
 - **`sslmode=require` with a certificate from a private authority** (it was accepted unchecked): name the authority's PEM file in the address, `sslrootcert=/path/to/ca.pem`. For `limiter=@lf/postgres`, give the install field `lf_tls_roots` the path instead.
 - **`sslmode=verify-ca` with a certificate whose name does not match the host in the address**: connect by a host name the certificate lists, or have the certificate list the name the address uses.
+
+## 10. The Anthropic client is a module you add
+
+Before 0.18, `extract(…)` and `extractOne(…)` went to an Anthropic client built into listen-fire, with its key in the secrets entry `anthropic`. listen-fire 0.18 builds no model client in. The same client is the installed module `models=@lf/anthropic`, and a project names it in `lf.yaml`. No program changes.
+
+Why: the release bundles no module, and this one needs no Node.
+
+A project whose programs ask a model is refused by `check` and before any run until the module is added. The error names the line that asks and the three steps:
+
+```
+movements/named.mvt:15:10: this program asks a model (extractOne), and nothing fills the models role: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: "@lf/anthropic" } (MODELS_ROLE_EMPTY)
+```
+
+A judge module that asks a model, such as `judge=@lf/model`, is refused the same way, at `lf.yaml`. A project that asks no model needs nothing.
+
+What to do:
+
+1. `listen-fire add models=@lf/anthropic`.
+2. `listen-fire connect models=@lf/anthropic`. It asks for `api_key` and writes the entry `models_anthropic`. To point it at a proxy or a fake, give `--setting base_url_override=<url>`: the setting `base_url` is now `base_url_override`.
+3. In `lf.yaml`, write `core: { models: "@lf/anthropic" }`.
+4. Remove the old entry `anthropic` from your secrets.
+
+In containers and CI the environment names move with the entry:
+
+| before 0.18 | from 0.18 |
+|---|---|
+| `LF_SECRET__ANTHROPIC__EXTERNAL=@lf/anthropic` | `LF_SECRET__MODELS_ANTHROPIC__MODULE=models=@lf/anthropic` |
+| `LF_SECRET__ANTHROPIC__API_KEY` | `LF_SECRET__MODELS_ANTHROPIC__API_KEY` |
+| `LF_SECRET__ANTHROPIC__BASE_URL` | `LF_SECRET__MODELS_ANTHROPIC__BASE_URL_OVERRIDE` |
+
+Run `listen-fire connect models=@lf/anthropic` once with them set.
+
+`listen-fire upgrade` makes none of these changes: the module must be added, and the entry moved, by hand.
+
+### The names of 0.17 are refused with the new ones
+
+- A secrets entry that still names the old client, such as `anthropic` with `external: "@lf/anthropic"`, is refused by `check` and before any run of a program that asks a model, until the entry `models_anthropic` exists:
+
+  ```
+  the secrets entry "anthropic" names @lf/anthropic, the Anthropic client listen-fire had built in before 0.18. It is now the installed module models=@lf/anthropic, whose settings are the entry "models_anthropic": run listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, write core: { models: "@lf/anthropic" }, and remove the entry "anthropic" (in the environment, LF_SECRET__ANTHROPIC__API_KEY is now LF_SECRET__MODELS_ANTHROPIC__API_KEY with LF_SECRET__MODELS_ANTHROPIC__MODULE=models=@lf/anthropic, and LF_SECRET__ANTHROPIC__BASE_URL is now LF_SECRET__MODELS_ANTHROPIC__BASE_URL_OVERRIDE). (BUILTIN_NAME_RETIRED)
+  ```
+
+- `core: { models: "@lf/anthropic" }` names the installed module. Until it is added, `check` and `run` say so:
+
+  ```
+  lf.yaml: core.models: "@lf/anthropic" is not built in (the built in models parts: none), not installed as models=@lf/anthropic, and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: @lf/anthropic`. To install it: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic
+  ```
+
+### What else changes
+
+- Model calls cost what they did, and a run's spend counts them. A cost line is labelled `model:claude-sonnet-5` where it was `anthropic/claude-sonnet-5`.
+- `models=@lf/openai` and `models=@lf/gemini` are added the same way, for OpenAI and Gemini.
+- `listen-fire --contract-models` is removed. `listen-fire --contract-models-slot` serves the installed module to the models slot's conformance cases.

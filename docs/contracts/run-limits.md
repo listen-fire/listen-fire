@@ -39,7 +39,7 @@ Separate from the bounds above: what keeps a host's calls to modules and models 
 - An answer's `retryAfter` (seconds) holds every later call made as that credential (or install) until then, for 1 to 120 seconds ([how a named wait is read](adapter-protocol.md#kinds-settings-spend-and-the-hosts-models)).
 - The host keeps them through its limiter slot, not the engine ([the limiter slot's wire](limiter-slot.md)). listen-fire's default, `limiter=@builtin/memory`, counts in one process; a shared limiter is a module filling the slot.
 - A refused call waits in the host's process, holding its segment's place. The segment's wall clock still runs, so a long wait can end the segment with `MOVENG_LIMIT_WALL_CLOCK`.
-- Model requests: The built in Anthropic client allows 8 in flight at once per process, on listen-fire and on the platform alike.
+- Model requests: the models modules (`models=@lf/anthropic`, `models=@lf/openai`, `models=@lf/gemini`) declare 8 in flight at once for each credential.
 
 ## How each is kept
 
