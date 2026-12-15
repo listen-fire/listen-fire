@@ -6,7 +6,7 @@ The image is node-based and large (about 2.3 GB): the built-in modules are TypeS
 
 Two commands make the whole deployment:
 
-- **`listen-fire serve --port $PORT`** is the doors: webhooks at `/hooks/<external>/<install>` and OAuth callbacks. It also drains due work while it is up. Run it as a container behind HTTPS. On compute billed by the request (frozen once a response is sent), add `--doors-only` (or set `LF_DOORS_ONLY=1`): it then drains nothing, and `/hooks/…` queues its events (202, the rows listed) instead of running them in the request.
+- **`listen-fire serve --port $PORT`** is the doors: webhooks at `/hooks/<external>/<install>` and OAuth callbacks. It also drains due work while it is up. A delivery's runs go on when the sender hangs up, and at most 64 deliveries run at once: one more is queued, as under `--doors-only`, and the drain runs it. Run it as a container behind HTTPS. On compute billed by the request (frozen once a response is sent), add `--doors-only` (or set `LF_DOORS_ONLY=1`): it then drains nothing, and `/hooks/…` queues its events (202, the rows listed) instead of running them in the request.
 - **`listen-fire drain --until-idle --max-seconds N`** is a worker. It claims due work rows, runs them, and exits when none is due or after N seconds. Run it as a job.
 
 The container keeps no state. Everything lives in Postgres, so any container can be stopped or replaced at any time, and any number of workers can drain at once (each row is claimed by one worker, each run stepped by whoever holds its lease).

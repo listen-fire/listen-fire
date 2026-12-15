@@ -29,6 +29,8 @@ The module reaches `api.anthropic.com`, or the base URL the host lends it.
 
 The manifest declares at most 8 requests at once for each key. The module keeps no count itself; the host is to keep the declared limit around each call.
 
+listen-fire ends a call at 600 seconds, with `the module did not answer within 600s`. The copy then takes no new call and the next call starts in a fresh copy, so anything the module kept in memory between calls is gone. The copy is stopped when its other calls end. One copy may hold 1 GiB of memory.
+
 ## What it does not do yet
 
 - A request that has timed out is abandoned, not ended: the component's `fetch` takes no abort signal (`packages/module-kit/component/web.ts`), so the module stops waiting and asks again while the first request may still be running. It does not end it.

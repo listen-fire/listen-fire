@@ -466,7 +466,7 @@ Run `listen-fire connect models=@lf/anthropic` once with them set.
 - Model calls cost what they did, and a run's spend counts them. A cost line is labelled `model:claude-sonnet-5` where it was `anthropic/claude-sonnet-5`.
 - `models=@lf/openai` and `models=@lf/gemini` are added the same way, for OpenAI and Gemini.
 - A project that names no judge keeps `@builtin/none`, and nothing changes for it.
-- `@listen-fire/judge-llm` is no longer in the release. A project that runs it from a folder of its own, with the npm package installed, keeps running.
+- `@listen-fire/judge-llm` is no longer in the release.
 - A project whose `lf.yaml` names it the way the release's bundle allowed, `core: { judge: "@listen-fire/judge-llm" }` (or `"@lf/judge-llm"`), is refused by `check` and by `run`:
 
   ```

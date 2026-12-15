@@ -34,6 +34,8 @@ The module reaches `generativelanguage.googleapis.com`, or the base URL the host
 
 The manifest declares at most 8 requests at once for each key. The module keeps no count itself; the host is to keep the declared limit around each call.
 
+listen-fire ends a call at 600 seconds, with `the module did not answer within 600s`. The copy then takes no new call and the next call starts in a fresh copy, so anything the module kept in memory between calls is gone. The copy is stopped when its other calls end. One copy may hold 1 GiB of memory.
+
 ## What it does not do yet
 
 - It does not refuse a priced model that is not a chat model (`gemini-embedding-001` is in the price table): neither the price table nor anything else the module reads says which priced models are chat models. A `model` or `model_map` line that names one is accepted and fails at the vendor.

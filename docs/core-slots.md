@@ -35,7 +35,7 @@ listen-fire connect models=@lf/anthropic       # after listen-fire add models=@l
 listen-fire connect store=@builtin/postgres     # asks for url (postgres://…?sslmode=verify-full), creates the schema
 ```
 
-The settings are kept under an entry named after the role and the module without its scope: `store=@builtin/postgres` is `store_postgres`. In containers and CI, set them as environment variables instead of keeping a file:
+The settings are kept under an entry named after the role and the module without its scope: `store=@builtin/postgres` is `store_postgres`. When two entries say they are for one installed module, listen-fire reads one, and `listen-fire check` warns about the other (`SECRETS_ENTRY_UNREAD`). In containers and CI, set them as environment variables instead of keeping a file:
 
 ```
 LF_SECRET__STORE_POSTGRES__MODULE=store=@builtin/postgres
@@ -130,9 +130,12 @@ core:
 ```
 
 - In containers and CI: `LF_SECRET__MODELS_ANTHROPIC__MODULE=models=@lf/anthropic` and `LF_SECRET__MODELS_ANTHROPIC__API_KEY=…`.
-- A module you add and do not connect is refused before any run, and the message gives the command to run: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (or set LF_SECRET__<ENTRY>__API_KEY on an entry whose module is models=@lf/anthropic) (ROLE_MODULE_NOT_READY)`. A project that asks no model is not refused for it: no program has an `extract` or `extractOne`, the judge asks none, and no program imports a plugin that listen-fire runs as its own process.
+- A module you add and do not connect is refused before any run. The message starts with what is missing and gives the command to run: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (or set LF_SECRET__<ENTRY>__API_KEY on an entry whose module is models=@lf/anthropic) (ROLE_MODULE_NOT_READY)`. It is refused only when the project asks a model, which is when one of these holds:
+  - a program has an `extract` or `extractOne`;
+  - the judge declares `models`;
+  - a program imports a plugin that listen-fire runs as its own process.
 - A program that asks a model while nothing fills the slot is refused by `check` and before any run, at the line that asks: `named.mvt:15:10: this program asks a model (extractOne), and nothing fills the models role: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: "@lf/anthropic" } (MODELS_ROLE_EMPTY)`. A program that asks no model runs without one.
-- A model call that passes its time limit (600 seconds) is failed, and the module cannot end the request it sent, so a retry can run beside it.
+- A model call that passes its time limit (600 seconds) is failed with `the module did not answer within 600s`. The module's copy takes no new call, and the next call starts in a fresh copy. The request already sent goes on until the copy's other calls end, so a retry can run beside it for that long.
 - When a vendor reports no token counts for a call, its usage and cost read zero, and its answer is kept.
 - A models module removes plain copies of its key from a vendor's error text. A vendor, or whatever answers at your `base_url_override`, that sends the key back encoded is not caught, and that text reaches the run's record.
 - `base_url_override` lends the module one origin: its scheme, host and port, on any path.
@@ -140,12 +143,13 @@ core:
 The judge is added the same way, with `listen-fire add judge=@lf/model` and `core: { judge: "@lf/model" }`. It has no settings to connect.
 
 - When a fuzzy write finds several candidates, the judge asks the models slot's module which one is the record.
-- listen-fire adds the cost of each question to the run that asked, and checks the run's cap before each one. A judgment can pass the cap by the calls already in flight, at most 4, as a program's parallel model calls can.
-- A judgment ends by one deadline, 615 seconds from when it starts. A call still running then is charged to the run when it ends, if the run is still open. Otherwise listen-fire writes one line to the error output.
-- A second run's judgment waits for the first's.
+- listen-fire adds the cost of each question to the run that asked, and checks the run's cap before each one. A run over its cap is parked. A judgment can pass the cap by the calls already in flight, at most 4, as a program's parallel model calls can.
+- The judge is not handed the cost of the calls it asks. A cost it reports on its own answer is its own extra cost.
+- A judgment ends by one deadline, 615 seconds, counted from when the judgment gets its turn. A call still running then is charged to the run when it ends, if the run is still open. Otherwise listen-fire writes one line to the error output. A call still running when listen-fire exits leaves one line too, naming the judge and the run.
+- A second run's judgment waits for the first's. A judge that computes without pause holds the other runs' judgments until its own judgment's deadline passes (615 seconds), and then listen-fire stops that copy.
 - A project that names `@listen-fire/judge-llm` or `@lf/judge-llm` under `core: { judge: … }`, as the bundle of a release before 0.18 allowed, is refused with the two steps that replace it (`MODULE_NOT_INSTALLED`).
 
-Every installed module is held to 1 GiB of memory for each loaded copy, and to at most 1,000 log lines for each call ([what every loaded module is held to](contracts/role-modules.md#what-every-loaded-module-is-held-to)).
+Every installed module is held to 1 GiB of memory for each loaded copy, and to at most 1,000 log lines for each call. A call that passes its deadline leaves its copy to finish its other calls, and the next call starts in a fresh copy ([what every loaded module is held to](contracts/role-modules.md#what-every-loaded-module-is-held-to)).
 
 ## OCR
 

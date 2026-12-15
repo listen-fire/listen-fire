@@ -193,7 +193,7 @@ listen to crm-[c:Company]-> fire report {
 A module runs on your machine with your permissions: it can read and write what you can. Install only modules you trust.
 
 - listen-fire starts a module when a run or a check needs it, and stops it after `moduleIdleTimeout` seconds unused (in `lf.yaml`, default 300).
-- One call to a module may take `callTimeout` seconds (default 600).
+- One call to a module may take `callTimeout` seconds (default 600). A module loaded as a WebAssembly file whose call passes it takes no new call on that copy, and its next call starts in a fresh copy, so what it kept in memory between calls is gone ([what every loaded module is held to](contracts/role-modules.md#what-every-loaded-module-is-held-to)).
 - A module shares one Node process with others when it comes from the release's own folder, or when its `lf-external.yaml` says `trusted: true`. Its name decides nothing. Every other module gets a process of its own.
 - `runtime: node 24` in `lf-external.yaml` says what the module runs on. `listen-fire check` tells you if this machine lacks it or has an older version.
 - In a module's `env:` values, `{lf}` is replaced with the module's own folder, `.lf/externals/<name>/`, for its state and logs.
@@ -270,7 +270,7 @@ This runs on new notes in the boards named Ops. listen-fire lists the matching b
 
 For Attio, Affinity and Airtable, `listen-fire serve` registers a webhook at the provider as it starts, using the credential the connection names. Its address is under `<publicUrl>/api/public/webhook-sync/`. It is kept across restarts, and changed or removed as you edit your programs. If registering fails, listen-fire prints the error and tries again later.
 
-Other senders post to a URL you give them: Stripe, a form service or your own app, through `@lf/webhook`. `listen-fire serve` prints each connection's URL as it starts: `<publicUrl>/hooks/<folder>/<credential>`, where `<folder>` is the module's folder in `externals/`. Each delivery's signature is checked, and so is its body, against the record type your listen states (`listen to stripe-[:Requests]-><Payment>`). A delivery that doesn't fit gets a 400 naming the fields, and runs nothing.
+Other senders post to a URL you give them: Stripe, a form service or your own app, through `@lf/webhook`. `listen-fire serve` prints each connection's URL as it starts: `<publicUrl>/hooks/<folder>/<credential>`, where `<folder>` is the module's folder in `externals/`. Each delivery's signature is checked, and so is its body, against the record type your listen states (`listen to stripe-[:Requests]-><Payment>`). A delivery that doesn't fit gets a 400 naming the fields, and runs nothing. A delivery's runs go on when the sender hangs up. At most 64 deliveries from this door run at once, and one more is queued and run by the server's queue.
 
 ### Runs that start more runs
 
