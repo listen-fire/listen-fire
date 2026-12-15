@@ -42,8 +42,8 @@ interface Received {
   body: unknown;
 }
 
-/** A Messages API that streams `VERDICT` to every request, 1000 tokens in and 500 out. */
-async function fakeMessagesApi(): Promise<{ url: string; received: Received[] }> {
+/** A Messages API that streams `VERDICT` to every request, 1000 tokens in and 500 out, after `delayMs`. */
+async function fakeMessagesApi(delayMs = 0): Promise<{ url: string; received: Received[] }> {
   const received: Received[] = [];
   const events: Array<[string, object]> = [
     ['message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1000, output_tokens: 0 } } }],
@@ -58,8 +58,10 @@ async function fakeMessagesApi(): Promise<{ url: string; received: Received[] }>
     request.on('data', (chunk: Buffer) => (raw += chunk.toString()));
     request.on('end', () => {
       received.push({ headers: request.headers, body: JSON.parse(raw) });
-      response.writeHead(200, { 'content-type': 'text/event-stream' });
-      response.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+      setTimeout(() => {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+      }, delayMs);
     });
   });
   await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
@@ -96,11 +98,11 @@ listen to crm-[:Company]-> fire add
 
 /** The kit's fixture judge that asks the models role (packages/module-kit/__test__/fixtures/models-echo,
  *  `node build.mjs asking`, built before the tests and never by them), judging as its setting `mode` says. */
-function askingJudge(mode: string): RoleModule {
+function askingJudge(mode: string, settings: Record<string, string> = {}): RoleModule {
   const wasm = join(MODULE_KIT, '__test__/fixtures/models-echo/asker.wasm');
   assert.ok(existsSync(wasm), `${wasm} is not built: run node packages/module-kit/__test__/fixtures/models-echo/build.mjs asking`);
   const manifest = { name: '@acme/asker', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], role: 'judge', capabilities: ['models'] };
-  return { wasm, written: 'judge=@acme/asker', manifest, settings: { mode } };
+  return { wasm, written: 'judge=@acme/asker', manifest, settings: { mode, ...settings } };
 }
 
 /** The example project with `judge` (judge=@lf/model unless given) and `models` (installed modules, in
@@ -248,3 +250,30 @@ test('a judge that asks in a loop is stopped at the run cost cap, and the run is
   assert.deepEqual(writes(at.dir), [], 'the write the judgment was for was not made');
   assert.ok(!run.out.includes(KEY), 'the key is in no output');
 });
+
+/** The run's status and what it was charged, from the project's local store. */
+function runsKept(dir: string): Array<{ status: string; spent: number }> {
+  const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
+  try {
+    return z.array(z.object({ status: z.string(), spent: z.number() })).parse(db.prepare('select status, spent_microdollars as spent from run').all());
+  } finally {
+    db.close();
+  }
+}
+
+// The second attack's probe (E15 finding 1) through `run --event`: a judge that fires four asks, then
+// answers an error whose code is `unanswered`, the code listen-fire gives its own timeout. The module's
+// code says nothing of the host: the judgment waits for the four calls, the run is charged each, and no
+// call is left to reach no run.
+test('a judge that fires asks and then answers the code unanswered is waited for, and the run is charged every call', async () => {
+  const fake = await fakeMessagesApi(1_500);
+  const judge = askingJudge('fire-and-refuse', { wait: '100', code: 'unanswered' });
+  const at = await judgedProject([roleModule('models-anthropic', { api_key: KEY, base_url_override: fake.url })], judge);
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(fake.received.length, 4, run.out);
+  const runs = runsKept(at.dir);
+  console.log(`the run: ${JSON.stringify(runs)}`);
+  assert.deepEqual(runs, [{ status: 'completed', spent: 4 * ONE_JUDGE_CALL }], run.out);
+  assert.doesNotMatch(run.out, /reached no run|on no run/, 'every call was charged to the run');
+});
+

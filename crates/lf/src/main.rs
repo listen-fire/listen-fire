@@ -909,6 +909,11 @@ fn main() {
             // go first, while the limiter they go to still runs. So do the places the limits door
             // holds for calls still in flight.
             limiter::on_the_way_out().await;
+            // A model call a judge asked for whose judgment the host gave up on is not waited for here.
+            #[cfg(feature = "wasm")]
+            for line in llm_calls::still_running_at_exit() {
+                eprintln!("{line}");
+            }
             // process::exit runs no destructor: the module processes go now.
             module_hosts::stop_all();
             code

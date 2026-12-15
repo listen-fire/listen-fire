@@ -233,10 +233,10 @@ async fn role_manifest_answer_given(starting: Starting<'_>, slot: Slot, settings
     let component = ComponentModule::load_bytes(bytes, role_loading(slot, limit)).map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
     let asked = crate::slot_client::request_body("manifest", crate::json::Obj::new(), settings);
     let answer = within(limit, component.call_role(asked.as_bytes())).await?.map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
-    crate::slot_client::answered(&module.written(), &answer).map_err(|error| match error.code.as_str() {
+    crate::slot_client::answered(&module.written(), &answer).map_err(|error| match error.decided {
         // listen-fire's own sentence, which quotes the module only through `shown`.
-        "transport" => ManifestFault::Ours(escaped(&error.message)),
-        code => ManifestFault::ModuleSaid(shown(&format!("{code}: {}", error.message))),
+        crate::slot_client::Decided::Unreached | crate::slot_client::Decided::HostGaveUp | crate::slot_client::Decided::HostRefused => ManifestFault::Ours(escaped(&error.message)),
+        crate::slot_client::Decided::ByTheModule => ManifestFault::ModuleSaid(shown(&format!("{}: {}", error.code, error.message))),
     })
 }
 

@@ -40,14 +40,37 @@ use crate::protocol::PROTOCOL_VERSION;
 /// How long a started module has to say where it listens.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Why a call failed: the module's own `{ code, message, data? }`, or a
-/// transport fault (`code` `transport`).
+/// Why a call failed: the module's own `{ code, message, data? }`, or the host's own fault. Which of
+/// the two is `decided`, set where the failure happens, never read from the code.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotError {
     pub code: String,
     pub message: String,
     pub data: Option<Js>,
+    pub decided: Decided,
 }
+
+/// Who decided a call failed. A module's answer can only ever be `ByTheModule`: whether the host gave
+/// up or refused is a fact the host holds, so a module that writes the host's own code says nothing
+/// of the host's state (`answered`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decided {
+    /// The module, in an error answer of its own.
+    ByTheModule,
+    /// The host: the module was not reached, or what it answered is not the protocol's.
+    Unreached,
+    /// The host stopped waiting for the answer: its own limit (`answering_within`), or the deadline it
+    /// holds a kept module's call to.
+    HostGaveUp,
+    /// The host refused the module for the protocol it speaks or for its manifest answer.
+    HostRefused,
+}
+
+/// The code of a module's own error that names none, or names one the host keeps for itself.
+pub const MODULE_ERROR_CODE: &str = "module_error";
+
+/// The code of a module that was not reached, or answered something that is not the protocol's.
+pub const TRANSPORT_CODE: &str = "transport";
 
 /// The code of a module refused for the adapter protocol it speaks: its
 /// message names the module itself, so it is passed on as it is.
@@ -61,20 +84,45 @@ pub const MANIFEST_REFUSED_CODE: &str = "manifest_refused";
 /// (`answering_within`), or the deadline a kept module is held to. Its message names the module.
 pub const UNANSWERED_CODE: &str = "unanswered";
 
+/// The codes the host gives its own faults. A module's error that carries one is given
+/// `MODULE_ERROR_CODE` instead, its text kept, so no code the host passes on misnames who failed.
+const HOST_CODES: [&str; 4] = [TRANSPORT_CODE, UNANSWERED_CODE, PROTOCOL_REFUSED_CODE, MANIFEST_REFUSED_CODE];
+
 impl SlotError {
     fn transport(message: String) -> SlotError {
-        SlotError { code: "transport".into(), message, data: None }
+        SlotError { code: TRANSPORT_CODE.into(), message, data: None, decided: Decided::Unreached }
+    }
+
+    fn refused(code: &str, message: String) -> SlotError {
+        SlotError { code: code.into(), message, data: None, decided: Decided::HostRefused }
+    }
+
+    /// The module's own error, under the code it wrote unless that is one the host keeps for itself.
+    pub fn of_the_module(code: &str, message: String, data: Option<Js>) -> SlotError {
+        let code = if HOST_CODES.contains(&code) { MODULE_ERROR_CODE } else { code };
+        SlotError { code: code.into(), message, data, decided: Decided::ByTheModule }
     }
 
     /// An error whose message stands alone (it names the module already):
     /// the module unreachable, or refused for its protocol.
     pub fn stands_alone(&self) -> bool {
-        self.is_fault() || self.code == PROTOCOL_REFUSED_CODE || self.code == MANIFEST_REFUSED_CODE
+        match self.decided {
+            Decided::Unreached | Decided::HostGaveUp | Decided::HostRefused => true,
+            Decided::ByTheModule => false,
+        }
     }
 
     /// The module was not reached, or did not answer: listen-fire's own fault text, not the module's.
     fn is_fault(&self) -> bool {
-        self.code == "transport" || self.code == UNANSWERED_CODE
+        match self.decided {
+            Decided::Unreached | Decided::HostGaveUp => true,
+            Decided::ByTheModule | Decided::HostRefused => false,
+        }
+    }
+
+    /// The host stopped waiting for the call's answer.
+    pub fn host_gave_up(&self) -> bool {
+        self.decided == Decided::HostGaveUp
     }
 }
 
@@ -242,7 +290,7 @@ pub struct RoleAnswer<'a> {
 #[cfg(feature = "wasm")]
 pub fn role_answer(role: RoleAnswer<'_>, manifest: &Js) -> Result<Vec<crate::core::Setting>, SlotError> {
     let RoleAnswer { written, name, slot } = role;
-    let refused = |message: String| SlotError { code: MANIFEST_REFUSED_CODE.into(), message, data: None };
+    let refused = |message: String| SlotError::refused(MANIFEST_REFUSED_CODE, message);
     let other = match manifest {
         Js::Obj(_) => None,
         Js::Null => Some("null"),
@@ -255,7 +303,7 @@ pub fn role_answer(role: RoleAnswer<'_>, manifest: &Js) -> Result<Vec<crate::cor
         return Err(refused(format!("{written}'s manifest answer is {other}, not an object")));
     }
     let speaker = crate::protocol::Speaker { name: written, slot: Some(slot.name()), package: None };
-    crate::protocol::protocol_standing(manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
+    crate::protocol::protocol_standing(manifest, &speaker).map_err(|message| SlotError::refused(PROTOCOL_REFUSED_CODE, message))?;
     let said = |key: &str| manifest.get(key).and_then(Js::as_str).map(crate::installed::shown).unwrap_or_else(|| "(none)".to_string());
     if manifest.get("slot").and_then(Js::as_str) != Some(slot.name()) {
         return Err(refused(format!("{written}'s manifest names the slot {}, not {}", said("slot"), slot.name())));
@@ -280,7 +328,7 @@ impl RoleStanding {
                 let lending = crate::lent_connections::Lending { written: &self.written, declared, settings: &self.fields, project_root };
                 crate::lent_connections::connecting(lending)
                     .map(Some)
-                    .map_err(|refusal| SlotError { code: MANIFEST_REFUSED_CODE.into(), message: refusal.to_string(), data: None })
+                    .map_err(|refusal| SlotError::refused(MANIFEST_REFUSED_CODE, refusal.to_string()))
             }
         }
     }
@@ -314,7 +362,7 @@ impl Reached {
         }
         let package = standing.dir.as_deref().and_then(crate::protocol::Package::in_dir);
         let speaker = crate::protocol::Speaker { name: &standing.name, slot: Some(&standing.slot), package };
-        crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError { code: PROTOCOL_REFUSED_CODE.into(), message, data: None })?;
+        crate::protocol::protocol_standing(&manifest, &speaker).map_err(|message| SlotError::refused(PROTOCOL_REFUSED_CODE, message))?;
         Ok(standing.accepted.get_or_init(|| Accepted { manifest, declared: Vec::new() }))
     }
 
@@ -322,7 +370,7 @@ impl Reached {
     pub async fn checked(&self) -> Result<(), String> {
         match self.manifest().await {
             Ok(_) => Ok(()),
-            Err(error) if error.code == PROTOCOL_REFUSED_CODE || error.code == MANIFEST_REFUSED_CODE => Err(error.message),
+            Err(error) if error.decided == Decided::HostRefused => Err(error.message),
             Err(error) => Err(format!("{}: manifest: {}", self.label, error.message)),
         }
     }
@@ -638,7 +686,7 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
         return Err(SlotError::transport(format!("did not answer within {limit:?} a moment ago, so it was not asked")));
     }
     let answered = tokio::time::timeout(limit, call).await.unwrap_or_else(|_| Err(unanswered(limit)));
-    if answered.as_ref().is_err_and(|error| error.code == UNANSWERED_CODE) {
+    if answered.as_ref().is_err_and(SlotError::host_gave_up) {
         *silent_until = Some(Instant::now() + limit);
     }
     answered
@@ -646,7 +694,7 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
 
 /// A call that was not answered within `limit`, as every timer of the host's words it.
 pub(crate) fn unanswered(limit: Duration) -> SlotError {
-    SlotError { code: UNANSWERED_CODE.into(), message: format!("did not answer within {limit:?}"), data: None }
+    SlotError { code: UNANSWERED_CODE.into(), message: format!("did not answer within {limit:?}"), data: None, decided: Decided::HostGaveUp }
 }
 
 /// The fields of an install a module is sent as its settings: none that proves listen-fire to it or to
@@ -688,16 +736,21 @@ async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, body
         // What the module chose to say reaches a message only as `shown` gives it.
         #[cfg(feature = "wasm")]
         Address::Kept(kept) => {
-            let answer = kept.call(body).await.map_err(|error| {
-                let code = if matches!(error, module_component::ComponentError::TimedOut(_)) { UNANSWERED_CODE } else { "transport" };
-                SlotError { code: code.into(), message: crate::installed::shown(&error.to_string()), data: None }
-            })?;
-            answered(label, answer.as_bytes()).map_err(|error| SlotError {
-                code: crate::installed::shown(&error.code),
-                message: crate::installed::shown(&error.message),
-                data: error.data,
-            })
+            let answer = kept.call(body).await.map_err(component_failure)?;
+            answered(label, answer.as_bytes()).map_err(|error| SlotError { code: crate::installed::shown(&error.code), message: crate::installed::shown(&error.message), ..error })
         }
+    }
+}
+
+/// A kept module's call that the module runtime ended: past its deadline the host gave up; a trap, a
+/// failed load or memory past its limit is a module not reached.
+#[cfg(feature = "wasm")]
+pub(crate) fn component_failure(error: module_component::ComponentError) -> SlotError {
+    use module_component::ComponentError;
+    let message = crate::installed::shown(&error.to_string());
+    match error {
+        ComponentError::TimedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
+        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) => SlotError::transport(message),
     }
 }
 
@@ -717,12 +770,12 @@ pub(crate) fn answered(label: &str, body: &[u8]) -> Result<Js, SlotError> {
         Some(Js::Bool(true)) => Ok(envelope.get("result").cloned().unwrap_or(Js::Null)),
         Some(Js::Bool(false)) => {
             let error = envelope.get("error");
-            let field = |k: &str| error.and_then(|e| e.get(k)).and_then(Js::as_str).map(str::to_string);
-            Err(SlotError {
-                code: field("code").unwrap_or_else(|| "module_error".into()),
-                message: field("message").unwrap_or_else(|| "no message".into()),
-                data: error.and_then(|e| e.get("data")).cloned(),
-            })
+            let field = |k: &str| error.and_then(|e| e.get(k)).and_then(Js::as_str);
+            Err(SlotError::of_the_module(
+                field("code").unwrap_or(MODULE_ERROR_CODE),
+                field("message").unwrap_or("no message").to_owned(),
+                error.and_then(|e| e.get("data")).cloned(),
+            ))
         }
         _ => Err(SlotError::transport(format!("{label} answered {}, not the protocol's envelope", crate::installed::shown(&envelope.to_json())))),
     }

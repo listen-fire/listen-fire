@@ -418,7 +418,7 @@ pub struct Arbitrating<'a> {
 pub async fn arbitrate_warning(arbitrating: Arbitrating<'_>) -> Js {
     let Arbitrating { client, question, warn } = arbitrating;
     match client.call_async_coded("judge.arbitrate", arbitrate_params(question)).await.map_err(|error| {
-        if error.code == crate::slot_client::UNANSWERED_CODE {
+        if error.host_gave_up() {
             warn(judge_wait_ended(client));
         }
         client.text("judge.arbitrate", error)
@@ -490,6 +490,19 @@ mod tests {
             None => client,
         };
         ModelsModule::new(Arc::new(client), Counted { module: counted_as.to_owned(), entry: Some("echo-credential".to_owned()) })
+    }
+
+    /// A models module's error whose code is one the host gives its own state (E15 finding 1) is taken as
+    /// the module's own error: the code the host uses for one, the module's text kept, after its name.
+    #[test]
+    fn a_models_modules_error_with_a_code_the_host_keeps_for_itself_is_a_plain_module_error() {
+        let module = echo("unlimited", "models=@acme/echo#codes", None, "http://127.0.0.1:9");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for code in ["unanswered", "transport", "protocol_refused", "manifest_refused"] {
+            let refused = runtime.block_on(module.client.call_async_coded("probe.misbehave", obj! { "how" => Js::str("refuse"), "code" => Js::str(code) })).unwrap_err();
+            assert_eq!((refused.code.as_str(), refused.message.as_str()), ("module_error", "the module refused with a code of its own choosing"), "{code}");
+            assert_eq!(module.client.text("probe.misbehave", refused), "the models module models=@acme/echo: probe.misbehave: the module refused with a code of its own choosing", "{code}");
+        }
     }
 
     /// When each request reached a fake, and when it was answered.

@@ -14,7 +14,9 @@
 //   (JSON) as its own;
 // - `late`: waits the setting `wait` (milliseconds), then one ask, then index 1,
 //   or declines if the ask was refused;
-// - `spin`: computes for ever, never waiting on the host.
+// - `spin`: computes for ever, never waiting on the host;
+// - `fire-and-refuse`: four asks it does not wait for, then after the setting
+//   `wait` (milliseconds) an error whose code is the setting `code`.
 
 import '../../../component/install';
 
@@ -26,7 +28,7 @@ import { componentModels } from '../../../component/host_models';
 import { componentRole } from '../../../component/role_entry';
 
 // `settings` is read by the host from the manifest's answer; the slot manifest's type does not name it.
-const declaring = { settings: [{ name: 'mode', label: 'mode', optional: true }, { name: 'cost', label: 'cost', optional: true }, { name: 'wait', label: 'wait', optional: true }] };
+const declaring = { settings: [{ name: 'mode', label: 'mode', optional: true }, { name: 'cost', label: 'cost', optional: true }, { name: 'wait', label: 'wait', optional: true }, { name: 'code', label: 'code', optional: true }] };
 const manifest: WireSlotManifestShape = { protocolVersion: 2, name: '@acme/asker', kind: 'core', slot: 'judge', methods: ['judge.arbitrate'], ...declaring };
 
 const asking = (userMessage = 'hi') => componentModels.chat({ label: 'judge.ask', system: 'sys', userMessage });
@@ -68,6 +70,11 @@ async function judged(settings: Record<string, unknown>): Promise<unknown> {
         return { index: null, cost: [] };
       }
       return { index: 1, cost: [] };
+    }
+    case 'fire-and-refuse': {
+      for (let asked = 0; asked < 4; asked += 1) void asking().catch(() => undefined);
+      await new Promise((waited) => setTimeout(waited, Number(settings.wait ?? 0)));
+      throw new SlotRefusal(typeof settings.code === 'string' ? settings.code : 'module_error', 'refused after asking');
     }
     case 'spin': {
       let turns = 0;

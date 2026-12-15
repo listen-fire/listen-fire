@@ -369,6 +369,8 @@ pub struct Opening {
 #[cfg(feature = "wasm")]
 struct Judgment {
     opening: Opening,
+    /// The judge, as messages name it.
+    judge: String,
     /// The door of the copy it was sent to: only asks through it are its own. None: the copy is lent none.
     door: Option<module_component::ModelsDoor>,
     /// Its asks are the ones numbered after this: the door's count when it opened.
@@ -422,7 +424,7 @@ impl Judgment {
 }
 
 /// Answered as the judgment leaves: from then on its asks are not made, and its calls still running are
-/// charged as late. Unless the judgment ended answered (`keeps_copy`), the judge's copy is retired, so
+/// charged as late. Unless the judge answered, an error of its own included (`keeps_copy`), the judge's copy is retired, so
 /// nothing it asks later is made for another judgment. Set on the way out of `judgment`, whether it was
 /// answered or its caller stopped waiting (a cancelled run drops it).
 #[cfg(feature = "wasm")]
@@ -463,11 +465,13 @@ pub struct Turn<'a, F> {
 
 /// One judgment: `judging`, the call to the judge, made in its turn, with every ask the judge sends
 /// meanwhile made for the run `opening` names. It is not answered until the asks the judge sent before
-/// it answered have ended. The whole of it, the judge's call and that wait, has one deadline (`within`),
-/// taken when the judgment has its turn. When it passes, or the judge's own call ends unanswered, the
-/// judgment ends as an unanswered one: asks not yet made are not made, those running are charged as late,
-/// the judge's copy is retired (crate::kept_module::KeptModule::retire), and the turn goes to the next
-/// judgment, which a fresh instance answers.
+/// it answered have ended, whatever the judge answered, an error of any code included. The whole of it,
+/// the judge's call and that wait, has one deadline (`within`), taken when the judgment has its turn.
+/// When it passes, or the host's own wait for the judge's call ends first (crate::slot_client::Decided,
+/// never a code the judge wrote), the host gave up: the judgment ends as an unanswered one, asks not yet
+/// made are not made, those running are charged as late, the judge's copy is retired
+/// (crate::kept_module::KeptModule::retire), and the turn goes to the next judgment, which a fresh
+/// instance answers.
 #[cfg(feature = "wasm")]
 pub async fn judgment<F>(turn: Turn<'_, F>) -> (Result<Js, crate::slot_client::SlotError>, Asked)
 where
@@ -480,6 +484,7 @@ where
     let door = judge.door();
     let judgment = std::rc::Rc::new(Judgment {
         opening,
+        judge: judge.label.clone(),
         after: door.as_ref().map_or(0, module_component::ModelsDoor::sent),
         door,
         until: Cell::new(None),
@@ -493,10 +498,10 @@ where
     });
     *judgments.current.borrow_mut() = Some(judgment.clone());
     let mut leaving = Leaving { judgment: &judgment, judge, keeps_copy: false };
+    let host_gave_up = |answered: &Result<Js, crate::slot_client::SlotError>| answered.as_ref().is_err_and(crate::slot_client::SlotError::host_gave_up);
     let whole = async {
         let answered = judging.await;
-        let gave_up = matches!(&answered, Err(error) if error.code == crate::slot_client::UNANSWERED_CODE);
-        if !gave_up {
+        if !host_gave_up(&answered) {
             // The asks it sent before it answered: received here, made, and ended before the answer is taken.
             let until = judgment.sent();
             judgment.until.set(Some(until));
@@ -507,7 +512,7 @@ where
         answered
     };
     let answered = tokio::time::timeout_at(deadline, whole).await.unwrap_or_else(|_| Err(crate::slot_client::unanswered(within)));
-    leaving.keeps_copy = !matches!(&answered, Err(error) if error.code == crate::slot_client::UNANSWERED_CODE);
+    leaving.keeps_copy = !host_gave_up(&answered);
     drop(leaving);
     (answered, Asked { lines: judgment.spent.charged(), over_budget: judgment.over_budget.get() })
 }
@@ -586,6 +591,7 @@ async fn make_asked(making: Making<'_>) {
         }
     }
     let meter = Meter::new(judgment.remaining());
+    let _running = StillRunning::listed(&judgment.judge, judgment.opening.run_id.as_deref());
     let answered = match &body {
         Ok(body) => asked_call(body, models().as_deref(), &meter).await,
         // The parser's message may quote the request.
@@ -605,6 +611,57 @@ async fn make_asked(making: Making<'_>) {
         let model = body.as_ref().ok().and_then(|body| body.get("model")).and_then(Js::as_str).unwrap_or("sonnet").to_owned();
         warn(unanswered(&Unanswered { model: &model, cost: &cost, failed }));
     }
+}
+
+/// A model call a judge asked for, made and not yet ended: the judge whose judgment asked it, and the run.
+#[cfg(feature = "wasm")]
+struct Running {
+    number: u64,
+    judge: String,
+    run_id: Option<String>,
+}
+
+/// The asked calls running in this process, whichever thread serves their door.
+#[cfg(feature = "wasm")]
+static RUNNING: std::sync::Mutex<Vec<Running>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(feature = "wasm")]
+static RUNNING_NUMBERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// An asked call listed as running for as long as this is held.
+#[cfg(feature = "wasm")]
+struct StillRunning(u64);
+
+#[cfg(feature = "wasm")]
+impl StillRunning {
+    fn listed(judge: &str, run_id: Option<&str>) -> StillRunning {
+        let number = RUNNING_NUMBERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let running = Running { number, judge: judge.to_owned(), run_id: run_id.map(str::to_owned) };
+        RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(running);
+        StillRunning(number)
+    }
+}
+
+#[cfg(feature = "wasm")]
+impl Drop for StillRunning {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|running| running.number != self.0);
+    }
+}
+
+/// One warning line for each model call a judge asked for that still runs as listen-fire exits: the host
+/// gave up on its judgment (its deadline passed, or its run was cancelled), and listen-fire does not wait
+/// for the call at exit, so its cost reaches no run.
+#[cfg(feature = "wasm")]
+pub fn still_running_at_exit() -> Vec<String> {
+    let running = RUNNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    running
+        .iter()
+        .map(|call| {
+            let run = call.run_id.as_deref().map_or_else(|| "no run".to_owned(), |run| format!("the run {run}"));
+            format!("listen-fire: warning: a model call {} asked for {run} was still running when listen-fire exited; its cost is on no run because listen-fire exited before it ended", call.judge)
+        })
+        .collect()
 }
 
 /// A model call an installed module asked for, ended after the judgment that asked it was answered,

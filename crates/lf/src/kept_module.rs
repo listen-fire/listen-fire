@@ -8,8 +8,9 @@
 //! the calls in flight on it and the next call starts a fresh instance; a call past its deadline is
 //! answered `TimedOut` and the instance carries on.
 //!
-//! A judge's copy whose judgment ended unanswered is retired (`retire`): its door to the models role
-//! is closed, and the next call starts a fresh instance with a door of its own.
+//! A judge's copy whose judgment the host gave up on (its deadline, or a cancelled run) is retired
+//! (`retire`): its door to the models role is closed, and the next call starts a fresh instance with a
+//! door of its own. An answer or an error of the judge's own keeps the copy.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -1583,6 +1584,52 @@ data: {"type":"message_stop"}"#.to_owned(),
             }
             let instances = late.kept_module().unwrap().instances().await;
             assert_eq!(instances.made, 2, "one fresh instance, kept for the three: {instances:?}");
+        });
+    }
+
+    /// The second attack's probe (E15 finding 1): a judge fires four asks, then answers an error whose code
+    /// is `unanswered`, the code the host gives its own timeout. Only the host says the host gave up: the
+    /// judgment waits for the four calls, its run is charged each on the answer, and the copy is kept.
+    #[test]
+    fn a_judge_that_fires_asks_and_answers_the_code_unanswered_is_waited_for_charged_to_its_run_and_its_copy_kept() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(400));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "fire-and-refuse"), ("wait", "100"), ("code", "unanswered")]);
+            let late = Rc::new(crate::llm_calls::LateCharges::default());
+            let started = Instant::now();
+            let answer = judged_for(&judge, &served, "run-1", &late).await;
+            let took = started.elapsed();
+            assert_eq!(
+                answer,
+                r#"{"index":null,"judgeUnavailable":"the judge module judge=@acme/asker: judge.arbitrate: refused after asking","cost":[{"source":"model:claude-sonnet-5","microdollars":104}]}"#
+            );
+            assert!(took >= Duration::from_millis(400), "the judgment waited for its calls: {took:?}");
+            assert_eq!(late.close(), 0, "every call was charged on the answer");
+            let instances = judge.kept_module().unwrap().instances().await;
+            assert_eq!(instances.made, 1, "the copy was kept: {instances:?}");
+        });
+        assert_eq!(asked.load(SeqCst), 4);
+    }
+
+    /// E15: `run` exited while four paid calls a judge asked for ran on. Where the host really gave up
+    /// (here the judgment's deadline passed while its calls ran), each call still running as listen-fire
+    /// exits leaves one line naming the judge and the run.
+    #[test]
+    fn each_call_still_running_as_listen_fire_exits_leaves_one_line_naming_the_judge_and_the_run() {
+        let (url, _, _) = gauged_messages_api(|_| Duration::from_secs(3));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let firing = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "fire-and-return")]).answering_within(Duration::from_secs(1));
+            let late = Rc::new(crate::llm_calls::LateCharges::default());
+            let first = judged_for(&firing, &served, "run-exit-line", &late).await;
+            assert!(first.contains("did not answer within 1s"), "{first}");
+            let lines: Vec<String> = crate::llm_calls::still_running_at_exit().into_iter().filter(|line| line.contains("run-exit-line")).collect();
+            let line = "listen-fire: warning: a model call the judge module judge=@acme/asker asked for the run run-exit-line was still running when listen-fire exited; its cost is on no run because listen-fire exited before it ended";
+            assert_eq!(lines, vec![line; 4]);
         });
     }
 

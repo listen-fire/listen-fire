@@ -20,7 +20,7 @@ use base64::Engine;
 
 use crate::json::{Js, Obj};
 use crate::obj;
-use crate::slot_client::{SlotClient, SlotError};
+use crate::slot_client::{SlotClient, SlotError, MODULE_ERROR_CODE};
 
 pub const OCR_METHODS: &[&str] = &["ocr.read"];
 pub const PRICES_METHOD: &str = "ocr.prices";
@@ -126,11 +126,7 @@ impl OcrModule {
         }
         let answer = self.client.call_async_coded("ocr.read", params).await.map_err(Refused::Module)?;
         let shape = || {
-            Refused::Module(SlotError {
-                code: "module_error".into(),
-                message: format!("{}: ocr.read answered {}, not {{ text, pages, cost }}", self.client.label, answer.to_json()),
-                data: None,
-            })
+            Refused::Module(SlotError::of_the_module(MODULE_ERROR_CODE, format!("{}: ocr.read answered {}, not {{ text, pages, cost }}", self.client.label, answer.to_json()), None))
         };
         let text = answer.get("text").and_then(Js::as_str).ok_or_else(shape)?.to_string();
         let pages = match answer.get("pages") {
@@ -138,10 +134,10 @@ impl OcrModule {
             _ => return Err(shape()),
         };
         let cost = crate::remote_slots::checked_cost_lines(answer.get("cost"))
-            .map_err(|why| Refused::Module(SlotError { code: "module_error".into(), message: format!("{}: ocr.read answered {why}", self.client.label), data: None }))?;
+            .map_err(|why| Refused::Module(SlotError::of_the_module(MODULE_ERROR_CODE, format!("{}: ocr.read answered {why}", self.client.label), None)))?;
         let charged: i64 = cost.iter().map(|(_, micro)| micro).sum();
         if pages > 0 && charged == 0 {
-            let free = self.per_page().await.map_err(|message| Refused::Module(SlotError { code: "module_error".into(), message, data: None }))? == Some(0.0);
+            let free = self.per_page().await.map_err(|message| Refused::Module(SlotError::of_the_module(MODULE_ERROR_CODE, message, None)))? == Some(0.0);
             if !free {
                 return Err(Refused::Unpriced(format!(
                     "{}: ocr.read answered {pages} pages read and no cost: a read reports what it cost (docs/contracts/ocr-slot.md), and an answer the run's cost cap cannot count is refused",
