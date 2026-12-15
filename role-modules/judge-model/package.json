@@ -1,0 +1,36 @@
+{
+  "name": "@lf/judge-model-module",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The judge role filled by a language model (`judge=@lf/model`): the identity judge's rules and prompts, asking the host's models role, as a TypeScript module the module kit builds into a WebAssembly component.",
+  "scripts": {
+    "code:type-check": "tsc --pretty --noEmit",
+    "test": "jest --config jest.config.cjs",
+    "build:component": "node build.mjs"
+  },
+  "type": "commonjs",
+  "lf": {
+    "name": "@lf/model",
+    "role": "judge",
+    "component": "judge-model.wasm",
+    "capabilities": ["models"]
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@listen-fire/engine": "workspace:^",
+    "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/module-kit": "workspace:^",
+    "@listen-fire/module-runtime": "workspace:^",
+    "@types/jest": "29.5.14",
+    "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
+    "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
+    "module-kit": "workspace:@listen-fire/module-kit@*",
+    "module-runtime": "workspace:@listen-fire/module-runtime@*",
+    "movement-engine": "workspace:@listen-fire/engine@*",
+    "typescript": "5.5.4"
+  }
+}

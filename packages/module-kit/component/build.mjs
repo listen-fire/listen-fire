@@ -95,6 +95,8 @@ export async function bundleComponent({ entry }) {
     platform: 'neutral',
     target: 'es2022',
     plugins: [hostInterfaces, refuseNode],
+    // A component reads no disk, so a module's prompt files are bundled as their text.
+    loader: { '.md': 'text' },
     // esbuild writes each file's path, relative to its working directory, into the
     // bundle, and the bundle ends up in the component an author publishes.
     absWorkingDir: path.dirname(absolute),
