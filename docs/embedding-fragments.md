@@ -22,6 +22,8 @@ let parsed = parse_expression_at("count(invoice-[:Documents]-> > 0", origin);
 
 The five entries are `parse_expression_at`, `parse_block_at`, `parse_script_at`, `parse_connect_at` and `parse_type_at`. `loc_at_byte` turns a byte offset in your file into a position. A `\r\n` counts as one line break, and columns count UTF-16 units, as everywhere in listen-fire.
 
+An error's `code()` is the code the check reports for the same piece, so report it as it is.
+
 ## Check
 
 A piece is checked in a scope you describe. Every part of the scope is listen-fire text that your own file already holds:
@@ -30,17 +32,19 @@ A piece is checked in a scope you describe. Every part of the scope is listen-fi
 let scope = FragmentScope {
     language_version: LANGUAGE_VERSION.to_string(), // the pin of the file the piece sits in
     catalog,                                        // what your modules offer
-    connections: vec![("billing".into(), "connect `@acme/billing` using acme_billing".into())],
-    names: vec![("invoice".into(), "<billing-[:Invoice]->>".into())],
+    connections: vec![ScopeConnection::new("billing", "connect `@acme/billing` using acme_billing").at(connect_origin)],
+    names: vec![ScopeName::new("invoice", "<billing-[:Invoice]->>").at(type_origin)],
     companion: None, // listen-fire source of functions a piece may call, if you have any
 };
-let piece = Piece { kind: PieceKind::Expression, text: condition, origin, expected: Some("<boolean>") };
+let piece = Piece { kind: PieceKind::Expression, text: condition, origin, expected: Some("<boolean>".into()) };
 let checked = check_fragment(&piece, &scope)?;
 ```
 
-`checked.diagnostics` are the checker's own, with their usual codes. Each one has a `place`: in the piece (a line and column of your file), in one of the connections, in one of the names' types, in the expected type or in the companion source. `checked.result_type` is the type of the expression, written the way a name's type is written. `checked.effects` says what the piece does: the connections it reads and writes, whether it calls an AI model, reads the clock, waits or fires. A condition that must not write checks `effects.writes.is_empty()`.
+An expected type is written the way the language writes types, as in `<boolean>`.
 
-`check_fragment` returns `Ok` even when the piece has errors. It returns `Err` when it cannot check at all: the version pin is one this release does not read, or a name in the scope is `lf_fragment`, which the check uses for itself. `effects` is `None` when the piece has errors, and when it does not, `None` means the check could not see into a call, so it says nothing about what the piece does.
+`checked.diagnostics` are the checker's own, with their usual codes. Each one has a `place`: in the piece, in one of the connections, in one of the names' types, in the expected type or in the companion source. A place in the piece is a line and column of your file. So is a place in any other text you gave a position with `.at(…)`. A place in a text without one counts from that text's first line. `checked.result_type` is the type of the expression, written the way a name's type is written. `checked.effects` says what the piece does: the connections it reads and writes, whether it calls an AI model, reads the clock, waits or fires. A condition that must not write checks `effects.writes.is_empty()`.
+
+`check_fragment` returns `Ok` even when the piece has errors. It returns `Err` when it cannot check at all: the version pin is one this release does not read, or a name in the scope is `lf_fragment`, which the check uses for itself. Every `FragmentRefusal` has a `code()` that starts with `FRAGMENT_` and a sentence you can show as it is. `effects` is `None` when the piece has errors, and when it does not, `None` means the check could not see into a call, so it says nothing about what the piece does.
 
 A piece is checked as it would be inside a function, with three differences:
 
@@ -63,15 +67,24 @@ let input = FragmentRunInput {
     now: "2026-12-15T12:00:00.000Z".into(), // what NOW() reads
     limits: FragmentLimits { module_calls: Some(50), deadline: Some(Instant::now() + Duration::from_secs(2)) },
 };
-let FragmentRun::Finished(done) = run_fragment(&mut hosts, &input).await else { /* Failed or Refused */ };
-// done.value == FragmentReturn::Value(Data::Bool(true)); done.writes are the writes it made
+let done = run_fragment(&mut hosts, &input).await.into_result()?;
+// done.value.as_bool() == Some(true); done.writes are the writes it made
 ```
 
 - A plain value is `FragmentValue::Data`. A record is `FragmentValue::Record`: its connection, its type, its id and the fields you hold. The fields travel with the record, and a piece that reads one asks the module, which answers from them. A piece that follows an edge (`invoice-[:Documents]->`) asks the module too.
 - `hosts` is the same `Hosts` the engine's embedding takes. Fill in only what the piece needs, usually the adapters of the connections.
-- A piece that only uses its values finishes on the first poll. A piece that reads through a module waits for the module's answer, so drive the future with your executor.
-- `Failed` carries the engine's failure and the writes made before it. A failure has no position. Point at the start of the piece.
-- `Refused` means nothing ran, or the run was stopped at a limit. Every refusal is made before any module is asked, except a limit, which stops the run when it is reached and reports the writes made until then.
+- A piece that reads through a module waits for the module's answer, so drive the future with your executor.
+- `into_result()` gives a `FragmentError` when the run did not finish. It has a sentence, a `code()` and the writes made before it stopped.
+- A failure has no position. Point at the start of the piece.
+- A refusal means nothing ran, or the run was stopped at a limit. Every refusal is made before any module is asked, except a limit, which stops the run when it is reached and reports the writes made until then.
+
+### A piece that only uses its values
+
+`run_fragment_now(&input)` runs a piece to its end straight away, with no hosts and no executor. It refuses a piece that reads, writes, calls an AI model, reads the clock, fires or waits, with the code `FRAGMENT_NEEDS_HOSTS`. It refuses one whose effects the check could not fully see too. Give those to `run_fragment`.
+
+```rust
+let done = run_fragment_now(&input).into_result()?;
+```
 
 ### Limits
 
