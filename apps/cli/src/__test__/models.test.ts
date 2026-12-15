@@ -347,7 +347,11 @@ test('listen-fire run: a models module fills the models slot; its cost is the ru
 function runsOf(dir: string): Array<{ status: string; spent: number }> {
   const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
   try {
-    return (db.prepare('select status, spent_microdollars as spent from run').all() as Array<{ status: string; spent: number }>).sort((a, b) => a.spent - b.spent);
+    return db
+      .prepare('select status, spent_microdollars as spent from run')
+      .all()
+      .map((row) => ({ status: String(row.status), spent: Number(row.spent) }))
+      .sort((a, b) => a.spent - b.spent);
   } finally {
     db.close();
   }
@@ -365,7 +369,8 @@ test('listen-fire run: a models module that answers two cost lines over a millio
   assert.match(run.out, /models\.call answered a malformed cost: a line of more than 1000000000000 microdollars/);
   const runs = runsOf(dir);
   console.log(`the runs: ${JSON.stringify(runs)}`);
-  assert.deepEqual(runs.map((r) => r.status).sort(), ['completed', 'failed'], run.out);
+  // The example's own movement's run parks; the program's run fails.
+  assert.deepEqual(runs.map((r) => r.status).sort(), ['failed', 'parked'], run.out);
   assert.ok(runs.every((r) => r.spent >= 0), JSON.stringify(runs));
 });
 
@@ -380,7 +385,7 @@ test('listen-fire run: cost lines just under a million dollars each are charged 
   assert.match(run.out, /^run \S+ named:name_it parked/m, run.out);
   const runs = runsOf(dir);
   console.log(`the runs: ${JSON.stringify(runs)}`);
-  assert.deepEqual(runs, [{ status: 'completed', spent: 0 }, { status: 'parked', spent: 1_999_999_999_998 }]);
+  assert.deepEqual(runs, [{ status: 'parked', spent: 0 }, { status: 'parked', spent: 1_999_999_999_998 }]);
 });
 
 test('listen-fire run: a models module that answers truncated fails the call with the truncation text, and its tokens are charged', async () => {
