@@ -1,0 +1,48 @@
+# models=@lf/gemini
+
+The models role answered by Google's Gemini API with an API key, as a TypeScript module that the module kit builds into a WebAssembly component. It does what listen-fire's TypeScript Gemini provider does (`packages/model-providers/providers/gemini.ts`), with the Google SDK replaced by the component's `fetch`.
+
+- It exports `lf:module/models@0.1.0` and answers `models.call` and `models.prices` ([the models slot's methods](../../docs/contracts/models-slot.md)).
+- One streamed request per turn to `POST /v1beta/models/<model>:streamGenerateContent?alt=sse`, read whole and reassembled from its events. The key goes in the `x-goog-api-key` header, so no address holds it.
+- A reply cut off at `maxTokens` is continued where it stopped, up to `maxContinuations` times. Still cut off after that, the answer says `truncated: true` and how many continuations it made.
+- A call with a `schema` is asked for as one forced function call. The function's arguments are the answer, as `data` and as text. One request, no continuations; a reply severed at the ceiling is a failure, never data. A schema whose definitions refer back to themselves is refused before any request, because Gemini would ignore it rather than refuse it.
+- An `effort` is sent as Gemini's thinking level (`low`, `medium`, `high`; `xhigh` as `high`, the top level) with thought summaries asked for, for the model names the platform sends one to. The summaries are not part of the text. A call that spends its whole ceiling thinking and writes nothing is asked again once, one effort lower, and the answer says so in `effortSteppedDown`. For any other call a Flash model is told to think with a budget of 0, and a Pro model is left at its own default (it cannot be told not to think).
+- A failed request is retried with the attempts and delays of `modules/anthropic/behaviour.json`, the numbers the shared client retries by. Only a timeout, a conflict, a 429, a 5xx, a lost connection or a cut stream is retried; a 400, 401, 403, 404, a refused prompt or a finish the call cannot use (`SAFETY`, `RECITATION` and the like) is the call's failure at once. A 429 waits the provider's `Retry-After` (else the file's rate limit wait).
+- Each answer carries its usage and its cost, priced from `modules/anthropic/prices.json`, the table the shared client bills from. `models.prices` publishes the prices of the Gemini models the install sends the names to.
+- Gemini's prompt count includes tokens read from its cache; the answer's `inputTokens` leaves them out and counts them as `cacheReadTokens`, so no token is priced twice. Thought tokens are billed as output.
+- The prompt's blocks are joined into one user message. Gemini caches a prompt prefix by itself and has no cache mark, so the blocks' cache marks are dropped.
+
+## Settings
+
+- `api_key` (secret): the Gemini API key. Without it every call is refused: the Google Cloud mode (a service account) comes in a later release, and an API key is needed today.
+- `model` (optional): the Gemini model every name goes to. Default `gemini-3.8-flash`.
+- `model_map` (optional): a JSON object from a chat model name to `gemini/<model>`, for the names that go to another model than `model`, for example `{"claude-sonnet-5": "gemini/gemini-3.1-pro-preview"}`. A tier name (`sonnet`, `opus`, `opus5`, `haiku`) follows its registry model's line. Every model must have a price in the table, else the call is refused before any request.
+
+The module reaches `generativelanguage.googleapis.com`, or the base URL the host lends it. A base URL is the API root without the version (`https://generativelanguage.googleapis.com` is the default); the module adds `/v1beta/models/...`.
+
+No failure's text holds the key: a failure is worded from fields read out of the vendor's answer, never from its raw body, and any copy of the key is taken out of the text last. The module writes no log lines.
+
+## Limits
+
+The manifest declares at most 8 requests at once for each key. The module keeps no count itself; the host is to keep the declared limit around each call.
+
+## What it does not do yet
+
+- It is not the models role's default: the built in Anthropic client still is.
+- listen-fire does not yet run it for the models role. That path is later work.
+- It has no Google Cloud mode (a service account, a project and a region).
+- It does not read the provider's rate limit headers, and does not honour `retry-after-ms`.
+- It sends no `temperature` or stop sequences: the models contract has none.
+- It sends a schema as the request gave it. The shared client adds `$schema` and an empty `additionalProperties` to it first; Gemini reads the schema the same either way.
+- A reply that holds a function call counts as a tool use whatever it finished on, as the provider takes it.
+- A reply with no usage counts none, as the provider does (the other role modules fail such a reply).
+- A run's budget is checked by the host before the call, not between the turns of one call.
+
+## Building and testing
+
+```
+node role-modules/models-gemini/build.mjs
+pnpm --filter @lf/models-gemini-module test
+```
+
+The build writes `models-gemini.wasm` beside this file. The tests run against a fake Gemini API on this machine, against the repository's own fake Gemini (`modules/models/__test__/fake_vendors.ts`), and against the provider itself running through the Google SDK, to hold the requests and the replies equal; no test calls Google. `crates/module-component/tests/models_gemini.rs` loads the built component with the module runtime's own loader.
