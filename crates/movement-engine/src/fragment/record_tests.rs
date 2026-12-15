@@ -200,11 +200,18 @@ fn a_record_inside_a_list_keys_or_beside_a_value_has_no_spelled_type() {
     }
 }
 
-// No type a caller can write holds a list of records yet, so one is judged
-// and refused as a fire's argument is, never run.
+// A list of records is judged as a fire's argument is, member by member.
 #[test]
-fn a_list_of_records_is_judged_against_the_name_s_type() {
-    for written in ["<json[]>", "<billing-[:Invoice]->>"] {
+fn a_list_of_records_fits_a_list_of_its_type() {
+    let scope = names(&[("invoices", "<billing-[:Invoice]->[]>")]);
+    let (outcome, billing) = run_named("count(invoices.Total)", &scope, vec![("invoices", FragmentValue::List(vec![invoice("a", 1.0), invoice("b", 2.0)]))], PieceKind::Expression);
+    assert_eq!(value_of(outcome), Data::Number(2.0));
+    assert_eq!(billing.calls.iter().filter(|c| *c == "getFieldValue").count(), 2, "{:?}", billing.calls);
+}
+
+#[test]
+fn a_list_of_records_is_refused_where_the_name_s_type_takes_none() {
+    for written in ["<json[]>", "<billing-[:Invoice]->>", "<billing-[:Document]->[]>"] {
         let scope = names(&[("invoices", written)]);
         let (outcome, billing) = run_named("1", &scope, vec![("invoices", FragmentValue::List(vec![invoice("a", 1.0), invoice("b", 2.0)]))], PieceKind::Expression);
         assert!(matches!(outcome, FragmentRun::Refused(FragmentRefusal::ValueMisfit(_))), "{written}: {outcome:?}");

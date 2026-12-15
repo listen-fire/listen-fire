@@ -24,7 +24,8 @@ use std::rc::Rc;
 use movement_parser::ast::{ALIAS_CHAIN_LIMIT, AliasChainTooLong, FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, UnionTypeRef, ValueType, ValueTypeKey, follow_aliases};
 use movement_checker::families::arg_fit::{RecordMisfit, function_params, record_arg_fit};
 use movement_checker::families::imports::ProgramLink;
-use movement_checker::types::position::{Instance, InstanceRef, Position, describe_position};
+use movement_checker::types::field::{Ty, held_record, strip_absent};
+use movement_checker::types::position::{Instance, InstanceRef, PlaneType, Position, describe_position};
 use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::util::form::form_of_text;
 use serde_json::Value as Json;
@@ -161,15 +162,15 @@ pub fn fire_fits(target: &FireTarget, catalog: &CatalogSnapshot, args: &[Json]) 
     };
     for ((param, checked), arg) in function.params.iter().zip(&checked).zip(args) {
         let at = format!("{name}'s parameter `{}`", param.name);
-        if let Some(problem) = judge_parameter(&file, param, checked.plane.pos.as_deref(), arg, &at) {
+        if let Some(problem) = judge_parameter(&file, param, &checked.plane, arg, &at) {
             return Err(FireRefusal::Misfit(problem));
         }
     }
     Ok(())
 }
 
-/// `checked`: the record the checker types the parameter as taking, if one.
-fn judge_parameter(file: &DeclaringFile<'_>, param: &MovementParam, checked: Option<&Position>, arg: &Json, at: &str) -> Option<String> {
+/// `checked`: the parameter as the checker types it.
+fn judge_parameter(file: &DeclaringFile<'_>, param: &MovementParam, checked: &PlaneType, arg: &Json, at: &str) -> Option<String> {
     // The checker refuses an untyped parameter on a function a fire can name.
     let Some(declared) = &param.type_ else {
         return Some(format!("{at} has no type to judge what arrived by"));
@@ -177,7 +178,7 @@ fn judge_parameter(file: &DeclaringFile<'_>, param: &MovementParam, checked: Opt
     let Ok(descriptor) = crate::env::decode(arg) else {
         return Some(format!("{at} arrived in a form this engine cannot read"));
     };
-    file.wanted(declared, checked).misfit(&Arrived::of_binding(&descriptor), at, file.catalog)
+    file.wanted(declared, Checked::of(checked)).misfit(&Arrived::of_binding(&descriptor), at, file.catalog)
 }
 
 /// The file that declares the function, as its parameters' types read in
@@ -278,40 +279,32 @@ impl<'p> DeclaringFile<'p> {
         })
     }
 
-    /// `checked`: the record the checker types the whole parameter as taking.
-    fn wanted(&self, declared: &ParamTypeRef, checked: Option<&Position>) -> Wanted {
+    /// `checked`: the checker's type of what `declared` is written for.
+    fn wanted(&self, declared: &ParamTypeRef, checked: Checked<'_>) -> Wanted {
         // `<text | null>`: no value fits, as for a record key left out.
         if let ParamTypeRef::Name(type_ref) = declared
             && type_ref.nullable == Some(true)
         {
             let present = ParamTypeRef::Name(TypeRef { nullable: None, ..type_ref.clone() });
-            let checked = match checked {
-                Some(Position::MaybeEmpty(of)) => Some(&**of),
-                checked => checked,
-            };
-            return Wanted::OrAbsent(Box::new(self.wanted(&present, checked)));
+            return Wanted::OrAbsent(Box::new(self.wanted(&present, checked.present())));
         }
         if let ParamTypeRef::Union(union) = declared
             && union.nullable == Some(true)
         {
             let present = ParamTypeRef::Union(UnionTypeRef { nullable: None, ..union.clone() });
-            let checked = match checked {
-                Some(Position::MaybeEmpty(of)) => Some(&**of),
-                checked => checked,
-            };
-            return Wanted::OrAbsent(Box::new(self.wanted(&present, checked)));
+            return Wanted::OrAbsent(Box::new(self.wanted(&present, checked.present())));
         }
         match declared {
-            ParamTypeRef::Name(type_ref) if type_ref.hops_raw.is_some() => self.wanted_record(&[type_ref], checked),
+            ParamTypeRef::Name(type_ref) if type_ref.hops_raw.is_some() => self.wanted_record(&[type_ref], checked.record().as_ref()),
             ParamTypeRef::Name(type_ref) => self.wanted_name(&type_ref.graph, checked),
-            ParamTypeRef::Value(value) => self.wanted_value(value),
+            ParamTypeRef::Value(value) => self.wanted_value(value, checked.value()),
             // A record is held to the union whole, as the checker holds a
             // call's argument; a value, to the nodes among its members.
             ParamTypeRef::Union(union) => {
                 let members = self.union_members(&union.members, 0);
                 let records: Vec<&TypeRef> = members.iter().copied().filter(|member| member.hops_raw.is_some()).collect();
-                let nodes = members.iter().filter(|member| member.hops_raw.is_none()).map(|member| self.wanted_name(&member.graph, None));
-                let record = (!records.is_empty()).then(|| self.wanted_record(&records, checked));
+                let nodes = members.iter().filter(|member| member.hops_raw.is_none()).map(|member| self.wanted_name(&member.graph, Checked::Record(None)));
+                let record = (!records.is_empty()).then(|| self.wanted_record(&records, checked.record().as_ref()));
                 Wanted::AnyOf(record.into_iter().chain(nodes).collect())
             }
         }
@@ -337,28 +330,50 @@ impl<'p> DeclaringFile<'p> {
         out
     }
 
-    fn wanted_value(&self, value: &ValueType) -> Wanted {
+    /// `checked`: the checker's type of the value, walked beside the
+    /// written type, so each record a list or a key holds is judged as a
+    /// record parameter is.
+    fn wanted_value(&self, value: &ValueType, checked: Option<&Ty>) -> Wanted {
         match value {
-            ValueType::Name { name, .. } => self.wanted_name(name, None),
-            ValueType::List { of, .. } => Wanted::List(Box::new(self.wanted_value(of))),
-            ValueType::Record { keys, .. } => Wanted::Object(keys.iter().map(|key| self.wanted_key(key)).collect()),
+            ValueType::Name { name, .. } => self.wanted_name(name, Checked::Value(checked)),
+            ValueType::List { of, .. } => {
+                let member = match checked.map(strip_absent) {
+                    Some(Ty::List { of, .. }) => Some(&**of),
+                    _ => None,
+                };
+                Wanted::List(Box::new(self.wanted_value(of, member)))
+            }
+            ValueType::Record { keys, .. } => {
+                let shape = match checked.map(strip_absent) {
+                    Some(Ty::Dict { shape: Some(shape), .. }) => Some(shape),
+                    _ => None,
+                };
+                let key_type = |name: &str| shape.and_then(|shape| shape.0.get(name)).and_then(Option::as_ref).map(strip_absent);
+                Wanted::Object(keys.iter().map(|key| self.wanted_key(key, key_type(&key.name))).collect())
+            }
             ValueType::Closure { .. } => Wanted::Unjudged("takes a function, which no fire can hand to a new run".into()),
             // A brand narrows the type for the checker; the value is its base's.
-            ValueType::Branded { of, .. } => self.wanted_value(of),
-            ValueType::Nullable { of, .. } => Wanted::OrAbsent(Box::new(self.wanted_value(of))),
+            ValueType::Branded { of, .. } => self.wanted_value(
+                of,
+                match checked {
+                    Some(Ty::Branded { of, .. }) => Some(&**of),
+                    checked => checked,
+                },
+            ),
+            ValueType::Nullable { of, .. } => Wanted::OrAbsent(Box::new(self.wanted_value(of, checked.map(strip_absent)))),
             ValueType::Choices { options, .. } => Wanted::Value(ValueKind::OneOf(options.clone())),
-            ValueType::RecordOf { of, .. } => self.wanted(&ParamTypeRef::from(of), None),
+            ValueType::RecordOf { of, .. } => self.wanted(&ParamTypeRef::from(of), Checked::Value(checked)),
         }
     }
 
-    fn wanted_key(&self, key: &ValueTypeKey) -> (String, bool, Wanted) {
-        (key.name.clone(), key.optional == Some(true), self.wanted_value(&key.type_))
+    fn wanted_key(&self, key: &ValueTypeKey, checked: Option<&Ty>) -> (String, bool, Wanted) {
+        (key.name.clone(), key.optional == Some(true), self.wanted_value(&key.type_, checked))
     }
 
     /// A type named on its own: a scalar, a file, an option set or a node;
-    /// `checked`, the node as the checker types it, where a record of a
-    /// system may stand for it.
-    fn wanted_name(&self, written: &str, checked: Option<&Position>) -> Wanted {
+    /// `checked`, the name as the checker types it, so a record of a system
+    /// may stand for a node.
+    fn wanted_name(&self, written: &str, checked: Checked<'_>) -> Wanted {
         let name = written.trim().trim_matches('`');
         if let Some(aliased) = self.scope.alias(name) {
             let first = self.aliases_followed.borrow().first().cloned();
@@ -378,7 +393,7 @@ impl<'p> DeclaringFile<'p> {
                 None => match self.unresolved_node(name, None, 0) {
                     Some(reason) => Wanted::Unjudged(format!("takes `{name}`, which {reason}")),
                     None => match DeclaredPayload::of(name, &self.scope, &self.scopes) {
-                        Some(node) => Wanted::Node(node, checked.cloned()),
+                        Some(node) => Wanted::Node(node, checked.record()),
                         None => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
                     },
                 },
@@ -430,6 +445,48 @@ impl<'p> DeclaringFile<'p> {
                 Some(export) => format!("its file imports from \"{}\", where it is a {}", export.file, if export.is_movement { "function" } else { "node" }),
                 None => self.import_failure(connection, None).unwrap_or_else(|| "its file does not connect".into()),
             }),
+        }
+    }
+}
+
+/// The checker's type of what a written type is written for: a parameter
+/// typed on the record plane, or a value's type, in which a list's member or
+/// a key may hold a record.
+#[derive(Clone, Copy)]
+enum Checked<'c> {
+    Record(Option<&'c Position>),
+    Value(Option<&'c Ty>),
+}
+
+impl<'c> Checked<'c> {
+    fn of(plane: &'c PlaneType) -> Checked<'c> {
+        match plane.pos.as_deref() {
+            Some(position) => Checked::Record(Some(position)),
+            None => Checked::Value(plane.field.as_ref()),
+        }
+    }
+
+    /// The record it is, if one.
+    fn record(self) -> Option<Position> {
+        match self {
+            Checked::Record(position) => position.cloned(),
+            Checked::Value(ty) => ty.and_then(held_record),
+        }
+    }
+
+    fn value(self) -> Option<&'c Ty> {
+        match self {
+            Checked::Record(_) => None,
+            Checked::Value(ty) => ty,
+        }
+    }
+
+    /// What is left once `| null` is taken off.
+    fn present(self) -> Checked<'c> {
+        match self {
+            Checked::Record(Some(Position::MaybeEmpty(of))) => Checked::Record(Some(of)),
+            Checked::Record(position) => Checked::Record(position),
+            Checked::Value(ty) => Checked::Value(ty.map(strip_absent)),
         }
     }
 }
@@ -495,8 +552,9 @@ impl System {
 enum Wanted {
     Value(ValueKind),
     File,
-    /// A node; the checker's typing of it, where the node is the whole
-    /// parameter (a system's record then stands for it by its structure).
+    /// A node; the checker's typing of it, where the checker types the
+    /// parameter, or a list's member or a key, as a record (a system's
+    /// record then stands for it by its structure).
     Node(DeclaredPayload, Option<Position>),
     /// A record the checker types as `param`, on one of `systems`.
     Record { param: Position, systems: Vec<(InstanceRef, System)> },
@@ -1101,9 +1159,8 @@ mod tests {
         });
     }
 
-    /// A record held in a list crosses a fire as it does alone. No parameter
-    /// takes a list of records (the checker holds `[c]` to `<json>` as a
-    /// misfit), and none is judged to fit one.
+    /// A record held in a list crosses a fire as it does alone, and `<json>`
+    /// takes no list of records (the checker holds `[c]` to it as a misfit).
     #[test]
     fn a_record_in_a_list_crosses_a_fire() {
         crate::run::with_bare_run("", |run| {
@@ -1120,5 +1177,74 @@ mod tests {
             let json_param = "function Decide(j: <json>) {\n}\n";
             assert_eq!(misfit(fits(json_param, "Decide", &[env::encode_plain(&sent)])), "Decide's parameter `j` takes any value, and a list arrived");
         });
+    }
+
+    fn sent_list(run: &crate::run::Run<'_>, items: Vec<Js>) -> Json {
+        let list = Binding::Value(ValueBinding { value: Js::array(items), trail: None, many: false });
+        env::encode_plain(&crate::park::serialize_standing_alone(run, &list).unwrap())
+    }
+
+    /// A list's member is judged as a record parameter is, by the checker's
+    /// type of the member, through every way the list type is written.
+    #[test]
+    fn a_fired_list_of_records_fits_a_list_of_its_type() {
+        let empty = value(Js::array(vec![]));
+        crate::run::with_bare_run("", |run| {
+            let sent = sent_list(run, vec![crate::record::held(off_the_source(run))]);
+            let mut boxed = crate::js::JsObject::new();
+            boxed.set("cs".into(), Js::array(vec![crate::record::held(off_the_source(run))]));
+            let sent_boxed = env::encode_plain(&crate::park::serialize_standing_alone(run, &Binding::Value(ValueBinding { value: Js::object(boxed), trail: None, many: false })).unwrap());
+            let head = format!("{CHAT}c = connect chat using team\ntype Co = <c-[:Company]->>\n");
+            for param in ["<c-[:Company]->[]>", "<Co[]>", "<(c-[:Company]-> | null)[]>", "<(c-[:Company]-> | c-[:Deal]->)[]>", "<(Co | null)[]>", "<c-[:Company]->[][]>", "<{ cs: Co[] }>"] {
+                let arg = match param {
+                    "<{ cs: Co[] }>" => sent_boxed.clone(),
+                    "<c-[:Company]->[][]>" => sent_list(run, vec![Js::array(vec![crate::record::held(off_the_source(run))])]),
+                    _ => sent.clone(),
+                };
+                assert_eq!(fits(&format!("{head}function Decide(cs: {param}) {{\n}}\n"), "Decide", &[arg]), Ok(()), "{param}");
+            }
+            let message = misfit(fits(&format!("{head}function Decide(ds: <c-[:Deal]->[]>) {{\n}}\n"), "Decide", &[sent.clone()]));
+            assert_eq!(message, "Decide's parameter `ds`, item 0, takes a Deal record of `c`, and a Company record arrived");
+            let message = misfit(fits(&format!("{head}function Decide(b: <{{ cs: c-[:Deal]->[] }}>) {{\n}}\n"), "Decide", &[sent_boxed.clone()]));
+            assert!(message.ends_with("item 0, takes a Deal record of `c`, and a Company record arrived") && message.contains("key `cs`"), "{message}");
+            assert_eq!(fits(&format!("{head}function Decide(cs: <c-[:Company]->[]>) {{\n}}\n"), "Decide", &[empty.clone()]), Ok(()));
+            // An absent member fits only a list whose members may be absent.
+            let with_null = sent_list(run, vec![crate::record::held(off_the_source(run)), Js::Null]);
+            assert_eq!(fits(&format!("{head}function Decide(cs: <(c-[:Company]-> | null)[]>) {{\n}}\n"), "Decide", &[with_null.clone()]), Ok(()));
+            let message = misfit(fits(&format!("{head}function Decide(cs: <c-[:Company]->[]>) {{\n}}\n"), "Decide", &[with_null]));
+            assert_eq!(message, "Decide's parameter `cs`, item 1, takes a Company record of `c`, and no value arrived");
+            // Data is no system's record.
+            let message = misfit(fits(&format!("{head}function Decide(cs: <c-[:Company]->[]>) {{\n}}\n"), "Decide", &[value(Js::array(vec![Js::str("x")]))]));
+            assert_eq!(message, "Decide's parameter `cs`, item 0, takes a Company record of `c`, and text arrived");
+        });
+    }
+
+    /// A system's record stands for a declared node in a list by its
+    /// structure, as it does for the node alone; a node's data by its fields.
+    #[test]
+    fn a_fired_list_of_records_fits_a_list_of_a_node_by_structure() {
+        let source = format!("{CHAT}c = connect chat using team\nnode Named {{\n  Name: <text>\n}}\nfunction Decide(ns: <Named[]>) {{\n}}\n");
+        crate::run::with_bare_run("", |run| {
+            let sent = sent_list(run, vec![crate::record::held(off_the_source(run))]);
+            assert_eq!(fits(&source, "Decide", &[sent]), Ok(()));
+        });
+        let channels = value(env::decode(&json!(["l", []])).unwrap());
+        assert_eq!(fits(&source, "Decide", &[channels]), Ok(()));
+        let named = |name: Json| value(Js::array(vec![env::decode(&json!(["o", [["Name", name]]])).unwrap()]));
+        assert_eq!(fits(&source, "Decide", &[named(json!("a"))]), Ok(()));
+        let message = misfit(fits(&source, "Decide", &[named(json!(7))]));
+        assert_eq!(message, "Decide's parameter `ns`, item 0, takes a Named, and what arrived does not fit it: `Name` is a number, not text");
+    }
+
+    /// A library's list of a node another file declares is judged through
+    /// the file that declares the node.
+    #[test]
+    fn a_fired_list_of_an_imported_node_fits() {
+        let types = "export node Label {\n  Name: <text>\n}\n";
+        let lib = "import { Label } from \"types\"\nexport function decide(ls: <Label[]>) {\n}\n";
+        let labels = |name: Json| value(Js::array(vec![env::decode(&json!(["o", [["Name", name]]])).unwrap()]));
+        assert_eq!(fits_with(&[("types", types)], lib, "decide", &[labels(json!("a"))]), Ok(()));
+        let message = misfit(fits_with(&[("types", types)], lib, "decide", &[labels(json!(7))]));
+        assert_eq!(message, "decide's parameter `ls`, item 0, takes a Label, and what arrived does not fit it: `Name` is a number, not text");
     }
 }
