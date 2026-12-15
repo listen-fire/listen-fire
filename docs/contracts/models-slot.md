@@ -8,9 +8,11 @@ A models module answers a host's model calls: the extraction keyword's (`extract
 
 Start with an installed module: `listen-fire add models=@lf/anthropic`, then `listen-fire connect models=@lf/anthropic`, and `core: { models: "@lf/anthropic" }` in lf.yaml. `models=@lf/openai` and `models=@lf/gemini` are added the same way ([A module that fills a role](role-modules.md#a-models-module)).
 
-- A module you add and do not connect is refused before any run, and the message gives the command to run.
+- A module you add and do not connect is refused before any run, and the message gives the command to run. It is refused when a program asks a model (an `extract` or `extractOne`), when the judge declares `models`, or when a program imports a plugin that listen-fire runs as its own process. A project with none of these is not refused.
 - A models module is trusted with the key of every project that connects it, and one loaded copy answers every call from that project.
 - A call that passes its time limit (600 seconds) is failed, and the module cannot end the request it sent, so a retry can run beside it.
+- A module removes plain copies of its key (any run of 6 or more of its characters) from a vendor's error text. A vendor, or whatever answers at the operator's `base_url_override`, that sends the key back in another form, encoded for example, is not caught, and that text reaches the run's record.
+- `base_url_override` lends the module one origin: its scheme, host and port, on any path.
 
 Claude on Vertex and Gemini on Google Cloud are answered by `@listen-fire/models` (modules/models), which runs under Node. A module of your own is one listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport). Install it as [a store module](store-slot.md#installing-one) is installed, with `slot: models`, and name it in lf.yaml: `core: { models: acme_llm }`.
 
@@ -29,10 +31,10 @@ One request, one answer: no streaming.
 - **`maxTokens`** is the output ceiling for one request: the module asks its provider for no more in one turn. listen-fire always sends it: the caller's own, else the ceiling it computes for an extraction (flat, or sized from the prompt with `EXTRACTION_OUTPUT_BUDGET` on). A sent `maxTokens` does not mean "do not continue".
 - **`maxContinuations`** is how many times the module may continue a reply the ceiling cut off, each turn with the same `maxTokens`. listen-fire always sends it: five, or one with `EXTRACTION_OUTPUT_BUDGET` on, whatever ceiling the caller named. A module that does not continue answers `truncated: true` when the reply is cut off. A module that gets no `maxContinuations` (an older host) keeps the rule it had before it existed.
 - **`truncated: true`** says the reply is still cut off after the module's `maxContinuations` continuations. listen-fire fails the call, naming the label and the ceiling; the tokens spent are still charged. **`continuations`** (the turns added) and **`effortSteppedDown`** (the effort asked, and the lower one the module ran at) are passed on to the caller.
-- **`cost`** is what the call spent, priced by the module. The host adds it to the run's spend, so `maxRunCostUsd` counts it. The host refuses a call before it starts once the run's budget is spent.
+- **`cost`** is what the call spent, priced by the module. A line that is negative, not a number, or too large for a run's spend to hold fails the call as malformed. The host adds it to the run's spend, so `maxRunCostUsd` counts it. The host refuses a call before it starts once the run's budget is spent.
 - **A priced call reports a cost.** An answer whose `usage` spent tokens and whose `cost` sums to zero is refused, unless the module publishes that model's price as zero (a free model). A cap that counts a call as free no longer holds.
 - **`models.prices`** publishes the module's price of every model name a call may write (`sonnet`, `claude-sonnet-5`), in dollars per million tokens (a missing cache rate bills at the input rate). A module offers it by listing it in its manifest's `methods`. With it, the host refuses before calling a call whose prompt alone, at the model's input price, costs more than the run has left (listen-fire estimates the prompt's tokens as a quarter of its characters); the run pauses as at its cap.
-- **`usage`** is the tokens the call spent, required: the host reports it as the run's usage (an extraction's token counts), so every module's calls are counted alike. An answer without it is refused. When the vendor reports no token counts, the installed modules answer usage zero.
+- **`usage`** is the tokens the call spent, required: the host reports it as the run's usage (an extraction's token counts), so every module's calls are counted alike. An answer without it is refused. When the vendor reports no token counts, the installed modules answer usage zero and cost zero, and keep the answer.
 - **A refusal**: `bad_request` for a request missing `system` or `label`, carrying neither `userMessage` nor `blocks`, or naming no model; `module_error` (retryable) for a provider failure.
 - Shapes: `packages/engine-contracts/slots/models.ts`.
 

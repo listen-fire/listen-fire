@@ -1,7 +1,7 @@
 // Models, their registry and per-environment map, the money a run spends on
 // them (what a call cost is the model module's to say: @listen-fire/anthropic
 // prices and calls Claude), the uniqueness rules an identity judge arbitrates
-// with (the judge itself fills the host's judge slot: @listen-fire/judge-llm),
+// with (the judge itself is a module that fills the host's judge role: judge=@lf/model),
 // the model calls the engine makes (the
 // extraction and transform call shapes, the batched extraction client and its
 // model choice), and the embedding models and their destinations.

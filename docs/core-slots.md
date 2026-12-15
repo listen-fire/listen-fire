@@ -100,7 +100,7 @@ Every call to a module and every model request waits until the limiter lets it t
 
 ## A slot filled by an installed module
 
-The limiter, the models and the judge slots take a module you install from the registry. The module is a WebAssembly file, so listen-fire keeps it in its own process and needs no Node for it.
+The limiter, the models and the judge slots take a module you install from the registry. The module is a WebAssembly file that listen-fire loads into its own process, so it needs no Node.
 
 ```
 listen-fire add limiter=@lf/postgres        # fetches it into lf-modules/ and pins it in lf.lock
@@ -130,12 +130,22 @@ core:
 ```
 
 - In containers and CI: `LF_SECRET__MODELS_ANTHROPIC__MODULE=models=@lf/anthropic` and `LF_SECRET__MODELS_ANTHROPIC__API_KEY=…`.
-- A module you add and do not connect is refused before any run, and the message gives the command to run: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (ROLE_MODULE_NOT_READY)`. A project whose programs ask no model is not refused for it.
+- A module you add and do not connect is refused before any run, and the message gives the command to run: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (or set LF_SECRET__<ENTRY>__API_KEY on an entry whose module is models=@lf/anthropic) (ROLE_MODULE_NOT_READY)`. A project that asks no model is not refused for it: no program has an `extract` or `extractOne`, the judge asks none, and no program imports a plugin that listen-fire runs as its own process.
 - A program that asks a model while nothing fills the slot is refused by `check` and before any run, at the line that asks: `named.mvt:15:10: this program asks a model (extractOne), and nothing fills the models role: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: "@lf/anthropic" } (MODELS_ROLE_EMPTY)`. A program that asks no model runs without one.
 - A model call that passes its time limit (600 seconds) is failed, and the module cannot end the request it sent, so a retry can run beside it.
-- When a vendor reports no token counts for a call, the call's usage is zero.
+- When a vendor reports no token counts for a call, its usage and cost read zero, and its answer is kept.
+- A models module removes plain copies of its key from a vendor's error text. A vendor, or whatever answers at your `base_url_override`, that sends the key back encoded is not caught, and that text reaches the run's record.
+- `base_url_override` lends the module one origin: its scheme, host and port, on any path.
 
-The judge is added the same way, with `listen-fire add judge=@lf/model` and `core: { judge: "@lf/model" }`. It has no settings to connect. When a fuzzy write finds several candidates, it asks the models slot's module which one is the record, and it may ask any model for any number of tokens: nothing caps what it spends. The cost of each question is added to the run that asked. When the judge is no longer waiting for a model call, the call runs to its end, its cost reaches no run, and listen-fire writes one line to the error output.
+The judge is added the same way, with `listen-fire add judge=@lf/model` and `core: { judge: "@lf/model" }`. It has no settings to connect.
+
+- When a fuzzy write finds several candidates, the judge asks the models slot's module which one is the record.
+- listen-fire adds the cost of each question to the run that asked, and checks the run's cap before each one. A judgment can pass the cap by the calls already in flight, at most 4, as a program's parallel model calls can.
+- A judgment ends by one deadline, 615 seconds from when it starts. A call still running then is charged to the run when it ends, if the run is still open. Otherwise listen-fire writes one line to the error output.
+- A second run's judgment waits for the first's.
+- A project that names `@listen-fire/judge-llm` or `@lf/judge-llm` under `core: { judge: … }`, as the bundle of a release before 0.18 allowed, is refused with the two steps that replace it (`MODULE_NOT_INSTALLED`).
+
+Every installed module is held to 1 GiB of memory for each loaded copy, and to at most 1,000 log lines for each call ([what every loaded module is held to](contracts/role-modules.md#what-every-loaded-module-is-held-to)).
 
 ## OCR
 

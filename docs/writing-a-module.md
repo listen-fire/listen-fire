@@ -506,22 +506,66 @@ This release runs and publishes a module that fills the limiter, models or judge
 
 ### A models or judge module in TypeScript
 
-A role module is one WebAssembly file that answers the role's requests. listen-fire sends it one request at a time as text, such as `models.call` or `judge.arbitrate`, and it answers with a result or a refusal. It is not an adapter: it has no `ctx`, and it reaches only the hosts its manifest lists. The models role has [three such modules](contracts/role-modules.md#a-models-module), and the judge role has one. `role-modules/judge-model` is the smallest, and this walks through it.
+A role module is one WebAssembly file that answers the role's requests. listen-fire sends it requests as text, such as `models.call` or `judge.arbitrate`, and it answers with a result or a refusal. It is not an adapter: it has no `ctx`, and it reaches only the hosts its manifest lists. How requests are sent depends on the role:
 
-**The `lf` block** in its `package.json` names the role, the file the build writes, and what it is lent:
+- A judge is sent one judgment at a time, and a limiter one call at a time.
+- A models module is sent calls side by side: calls from runs in flight at once overlap on its one loaded copy.
+
+The models role has [three such modules](contracts/role-modules.md#a-models-module), and the judge role has one. `role-modules/judge-model` is the smallest. This builds a small judge of the same shape, from outside this repository.
+
+**What you need.** The module kit's role support is in this repository's `packages/module-kit`. A published version of `@listen-fire/module-kit` before 0.18 does not build a role module, so until 0.18 is published, depend on a checkout of this repository's package (a `file:` path). Everything below imports from the kit's packages, never from a path in this repository:
+
+| You import | From |
+|---|---|
+| `componentRole`, `componentModels`, the `install` globals | `@listen-fire/module-kit/component/role_entry`, `…/component/host_models`, `…/component/install` |
+| `ModuleModels` (the type of the host's models) | `@listen-fire/module-kit/define` |
+| `JUDGE_METHODS`, `WireSlotManifestShape` | `@listen-fire/engine-contracts/slots` |
+| `SlotRefusal`, `SlotAnswer` | `@listen-fire/module-runtime/module_wire/slot_answer` |
+| `serveSlot`, `SlotClient`, `commonSlotCases`, `judgeSlotCases` (the conformance cases) | `@listen-fire/module-runtime/module-wire` |
+
+Add `componentize-qjs`, `esbuild` and `tsx` as dev dependencies, at the versions the kit's `peerDependencies` name.
+
+**The `lf` block** in your `package.json` names the role, the file the build writes, and what it is lent:
 
 ```json
 "lf": {
-  "name": "@lf/model",
+  "name": "@acme/judge",
   "role": "judge",
-  "component": "judge-model.wasm",
+  "component": "judge.wasm",
   "capabilities": ["models"]
 }
 ```
 
-A models module lists the hosts it sends requests to instead, as `"reaches": ["api.anthropic.com"]`. Only a judge may declare `models`, which lets it ask the project's models role for a model call ([a judge asks the models role](contracts/role-modules.md#a-judge-asks-the-models-role)).
+A models module lists the hosts it sends requests to instead, as `"reaches": ["api.example.com"]`. Only a judge may declare `models`, which lets it ask the project's models role for a model call ([a judge asks the models role](contracts/role-modules.md#a-judge-asks-the-models-role)).
 
-**The entry** is a `component.ts` that installs the kit's globals first, then hands the kit your manifest and your answer function:
+**The answer function** in `judge_role.ts` takes the method name and its parameters and returns the result. It refuses with a `SlotRefusal` and a code, such as `bad_request`:
+
+```ts
+import type { ModuleModels } from '@listen-fire/module-kit/define';
+import { JUDGE_METHODS, type WireSlotManifestShape } from '@listen-fire/engine-contracts/slots';
+import { SlotRefusal, type SlotAnswer } from '@listen-fire/module-runtime/module_wire/slot_answer';
+
+export const MANIFEST: WireSlotManifestShape = { protocolVersion: 2, name: '@acme/judge', kind: 'core', slot: 'judge', methods: [...JUDGE_METHODS] };
+
+export function judgeAnswer(models: ModuleModels): SlotAnswer {
+  return async (method, params) => {
+    if (method !== 'judge.arbitrate') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
+    if (!Array.isArray(params.candidates)) throw new SlotRefusal('bad_request', 'candidates: expected a list');
+    const reply = await models.chat({
+      label: 'acme.judge',
+      model: 'claude-sonnet-5',
+      system: 'Answer with the number of the candidate that is the same record as the asserted one, counting from 0, or the word none.',
+      userMessage: JSON.stringify({ asserted: params.asserted, candidates: params.candidates }),
+    });
+    const index = Number.parseInt(reply.trim(), 10);
+    return { index: Number.isInteger(index) && index < params.candidates.length ? index : null, cost: [] };
+  };
+}
+```
+
+`MANIFEST` carries the module's name, `kind: "core"`, its `slot` and the methods it answers ([the judge slot](contracts/judge-slot.md), [the models slot](contracts/models-slot.md)). The answer's `cost` is empty because listen-fire charges each model call to the run itself. A models module also lists its settings, such as `api_key`, and the limits it wants kept around each call (`role-modules/models-anthropic/models.ts`).
+
+**The entry** is a `component.ts` that installs the kit's globals first, then hands the kit your manifest and your answer function. The export is named for the role:
 
 ```ts
 import '@listen-fire/module-kit/component/install';
@@ -534,21 +578,30 @@ import { MANIFEST, judgeAnswer } from './judge_role';
 export const judge = componentRole({ manifest: MANIFEST, answer: judgeAnswer(componentModels) });
 ```
 
-The export is named for the role (`judge`, `models`). The answer function takes the method name and its parameters and returns the result. It refuses with a `SlotRefusal` and a code, such as `bad_request`. `MANIFEST` carries the module's name, `kind: "core"`, its `slot` and the methods it answers ([the judge slot](contracts/judge-slot.md), [the models slot](contracts/models-slot.md)). A models module also lists its settings, such as `api_key`, and the limits it wants kept around each call (`role-modules/models-anthropic/models.ts`).
-
-**Test it against the contract cases.** The slot's conformance cases run against your answer function with no WebAssembly in between, and against a fake of whatever it reaches:
+**Test it against the contract cases.** The slot's conformance cases run against your answer function with no WebAssembly in between, and against a fake of the models role. In `judge.test.ts`, with the Jest or Node test runner you already use:
 
 ```ts
-const served = await serveSlot({ manifest: MANIFEST, answer: judgeAnswer(fakeModels) });
-for (const conformance of [...commonSlotCases('judge', JUDGE_METHODS), ...judgeSlotCases]) {
-  it(conformance.name, () => conformance.run(new SlotClient(served.address, {})));
-}
+import { JUDGE_METHODS } from '@listen-fire/engine-contracts/slots';
+import { SlotClient, commonSlotCases, judgeSlotCases, serveSlot } from '@listen-fire/module-runtime/module-wire';
+import { MANIFEST, judgeAnswer } from './judge_role';
+
+const fakeModels = { chat: async () => '1', chatStructured: async () => { throw new Error('this judge asks for text only'); } };
+
+it('answers the judge slot cases', async () => {
+  const served = await serveSlot({ manifest: MANIFEST, answer: judgeAnswer(fakeModels) });
+  try {
+    for (const conformance of [...commonSlotCases('judge', JUDGE_METHODS), ...judgeSlotCases]) {
+      await conformance.run(new SlotClient(served.address, {}));
+    }
+  } finally {
+    await served.close();
+  }
+});
 ```
 
-The cases come from `module-runtime/module-wire`. For a models module use `modelsSlotCases`, and point the module at a fake vendor on this machine. Then run the built file the way listen-fire runs it: `listen-fire --contract-judge-slot` (or `--contract-models-slot`) over a project that added your module serves it to the same cases.
+For a models module use `modelsSlotCases`, and point the module at a fake vendor on this machine. Then run the built file the way listen-fire runs it: `listen-fire --contract-judge-slot` (or `--contract-models-slot`) over a project that added your module serves it to the same cases.
 
-**Build and add it.** `node build.mjs`, as in `role-modules/judge-model/build.mjs`, or `npx lf-build-component` in the module's folder, writes the file named in `lf.component`. The build refuses a role it does not know and a capability the role may not have. Publish it with `listen-fire modules publish`, then a project runs `listen-fire add judge=@acme/yours`, `listen-fire connect judge=@acme/yours` if the module has settings, and `core: { judge: "@acme/yours" }`.
-
+**Build and add it.** In the module's folder, `npx lf-build-component` writes the file named in `lf.component` (this repository's own modules do it with a `build.mjs` that calls the same build). The build refuses a role it does not know and a capability the role may not have. Publish it with `listen-fire modules publish`, then a project runs `listen-fire add judge=@acme/yours`, `listen-fire connect judge=@acme/yours` if the module has settings, and `core: { judge: "@acme/yours" }`.
 
 ### A limiter in Rust
 
@@ -558,7 +611,7 @@ The cases come from `module-runtime/module-wire`. For a models module use `model
 2. **Answer the envelope.** Each request is a JSON text with its `method`. Answer `manifest` (its name, `"kind": "core"`, `"slot": "limiter"`, the methods and the settings it declares), `limiter.open`, `limiter.acquire`, `limiter.release` and `limiter.throttle`, as [the limiter slot](contracts/limiter-slot.md) says. A request's `protocolVersion` is the text `"2"`; the manifest's is the number `2`. `module-kit`'s Rust crate has the sizing of a token bucket (`core::bucket_of`), so you size a rate as listen-fire does.
 3. **Reach your service through the lent connection.** A module that declares `connect` is given `lf:module/net`: `connect(host, port)` answers a connection you `write` to, `read` from and upgrade with `start-tls`. It reaches only the address a setting you marked with `"address": { "defaultPort": … }` gives. [The lent connection](contracts/lent-connection.md) has every limit and refusal.
 4. **Build with a `build.mjs`.** It runs `cargo build --locked --release --target wasm32-wasip2 --manifest-path <your Cargo.toml> --target-dir <a target folder>` and copies the `.wasm` file beside your sources, as `role-modules/limiter-postgres/build.mjs` does. Name the file in `lf.component`.
-5. **Check it.** `listen-fire --contract-limiter-slot` over a project that added and connected your module runs the contract's cases ([the limiter slot](contracts/limiter-slot.md#the-contract-suite)). A module that is sent a second call while one is in flight can answer it at once with a `module_error` that may be tried again: listen-fire sends one call at a time to a loaded module ([A module that fills a role](contracts/role-modules.md#how-it-is-loaded-and-kept)).
+5. **Check it.** `listen-fire --contract-limiter-slot` over a project that added and connected your module runs the contract's cases ([the limiter slot](contracts/limiter-slot.md#the-contract-suite)). A module that is sent a second call while one is in flight can answer it at once with a `module_error` that may be tried again: listen-fire sends one call at a time to a loaded limiter ([A module that fills a role](contracts/role-modules.md#how-it-is-loaded-and-kept)).
 6. **Publish it** with `listen-fire modules publish`, which loads the module's manifest and prints what it is and what it may reach. [A module that fills a role](contracts/role-modules.md) lists the three checks that run first. [The module lock contract](contracts/module-lock.md#the-module-manifest) says how it is stored.
 
 [The adapter protocol](contracts/adapter-protocol.md) has everything else a module can do, such as writing records and listening for changes. [The module lock contract](contracts/module-lock.md) has what publish writes to the registry, and [the modules list contract](contracts/modules-list.md) has the file you add to the list.

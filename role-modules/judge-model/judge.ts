@@ -9,8 +9,9 @@
 // can target ANY adapter (Attio, Affinity, KG, …), whereas the KG path is
 // hardcoded to extracted-entity → KG-node matching.
 //
-// The rules of `@lf/judge-llm` (modules/judge-llm/judge.ts), carried over
-// unchanged for `judge=@lf/model`; the replay test holds the two equal. This
+// The rules of the Node judge this module replaced, carried over unchanged
+// for `judge=@lf/model`; the replay test holds them to a recording of that
+// judge's decisions and prompts (__fixtures__/replay.json). This
 // module owns the decision rules and the prompts; the shell injects the two
 // network calls (the model and, optionally, Jev), so a shell with no Jev
 // account passes none.
@@ -34,7 +35,8 @@ export type { ArbitrationAnswer, EntityArbitration };
 export const JUDGE_MODEL = 'claude-sonnet-5';
 
 /** The engine's `BudgetExhausted`, known by its name: a component cannot load
- *  the class, and the host spends no run budget on an asked call today. */
+ *  the class. The recorded cases throw it; listen-fire checks the run's budget
+ *  itself, before each call the judge asks. */
 function isBudgetExhausted(err: unknown): boolean {
   return err instanceof Error && err.name === 'BudgetExhausted';
 }
