@@ -593,7 +593,8 @@ pub fn loop_guard_retired() -> &'static str {
 /// names a built in part by its name before 0.18 is refused, never read.
 pub fn settings_of(credentials: &[Credential], module: &CoreModule) -> Result<BTreeMap<String, String>, String> {
     if let Some(install) = install_of(credentials, &module.written()) {
-        return Ok(install.fields.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect());
+        // A value of spaces alone is no value, so a module that needs it is not ready.
+        return Ok(install.fields.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect());
     }
     match retired_entry(credentials, module) {
         Some(refusal) => Err(refusal.to_string()),
@@ -1080,6 +1081,12 @@ mod tests {
         let credentials = vec![entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", "postgres://db/lf")])];
         assert_eq!(settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)), Ok(named(&[("url", "postgres://db/lf")])));
         assert_eq!(settings_of(&credentials, part(Slot::Store, SQLITE_STORE)), Ok(BTreeMap::new()));
+    }
+
+    #[test]
+    fn a_setting_of_spaces_alone_is_no_value() {
+        let credentials = vec![entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", " \t "), ("schema", " lf ")])];
+        assert_eq!(settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)), Ok(named(&[("schema", " lf ")])));
     }
 
     #[test]

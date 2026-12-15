@@ -954,6 +954,27 @@ pub(crate) mod tests {
             .await;
     }
 
+    /// A models module's cost that no run's spend can hold, or that is negative, is refused as malformed,
+    /// and the call fails: it is not stored as the largest spend there is.
+    #[tokio::test]
+    async fn a_models_modules_cost_beyond_what_a_cost_holds_fails_the_call_as_malformed() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                for (cost, why) in [
+                    (r#"[{"label":"model:x","microdollars":1e30}]"#, "a malformed cost: a line of more microdollars than a cost holds"),
+                    (r#"[{"label":"model:x","microdollars":-5}]"#, "a malformed cost: a line of negative microdollars"),
+                    (r#"[{"microdollars":5}]"#, "a malformed cost: a line with no label"),
+                ] {
+                    let replied = Js::parse(format!(r#"{{"text":"hi","cost":{cost},"usage":{{"inputTokens":1,"outputTokens":1}}}}"#).as_bytes()).unwrap();
+                    let (module, _) = models_module(replied, None).await;
+                    let body = Js::parse(br#"{"label":"l","system":"s","userMessage":"u","model":"claude-sonnet-5"}"#).unwrap();
+                    let failed = host_model_call(&body, Some(&module)).await.unwrap_err();
+                    assert!(failed.contains(&format!("models.call answered {why}")), "{failed}");
+                }
+            })
+            .await;
+    }
+
     /// The line a paid call that reached no run leaves: its model and cost lines, nothing of the prompt
     /// or the reply.
     #[test]

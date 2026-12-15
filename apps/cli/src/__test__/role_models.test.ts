@@ -13,6 +13,7 @@ import { after, test } from 'node:test';
 import { z } from 'zod';
 
 import { companies } from './example';
+import { lf } from './interactive';
 import { roleModuleProject, type RoleModuleProject } from './role_module';
 
 const ANSWER = 'Vireo Robotics, welcomed by an installed module';
@@ -139,6 +140,39 @@ test('check loads the installed models module and asks nothing of its vendor', a
   const checked = await at.run('check');
   assert.equal(checked.code, 0, checked.out);
   assert.equal(fake.received.length, 0, checked.out);
+});
+
+// `add` refuses such a module, so the lock and the module's manifest are edited by hand, as an operator could.
+test('check refuses a models module whose lock declares the capability models, as a run refuses it', async () => {
+  const at = await anthropicProject({ api_key: KEY });
+  const lockFile = join(at.dir, 'lf.lock');
+  const Lock = z.object({ modules: z.record(z.string(), z.object({ manifest: z.record(z.string(), z.unknown()) }).passthrough()) }).passthrough();
+  const lock = Lock.parse(JSON.parse(readFileSync(lockFile, 'utf8')));
+  const entry = lock.modules['models=@lf/anthropic'];
+  assert.ok(entry !== undefined, readFileSync(lockFile, 'utf8'));
+  entry.manifest = { ...entry.manifest, capabilities: ['models'] };
+  writeFileSync(lockFile, JSON.stringify(lock, null, 2));
+  writeFileSync(join(at.dir, 'lf-modules/models=@lf/anthropic/lf-module.json'), JSON.stringify(entry.manifest));
+  const checked = await at.run('check');
+  assert.equal(checked.code, 1, checked.out);
+  assert.match(checked.out, /models=@lf\/anthropic declares the capability models, which listen-fire does not lend to a module that fills the models role: it would ask itself\. \(MODULE_CAPABILITY_NOT_LENT\)/);
+});
+
+test('a key of spaces alone is no key: check says the module has no value for it', async () => {
+  const at = await anthropicProject();
+  writeFileSync(join(at.dir, 'movements/named.mvt'), EXTRACTING);
+  const spaces = { LF_SECRET__MODELS_ANTHROPIC__MODULE: 'models=@lf/anthropic', LF_SECRET__MODELS_ANTHROPIC__API_KEY: '   ' };
+  const checked = await lf(at.dir, ['check'], { env: { ...at.env, ...spaces } }).done;
+  assert.equal(checked.code, 1, checked.out);
+  assert.match(checked.out, /has no value for its setting api_key/);
+});
+
+test('check warns when two secrets entries name the models module, naming the one a run reads', async () => {
+  const at = await anthropicProject({ api_key: KEY });
+  const checked = await lf(at.dir, ['check'], { env: { ...at.env, LF_SECRET__SPARE__MODULE: 'models=@lf/anthropic', LF_SECRET__SPARE__API_KEY: 'another' } }).done;
+  assert.equal(checked.code, 0, checked.out);
+  assert.match(checked.out, /warning: the secrets entries "\w+" and "\w+" both name models=@lf\/anthropic: listen-fire reads "\w+" and not "\w+"; remove the one you do not mean \(SECRETS_ENTRY_UNREAD\)/);
+  assert.ok(checked.out.includes('"spare"') && checked.out.includes('"models_anthropic"'), checked.out);
 });
 
 test('a module asked to reach a host it was not lent fails the run naming the host, and sends nothing', async () => {

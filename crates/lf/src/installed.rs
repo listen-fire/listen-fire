@@ -904,7 +904,8 @@ fn checked(module: &Installed) -> Result<(), Refusal> {
     let ready = module.verify()?;
     module.check_protocol()?;
     #[cfg(feature = "wasm")]
-    crate::role_contract::file_agrees(&ready.checked.bytes, crate::role_contract::Agreeing { written: &module.module.written(), name: &module.module.name(), role: module.module.role })?;
+    // The check a run makes as it loads the module, so check and run refuse the same lock.
+    crate::role_contract::component_agrees(&ready.checked.bytes, crate::role_contract::Declaring { written: &module.module.written(), role: module.module.role, declared: &ready.capabilities })?;
     #[cfg(not(feature = "wasm"))]
     let _ = ready;
     Ok(())

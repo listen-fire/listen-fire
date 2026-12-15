@@ -145,17 +145,6 @@ pub fn agrees(agreeing: Agreeing<'_>, offered: &Offered) -> Result<(), Refusal> 
     }
 }
 
-/// The contract a file offers, judged against its manifest. Bytes that do not read as a component
-/// agree: loading refuses them, and compares again.
-#[cfg(feature = "wasm")]
-pub fn file_agrees(bytes: &[u8], agreeing: Agreeing<'_>) -> Result<(), Refusal> {
-    let cache = crate::externals::cache_dir().map(|dir| dir.join("components"));
-    match module_component::exports_of(bytes, cache.as_deref()) {
-        Ok(exports) => agrees(agreeing, &offered(&exports)),
-        Err(_) => Ok(()),
-    }
-}
-
 /// What a manifest says of a module, to be compared with its file.
 #[cfg(feature = "wasm")]
 #[derive(Clone, Copy)]

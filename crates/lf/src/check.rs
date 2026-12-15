@@ -558,6 +558,31 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
     Ok(refused)
 }
 
+/// The secrets entries of each installed module that fills a role, when there are several: a run reads
+/// one of them (crate::secrets::install_of), and each of the others is a warning that names the one used.
+fn entries_unread(project: &Project) -> Result<Vec<String>, String> {
+    let env: Vec<(String, String)> = std::env::vars().collect();
+    let secrets = Secrets::open(project, &env)?;
+    Ok(project.core.filled().into_iter().filter(|part| matches!(part.fills, crate::core::Fills::Installed(_))).flat_map(|part| unread_entries(secrets.credentials(), &part.written())).collect())
+}
+
+fn unread_entries(credentials: &Credentials, written: &str) -> Vec<String> {
+    let Some(read) = crate::secrets::install_of(credentials, written) else { return Vec::new() };
+    let entries = credentials.iter().filter(|entry| {
+        entry.external == written
+            && match &entry.binding {
+                crate::secrets::Binding::Install | crate::secrets::Binding::Legacy => true,
+                crate::secrets::Binding::Credential(_) => false,
+            }
+    });
+    entries
+        .filter(|entry| entry.name != read.name)
+        .map(|entry| {
+            format!("warning: the secrets entries \"{}\" and \"{}\" both name {written}: listen-fire reads \"{}\" and not \"{}\"; remove the one you do not mean (SECRETS_ENTRY_UNREAD)", read.name, entry.name, read.name, entry.name)
+        })
+        .collect()
+}
+
 /// An installed module that fills a role, checked as a run would set it up, but lent no connection and
 /// asked nothing but its manifest: it loads, its manifest answer names its role and its name, every
 /// setting it needs is in its entry, and every address it would be lent, and the roots it would check
@@ -628,6 +653,9 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         for refusal in &parts {
             writeln!(out, "{refusal}").map_err(|e| e.to_string())?;
         }
+        for warning in entries_unread(project)? {
+            writeln!(out, "{warning}").map_err(|e| e.to_string())?;
+        }
     }
     // The modules a check asks (`describe`, `listEntryPoints`) may read their state, never write it.
     // On any failure the slot is emptied: it must not keep a store an earlier session in this process installed.
@@ -681,4 +709,30 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
     }
     writeln!(out, "{} file(s), {errors} error(s)", checking.files.len()).map_err(|e| e.to_string())?;
     Ok(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::{Binding, Origin};
+
+    fn entry(name: &str, external: &str, binding: Binding) -> Credential {
+        Credential { name: name.into(), external: external.into(), binding, fields: BTreeMap::new(), origin: Origin::default() }
+    }
+
+    #[test]
+    fn several_entries_naming_one_role_module_warn_naming_the_one_read_and_each_one_not() {
+        let credentials = vec![
+            entry("models_anthropic", "models=@lf/anthropic", Binding::Install),
+            entry("spare", "models=@lf/anthropic", Binding::Install),
+            entry("acme", "models=@lf/anthropic", Binding::Credential("acme".into())),
+            entry("models_openai", "models=@lf/openai", Binding::Install),
+        ];
+        assert_eq!(
+            unread_entries(&credentials, "models=@lf/anthropic"),
+            [r#"warning: the secrets entries "models_anthropic" and "spare" both name models=@lf/anthropic: listen-fire reads "models_anthropic" and not "spare"; remove the one you do not mean (SECRETS_ENTRY_UNREAD)"#]
+        );
+        assert!(unread_entries(&credentials, "models=@lf/openai").is_empty());
+        assert!(unread_entries(&credentials, "judge=@lf/model").is_empty());
+    }
 }

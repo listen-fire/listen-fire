@@ -257,9 +257,10 @@ pub async fn call_model(client: &SlotClient, call: &ModelCall<'_>) -> Result<Mod
         _ => 0,
     };
     let effort_stepped_down = answer.get("effortSteppedDown").and_then(|step| Some((step.get("from")?.as_str()?.to_string(), step.get("to")?.as_str()?.to_string())));
+    let cost = checked_cost_lines(answer.get("cost")).map_err(|why| format!("{}: models.call answered {why}", client.label))?;
     Ok(ModelAnswer {
         text: text.to_string(),
-        cost: cost_lines(answer.get("cost")),
+        cost,
         usage,
         truncated: answer.get("truncated") == Some(&Js::Bool(true)),
         continuations,
@@ -279,22 +280,6 @@ fn usage_of(usage: &Js) -> Option<crate::models::TokenCounts> {
         cache_read: count("cacheReadTokens").unwrap_or(0),
         cache_creation: count("cacheCreationTokens").unwrap_or(0),
     })
-}
-
-/// `[{ microdollars, label }]`, the lines that read.
-pub fn cost_lines(cost: Option<&Js>) -> Vec<(String, i64)> {
-    cost.and_then(Js::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|line| {
-            let label = line.get("label")?.as_str()?.to_string();
-            let micro = match line.get("microdollars")? {
-                Js::Num(n) => n.as_f64()?,
-                _ => return None,
-            };
-            (micro.is_finite() && micro >= 0.0).then_some((label, micro.round() as i64))
-        })
-        .collect()
 }
 
 // ── The judge slot ──────────────────────────────────────────────────────────

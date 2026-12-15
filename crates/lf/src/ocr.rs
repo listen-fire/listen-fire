@@ -137,7 +137,8 @@ impl OcrModule {
             Some(Js::Num(n)) => n.as_u64().ok_or_else(shape)?,
             _ => return Err(shape()),
         };
-        let cost = crate::remote_slots::cost_lines(answer.get("cost"));
+        let cost = crate::remote_slots::checked_cost_lines(answer.get("cost"))
+            .map_err(|why| Refused::Module(SlotError { code: "module_error".into(), message: format!("{}: ocr.read answered {why}", self.client.label), data: None }))?;
         let charged: i64 = cost.iter().map(|(_, micro)| micro).sum();
         if pages > 0 && charged == 0 {
             let free = self.per_page().await.map_err(|message| Refused::Module(SlotError { code: "module_error".into(), message, data: None }))? == Some(0.0);
