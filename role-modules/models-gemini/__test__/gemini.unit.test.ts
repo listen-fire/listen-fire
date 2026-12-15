@@ -502,3 +502,19 @@ describe('a reply that carries an answer but no token counts', () => {
     expect([reply.text, reply.usage.inputTokens, reply.usage.outputTokens]).toEqual(['the answer', 10, 4]);
   });
 });
+
+test('includeThoughts is sent only with a thinking level, and a thinking level only when thinking is on (an effort to a model the platform sends one to)', async () => {
+  for (const model of ['gemini-3.8-flash', 'gemini-3.1-pro-preview']) {
+    for (const sendsEffort of [true, false]) {
+      for (const effort of [undefined, 'low', 'xhigh'] as const) {
+        const api = await fake([ok()]);
+        await chatDetailed(options({ model, sendsEffort, ...(effort !== undefined ? { effort } : {}) }), transportTo(api.url));
+        const body = api.seen[0].body;
+        const config = typeof body === 'object' && body !== null ? Reflect.get(Reflect.get(body, 'generationConfig'), 'thinkingConfig') : undefined;
+        const thinking = effort !== undefined && sendsEffort;
+        expect(config !== undefined && Reflect.has(config, 'thinkingLevel')).toBe(thinking);
+        expect(config !== undefined && Reflect.has(config, 'includeThoughts')).toBe(thinking);
+      }
+    }
+  }
+});
