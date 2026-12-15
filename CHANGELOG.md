@@ -48,10 +48,23 @@ named in [`RELEASING.md`](RELEASING.md).
 - The catalog snapshot carries `expectedRecords` on a collection. It is optional, so the snapshot stays at contract version 3.
 - Another Rust program can parse, check and run a piece of listen-fire written inside a file of its own. Say a state machine file holds the rule `when draft: count(invoice-[:Documents]->) > 0 -> ready`. The program parses the condition at its line and column of its own file, so a syntax error points there. It checks the condition knowing that `invoice` is a `<billing-[:Invoice]->>`, and learns that the condition is a `<boolean>` and that it reads the billing connection and writes nothing. It runs the condition on a supplied invoice and gets a Rust `bool`, within a ceiling on module calls and a deadline. The entries are in `listen_fire::fragment` ([`docs/embedding-fragments.md`](docs/embedding-fragments.md), [`examples/rust-fragments`](examples/rust-fragments)). A piece that waits is refused. Pieces that `fire` a function run through the new optional `Runs` host (`Hosts::runs`), which starts the run a `fire` asks for; without it a piece that fires is refused.
 
+- A list of records is a type you can write. Before, a function could not say it took the records of a walk. Now `<crm-[:Company]->[]>` is a list of Company records, `<Co[]>` is the same with `type Co = <crm-[:Company]->>` (or a declared node's name), and a grouping is written only for a union or members that may be absent, `<(crm-[:Company]-> | null)[]>`. It is taken by a parameter, a declared return, a typed variable, a `type`, a closure's types and the key of a written record. Inside the function, a wrong field name is `MOV_UNKNOWN_PROPERTY`, and a caller handing records that lack a field the body reads is refused, as for one record:
+
+  ```
+  type Co = <crm-[:Company]->>
+  function names(cs: <crm-[:Company]->[]>): <text> {
+    return Text.join(map(cs, (c) => c.Name), ",")
+  }
+  function keep(cs: <(Co | null)[]>): <number> { return count(cs.Name) }
+  ```
+
+  `fire` judges a list of records member by member (`…parameter `cs`, item 0, takes a Note record of `crm`, and a Company record arrived`), and a fragment may supply and return one. Nothing that checked before is refused by this; a node's field still takes no list. For hosts: the program tree has one new value type member, `{ kind: "recordOf", of: TypeRef | UnionTypeRef, span }` (`packages/movement-lang/parser/ast.ts`).
+
 <!-- add merged PRs here -->
 
 ### Fixed
 
+- An unknown type name in a list no longer gets a "did you mean" that offers the name you wrote back. It suggests a name in scope, as `did you mean 'Mo'?` for `Mon`.
 - A field read off a list of records now reaches every record in it. Before, `count(xs.Name)` answered 0 when `xs = [[company]]` (a list of lists) or `xs = [company, null]` (a list with an absent member), where `listen-fire check` types `xs.Name` as a list of the names. A walk off such a list (`xs-[:Comments]->`) starts from every record too.
 - A run whose limiter is a process module could wait for ever while it started, when an external's start called the limiter (`listen-fire drain --until-idle` never ended). It no longer does: two reads of a module's manifest at the same moment each ask the module, and neither waits on the other.
 
