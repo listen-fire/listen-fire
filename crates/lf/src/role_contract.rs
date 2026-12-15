@@ -18,8 +18,7 @@ pub struct RoleContract {
 /// The limiter role's contract, which a limiter run as a process is held to as well.
 pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30) };
 
-/// The models role's contract: a model call streams for minutes, and its deadline is the built in
-/// client's own request limit.
+/// The models role's contract: a model call streams for minutes, and a module's call ends at 600 seconds.
 pub const MODELS: RoleContract = RoleContract { slot: Slot::Models, call_deadline: Duration::from_secs(600) };
 
 /// How much longer than a deadline the other side of a call waits, when that deadline must always

@@ -361,6 +361,9 @@ pub struct Opening {
     /// Where a call that ends after the judgment was answered is charged; None: nowhere, so it leaves
     /// the line `unanswered`.
     pub late: Option<std::rc::Rc<LateCharges>>,
+    /// The one deadline of the whole judgment, from when it takes its turn: the judge's call, and the wait
+    /// for the calls it asked. None: the judge role's wait for a call (`role_contract::JUDGE.host_waits()`).
+    pub within: Option<std::time::Duration>,
 }
 
 #[cfg(feature = "wasm")]
@@ -433,13 +436,29 @@ pub struct Asked {
     pub over_budget: bool,
 }
 
+/// What one judgment is made of: the door's judgments, what it is made for, and the call to the judge.
+#[cfg(feature = "wasm")]
+pub struct Turn<'a, F> {
+    pub judgments: &'a Judgments,
+    pub opening: Opening,
+    pub judging: F,
+}
+
 /// One judgment: `judging`, the call to the judge, made in its turn, with every ask the judge sends
 /// meanwhile made for the run `opening` names. It is not answered until the asks the judge sent before
-/// it answered have ended. When the host's own wait on the judge ends first, asks not yet made are not
-/// made, and those running are charged as late.
+/// it answered have ended. The whole of it, the judge's call and that wait, has one deadline (`within`),
+/// taken when the judgment has its turn. When it passes, or the judge's own call ends unanswered, the
+/// judgment ends as an unanswered one: asks not yet made are not made, those running are charged as late,
+/// and the turn goes to the next judgment.
 #[cfg(feature = "wasm")]
-pub async fn judgment(judgments: &Judgments, opening: Opening, judging: impl std::future::Future<Output = Result<Js, crate::slot_client::SlotError>>) -> (Result<Js, crate::slot_client::SlotError>, Asked) {
+pub async fn judgment<F>(turn: Turn<'_, F>) -> (Result<Js, crate::slot_client::SlotError>, Asked)
+where
+    F: std::future::Future<Output = Result<Js, crate::slot_client::SlotError>>,
+{
+    let Turn { judgments, opening, judging } = turn;
     let _turn = judgments.turn.lock().await;
+    let within = opening.within.unwrap_or(crate::role_contract::JUDGE.host_waits());
+    let deadline = tokio::time::Instant::now() + within;
     let judgment = std::rc::Rc::new(Judgment {
         opening,
         after: judgments.sent.count(),
@@ -454,16 +473,20 @@ pub async fn judgment(judgments: &Judgments, opening: Opening, judging: impl std
     });
     *judgments.current.borrow_mut() = Some(judgment.clone());
     let leaving = Leaving(&judgment);
-    let answered = judging.await;
-    let gave_up = matches!(&answered, Err(error) if error.code == crate::slot_client::UNANSWERED_CODE);
-    if !gave_up {
-        // The asks it sent before it answered: received here, made, and ended before the answer is taken.
-        let until = judgments.sent.count();
-        judgment.until.set(Some(until));
-        while judgment.received.get() < until - judgment.after || judgment.in_flight.get() > 0 {
-            judgment.changed.notified().await;
+    let whole = async {
+        let answered = judging.await;
+        let gave_up = matches!(&answered, Err(error) if error.code == crate::slot_client::UNANSWERED_CODE);
+        if !gave_up {
+            // The asks it sent before it answered: received here, made, and ended before the answer is taken.
+            let until = judgments.sent.count();
+            judgment.until.set(Some(until));
+            while judgment.received.get() < until - judgment.after || judgment.in_flight.get() > 0 {
+                judgment.changed.notified().await;
+            }
         }
-    }
+        answered
+    };
+    let answered = tokio::time::timeout_at(deadline, whole).await.unwrap_or_else(|_| Err(crate::slot_client::unanswered(within)));
     drop(leaving);
     (answered, Asked { lines: judgment.spent.charged(), over_budget: judgment.over_budget.get() })
 }

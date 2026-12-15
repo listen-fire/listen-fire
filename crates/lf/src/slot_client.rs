@@ -645,7 +645,7 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
 }
 
 /// A call that was not answered within `limit`, as every timer of the host's words it.
-fn unanswered(limit: Duration) -> SlotError {
+pub(crate) fn unanswered(limit: Duration) -> SlotError {
     SlotError { code: UNANSWERED_CODE.into(), message: format!("did not answer within {limit:?}"), data: None }
 }
 

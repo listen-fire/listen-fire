@@ -14,8 +14,14 @@ const WAITING_LINES: usize = 4096;
 /// How long the writer waits before writing again to a pipe that is full.
 const FULL_PIPE_WAIT: Duration = Duration::from_millis(10);
 
+/// What the writer is handed: a line, or word that a call's lines were all handed over.
+enum Item {
+    Line(String),
+    CallTaken,
+}
+
 struct Writer {
-    lines: SyncSender<String>,
+    lines: SyncSender<Item>,
     dropped: &'static AtomicU64,
 }
 
@@ -25,7 +31,17 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 /// Hands the line to the writer and returns at once.
 pub fn write(line: String) {
     let writer = WRITER.get_or_init(start);
-    match writer.lines.try_send(line) {
+    send(writer, Item::Line(line));
+}
+
+/// A call's lines were all handed over: the writer then says how many it dropped, if any, without
+/// waiting for a later line that may never come.
+pub fn call_taken() {
+    send(WRITER.get_or_init(start), Item::CallTaken);
+}
+
+fn send(writer: &Writer, item: Item) {
+    match writer.lines.try_send(item) {
         Ok(()) => {}
         Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
             writer.dropped.fetch_add(1, Ordering::Relaxed);
@@ -34,17 +50,13 @@ pub fn write(line: String) {
 }
 
 fn start() -> Writer {
-    let (lines, waiting) = sync_channel::<String>(WAITING_LINES);
+    let (lines, waiting) = sync_channel::<Item>(WAITING_LINES);
     std::thread::Builder::new()
         .name("module log".to_owned())
         .spawn(move || {
             let mut stderr = std::io::stderr();
-            for line in waiting {
-                let dropped = DROPPED.swap(0, Ordering::Relaxed);
-                if dropped > 0 {
-                    write_whole(&mut stderr, &dropped_line(dropped));
-                }
-                write_whole(&mut stderr, &line);
+            for item in waiting {
+                write_item(&mut stderr, item);
             }
         })
         .map_or_else(
@@ -52,6 +64,17 @@ fn start() -> Writer {
             |_| Writer { lines: sync_channel(0).0, dropped: &DROPPED },
             |_| Writer { lines, dropped: &DROPPED },
         )
+}
+
+/// Says how many lines were dropped since the last item, then writes the item if it is a line.
+fn write_item(out: &mut impl Write, item: Item) {
+    let dropped = DROPPED.swap(0, Ordering::Relaxed);
+    if dropped > 0 {
+        write_whole(out, &dropped_line(dropped));
+    }
+    if let Item::Line(line) = item {
+        write_whole(out, &line);
+    }
 }
 
 fn dropped_line(dropped: u64) -> String {
@@ -116,6 +139,15 @@ mod tests {
             }
         }
         write_whole(&mut Gone, "a line no one reads");
+    }
+
+    #[test]
+    fn the_count_of_dropped_lines_is_written_when_a_calls_lines_are_taken_though_no_line_follows() {
+        let mut out = Vec::new();
+        DROPPED.store(7, Ordering::Relaxed);
+        write_item(&mut out, Item::CallTaken);
+        assert_eq!(String::from_utf8(out).unwrap(), format!("{}\n", dropped_line(7)));
+        assert_eq!(DROPPED.load(Ordering::Relaxed), 0);
     }
 
     #[test]

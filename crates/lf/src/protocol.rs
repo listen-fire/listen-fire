@@ -313,6 +313,7 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
     for line in component.take_logs() {
         log_line(&module, &line.level, &line.message);
     }
+    crate::module_log::call_taken();
     Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
 }
 

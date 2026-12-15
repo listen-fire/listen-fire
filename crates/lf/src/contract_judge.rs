@@ -35,7 +35,7 @@ async fn answer(judge: &SlotClient, method: &str, params: Js) -> Result<Js, Refu
         && judge.is_kept()
         && let Some(judgments) = crate::llm_calls::module_judgments()
     {
-        let (answered, asked) = crate::llm_calls::judgment(&judgments, crate::llm_calls::Opening::default(), judge.call_async_coded(method, params)).await;
+        let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments: &judgments, opening: crate::llm_calls::Opening::default(), judging: judge.call_async_coded(method, params) }).await;
         let Js::Obj(mut answer) = answered.map_err(refusal)? else { return Err(Refusal { code: "module_error".into(), message: format!("{}: {method} answered no object", judge.label), data: None }) };
         let own = crate::remote_slots::checked_cost_lines(answer.get("cost")).map_err(|why| Refusal { code: "module_error".into(), message: format!("{}: {method} answered {why}", judge.label), data: None })?;
         let lines = asked.lines.iter().chain(&own).map(|(label, micro)| Js::from(crate::obj! { "microdollars" => Js::Num((*micro).into()), "label" => Js::str(label) })).collect();

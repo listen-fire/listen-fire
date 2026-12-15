@@ -259,6 +259,7 @@ fn keep(kept: Kept) {
                 for line in module.take_logs() {
                     crate::protocol::module_log(&named, &line.level, &line.message);
                 }
+                crate::module_log::call_taken();
                 reply.send(answered.and_then(|answer| String::from_utf8(answer).map_err(|e| ComponentError::Crashed(format!("the answer is not UTF-8: {e}")))));
             });
         }
@@ -854,7 +855,7 @@ data: {"type":"message_stop"}"#,
 
     /// `probe.ask` with `params`, in a judgment of its own made for no run, as `--contract-judge-slot` makes one.
     async fn asked_in_a_judgment(served: &crate::llm_calls::ServedDoor, judge: &SlotClient, params: crate::json::Obj) -> (String, crate::llm_calls::Asked) {
-        let (answered, asked) = crate::llm_calls::judgment(&served.judgments, crate::llm_calls::Opening::default(), judge.call_async_coded("probe.ask", params)).await;
+        let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments: &served.judgments, opening: crate::llm_calls::Opening::default(), judging: judge.call_async_coded("probe.ask", params) }).await;
         (answered.unwrap().to_json(), asked)
     }
 
@@ -997,7 +998,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "loop")]);
             let late = std::rc::Rc::new(crate::llm_calls::LateCharges::default());
             let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: Some(20_000.0), late: Some(late.clone()) };
-            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            let answer = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging }).await.to_json();
             assert_eq!(
                 answer,
                 format!(r#"{{"error":{{"kind":"budget","message":"{}"}},"cost":[{{"source":"model:claude-sonnet-5","microdollars":21000}}]}}"#, crate::llm_calls::BUDGET_SPENT)
@@ -1019,7 +1020,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             let served = crate::llm_calls::serve_module_asks(serving(models, crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
             let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "other-run")]);
             let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
-            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            let answer = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging }).await.to_json();
             assert_eq!(answer, r#"{"index":null,"cost":[{"source":"acme/small","microdollars":10}]}"#);
             let seen = seen.lock().unwrap();
             assert_eq!(seen.len(), 1);
@@ -1039,7 +1040,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "fire-and-return")]);
             let started = Instant::now();
             let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
-            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            let answer = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging }).await.to_json();
             let took = started.elapsed();
             // 3 tokens in and 2 out of claude-sonnet-5: 3 * 2 + 2 * 10 each.
             assert_eq!(answer, r#"{"index":null,"cost":[{"source":"model:claude-sonnet-5","microdollars":104}]}"#);
@@ -1061,8 +1062,8 @@ data: {"type":"message_stop"}"#.to_owned(),
             let question = two_candidates();
             let judging = |run: &'static str| crate::remote_slots::Judging { question: &question, run_id: Some(run), budget: None, late: None };
             let (first, second) = tokio::join!(
-                crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging("run-1")),
-                crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging("run-2")),
+                crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging("run-1") }),
+                crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging("run-2") }),
             );
             for answer in [first, second] {
                 assert_eq!(answer.to_json(), r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":104}]}"#);
@@ -1088,12 +1089,12 @@ data: {"type":"message_stop"}"#.to_owned(),
             ] {
                 let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "report"), ("cost", cost)]);
                 let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
-                let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+                let answer = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging }).await.to_json();
                 assert_eq!(answer, format!(r#"{{"index":null,"judgeUnavailable":"the judge module judge=@acme/asker: judge.arbitrate answered {why}","cost":[{{"source":"model:claude-sonnet-5","microdollars":26}}]}}"#), "{cost}");
             }
             let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "report"), ("cost", r#"[{"microdollars":5,"label":"judge:own"}]"#)]);
             let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
-            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            let answer = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging }).await.to_json();
             assert_eq!(answer, r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":26},{"source":"judge:own","microdollars":5}]}"#, "a well formed cost of its own is its extra cost");
         });
     }
@@ -1209,7 +1210,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
             let judge = judge_model(AskingModels::To(served.door.clone()), crate::role_contract::JUDGE.host_waits());
             let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
-            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            let answer = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging }).await.to_json();
             // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
             assert_eq!(answer, r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":7000}]}"#);
             let seen = seen.lock().unwrap();
@@ -1236,7 +1237,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             for (run, still_open) in [("run-open", true), ("run-ended", false)] {
                 let late = Rc::new(crate::llm_calls::LateCharges::default());
                 let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some(run), budget: None, late: Some(late.clone()) };
-                let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+                let answer = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &judge, judgments: &served.judgments, judging: judging }).await.to_json();
                 assert_eq!(answer, r#"{"index":null,"judgeUnavailable":"the judge module judge=@acme/asker: judge.arbitrate: did not answer within 300ms","cost":[]}"#);
                 if !still_open {
                     late.close();
@@ -1249,6 +1250,36 @@ data: {"type":"message_stop"}"#.to_owned(),
         let warned = warned.borrow();
         assert_eq!(warned.len(), 1, "{warned:?}");
         assert!(warned[0].ends_with(r#"ended after listen-fire stopped waiting for the judgment that asked it; its cost reached no run: [{"microdollars":26,"label":"model:claude-sonnet-5"}]"#), "{}", warned[0]);
+    }
+
+    /// One deadline holds a whole judgment: a judge that fires its asks and returns just before its deadline
+    /// does not hold its turn while its calls run on. The judgment ends at the deadline as an unanswered
+    /// one, the next run's judgment starts then, and the slow calls are charged to the first run, never the
+    /// second.
+    #[test]
+    fn a_judgment_ends_at_its_one_deadline_though_the_judge_returned_and_its_calls_run_on() {
+        let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(700));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let firing = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "fire-and-return")]).answering_within(Duration::from_millis(300));
+            let asking = asking_judge(AskingModels::To(served.door.clone())).answering_within(Duration::from_millis(300));
+            let (first_late, second_late) = (Rc::new(crate::llm_calls::LateCharges::default()), Rc::new(crate::llm_calls::LateCharges::default()));
+            let started = Instant::now();
+            let question = two_candidates();
+            let judging = |run: &'static str, late: &Rc<crate::llm_calls::LateCharges>| crate::remote_slots::Judging { question: &question, run_id: Some(run), budget: None, late: Some(late.clone()) };
+            let first = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &firing, judgments: &served.judgments, judging: judging("run-1", &first_late) }).await.to_json();
+            let first_took = started.elapsed();
+            assert!(first.contains("did not answer within 300ms"), "{first}");
+            assert!(first_took < Duration::from_millis(600), "the judgment ended at its deadline, not when its calls ended: {first_took:?}");
+            let second = crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge: &asking, judgments: &served.judgments, judging: judging("run-2", &second_late) }).await.to_json();
+            assert!(second.contains("did not answer within 300ms"), "{second}");
+            assert!(started.elapsed() < Duration::from_millis(1_000), "the second judgment started when the first ended: {:?}", started.elapsed());
+            tokio::time::sleep(Duration::from_millis(1_000)).await;
+            // 3 tokens in and 2 out of claude-sonnet-5, 26 microdollars a call: four calls of the first, one of the second.
+            assert_eq!((first_late.close(), second_late.close()), (104, 26));
+        });
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
     }
 
     /// Asked calls are bounded on the host's side, whichever instances asked them: three asks with a

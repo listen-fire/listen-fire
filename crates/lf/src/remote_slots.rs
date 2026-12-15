@@ -311,7 +311,7 @@ pub async fn judged(judging: Judging<'_>) -> Js {
     if judge.is_kept()
         && let Some(judgments) = crate::llm_calls::module_judgments()
     {
-        return judged_by_kept(&judge, &judgments, judging).await;
+        return judged_by_kept(KeptJudging { judge: &judge, judgments: &judgments, judging }).await;
     }
     arbitrate(&judge, judging.question).await
 }
@@ -326,15 +326,26 @@ fn engine_cost(lines: &[(String, i64)]) -> Vec<Js> {
     lines.iter().map(|(label, micro)| Js::from(obj! { "source" => Js::str(label), "microdollars" => Js::Num((*micro).into()) })).collect()
 }
 
+/// A kept judge, the judgments of its door, and the question it is asked.
+#[cfg(feature = "wasm")]
+pub(crate) struct KeptJudging<'a> {
+    pub judge: &'a SlotClient,
+    pub judgments: &'a crate::llm_calls::Judgments,
+    pub judging: Judging<'a>,
+}
+
 /// One `judge.arbitrate` of a kept judge, in a judgment of its own: the asked calls' cost lines, which
 /// the host charged as each ended, then the judge's own, checked as a models module's are. A run whose
 /// budget refused one of its asks is answered the budget's refusal, as an extraction's refused call is,
 /// so it ends as any run over its cap ends.
 #[cfg(feature = "wasm")]
-pub(crate) async fn judged_by_kept(client: &SlotClient, judgments: &crate::llm_calls::Judgments, judging: Judging<'_>) -> Js {
+pub(crate) async fn judged_by_kept(kept: KeptJudging<'_>) -> Js {
+    let KeptJudging { judge: client, judgments, judging } = kept;
     let Judging { question, run_id, budget, late } = judging;
-    let opening = crate::llm_calls::Opening { run_id: run_id.map(str::to_owned), budget, late };
-    let (answered, asked) = crate::llm_calls::judgment(judgments, opening, client.call_async_coded("judge.arbitrate", arbitrate_params(question))).await;
+    // The judgment's one deadline is the wait the client holds the judge's call to (the judge role's deadline and its margin).
+    let opening = crate::llm_calls::Opening { run_id: run_id.map(str::to_owned), budget, late, within: client.within() };
+    let call = client.call_async_coded("judge.arbitrate", arbitrate_params(question));
+    let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments, opening, judging: call }).await;
     let cost = engine_cost(&asked.lines);
     if asked.over_budget {
         return Js::from(obj! {
