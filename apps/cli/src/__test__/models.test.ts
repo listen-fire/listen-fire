@@ -163,6 +163,19 @@ test('listen-fire check and run: a key given by the environment is not refused, 
   }
 });
 
+test('listen-fire check: a key of white space alone (a tab, a newline, a no-break space) is no key, and is refused as one never given', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    writeFileSync(join(at.dir, 'movements/named.mvt'), TWO_CALLS);
+    const env = { ...at.env, LF_SECRET__MODELS_ANTHROPIC__MODULE: 'models=@lf/anthropic', LF_SECRET__MODELS_ANTHROPIC__API_KEY: '\t\n ' };
+    const checked = await lfAsyncIn({ dir: at.dir, env }, 'check');
+    assert.equal(checked.code, 1, checked.out);
+    assert.match(checked.out, NOT_CONNECTED);
+  } finally {
+    await at.close();
+  }
+});
+
 test('listen-fire check and run: a program that asks no model is not refused for a models module added and not connected', async () => {
   const at = await withAnthropicModels(project(), { connect: false });
   try {
