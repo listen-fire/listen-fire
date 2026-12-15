@@ -502,7 +502,53 @@ A module can fill one of the ten roles listen-fire has: `models`, `judge`, `stor
 
 The module is then written `limiter=@acme/pg-limiter` wherever a module's name is typed or stored: `listen-fire add limiter=@acme/pg-limiter`, a key in `lf.lock`, a folder under `lf-modules/`. `lf.name` stays `@acme/pg-limiter`: the role is `lf.role`'s, never part of the name. A module with no `lf.role` fills no role, and is written `@acme/weather`.
 
-This release runs a module that fills the limiter role, and publishes one. It can add and store a module that fills any other role, and refuses to run or publish it. The module kit builds a role module for the models and judge roles from TypeScript. A limiter is written in Rust, and a limiter in TypeScript is not supported yet.
+This release runs and publishes a module that fills the limiter, models or judge role. It can add and store a module that fills any other role, and refuses to run or publish it. The module kit builds a models or judge module from TypeScript. A limiter is written in Rust.
+
+### A models or judge module in TypeScript
+
+A role module is one WebAssembly file that answers the role's requests. listen-fire sends it one request at a time as text, such as `models.call` or `judge.arbitrate`, and it answers with a result or a refusal. It is not an adapter: it has no `ctx`, and it reaches only the hosts its manifest lists. The models role has [three such modules](contracts/role-modules.md#a-models-module), and the judge role has one. `role-modules/judge-model` is the smallest, and this walks through it.
+
+**The `lf` block** in its `package.json` names the role, the file the build writes, and what it is lent:
+
+```json
+"lf": {
+  "name": "@lf/model",
+  "role": "judge",
+  "component": "judge-model.wasm",
+  "capabilities": ["models"]
+}
+```
+
+A models module lists the hosts it sends requests to instead, as `"reaches": ["api.anthropic.com"]`. Only a judge may declare `models`, which lets it ask the project's models role for a model call ([a judge asks the models role](contracts/role-modules.md#a-judge-asks-the-models-role)).
+
+**The entry** is a `component.ts` that installs the kit's globals first, then hands the kit your manifest and your answer function:
+
+```ts
+import '@listen-fire/module-kit/component/install';
+
+import { componentModels } from '@listen-fire/module-kit/component/host_models';
+import { componentRole } from '@listen-fire/module-kit/component/role_entry';
+
+import { MANIFEST, judgeAnswer } from './judge_role';
+
+export const judge = componentRole({ manifest: MANIFEST, answer: judgeAnswer(componentModels) });
+```
+
+The export is named for the role (`judge`, `models`). The answer function takes the method name and its parameters and returns the result. It refuses with a `SlotRefusal` and a code, such as `bad_request`. `MANIFEST` carries the module's name, `kind: "core"`, its `slot` and the methods it answers ([the judge slot](contracts/judge-slot.md), [the models slot](contracts/models-slot.md)). A models module also lists its settings, such as `api_key`, and the limits it wants kept around each call (`role-modules/models-anthropic/models.ts`).
+
+**Test it against the contract cases.** The slot's conformance cases run against your answer function with no WebAssembly in between, and against a fake of whatever it reaches:
+
+```ts
+const served = await serveSlot({ manifest: MANIFEST, answer: judgeAnswer(fakeModels) });
+for (const conformance of [...commonSlotCases('judge', JUDGE_METHODS), ...judgeSlotCases]) {
+  it(conformance.name, () => conformance.run(new SlotClient(served.address, {})));
+}
+```
+
+The cases come from `module-runtime/module-wire`. For a models module use `modelsSlotCases`, and point the module at a fake vendor on this machine. Then run the built file the way listen-fire runs it: `listen-fire --contract-judge-slot` (or `--contract-models-slot`) over a project that added your module serves it to the same cases.
+
+**Build and add it.** `node build.mjs`, as in `role-modules/judge-model/build.mjs`, or `npx lf-build-component` in the module's folder, writes the file named in `lf.component`. The build refuses a role it does not know and a capability the role may not have. Publish it with `listen-fire modules publish`, then a project runs `listen-fire add judge=@acme/yours`, `listen-fire connect judge=@acme/yours` if the module has settings, and `core: { judge: "@acme/yours" }`.
+
 
 ### A limiter in Rust
 

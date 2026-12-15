@@ -14,9 +14,9 @@ A value under `core:` is the plain name, because the key gives the role. Writing
 | slot | what it decides | default | other modules |
 |---|---|---|---|
 | `store` | where your runs are kept, with the runs that are waiting and the work queued for workers | `@builtin/sqlite`, in `.lf/state.db` | `@builtin/postgres` |
-| `models` | which AI models answer `extract(…)` | empty: a program that asks a model is refused before it runs, and the error names the commands that fill the slot | `models=@lf/anthropic`, `models=@lf/openai` or `models=@lf/gemini`, installed modules ([below](#a-slot-filled-by-an-installed-module)); `@listen-fire/models`: Gemini, OpenAI, or Claude on Vertex |
+| `models` | which AI models answer `extract(…)` | empty: a program that asks a model is refused before it runs, and the error names the commands that fill the slot | `models=@lf/anthropic`, `models=@lf/openai` or `models=@lf/gemini`, installed modules ([below](#a-slot-filled-by-an-installed-module)); `@listen-fire/models` for Claude on Vertex or Gemini on Google Cloud, which runs under Node |
 | `files` | where the files a run stores are kept | `@builtin/local`, in `.lf/files/` | `@listen-fire/s3-files`: a bucket on AWS S3, Google Cloud Storage, Cloudflare R2 or MinIO ([its README](../modules/s3-files/README.md)) |
-| `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `@listen-fire/judge-llm`, which asks a model; or the same judge installed as `judge=@lf/model` |
+| `judge` | whether a record you write is one that is already there, when the rules can't tell | `@builtin/none`, which never decides, so an unclear match creates a new record | `judge=@lf/model`, an installed module that asks the models slot's module ([below](#a-slot-filled-by-an-installed-module)) |
 | `limiter` | how fast calls go to each system and model, to stay inside the provider's limits | `@builtin/memory`, counting inside one listen-fire process | `limiter=@lf/postgres`: one count for all your workers, an installed module ([below](#a-slot-filled-by-an-installed-module)) |
 | `ocr` | the text of a scanned PDF or an image, for `extract(…)`, `File.read` and a plugin's `ctx.ocr` ([ocr-slot.md](contracts/ocr-slot.md)) | empty: a file with no text can't be read, and the error says the slot is empty | `@listen-fire/document-ai` (Google Document AI), or `@listen-fire/models` on Gemini |
 | `wake` | starting a worker as soon as work is due ([wake-slot.md](contracts/wake-slot.md)) | empty: work waits for the next scheduled `listen-fire drain` | `@listen-fire/wake-cloud-tasks`, which starts a Cloud Run job through Google Cloud Tasks ([its README](../modules/wake-cloud-tasks/README.md)) |
@@ -66,17 +66,18 @@ listen-fire connect store=@builtin/postgres   # elsewhere, role=@scope/name
 - The roles are `models`, `judge`, `store`, `files`, `limiter`, `browser`, `wake`, `ocr`, `secrets` and `movements`.
 - The parts built into listen-fire have names under `@builtin/`. A module that is added, installed or published takes another scope. listen-fire refuses a name under `@builtin/` there (`MODULE_NAME_RESERVED`).
 - A module that fills a role and an adapter can have the same scope and name: `limiter=@acme/postgres` and `@acme/postgres` can be in one project.
-- A module of your own in the externals folder (`kind: core` in its `lf-external.yaml`) keeps its plain name, as `models` and `judge_llm` are named above. Its `name:` is a bare word or a module name, `@scope/name`, and is never under `@builtin/` (`MODULE_NAME_RESERVED`). A `name:` that starts with `@` and is not a module name is `MODULE_NAME_INVALID`.
+- A module of your own in the externals folder (`kind: core` in its `lf-external.yaml`) keeps its plain name, such as `acme_wake`. Its `name:` is a bare word or a module name, `@scope/name`, and is never under `@builtin/` (`MODULE_NAME_RESERVED`). A `name:` that starts with `@` and is not a module name is `MODULE_NAME_INVALID`.
 - Two modules that would read one secrets entry are refused when the project loads (`MODULE_NAME_TAKEN`). A module of your own named `postgres` and the installed adapter `@lf/postgres` are two such modules, so rename yours.
-- A module can be added under a role, and is stored under its written name. This release runs and publishes one in the limiter role only ([A module that fills a role](contracts/role-modules.md), [Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
+- A module can be added under a role, and is stored under its written name. This release runs and publishes one in the limiter, models and judge roles ([A module that fills a role](contracts/role-modules.md), [Writing a module](writing-a-module.md#a-module-that-fills-a-role)).
 
 ## Models from another vendor
 
-`@listen-fire/models` sends your model calls to Gemini (with a Gemini API key, or through Google Cloud), OpenAI, Claude on Anthropic's API, or Claude on Vertex, so you need no Anthropic key ([its README](../modules/models/README.md)). Install it as `externals/models`, name it with `core: { models: models }`, and run `listen-fire connect models`, which asks for `vendor` and its credentials.
+Name the vendor by the module you install: `models=@lf/anthropic` for Claude, `models=@lf/openai` for OpenAI and `models=@lf/gemini` for Gemini with a Gemini API key. You need no Node for them.
 
-- Your programs keep their model names (`sonnet`, `claude-opus-5`), and the module sends each one to a model of its vendor. Every name goes to one model, `model` (by default `gemini-3.8-flash` or `gpt-5-mini`), unless `model_map` sends it elsewhere.
+- Your programs keep their model names (`sonnet`, `claude-opus-5`), and the module sends each one to a model of its vendor. With OpenAI and Gemini, every name goes to one model, `model` (by default `gpt-5-mini` or `gemini-3.8-flash`), unless `model_map` sends it elsewhere.
 - Each answer is priced, so `maxRunCostUsd` counts these calls too. listen-fire refuses a call whose prompt alone costs more than the run has left.
-- The judge needs no Anthropic key either. `@builtin/none` asks no model. `@listen-fire/judge-llm` (installed as `externals/judge_llm`, named with `core: { judge: judge_llm }`) sends its questions to whatever fills `models`. So does `judge=@lf/model`, the same judge as an installed module: `listen-fire add judge=@lf/model`, then `core: { judge: "@lf/model" }`. A project that does not name it keeps the judge it had.
+- Claude on Vertex, and Gemini on Google Cloud without a key, still need `@listen-fire/models`, which runs under Node ([its README](../modules/models/README.md)). Install it as `externals/models`, name it with `core: { models: models }`, and run `listen-fire connect models`, which asks for `vendor` and its credentials.
+- The judge asks the models slot's module, so it needs no key of its own. With the judge left as `@builtin/none`, no model is asked. To have a model decide, run `listen-fire add judge=@lf/model` and write `core: { judge: "@lf/model" }`.
 
 ## The limiter
 
@@ -116,7 +117,7 @@ core:
 - A project that still names the Node limiter, `core: { limiter: postgres_limiter }`, is refused with these two commands (`LIMITER_NODE_RETIRED`).
 - What the module declares, how it is checked, loaded and kept, and every refusal: [A module that fills a role](contracts/role-modules.md).
 
-A models module is added and connected the same way:
+A models module is added and connected the same way. It is given the API key of every project that connects it, so install one only from a publisher you trust with those keys. One loaded copy answers all the model calls of a project, side by side.
 
 ```
 listen-fire add models=@lf/anthropic        # or models=@lf/openai, models=@lf/gemini
@@ -129,7 +130,12 @@ core:
 ```
 
 - In containers and CI: `LF_SECRET__MODELS_ANTHROPIC__MODULE=models=@lf/anthropic` and `LF_SECRET__MODELS_ANTHROPIC__API_KEY=…`.
+- A module you add and do not connect is refused before any run, and the message gives the command to run: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (ROLE_MODULE_NOT_READY)`. A project whose programs ask no model is not refused for it.
 - A program that asks a model while nothing fills the slot is refused by `check` and before any run, at the line that asks: `named.mvt:15:10: this program asks a model (extractOne), and nothing fills the models role: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: "@lf/anthropic" } (MODELS_ROLE_EMPTY)`. A program that asks no model runs without one.
+- A model call that passes its time limit (600 seconds) is failed, and the module cannot end the request it sent, so a retry can run beside it.
+- When a vendor reports no token counts for a call, the call's usage is zero.
+
+The judge is added the same way, with `listen-fire add judge=@lf/model` and `core: { judge: "@lf/model" }`. It has no settings to connect. When a fuzzy write finds several candidates, it asks the models slot's module which one is the record, and it may ask any model for any number of tokens: nothing caps what it spends. The cost of each question is added to the run that asked. When the judge is no longer waiting for a model call, the call runs to its end, its cost reaches no run, and listen-fire writes one line to the error output.
 
 ## OCR
 

@@ -428,7 +428,7 @@ movements/named.mvt:15:10: this program asks a model (extractOne), and nothing f
 
 A judge module that asks a model, such as `judge=@lf/model`, is refused the same way, at `lf.yaml`. A project that asks no model needs nothing.
 
-A plugin that listen-fire runs as a process, and that your programs use, may ask a model without the program saying so. With the module added and no key given, the start of a run refuses it too: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (…) (ROLE_MODULE_NOT_READY)`.
+A plugin that listen-fire runs as a process says nowhere whether it asks a model. So with the module added and no key given, the start of a run refuses any such plugin your programs import, whether or not it ever asks a model. Connect the module, or remove it: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (…) (ROLE_MODULE_NOT_READY)`.
 
 What to do:
 
@@ -467,4 +467,5 @@ Run `listen-fire connect models=@lf/anthropic` once with them set.
 
 - Model calls cost what they did, and a run's spend counts them. A cost line is labelled `model:claude-sonnet-5` where it was `anthropic/claude-sonnet-5`.
 - `models=@lf/openai` and `models=@lf/gemini` are added the same way, for OpenAI and Gemini.
+- A project that names no judge keeps `@builtin/none`, and nothing changes for it. `@listen-fire/judge-llm` is no longer in the release. A project that runs it from a folder of its own, with the npm package installed, keeps running. To have a model decide between candidates without Node, run `listen-fire add judge=@lf/model` and write `core: { judge: "@lf/model" }`.
 - `listen-fire --contract-models` is removed. `listen-fire --contract-models-slot` serves the installed module to the models slot's conformance cases.

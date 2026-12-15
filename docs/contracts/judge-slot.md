@@ -2,7 +2,10 @@
 
 Part of [the adapter protocol](adapter-protocol.md), version 2 (an addition within it; no version of its own).
 
-A judge module settles the identity question an engine's rules cannot settle alone: which of a write's search candidates the asserted record is. listen-fire ships `judge=@builtin/none`, which declines every question (an ambiguous match creates a new record). `@listen-fire/judge-llm` (modules/judge-llm) is the model-backed judge served as a module: it asks its model call of the host's models door (`LF_HOST_URL`, which listen-fire hands the slots' modules it starts), so it runs on whatever fills the host's models slot. `judge=@lf/model` (role-modules/judge-model) is the same judge as an installed module, a WebAssembly component that asks the project's models role through listen-fire ([a judge asks the models role](role-modules.md#a-judge-asks-the-models-role)); a project runs it only when it names it, `core: { judge: "@lf/model" }`. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport), installed with `slot: judge` and named in `core: { judge: … }`.
+A judge module settles the identity question an engine's rules cannot settle alone: which of a write's search candidates the asserted record is. listen-fire ships `judge=@builtin/none`, which declines every question (an ambiguous match creates a new record). `judge=@lf/model` (role-modules/judge-model) asks a model instead. It is an installed module, a WebAssembly component that asks the project's models role through listen-fire ([a judge asks the models role](role-modules.md#a-judge-asks-the-models-role)). Run `listen-fire add judge=@lf/model` and write `core: { judge: "@lf/model" }`; it has no settings to connect, and the models role it asks must be filled and connected. Another is a module listen-fire starts, or reaches at its URL, over [the transport](adapter-protocol.md#transport), installed with `slot: judge` and named in `core: { judge: … }`; a module started that way is given the host's models door (`LF_HOST_URL`).
+
+- A judge may ask any model and any number of tokens: nothing caps what it spends. The cost of each question is added to the run that asked.
+- A model call whose asker is gone runs to its end. Its cost reaches no run, and listen-fire writes one line to the error output.
 
 ## Methods
 
