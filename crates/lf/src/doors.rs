@@ -1102,7 +1102,7 @@ pub(crate) mod tests {
     use crate::store::DeliveryQuery;
     use crate::waits::NewArrival;
 
-    const SECRET: &str = "s3cret";
+    pub(crate) const SECRET: &str = "s3cret";
 
     /// An adapter whose notes are a listenable root `Notes` pushed to the
     /// connection (adapter protocol 2.6), taking `Title ==`, served by a
@@ -1357,7 +1357,7 @@ pub(crate) mod tests {
     }
 
     /// The signed headers of one delivery to the inbox, under `id`.
-    fn signed(body: &[u8], id: &str) -> Vec<(String, String)> {
+    pub(crate) fn signed(body: &[u8], id: &str) -> Vec<(String, String)> {
         signed_with(SECRET, body, id)
     }
 

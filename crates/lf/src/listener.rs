@@ -104,12 +104,18 @@ pub fn doors_only(flag: bool, env: Option<&str>) -> Result<bool, String> {
     }
 }
 
+/// The most `/hooks` deliveries whose runs this process runs at once in tasks of their own. A delivery
+/// past it is queued, as under `--doors-only`, and this process's drain runs it.
+const HOOK_DELIVERIES_IN_FLIGHT: usize = 64;
+
 /// What every request the listener answers shares.
 struct Listening {
     session: Rc<Session>,
     /// Wakes this process's drain; nothing waits on it under `--doors-only`.
     poke: Rc<Notify>,
     doors_only: bool,
+    /// One place for each `/hooks` delivery whose runs are in flight (`HOOK_DELIVERIES_IN_FLIGHT`).
+    hook_places: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 /// `listen-fire serve [--port N] [--doors-only]`: until SIGINT or SIGTERM.
@@ -158,7 +164,8 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     // A file exposed to an external is fetched from this listener.
     session.documents.serve_at(port);
     let poke = Rc::new(Notify::new());
-    opened.send_replace(Some(Rc::new(Listening { session: session.clone(), poke: poke.clone(), doors_only })));
+    let hook_places = std::sync::Arc::new(tokio::sync::Semaphore::new(HOOK_DELIVERIES_IN_FLIGHT));
+    opened.send_replace(Some(Rc::new(Listening { session: session.clone(), poke: poke.clone(), doors_only, hook_places })));
     // In both modes: a doors-only process takes a changed set too, so a
     // newly imported external's door answers.
     let watching = tokio::task::spawn_local({
@@ -463,19 +470,22 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
     let Some((provider, subscription_id)) = hook_target(session, &external, install.as_deref()) else {
         return Ok(Response::json(404, &Js::Obj(obj! { "error" => Js::str("unknown_provider") })));
     };
-    if listening.doors_only {
-        let delivery = Delivery {
-            provider: &provider,
-            subscription_id: &subscription_id,
-            raw_body: &request.body,
-            headers: &request.headers,
-            method: "POST",
-            path: &request.path,
-            query: &request.query,
-            source: DeliverySource::Hook,
-        };
-        return Ok(hook_queued(session, delivery, &notify).await);
-    }
+    let delivery = Delivery {
+        provider: &provider,
+        subscription_id: &subscription_id,
+        raw_body: &request.body,
+        headers: &request.headers,
+        method: "POST",
+        path: &request.path,
+        query: &request.query,
+        source: DeliverySource::Hook,
+    };
+    // Past the places, a delivery is never refused: queued, its runs wait for this process's drain.
+    let place = match listening.doors_only {
+        true => None,
+        false => listening.hook_places.clone().try_acquire_owned().ok(),
+    };
+    let Some(place) = place else { return Ok(hook_queued(session, delivery, &notify).await) };
     // In a task of its own: a sender that stops waiting drops the request's future, and a run dropped
     // with it would neither end nor keep its lease, while its arrival stays marked as run.
     let running = {
@@ -493,23 +503,29 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
                 source: DeliverySource::Hook,
             };
             let (answer, fired) = deliver_inline(&session, delivery, &notify).await;
+            drop(place);
             log_runs(&fired.outcomes);
-            (answer, fired)
+            hook_ran(answer, &fired, &notify)
         })
     };
-    let (answer, fired) = running.await.map_err(|e| format!("the delivery's runs stopped: {e}"))?;
+    running.await.map_err(|e| format!("the delivery's runs stopped: {e}"))
+}
+
+/// The answer to a `/hooks` delivery whose runs ran in this process, the drain poked as it asks: in the
+/// delivery's own task, so a sender that stopped waiting does not stop the poke.
+fn hook_ran(answer: Answer, fired: &crate::runs::Fired, notify: &dyn Fn()) -> Response {
     if answer.status != 200 {
-        return Ok(send(answer, notify));
+        return send(answer, notify);
     }
     let mut body = obj! { "runs" => Js::Arr(fired.outcomes.iter().map(outcome_js).collect()) };
     if Js::is_true(answer.body.get("duplicate")) {
         // Kept before: nothing ran, nothing was queued.
         body.insert("duplicate".into(), Js::Bool(true));
-        return Ok(Response::json(202, &Js::Obj(body)));
+        return Response::json(202, &Js::Obj(body));
     }
     // A delivery may have queued wakes.
-    poke.notify_one();
-    Ok(Response::json(202, &Js::Obj(body)))
+    notify();
+    Response::json(202, &Js::Obj(body))
 }
 
 /// `/hooks/…` under `--doors-only`: the delivery's events queued for a
@@ -773,6 +789,44 @@ mod tests {
             outcome_js(&outcome).to_json(),
             r#"{"runId":"r1","file":"notes.mvt","movement":"note","entry":"fired","status":"completed","writes":0,"traceEntries":0}"#
         );
+    }
+
+    /// Past its places, a `/hooks` delivery is neither refused nor run in its request: it is queued and
+    /// answered as `--doors-only` answers, and the drain runs it. Three deliveries at once with one place:
+    /// one runs in its own task, two are queued, and each runs exactly once.
+    #[test]
+    fn a_hooks_delivery_past_the_places_is_queued_and_each_runs_exactly_once() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET, in_local, signed};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        in_local(async {
+            let session = Rc::new(project.session().await);
+            let listening = Listening { session: session.clone(), poke: Rc::new(Notify::new()), doors_only: false, hook_places: std::sync::Arc::new(tokio::sync::Semaphore::new(1)) };
+            let request = |n: usize| {
+                let body = format!(r#"{{"notes":[{{"id":"n-{n}","Title":"hello"}}]}}"#).into_bytes();
+                let headers = signed(&body, &format!("d-{n}"));
+                Request { method: "POST".into(), path: "/hooks/inbox".into(), query: String::new(), headers, body, too_large: false }
+            };
+            let (one, two, three) = tokio::join!(route(&listening, request(1)), route(&listening, request(2)), route(&listening, request(3)));
+            let answered: Vec<(u16, Js)> = [one, two, three].into_iter().map(|answer| answer.unwrap()).map(|answer| (answer.status, Js::parse(&answer.body).unwrap())).collect();
+            eprintln!("{:?}", answered.iter().map(|(status, body)| format!("{status} {}", body.to_json())).collect::<Vec<_>>());
+            assert_eq!(answered.iter().map(|(status, _)| *status).collect::<Vec<_>>(), [202, 202, 202], "none refused");
+            let ran_inline = answered.iter().filter(|(_, body)| body.get("runs").is_some()).count();
+            let queued = answered.iter().filter(|(_, body)| body.get("queued").is_some()).count();
+            assert_eq!((ran_inline, queued), (1, 2), "one delivery had the place; the two past it were queued");
+            assert_eq!(listening.hook_places.available_permits(), 1, "the place is given back as its runs end");
+
+            crate::drain::drain(&session, &crate::drain::DrainOptions { until_idle: true, max_seconds: None }, &mut Vec::new()).await.unwrap();
+            let kept = session.store.deliveries(&crate::store::DeliveryQuery { subscription_id: None, since: None, limit: 10 }).unwrap();
+            let mut delivered: Vec<String> = kept.iter().map(|delivery| delivery.id.clone()).collect();
+            delivered.sort();
+            let runs = session.store.runs(10).unwrap();
+            let mut ran_for: Vec<String> = runs.iter().filter_map(|run| run.delivery_id.clone()).collect();
+            ran_for.sort();
+            assert_eq!(delivered.len(), 3, "none lost");
+            assert_eq!(ran_for, delivered, "each delivery ran exactly once");
+            let settled: Vec<(&str, &str)> = runs.iter().map(|run| (run.movement.as_str(), run.status.as_str())).collect();
+            assert_eq!(settled, [("noted", "completed"); 3]);
+        });
     }
 
     /// A run a `fire` started says so in serve's log; any other run's line
