@@ -40,6 +40,7 @@ import {
 } from 'engine-contracts';
 import { LANGUAGE_VERSION } from 'movement-lang';
 import { CLIENT_ID_FIELD, CLIENT_SECRET_FIELD } from 'module-runtime/secrets/oauth2';
+import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { z } from 'zod';
 
 import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext } from './define';
@@ -682,7 +683,7 @@ function componentAdapter(input: { component: LoadedComponent; manifest: WireMan
       await ctx.credential.update(ownFields(body.credentialUpdate.fields));
     }
     for (const line of body.cost ?? []) ctx.spend.charge(line);
-    if (body.retryAfter !== undefined) quietUntil = Math.max(quietUntil, Date.now() + body.retryAfter * 1000);
+    if (body.retryAfter !== undefined) quietUntil = Math.max(quietUntil, Date.now() + namedWaitOrLeastMs({ seconds: body.retryAfter }, `module "${module}": retryAfter`));
     return body;
   };
 

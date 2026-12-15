@@ -115,17 +115,15 @@ impl RequestError {
     }
 }
 
-/// A `Retry-After` value (whole seconds, or an HTTP date) as the wait it asks
-/// for from `now_ms`, held to the bounds every wait a vendor names is
-/// (`crate::limiter::held_wait_ms`), so an absurd value neither spins nor stalls.
-fn vendor_wait(value: &str, now_ms: i64) -> Option<Duration> {
-    static HTTP_DATE: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
-    let value = value.trim();
-    let ms = match value.parse::<f64>() {
-        Ok(seconds) if seconds.is_finite() && seconds >= 0.0 => seconds * 1000.0,
-        _ => (HTTP_DATE.parse_timestamp(value).ok()?.as_millisecond() - now_ms) as f64,
-    };
-    Some(Duration::from_millis(crate::limiter::held_wait_ms(ms).unsigned_abs()))
+/// A `Retry-After` value as the wait it asks for from `now_ms`, read as every named wait is
+/// (`crate::limiter::named_wait_ms`). Nobody is here to be told one that cannot be read, and the
+/// vendor did ask for a wait: logged, and the least.
+fn vendor_wait(value: &str, now_ms: i64) -> Duration {
+    let ms = crate::limiter::named_wait_ms(crate::limiter::NamedWait::Header(value), now_ms).unwrap_or_else(|| {
+        eprintln!("listen-fire: the model provider answered 429 with a Retry-After that cannot be read ({value:?}): taken as the least wait, 1s");
+        crate::limiter::LEAST_WAIT_MS
+    });
+    Duration::from_millis(ms.unsigned_abs())
 }
 
 /// A user turn block: `cache_control` makes the end of it a cache breakpoint.
@@ -362,7 +360,7 @@ impl Provider {
             exchange(tcp, request).await.map_err(|e| connection_error(&e))?
         };
         if !(200..300).contains(&status) {
-            let retry_after = head.retry_after.as_deref().and_then(|value| vendor_wait(value, crate::limiter::now_ms()));
+            let retry_after = head.retry_after.as_deref().map(|value| vendor_wait(value, crate::limiter::now_ms()));
             return Err(RequestError::Http { status, message: http_error_message(status, &bytes), retry_after });
         }
         if head.content_type.starts_with("application/json") {
@@ -1045,11 +1043,12 @@ pub mod tests {
         assert_eq!(retry["rateLimitWaitMs"].as_u64(), Some(backoff.rate_limit_wait.as_millis() as u64));
         // A 429's Retry-After, in either form, is the wait (vendorWaitMs), clamped to [1s, 120s].
         let now = jiff::Timestamp::from_second(1_792_670_400).unwrap().as_millisecond();
-        assert_eq!(vendor_wait("7", now), Some(Duration::from_secs(7)));
-        assert_eq!(vendor_wait("Wed, 21 Oct 2026 12:00:30 GMT", jiff::Timestamp::from_second(1_792_584_000).unwrap().as_millisecond()), Some(Duration::from_secs(30)));
-        assert_eq!(vendor_wait("600", now), Some(Duration::from_secs(120)));
-        assert_eq!(vendor_wait("0", now), Some(Duration::from_secs(1)));
-        assert_eq!(vendor_wait("soon", now), None);
+        assert_eq!(vendor_wait("7", now), Duration::from_secs(7));
+        assert_eq!(vendor_wait("Wed, 21 Oct 2026 12:00:30 GMT", jiff::Timestamp::from_second(1_792_584_000).unwrap().as_millisecond()), Duration::from_secs(30));
+        assert_eq!(vendor_wait("600", now), Duration::from_secs(120));
+        assert_eq!(vendor_wait("0", now), Duration::from_secs(1));
+        // One that cannot be read is the least wait: the vendor did ask for one (LIMITER-ATTACK-RECHECK.md, N2).
+        assert_eq!([vendor_wait("soon", now), vendor_wait("-1", now)], [Duration::from_secs(1); 2]);
     }
 
     #[test]

@@ -389,6 +389,46 @@ pub fn held_wait_ms(ms: f64) -> i64 {
     ms.round().clamp(LEAST_WAIT_MS as f64, MOST_WAIT_MS as f64) as i64
 }
 
+/// A wait a vendor or a module names, as it names it.
+#[derive(Debug, Clone, Copy)]
+pub enum NamedWait<'a> {
+    /// Milliseconds: the limits door's `retryAfterMs`.
+    Ms(&'a Js),
+    /// Seconds: a module answer's `retryAfter`.
+    Seconds(&'a Js),
+    /// A vendor's `Retry-After` header: seconds, or an HTTP date.
+    Header(&'a str),
+}
+
+/// Every wait a vendor or a module names is read here: a number of at least 0, whole or not, or
+/// for a header a date (one already past is the least wait), held to `LEAST_WAIT_MS` and
+/// `MOST_WAIT_MS`. None is "not readable" (a negative number, text, null, a header that is neither
+/// seconds nor a date): the door refuses it, and a module's answer and a vendor's header, where
+/// nobody can be told, log it and take the least wait, since the other side did ask for a wait.
+/// The cases are vendor-wait.json's, which the TypeScript `namedWaitMs` is held to as well.
+pub fn named_wait_ms(named: NamedWait<'_>, now_ms: i64) -> Option<i64> {
+    static HTTP_DATE: jiff::fmt::rfc2822::DateTimeParser = jiff::fmt::rfc2822::DateTimeParser::new();
+    let number = |value: &Js| match value {
+        Js::Num(n) => n.as_f64().filter(|n| n.is_finite() && *n >= 0.0),
+        _ => None,
+    };
+    let ms = match named {
+        NamedWait::Ms(value) => number(value)?,
+        NamedWait::Seconds(value) => number(value)? * 1000.0,
+        NamedWait::Header(text) => {
+            let text = text.trim();
+            let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+            let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+            if digits(whole) && digits(fraction) {
+                text.parse::<f64>().ok()? * 1000.0
+            } else {
+                (HTTP_DATE.parse_timestamp(text).ok()?.as_millisecond().saturating_sub(now_ms)) as f64
+            }
+        }
+    };
+    Some(held_wait_ms(ms))
+}
+
 /// The instant a wait of `wait_ms`, named by a vendor or a module, ends from
 /// `now_ms`, the wait held to its bounds (`held_wait_ms`): every such wait
 /// enters listen-fire here.
@@ -1001,6 +1041,33 @@ mod tests {
         assert_eq!((LEAST_WAIT_MS, MOST_WAIT_MS), (least, most));
         assert_eq!(wait_ends(NOW, 1), NOW + least, "the door's least, as the kit's");
         assert_eq!(wait_ends(NOW, u64::MAX), NOW + most);
+    }
+
+    /// The rows the TypeScript `namedWaitMs` is held to as well: a wait the door, a module's answer
+    /// or a vendor's header names, each read the same way at its edges.
+    #[test]
+    fn every_named_wait_in_the_shared_table_is_read_as_the_table_says() {
+        let table = Js::parse(include_bytes!("../../../packages/engine-contracts/conformance/vendor-wait.json")).unwrap();
+        let now = match table.get("nowMs") {
+            Some(Js::Num(ms)) => ms.as_i64().unwrap(),
+            other => panic!("nowMs: {other:?}"),
+        };
+        let rows = table.get("named").and_then(Js::as_array).unwrap();
+        assert!(rows.len() > 20, "{} rows", rows.len());
+        for row in rows {
+            let named = match (row.get("ms"), row.get("seconds"), row.get("header")) {
+                (Some(ms), None, None) => NamedWait::Ms(ms),
+                (None, Some(seconds), None) => NamedWait::Seconds(seconds),
+                (None, None, Some(header)) => NamedWait::Header(header.as_str().unwrap()),
+                _ => panic!("a row names one form: {}", row.to_json()),
+            };
+            let expected = match row.get("waitMs") {
+                Some(Js::Null) => None,
+                Some(Js::Num(ms)) => Some(ms.as_i64().unwrap()),
+                other => panic!("waitMs: {other:?}"),
+            };
+            assert_eq!(named_wait_ms(named, now), expected, "{}", row.to_json());
+        }
     }
 
     #[test]

@@ -1,4 +1,33 @@
 {
   "leastMs": 1000,
-  "mostMs": 120000
+  "mostMs": 120000,
+  "about": "Every wait a vendor or a module names, read by one function in each language (listen-fire's named_wait_ms, the TypeScript namedWaitMs): `ms` is the limits door's retryAfterMs, `seconds` a module answer's retryAfter, `header` a vendor's Retry-After. waitMs null is not readable: the door refuses it; a module's answer and a vendor's header log it and take leastMs.",
+  "nowMs": 1792584000000,
+  "named": [
+    {"ms": 0, "waitMs": 1000},
+    {"ms": 1.5, "waitMs": 1000},
+    {"ms": 5000, "waitMs": 5000},
+    {"ms": 120001, "waitMs": 120000},
+    {"ms": 1e+300, "waitMs": 120000},
+    {"ms": -1, "waitMs": null},
+    {"ms": "5", "waitMs": null},
+    {"ms": null, "waitMs": null},
+    {"seconds": 0, "waitMs": 1000},
+    {"seconds": 0.5, "waitMs": 1000},
+    {"seconds": 1.5, "waitMs": 1500},
+    {"seconds": 1000000000000000.0, "waitMs": 120000},
+    {"seconds": -1, "waitMs": null},
+    {"seconds": "5", "waitMs": null},
+    {"seconds": null, "waitMs": null},
+    {"header": "0", "waitMs": 1000},
+    {"header": "1.5", "waitMs": 1500},
+    {"header": " 7 ", "waitMs": 7000},
+    {"header": "100000", "waitMs": 120000},
+    {"header": "Wed, 21 Oct 2026 12:00:30 GMT", "waitMs": 30000},
+    {"header": "Wed, 21 Oct 2015 07:28:00 GMT", "waitMs": 1000},
+    {"header": "-1", "waitMs": null},
+    {"header": "1e15", "waitMs": null},
+    {"header": "", "waitMs": null},
+    {"header": "soon", "waitMs": null}
+  ]
 }

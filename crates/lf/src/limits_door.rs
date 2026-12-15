@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::json::Js;
-use crate::limiter::{Acquire, Grant, Limiter, now_ms, wait_ends};
+use crate::limiter::{Acquire, Grant, Limiter, NamedWait, named_wait_ms, now_ms};
 use crate::obj;
 
 /// The door's last path segment: `{host}/api/public/adapter/{module}/limits`.
@@ -182,11 +182,12 @@ async fn answering(asked: Asked<'_>, log: &(dyn Fn(String) + Sync)) -> (u16, Js)
             }
         }
         Some("throttle") => {
-            // Under 1 s is taken as 1 s, above 120 s as 120 s (`wait_ends`), as the module kit's `vendorWaitMs` takes it.
-            let Some(after) = body.get("retryAfterMs").and_then(|n| if let Js::Num(n) = n { n.as_u64().filter(|ms| *ms >= 1) } else { None }) else {
-                return bad("throttle: expected `retryAfterMs`, a whole number of milliseconds from 1");
+            // Read as every named wait is (`named_wait_ms`): the asker is here to be told one it cannot read.
+            let now = now_ms();
+            let Some(after) = body.get("retryAfterMs").and_then(|ms| named_wait_ms(NamedWait::Ms(ms), now)) else {
+                return bad("throttle: expected `retryAfterMs`, a number of milliseconds of at least 0");
             };
-            match limiter.throttle_awaited(&request.key, wait_ends(now_ms(), after)).await {
+            match limiter.throttle_awaited(&request.key, now.saturating_add(after)).await {
                 Ok(()) => (200, Js::Obj(obj! {})),
                 Err(error) => {
                     log(format!("listen-fire: the limiter did not take a throttle \"{module}\" sent at the limits door: {error}"));
@@ -294,11 +295,17 @@ mod tests {
             let held = *holds_sent(&asked).last().expect("a throttle reached the module");
             assert!((120_000 - (now_ms() - from)..=120_000).contains(&held), "{wait} held {held} ms");
         }
+        for under in ["1", "0", "1.5"] {
+            let from = now_ms();
+            assert_eq!(ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{under}}}"#)).0, 200, "{under}");
+            let held = *holds_sent(&asked).last().unwrap();
+            assert!((1_000 - (now_ms() - from)..=1_000).contains(&held), "a wait under 1 s is held for 1 s: {under} held {held} ms");
+        }
         let from = now_ms();
-        assert_eq!(ask(&bearer, r#"{"op":"throttle","retryAfterMs":1}"#).0, 200);
+        assert_eq!(ask(&bearer, r#"{"op":"throttle","retryAfterMs":1e300}"#).0, 200);
         let held = *holds_sent(&asked).last().unwrap();
-        assert!((1_000 - (now_ms() - from)..=1_000).contains(&held), "a wait under 1 s is held for 1 s: {held} ms");
-        for refused in ["0", "-5", "1.5", "1e300", "\"5\"", "null"] {
+        assert!((120_000 - (now_ms() - from)..=120_000).contains(&held), "1e300 held {held} ms");
+        for refused in ["-5", "\"5\"", "null"] {
             let answer = ask(&bearer, &format!(r#"{{"op":"throttle","retryAfterMs":{refused}}}"#));
             assert_eq!((answer.0, answer.1.get("error").and_then(Js::as_str)), (400, Some("bad_request")), "{refused}");
         }

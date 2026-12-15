@@ -26,7 +26,7 @@
 // server answered with a Retry-After has already been reported there as a
 // throttle by the time this waits.
 
-import { vendorWaitMs } from 'module-runtime/vendor_wait';
+import { namedWaitMs, vendorWaitMs } from 'module-runtime/vendor_wait';
 
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from './write_outcome';
 
@@ -262,14 +262,15 @@ function transient(status: number): boolean {
   return status === 429 || (status >= 500 && status !== 501);
 }
 
-/** The module's own reading of a wait the vendor stated outside `Retry-After`, put through the header's parser so it gets the header's clamps. */
+/** The module's own reading of a wait the vendor stated outside `Retry-After`, put through the one reader of a named wait
+ *  (`namedWaitMs`) so it gets the header's clamps. A number its own function could not give (NaN) is that function's to say: nothing is asked. */
 async function statedWaitMs(response: Response, read: RetryFetchOptions['askedWaitSeconds'], at: number): Promise<number | undefined> {
   if (read === undefined) return undefined;
   // A response from a WebAssembly component has no `clone`, and its body can be read again as it is.
   const answer = typeof Reflect.get(response, 'clone') === 'function' ? response.clone() : response;
   try {
     const stated = await read(answer);
-    return stated === undefined ? undefined : vendorWaitMs({ headers: { 'retry-after': String(stated) } }, at);
+    return stated === undefined ? undefined : namedWaitMs({ seconds: stated }, at);
   } catch {
     return undefined;
   } finally {

@@ -1963,7 +1963,12 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
 - **Throttle.** An answer (on success or failure) may carry `retryAfter`, in
   seconds: the provider asked for quiet. The host sends no further call as
   that credential (or install, without one) until then, for 1 second at
-  least and 120 seconds at most.
+  least and 120 seconds at most. `retryAfter` is a number of at least 0,
+  whole or not. Any other value (a negative number, text, `null`) cannot be
+  read: the host logs it and holds the call for 1 second, since the module
+  did ask for a wait. A vendor's `Retry-After` header is read the same way
+  (seconds, or an HTTP date; a date already past is 1 second), and the limits
+  door refuses a `retryAfterMs` it cannot read as `bad_request`.
 
   ```json
   { "ok": false, "error": { "code": "rate_limited", "message": "429", "retryable": true }, "retryAfter": 30 }

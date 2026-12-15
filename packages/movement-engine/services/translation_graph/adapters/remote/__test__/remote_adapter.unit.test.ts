@@ -891,7 +891,7 @@ describe('RemoteAdapter — the limiter slot', () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
       inFlight--;
       // The last call's answer says to slow down.
-      if (++calls === 2) await opts.onThrottle?.(60);
+      if (++calls === 2) await opts.onThrottle?.(60_000);
       return [];
     });
     await Promise.all([adapter.listEntryPoints(), adapter.listEntryPoints()]);

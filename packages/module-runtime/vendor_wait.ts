@@ -11,12 +11,47 @@ function clamp(ms: number): number {
   return Math.min(MAX_WAIT_MS, Math.max(MIN_WAIT_MS, Math.round(ms)));
 }
 
-/** `Retry-After` is either whole seconds or an HTTP date. */
-function fromHeaderValue(value: string, now: number): number | undefined {
-  const trimmed = value.trim();
-  if (/^\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed) * SECOND;
-  const date = Date.parse(trimmed);
-  return Number.isNaN(date) ? undefined : date - now;
+/** A wait a vendor or a module names, as it names it: milliseconds (the limits door's
+ *  `retryAfterMs`), seconds (a module answer's `retryAfter`), or a vendor's `Retry-After` header. */
+export type NamedWait = { ms: unknown } | { seconds: unknown } | { header: string };
+
+/** An HTTP date, as RFC 2822 writes one (`Wed, 21 Oct 2015 07:28:00 GMT`): anything else
+ *  `Date.parse` would take (`-1`, `2015`) is not a date a header names. */
+const HTTP_DATE = /^(?:[A-Za-z]{3}, )?\d{1,2} [A-Za-z]{3} \d{4} \d{2}:\d{2}(?::\d{2})? (?:GMT|UT|UTC|[+-]\d{4})$/;
+
+function nonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/**
+ * Every wait a vendor or a module names is read here: a number of at least 0, whole or not, or
+ * for a header a date (one already past is the least wait), held to [1s, 120s]. Undefined is "not
+ * readable" (a negative number, text, null, a header that is neither seconds nor a date): the
+ * door refuses it, and where nobody can be told, it is logged and taken as the least wait. The
+ * cases are engine-contracts' vendor-wait.json, which listen-fire's `named_wait_ms` is held to too.
+ */
+export function namedWaitMs(named: NamedWait, now: number = Date.now()): number | undefined {
+  if ('ms' in named) {
+    const ms = nonNegative(named.ms);
+    return ms === undefined ? undefined : clamp(ms);
+  }
+  if ('seconds' in named) {
+    const seconds = nonNegative(named.seconds);
+    return seconds === undefined ? undefined : clamp(seconds * SECOND);
+  }
+  const text = named.header.trim();
+  if (/^\d+(\.\d+)?$/.test(text)) return clamp(Number(text) * SECOND);
+  const date = HTTP_DATE.test(text) ? Date.parse(text) : NaN;
+  return Number.isNaN(date) ? undefined : clamp(date - now);
+}
+
+/** A named wait where nobody can be told it is not readable: said, and taken as the least wait,
+ *  since the other side did ask for one. */
+export function namedWaitOrLeastMs(named: NamedWait, where: string, now: number = Date.now()): number {
+  const read = namedWaitMs(named, now);
+  if (read !== undefined) return read;
+  console.warn(`${where}: a wait that cannot be read (${JSON.stringify(Object.values(named)[0])}), taken as the least wait, ${MIN_WAIT_MS / SECOND}s`);
+  return MIN_WAIT_MS;
 }
 
 function readHeader(headers: unknown, name: string): string | undefined {
@@ -52,12 +87,12 @@ function fromRetryInfo(text: string): number | undefined {
  * it did not say. Read from `e.headers` (a plain object or `Headers`; a
  * `Response` is one) or `e.response.headers`, else Google's `RetryInfo` in an
  * error's message. Clamped to [1s, 120s] so a hostile or absurd value can
- * neither spin nor stall a caller.
+ * neither spin nor stall a caller. A `Retry-After` that cannot be read is
+ * logged and taken as 1s (`namedWaitOrLeastMs`).
  */
 export function vendorWaitMs(e: unknown, now: number = Date.now()): number | undefined {
   const header = readHeader(field(e, 'headers'), 'retry-after') ?? readHeader(field(field(e, 'response'), 'headers'), 'retry-after');
-  const fromHeader = header === undefined ? undefined : fromHeaderValue(header, now);
-  if (fromHeader !== undefined) return clamp(fromHeader);
+  if (header !== undefined) return namedWaitOrLeastMs({ header }, 'Retry-After', now);
 
   const text = e instanceof Error ? e.message : undefined;
   const fromBody = text === undefined ? undefined : fromRetryInfo(text);

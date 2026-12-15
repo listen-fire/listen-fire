@@ -428,8 +428,7 @@ export class RemoteAdapter implements Adapter {
     };
     const request = limitRequest(caller, this.limits);
     // A throttle the provider answers holds this caller's next calls.
-    const onThrottle = (retryAfterSeconds: number) =>
-      this.limiter.throttle({ key: request.key, until: new Date(Date.now() + retryAfterSeconds * 1000).toISOString() });
+    const onThrottle = (waitMs: number) => this.limiter.throttle({ key: request.key, until: new Date(Date.now() + waitMs).toISOString() });
     const result = await this.withCredential((credential, onCredentialUpdate) =>
       this.authorize((secret) =>
         limited(this.limiter, request, () => postRpc({

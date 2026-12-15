@@ -8,6 +8,7 @@
 
 import { z } from 'zod';
 import { ADAPTER_TEAM_HEADER, PROTOCOL_VERSION, RpcResponse, writeRefusalOf } from 'engine-contracts';
+import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { reportRunCost } from '../../../lib/run_spend';
 
 import type { RpcErrorShape, WireCredentialShape, WireCredentialUpdateShape } from 'engine-contracts';
@@ -123,9 +124,10 @@ export async function postRpc(opts: {
    *  too, before the result is returned or the failure thrown: a rotated
    *  refresh token must be stored either way. */
   onCredentialUpdate?: (update: WireCredentialUpdateShape) => Promise<void>;
-  /** Called with the response's `retryAfter` (seconds), on a failed
-   *  response too: the provider asked for no call for that long. */
-  onThrottle?: (retryAfterSeconds: number) => Promise<void>;
+  /** Called with the response's `retryAfter` as the wait it names
+   *  (`namedWaitOrLeastMs`), on a failed response too: the provider asked for
+   *  no call for that long. */
+  onThrottle?: (waitMs: number) => Promise<void>;
 }): Promise<unknown> {
   const res = await fetch(opts.baseUrl, {
     method: 'POST',
@@ -152,7 +154,7 @@ export async function postRpc(opts: {
   if (body.credentialUpdate !== undefined && opts.onCredentialUpdate !== undefined) {
     await opts.onCredentialUpdate(body.credentialUpdate);
   }
-  if (body.retryAfter !== undefined && opts.onThrottle !== undefined) await opts.onThrottle(body.retryAfter);
+  if (body.retryAfter !== undefined && opts.onThrottle !== undefined) await opts.onThrottle(namedWaitOrLeastMs({ seconds: body.retryAfter }, `${opts.baseUrl}: retryAfter`));
   // What the module spent on paid services is the run's, whether or not the
   // call then failed: charged to the call being served, so the run's cost
   // cap counts it.

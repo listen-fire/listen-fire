@@ -4,12 +4,25 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { namedWaitMs } from 'module-runtime/vendor_wait';
 import { MemoryLimiter, budgetAfter, limitRequest, throttleAfter, vendorBudget, vendorWaitMs } from '../../../public/limiter';
 
 // The two bounds listen-fire's host holds a wait to as well (its `vendor_wait_ms`), read by both languages' tests.
-const BOUNDS: { leastMs: number; mostMs: number } = JSON.parse(readFileSync(join(__dirname, '../../../../engine-contracts/conformance/vendor-wait.json'), 'utf8'));
+const BOUNDS: { leastMs: number; mostMs: number; nowMs: number; named: Array<{ ms?: unknown; seconds?: unknown; header?: string; waitMs: number | null }> } = JSON.parse(
+  readFileSync(join(__dirname, '../../../../engine-contracts/conformance/vendor-wait.json'), 'utf8'),
+);
 
 const NOW = Date.parse('2026-10-21T12:00:00Z');
+
+describe('namedWaitMs', () => {
+  it('reads every named wait in the table listen-fire is held to as well', () => {
+    expect(BOUNDS.named.length).toBeGreaterThan(20);
+    for (const row of BOUNDS.named) {
+      const named = row.header !== undefined ? { header: row.header } : 'seconds' in row ? { seconds: row.seconds } : { ms: row.ms };
+      expect([row, namedWaitMs(named, BOUNDS.nowMs) ?? null]).toEqual([row, row.waitMs]);
+    }
+  });
+});
 
 describe('vendorWaitMs', () => {
   it('holds a wait to the bounds the host holds it to', () => {
@@ -51,9 +64,22 @@ describe('vendorWaitMs', () => {
 
   it('is undefined when the vendor did not say', () => {
     expect(vendorWaitMs(new Error('429 Too Many Requests'))).toBeUndefined();
-    expect(vendorWaitMs({ headers: { 'retry-after': 'soon' } })).toBeUndefined();
     expect(vendorWaitMs('nope')).toBeUndefined();
     expect(vendorWaitMs(null)).toBeUndefined();
+  });
+
+  it('takes a Retry-After it cannot read as the least wait, and says so: the vendor did ask for one', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(vendorWaitMs({ headers: { 'retry-after': 'soon' } })).toBe(BOUNDS.leastMs);
+      expect(vendorWaitMs({ headers: { 'retry-after': '-1' } })).toBe(BOUNDS.leastMs);
+      expect(warn.mock.calls.map(([line]) => String(line))).toEqual([
+        'Retry-After: a wait that cannot be read ("soon"), taken as the least wait, 1s',
+        'Retry-After: a wait that cannot be read ("-1"), taken as the least wait, 1s',
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('clamps to the ceiling and the floor', () => {
