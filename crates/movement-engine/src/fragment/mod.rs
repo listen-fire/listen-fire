@@ -10,9 +10,12 @@
 
 mod effects;
 mod places;
+mod refusals;
 mod run;
 mod values;
 mod wrapper;
+
+pub use refusals::{FragmentLimit, FragmentRefusal};
 
 pub use movement_parser::fragment::{ParsedExpression, loc_at_byte, parse_block_at, parse_connect_at, parse_expression_at, parse_script_at, parse_type_at};
 
@@ -210,33 +213,6 @@ pub struct FragmentEffects {
     pub fires: bool,
     /// Some call could not be seen into: the rest is a lower bound.
     pub partial: bool,
-}
-
-/// A limit a run of a piece reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FragmentLimit {
-    ModuleCalls(u64),
-    Deadline,
-}
-
-/// Why the facade would not go on with a piece.
-#[derive(Debug, Clone, PartialEq)]
-pub enum FragmentRefusal {
-    /// A pin this release does not read: the checker's own message.
-    LanguageVersion(String),
-    /// A connection, a name or a companion declaration is called `lf_fragment`.
-    WrapperNameTaken { place: FragmentPlace },
-    DoesNotCheck(Vec<FragmentDiagnostic>),
-    NotRunnable(PieceKind),
-    MissingValue(String),
-    UnknownValue(String),
-    UnsupportedValue { name: String, why: String },
-    ValueMisfit(String),
-    /// The check could not say what the piece does, so it is not run blind.
-    EffectsUnknown,
-    Suspends,
-    FiresWithoutHook,
-    LimitReached { limit: FragmentLimit, writes: Vec<Data> },
 }
 
 /// What a run of a piece may consume. The deadline is checked before each
