@@ -511,6 +511,8 @@ impl SlotClient {
     /// `call` fails as a transport fault when the module has not answered
     /// within `within`. For a slot whose calls block the caller's one thread
     /// and whose every caller already treats a failed call as a failed call.
+    /// `call_async` is held to the same limit, without the quiet time after a
+    /// silence: awaited calls overlap, so one slow call delays no other.
     pub fn answering_within(mut self, within: Duration) -> SlotClient {
         self.within = Some(within);
         self
@@ -588,7 +590,12 @@ impl SlotClient {
     /// `call_async`, the module's error kept whole: for a caller that
     /// passes its code on (the OCR door, `unsupported_type`).
     pub async fn call_async_coded(&self, method: &str, params: Obj) -> Result<Js, SlotError> {
-        self.reached.send(method, self.body(method, params)).await.map_err(|e| self.named(method, e))
+        let sent = self.reached.send(method, self.body(method, params));
+        let answered = match self.within {
+            None => sent.await,
+            Some(limit) => tokio::time::timeout(limit, sent).await.unwrap_or_else(|_| Err(unanswered(limit))),
+        };
+        answered.map_err(|e| self.named(method, e))
     }
 
     /// A failure as one message: the module's own, after the module and the method.
@@ -621,11 +628,16 @@ async fn answer_within(call: impl std::future::Future<Output = Result<Js, SlotEr
     if heeds_silence && silent_until.is_some_and(|until| Instant::now() < until) {
         return Err(SlotError::transport(format!("did not answer within {limit:?} a moment ago, so it was not asked")));
     }
-    let answered = tokio::time::timeout(limit, call).await.unwrap_or_else(|_| Err(SlotError { code: UNANSWERED_CODE.into(), message: format!("did not answer within {limit:?}"), data: None }));
+    let answered = tokio::time::timeout(limit, call).await.unwrap_or_else(|_| Err(unanswered(limit)));
     if answered.as_ref().is_err_and(|error| error.code == UNANSWERED_CODE) {
         *silent_until = Some(Instant::now() + limit);
     }
     answered
+}
+
+/// A call that was not answered within `limit`, as every timer of the host's words it.
+fn unanswered(limit: Duration) -> SlotError {
+    SlotError { code: UNANSWERED_CODE.into(), message: format!("did not answer within {limit:?}"), data: None }
 }
 
 /// The fields of an install a module is sent as its settings: none that proves listen-fire to it or to

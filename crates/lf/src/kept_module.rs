@@ -636,6 +636,12 @@ mod tests {
     /// A fake Messages API on loopback that answers every request after `delay` with one streamed
     /// reply, and counts the requests it was sent.
     fn slow_messages_api(delay: Duration) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        messages_api(move |_| delay)
+    }
+
+    /// `slow_messages_api`, the n-th request (from 0) answered after `delay(n)`.
+    fn messages_api(delay: impl Fn(usize) -> Duration + Send + Sync + 'static) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let delay = Arc::new(delay);
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -644,6 +650,7 @@ mod tests {
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
                 let counted = counted.clone();
+                let delay = delay.clone();
                 std::thread::spawn(move || {
                     let mut received = Vec::new();
                     let mut chunk = [0u8; 8192];
@@ -661,8 +668,8 @@ mod tests {
                             return;
                         }
                     }
-                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    std::thread::sleep(delay);
+                    let nth = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(delay(nth));
                     let events = [
                         r#"event: message_start
 data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"fake","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":0}}}"#,
@@ -720,6 +727,25 @@ data: {"type":"message_stop"}"#,
         }
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(took < delay * 2, "the two calls ran side by side, not one after the other: {took:?}");
+    }
+
+    /// The E6 review's point A: the host's own wait ends a models call that does not answer, with the
+    /// words every other wait of the host uses; the request still runs in the loaded copy, and a later
+    /// call is answered by that same copy.
+    #[test]
+    fn the_hosts_wait_ends_a_models_call_that_does_not_answer_and_the_copy_still_answers_the_next() {
+        let (url, asked) = messages_api(|nth| if nth == 0 { Duration::from_secs(3) } else { Duration::ZERO });
+        let client = models_client(models_anthropic(&["api.anthropic.com"]), Some(url)).answering_within(Duration::from_millis(400));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let started = Instant::now();
+        let ended = runtime.block_on(client.call_async("models.call", model_call()));
+        let took = started.elapsed();
+        eprintln!("the first call ended after {took:?}: {ended:?}");
+        assert_eq!(ended.unwrap_err(), "the models module models=@lf/anthropic: models.call: did not answer within 400ms");
+        assert!(took < Duration::from_secs(2), "the host's wait ended it, not the fake's answer: {took:?}");
+        let next = runtime.block_on(client.call_async("models.call", model_call()));
+        assert_eq!(next.unwrap().get("text").and_then(crate::json::Js::as_str), Some("answered"));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "the first request had reached the fake, and the second went through the same copy");
     }
 
     /// Lent only the hosts it declares and its override's: with neither covering where it sends, the
