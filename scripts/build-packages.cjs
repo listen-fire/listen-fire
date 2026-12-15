@@ -63,7 +63,7 @@ const PACKAGES = [
     // A module marked private is never published.
     .filter((name) => JSON.parse(fs.readFileSync(path.join(ROOT, 'modules', name, 'package.json'), 'utf8')).private !== true)
     .sort()
-    .map((name) => ({ dir: `modules/${name}`, ...(name === 'judge-llm' ? { assets: [/^prompts\/[^/]+\.md$/] } : {}) })),
+    .map((name) => ({ dir: `modules/${name}` })),
 ];
 
 /** The workspace spelling each package is imported by, beside its published name. */
