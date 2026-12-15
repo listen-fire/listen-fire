@@ -7,6 +7,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - **Removed:** `@lf/email`, `@lf/google-sheets` and `@lf/forms`, and the Telegram module's linked identities. Each removed module's records live on in another module, or the section says what replaces it.
 - **Renamed:** the parts built into listen-fire, which are now named for the role they fill, and the Slack module's three environment variables, which are now settings.
 - **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules.
+- **Stricter:** every Postgres address listen-fire reads requires TLS and checks the certificate, unless it says `sslmode=disable`.
 
 ## Contents
 
@@ -18,6 +19,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [6. The built in parts are named for their role](#6-the-built-in-parts-are-named-for-their-role)
 - [7. Slack's lookup settings and exports](#7-slacks-lookup-settings-and-exports)
 - [8. Affinity asks no model](#8-affinity-asks-no-model)
+- [9. Postgres addresses require TLS unless they say `sslmode=disable`](#9-postgres-addresses-require-tls-unless-they-say-sslmodedisable)
 
 ## 1. How the pin moves
 
@@ -399,3 +401,15 @@ A place is the same, with a node whose fields are the location's keys.
 ### Embedding the module
 
 A program that embeds the module no longer passes it `ctx.models`. The package no longer depends on `@listen-fire/anthropic`.
+
+## 9. Postgres addresses require TLS unless they say `sslmode=disable`
+
+Every Postgres address listen-fire reads, the store's and the `url` of `limiter=@lf/postgres` alike, treats `sslmode` by one rule. No `sslmode` reads as `verify-full`. `prefer`, `require`, `verify-ca` and `verify-full` all require TLS and check the certificate's chain and host name. Plain text is sent only when the address says `sslmode=disable`.
+
+Why: an address with no mode, or with `prefer`, fell back to plain text, so a password could be sent in it; `require` skipped every check, and `verify-ca` the host name.
+
+What to do, for each case it touches:
+
+- **A database without TLS** (a container, a local database): end the address with `?sslmode=disable`, or turn TLS on at the database. The refusal says so: "From 0.18.0 an address without sslmode=disable requires TLS".
+- **`sslmode=require` with a certificate from a private authority** (it was accepted unchecked): name the authority's PEM file in the address, `sslrootcert=/path/to/ca.pem`. For `limiter=@lf/postgres`, give the install field `lf_tls_roots` the path instead.
+- **`sslmode=verify-ca` with a certificate whose name does not match the host in the address**: connect by a host name the certificate lists, or have the certificate list the name the address uses.
