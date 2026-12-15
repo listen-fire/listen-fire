@@ -43,6 +43,10 @@ const port = Number(process.env.PORT ?? 0);
 const statePath = process.env.ACME_CRM_STATE;
 
 const hostUrl = process.env.LF_HOST_URL;
+// With ACME_CRM_HOLD_MS, the CRM is counted at the host's limits door, one call at a time, and a
+// write takes its place there and keeps it that long before it is made: a test stops listen-fire
+// while the place is held.
+const holdMs = Number(process.env.ACME_CRM_HOLD_MS ?? 0);
 
 const COMPANY = 'Company';
 const NOTE = 'Note';
@@ -198,6 +202,7 @@ const METHODS = {
     supportedTriggers: ['webhook'],
     runtimeCapabilities: { traversal: { incoming: false, edgeProperties: false }, resources: false },
     methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),
+    ...(holdMs > 0 ? { hostLimits: true, limits: [{ scope: 'module', concurrent: 1 }] } : {}),
   }),
   listEntryPoints: () => [
     {
@@ -436,6 +441,14 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+/** Takes this call's place at the host's limits door, then holds it `holdMs` without releasing it. */
+async function holdingAPlace({ url, ticket }) {
+  const asked = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${ticket}` }, body: JSON.stringify({ op: 'acquire' }) });
+  const grant = await asked.json();
+  if (grant.outcome !== 'granted') throw new Error(`the limits door did not grant a place: ${JSON.stringify(grant)}`);
+  await new Promise((done) => setTimeout(done, holdMs));
+}
+
 const server = createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => (body += chunk));
@@ -458,11 +471,12 @@ const server = createServer((req, res) => {
     }
     hostCredential = req.headers.authorization;
     try {
-      const { method, params } = JSON.parse(body);
+      const { method, params, hostLimits } = JSON.parse(body);
       const handler = METHODS[method];
       if (!handler) {
         return send(res, 200, { ok: false, error: { code: 'method_not_found', message: method, retryable: false } });
       }
+      if (holdMs > 0 && method === 'createRecord' && hostLimits) await holdingAPlace(hostLimits);
       send(res, 200, { ok: true, result: await handler(params ?? {}) });
     } catch (error) {
       send(res, 200, { ok: false, error: { code: 'internal', message: String(error?.message ?? error), retryable: false } });

@@ -341,4 +341,10 @@ describe('the limits door\'s throttle request', () => {
     const throttle = { op: 'throttle', retryAfterMs: 1.5 };
     expect(HostLimitRequest.parse(throttle)).toEqual(throttle);
   });
+
+  it('refuses a throttle that names no wait, absent or null, as the door answers it a bad request', () => {
+    expect(HostLimitRequest.safeParse({ op: 'throttle' }).success).toBe(false);
+    expect(HostLimitRequest.safeParse({ op: 'throttle', retryAfterMs: null }).success).toBe(false);
+    expect(HostLimitRequest.safeParse({ op: 'throttle', retryAfterMs: 'soon' }).success).toBe(true);
+  });
 });

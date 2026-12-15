@@ -445,9 +445,16 @@ pub fn named_wait_ms(named: NamedWait<'_>, now_ms: i64) -> NamedRead {
     }
 }
 
+/// How `named_wait_or_least_ms` reads a wait: from when, and what it says of one it cannot read.
+pub struct ReadingWait<Say: FnOnce()> {
+    pub now_ms: i64,
+    pub say: Say,
+}
+
 /// A named wait where nobody can be told it is not readable: `say` is called, and the least wait
 /// is taken, since the other side did ask for one. None when no wait was named.
-pub fn named_wait_or_least_ms(named: NamedWait<'_>, now_ms: i64, say: impl FnOnce()) -> Option<i64> {
+pub fn named_wait_or_least_ms<Say: FnOnce()>(named: NamedWait<'_>, reading: ReadingWait<Say>) -> Option<i64> {
+    let ReadingWait { now_ms, say } = reading;
     match named_wait_ms(named, now_ms) {
         NamedRead::Wait(ms) => Some(ms),
         NamedRead::None => None,
@@ -548,8 +555,7 @@ impl Drop for Held {
 pub fn release_dropped(limiter: Arc<dyn Limiter>, permit: String, failed: impl FnOnce(LimiterError) + Send + 'static) {
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) if limiter.released().is_none() => {
-            let reached = limiter.reached().unwrap_or_else(|| Reached { name: "the limiter".into(), within: crate::role_contract::LIMITER.host_waits() });
-            let sending = SENDING.start(reached);
+            let sending = on_its_way(limiter.as_ref());
             runtime.spawn(async move {
                 let released = limiter.release_awaited(&permit).await;
                 if let Err(error) = released {
@@ -564,6 +570,14 @@ pub fn release_dropped(limiter: Arc<dyn Limiter>, permit: String, failed: impl F
             }
         }
     }
+}
+
+/// Counts a release to `limiter` in `SENDING` until the guard is dropped, so every way out of the
+/// process waits for it. Taken before the release exists where a permit may still be granted: the
+/// limits door's acquire, whose asker may be gone when its grant arrives (crate::limits_door).
+pub fn on_its_way(limiter: &dyn Limiter) -> OnItsWay {
+    let reached = limiter.reached().unwrap_or_else(|| Reached { name: "the limiter".into(), within: crate::role_contract::LIMITER.host_waits() });
+    SENDING.start(reached)
 }
 
 /// The releases handed to the runtime and not yet answered, each with the limiter it goes to.
@@ -649,7 +663,7 @@ impl Sending {
 
 /// One release in a `Table`, until dropped: when it is answered, or when the runtime sending it
 /// goes and drops its task, since such a release is never sent and nothing should wait for it.
-struct OnItsWay {
+pub struct OnItsWay {
     table: Arc<Table>,
     id: u64,
 }
@@ -676,6 +690,19 @@ pub async fn releases_sent() {
     for line in SENDING.wait(bound).await {
         eprintln!("{line}");
     }
+}
+
+/// Every way out of the process: the places the limits door holds for calls still in flight are
+/// released, then every release on its way is waited for (`releases_sent`).
+pub async fn on_the_way_out() {
+    crate::limits_door::release_open_at_exit();
+    releases_sent().await;
+}
+
+/// `on_the_way_out` for a thread that is not the runtime's (`releases_sent_blocking`).
+pub fn on_the_way_out_blocking() {
+    crate::limits_door::release_open_at_exit();
+    releases_sent_blocking();
 }
 
 /// `releases_sent` for a thread that is not the runtime's, which goes on sending meanwhile: never

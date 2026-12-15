@@ -897,8 +897,7 @@ fn main() {
             // A one shot command ends right after its last call: the releases still on their way
             // go first, while the limiter they go to still runs. So do the places the limits door
             // holds for calls still in flight.
-            limits_door::release_open_at_exit();
-            limiter::releases_sent().await;
+            limiter::on_the_way_out().await;
             // process::exit runs no destructor: the module processes go now.
             module_hosts::stop_all();
             code

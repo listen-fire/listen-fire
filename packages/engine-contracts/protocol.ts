@@ -1595,8 +1595,12 @@ export type HostModelAnswerShape = z.infer<typeof HostModelAnswer>;
 export const HostLimitRequest = z.discriminatedUnion('op', [
   z.object({ op: z.literal('acquire') }),
   z.object({ op: z.literal('release'), permit: z.string().min(1) }),
-  // Any value: the host's door reads it as every named wait is read (module-runtime's `namedWait`).
-  z.object({ op: z.literal('throttle'), retryAfterMs: z.unknown() }),
+  // Any value that names a wait: the host's door reads it as every named wait is read
+  // (module-runtime's `namedWait`), and answers one that names none, absent or null, a bad request.
+  z.object({
+    op: z.literal('throttle'),
+    retryAfterMs: z.unknown().refine((wait) => wait !== undefined && wait !== null, 'a throttle names its wait'),
+  }),
 ]);
 export type HostLimitRequestShape = z.infer<typeof HostLimitRequest>;
 

@@ -121,7 +121,7 @@ impl RequestError {
 fn vendor_wait(value: &str, now_ms: i64) -> Duration {
     let say = || eprintln!("listen-fire: the model provider answered 429 with a Retry-After that cannot be read ({value:?}): taken as the least wait, 1s");
     // The header is here, so a wait is always named.
-    let ms = crate::limiter::named_wait_or_least_ms(crate::limiter::NamedWait::Header(Some(value)), now_ms, say).unwrap_or(crate::limiter::LEAST_WAIT_MS);
+    let ms = crate::limiter::named_wait_or_least_ms(crate::limiter::NamedWait::Header(Some(value)), crate::limiter::ReadingWait { now_ms, say }).unwrap_or(crate::limiter::LEAST_WAIT_MS);
     Duration::from_millis(ms.unsigned_abs())
 }
 

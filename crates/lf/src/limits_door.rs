@@ -117,6 +117,9 @@ struct Acquiring {
 /// left to be told of it.
 async fn acquiring(acquiring: Acquiring) {
     let Acquiring { module, ticket, limiter, request, told } = acquiring;
+    // Counted from the start: a grant that arrives after the exit let the tickets go is released
+    // below, and the exit must still be waiting then.
+    let _on_its_way = limiter.released().is_none().then(|| crate::limiter::on_its_way(limiter.as_ref()));
     let answer = match limiter.acquire_awaited(&request).await {
         Ok(Grant::Granted { permit }) => {
             let kept = !told.is_closed() && open().get_mut(&ticket).map(|call| call.permits.push(permit.clone())).is_some();
@@ -376,6 +379,34 @@ mod tests {
         let asked = asked.lock().unwrap();
         let released = asked.iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p-gone"));
         assert!(released, "the permit was released while its ticket is still open: {asked:?}");
+    }
+
+    /// An acquire still on its way when the process exits: the permit it is granted after the exit
+    /// let the tickets go is released, and the exit waits for that release.
+    #[test]
+    fn the_exit_waits_for_the_release_of_a_permit_granted_to_an_acquire_still_on_its_way() {
+        use crate::limiter_module::{ModuleLimiter, tests::{client_at, limiter_serving}};
+        let (url, asked) = limiter_serving(|method| match method {
+            "limiter.acquire" => {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Some(Ok(Js::from(obj! { "granted" => Js::Bool(true), "permit" => Js::str("p-late") })))
+            }
+            _ => Some(Ok(Js::Null)),
+        });
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, std::time::Duration::from_secs(5))));
+        let limits = [DeclaredLimit { scope: Scope::Module, rate: None, concurrent: Some(1) }];
+        let (ticket, bearer) = ticket_for(&limits, limiter);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let acquire = Js::parse(br#"{"op":"acquire"}"#).unwrap();
+        runtime.block_on(async {
+            let asking = answer(MODULE, Some(&bearer), &acquire);
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(100), asking).await.is_err(), "the acquire is still on its way");
+            drop(ticket);
+            crate::limiter::releases_sent().await;
+        });
+        let asked = asked.lock().unwrap();
+        let released = asked.iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p-late"));
+        assert!(released, "the exit returned before the late permit was released: {asked:?}");
     }
 
     /// A limiter whose release and throttle fail as a limiter that was silent a moment ago fails them.

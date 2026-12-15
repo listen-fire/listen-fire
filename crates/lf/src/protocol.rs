@@ -401,7 +401,7 @@ fn retry_after_ms(call: &Call<'_>, seconds: Option<&Js>) -> Option<u64> {
         let shown = seconds.map_or_else(String::new, Js::to_json);
         eprintln!("listen-fire: module \"{}\" answered \"{}\" with a retryAfter that cannot be read ({shown}): taken as the least wait, 1s", call.base_url, call.method);
     };
-    crate::limiter::named_wait_or_least_ms(crate::limiter::NamedWait::Seconds(seconds), crate::limiter::now_ms(), say).map(i64::unsigned_abs)
+    crate::limiter::named_wait_or_least_ms(crate::limiter::NamedWait::Seconds(seconds), crate::limiter::ReadingWait { now_ms: crate::limiter::now_ms(), say }).map(i64::unsigned_abs)
 }
 
 /// The module's answer envelope: its result or its error, with what it
