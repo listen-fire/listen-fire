@@ -6,6 +6,7 @@
 // call. One with `config` answers the base URL the host lends it; one with
 // `loop` never answers, one with `spinwait` computes 50 ms then waits 1 ms, for
 // ever, logging each round, and one with `trap` crashes the instance. One with
+// `after` waits that many ms before it fetches its `url`. One with
 // `count` answers how many `count` calls this instance has taken. Its requests
 // name their call when the host lends one (`component/call.ts`), as module-kit's
 // `ctx.fetch` does; `untagged` sends one that does not.
@@ -36,6 +37,7 @@ export const adapter = {
       spinwait?: boolean;
       trap?: boolean;
       count?: boolean;
+      after?: number;
     } = JSON.parse(envelope);
     const part = takeHostPart(asked);
     if (asked.count) return String(++counts);
@@ -51,6 +53,7 @@ export const adapter = {
       await new Promise((waited) => setTimeout(waited, 1));
     }
     if (asked.url === undefined) return asked.echo ?? '';
+    if (asked.after !== undefined) await new Promise((waited) => setTimeout(waited, asked.after));
     log('info', `${tenant} fetches ${asked.url}`);
     let attempts = 0;
     const own = part === undefined || asked.untagged ? fetch : fetchAs(part.call, fetch);

@@ -505,6 +505,85 @@ fn a_late_call_runs_on_during_the_drain_and_never_after_its_copy_is_stopped() {
     });
 }
 
+/// A server that takes every request, never answers one, and notes when a connection to it was closed.
+async fn serve_noting_close() -> (SocketAddr, Rc<Cell<Option<Instant>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let closed = Rc::new(Cell::new(None));
+    let noted = closed.clone();
+    tokio::task::spawn_local(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let noted = noted.clone();
+            tokio::task::spawn_local(async move {
+                let mut buffer = [0u8; 1024];
+                while matches!(socket.read(&mut buffer).await, Ok(read) if read > 0) {}
+                noted.set(Some(Instant::now()));
+            });
+        }
+    });
+    (address, closed)
+}
+
+/// E21: a call past its deadline, whose copy a neighbour keeps alive, sends no new request: one its code
+/// makes after the deadline is refused. The neighbour's request goes through, and it is answered.
+#[test]
+fn a_request_a_call_makes_after_its_deadline_is_refused_while_its_neighbour_is_answered() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let (late, asked_late) = serve(hi, 1).await;
+        let slow = serve_after(Duration::from_millis(2_500)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(3), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
+        assert_eq!(call(&module, "t", r#"{"echo":"warm"}"#).await.unwrap(), "warm");
+        let spawn = |envelope: String, label: &'static str| {
+            let module = module.clone();
+            tokio::task::spawn_local(async move { labelled(&module, &envelope, label).await })
+        };
+        // Its request is made 3.5 s in, half a second past its deadline.
+        let late_url = format!("http://{late}/write");
+        let writing = spawn(format!(r#"{{"url":"{late_url}","after":3500}}"#), "1 createRecord");
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        // In flight from 1.5 s to about 4 s: alive when the late request is made, answered half a second
+        // within its own deadline.
+        let neighbour = spawn(fetch(slow), "2 getRelated");
+        assert_eq!(writing.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(3)));
+        assert_eq!(neighbour.await.unwrap().unwrap(), "late", "the neighbour was answered");
+        let fetched = module.take_logs().iter().any(|line| line.message == format!("t fetches {late_url}"));
+        eprintln!("the late call fetched: {fetched}; requests the server took from it: {}", asked_late.get());
+        assert!(fetched, "the late call's code made its request after its deadline");
+        assert_eq!(asked_late.get(), 0, "the request of a call past its deadline was not sent");
+    });
+}
+
+/// E21: a request of a call still waiting for its answer when the call passes its deadline is cut then,
+/// though a neighbour keeps its copy alive.
+#[test]
+fn a_request_in_flight_at_its_calls_deadline_is_cut_then() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let (never, closed) = serve_noting_close().await;
+        let slow = serve_after(Duration::from_millis(2_500)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(3), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
+        assert_eq!(call(&module, "t", r#"{"echo":"warm"}"#).await.unwrap(), "warm");
+        let spawn = |envelope: String, label: &'static str| {
+            let module = module.clone();
+            tokio::task::spawn_local(async move { labelled(&module, &envelope, label).await })
+        };
+        let waiting = spawn(fetch(never), "1 createRecord");
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        // In flight until about 4 s, a second past the waiting call's deadline.
+        let neighbour = spawn(fetch(slow), "2 getRelated");
+        assert_eq!(waiting.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(3)));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let cut = closed.get().is_some();
+        assert_eq!(neighbour.await.unwrap().unwrap(), "late", "the neighbour was answered");
+        eprintln!("the request was cut by its call's deadline: {cut}");
+        assert!(cut, "the request was still open 0.3 s after its call's deadline, while the neighbour was in flight");
+    });
+}
+
 /// E18: at most two old copies of one module (the modules made from one compile) are left to their calls.
 /// Three copies each have a call past its deadline while a neighbour is in flight: the oldest is stopped
 /// as the third begins to drain, its neighbour failed with the text of a copy that was stopped, and the two

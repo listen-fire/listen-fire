@@ -493,8 +493,26 @@ fn utf8(envelope: &[u8]) -> Result<String, ComponentError> {
     String::from_utf8(envelope.to_vec()).map_err(|e| ComponentError::Crashed(format!("the envelope is not UTF-8: {e}")))
 }
 
-/// The headers of the calls in flight that were given one, by the id each was lent.
-type Lent = Arc<Mutex<HashMap<String, (HeaderName, HeaderValue)>>>;
+/// The calls in flight that were given a header, by the id each was lent.
+type Lent = Arc<Mutex<HashMap<String, LentCall>>>;
+
+/// One call lent an id: the header its requests go out with, and the signal that cuts its requests still
+/// waiting for an answer once the call passes its deadline.
+struct LentCall {
+    header: (HeaderName, HeaderValue),
+    past_deadline: watch::Sender<bool>,
+}
+
+impl LentCall {
+    fn new(header: (HeaderName, HeaderValue)) -> Self {
+        LentCall { header, past_deadline: watch::channel(false).0 }
+    }
+}
+
+/// What a request refused for a call that has ended says.
+const CALL_ENDED: &str = "listen-fire refused this request: the call it was made for has ended";
+/// What a request cut when its call passed its deadline says.
+const CALL_PAST_DEADLINE: &str = "listen-fire stopped this request: the call it was made for passed its deadline";
 
 /// Every interface the component in `bytes` exports, by its whole name
 /// (compiling it, or reading it compiled from `cache_dir`).
@@ -892,7 +910,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let envelope = match header {
                         Some(header) => {
                             ever_lent.store(true, Ordering::Relaxed);
-                            lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), header);
+                            lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), LentCall::new(header));
                             with_host_part(&envelope, &id.to_string(), base_url_override)
                         }
                         None => envelope,
@@ -916,7 +934,11 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         };
                         drop(opened);
                         calls_in_flight.ended(id);
-                        lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id.to_string());
+                        let ended = lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id.to_string());
+                        // A call that answered may leave a request of its own to end; one past its deadline may not.
+                        if let (Err(_), Some(ended)) = (&called, ended) {
+                            ended.past_deadline.send_replace(true);
+                        }
                         let (answer, ended) = match called {
                             Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
                             Ok(Err(trap)) => {
@@ -1154,17 +1176,31 @@ struct Hooks {
     ever_lent: Arc<AtomicBool>,
 }
 
-/// Swaps the `lf-call` header of a request for the header its call was lent,
-/// and drops it when this instance has lent ids but that one is no longer lent.
-/// An instance that never lent an id sends every request as it always did.
-fn swap_call_header(headers: &mut http::HeaderMap, lent: &Lent, ever_lent: &AtomicBool) {
+/// Whose a request is, by the `lf-call` header a call's `ctx.fetch` names its id in.
+enum Whose {
+    /// No call's: the instance never lent an id, or the request names none.
+    Unnamed,
+    /// A call in flight's: it goes out with that call's header, and is cut if the call passes its deadline.
+    InFlight(watch::Receiver<bool>),
+    /// A call that has ended (or an id this instance never lent): it is refused.
+    Ended,
+}
+
+/// Swaps the `lf-call` header of a request for the header its call was lent, and says whose the request
+/// is. An instance that never lent an id sends every request as it always did.
+fn swap_call_header(headers: &mut http::HeaderMap, lent: &Lent, ever_lent: &AtomicBool) -> Whose {
     if !ever_lent.load(Ordering::Relaxed) {
-        return;
+        return Whose::Unnamed;
     }
-    let Some(id) = headers.remove(CALL_HEADER) else { return };
+    let Some(id) = headers.remove(CALL_HEADER) else { return Whose::Unnamed };
     let lent = lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((name, value)) = id.to_str().ok().and_then(|id| lent.get(id)).cloned() {
-        headers.insert(name, value);
+    match id.to_str().ok().and_then(|id| lent.get(id)) {
+        Some(call) => {
+            let (name, value) = call.header.clone();
+            headers.insert(name, value);
+            Whose::InFlight(call.past_deadline.subscribe())
+        }
+        None => Whose::Ended,
     }
 }
 
@@ -1207,14 +1243,26 @@ impl WasiHttpHooks for Hooks {
         if !self.reaches.allow(request.uri()) {
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
-        swap_call_header(request.headers_mut(), &self.lent, &self.ever_lent);
-        wasmtime_wasi_http::default_hooks().send_request(request, options, processed)
+        match swap_call_header(request.headers_mut(), &self.lent, &self.ever_lent) {
+            Whose::Unnamed => wasmtime_wasi_http::default_hooks().send_request(request, options, processed),
+            Whose::Ended => Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
+            Whose::InFlight(mut past_deadline) => {
+                let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
+                Box::new(async move {
+                    tokio::select! {
+                        sent = sent => sent,
+                        // The call answered: its sender is gone, the wait fails, and the request goes on.
+                        Ok(_) = past_deadline.wait_for(|past| *past) => Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_PAST_DEADLINE.to_owned()))),
+                    }
+                })
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LOG_LINE_BYTES, LOG_LINES, Lent, Logs, Origin, Reaches, swap_call_header, with_host_part};
+    use super::{LOG_LINE_BYTES, LOG_LINES, Lent, LentCall, Logs, Origin, Reaches, Whose, swap_call_header, with_host_part};
     use std::sync::atomic::AtomicBool;
 
     fn headers(call: &str) -> http::HeaderMap {
@@ -1225,29 +1273,29 @@ mod tests {
 
     fn lent_one() -> Lent {
         let lent = Lent::default();
-        lent.lock().unwrap().insert("7".to_owned(), (http::HeaderName::from_static("x-listen-fire-kit-call"), "7 describe".parse().unwrap()));
+        lent.lock().unwrap().insert("7".to_owned(), LentCall::new((http::HeaderName::from_static("x-listen-fire-kit-call"), "7 describe".parse().unwrap())));
         lent
     }
 
     #[test]
     fn a_request_naming_a_lent_id_goes_out_with_the_kits_header_alone() {
         let mut sent = headers("7");
-        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true));
+        assert!(matches!(swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true)), Whose::InFlight(_)));
         assert!(sent.get("lf-call").is_none());
         assert_eq!(sent.get("x-listen-fire-kit-call").unwrap(), "7 describe");
     }
 
     #[test]
-    fn a_request_naming_an_id_no_longer_lent_goes_out_with_neither_header() {
+    fn a_request_naming_an_id_no_longer_lent_is_refused() {
         let mut sent = headers("8");
-        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true));
+        assert!(matches!(swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true)), Whose::Ended));
         assert!(sent.is_empty());
     }
 
     #[test]
     fn an_instance_that_never_lent_an_id_sends_a_modules_own_lf_call_untouched() {
         let mut sent = headers("7");
-        swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(false));
+        assert!(matches!(swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(false)), Whose::Unnamed));
         assert_eq!(sent.get("lf-call").unwrap(), "7");
         assert!(sent.get("x-listen-fire-kit-call").is_none());
     }
