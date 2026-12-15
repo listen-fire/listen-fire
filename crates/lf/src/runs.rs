@@ -381,11 +381,11 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     if !missing.is_empty() {
         return Err(missing.iter().map(|m| format!("{}:{}:{} {}", m.file.display(), m.line, m.column, m.message)).collect::<Vec<_>>().join("\n"));
     }
-    if let Some(refused) = crate::models_role::refused(&project, &parsed, credentials) {
-        return Err(refused.to_string());
-    }
     let registered =|e: &crate::externals::External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
     let externals = needed_externals(scan_externals(&project)?, &parsed, registered);
+    if let Some(refused) = crate::models_role::refused(crate::models_role::Asking { project: &project, files: &parsed, credentials, externals: &externals }) {
+        return Err(refused.to_string());
+    }
     // A run's segment starts from a copy of its file's parse, kept for the process.
     movement_engine::program::keep_parses(KEPT_PARSES);
     crate::wake::install(crate::wake::of_project(&project, credentials)?);
@@ -2975,11 +2975,11 @@ impl Session {
             return self.refuse(log, pairs, missing.iter().map(missing_line).collect());
         }
         let credentials = secrets.credentials();
-        if let Some(refused) = crate::models_role::refused(&self.project, &parsed, credentials) {
-            return self.refuse(log, pairs, vec![refused.to_string()]);
-        }
         let registered = |e: &External| crate::subscriptions::has_registered_webhook(credentials, &e.manifest.name);
         let needed = needed_externals(scan_externals(&self.project)?, &parsed, registered);
+        if let Some(refused) = crate::models_role::refused(crate::models_role::Asking { project: &self.project, files: &parsed, credentials, externals: &needed }) {
+            return self.refuse(log, pairs, vec![refused.to_string()]);
+        }
         let is_needed = |name: &str| needed.iter().any(|e| e.manifest.name == name);
         let new_externals: Vec<&External> = needed.iter().filter(|e| !set.running.iter().any(|r| r.external.manifest.name == e.manifest.name)).collect();
         // An external no file imports now leaves the set; its process stops

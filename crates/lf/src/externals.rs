@@ -833,6 +833,22 @@ fn may_offer_plugins(external: &External) -> bool {
     external.manifest.kind == "plugin" || external.manifest.component.is_some()
 }
 
+/// Whether an external may ask the host's models door, which a program's text does not show: a plugin
+/// run as a process (it is lent `ctx.models`), or an installed component whose manifest declares the
+/// `models` capability. An adapter served as a module is lent the door too, but nothing declares that it
+/// asks, so it is not counted: every project with a served adapter would be held to a models module.
+pub fn may_ask_a_model(external: &External) -> bool {
+    let process = external.manifest.url.is_none() && external.manifest.component.is_none();
+    if process && external.manifest.kind == "plugin" {
+        return true;
+    }
+    let Some(installed) = &external.installed else { return false };
+    match crate::installed::ModuleManifest::parse(&installed.locked.manifest).map(|manifest| manifest.runs) {
+        Ok(crate::installed::Runs::Component { capabilities, .. }) => capabilities.contains(&crate::capabilities::Capability::Models),
+        Ok(crate::installed::Runs::Remote { .. } | crate::installed::Runs::Mcp { .. }) | Err(_) => false,
+    }
+}
+
 /// The externals the files connect or import (`from adapters`, `from
 /// plugins`), by name or by the module they serve; an external that takes a run host
 /// unit's name always (it replaces the unit, imported or not). A plugin

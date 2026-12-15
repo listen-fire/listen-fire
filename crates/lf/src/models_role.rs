@@ -95,18 +95,34 @@ fn start_of(node: &Json) -> Option<Loc> {
     Some(Loc { line: usize::try_from(start.get("line")?.as_u64()?).ok()?, col: usize::try_from(start.get("col")?.as_u64()?).ok()? })
 }
 
+/// What `refused` reads of a project.
+pub struct Asking<'a> {
+    pub project: &'a crate::project::Project,
+    pub files: &'a [Rc<Parsed>],
+    pub credentials: &'a Credentials,
+    /// The externals the files need. One that may ask the models door (`may_ask_a_model`) holds an
+    /// installed models module to being ready, as a program that asks does; with nothing in the role it
+    /// is left to fail at its call, which names the commands (llm_calls::MODELS_ROLE_EMPTY).
+    pub externals: &'a [crate::externals::External],
+}
+
 /// What `check` and the start of a run refuse, before any run starts, in a project that asks a model:
 /// the secrets entry of the client listen-fire had built in before 0.18, nothing in the models role
 /// (`MODELS_ROLE_EMPTY`), or an installed models module `check` would refuse as not ready
 /// (crate::check::installed_part_refused).
-pub fn refused(project: &crate::project::Project, files: &[Rc<Parsed>], credentials: &Credentials) -> Option<crate::installed::Refusal> {
-    let asker = first_asker(files, &project.core)?;
+pub fn refused(asking: Asking) -> Option<crate::installed::Refusal> {
+    let Asking { project, files, credentials, externals } = asking;
+    let asker = first_asker(files, &project.core);
+    if asker.is_none() && !externals.iter().any(crate::externals::may_ask_a_model) {
+        return None;
+    }
+    let module = project.core.models.as_ref();
     // Only where the old client's key would have been read: nothing in the role, or its successor.
-    let successor_or_none = project.core.models.as_ref().is_none_or(|module| module.written() == MODULE);
-    if let Some(entry) = client_of_0_17(credentials).filter(|_| successor_or_none) {
+    let successor_or_none = module.is_none_or(|module| module.written() == MODULE);
+    if let Some(entry) = client_of_0_17(credentials).filter(|_| successor_or_none && (asker.is_some() || module.is_some())) {
         return Some(entry);
     }
-    let Some(module) = project.core.models.as_ref() else { return Some(empty(project, &asker)) };
+    let Some(module) = module else { return asker.map(|asker| empty(project, &asker)) };
     let Fills::Installed(role) = &module.fills else { return None };
     crate::check::installed_part_refused(project, module, role, credentials)
 }

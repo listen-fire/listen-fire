@@ -552,7 +552,9 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
             refused.extend(installed_part_refused(project, part, role, secrets.credentials()));
         }
     }
-    refused.extend(crate::models_role::refused(project, &Parsed::each(&scan_movements(project)?, &[]), secrets.credentials()));
+    let parsed = Parsed::each(&scan_movements(project)?, &[]);
+    let externals = needed_externals(scan_externals(project)?, &parsed, |_| false);
+    refused.extend(crate::models_role::refused(crate::models_role::Asking { project, files: &parsed, credentials: secrets.credentials(), externals: &externals }));
     Ok(refused)
 }
 
@@ -576,9 +578,10 @@ pub(crate) fn installed_part_refused(project: &Project, part: &crate::core::Core
         let written = part.written();
         let label = if missing.label.is_empty() { String::new() } else { format!(" ({})", missing.label) };
         return Some(not_ready(format!(
-            "the {} role's module {written} has no value for its setting {}{label}: run listen-fire connect {written}",
+            "the {} role's module {written} has no value for its setting {}{label}: run listen-fire connect {written} (or set LF_SECRET__<ENTRY>__{} on an entry whose module is {written})",
             part.slot.name(),
-            missing.name
+            missing.name,
+            missing.name.to_uppercase()
         )));
     }
     #[cfg(feature = "wasm")]

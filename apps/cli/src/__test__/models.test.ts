@@ -123,7 +123,7 @@ test('listen-fire run: an extraction calls Anthropic on the secrets key and its 
 
 // The models module is added and named, and its key was never given: `check` and the start of
 // `run` refuse, naming the role, the module, the setting and the one command that gives it.
-const NOT_CONNECTED = /the models role's module models=@lf\/anthropic has no value for its setting api_key \(Anthropic API key\): run listen-fire connect models=@lf\/anthropic \(ROLE_MODULE_NOT_READY\)/;
+const NOT_CONNECTED = /the models role's module models=@lf\/anthropic has no value for its setting api_key \(Anthropic API key\): run listen-fire connect models=@lf\/anthropic \(or set LF_SECRET__<ENTRY>__API_KEY on an entry whose module is models=@lf\/anthropic\) \(ROLE_MODULE_NOT_READY\)/;
 
 test('listen-fire check and run: a program that asks a model of a models module added and not connected is refused before any run, naming the command', async () => {
   const at = await withAnthropicModels(project(), { connect: false });
@@ -138,6 +138,19 @@ test('listen-fire check and run: a program that asks a model of a models module 
     assert.notEqual(run.code, 0, run.out);
     assert.match(run.out, NOT_CONNECTED);
     assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+  } finally {
+    await at.close();
+  }
+});
+
+test('listen-fire check and run: a key given by the environment is not refused, though the module was never connected', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    writeFileSync(join(at.dir, 'movements/named.mvt'), TWO_CALLS);
+    const env = { ...at.env, LF_SECRET__MODELS_ANTHROPIC__MODULE: 'models=@lf/anthropic', LF_SECRET__MODELS_ANTHROPIC__API_KEY: 'key-from-the-environment' };
+    const checked = await lfAsyncIn({ dir: at.dir, env }, 'check');
+    assert.equal(checked.code, 0, checked.out);
+    assert.doesNotMatch(checked.out, /ROLE_MODULE_NOT_READY/);
   } finally {
     await at.close();
   }
@@ -351,19 +364,15 @@ test('listen-fire run: a models module answer without its token usage is refused
   assert.match(run.out, /models\.call answered .*not \{ text, cost, usage/);
 });
 
-// A process module that asks the host for a model call (`ctx.models`): under a
-// plain `listen-fire run` too, not only `listen-fire serve`, listen-fire serves the models door and
-// tells the externals it starts where it is (LF_HOST_URL, LF_HOST_TOKEN).
-test('listen-fire run: a plugin module asks the host for a model call through the models door', async () => {
-  const fake = await fakeAnthropic(8, ANSWER);
-  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
-  try {
-    const { dir } = at;
-    mkdirSync(join(dir, 'externals/greeter'));
-    writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\n');
-    writeFileSync(
-      join(dir, 'externals/greeter/greeter.ts'),
-      `module.exports = {
+// A plugin module in the project's externals that asks the host for a model call (`ctx.models`), and a
+// program that imports it. `dir` is the example project, whose own program is taken away.
+function writeGreeterPlugin(dir: string): void {
+  rmSync(join(dir, 'movements/companies.mvt'));
+  mkdirSync(join(dir, 'externals/greeter'));
+  writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\n');
+  writeFileSync(
+    join(dir, 'externals/greeter/greeter.ts'),
+    `module.exports = {
   kind: 'plugin',
   name: '@acme/greeter',
   credentials: [],
@@ -386,25 +395,35 @@ test('listen-fire run: a plugin module asks the host for a model call through th
   }),
 };
 `,
-    );
-    rmSync(join(dir, 'movements/companies.mvt'));
-    writeFileSync(
-      join(dir, 'movements/greeted.mvt'),
-      [
-        'import { acme_crm } from adapters',
-        'import { `@acme/greeter` as greeter } from plugins',
-        'import { acme } from credentials',
-        '',
-        'crm = connect acme_crm using acme',
-        '',
-        'function greet_it(company: <crm-[:Company]->>) {',
-        '  write crm-[:Company]-> { Name: greeter.greet(company.Name) }',
-        '}',
-        '',
-        'listen to crm-[:Company]-> fire greet_it',
-        '',
-      ].join('\n'),
-    );
+  );
+  writeFileSync(
+    join(dir, 'movements/greeted.mvt'),
+    [
+      'import { acme_crm } from adapters',
+      'import { `@acme/greeter` as greeter } from plugins',
+      'import { acme } from credentials',
+      '',
+      'crm = connect acme_crm using acme',
+      '',
+      'function greet_it(company: <crm-[:Company]->>) {',
+      '  write crm-[:Company]-> { Name: greeter.greet(company.Name) }',
+      '}',
+      '',
+      'listen to crm-[:Company]-> fire greet_it',
+      '',
+    ].join('\n'),
+  );
+}
+
+// A process module that asks the host for a model call (`ctx.models`): under a
+// plain `listen-fire run` too, not only `listen-fire serve`, listen-fire serves the models door and
+// tells the externals it starts where it is (LF_HOST_URL, LF_HOST_TOKEN).
+test('listen-fire run: a plugin module asks the host for a model call through the models door', async () => {
+  const fake = await fakeAnthropic(8, ANSWER);
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
+  try {
+    const { dir } = at;
+    writeGreeterPlugin(dir);
     const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
     assert.equal(run.code, 0, run.out);
     assert.equal(fake.received.length, 1, run.out);
@@ -412,6 +431,34 @@ test('listen-fire run: a plugin module asks the host for a model call through th
     assert.ok(companies(dir).includes(ANSWER), `${companies(dir).join(', ')}\n${run.out}`);
   } finally {
     fake.close();
+    await at.close();
+  }
+});
+
+// The plugin asks through the models door, so the check cannot read from the program that a model is
+// asked: a plugin the project uses, with the models module added and not connected, is refused at the start.
+test('listen-fire run: a plugin that may ask a model, with the models module added and not connected, is refused before any run, naming the command', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    writeGreeterPlugin(at.dir);
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
+    assert.notEqual(run.code, 0, run.out);
+    assert.match(run.out, NOT_CONNECTED);
+    assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+  } finally {
+    await at.close();
+  }
+});
+
+test('listen-fire run: a plugin no program imports does not make an unconnected models module a refusal', async () => {
+  const at = await withAnthropicModels(project(), { connect: false });
+  try {
+    writeGreeterPlugin(at.dir);
+    writeFileSync(join(at.dir, 'movements/greeted.mvt'), readFileSync(join(at.dir, 'movements/greeted.mvt'), 'utf8').replace('import { `@acme/greeter` as greeter } from plugins\n', '').replace('greeter.greet(company.Name)', 'company.Name'));
+    const run = await lfAsyncIn(at, 'run', '--event', 'events/company_created.json');
+    assert.equal(run.code, 0, run.out);
+    assert.doesNotMatch(run.out, /ROLE_MODULE_NOT_READY/);
+  } finally {
     await at.close();
   }
 });
