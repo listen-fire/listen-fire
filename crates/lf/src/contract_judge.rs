@@ -21,12 +21,23 @@ pub async fn serve(judge: Arc<SlotClient>, name: &str, listen: Listen) -> Result
     let manifest = crate::slot_server::manifest(name, "judge", &methods);
     crate::slot_server::serve_async(listen, manifest, move |method: String, params: Js, _settings: Js| {
         let judge = judge.clone();
-        async move { answer(&judge, &method, params).await }
+        async move { answer(Answering { judge: &judge, method: &method, params, warn: &|line| eprintln!("{line}") }).await }
     })
     .await
 }
 
-async fn answer(judge: &SlotClient, method: &str, params: Js) -> Result<Js, Refusal> {
+/// One call passed on to the judge, and where the line goes for asked calls whose cost no answer carries.
+pub(crate) struct Answering<'a> {
+    pub judge: &'a SlotClient,
+    pub method: &'a str,
+    pub params: Js,
+    pub warn: &'a dyn Fn(String),
+}
+
+pub(crate) async fn answer(answering: Answering<'_>) -> Result<Js, Refusal> {
+    let Answering { judge, method, params, warn } = answering;
+    #[cfg(not(feature = "wasm"))]
+    let _ = warn;
     let Js::Obj(params) = params else { return Err(Refusal::bad_request(format!("{method}: params: expected an object"))) };
     // The module's own refusal goes on with its code: a bad request stays one.
     let refusal = |error: crate::slot_client::SlotError| Refusal { code: error.code, message: error.message, data: error.data };
@@ -36,9 +47,24 @@ async fn answer(judge: &SlotClient, method: &str, params: Js) -> Result<Js, Refu
         && let Some(judgments) = crate::llm_calls::module_judgments()
     {
         let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments: &judgments, judge: kept, opening: crate::llm_calls::Opening::default(), judging: judge.call_async_coded(method, params) }).await;
-        let Js::Obj(mut answer) = answered.map_err(refusal)? else { return Err(Refusal { code: "module_error".into(), message: format!("{}: {method} answered no object", judge.label), data: None }) };
-        let own = crate::remote_slots::checked_cost_lines(answer.get("cost")).map_err(|why| Refusal { code: "module_error".into(), message: format!("{}: {method} answered {why}", judge.label), data: None })?;
-        let lines = asked.lines.iter().chain(&own).map(|(label, micro)| Js::from(crate::obj! { "microdollars" => Js::Num((*micro).into()), "label" => Js::str(label) })).collect();
+        let as_lines = |lines: &mut dyn Iterator<Item = &(String, i64)>| -> Vec<Js> { lines.map(|(label, micro)| Js::from(crate::obj! { "microdollars" => Js::Num((*micro).into()), "label" => Js::str(label) })).collect() };
+        // The caller is charged only through an answer's cost: with no answer, the asked calls' cost is said here or nowhere.
+        let unclaimed = |what: &str| {
+            if !asked.lines.is_empty() {
+                let lines = Js::Arr(as_lines(&mut asked.lines.iter())).to_json();
+                warn(format!("listen-fire: warning: {} answered {method} {what} after the model calls it asked for ended; no run takes their cost: {lines}", judge.label));
+            }
+        };
+        let answered = answered.map_err(refusal).inspect_err(|_| unclaimed("with an error"))?;
+        let Js::Obj(mut answer) = answered else {
+            unclaimed("with no object");
+            return Err(Refusal { code: "module_error".into(), message: format!("{}: {method} answered no object", judge.label), data: None });
+        };
+        let own = crate::remote_slots::checked_cost_lines(answer.get("cost")).map_err(|why| {
+            unclaimed("with a malformed cost");
+            Refusal { code: "module_error".into(), message: format!("{}: {method} answered {why}", judge.label), data: None }
+        })?;
+        let lines = as_lines(&mut asked.lines.iter().chain(&own));
         answer.insert("cost".into(), Js::Arr(lines));
         return Ok(Js::Obj(answer));
     }

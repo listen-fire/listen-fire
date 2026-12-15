@@ -262,6 +262,12 @@ impl LateCharges {
         self.microdollars.get()
     }
 
+    /// What was charged so far, the charges left open.
+    #[cfg(test)]
+    pub fn so_far(&self) -> i64 {
+        self.microdollars.get()
+    }
+
     /// Whether the lines were charged: false once closed.
     #[cfg(feature = "wasm")]
     fn charge(&self, lines: &[(String, i64)]) -> bool {
@@ -305,6 +311,12 @@ thread_local! {
 #[cfg(feature = "wasm")]
 pub fn open_module_asks() {
     let served = serve_module_asks(Serving::on_the_error_output(ASKED_CALLS_IN_FLIGHT));
+    MODULE_ASKS.with(|asks| *asks.borrow_mut() = Some(served));
+}
+
+/// Serves `served`'s asks on this thread from now on, as `open_module_asks` serves the process's.
+#[cfg(all(test, feature = "wasm"))]
+pub fn serve_these_asks(served: ServedDoor) {
     MODULE_ASKS.with(|asks| *asks.borrow_mut() = Some(served));
 }
 

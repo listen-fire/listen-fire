@@ -1109,6 +1109,15 @@ mod tests {
         assert_eq!(settings_of(&credentials, part(Slot::Store, SQLITE_STORE)), Ok(BTreeMap::new()));
     }
 
+    /// E15 finding 6: white space of any kind alone is no value, a tab, a newline and Unicode spaces too.
+    #[test]
+    fn a_setting_of_any_white_space_alone_is_no_value() {
+        for blank in ["\t", "\n", "\r\n", "\u{a0}", "\u{2007}", "\u{3000}", "\u{2028}", " \t\u{a0}\n "] {
+            let credentials = vec![entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", blank), ("schema", "lf")])];
+            assert_eq!(settings_of(&credentials, part(Slot::Store, POSTGRES_STORE)), Ok(named(&[("schema", "lf")])), "{blank:?}");
+        }
+    }
+
     #[test]
     fn a_setting_of_spaces_alone_is_no_value() {
         let credentials = vec![entry("store_postgres", "store=@builtin/postgres", Binding::Install, &[("url", " \t "), ("schema", " lf ")])];

@@ -43,9 +43,13 @@ pub fn call_taken() {
 fn send(writer: &Writer, item: Item) {
     match writer.lines.try_send(item) {
         Ok(()) => {}
-        Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-            writer.dropped.fetch_add(1, Ordering::Relaxed);
-        }
+        Err(TrySendError::Full(item) | TrySendError::Disconnected(item)) => match item {
+            Item::Line(_) => {
+                writer.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            // Only word that a call's lines were taken: no line of a module's was lost.
+            Item::CallTaken => {}
+        },
     }
 }
 
@@ -148,6 +152,19 @@ mod tests {
         write_item(&mut out, Item::CallTaken);
         assert_eq!(String::from_utf8(out).unwrap(), format!("{}\n", dropped_line(7)));
         assert_eq!(DROPPED.load(Ordering::Relaxed), 0);
+    }
+
+    /// The word that a call's lines were taken is no line: when the queue is full it is let go uncounted.
+    #[test]
+    fn a_full_queue_counts_only_the_lines_it_drops() {
+        static COUNTED: AtomicU64 = AtomicU64::new(0);
+        let (lines, _waiting) = sync_channel::<Item>(1);
+        let writer = Writer { lines, dropped: &COUNTED };
+        send(&writer, Item::Line("fills the queue".to_owned()));
+        send(&writer, Item::CallTaken);
+        assert_eq!(COUNTED.load(Ordering::Relaxed), 0, "no line was dropped");
+        send(&writer, Item::Line("dropped".to_owned()));
+        assert_eq!(COUNTED.load(Ordering::Relaxed), 1);
     }
 
     #[test]

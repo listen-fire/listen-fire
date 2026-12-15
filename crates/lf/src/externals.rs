@@ -1397,7 +1397,8 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     };
     let module = Rc::new(loaded.map_err(|error| format!("external \"{name}\": {error}"))?);
     let module_name = external.package().unwrap_or(name);
-    crate::capabilities::compare(crate::capabilities::Comparing { module: module_name, declared: &capabilities, imported: module.capabilities() }).map_err(|why| format!("external \"{name}\": {why}"))?;
+    // The comparison `check` makes of the same lock, so a run loads only what `check` passes.
+    crate::role_contract::compiled_agrees(crate::role_contract::Declaring { written: module_name, role: None, declared: &capabilities }, &module).map_err(|refusal| format!("external \"{name}\": {refusal}"))?;
     LOADED.with_borrow_mut(|loaded| loaded.insert(key, module.clone()));
     Ok(Reach::Component(module))
 }
@@ -2399,6 +2400,36 @@ pub(crate) mod tests {
                 Ok(_) => panic!("expected a component"),
                 Err(refusal) => panic!("the checked bytes did not load: {refusal}"),
             }
+            std::fs::remove_dir_all(&root).ok();
+            std::fs::remove_dir_all(&cache).ok();
+        }
+
+        /// E15 finding 7: an adapter whose lock declares `capabilities: ["models"]` is refused as a run loads
+        /// it, as `check` refuses it: by the one comparison both make.
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn an_installed_adapter_that_declares_models_is_refused_as_it_is_loaded_as_check_refuses_it() {
+            let root = temp_root();
+            let project = test_project(&root);
+            let mut locked = lock_airtable(&root, EMPTY_COMPONENT);
+            locked.manifest["capabilities"] = serde_json::json!(["models"]);
+            let mut lock = Lock::default();
+            lock.modules.insert(AIRTABLE.into(), locked.clone());
+            lock.write(&root).unwrap();
+            place_airtable(&root, Placed { locked: &locked, wasm: EMPTY_COMPONENT });
+            let found = scan_externals(&project).unwrap();
+            let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
+            let checked = crate::role_contract::component_agrees(&ready.checked.bytes, crate::role_contract::Declaring { written: "@lf/airtable", role: None, declared: &ready.capabilities }).unwrap_err();
+            let declared = DeclaredComponent::installed(ready);
+            let credentials = Vec::new();
+            let cache = temp_root();
+            let config = ComponentConfig { project_root: &root, base_url_override: None, credentials: &credentials, call_deadline: std::time::Duration::from_secs(1), cache_dir: Some(cache.clone()) };
+            let refused = match load_component(Declaring { external: &found[0], declared, config }) {
+                Ok(_) => panic!("an adapter that declares models was loaded"),
+                Err(refusal) => refusal,
+            };
+            assert_eq!(refused, format!("external \"airtable\": {checked}"));
+            assert!(refused.ends_with("(MODULE_CAPABILITY_NOT_LENT)"), "{refused}");
             std::fs::remove_dir_all(&root).ok();
             std::fs::remove_dir_all(&cache).ok();
         }
