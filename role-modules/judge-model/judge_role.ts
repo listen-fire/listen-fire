@@ -1,14 +1,15 @@
 // judge=@lf/model's answer to the judge role: the identity judge's rules and
 // prompts (judge.ts, prompts/), with its one model call asked of the host's
 // models role, so it runs on whatever fills that role and holds no key of its
-// own. What each asked call cost is the answer's `cost`, charged to the run
-// that asked. The judge is given no Jev client: the generative judge decides.
+// own. The host charges what each asked call cost to the run that asked, so
+// the answer's `cost` is empty. The judge is given no Jev client: the
+// generative judge decides.
 
 import { z } from 'zod';
 
 import { JUDGE_METHODS, JudgeArbitrateRequest, type JudgeArbitrateAnswerShape, type WireSlotManifestShape } from 'engine-contracts/slots';
-import { WireExternalRecordRef, type WireCostLineShape } from 'engine-contracts';
-import type { ModuleModels, ModuleSpend } from '@listen-fire/module-kit/define';
+import { WireExternalRecordRef } from 'engine-contracts';
+import type { ModuleModels } from '@listen-fire/module-kit/define';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
 import { createIdentityJudge } from './judge';
@@ -20,7 +21,7 @@ export const MANIFEST: WireSlotManifestShape = { protocolVersion: 2, name: '@lf/
 const Candidate = WireExternalRecordRef.extend({ adapterType: z.string().default('') });
 
 /** The judge's answer, its model calls asked of `models`. */
-export function judgeAnswer(models: (spend: ModuleSpend) => ModuleModels): SlotAnswer {
+export function judgeAnswer(models: ModuleModels): SlotAnswer {
   return async (method, params) => {
     if (method !== 'judge.arbitrate') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
     const request = JudgeArbitrateRequest.safeParse(params);
@@ -29,11 +30,10 @@ export function judgeAnswer(models: (spend: ModuleSpend) => ModuleModels): SlotA
       const issues = [...(request.error?.issues ?? []), ...(candidates.error?.issues ?? [])];
       throw new SlotRefusal('bad_request', `judge.arbitrate: ${issues.map((issue) => `${issue.path.join('.') || 'request'}: ${issue.message}`).join('; ')}`);
     }
-    const cost: WireCostLineShape[] = [];
     let judgeUnavailable: string | undefined;
     const judge = createIdentityJudge({
       askModel: async ({ label, model, system, user, validator }) =>
-        models({ charge: (line) => void cost.push(line) }).chatStructured({
+        models.chatStructured({
           label,
           model,
           system,
@@ -50,7 +50,7 @@ export function judgeAnswer(models: (spend: ModuleSpend) => ModuleModels): SlotA
         judgeUnavailable = message;
       },
     });
-    const answer: JudgeArbitrateAnswerShape = { index, cost, ...(judgeUnavailable !== undefined ? { judgeUnavailable } : {}) };
+    const answer: JudgeArbitrateAnswerShape = { index, cost: [], ...(judgeUnavailable !== undefined ? { judgeUnavailable } : {}) };
     return answer;
   };
 }

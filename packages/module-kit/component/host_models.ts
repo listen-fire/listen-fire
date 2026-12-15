@@ -8,11 +8,15 @@
 
 import { call } from 'lf:module/host-models@0.1.0';
 
-import type { ModuleModels, ModuleSpend } from '../define';
+import type { ModuleModels } from '../define';
 import { modelsAsking } from '../host_models';
 
-/** The host's models role, each answer's cost charged to `spend`: report it on the module's own answer's `cost`. */
-export const componentModels: (spend: ModuleSpend) => ModuleModels = modelsAsking(async (request) => {
+// The host charges what each asked call cost to the run whose judgment asked it, so the module reports
+// none of it: a cost line the module put on its own answer would be counted a second time.
+const chargedByTheHost = { charge: () => {} };
+
+/** The host's models role. What each call cost is charged by the host; the module reports none of it. */
+export const componentModels: ModuleModels = modelsAsking(async (request) => {
   let answer: string;
   try {
     answer = await call(JSON.stringify(request));
@@ -21,4 +25,4 @@ export const componentModels: (spend: ModuleSpend) => ModuleModels = modelsAskin
     throw refused instanceof Error ? refused : new Error(String(refused));
   }
   return JSON.parse(answer);
-});
+})(chargedByTheHost);

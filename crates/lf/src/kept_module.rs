@@ -827,6 +827,11 @@ data: {"type":"message_stop"}"#,
     /// The kit's fixture judge that asks the models role (packages/module-kit/__test__/fixtures/models-echo,
     /// `node build.mjs asking`), kept and lent `asking`.
     fn asking_judge(asking_models: AskingModels) -> SlotClient {
+        asking_judge_set(asking_models, &[])
+    }
+
+    /// The fixture judge under `settings` (its `mode` says how it judges).
+    fn asking_judge_set(asking_models: AskingModels, settings: &[(&str, &str)]) -> SlotClient {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/__test__/fixtures/models-echo/asker.wasm");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node packages/module-kit/__test__/fixtures/models-echo/build.mjs asking): {e}", path.display()));
         let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
@@ -841,7 +846,13 @@ data: {"type":"message_stop"}"#,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("judge=@acme/asker").unwrap();
-        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &BTreeMap::new(), lends: Lends::Nothing }).unwrap()
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &fields(settings), lends: Lends::Nothing }).unwrap()
+    }
+
+    /// `probe.ask` with `params`, in a judgment of its own made for no run, as `--contract-judge-slot` makes one.
+    async fn asked_in_a_judgment(served: &crate::llm_calls::ServedDoor, judge: &SlotClient, params: crate::json::Obj) -> (String, crate::llm_calls::Asked) {
+        let (answered, asked) = crate::llm_calls::judgment(&served.judgments, crate::llm_calls::Opening::default(), judge.call_async_coded("probe.ask", params)).await;
+        (answered.unwrap().to_json(), asked)
     }
 
     /// The key the models role is given in these tests; never real.
@@ -921,35 +932,166 @@ data: {"type":"message_stop"}"#.to_owned(),
     }
 
     /// A judge's model call goes through the host's models role (models=@lf/anthropic before a fake
-    /// Messages API on loopback): made on the thread that serves the door, its cost reported once on the
-    /// judge's own answer. A vendor's 401 that quotes the key, whole and masked, reaches the judge as the
-    /// module words it, with nothing of the key; so does a call the module cannot send to its base address.
+    /// Messages API on loopback): made on the thread that serves the door, its cost charged once by the
+    /// host to the judgment that asked, and none reported by the judge. A vendor's 401 that quotes the key,
+    /// whole and masked, reaches the judge as the module words it, with nothing of the key; so does a call
+    /// the module cannot send to its base address.
     #[test]
-    fn a_judge_asks_the_models_role_through_the_host_and_reports_its_cost_once_without_the_models_key() {
+    fn a_judge_asks_the_models_role_through_the_host_which_charges_its_cost_once_without_the_models_key() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let leaked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {MODELS_KEY} ({}...{})"}}}}"#, &MODELS_KEY[..8], &MODELS_KEY[MODELS_KEY.len() - 6..]);
             let (url, seen) = scripted_messages_api(vec![Reply::Text("the same company"), Reply::Status(401, leaked)]);
-            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT))));
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge(AskingModels::To(served.door.clone()));
             let thread = std::thread::current().id();
-            let answered = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
+            let (answered, asked) = asked_in_a_judgment(&served, &judge, crate::json::Obj::new()).await;
             assert_eq!(std::thread::current().id(), thread);
+            assert_eq!(answered, r#"{"answers":[{"text":"the same company"}],"cost":[]}"#);
             // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
-            assert_eq!(answered, r#"{"answers":[{"text":"the same company"}],"cost":[{"microdollars":7000,"label":"model:claude-sonnet-5"}]}"#);
+            assert_eq!(asked.lines, [("model:claude-sonnet-5".to_owned(), 7000)]);
             assert_eq!(seen.lock().unwrap().len(), 1);
-            let refused = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
+            let (refused, _) = asked_in_a_judgment(&served, &judge, crate::json::Obj::new()).await;
             eprintln!("refused by the vendor: {refused}");
             assert!(refused.contains(r#""refused":"#), "{refused}");
-            let too_large = judge.call_async("probe.ask", crate::obj! { "size" => crate::json::Js::Num((4 * 1024 * 1024).into()) }).await.unwrap().to_json();
+            let (too_large, _) = asked_in_a_judgment(&served, &judge, crate::obj! { "size" => crate::json::Js::Num((4 * 1024 * 1024).into()) }).await;
             assert!(too_large.contains("a model request is at most 4194304 bytes"), "{}", &too_large[..too_large.len().min(300)]);
-            let unreachable = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(serving(models_role("http://127.0.0.1:1"), crate::llm_calls::ASKED_CALLS_IN_FLIGHT))));
-            let unsent = unreachable.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
+            let unreachable = crate::llm_calls::serve_module_asks(serving(models_role("http://127.0.0.1:1"), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let (unsent, _) = asked_in_a_judgment(&unreachable, &asking_judge(AskingModels::To(unreachable.door.clone())), crate::json::Obj::new()).await;
             eprintln!("not sent: {unsent}");
             assert!(unsent.contains(r#""refused":"#) && !unsent.contains("127.0.0.1"), "the base address reached the judge: {unsent}");
             for got in [&answered, &refused, &too_large, &unsent] {
                 let shown = &got[..got.len().min(300)];
                 assert!((0..=MODELS_KEY.len() - 6).all(|at| !got.contains(&MODELS_KEY[at..at + 6])), "a part of the models role's key reached the judge: {shown}");
             }
+        });
+    }
+
+    /// An ask sent while no judgment is in flight belongs to no run: it is not made.
+    #[test]
+    fn an_ask_outside_any_judgment_is_not_made() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let (url, seen) = scripted_messages_api(vec![Reply::Text("never sent")]);
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge(AskingModels::To(served.door.clone()));
+            let answered = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
+            assert_eq!(answered, format!(r#"{{"answers":[{{"refused":"{}"}}],"cost":[]}}"#, crate::llm_calls::ASKED_BETWEEN_JUDGMENTS));
+            assert_eq!(seen.lock().unwrap().len(), 0);
+        });
+    }
+
+    /// The attack's probe (E11 finding 1): a judge that asks one call after another and reports no cost.
+    /// The host checks the run's budget before each asked call, as before an extraction's: under a budget
+    /// that three calls exceed, the third is the last made, the judgment answers the budget's refusal with
+    /// the three calls' cost, and the run ends as a run over its cap ends.
+    #[test]
+    fn a_judge_that_asks_in_a_loop_is_stopped_at_the_runs_budget_and_its_calls_are_charged() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let (url, seen) = scripted_messages_api((0..10).map(|_| Reply::Text("again")).collect());
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "loop")]);
+            let late = std::rc::Rc::new(crate::llm_calls::LateCharges::default());
+            let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: Some(20_000.0), late: Some(late.clone()) };
+            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            assert_eq!(
+                answer,
+                format!(r#"{{"error":{{"kind":"budget","message":"{}"}},"cost":[{{"source":"model:claude-sonnet-5","microdollars":21000}}]}}"#, crate::llm_calls::BUDGET_SPENT)
+            );
+            assert_eq!(seen.lock().unwrap().len(), 3, "the fourth ask was refused before it was sent");
+            assert_eq!(late.close(), 0, "every call was charged on the judgment's answer, once");
+        });
+    }
+
+    /// The models module sees the run the host names, never one the judge wrote (E11 finding 4).
+    #[cfg(feature = "serve")]
+    #[test]
+    fn the_run_a_judges_ask_is_made_for_is_the_hosts_not_the_one_the_judge_wrote() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let answered = crate::json::Js::parse(br#"{"text":"hi","cost":[{"label":"acme/small","microdollars":10}],"usage":{"inputTokens":12,"outputTokens":7}}"#).unwrap();
+            let (models, _, seen) = crate::llm_calls::tests::models_module_seeing(answered, None).await;
+            let models = Arc::new(models);
+            let served = crate::llm_calls::serve_module_asks(serving(models, crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "other-run")]);
+            let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
+            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            assert_eq!(answer, r#"{"index":null,"cost":[{"source":"acme/small","microdollars":10}]}"#);
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].get("runId").and_then(crate::json::Js::as_str), Some("run-1"), "{}", seen[0].to_json());
+        });
+    }
+
+    /// A judge that fires four asks and answers at once (E11 finding 5): its answer is taken only once the
+    /// four have ended, and carries their cost.
+    #[test]
+    fn a_judge_that_fires_four_asks_and_answers_at_once_is_answered_after_them_with_their_cost() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(400));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "fire-and-return")]);
+            let started = Instant::now();
+            let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
+            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            let took = started.elapsed();
+            // 3 tokens in and 2 out of claude-sonnet-5: 3 * 2 + 2 * 10 each.
+            assert_eq!(answer, r#"{"index":null,"cost":[{"source":"model:claude-sonnet-5","microdollars":104}]}"#);
+            assert_eq!(asked.load(SeqCst), 4);
+            assert!(took >= Duration::from_millis(400), "the answer waited for the asks: {took:?}");
+        });
+    }
+
+    /// Two runs judging at once (E11 finding 6): the second judgment waits for the first, and each makes
+    /// its four asks, none refused.
+    #[test]
+    fn two_judgments_at_once_take_their_turns_and_neither_is_refused() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, asked, most) = gauged_messages_api(|_| Duration::from_millis(300));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "four")]);
+            let question = two_candidates();
+            let judging = |run: &'static str| crate::remote_slots::Judging { question: &question, run_id: Some(run), budget: None, late: None };
+            let (first, second) = tokio::join!(
+                crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging("run-1")),
+                crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging("run-2")),
+            );
+            for answer in [first, second] {
+                assert_eq!(answer.to_json(), r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":104}]}"#);
+            }
+            assert_eq!(asked.load(SeqCst), 8);
+            assert_eq!(most.load(SeqCst), 4, "one judgment's four at a time");
+        });
+    }
+
+    /// A judge's own cost on its answer is checked as a models module's is (E11 finding 11): a negative,
+    /// non finite or malformed one declines the judgment; the asked calls are charged all the same.
+    #[test]
+    fn a_judges_own_malformed_cost_declines_its_judgment_and_its_asked_calls_are_still_charged() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let (url, _, _) = gauged_messages_api(|_| Duration::ZERO);
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            for (cost, why) in [
+                (r#"[{"microdollars":-900000000,"label":"model:e11"}]"#, "a malformed cost: a line of negative microdollars"),
+                (r#"[{"microdollars":1e30,"label":"model:e11"}]"#, "a malformed cost: a line of more microdollars than a cost holds"),
+                (r#"[{"microdollars":"5","label":"model:e11"}]"#, "a malformed cost: a line whose microdollars are not a number"),
+                (r#"{"microdollars":5}"#, "a malformed cost: not a list of { microdollars, label } lines"),
+            ] {
+                let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "report"), ("cost", cost)]);
+                let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
+                let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+                assert_eq!(answer, format!(r#"{{"index":null,"judgeUnavailable":"the judge module judge=@acme/asker: judge.arbitrate answered {why}","cost":[{{"source":"model:claude-sonnet-5","microdollars":26}}]}}"#), "{cost}");
+            }
+            let judge = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "report"), ("cost", r#"[{"microdollars":5,"label":"judge:own"}]"#)]);
+            let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
+            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+            assert_eq!(answer, r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":26},{"source":"judge:own","microdollars":5}]}"#, "a well formed cost of its own is its extra cost");
         });
     }
 
@@ -1053,16 +1195,18 @@ data: {"type":"message_stop"}"#.to_owned(),
     }
 
     /// The installed judge asks the models role (models=@lf/anthropic, before a fake Messages API on
-    /// loopback) once, picks a candidate, and answers that call's cost once, in the lines a run is charged.
+    /// loopback) once, picks a candidate, and the host answers that call's cost once, in the lines a run is
+    /// charged.
     #[test]
     fn the_installed_judge_asks_the_models_role_once_and_answers_its_pick_with_that_calls_cost_once() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let verdict = r#"{"match_index":1,"confidence":0.9,"reasoning":"the same domain"}"#;
             let (url, seen) = scripted_messages_api(vec![Reply::Text(verdict)]);
-            let door = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
-            let judge = judge_model(AskingModels::To(door), crate::role_contract::JUDGE.host_waits());
-            let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let judge = judge_model(AskingModels::To(served.door.clone()), crate::role_contract::JUDGE.host_waits());
+            let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some("run-1"), budget: None, late: None };
+            let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
             // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
             assert_eq!(answer, r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":7000}]}"#);
             let seen = seen.lock().unwrap();
@@ -1072,63 +1216,70 @@ data: {"type":"message_stop"}"#.to_owned(),
         });
     }
 
-    /// What a run records when the judge's deadline ends before its model call is answered: the judge
-    /// declined, saying the module did not answer in time, and nothing was charged. The model call is
-    /// still waited for on the door's side; its answer reaches nobody.
+    /// When the host's wait on the judge ends first: the run records that the judge declined, saying it did
+    /// not answer in time. The model call it asked for runs to its end and is charged to the run while the
+    /// run's segment is still running; once that has ended, it leaves the warning line with its cost.
     #[test]
-    fn a_judge_whose_deadline_ends_first_is_recorded_as_declined_with_no_cost() {
+    fn a_judge_whose_deadline_ends_first_is_declined_and_its_call_is_charged_to_the_run_if_still_open() {
+        use std::cell::RefCell;
+        let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(700));
+        let warned: Rc<RefCell<Vec<String>>> = Rc::default();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
-            let (door, mut asks) = module_component::ModelsDoor::open();
-            let judge = judge_model(AskingModels::To(door), Duration::from_millis(300));
-            let held = tokio::task::spawn_local(async move { asks.recv().await });
-            let warned = std::cell::RefCell::new(Vec::new());
-            let warn = |line: String| warned.borrow_mut().push(line);
-            let arbitrating = crate::remote_slots::Arbitrating { client: &judge, question: &two_candidates(), warn: &warn };
-            let answer = crate::remote_slots::arbitrate_warning(arbitrating).await.to_json();
-            assert_eq!(answer, r#"{"index":null,"judgeUnavailable":"the judge module judge=@lf/model: judge.arbitrate: did not answer within 300ms","cost":[]}"#);
-            let asked = held.await.unwrap().expect("the judge asked before its deadline");
-            assert!(!asked.answer.is_closed(), "the judge's instance still waits for the model call");
-            assert_eq!(
-                warned.into_inner(),
-                ["listen-fire: warning: the judge module judge=@lf/model did not answer within 300ms; a model call it asked for may still be running, and its cost will reach no run"],
-                "the line is printed once, when the host's wait ends"
-            );
+            let seen = warned.clone();
+            let serving = crate::llm_calls::Serving { warn: Rc::new(move |line| seen.borrow_mut().push(line)), ..serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT) };
+            let served = crate::llm_calls::serve_module_asks(serving);
+            let judge = asking_judge(AskingModels::To(served.door.clone())).answering_within(Duration::from_millis(300));
+            for (run, still_open) in [("run-open", true), ("run-ended", false)] {
+                let late = Rc::new(crate::llm_calls::LateCharges::default());
+                let judging = crate::remote_slots::Judging { question: &two_candidates(), run_id: Some(run), budget: None, late: Some(late.clone()) };
+                let answer = crate::remote_slots::judged_by_kept(&judge, &served.judgments, judging).await.to_json();
+                assert_eq!(answer, r#"{"index":null,"judgeUnavailable":"the judge module judge=@acme/asker: judge.arbitrate: did not answer within 300ms","cost":[]}"#);
+                if !still_open {
+                    late.close();
+                }
+                tokio::time::sleep(Duration::from_millis(1_000)).await;
+                assert_eq!(late.close(), if still_open { 26 } else { 0 }, "{run}");
+            }
         });
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let warned = warned.borrow();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].ends_with(r#"ended after listen-fire stopped waiting for the judgment that asked it; its cost reached no run: [{"microdollars":26,"label":"model:claude-sonnet-5"}]"#), "{}", warned[0]);
     }
 
     /// Asked calls are bounded on the host's side, whichever instances asked them: three asks with a
-    /// bound of 2, their asker gone before any is answered, and the vendor never holds more than 2. The
-    /// third, still waiting for a place when its asker went, is never made.
+    /// bound of 2, their judgment gone before any is answered, and the vendor never holds more than 2. The
+    /// third, still waiting for a place when its judgment went, is never made.
     #[test]
     fn asked_calls_are_bounded_on_the_hosts_side_and_an_ask_over_the_bound_waits_for_a_place() {
         use std::sync::atomic::Ordering::SeqCst;
         let (url, asked, most) = gauged_messages_api(|_| Duration::from_millis(400));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
-            let door = crate::llm_calls::serve_module_asks(serving(models_role(&url), 2));
-            let judge = Rc::new(asking_judge(AskingModels::To(door)));
-            let asking = judge.clone();
-            let asked_three = tokio::task::spawn_local(async move { asking.call_async("probe.ask", crate::obj! { "times" => crate::json::Js::Num(3.into()) }).await });
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), 2));
+            let judge = Rc::new(asking_judge(AskingModels::To(served.door.clone())));
+            let asking = (judge.clone(), served.clone());
+            let asked_three = tokio::task::spawn_local(async move { asked_in_a_judgment(&asking.1, &asking.0, crate::obj! { "times" => crate::json::Js::Num(3.into()) }).await });
             let until = std::time::Instant::now() + Duration::from_secs(10);
             while asked.load(SeqCst) < 2 && std::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            // The asker goes: its call is dropped and its module with it, so no instance waits for the three.
+            // The judgment goes: its call is dropped, as a cancelled run drops it.
             asked_three.abort();
             let _ = asked_three.await;
             drop(judge);
             // Long enough for the first two to end and the third to be made, were it made.
             tokio::time::sleep(Duration::from_millis(1_200)).await;
         });
-        assert_eq!(asked.load(SeqCst), 2, "the third ask's asker was gone when it got a place, so it was not made");
+        assert_eq!(asked.load(SeqCst), 2, "the third ask's judgment was gone when it got a place, so it was not made");
         assert_eq!(most.load(SeqCst), 2, "never more than the bound at once");
     }
 
-    /// A call made for an asker that is gone before the answer comes leaves one warning line, which names
-    /// the model and the cost and nothing else.
+    /// A call that ends after its judgment went, made for no run that can be charged, leaves one warning
+    /// line, which names the model and the cost and nothing else.
     #[test]
-    fn an_answer_that_finds_its_asker_gone_leaves_the_warning_line() {
+    fn a_call_that_ends_after_its_judgment_went_leaves_the_warning_line() {
         use std::cell::RefCell;
         use std::sync::atomic::Ordering::SeqCst;
         let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(400));
@@ -1137,9 +1288,10 @@ data: {"type":"message_stop"}"#.to_owned(),
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let seen = warned.clone();
             let serving = crate::llm_calls::Serving { warn: Rc::new(move |line| seen.borrow_mut().push(line)), ..serving(models_role(&url), 2) };
-            let judge = Rc::new(asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(serving))));
-            let asking = judge.clone();
-            let asked_once = tokio::task::spawn_local(async move { asking.call_async("probe.ask", crate::json::Obj::new()).await });
+            let served = crate::llm_calls::serve_module_asks(serving);
+            let judge = Rc::new(asking_judge(AskingModels::To(served.door.clone())));
+            let asking = (judge.clone(), served.clone());
+            let asked_once = tokio::task::spawn_local(async move { asked_in_a_judgment(&asking.1, &asking.0, crate::json::Obj::new()).await });
             let until = std::time::Instant::now() + Duration::from_secs(10);
             while asked.load(SeqCst) < 1 && std::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1151,7 +1303,7 @@ data: {"type":"message_stop"}"#.to_owned(),
         });
         let warned = warned.borrow();
         assert_eq!(warned.len(), 1, "{warned:?}");
-        assert!(warned[0].starts_with("listen-fire: warning: a model call an installed module asked for (\"") && warned[0].contains("ended after the module stopped waiting for it"), "{}", warned[0]);
+        assert!(warned[0].starts_with("listen-fire: warning: a model call an installed module asked for (\"") && warned[0].contains("ended after listen-fire stopped waiting for the judgment that asked it"), "{}", warned[0]);
     }
 
     /// The recorded replay (role-modules/judge-model/__fixtures__/replay.json) through the built
@@ -1176,7 +1328,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             let (door, mut asks) = module_component::ModelsDoor::open();
             let (answering, seeing) = (script.clone(), sent.clone());
             tokio::task::spawn_local(async move {
-                while let Some(module_component::ModelAsk { request, answer }) = asks.recv().await {
+                while let Some(module_component::ModelAsk { request, answer, .. }) = asks.recv().await {
                     seeing.borrow_mut().push(serde_json::from_str(&request).unwrap());
                     let step = answering.borrow_mut().pop_front().unwrap_or(json!({ "throws": "replay script exhausted" }));
                     let _ = answer.send(match (step.get("returns"), step.get("throws").and_then(Value::as_str)) {

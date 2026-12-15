@@ -299,19 +299,108 @@ pub fn cost_lines(cost: Option<&Js>) -> Vec<(String, i64)> {
 
 // ── The judge slot ──────────────────────────────────────────────────────────
 
+/// One question for the judge, and the run it is asked for.
+pub struct Judging<'a> {
+    /// The engine's question as it asked it (its `asserted`, `candidates`, `recordType`,
+    /// `constraints`, `languageVersion`).
+    pub question: &'a Js,
+    /// The run, which the judge's model calls are made for and charged to.
+    pub run_id: Option<&'a str>,
+    /// What the run may still spend, in microdollars; None: no cap.
+    pub budget: Option<f64>,
+    /// Where a model call the judge asked that ends after its answer is charged, while the run's segment runs.
+    pub late: Option<std::rc::Rc<crate::llm_calls::LateCharges>>,
+}
+
 /// The judge's answer to one question: the judge module's when one is
 /// installed, else listen-fire's built-in judge (judge=@builtin/none, crate::core)
 /// declines and says why, the answer a hosted run gives when its judge call
-/// fails. Neither needs a model client of listen-fire's own.
-pub async fn judged(question: &Js) -> Js {
-    match judge() {
-        Some(judge) => arbitrate(&judge, question).await,
-        None => Js::from(obj! {
-            "index" => Js::Null,
-            "judgeUnavailable" => Js::str("listen-fire's judge (judge=@builtin/none) declines every question yet: an ambiguous match creates a new record"),
-            "cost" => Js::Arr(Vec::new()),
-        }),
+/// fails. Neither needs a model client of listen-fire's own. An installed judge
+/// whose model calls this thread serves is asked in a judgment of its own
+/// (crate::llm_calls::judgment): its calls are charged to the run here.
+pub async fn judged(judging: Judging<'_>) -> Js {
+    let Some(judge) = judge() else {
+        return declined("listen-fire's judge (judge=@builtin/none) declines every question yet: an ambiguous match creates a new record".to_owned(), Vec::new());
+    };
+    #[cfg(feature = "wasm")]
+    if judge.is_kept()
+        && let Some(judgments) = crate::llm_calls::module_judgments()
+    {
+        return judged_by_kept(&judge, &judgments, judging).await;
     }
+    arbitrate(&judge, judging.question).await
+}
+
+/// An answer that picks nothing, and why, with what was spent finding that out.
+fn declined(why: String, cost: Vec<Js>) -> Js {
+    Js::from(obj! { "index" => Js::Null, "judgeUnavailable" => Js::str(why), "cost" => Js::Arr(cost) })
+}
+
+/// Cost lines as the engine reads them: `{ source, microdollars }`.
+fn engine_cost(lines: &[(String, i64)]) -> Vec<Js> {
+    lines.iter().map(|(label, micro)| Js::from(obj! { "source" => Js::str(label), "microdollars" => Js::Num((*micro).into()) })).collect()
+}
+
+/// One `judge.arbitrate` of a kept judge, in a judgment of its own: the asked calls' cost lines, which
+/// the host charged as each ended, then the judge's own, checked as a models module's are. A run whose
+/// budget refused one of its asks is answered the budget's refusal, as an extraction's refused call is,
+/// so it ends as any run over its cap ends.
+#[cfg(feature = "wasm")]
+pub(crate) async fn judged_by_kept(client: &SlotClient, judgments: &crate::llm_calls::Judgments, judging: Judging<'_>) -> Js {
+    let Judging { question, run_id, budget, late } = judging;
+    let opening = crate::llm_calls::Opening { run_id: run_id.map(str::to_owned), budget, late };
+    let (answered, asked) = crate::llm_calls::judgment(judgments, opening, client.call_async_coded("judge.arbitrate", arbitrate_params(question))).await;
+    let cost = engine_cost(&asked.lines);
+    if asked.over_budget {
+        return Js::from(obj! {
+            "error" => Js::from(obj! { "kind" => Js::str("budget"), "message" => Js::str(crate::llm_calls::BUDGET_SPENT) }),
+            "cost" => Js::Arr(cost),
+        });
+    }
+    match answered {
+        Ok(answer) => judge_answer(client, &answer, cost),
+        Err(error) => declined(client.text("judge.arbitrate", error), cost),
+    }
+}
+
+/// What the judge is asked of the engine's question.
+fn arbitrate_params(question: &Js) -> Obj {
+    let mut params = Obj::new();
+    for key in ["asserted", "candidates", "recordType", "constraints", "languageVersion"] {
+        if let Some(value) = question.get(key) {
+            params.insert(key.into(), value.clone());
+        }
+    }
+    params
+}
+
+/// The most microdollars one cost line may hold: what the run's spend, a whole number, can.
+const COST_LINE_MOST: f64 = i64::MAX as f64;
+
+/// `[{ microdollars, label }]`, every line read or the whole refused: a line with no label, or whose
+/// microdollars are not a number, are negative, or are more than a cost holds, is malformed. None
+/// reported is no cost.
+pub fn checked_cost_lines(cost: Option<&Js>) -> Result<Vec<(String, i64)>, String> {
+    let Some(cost) = cost else { return Ok(Vec::new()) };
+    let lines = cost.as_array().ok_or("a malformed cost: not a list of { microdollars, label } lines")?;
+    lines
+        .iter()
+        .map(|line| {
+            let label = line.get("label").and_then(Js::as_str).ok_or("a malformed cost: a line with no label")?;
+            let microdollars = match line.get("microdollars") {
+                Some(Js::Num(n)) => n.as_f64().ok_or("a malformed cost: a line whose microdollars are not a number")?,
+                _ => return Err("a malformed cost: a line whose microdollars are not a number"),
+            };
+            if !microdollars.is_finite() || microdollars >= COST_LINE_MOST {
+                return Err("a malformed cost: a line of more microdollars than a cost holds");
+            }
+            if microdollars < 0.0 {
+                return Err("a malformed cost: a line of negative microdollars");
+            }
+            Ok((label.to_string(), microdollars.round() as i64))
+        })
+        .collect::<Result<Vec<_>, &str>>()
+        .map_err(str::to_owned)
 }
 
 /// One `judge.arbitrate`: the engine's question as it asked it (its
@@ -330,35 +419,31 @@ pub struct Arbitrating<'a> {
 
 pub async fn arbitrate_warning(arbitrating: Arbitrating<'_>) -> Js {
     let Arbitrating { client, question, warn } = arbitrating;
-    let mut params = Obj::new();
-    for key in ["asserted", "candidates", "recordType", "constraints", "languageVersion"] {
-        if let Some(value) = question.get(key) {
-            params.insert(key.into(), value.clone());
-        }
-    }
-    let declined = |why: String| Js::from(obj! { "index" => Js::Null, "judgeUnavailable" => Js::str(why), "cost" => Js::Arr(Vec::new()) });
-    match client.call_async_coded("judge.arbitrate", params).await.map_err(|error| {
+    match client.call_async_coded("judge.arbitrate", arbitrate_params(question)).await.map_err(|error| {
         if error.code == crate::slot_client::UNANSWERED_CODE {
             warn(judge_wait_ended(client));
         }
         client.text("judge.arbitrate", error)
     }) {
-        Ok(answer) => {
-            // The index goes on as the judge answered it: the engine reads
-            // which candidate it names, or that it names none offered.
-            let mut out = obj! { "index" => answer.get("index").cloned().unwrap_or(Js::Null) };
-            if let Some(why) = answer.get("judgeUnavailable").and_then(Js::as_str) {
-                out.insert("judgeUnavailable".into(), Js::str(why));
-            }
-            let cost = cost_lines(answer.get("cost"))
-                .into_iter()
-                .map(|(label, micro)| Js::from(obj! { "source" => Js::str(label), "microdollars" => Js::Num(micro.into()) }))
-                .collect();
-            out.insert("cost".into(), Js::Arr(cost));
-            Js::from(out)
-        }
-        Err(message) => declined(message),
+        Ok(answer) => judge_answer(client, &answer, Vec::new()),
+        Err(message) => declined(message, Vec::new()),
     }
+}
+
+/// The judge's answer as the engine reads it, after the `asked` cost lines: its index as the judge
+/// answered it (the engine reads which candidate it names, or that it names none offered), why it could
+/// not judge, and its own cost, checked as a models module's is. A malformed cost declines.
+fn judge_answer(client: &SlotClient, answer: &Js, mut asked: Vec<Js>) -> Js {
+    match checked_cost_lines(answer.get("cost")) {
+        Ok(own) => asked.extend(engine_cost(&own)),
+        Err(why) => return declined(format!("{}: judge.arbitrate answered {why}", client.label), asked),
+    }
+    let mut out = obj! { "index" => answer.get("index").cloned().unwrap_or(Js::Null) };
+    if let Some(why) = answer.get("judgeUnavailable").and_then(Js::as_str) {
+        out.insert("judgeUnavailable".into(), Js::str(why));
+    }
+    out.insert("cost".into(), Js::Arr(asked));
+    Js::from(out)
 }
 
 /// The line left when the host stops waiting for a judge: the judge's instance may still wait on a

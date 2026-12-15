@@ -94,10 +94,19 @@ function add(company: <crm-[:Company]->>) {
 listen to crm-[:Company]-> fire add
 `;
 
-/** The example project with judge=@lf/model and `models` (installed modules, in order), the
- *  companies module (apps/cli/src/__test__/judge_module/companies.ts) and the one program `add`. */
-async function judgedProject(models: RoleModule[]): Promise<RoleModuleProject> {
-  const made = await roleModulesProject([...models, roleModule('judge-model')]);
+/** The kit's fixture judge that asks the models role (packages/module-kit/__test__/fixtures/models-echo,
+ *  `node build.mjs asking`, built before the tests and never by them), judging as its setting `mode` says. */
+function askingJudge(mode: string): RoleModule {
+  const wasm = join(MODULE_KIT, '__test__/fixtures/models-echo/asker.wasm');
+  assert.ok(existsSync(wasm), `${wasm} is not built: run node packages/module-kit/__test__/fixtures/models-echo/build.mjs asking`);
+  const manifest = { name: '@acme/asker', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], role: 'judge', capabilities: ['models'] };
+  return { wasm, written: 'judge=@acme/asker', manifest, settings: { mode } };
+}
+
+/** The example project with `judge` (judge=@lf/model unless given) and `models` (installed modules, in
+ *  order), the companies module (apps/cli/src/__test__/judge_module/companies.ts) and the one program `add`. */
+async function judgedProject(models: RoleModule[], judge: RoleModule = roleModule('judge-model')): Promise<RoleModuleProject> {
+  const made = await roleModulesProject([...models, judge]);
   opened.push(made);
   const { dir } = made;
   rmSync(join(dir, 'movements'), { recursive: true });
@@ -214,3 +223,27 @@ for (const conformance of [...commonSlotCases('judge', JUDGE_METHODS), ...judgeS
   });
 }
 
+
+// The attack's probe (E11 finding 1) through `run --event`: a judge that asks the models role one call
+// after another and reports no cost of its own. Under a cap that three calls exceed, listen-fire checks
+// the run's budget before each asked call and charges each to the run: the calls stop at the cap, the
+// run's cost is what they spent, and the run ends as a run over its cap ends.
+test('a judge that asks in a loop is stopped at the run cost cap, and the run is charged what its calls spent', async () => {
+  const fake = await fakeMessagesApi();
+  const at = await judgedProject([roleModule('models-anthropic', { api_key: KEY, base_url_override: fake.url })], askingJudge('loop'));
+  // Three calls of 7,000 microdollars exceed $0.02.
+  writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\nmaxRunCostUsd: 0.02\n`);
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(fake.received.length, 3, `the fourth ask was refused before it was sent\n${run.out}`);
+  assert.match(run.out, /Run cost cap reached: this run has spent \$0\.02 on model calls and paid services, and lf\.yaml's maxRunCostUsd is \$0\.02/);
+  const db = new DatabaseSync(join(at.dir, '.lf', 'state.db'));
+  try {
+    const runs = z.array(z.object({ status: z.string(), spent: z.number() })).parse(db.prepare('select status, spent_microdollars as spent from run').all());
+    console.log(`the run: ${JSON.stringify(runs)}`);
+    assert.deepEqual(runs, [{ status: 'failed', spent: 3 * ONE_JUDGE_CALL }]);
+  } finally {
+    db.close();
+  }
+  assert.deepEqual(writes(at.dir), [], 'the write the judgment was for was not made');
+  assert.ok(!run.out.includes(KEY), 'the key is in no output');
+});

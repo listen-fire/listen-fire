@@ -60,7 +60,7 @@ mod host_models;
 mod net;
 mod state;
 
-pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelsDoor};
+pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelAsks, ModelsDoor, SentAsks};
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
     WRITE_BYTES, Within, shown,

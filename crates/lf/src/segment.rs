@@ -346,6 +346,9 @@ pub struct SegmentHost<'s> {
     /// What the segment's priced calls spent, by cost source: the engine
     /// reports the same lines from its own ledger, and they must agree.
     spent: RefCell<BTreeMap<String, f64>>,
+    /// What the model calls a judge asked cost when they ended after its answer (crate::llm_calls):
+    /// the run's too, added at the segment's end, outside the engine's ledger.
+    late: std::rc::Rc<crate::llm_calls::LateCharges>,
     /// The address each wait this segment parked on is parked at.
     parked_waits: RefCell<HashMap<String, String>>,
     /// A pure plugin's answer this segment asked could not be got: the
@@ -421,6 +424,7 @@ impl<'s> SegmentHost<'s> {
             lock_tokens: RefCell::new(HashMap::new()),
             next_lock: Cell::new(0),
             spent: RefCell::new(BTreeMap::new()),
+            late: std::rc::Rc::default(),
             parked_waits: RefCell::new(HashMap::new()),
             host_unreachable: Cell::new(false),
             resumed_leaf: input.resumed_leaf,
@@ -600,7 +604,7 @@ pub async fn run_segment(host: &SegmentHost<'_>, input: SegmentInput<'_>) -> Res
     let wall_clock = segment_wall_clock().map_err(|message| Ended::Failed(message.into()))?;
     let done = drive(host, &text, wall_clock).await;
     // What it spent is the run's whatever the segment came to: the money is gone.
-    let spent: f64 = host.spent.borrow().values().sum();
+    let spent: f64 = host.spent.borrow().values().sum::<f64>() + host.late.close() as f64;
     if spent > 0.0 {
         host.store.add_run_spend(&host.run_id, spent).map_err(|e| Ended::Failed(e.to_string().into()))?;
     }
@@ -1513,7 +1517,13 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
         // build serves it too.
         "llm.arbitrateEntities" => {
             let question = judge_question(&mut host.wire.borrow_mut(), args)?;
-            let answer = crate::remote_slots::judged(&js_of_json(&question)).await;
+            let budget = match args.get("budget").and_then(|b| b.get("remainingMicrodollars")) {
+                None | Some(Json::Null) => None,
+                Some(n) => Some(n.as_f64().ok_or_else(|| Fault(format!("{label} budget is {{remainingMicrodollars: number | null}}")))?),
+            };
+            let question = js_of_json(&question);
+            let judging = crate::remote_slots::Judging { question: &question, run_id: Some(&host.run_id), budget, late: Some(host.late.clone()) };
+            let answer = crate::remote_slots::judged(judging).await;
             host.charge(answer.get("cost"));
             Ok(Some(json_of_js(&answer)))
         }

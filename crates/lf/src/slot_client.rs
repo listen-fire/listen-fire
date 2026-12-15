@@ -523,6 +523,15 @@ impl SlotClient {
         self.within
     }
 
+    /// Whether the module is one listen-fire keeps loaded (crate::kept_module), not a process or an address.
+    pub fn is_kept(&self) -> bool {
+        match &self.reached.target {
+            Target::Url { .. } | Target::Process { .. } => false,
+            #[cfg(feature = "wasm")]
+            Target::Kept(_) => true,
+        }
+    }
+
     /// `methods` are asked even in the time a module is left alone after one
     /// call went unanswered, though each still ends at `answering_within`: for
     /// a call whose loss cannot be redone, which one more wait is cheaper than.

@@ -8,8 +8,12 @@
 //! `MODEL_REQUEST_BYTES`. A call whose instance ends (a trap, a spin, its module dropped) drops its
 //! wait for the answer, which frees its place in the instance's count and tells the host's side that
 //! no one is waiting.
+//!
+//! Every ask a door hands on is numbered in the order it was sent, and the door counts them, so the
+//! host can tell which asks were sent before a point in time it chose (a judge's answer) even when
+//! they reach it after.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use wasmtime::component::{Accessor, Linker};
@@ -37,22 +41,61 @@ pub enum AskingModels {
 /// calls.
 #[derive(Debug, Clone)]
 pub struct ModelsDoor {
-    asks: mpsc::UnboundedSender<ModelAsk>,
+    /// The channel, and how many asks were sent on it: numbered and sent under one lock, so the
+    /// numbers are the order of sending and count only the asks sent.
+    asks: Arc<Mutex<(mpsc::UnboundedSender<ModelAsk>, u64)>>,
 }
 
-/// One model call handed to the host: the request as the module wrote it, and where its answer goes.
-/// A host that finds `answer` closed knows the module no longer waits.
+/// One model call handed to the host: the request as the module wrote it, where its answer goes, and
+/// its number (the first ask sent through the door is 1). A host that finds `answer` closed knows the
+/// module no longer waits.
 #[derive(Debug)]
 pub struct ModelAsk {
     pub request: String,
     pub answer: oneshot::Sender<Result<String, String>>,
+    pub number: u64,
+}
+
+/// The host's side of a door: the asks, and how many were sent.
+pub struct ModelAsks {
+    asked: mpsc::UnboundedReceiver<ModelAsk>,
+    sent: SentAsks,
+}
+
+/// How many asks a door has handed on so far, read wherever the host needs it.
+#[derive(Debug, Clone)]
+pub struct SentAsks(Arc<Mutex<(mpsc::UnboundedSender<ModelAsk>, u64)>>);
+
+impl SentAsks {
+    pub fn count(&self) -> u64 {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).1
+    }
+}
+
+impl ModelAsks {
+    pub async fn recv(&mut self) -> Option<ModelAsk> {
+        self.asked.recv().await
+    }
+
+    pub fn sent(&self) -> SentAsks {
+        self.sent.clone()
+    }
 }
 
 impl ModelsDoor {
     /// A door, and the asks it hands on, for the host to serve.
-    pub fn open() -> (ModelsDoor, mpsc::UnboundedReceiver<ModelAsk>) {
+    pub fn open() -> (ModelsDoor, ModelAsks) {
         let (asks, asked) = mpsc::unbounded_channel();
-        (ModelsDoor { asks }, asked)
+        let asks = Arc::new(Mutex::new((asks, 0)));
+        (ModelsDoor { asks: asks.clone() }, ModelAsks { asked, sent: SentAsks(asks) })
+    }
+
+    fn send(&self, request: String, answer: oneshot::Sender<Result<String, String>>) -> Result<(), ()> {
+        let mut sending = self.asks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let number = sending.1 + 1;
+        sending.0.send(ModelAsk { request, answer, number }).map_err(drop)?;
+        sending.1 = number;
+        Ok(())
     }
 }
 
@@ -82,7 +125,7 @@ async fn ask(asking: Asking, request: String) -> Result<String, String> {
         .try_acquire_owned()
         .map_err(|_| format!("this module has {MODEL_CALLS_PER_INSTANCE} model calls in flight already, the most one module may at once"))?;
     let (answer, answered) = oneshot::channel();
-    door.asks.send(ModelAsk { request, answer }).map_err(|_| DOOR_CLOSED.to_owned())?;
+    door.send(request, answer).map_err(|()| DOOR_CLOSED.to_owned())?;
     answered.await.unwrap_or_else(|_| Err(DOOR_CLOSED.to_owned()))
 }
 

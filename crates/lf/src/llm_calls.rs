@@ -86,7 +86,7 @@ fn extraction_max_tokens(system: &str, user: &UserMessage) -> u64 {
     proportional.clamp(EXTRACTION_MIN_TOKENS, EXTRACTION_MAX_TOKENS)
 }
 
-const BUDGET_SPENT: &str = "this run's cost budget is spent: the priced call was refused before it started";
+pub(crate) const BUDGET_SPENT: &str = "this run's cost budget is spent: the priced call was refused before it started";
 
 /// Why a request was not answered.
 pub enum Failed {
@@ -162,6 +162,11 @@ impl Meter {
         }
     }
 
+    /// What was charged, line by line.
+    fn charged(&self) -> Vec<(String, i64)> {
+        self.by_source.borrow().clone()
+    }
+
     fn lines(&self) -> Js {
         Js::Arr(
             self.by_source
@@ -178,28 +183,38 @@ impl Meter {
 /// One call through the host's models door (protocol.ts `HostModelRequest`),
 /// made by `models`, the models role's module, for a module that asked: the reply's
 /// text (and, for a `schema` request, the reply read as JSON in `data`), and
-/// its cost as `{ microdollars, label }` lines, for the module to report on
-/// its own answer. No budget: the run that pays is charged through that answer.
+/// its cost as `{ microdollars, label }` lines. No budget: a served module's call
+/// is charged to its run through that module's own answer.
 /// The module's failure is passed on as it words it: an installed models module
 /// strips its key and its address from its own texts.
 pub async fn host_model_call(body: &Js, models: Option<&ModelsModule>) -> Result<Js, String> {
+    asked_call(body, models, &Meter::new(None)).await.map_err(|refused| match refused {
+        ChatError::BudgetSpent => BUDGET_SPENT.to_owned(),
+        ChatError::Failed(message) => message,
+    })
+}
+
+/// `host_model_call` under `meter`: checked against what it has left before the call, by the check an
+/// extraction's call gets (`answer`), and charged what the call cost, whether it then failed or not.
+async fn asked_call(body: &Js, models: Option<&ModelsModule>, meter: &Meter) -> Result<Js, ChatError> {
     let text = |name: &str| body.get(name).and_then(Js::as_str).map(str::to_string);
     let (Some(label), Some(system), Some(user)) = (text("label"), text("system"), text("userMessage")) else {
-        return Err("a models door request is { label, system, userMessage, model?, effort?, maxTokens?, schema?, runId? }".into());
+        return Err(ChatError::Failed("a models door request is { label, system, userMessage, model?, effort?, maxTokens?, schema?, runId? }".into()));
     };
     let model = text("model").unwrap_or_else(|| "sonnet".into());
-    let wire_model = models::wire_model(&model).ok_or_else(|| format!("model {model} is not a model a call names"))?;
+    let wire_model = models::wire_model(&model).ok_or_else(|| ChatError::Failed(format!("model {model} is not a model a call names")))?;
     // A schema is asked for in words and the reply read as JSON (the
     // TypeScript host forces a tool call instead).
     let system = match body.get("schema") {
         Some(schema) => format!("{system}\n\nAnswer with one JSON value matching this JSON schema, and nothing else:\n{}", schema.to_json()),
         None => system,
     };
+    let positive = || ChatError::Failed("maxTokens: expected a positive whole number".into());
     // The models slot's output ceiling (`models.call`'s `maxTokens`).
     let max_tokens = match body.get("maxTokens") {
         None | Some(Js::Null) => None,
-        Some(Js::Num(n)) => Some(n.as_u64().filter(|n| *n > 0).ok_or("maxTokens: expected a positive whole number")?),
-        Some(_) => return Err("maxTokens: expected a positive whole number".into()),
+        Some(Js::Num(n)) => Some(n.as_u64().filter(|n| *n > 0).ok_or_else(positive)?),
+        Some(_) => return Err(positive()),
     };
     let request = ModelRequest {
         label,
@@ -213,31 +228,49 @@ pub async fn host_model_call(body: &Js, models: Option<&ModelsModule>) -> Result
         output_budget: false,
         run_id: text("runId"),
     };
-    let meter = Meter::new(None);
-    let answered = answer(models, &request, &meter).await;
-    let cost = Js::Arr(
-        meter
-            .by_source
-            .borrow()
-            .iter()
-            .map(|(source, microdollars)| Js::Obj(obj! { "microdollars" => Js::Num((*microdollars).into()), "label" => Js::str(source) }))
-            .collect(),
-    );
-    let mut reply = match answered {
-        Ok(reply) => reply,
-        Err(ChatError::BudgetSpent) => return Err(BUDGET_SPENT.into()),
-        Err(ChatError::Failed(message)) => return Err(message),
-    };
+    let mut reply = answer(models, &request, meter).await?;
     let mut out = Obj::new();
     out.insert("text".into(), reply.swap_remove("rawText").unwrap_or(Js::str("")));
     if body.get("schema").is_some() {
         out.insert("data".into(), reply.swap_remove("parsedJson").unwrap_or(Js::Null));
     }
-    out.insert("cost".into(), cost);
+    out.insert("cost".into(), door_cost(&meter.charged()));
     if let Some(usage) = reply.swap_remove("usage") {
         out.insert("usage".into(), usage);
     }
     Ok(Js::Obj(out))
+}
+
+/// Cost lines as the models door answers them: `{ microdollars, label }`.
+fn door_cost(lines: &[(String, i64)]) -> Js {
+    Js::Arr(lines.iter().map(|(source, microdollars)| Js::Obj(obj! { "microdollars" => Js::Num((*microdollars).into()), "label" => Js::str(source) })).collect())
+}
+
+/// What a run is charged for the model calls a judgment asked that ended after the judgment was
+/// answered: kept while the run's segment runs, and added to the run when it ends (`close`). A call
+/// that ends after that leaves the line `unanswered`.
+#[derive(Default)]
+pub struct LateCharges {
+    closed: Cell<bool>,
+    microdollars: Cell<i64>,
+}
+
+impl LateCharges {
+    /// No call is charged here from now on: what was is the answer.
+    pub fn close(&self) -> i64 {
+        self.closed.set(true);
+        self.microdollars.get()
+    }
+
+    /// Whether the lines were charged: false once closed.
+    #[cfg(feature = "wasm")]
+    fn charge(&self, lines: &[(String, i64)]) -> bool {
+        if self.closed.get() {
+            return false;
+        }
+        self.microdollars.set(self.microdollars.get() + lines.iter().map(|(_, microdollars)| microdollars).sum::<i64>());
+        true
+    }
 }
 
 /// The most model calls installed modules may have in flight through one door at once, whichever
@@ -247,10 +280,22 @@ pub async fn host_model_call(body: &Js, models: Option<&ModelsModule>) -> Result
 #[cfg(feature = "wasm")]
 pub const ASKED_CALLS_IN_FLIGHT: usize = 8;
 
+/// Why an ask that belongs to no judgment in flight is not made.
+#[cfg(feature = "wasm")]
+pub const ASKED_BETWEEN_JUDGMENTS: &str = "listen-fire makes a judge's model calls only while it waits for that judge's answer; this one was asked after";
+
+/// A door served on this thread, and the judgments its asks belong to.
+#[cfg(feature = "wasm")]
+#[derive(Clone)]
+pub struct ServedDoor {
+    pub door: module_component::ModelsDoor,
+    pub judgments: std::rc::Rc<Judgments>,
+}
+
 #[cfg(feature = "wasm")]
 thread_local! {
     /// The door this thread serves, for the modules it reaches (crate::kept_module::reach).
-    static MODULE_ASKS: RefCell<Option<module_component::ModelsDoor>> = const { RefCell::new(None) };
+    static MODULE_ASKS: RefCell<Option<ServedDoor>> = const { RefCell::new(None) };
 }
 
 /// Serves model asks on this thread's task set from now on, for the installed modules this thread
@@ -258,14 +303,20 @@ thread_local! {
 /// it is free to serve the judge's asks while it waits.
 #[cfg(feature = "wasm")]
 pub fn open_module_asks() {
-    let door = serve_module_asks(Serving::on_the_error_output(ASKED_CALLS_IN_FLIGHT));
-    MODULE_ASKS.with(|asks| *asks.borrow_mut() = Some(door));
+    let served = serve_module_asks(Serving::on_the_error_output(ASKED_CALLS_IN_FLIGHT));
+    MODULE_ASKS.with(|asks| *asks.borrow_mut() = Some(served));
 }
 
 /// The door this thread serves, if it opened one.
 #[cfg(feature = "wasm")]
 pub fn module_asks() -> Option<module_component::ModelsDoor> {
-    MODULE_ASKS.with(|asks| asks.borrow().clone())
+    MODULE_ASKS.with(|asks| asks.borrow().as_ref().map(|served| served.door.clone()))
+}
+
+/// The judgments of the door this thread serves, if it opened one.
+#[cfg(feature = "wasm")]
+pub fn module_judgments() -> Option<std::rc::Rc<Judgments>> {
+    MODULE_ASKS.with(|asks| asks.borrow().as_ref().map(|served| served.judgments.clone()))
 }
 
 /// How a door serves its asks: at most `in_flight` calls at once, where a warning goes, and what
@@ -287,63 +338,250 @@ impl Serving {
     }
 }
 
-/// Serves, on this thread's task set, the model calls a module asks through `lf:module/host-models`
-/// (module_component's `ModelsDoor`): each is `host_model_call`, the answer a served module's door
-/// gives, made here and never on the asking module's thread, at most `in_flight` at once. An ask whose
-/// module stopped waiting while it waited for a place is not made. A call whose module stopped waiting
-/// once it was made runs to its end, so it holds its place under the models role's limits until the
-/// vendor or the host's wait ends it; its answer, and so its cost, then reach no run, and the line
-/// `unanswered` says what it cost.
+/// The judgments the asks of one door belong to. A kept judge is sent one judgment at a time (`turn`,
+/// held by the thread that awaits the judge and serves its door), so every ask sent while a judgment is
+/// in flight is that judgment's, and the run's it is made for: the host knows the run without the
+/// module saying so.
 #[cfg(feature = "wasm")]
-pub fn serve_module_asks(serving: Serving) -> module_component::ModelsDoor {
+pub struct Judgments {
+    turn: tokio::sync::Mutex<()>,
+    /// The last judgment opened.
+    current: RefCell<Option<std::rc::Rc<Judgment>>>,
+    sent: module_component::SentAsks,
+}
+
+/// What a judgment is made for.
+#[cfg(feature = "wasm")]
+#[derive(Default)]
+pub struct Opening {
+    /// The run, which the models module is told in place of whatever the asking module wrote.
+    pub run_id: Option<String>,
+    /// What the run may still spend, in microdollars (the engine's `remainingMicrodollars`); None: no cap.
+    pub budget: Option<f64>,
+    /// Where a call that ends after the judgment was answered is charged; None: nowhere, so it leaves
+    /// the line `unanswered`.
+    pub late: Option<std::rc::Rc<LateCharges>>,
+}
+
+#[cfg(feature = "wasm")]
+struct Judgment {
+    opening: Opening,
+    /// Its asks are the ones numbered after this: the door's count when it opened.
+    after: u64,
+    /// The door's count once the judge answered: an ask numbered past it is not this judgment's.
+    until: Cell<Option<u64>>,
+    received: Cell<u64>,
+    in_flight: Cell<usize>,
+    changed: tokio::sync::Notify,
+    /// What its asked calls cost, until it was answered.
+    spent: Meter,
+    answered: Cell<bool>,
+    /// The host no longer waits for the judgment: an ask not yet made is not made.
+    left: Cell<bool>,
+    /// An ask was refused because the run's budget is spent.
+    over_budget: Cell<bool>,
+}
+
+#[cfg(feature = "wasm")]
+impl Judgment {
+    fn owns(&self, number: u64) -> bool {
+        number > self.after && self.until.get().is_none_or(|until| number <= until)
+    }
+
+    /// What the run may still spend on the next asked call: its budget less what this judgment spent.
+    fn remaining(&self) -> Option<f64> {
+        self.opening.budget.map(|budget| budget - self.spent.spent.get() as f64)
+    }
+
+    /// Charges one ended call's cost lines, exactly once: to the judgment while it is not answered, else
+    /// to its run while the run's segment runs. False when they reached no run.
+    fn charge(&self, lines: &[(String, i64)]) -> bool {
+        if !self.answered.get() {
+            for (source, microdollars) in lines {
+                self.spent.charge(source.clone(), *microdollars);
+            }
+            return true;
+        }
+        self.opening.late.as_ref().is_some_and(|late| late.charge(lines))
+    }
+
+    fn ended(&self) {
+        self.in_flight.set(self.in_flight.get() - 1);
+        self.changed.notify_one();
+    }
+}
+
+/// Answered as the judgment leaves: from then on its asks are not made, and its calls still running are
+/// charged as late. Set on the way out of `judgment`, whether it was answered or its caller stopped
+/// waiting (a cancelled run drops it).
+#[cfg(feature = "wasm")]
+struct Leaving<'a>(&'a Judgment);
+
+#[cfg(feature = "wasm")]
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.0.left.set(true);
+        self.0.answered.set(true);
+    }
+}
+
+/// What a judgment's asked calls came to: their cost lines, merged by label, and whether one was refused
+/// because the run's budget is spent.
+#[cfg(feature = "wasm")]
+pub struct Asked {
+    pub lines: Vec<(String, i64)>,
+    pub over_budget: bool,
+}
+
+/// One judgment: `judging`, the call to the judge, made in its turn, with every ask the judge sends
+/// meanwhile made for the run `opening` names. It is not answered until the asks the judge sent before
+/// it answered have ended. When the host's own wait on the judge ends first, asks not yet made are not
+/// made, and those running are charged as late.
+#[cfg(feature = "wasm")]
+pub async fn judgment(judgments: &Judgments, opening: Opening, judging: impl std::future::Future<Output = Result<Js, crate::slot_client::SlotError>>) -> (Result<Js, crate::slot_client::SlotError>, Asked) {
+    let _turn = judgments.turn.lock().await;
+    let judgment = std::rc::Rc::new(Judgment {
+        opening,
+        after: judgments.sent.count(),
+        until: Cell::new(None),
+        received: Cell::new(0),
+        in_flight: Cell::new(0),
+        changed: tokio::sync::Notify::new(),
+        spent: Meter::new(None),
+        answered: Cell::new(false),
+        left: Cell::new(false),
+        over_budget: Cell::new(false),
+    });
+    *judgments.current.borrow_mut() = Some(judgment.clone());
+    let leaving = Leaving(&judgment);
+    let answered = judging.await;
+    let gave_up = matches!(&answered, Err(error) if error.code == crate::slot_client::UNANSWERED_CODE);
+    if !gave_up {
+        // The asks it sent before it answered: received here, made, and ended before the answer is taken.
+        let until = judgments.sent.count();
+        judgment.until.set(Some(until));
+        while judgment.received.get() < until - judgment.after || judgment.in_flight.get() > 0 {
+            judgment.changed.notified().await;
+        }
+    }
+    drop(leaving);
+    (answered, Asked { lines: judgment.spent.charged(), over_budget: judgment.over_budget.get() })
+}
+
+/// Serves, on this thread's task set, the model calls a module asks through `lf:module/host-models`
+/// (module_component's `ModelsDoor`): each is `asked_call`, the call a served module's door makes, made
+/// here and never on the asking module's thread, at most `in_flight` at once. Each ask belongs to the
+/// judgment in flight when it was sent (`Judgments`), or is not made: the run it is made for is that
+/// judgment's, its budget is checked before the call, and its cost is charged to the judgment. An ask
+/// whose judgment the host stopped waiting for, or whose module stopped waiting, while it waited for a
+/// place is not made. A call already made runs to its end, so it holds its place under the models
+/// role's limits until the vendor or the host's wait ends it; if its judgment was answered by then and
+/// its run cannot be charged, the line `unanswered` says what it cost.
+#[cfg(feature = "wasm")]
+pub fn serve_module_asks(serving: Serving) -> ServedDoor {
+    use std::rc::Rc;
     let (door, mut asks) = module_component::ModelsDoor::open();
+    let judgments = Rc::new(Judgments { turn: tokio::sync::Mutex::new(()), current: RefCell::new(None), sent: asks.sent() });
     let places = std::sync::Arc::new(tokio::sync::Semaphore::new(serving.in_flight));
     let Serving { warn, models, .. } = serving;
+    let serving_judgments = judgments.clone();
     tokio::task::spawn_local(async move {
-        while let Some(module_component::ModelAsk { request, answer }) = asks.recv().await {
-            let models = models.clone();
-            let places = places.clone();
-            let warn = warn.clone();
+        while let Some(module_component::ModelAsk { request, answer, number }) = asks.recv().await {
+            let Some(judgment) = serving_judgments.current.borrow().clone().filter(|judgment| judgment.owns(number)) else {
+                let _ = answer.send(Err(ASKED_BETWEEN_JUDGMENTS.to_owned()));
+                continue;
+            };
+            judgment.received.set(judgment.received.get() + 1);
+            judgment.in_flight.set(judgment.in_flight.get() + 1);
+            judgment.changed.notify_one();
+            let (models, places, warn) = (models.clone(), places.clone(), warn.clone());
             tokio::task::spawn_local(async move {
-                // Held until the call ends, whoever still waits for it.
-                let Ok(_place) = places.acquire_owned().await else { return };
-                // Nobody would read the answer, so the paid call is not made, and the place goes back.
-                if answer.is_closed() {
-                    return;
-                }
-                let body = Js::parse(request.as_bytes());
-                let answered = match &body {
-                    Ok(body) => host_model_call(body, models().as_deref()).await.map(|answer| answer.to_json()),
-                    // The parser's message may quote the request.
-                    Err(_) => Err("the model request is not JSON".to_owned()),
-                };
-                if let Err(answered) = answer.send(answered) {
-                    let model = body.as_ref().ok().and_then(|body| body.get("model")).and_then(Js::as_str).unwrap_or("sonnet").to_owned();
-                    warn(unanswered(&Unanswered { model: &model, answered: &answered }));
-                }
+                make_asked(Making { judgment: &judgment, request, answer, places, models: &*models, warn: &*warn }).await;
+                judgment.ended();
             });
         }
     });
-    door
+    ServedDoor { door, judgments }
 }
 
-/// A model call an installed module asked for, answered after the module stopped waiting.
+/// One ask a judgment owns, and what it is made with.
+#[cfg(feature = "wasm")]
+struct Making<'a> {
+    judgment: &'a Judgment,
+    request: String,
+    answer: tokio::sync::oneshot::Sender<Result<String, String>>,
+    places: std::sync::Arc<tokio::sync::Semaphore>,
+    models: &'a dyn Fn() -> Option<std::sync::Arc<ModelsModule>>,
+    warn: &'a dyn Fn(String),
+}
+
+#[cfg(feature = "wasm")]
+async fn make_asked(making: Making<'_>) {
+    let Making { judgment, request, answer, places, models, warn } = making;
+    // Held until the call ends, whoever still waits for it.
+    let Ok(_place) = places.acquire_owned().await else { return };
+    if judgment.left.get() {
+        let _ = answer.send(Err(ASKED_BETWEEN_JUDGMENTS.to_owned()));
+        return;
+    }
+    // Nobody would read the answer, so the paid call is not made, and the place goes back.
+    if answer.is_closed() {
+        return;
+    }
+    let mut body = Js::parse(request.as_bytes());
+    // The run is the judgment's: whatever the module wrote there is not sent.
+    if let Ok(Js::Obj(fields)) = &mut body {
+        match &judgment.opening.run_id {
+            Some(run_id) => {
+                fields.insert("runId".into(), Js::str(run_id));
+            }
+            None => {
+                fields.swap_remove("runId");
+            }
+        }
+    }
+    let meter = Meter::new(judgment.remaining());
+    let answered = match &body {
+        Ok(body) => asked_call(body, models().as_deref(), &meter).await,
+        // The parser's message may quote the request.
+        Err(_) => Err(ChatError::Failed("the model request is not JSON".to_owned())),
+    };
+    if matches!(answered, Err(ChatError::BudgetSpent)) {
+        judgment.over_budget.set(true);
+    }
+    let cost = meter.charged();
+    let failed = answered.is_err();
+    let reached_a_run = judgment.charge(&cost);
+    let _ = answer.send(answered.map(|answer| answer.to_json()).map_err(|refused| match refused {
+        ChatError::BudgetSpent => BUDGET_SPENT.to_owned(),
+        ChatError::Failed(message) => message,
+    }));
+    if !reached_a_run {
+        let model = body.as_ref().ok().and_then(|body| body.get("model")).and_then(Js::as_str).unwrap_or("sonnet").to_owned();
+        warn(unanswered(&Unanswered { model: &model, cost: &cost, failed }));
+    }
+}
+
+/// A model call an installed module asked for, ended after the judgment that asked it was answered,
+/// when its run could no longer be charged.
 pub struct Unanswered<'a> {
     /// The model the request named.
     pub model: &'a str,
-    pub answered: &'a Result<String, String>,
+    pub cost: &'a [(String, i64)],
+    /// The call failed.
+    pub failed: bool,
 }
 
-/// The one line a paid call nobody waits for leaves on the error output: its model and its cost
+/// The one line a paid call that reached no run leaves on the error output: its model and its cost
 /// lines, and nothing else from the request or the answer.
 pub fn unanswered(call: &Unanswered<'_>) -> String {
-    let cost = match call.answered {
-        Ok(answer) => Js::parse(answer.as_bytes()).ok().and_then(|answer| answer.get("cost").map(Js::to_json)).unwrap_or_else(|| "[]".to_owned()),
-        Err(_) => "none reported: the call failed".to_owned(),
+    let cost = match (call.failed, call.cost.is_empty()) {
+        (true, true) => "none reported: the call failed".to_owned(),
+        _ => door_cost(call.cost).to_json(),
     };
     // The request's model is the module's own text, of any length: only a name listen-fire knows is printed.
     let model = models::wire_model(call.model).map(|_| Js::str(call.model).to_json()).unwrap_or_else(|| "unnamed".to_owned());
-    format!("listen-fire: warning: a model call an installed module asked for ({model}) ended after the module stopped waiting for it; its cost reached no run: {cost}")
+    format!("listen-fire: warning: a model call an installed module asked for ({model}) ended after listen-fire stopped waiting for the judgment that asked it; its cost reached no run: {cost}")
 }
 
 // ── The request ─────────────────────────────────────────────────────────────
@@ -610,7 +848,7 @@ fn escape_interior_quotes(json: &str) -> String {
 
 // Its fake models modules answer over crate::slot_server, which only the `serve` feature builds.
 #[cfg(all(test, feature = "serve"))]
-mod tests {
+pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
@@ -716,23 +954,24 @@ mod tests {
             .await;
     }
 
-    /// The line a paid call nobody waits for leaves: its model and cost lines, nothing of the prompt or
-    /// the reply.
+    /// The line a paid call that reached no run leaves: its model and cost lines, nothing of the prompt
+    /// or the reply.
     #[test]
-    fn the_line_for_an_answer_nobody_waits_for_says_the_model_and_the_cost_and_nothing_else() {
-        let answered = Ok(r#"{"text":"the reply's own words","data":{"match_index":1},"cost":[{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}],"usage":{"inputTokens":1000,"outputTokens":500}}"#.to_owned());
+    fn the_line_for_a_call_that_reached_no_run_says_the_model_and_the_cost_and_nothing_else() {
+        let cost = [("anthropic/claude-sonnet-5".to_owned(), 7000)];
         assert_eq!(
-            unanswered(&Unanswered { model: "claude-sonnet-5", answered: &answered }),
-            r#"listen-fire: warning: a model call an installed module asked for ("claude-sonnet-5") ended after the module stopped waiting for it; its cost reached no run: [{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#
+            unanswered(&Unanswered { model: "claude-sonnet-5", cost: &cost, failed: false }),
+            r#"listen-fire: warning: a model call an installed module asked for ("claude-sonnet-5") ended after listen-fire stopped waiting for the judgment that asked it; its cost reached no run: [{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#
         );
         let long = "m".repeat(4 * 1024 * 1024);
-        let line = unanswered(&Unanswered { model: &long, answered: &answered });
+        let line = unanswered(&Unanswered { model: &long, cost: &cost, failed: false });
         assert!(line.starts_with("listen-fire: warning: a model call an installed module asked for (unnamed) ended"), "{}", &line[..line.len().min(200)]);
         assert!(line.len() < 400, "a model listen-fire does not know is not printed: {} bytes", line.len());
-        let failed = Err("529 overloaded, with the reply's own words".to_owned());
-        let line = unanswered(&Unanswered { model: "claude-sonnet-5", answered: &failed });
+        let line = unanswered(&Unanswered { model: "claude-sonnet-5", cost: &[], failed: true });
         assert!(line.ends_with("its cost reached no run: none reported: the call failed"), "{line}");
-        assert!(!line.contains("own words"), "{line}");
+        // A call that failed after it spent (a reply cut off at its ceiling) still says what it cost.
+        let line = unanswered(&Unanswered { model: "claude-sonnet-5", cost: &cost, failed: true });
+        assert!(line.ends_with(r#"its cost reached no run: [{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#), "{line}");
     }
 
     // ── A models module (crate::remote_slots) ──
@@ -746,7 +985,7 @@ mod tests {
     }
 
     /// `models_module`, and the params of every `models.call` it was sent.
-    async fn models_module_seeing(
+    pub(crate) async fn models_module_seeing(
         answer: Js,
         prices: Option<Js>,
     ) -> (crate::remote_slots::ModelsModule, std::sync::Arc<std::sync::atomic::AtomicUsize>, std::sync::Arc<std::sync::Mutex<Vec<Js>>>) {

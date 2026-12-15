@@ -4,7 +4,9 @@
 //! judge's model calls go to the project's models role through the door this thread serves, as in a
 //! run. The conformance cases (module-runtime `judgeSlotCases`) then hold an installed judge, reached
 //! as a run reaches it, to the meaning they hold every judge module to. The settings a request
-//! carries are not the module's: it answers under its install's.
+//! carries are not the module's: it answers under its install's. Each `judge.arbitrate` of an installed
+//! judge is a judgment of its own, as in a run (crate::llm_calls::judgment), made for no run and under
+//! no budget: its answer's `cost` holds the asked calls' lines, then the judge's own.
 
 use std::sync::Arc;
 
@@ -27,5 +29,18 @@ pub async fn serve(judge: Arc<SlotClient>, name: &str, listen: Listen) -> Result
 async fn answer(judge: &SlotClient, method: &str, params: Js) -> Result<Js, Refusal> {
     let Js::Obj(params) = params else { return Err(Refusal::bad_request(format!("{method}: params: expected an object"))) };
     // The module's own refusal goes on with its code: a bad request stays one.
-    judge.call_async_coded(method, params).await.map_err(|error| Refusal { code: error.code, message: error.message, data: error.data })
+    let refusal = |error: crate::slot_client::SlotError| Refusal { code: error.code, message: error.message, data: error.data };
+    #[cfg(feature = "wasm")]
+    if method == "judge.arbitrate"
+        && judge.is_kept()
+        && let Some(judgments) = crate::llm_calls::module_judgments()
+    {
+        let (answered, asked) = crate::llm_calls::judgment(&judgments, crate::llm_calls::Opening::default(), judge.call_async_coded(method, params)).await;
+        let Js::Obj(mut answer) = answered.map_err(refusal)? else { return Err(Refusal { code: "module_error".into(), message: format!("{}: {method} answered no object", judge.label), data: None }) };
+        let own = crate::remote_slots::checked_cost_lines(answer.get("cost")).map_err(|why| Refusal { code: "module_error".into(), message: format!("{}: {method} answered {why}", judge.label), data: None })?;
+        let lines = asked.lines.iter().chain(&own).map(|(label, micro)| Js::from(crate::obj! { "microdollars" => Js::Num((*micro).into()), "label" => Js::str(label) })).collect();
+        answer.insert("cost".into(), Js::Arr(lines));
+        return Ok(Js::Obj(answer));
+    }
+    judge.call_async_coded(method, params).await.map_err(refusal)
 }

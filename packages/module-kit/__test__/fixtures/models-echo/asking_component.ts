@@ -1,30 +1,76 @@
 // A module that fills the judge role and asks the host's models role
 // (`lf.capabilities: ["models"]`), for the tests of that lend. `probe.ask`
 // asks `times` calls at once (1 when not given), each with a message of `size`
-// characters ("hi" when not given), and answers what each gave back and every
-// cost line the answers charged.
+// characters ("hi" when not given), and answers what each gave back.
+//
+// `judge.arbitrate` behaves as its setting `mode` says, for the tests of what a
+// judge may make the host do (`once` when not set):
+// - `once`: one ask, then index 1;
+// - `four`: four asks at once, then index 1 if all four were answered, else declines;
+// - `loop`: asks one after another until one is refused, then declines;
+// - `other-run`: one ask that names another run (`runId`), then declines;
+// - `fire-and-return`: four asks it does not wait for, then declines at once;
+// - `report`: one ask, then index 1 with the cost line in the setting `cost`
+//   (JSON) as its own.
 
 import '../../../component/install';
 
-import type { WireCostLineShape } from 'engine-contracts';
+import { call } from 'lf:module/host-models@0.1.0';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
 import { componentModels } from '../../../component/host_models';
 import { componentRole } from '../../../component/role_entry';
 
-const manifest: WireSlotManifestShape = { protocolVersion: 2, name: '@acme/asker', kind: 'core', slot: 'judge', methods: ['judge.arbitrate'] };
+// `settings` is read by the host from the manifest's answer; the slot manifest's type does not name it.
+const declaring = { settings: [{ name: 'mode', label: 'mode', optional: true }, { name: 'cost', label: 'cost', optional: true }] };
+const manifest: WireSlotManifestShape = { protocolVersion: 2, name: '@acme/asker', kind: 'core', slot: 'judge', methods: ['judge.arbitrate'], ...declaring };
 
-const answer: SlotAnswer = async (method, params) => {
+const asking = (userMessage = 'hi') => componentModels.chat({ label: 'judge.ask', system: 'sys', userMessage });
+
+async function judged(settings: Record<string, unknown>): Promise<unknown> {
+  const mode = typeof settings.mode === 'string' ? settings.mode : 'once';
+  switch (mode) {
+    case 'once':
+      await asking();
+      return { index: 1, cost: [] };
+    case 'four': {
+      const asked = await Promise.allSettled(Array.from({ length: 4 }, () => asking()));
+      return { index: asked.every((each) => each.status === 'fulfilled') ? 1 : null, cost: [] };
+    }
+    case 'loop': {
+      for (;;) {
+        try {
+          await asking();
+        } catch {
+          return { index: null, cost: [] };
+        }
+      }
+    }
+    case 'other-run':
+      // Written whole: the kit's `chat` sends no `runId`.
+      await call(JSON.stringify({ label: 'judge.ask', system: 'sys', userMessage: 'hi', runId: 'someone-elses-run' }));
+      return { index: null, cost: [] };
+    case 'fire-and-return':
+      for (let asked = 0; asked < 4; asked += 1) void asking().catch(() => undefined);
+      return { index: null, cost: [] };
+    case 'report':
+      await asking();
+      return { index: 1, cost: JSON.parse(typeof settings.cost === 'string' ? settings.cost : '[]') };
+    default:
+      throw new SlotRefusal('bad_request', `no mode ${mode}`);
+  }
+}
+
+const answer: SlotAnswer = async (method, params, settings) => {
+  if (method === 'judge.arbitrate') return judged(settings);
   if (method !== 'probe.ask') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
-  const cost: WireCostLineShape[] = [];
-  const models = componentModels({ charge: (line) => void cost.push(line) });
   const times = typeof params.times === 'number' ? params.times : 1;
   // A message of `size` characters is made here, so a test need not send one that large.
   const userMessage = typeof params.size === 'number' ? 'x'.repeat(params.size) : 'hi';
-  const asked = await Promise.allSettled(Array.from({ length: times }, () => models.chat({ label: 'judge.ask', system: 'sys', userMessage })));
+  const asked = await Promise.allSettled(Array.from({ length: times }, () => asking(userMessage)));
   const answers = asked.map((each) => (each.status === 'fulfilled' ? { text: each.value } : { refused: each.reason instanceof Error ? each.reason.message : String(each.reason) }));
-  return { answers, cost };
+  return { answers, cost: [] };
 };
 
 export const judge = componentRole({ manifest, answer });

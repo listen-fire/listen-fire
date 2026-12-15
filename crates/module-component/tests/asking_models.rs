@@ -42,7 +42,7 @@ fn door_answering(delay: Duration) -> (AskingModels, std::rc::Rc<std::cell::Cell
     let asked = std::rc::Rc::new(std::cell::Cell::new(0));
     let counted = asked.clone();
     tokio::task::spawn_local(async move {
-        while let Some(ModelAsk { request, answer }) = asks.recv().await {
+        while let Some(ModelAsk { request, answer, .. }) = asks.recv().await {
             counted.set(counted.get() + 1);
             assert!(request.starts_with(r#"{"label":"judge.ask""#), "{request}");
             tokio::task::spawn_local(async move {
@@ -64,13 +64,38 @@ fn a_judge_that_asks_the_models_role_imports_it() {
     assert_eq!(capabilities_of(&asker(), None).unwrap(), Capabilities { state: false, connect: false, models: true });
 }
 
+/// The host charges what the call cost itself, so the module reports none of it on its own answer.
 #[test]
-fn an_ask_is_answered_by_the_hosts_door_and_its_cost_is_charged_once() {
+fn an_ask_is_answered_by_the_hosts_door_and_the_module_reports_no_cost_of_it() {
     on_listen_fires_runtime(async {
         let (models, asked) = door_answering(Duration::ZERO);
         let module = judge(models);
-        assert_eq!(ask(&module, "{}").await, r#"{"ok":true,"result":{"answers":[{"text":"answered"}],"cost":[{"microdollars":5,"label":"fake/model"}]}}"#);
+        assert_eq!(ask(&module, "{}").await, r#"{"ok":true,"result":{"answers":[{"text":"answered"}],"cost":[]}}"#);
         assert_eq!(asked.get(), 1);
+    });
+}
+
+/// Each ask is numbered in the order it was sent, and the door counts what it sent.
+#[test]
+fn the_door_numbers_its_asks_in_the_order_sent_and_counts_them() {
+    on_listen_fires_runtime(async {
+        let (door, mut asks) = ModelsDoor::open();
+        let sent = asks.sent();
+        let numbers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = numbers.clone();
+        tokio::task::spawn_local(async move {
+            while let Some(ModelAsk { answer, number, .. }) = asks.recv().await {
+                seen.borrow_mut().push(number);
+                let _ = answer.send(Ok(r#"{"text":"answered","cost":[]}"#.to_owned()));
+            }
+        });
+        let module = judge(AskingModels::To(door));
+        assert_eq!(sent.count(), 0);
+        ask(&module, r#"{"times":3}"#).await;
+        assert_eq!(sent.count(), 3);
+        let mut numbers = numbers.borrow().clone();
+        numbers.sort_unstable();
+        assert_eq!(numbers, [1, 2, 3]);
     });
 }
 
