@@ -96,13 +96,41 @@ fn start_of(node: &Json) -> Option<Loc> {
 }
 
 /// What `check` and the start of a run refuse, before any run starts, in a project that asks a model:
-/// nothing in the models role (`MODELS_ROLE_EMPTY`), or an installed models module `check` would
-/// refuse as not ready (crate::check::installed_part_refused).
+/// the secrets entry of the client listen-fire had built in before 0.18, nothing in the models role
+/// (`MODELS_ROLE_EMPTY`), or an installed models module `check` would refuse as not ready
+/// (crate::check::installed_part_refused).
 pub fn refused(project: &crate::project::Project, files: &[Rc<Parsed>], credentials: &Credentials) -> Option<crate::installed::Refusal> {
     let asker = first_asker(files, &project.core)?;
+    // Only where the old client's key would have been read: nothing in the role, or its successor.
+    let successor_or_none = project.core.models.as_ref().is_none_or(|module| module.written() == MODULE);
+    if let Some(entry) = client_of_0_17(credentials).filter(|_| successor_or_none) {
+        return Some(entry);
+    }
     let Some(module) = project.core.models.as_ref() else { return Some(empty(project, &asker)) };
     let Fills::Installed(role) = &module.fills else { return None };
     crate::check::installed_part_refused(project, module, role, credentials)
+}
+
+/// The name listen-fire's built in Anthropic client had before 0.18, which is now the installed module's.
+const CLIENT_OF_0_17: &str = "@lf/anthropic";
+const MODULE: &str = "models=@lf/anthropic";
+
+/// A secrets entry written for the client listen-fire had built in before 0.18 (`external: "@lf/anthropic"`),
+/// while the installed module that replaces it has no entry: the key is in the old one, so the module would
+/// be refused as not connected, or the role as empty, without saying where the key went.
+fn client_of_0_17(credentials: &Credentials) -> Option<crate::installed::Refusal> {
+    if crate::secrets::install_of(credentials, MODULE).is_some() {
+        return None;
+    }
+    let entry = crate::secrets::install_of(credentials, CLIENT_OF_0_17)?;
+    let name = &entry.name;
+    let upper = name.to_uppercase();
+    Some(crate::installed::Refusal {
+        code: "BUILTIN_NAME_RETIRED",
+        message: format!(
+            "the secrets entry \"{name}\" names {CLIENT_OF_0_17}, the Anthropic client listen-fire had built in before 0.18. It is now the installed module {MODULE}, whose settings are the entry \"models_anthropic\": run listen-fire add {MODULE}, then listen-fire connect {MODULE}, write core: {{ models: \"@lf/anthropic\" }}, and remove the entry \"{name}\" (in the environment, LF_SECRET__{upper}__API_KEY is now LF_SECRET__MODELS_ANTHROPIC__API_KEY with LF_SECRET__MODELS_ANTHROPIC__MODULE={MODULE}, and LF_SECRET__{upper}__BASE_URL is now LF_SECRET__MODELS_ANTHROPIC__BASE_URL_OVERRIDE)."
+        ),
+    })
 }
 
 fn empty(project: &crate::project::Project, asker: &Asker) -> crate::installed::Refusal {

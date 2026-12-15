@@ -544,11 +544,16 @@ pub fn not_found(missing: Missing<'_>) -> String {
         ),
         Slot::Models | Slot::Judge | Slot::Store | Slot::Files | Slot::Limiter | Slot::Secrets | Slot::Movements => {
             let not_installed = installed_as.map_or_else(String::new, |name| format!(", not installed as {}", name.written()));
-            format!(
+            let found = format!(
                 "\"{value}\" is not built in (the built in {} parts: {}){not_installed}, and not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`",
                 slot.name(),
                 builtin_names(slot)
-            )
+            );
+            // Only a role this release runs an installed module in is worth installing one for.
+            match installed_as.filter(|_| crate::role_contract::runs(slot).is_some()) {
+                Some(name) => format!("{found}. To install it: listen-fire add {written}, then listen-fire connect {written}", written = name.written()),
+                None => found,
+            }
         }
     }
 }
@@ -932,6 +937,15 @@ mod tests {
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "a module of another role is not found: {refused}");
         let found = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &locked(&["models=@lf/anthropic"]))).unwrap();
         assert!(matches!(found.models.as_ref().map(|m| &m.fills), Some(Fills::Installed(role)) if role.module == parsed("models=@lf/anthropic")), "the installed module fills the role");
+    }
+
+    #[test]
+    fn a_module_name_not_installed_in_a_role_this_release_runs_is_told_the_two_commands_that_install_it() {
+        let refused = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &[])).unwrap_err();
+        assert!(refused.contains("not installed as models=@lf/anthropic"), "{refused}");
+        assert!(refused.ends_with("To install it: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic"), "{refused}");
+        let store = CoreChoice::of(&named(&[("store", "@lf/pg")]), choosing(&[], &[])).unwrap_err();
+        assert!(!store.contains("listen-fire add"), "this release runs no installed store: {store}");
     }
 
     #[test]

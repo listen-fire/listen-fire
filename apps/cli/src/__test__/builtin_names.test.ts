@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { project } from './example';
 import { lf } from './interactive';
 import { serveSecretsModule } from './secrets_module/serve';
+import { withModelsModule } from './models_module/project';
+import { withAnthropicModels } from './role_module';
 
 const EVENT = 'events/company_created.json';
 
@@ -35,6 +37,77 @@ test('lf.yaml naming the SQLite store by its new name checks and runs', async ()
   const run = await lf(dir, ['run', '--event', EVENT]).done;
   assert.equal(run.code, 0, run.out);
   assert.ok(existsSync(join(dir, '.lf/state.db')), run.out);
+});
+
+// What 0.17 wrote for the Anthropic client listen-fire had built in: `core: { models: "@lf/anthropic" }`
+// and the secrets entry `anthropic`. The client is now the installed module models=@lf/anthropic.
+const EXTRACTING = [
+  'import { acme_crm } from adapters',
+  'import { acme } from credentials',
+  '',
+  'crm = connect acme_crm using acme',
+  '',
+  'node Welcome: "a welcome for a company" {',
+  '  Line: <text> "one friendly line welcoming the company, by name"',
+  '}',
+  '',
+  'function name_it(company: <crm-[:Company]->>) {',
+  '  write crm-[:Company]-> { Name: extractOne([company.Name], Welcome)?.Line ?? "unnamed" }',
+  '}',
+  '',
+  'listen to crm-[:Company]-> fire name_it',
+  '',
+].join('\n');
+
+const CLIENT_ENTRY_OF_0_17 =
+  'the secrets entry "anthropic" names @lf/anthropic, the Anthropic client listen-fire had built in before 0.18. It is now the installed module models=@lf/anthropic, whose settings are the entry "models_anthropic": run listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, write core: { models: "@lf/anthropic" }, and remove the entry "anthropic" (in the environment, LF_SECRET__ANTHROPIC__API_KEY is now LF_SECRET__MODELS_ANTHROPIC__API_KEY with LF_SECRET__MODELS_ANTHROPIC__MODULE=models=@lf/anthropic, and LF_SECRET__ANTHROPIC__BASE_URL is now LF_SECRET__MODELS_ANTHROPIC__BASE_URL_OVERRIDE). (BUILTIN_NAME_RETIRED)';
+
+test('lf.yaml naming the models module @lf/anthropic before it is added is told to add it, then connect it', async () => {
+  const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), 'core:\n  models: "@lf/anthropic"\n');
+  const checked = await lf(dir, ['check']).done;
+  assert.equal(checked.code, 1, checked.out);
+  assert.ok(checked.out.includes('core.models: "@lf/anthropic" is not built in (the built in models parts: none), not installed as models=@lf/anthropic'), checked.out);
+  assert.ok(checked.out.includes('To install it: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic'), checked.out);
+  assert.ok(!checked.out.includes('BUILTIN_NAME_RETIRED'), checked.out);
+});
+
+test('the secrets entry of 0.17 for the Anthropic client is refused by check and before any run, naming the new entry and the commands', async () => {
+  for (const field of ['external', 'module']) {
+    const dir = project();
+    writeFileSync(join(dir, 'movements/named.mvt'), EXTRACTING);
+    appendFileSync(join(dir, '.lf/secrets.yaml'), `\nanthropic:\n  ${field}: "@lf/anthropic"\n  api_key: k\n`);
+    const checked = await lf(dir, ['check']).done;
+    assert.equal(checked.code, 1, `${field}: ${checked.out}`);
+    assert.ok(checked.out.includes(CLIENT_ENTRY_OF_0_17), `${field}: ${checked.out}`);
+    assert.ok(!checked.out.includes('MODELS_ROLE_EMPTY'), `the old entry is named in place of the empty role: ${checked.out}`);
+    const run = await lf(dir, ['run', '--event', EVENT]).done;
+    assert.notEqual(run.code, 0, run.out);
+    assert.ok(run.out.includes(CLIENT_ENTRY_OF_0_17), run.out);
+    assert.doesNotMatch(run.out, /^run \S+/m, 'no run started');
+  }
+});
+
+test('the secrets entry of 0.17 is not refused once models=@lf/anthropic has its own entry, in a project that asks no model, or under another models module', async () => {
+  const at = await withAnthropicModels(project());
+  try {
+    writeFileSync(join(at.dir, 'movements/named.mvt'), EXTRACTING);
+    appendFileSync(join(at.dir, '.lf/secrets.yaml'), '\nanthropic:\n  external: "@lf/anthropic"\n  api_key: k\n');
+    const checked = await at.run('check');
+    assert.equal(checked.code, 0, checked.out);
+  } finally {
+    await at.close();
+  }
+  const quiet = project();
+  appendFileSync(join(quiet, '.lf/secrets.yaml'), '\nanthropic:\n  external: "@lf/anthropic"\n  api_key: k\n');
+  const checked = await lf(quiet, ['check']).done;
+  assert.equal(checked.code, 0, checked.out);
+  const another = project();
+  withModelsModule(another);
+  writeFileSync(join(another, 'movements/named.mvt'), EXTRACTING);
+  appendFileSync(join(another, '.lf/secrets.yaml'), '\nanthropic:\n  external: "@lf/anthropic"\n  api_key: k\n');
+  const elsewhere = await lf(another, ['check']).done;
+  assert.equal(elsewhere.code, 0, `another models module reads no key of the old entry: ${elsewhere.out}`);
 });
 
 test('an environment entry naming the Postgres store by its old name is refused when the store reads its settings', async () => {
