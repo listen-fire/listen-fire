@@ -219,6 +219,11 @@ async fn answer(request: &Value) -> Result<Value, Refused> {
             Ok(Value::Null)
         }
         "probe.trap" => panic!("the probe was asked to trap"),
+        "probe.allocate" => {
+            let bytes = params.get("bytes").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let held = std::hint::black_box(vec![1u8; bytes]);
+            Ok(json!({ "allocated": held.iter().map(|byte| usize::from(*byte)).sum::<usize>() }))
+        }
         "probe.spin" => loop {
             std::hint::black_box(());
         },

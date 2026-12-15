@@ -102,6 +102,7 @@ impl KeptModule {
             contract: Contract::Role { export: contract.slot.export() },
             connecting,
             models: asking_models,
+            memory_limit: module_component::MEMORY_LIMIT,
         };
         let bytes = checked.bytes;
         let (jobs, queue) = mpsc::unbounded_channel();

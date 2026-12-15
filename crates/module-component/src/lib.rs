@@ -85,6 +85,9 @@ const CALL_HEADER: &str = "lf-call";
 /// How often a running guest gives the thread back.
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 
+/// The most memory one instance of a module may have, its linear memories together: 1 GiB.
+pub const MEMORY_LIMIT: usize = 1024 * 1024 * 1024;
+
 /// What went wrong loading or calling a component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ComponentError {
@@ -96,6 +99,9 @@ pub enum ComponentError {
     Crashed(String),
     /// The call did not answer within its deadline.
     TimedOut(Duration),
+    /// The instance asked for more memory than one instance may have, this many bytes: it is dropped,
+    /// and the next call starts a fresh one.
+    OutOfMemory(usize),
 }
 
 impl ComponentError {
@@ -109,6 +115,7 @@ impl fmt::Display for ComponentError {
         match self {
             Self::Load(message) | Self::Crashed(message) => f.write_str(message),
             Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
+            Self::OutOfMemory(most) => write!(f, "the module asked for more memory than the {most} bytes one copy of it may have; the copy was dropped"),
         }
     }
 }
@@ -210,6 +217,8 @@ pub struct Loading {
     pub connecting: Connecting,
     /// What the module is lent of `lf:module/host-models`.
     pub models: AskingModels,
+    /// The most memory one instance may have (`MEMORY_LIMIT`).
+    pub memory_limit: usize,
 }
 
 impl Loading {
@@ -224,6 +233,7 @@ impl Loading {
             contract: Contract::Adapter,
             connecting: Connecting::Refused(LENDS_ONLY_TO_A_ROLE.to_owned()),
             models: AskingModels::Refused(MODELS_ONLY_TO_A_ROLE.to_owned()),
+            memory_limit: MEMORY_LIMIT,
         }
     }
 }
@@ -242,6 +252,7 @@ struct Loaded {
     contract: Contract,
     connecting: Arc<Connecting>,
     models: Arc<AskingModels>,
+    memory_limit: usize,
     tables: Mutex<Tables>,
 }
 
@@ -379,7 +390,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -426,6 +437,7 @@ impl ComponentModule {
             contract,
             connecting: Arc::new(connecting),
             models: Arc::new(models),
+            memory_limit,
             tables: Mutex::default(),
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
@@ -452,6 +464,7 @@ impl ComponentModule {
             contract: loaded.contract.clone(),
             connecting: Arc::new(connecting),
             models: loaded.models.clone(),
+            memory_limit: loaded.memory_limit,
             tables: Mutex::default(),
         };
         Ok(Self { loaded: Rc::new(lent), driver: RefCell::new(None) })
@@ -620,12 +633,15 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();
     let deadline = loaded.deadline;
     let (turns, stopped, lent) = (store.data().turns.clone(), store.data().stopped.clone(), store.data().hooks.lent.clone());
+    let out_of_memory = store.data().memory.passed.clone();
     let ever_lent = store.data().hooks.ever_lent.clone();
     let handles = store.data().handles.clone();
     let base_url_override = loaded.base_url_override.as_deref();
-    let failed = |trap: &wasmtime::Error| match stopped.load(Ordering::Relaxed) {
-        true => ComponentError::TimedOut(deadline),
-        false => ComponentError::Crashed(trap.root_cause().to_string()),
+    let memory_limit = loaded.memory_limit;
+    let failed = |trap: &wasmtime::Error| match (stopped.load(Ordering::Relaxed), out_of_memory.load(Ordering::Relaxed)) {
+        (true, _) => ComponentError::TimedOut(deadline),
+        (false, true) => ComponentError::OutOfMemory(memory_limit),
+        (false, false) => ComponentError::Crashed(trap.root_cause().to_string()),
     };
     let on_time_limit = table.clone();
     let run = {
@@ -750,8 +766,10 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         handles: Arc::default(),
         net,
         models: host_models::Asking::new(loaded.models.clone()),
+        memory: Memory { most: loaded.memory_limit, passed: Arc::default() },
     };
     let mut store = Store::new(&loaded.engine, guest);
+    store.limiter(|guest| &mut guest.memory);
     // Every tick a running guest yields to the runtime, so a module that
     // computes for long cannot hold the thread. A guest that has run a whole
     // deadline without once waiting (the instance's loop had no turn) is
@@ -808,6 +826,29 @@ struct Guest {
     net: Arc<net::Table>,
     /// The instance's lent model calls.
     models: host_models::Asking,
+    memory: Memory,
+}
+
+/// Holds an instance's memory to `most` bytes. A growth past it traps the instance, so the call fails
+/// by name and the next call starts a fresh instance, rather than the guest's allocator failing in a
+/// way the guest may not report.
+struct Memory {
+    most: usize,
+    passed: Arc<AtomicBool>,
+}
+
+impl wasmtime::ResourceLimiter for Memory {
+    fn memory_growing(&mut self, _current: usize, desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+        if desired > self.most {
+            self.passed.store(true, Ordering::Relaxed);
+            return Err(wasmtime::format_err!("the instance asked for {desired} bytes of memory, past its {} bytes", self.most));
+        }
+        Ok(true)
+    }
+
+    fn table_growing(&mut self, _current: usize, _desired: usize, _maximum: Option<usize>) -> wasmtime::Result<bool> {
+        Ok(true)
+    }
 }
 
 impl WasiView for Guest {

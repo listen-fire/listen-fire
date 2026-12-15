@@ -86,6 +86,22 @@ fn a_trap_fails_the_call_and_the_next_call_gets_a_fresh_instance() {
     });
 }
 
+/// Held to a small limit here, so the test allocates megabytes, not the gigabyte a module is held to.
+#[test]
+fn a_call_that_allocates_past_the_memory_limit_fails_by_the_limit_and_the_next_call_starts_a_fresh_copy() {
+    on_listen_fires_runtime(async {
+        let most = 32 * 1024 * 1024;
+        let module = limiter(Loading { memory_limit: most, ..Loading::new(Reaches::default()) });
+        assert_eq!(ask(&module, "probe.allocate", r#"{"bytes":1048576}"#).await.unwrap(), r#"{"ok":true,"result":{"allocated":1048576}}"#);
+        ask(&module, "limiter.open", "{}").await.unwrap();
+        let refused = ask(&module, "probe.allocate", r#"{"bytes":67108864}"#).await.unwrap_err();
+        assert_eq!(refused, ComponentError::OutOfMemory(most));
+        assert_eq!(refused.to_string(), "the module asked for more memory than the 33554432 bytes one copy of it may have; the copy was dropped");
+        assert_eq!(ask(&module, "probe.state", "{}").await.unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a fresh copy");
+        assert_eq!(ask(&module, "probe.allocate", r#"{"bytes":1048576}"#).await.unwrap(), r#"{"ok":true,"result":{"allocated":1048576}}"#);
+    });
+}
+
 #[test]
 fn a_spinning_call_is_stopped_at_its_deadline_and_the_next_call_answers() {
     on_listen_fires_runtime(async {

@@ -344,6 +344,7 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
             format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call")
         }
         ComponentError::Load(why) => format!("module \"{name}\" could not be loaded: {why}"),
+        ComponentError::OutOfMemory(most) => format!("module \"{name}\" asked for more memory during \"{method}\" than the {most} bytes one copy of it may have; it starts afresh on the next call"),
     })
 }
 
@@ -474,6 +475,11 @@ mod tests {
         assert_eq!(
             unanswered(timed_out),
             Unanswered::Unreachable("module \"airtable\" did not answer \"describe\" within 30s (lf.yaml's `callTimeout` allows longer)".into())
+        );
+        let out_of_memory = component_fault(&airtable, "describe", ComponentError::OutOfMemory(module_component::MEMORY_LIMIT));
+        assert_eq!(
+            unanswered(out_of_memory),
+            Unanswered::Unreachable("module \"airtable\" asked for more memory during \"describe\" than the 1073741824 bytes one copy of it may have; it starts afresh on the next call".into())
         );
     }
 

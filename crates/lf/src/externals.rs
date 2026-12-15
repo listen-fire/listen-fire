@@ -1389,6 +1389,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         contract: module_component::Contract::Adapter,
         connecting: module_component::Connecting::Refused(module_component::LENDS_ONLY_TO_A_ROLE.to_owned()),
         models: module_component::AskingModels::Refused(module_component::MODELS_ONLY_TO_A_ROLE.to_owned()),
+        memory_limit: module_component::MEMORY_LIMIT,
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
