@@ -140,6 +140,11 @@ impl Limiter for ModuleLimiter {
         Box::pin(async move { self.call_awaited("limiter.release", obj! { "permit" => Js::str(permit) }).await.map(|_| ()) })
     }
 
+    fn reached(&self) -> Option<crate::limiter::Reached> {
+        let within = self.client.within().unwrap_or(crate::role_contract::LIMITER.host_waits());
+        Some(crate::limiter::Reached { name: self.client.label.clone(), within })
+    }
+
     fn throttle_awaited<'a>(&'a self, key: &'a str, until_ms: i64) -> Awaited<'a, ()> {
         Box::pin(async move {
             self.open_awaited().await?;
@@ -547,6 +552,36 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(300)).await;
         });
         assert!(asked.lock().unwrap().iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p1")), "the release was still sent");
+    }
+
+    /// A one shot command ends right after its last call: what it waits for on the way out.
+    #[test]
+    fn a_release_handed_to_the_runtime_is_sent_before_releases_sent_returns() {
+        let (url, asked) = limiter_serving(|method| Some(Ok(if method == "limiter.acquire" { grant() } else { Js::Null })));
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, Duration::from_secs(5))));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+            drop(crate::limiter::acquire(&limiter, &request).await.unwrap());
+            crate::limiter::releases_sent().await;
+        });
+        assert!(asked.lock().unwrap().iter().any(|(method, params)| method == "limiter.release" && params.get("permit").and_then(Js::as_str) == Some("p1")), "the release was sent before the wait ended");
+    }
+
+    #[test]
+    fn the_wait_on_the_way_out_ends_within_the_clients_limit_against_a_limiter_that_never_answers_a_release() {
+        let (url, _) = limiter_serving(|method| (method != "limiter.release").then(grant).map(Ok));
+        let limit = Duration::from_millis(1500);
+        let limiter: Arc<dyn Limiter> = Arc::new(ModuleLimiter::reach(client_at(url, limit)));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let waited = tokio::task::LocalSet::new().block_on(&runtime, async {
+            let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
+            drop(crate::limiter::acquire(&limiter, &request).await.unwrap());
+            let started = std::time::Instant::now();
+            crate::limiter::releases_sent().await;
+            started.elapsed()
+        });
+        assert!(waited < limit + Duration::from_millis(1000), "the wait on the way out took {waited:?}");
     }
 
     #[test]

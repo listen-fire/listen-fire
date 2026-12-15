@@ -894,6 +894,9 @@ fn main() {
     let code = movement_engine::with_room(|| {
         runtime.block_on(tokio::task::LocalSet::new().run_until(async {
             let code = run(argv).await;
+            // A one shot command ends right after its last call: the releases still on their way
+            // go first, while the limiter they go to still runs.
+            limiter::releases_sent().await;
             // process::exit runs no destructor: the module processes go now.
             module_hosts::stop_all();
             code

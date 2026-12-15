@@ -516,6 +516,11 @@ impl SlotClient {
         self
     }
 
+    /// The limit `answering_within` set, if any.
+    pub fn within(&self) -> Option<Duration> {
+        self.within
+    }
+
     /// `methods` are asked even in the time a module is left alone after one
     /// call went unanswered, though each still ends at `answering_within`: for
     /// a call whose loss cannot be redone, which one more wait is cheaper than.

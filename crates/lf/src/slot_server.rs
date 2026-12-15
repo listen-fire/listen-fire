@@ -147,14 +147,17 @@ where
 /// its stdin closing, or being re-parented to init. A parent killed outright
 /// then leaves no served module behind.
 fn exit_with_parent() {
+    // On threads of their own, so the runtime goes on sending the releases these wait for.
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        crate::limiter::releases_sent_blocking();
         std::process::exit(0);
     });
     #[cfg(unix)]
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(1));
         if std::os::unix::process::parent_id() == 1 {
+            crate::limiter::releases_sent_blocking();
             std::process::exit(0);
         }
     });

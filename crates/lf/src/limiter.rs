@@ -337,6 +337,18 @@ pub trait Limiter: Send + Sync {
     fn throttle_awaited<'a>(&'a self, key: &'a str, until_ms: i64) -> Awaited<'a, ()> {
         Box::pin(std::future::ready(self.throttle(key, until_ms)))
     }
+    /// For a limiter outside this process: its name, and the longest its client waits for an
+    /// answer. A release still on its way when listen-fire exits is waited for that long.
+    fn reached(&self) -> Option<Reached> {
+        None
+    }
+}
+
+/// A limiter outside this process, as `releases_sent` names and waits for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reached {
+    pub name: String,
+    pub within: Duration,
 }
 
 /// A limiter's answer, awaited.
@@ -459,16 +471,22 @@ impl Drop for Held {
 /// Releases `permit` for a drop, which cannot await. A limiter in this process answers at once,
 /// so it is asked here, and its waiters wake before the drop returns. Any other is handed to the
 /// runtime to send: against a silent limiter the dropping thread would otherwise stand still for
-/// the limiter's time limit. A release that fails is only logged, since the permit's place lapses
-/// at its `holdMs` anyway. With no runtime at hand, it is asked on this thread, under the
-/// limiter's own time limit; a release handed to a runtime that is shutting down may never be sent.
+/// the limiter's time limit. Such a release is counted in `SENDING` until it is answered, and
+/// every way out of the process waits for it (`releases_sent`): a one shot command ends right
+/// after its last call, and a release left unsent holds its place until the place's `holdMs`.
+/// A release that fails is only logged, since the permit's place lapses then anyway. With no
+/// runtime at hand, it is asked on this thread, under the limiter's own time limit.
 pub fn release_dropped(limiter: Arc<dyn Limiter>, permit: String, failed: impl FnOnce(LimiterError) + Send + 'static) {
     match tokio::runtime::Handle::try_current() {
         Ok(runtime) if limiter.released().is_none() => {
+            let reached = limiter.reached().unwrap_or_else(|| Reached { name: "the limiter".into(), within: crate::role_contract::LIMITER.host_waits() });
+            let sending = Sending::start(reached);
             runtime.spawn(async move {
-                if let Err(error) = limiter.release_awaited(&permit).await {
+                let released = limiter.release_awaited(&permit).await;
+                if let Err(error) = released {
                     failed(error);
                 }
+                drop(sending);
             });
         }
         _ => {
@@ -479,8 +497,125 @@ pub fn release_dropped(limiter: Arc<dyn Limiter>, permit: String, failed: impl F
     }
 }
 
+/// The releases handed to the runtime and not yet answered, each with the limiter it goes to.
+#[derive(Default)]
+struct Sending {
+    next: u64,
+    pending: HashMap<u64, Reached>,
+}
+
+static SENDING: std::sync::LazyLock<Mutex<Sending>> = std::sync::LazyLock::new(Mutex::default);
+/// Told each time a release is answered: `releases_sent` awaits it, `releases_sent_blocking` waits on it.
+static ANSWERED: std::sync::LazyLock<Notify> = std::sync::LazyLock::new(Notify::new);
+static ANSWERED_BLOCKING: std::sync::Condvar = std::sync::Condvar::new();
+
+impl Sending {
+    fn lock() -> std::sync::MutexGuard<'static, Sending> {
+        SENDING.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn start(reached: Reached) -> OnItsWay {
+        let mut sending = Sending::lock();
+        sending.next += 1;
+        let id = sending.next;
+        sending.pending.insert(id, reached);
+        OnItsWay(id)
+    }
+
+    /// How long the exit waits: the longest client limit among the limiters still sent to.
+    fn bound(&self) -> Option<Duration> {
+        self.pending.values().map(|reached| reached.within).max()
+    }
+
+    /// One line per limiter that still has releases on their way.
+    fn say_unsent(&self, waited: Duration) {
+        let mut unsent: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for reached in self.pending.values() {
+            *unsent.entry(&reached.name).or_default() += 1;
+        }
+        for (name, count) in unsent {
+            eprintln!("{}", unsent_line(name, count, waited));
+        }
+    }
+}
+
+/// One release in `SENDING`, until dropped: when it is answered, or when the runtime sending it
+/// goes and drops its task, since such a release is never sent and nothing should wait for it.
+struct OnItsWay(u64);
+
+impl Drop for OnItsWay {
+    fn drop(&mut self) {
+        Sending::lock().pending.remove(&self.0);
+        ANSWERED.notify_waiters();
+        ANSWERED_BLOCKING.notify_all();
+    }
+}
+
+fn unsent_line(limiter: &str, count: usize, waited: Duration) -> String {
+    let releases = if count == 1 { "1 release".to_string() } else { format!("{count} releases") };
+    format!("listen-fire: {releases} to {limiter} not answered within {waited:?}, so not sent before listen-fire exits; the place each holds lapses at its holdMs")
+}
+
+/// Waits until every release handed to the runtime is answered, at most the longest client limit
+/// among their limiters; then names each limiter whose releases were not sent, and how many.
+/// Awaited on the runtime that sends them, so it drives them meanwhile.
+pub async fn releases_sent() {
+    let Some(bound) = Sending::lock().bound() else { return };
+    let deadline = tokio::time::Instant::now() + bound;
+    loop {
+        let answered = ANSWERED.notified();
+        tokio::pin!(answered);
+        answered.as_mut().enable();
+        if Sending::lock().pending.is_empty() {
+            return;
+        }
+        if tokio::time::timeout_at(deadline, answered).await.is_err() {
+            break;
+        }
+    }
+    Sending::lock().say_unsent(bound);
+}
+
+/// `releases_sent` for a thread that is not the runtime's, which goes on sending meanwhile: never
+/// call it on the runtime's own thread, whose tasks would then stand still for the whole bound.
+pub fn releases_sent_blocking() {
+    let mut sending = Sending::lock();
+    let Some(bound) = sending.bound() else { return };
+    let deadline = std::time::Instant::now() + bound;
+    while !sending.pending.is_empty() {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            sending.say_unsent(bound);
+            return;
+        }
+        sending = ANSWERED_BLOCKING.wait_timeout(sending, left).unwrap_or_else(|p| p.into_inner()).0;
+    }
+}
+
+/// A wait for a place longer than this is said, once per wait.
+pub const SAID_WAIT: Duration = Duration::from_secs(5);
+
+/// The line a call that waits `wait` for a place under `request` says, if the wait is long enough to say.
+pub fn wait_line(request: &Acquire, wait: Duration) -> Option<String> {
+    if wait <= SAID_WAIT {
+        return None;
+    }
+    let limits: Vec<String> = request
+        .limits
+        .iter()
+        .map(|bucket| {
+            let rate = bucket.rate.map(|rate| format!("{} calls per {}ms", rate.calls, rate.per_ms));
+            let concurrent = bucket.concurrent.map(|n| format!("{n} at once"));
+            format!("\"{}\" ({})", bucket.key, [rate, concurrent].into_iter().flatten().collect::<Vec<_>>().join(", "))
+        })
+        .collect();
+    let under = if limits.is_empty() { format!("the hold on \"{}\"", request.key) } else { limits.join(" and ") };
+    Some(format!("listen-fire: the limiter asks a call to wait {:.1}s for a place under {under}", wait.as_secs_f64()))
+}
+
 /// Acquire `request` from `limiter`, waiting in process while it is refused.
 pub async fn acquire(limiter: &Arc<dyn Limiter>, request: &Acquire) -> Result<Held, String> {
+    let mut said = false;
     loop {
         // Listening before asking, so a release between the refusal and the
         // wait still wakes it.
@@ -498,6 +633,10 @@ pub async fn acquire(limiter: &Arc<dyn Limiter>, request: &Acquire) -> Result<He
         // A limiter's own wait has no cap (a limit of so many a month has long waits by right): only
         // its sum with this host's clock is held from wrapping.
         let wait = Duration::from_millis(u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0));
+        if !said && let Some(line) = wait_line(request, wait) {
+            eprintln!("{line}");
+            said = true;
+        }
         match released {
             Some(released) => {
                 let _ = tokio::time::timeout(wait, released).await;
@@ -1343,6 +1482,24 @@ mod tests {
             limiter.acquire_at(&rate, 0)
         };
         assert_eq!([fifth(0.0), fifth(0.5), fifth(0.999)], [1_053, 1_106, 1_158].map(|retry_at_ms| Grant::Refused { retry_at_ms }));
+    }
+
+    #[test]
+    fn a_wait_for_a_place_over_five_seconds_is_said_naming_the_limit_and_the_wait() {
+        let request = caller().request(&[DeclaredLimit { scope: Scope::Module, rate: Some(per(20, 60_000)), concurrent: Some(1) }]);
+        assert_eq!(wait_line(&request, Duration::from_secs(5)), None);
+        let line = wait_line(&request, Duration::from_millis(899_400)).unwrap();
+        assert_eq!(line, format!("listen-fire: the limiter asks a call to wait 899.4s for a place under \"{}\" (20 calls per 60000ms, 1 at once)", request.limits[0].key));
+        let held = Acquire { limits: Vec::new(), ..request.clone() };
+        assert_eq!(wait_line(&held, Duration::from_secs(30)).unwrap(), format!("listen-fire: the limiter asks a call to wait 30.0s for a place under the hold on \"{}\"", held.key));
+    }
+
+    #[test]
+    fn the_line_for_releases_not_sent_names_the_limiter_and_how_many() {
+        assert_eq!(
+            unsent_line("the limiter module acme_limits", 2, Duration::from_secs(30)),
+            "listen-fire: 2 releases to the limiter module acme_limits not answered within 30s, so not sent before listen-fire exits; the place each holds lapses at its holdMs"
+        );
     }
 
     #[tokio::test]
