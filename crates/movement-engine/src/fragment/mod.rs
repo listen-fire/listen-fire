@@ -10,6 +10,8 @@
 
 mod effects;
 mod places;
+mod run;
+mod values;
 mod wrapper;
 
 pub use movement_parser::fragment::{ParsedExpression, loc_at_byte, parse_block_at, parse_connect_at, parse_expression_at, parse_script_at, parse_type_at};
@@ -22,7 +24,7 @@ use movement_checker::{CheckOptions, codes, language_version_diagnostic, query};
 use movement_parser::ast::{Loc, Span, Statement};
 use movement_parser::util::form::{external_text, form_of_text};
 
-use crate::embed::{Catalog, Data, Severity};
+use crate::embed::{Catalog, Data, Hosts, RunFailure, Severity};
 
 use places::SourceMap;
 use wrapper::WRAPPER;
@@ -73,7 +75,8 @@ pub struct FragmentCheck {
     /// An expression's or a block's type, as a parameter's type is written;
     /// `None` when it returns nothing.
     pub result_type: Option<String>,
-    /// An expression's or a block's.
+    /// An expression's or a block's that checks; `None` when the check
+    /// cannot say, which is never "no effects".
     pub effects: Option<FragmentEffects>,
 }
 
@@ -151,9 +154,66 @@ pub enum FragmentRefusal {
     UnknownValue(String),
     UnsupportedValue { name: String, why: String },
     ValueMisfit(String),
+    /// The check could not say what the piece does, so it is not run blind.
+    EffectsUnknown,
     Suspends,
     FiresWithoutHook,
     LimitReached { limit: FragmentLimit, writes: Vec<Data> },
+}
+
+/// What a run of a piece may consume. The deadline is checked before each
+/// request: a host call already in flight is the host's to bound.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FragmentLimits {
+    /// The most module calls (adapter calls and transforms) the run may make.
+    pub module_calls: Option<u64>,
+    pub deadline: Option<std::time::Instant>,
+}
+
+/// A value supplied for one of the scope's names.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FragmentValue {
+    Data(Data),
+}
+
+pub struct FragmentRunInput<'a> {
+    pub piece: Piece<'a>,
+    pub scope: &'a FragmentScope,
+    /// One per name of the scope, by name.
+    pub values: Vec<(String, FragmentValue)>,
+    /// The run's pinned instant (ISO 8601): what `NOW()` reads.
+    pub now: String,
+    pub limits: FragmentLimits,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FragmentRun {
+    Finished(FragmentResult),
+    /// The run failed; `writes` are the ones it made before.
+    Failed { failure: RunFailure, writes: Vec<Data> },
+    Refused(FragmentRefusal),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FragmentResult {
+    pub value: FragmentReturn,
+    pub writes: Vec<Data>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum FragmentReturn {
+    /// A block that returned nothing.
+    Nothing,
+    Value(Data),
+    /// It returned a value with no plain form; why.
+    Unwritable(String),
+}
+
+/// Runs `piece` with a value for each name of its scope against `hosts`.
+/// Every refusal is made before any host is asked; a piece that only uses
+/// its values finishes on the first poll.
+pub async fn run_fragment(hosts: &mut Hosts<'_>, input: &FragmentRunInput<'_>) -> FragmentRun {
+    run::run(hosts, input).await
 }
 
 /// Checks `piece` in `scope`: the checker's diagnostics with their existing
@@ -178,9 +238,10 @@ pub fn check_fragment(piece: &Piece<'_>, scope: &FragmentScope) -> Result<Fragme
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
     let (analysis, story) = query::analyze_with_story(&program, scope.catalog.snapshot(), options);
     // No listen is ever written beside a piece, so the note would sit on every function.
-    let diagnostics = analysis.diagnostics.iter().filter(|d| d.code != codes::LISTEN_MISSING).map(|d| placed(d, &wrapped.map)).collect();
+    let diagnostics: Vec<FragmentDiagnostic> = analysis.diagnostics.iter().filter(|d| d.code != codes::LISTEN_MISSING).map(|d| placed(d, &wrapped.map)).collect();
+    let checks = !diagnostics.iter().any(|d| d.severity == Severity::Error);
     let (result_type, effects) = match piece.kind {
-        PieceKind::Expression | PieceKind::Block => (result_type(&analysis), Some(effects::of(&story.to_json(), &program))),
+        PieceKind::Expression | PieceKind::Block => (result_type(&analysis), if checks { effects::of(&story.to_json(), &program) } else { None }),
         PieceKind::Script | PieceKind::Connect | PieceKind::Type => (None, None),
     };
     Ok(FragmentCheck { diagnostics, result_type, effects })
@@ -273,3 +334,5 @@ fn declares_wrapper(statement: &Statement) -> bool {
 mod check_tests;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod run_tests;

@@ -24,9 +24,10 @@ fn inside(span: Span, outer: Span) -> bool {
 /// The wrapper's effect row. A fire adds nothing to a row (a fired run is
 /// its own), so `fires` is read from the fires themselves: one in the
 /// wrapper or in any function it reaches through calls.
-pub(crate) fn of(story: &Json, program: &Program) -> FragmentEffects {
+pub(crate) fn of(story: &Json, program: &Program) -> Option<FragmentEffects> {
     let row = story["symbols"].as_array().into_iter().flatten().find(|symbol| symbol["name"] == WRAPPER && symbol["kind"] == "movement").map(|symbol| &symbol["effects"]);
-    let Some(row) = row else { return FragmentEffects::default() };
+    // No entry is not "no effects": the caller learns the story could not say.
+    let row = row?;
     let functions: HashMap<&str, Span> = program
         .statements
         .iter()
@@ -50,7 +51,7 @@ pub(crate) fn of(story: &Json, program: &Program) -> FragmentEffects {
         }
     }
     let fires = nodes.iter().any(|(node, span)| node["kind"] == "fire" && reached.iter().any(|function| inside(*span, *function)));
-    FragmentEffects {
+    Some(FragmentEffects {
         reads: names(row, "reads"),
         writes: names(row, "writes"),
         ai: row["ai"] == true,
@@ -58,5 +59,38 @@ pub(crate) fn of(story: &Json, program: &Program) -> FragmentEffects {
         suspends: row["suspend"] == true,
         fires,
         partial: row["partial"] == true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use movement_checker::host::native::NativeZones;
+    use movement_checker::{CheckOptions, query};
+    use serde_json::json;
+
+    use super::super::fixture;
+    use super::*;
+
+    fn program(text: &str) -> Program {
+        movement_parser::stmt::parse_program(text, false).unwrap()
+    }
+
+    #[test]
+    fn a_story_with_no_entry_for_the_wrapper_says_nothing_rather_than_no_effects() {
+        let program = program("function lf_fragment() {\nreturn 1\n}\n");
+        assert_eq!(of(&json!({ "symbols": [], "nodes": [] }), &program), None);
+    }
+
+    // The reader keys on the story's names: this fails loudly if they move.
+    #[test]
+    fn the_checker_s_story_carries_the_wrapper_s_reads_and_writes() {
+        let program = program(
+            "billing = connect `@acme/billing` using acme_billing\nfunction lf_fragment(i: <billing-[:Invoice]->>) {\nwrite i { Status: \"sent\" }\nreturn count(i-[:Documents]->)\n}\n",
+        );
+        let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
+        let (_, story) = query::analyze_with_story(&program, fixture::scope().catalog.snapshot(), options);
+        let effects = of(&story.to_json(), &program).expect("the story has the wrapper's entry");
+        assert_eq!(effects.reads, ["billing"]);
+        assert_eq!(effects.writes, ["billing"]);
     }
 }
