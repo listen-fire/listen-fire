@@ -158,7 +158,7 @@ pub fn held_records(value: &Js, expr: &Expression) -> Option<Binding> {
     match value {
         Js::Array(list)
             if (crate::eval::field_terminal(expression).is_some() || crate::filter::held_members(expression).is_some())
-                && list.items().iter().all(|item| binding_of(item).is_some()) =>
+                && holds_only_records(value) =>
         {
             Some(Binding::Positions(walk_starts(value)))
         }
@@ -168,14 +168,26 @@ pub fn held_records(value: &Js, expr: &Expression) -> Option<Binding> {
 }
 
 /// Where a walk off a value starts: the record it holds, or each record
-/// member of a list it holds. Anything else (nothing, a map, a text, a list's
-/// other members) holds no record, so contributes nothing to walk from: a
-/// walk from it reaches nothing, as a walk from the event that finds no
-/// edge does.
+/// member of a list it holds, at any depth of nested lists. Anything else
+/// (nothing, a map, a text, a list's other members) holds no record, so
+/// contributes nothing to walk from: a walk from it reaches nothing, as a
+/// walk from the event that finds no edge does.
 pub fn walk_starts(value: &Js) -> Vec<Binding> {
     match value {
-        Js::Array(list) => list.items().iter().filter_map(binding_of).collect(),
+        Js::Array(list) => crate::deep::walking(|| list.items().iter().flat_map(walk_starts).collect()),
         other => binding_of(other).into_iter().collect(),
+    }
+}
+
+/// Whether a list holds nothing but records, nested lists of them and absent
+/// members (none at all included): the lists a field read reaches every
+/// record of, as the checker types it, so an empty list reads as an empty
+/// list of fields. A list that mixes in anything else is the value it is.
+fn holds_only_records(value: &Js) -> bool {
+    match value {
+        Js::Array(list) => crate::deep::walking(|| list.items().iter().all(holds_only_records)),
+        Js::Null | Js::Undefined => true,
+        other => binding_of(other).is_some(),
     }
 }
 
@@ -611,6 +623,33 @@ mod tests {
         let field = Expression::Traverse { alias_root: Some("v".into()), steps: Vec::new(), expression: Box::new(Expression::Property { property_type_id: "Name".into(), field_only: false }), optional: false };
         assert!(matches!(held_records(&Js::array(vec![record.clone(), record.clone()]), &field), Some(Binding::Positions(landings)) if landings.len() == 2));
         assert!(held_records(&Js::array(vec![record.clone(), Js::str("x")]), &field).is_none());
+    }
+
+    fn name_read() -> Expression {
+        Expression::Traverse { alias_root: Some("v".into()), steps: Vec::new(), expression: Box::new(Expression::Property { property_type_id: "Name".into(), field_only: false }), optional: false }
+    }
+
+    #[test]
+    fn a_walk_starts_from_every_record_at_any_depth() {
+        let record = held(Binding::Event);
+        let nested = Js::array(vec![Js::array(vec![record.clone()]), Js::array(vec![record.clone(), Js::Null, Js::str("x")])]);
+        assert_eq!(walk_starts(&nested).len(), 2);
+    }
+
+    #[test]
+    fn a_field_read_off_a_list_skips_absent_members() {
+        let list = Js::array(vec![held(Binding::Event), Js::Null]);
+        let read = held_records(&list, &name_read());
+        assert!(matches!(read, Some(Binding::Positions(landings)) if landings.len() == 1));
+    }
+
+    #[test]
+    fn a_field_read_off_a_list_of_lists_reads_each_record() {
+        let record = held(Binding::Event);
+        let list = Js::array(vec![Js::array(vec![record.clone()]), Js::array(vec![record.clone()])]);
+        assert!(matches!(held_records(&list, &name_read()), Some(Binding::Positions(landings)) if landings.len() == 2));
+        assert!(matches!(held_records(&Js::array(vec![Js::Null]), &name_read()), Some(Binding::Positions(landings)) if landings.is_empty()));
+        assert!(held_records(&Js::array(vec![held(Binding::Event), Js::str("x")]), &name_read()).is_none());
     }
 
     /// A dict is data whatever its `kind` says: a binding kind, an

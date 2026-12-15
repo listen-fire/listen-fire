@@ -52,6 +52,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Fixed
 
+- A field read off a list of records now reaches every record in it. Before, `count(xs.Name)` answered 0 when `xs = [[company]]` (a list of lists) or `xs = [company, null]` (a list with an absent member), where `listen-fire check` types `xs.Name` as a list of the names. A walk off such a list (`xs-[:Comments]->`) starts from every record too.
 - A run whose limiter is a process module could wait for ever while it started, when an external's start called the limiter (`listen-fire drain --until-idle` never ended). It no longer does: two reads of a module's manifest at the same moment each ask the module, and neither waits on the other.
 
 ## [0.17.2] - 2026-12-12
