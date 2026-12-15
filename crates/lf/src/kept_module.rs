@@ -29,6 +29,8 @@ pub struct Keeping<'a> {
     pub contract: &'static RoleContract,
     pub connecting: Connecting,
     pub cache_dir: Option<PathBuf>,
+    /// The install's `base_url_override`: the module is lent its host besides the ones it declares.
+    pub base_url_override: Option<String>,
 }
 
 /// Where one call's answer goes: to a caller waiting on its own thread, or to one awaiting it.
@@ -79,12 +81,14 @@ impl KeptModule {
     /// contract and imports what its manifest declares (crate::role_contract), or why not. The one compile
     /// serves both.
     pub fn start(keeping: Keeping<'_>) -> Result<Arc<KeptModule>, String> {
-        let Keeping { written, ready, contract, connecting, cache_dir } = keeping;
-        let crate::installed::Ready { checked, capabilities, .. } = ready;
+        let Keeping { written, ready, contract, connecting, cache_dir, base_url_override } = keeping;
+        let crate::installed::Ready { checked, capabilities, reaches, .. } = ready;
         let label = format!("the {} module {written}", contract.slot.name());
+        // Lent web requests to the hosts its package declares, and to the host the operator's override names.
+        let user = base_url_override.as_deref().and_then(|url| url::Url::parse(url).ok()?.host_str().map(str::to_string)).into_iter().collect();
         let loading = Loading {
-            reaches: Reaches::default(),
-            base_url_override: None,
+            reaches: Reaches { declared: reaches, user },
+            base_url_override,
             call_deadline: contract.call_deadline,
             cache_dir,
             contract: Contract::Role { export: contract.slot.export() },
@@ -259,6 +263,7 @@ pub fn reach(role: &InstalledRole, reaching: Reaching<'_>) -> Result<SlotClient,
         contract,
         connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
         cache_dir: crate::externals::cache_dir().map(|dir| dir.join("components")),
+        base_url_override: settings.get(crate::externals::BASE_URL_OVERRIDE_FIELD).cloned(),
     })?;
     SlotClient::kept(crate::slot_client::KeptReaching { module: &role.module, slot, kept, fields: settings, lends })
 }
@@ -307,6 +312,7 @@ mod tests {
             contract,
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
+            base_url_override: None,
         })
         .unwrap()
     }
@@ -612,11 +618,119 @@ mod tests {
             contract: runs(Slot::Limiter).unwrap(),
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
+            base_url_override: None,
         })
         .err()
         .expect("a file that imports what its manifest does not declare is refused");
         assert!(refused.starts_with("module \"limiter=@acme/probe\" declares capabilities [] in its package, but its component imports [connect]"), "{refused}");
         assert!(refused.ends_with("(MODULE_CAPABILITIES_MISMATCH)"), "{refused}");
+    }
+
+    /// models=@lf/anthropic (role-modules/models-anthropic), as its folder and built file say.
+    fn models_anthropic(reaches: &[&str]) -> crate::installed::Ready {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/models-anthropic/models-anthropic.wasm");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node role-modules/models-anthropic/build.mjs): {e}", path.display()));
+        crate::installed::Ready { wasm: path, reaches: reaches.iter().map(|host| host.to_string()).collect(), capabilities: Vec::new(), checked: crate::installed::Checked { bytes, checksum: String::new() } }
+    }
+
+    /// A fake Messages API on loopback that answers every request after `delay` with one streamed
+    /// reply, and counts the requests it was sent.
+    fn slow_messages_api(delay: Duration) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = asked.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let counted = counted.clone();
+                std::thread::spawn(move || {
+                    let mut received = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        let n = stream.read(&mut chunk).unwrap_or(0);
+                        received.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&received).to_string();
+                        if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                            let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                            if rest.len() >= length {
+                                break;
+                            }
+                        }
+                        if n == 0 {
+                            return;
+                        }
+                    }
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(delay);
+                    let events = [
+                        r#"event: message_start
+data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"fake","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":0}}}"#,
+                        r#"event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+                        r#"event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"answered"}}"#,
+                        r#"event: content_block_stop
+data: {"type":"content_block_stop","index":0}"#,
+                        r#"event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}"#,
+                        r#"event: message_stop
+data: {"type":"message_stop"}"#,
+                    ];
+                    let body = events.join("\n\n") + "\n\n";
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+        (url, asked)
+    }
+
+    fn models_client(ready: crate::installed::Ready, base_url_override: Option<String>) -> SlotClient {
+        let kept = KeptModule::start(Keeping {
+            written: "models=@lf/anthropic",
+            ready,
+            contract: &crate::role_contract::MODELS,
+            connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
+            cache_dir: None,
+            base_url_override,
+        })
+        .unwrap();
+        let module = crate::module_name::ModuleName::parse("models=@lf/anthropic").unwrap();
+        SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Models, kept, fields: &fields(&[("api_key", "test-key-not-real")]), lends: Lends::Nothing }).unwrap()
+    }
+
+    fn model_call() -> crate::json::Obj {
+        crate::obj! { "label" => crate::json::Js::str("extract"), "system" => crate::json::Js::str("sys"), "userMessage" => crate::json::Js::str("hi"), "model" => crate::json::Js::str("sonnet"), "maxTokens" => crate::json::Js::Num(100.into()), "maxContinuations" => crate::json::Js::Num(0.into()) }
+    }
+
+    /// The plan's design (E6, and the coordinator's ruling that model calls run side by side): the
+    /// one loaded copy takes calls as they come, each its own task, so runs in flight overlap.
+    #[test]
+    fn a_models_module_reaches_its_base_url_override_and_two_calls_overlap_on_its_one_loaded_copy() {
+        let delay = Duration::from_millis(800);
+        let (url, asked) = slow_messages_api(delay);
+        let client = models_client(models_anthropic(&["api.anthropic.com"]), Some(url));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let started = Instant::now();
+        let (first, second) = runtime.block_on(async { tokio::join!(client.call_async("models.call", model_call()), client.call_async("models.call", model_call())) });
+        let took = started.elapsed();
+        eprintln!("two calls took {took:?}: {first:?} {second:?}");
+        for answer in [first, second] {
+            assert_eq!(answer.unwrap().get("text").and_then(crate::json::Js::as_str), Some("answered"));
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(took < delay * 2, "the two calls ran side by side, not one after the other: {took:?}");
+    }
+
+    /// Lent only the hosts it declares and its override's: with neither covering where it sends, the
+    /// call fails before any request leaves, naming the host.
+    #[test]
+    fn a_models_module_asked_to_reach_a_host_it_was_not_lent_fails_naming_the_host() {
+        let client = models_client(models_anthropic(&[]), None);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let refused = runtime.block_on(client.call_async("models.call", model_call())).unwrap_err();
+        assert!(refused.contains("api.anthropic.com"), "{refused}");
+        assert!(!refused.contains("test-key-not-real"), "{refused}");
     }
 
     #[test]
@@ -627,6 +741,7 @@ mod tests {
             contract: runs(Slot::Limiter).unwrap(),
             connecting: Connecting::Refused("none".to_owned()),
             cache_dir: None,
+            base_url_override: None,
         })
         .err()
         .unwrap();

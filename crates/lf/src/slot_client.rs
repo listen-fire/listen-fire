@@ -820,6 +820,7 @@ mod tests {
             contract: crate::role_contract::runs(crate::core::Slot::Limiter).unwrap(),
             connecting: module_component::Connecting::Refused(crate::kept_module::LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
+            base_url_override: None,
         })
         .unwrap();
         let module = crate::module_name::ModuleName::parse("limiter=@acme/probe").unwrap();

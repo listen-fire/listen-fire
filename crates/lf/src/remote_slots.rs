@@ -42,7 +42,7 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
         let fields = crate::core::settings_of(credentials, module)?;
         SlotClient::start(kind, &module.name, process, &fields).map(|c| Some(Arc::new(c)))
     };
-    *MODELS.write().unwrap_or_else(|p| p.into_inner()) = reach("models", &core.models)?.map(|client| Arc::new(ModelsModule::new(client)));
+    *MODELS.write().unwrap_or_else(|p| p.into_inner()) = models_module(project, credentials)?;
     *JUDGE.write().unwrap_or_else(|p| p.into_inner()) = reach("judge", &core.judge)?;
     crate::ocr::install(match &core.ocr {
         Some(module) => reach("ocr", module)?,
@@ -57,6 +57,21 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
     };
     *BROWSER_HELD.lock().unwrap_or_else(|p| p.into_inner()) = held;
     Ok(())
+}
+
+/// The project's models module, when it is not the built in client: run as a process, or installed
+/// and kept for the process (crate::kept_module), each counted under the limits it declares.
+pub fn models_module(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<Arc<ModelsModule>>, String> {
+    let module = &project.core.models;
+    let client = match &module.fills {
+        crate::core::Fills::BuiltIn => return Ok(None),
+        crate::core::Fills::Process(process) => SlotClient::start("models", &module.name, process, &crate::core::settings_of(credentials, module)?)?,
+        // A model call needs no connection of its own: the module's web requests go to the hosts it is lent.
+        crate::core::Fills::Installed(role) => crate::core::reach_installed(role, &crate::core::settings_of(credentials, module)?, crate::core::Lends::Nothing)?
+            .answering_within(crate::role_contract::MODELS.host_waits()),
+    };
+    let entry = crate::secrets::install_of(credentials, &module.written()).map(|entry| entry.name.clone());
+    Ok(Some(Arc::new(ModelsModule::new(Arc::new(client), Counted { module: module.written(), entry }))))
 }
 
 /// The files slot's module, when it is not listen-fire's own folder.
@@ -89,11 +104,49 @@ pub struct ModelsModule {
     pub client: Arc<SlotClient>,
     /// `Some(None)` once asked of a module that publishes none.
     prices: std::sync::Mutex<Option<Option<Arc<crate::models::PriceTable>>>>,
+    counted: Counted,
+    /// The limits its manifest declares, read at its first call.
+    limits: std::sync::OnceLock<Vec<crate::limiter::DeclaredLimit>>,
+}
+
+/// What a models module's calls are counted by, as an adapter's are (crate::credential_calls): the
+/// module's written form, and the entry its settings are kept under, which is its credential.
+pub struct Counted {
+    pub module: String,
+    pub entry: Option<String>,
 }
 
 impl ModelsModule {
-    pub fn new(client: Arc<SlotClient>) -> ModelsModule {
-        ModelsModule { client, prices: std::sync::Mutex::new(None) }
+    pub fn new(client: Arc<SlotClient>, counted: Counted) -> ModelsModule {
+        ModelsModule { client, prices: std::sync::Mutex::new(None), counted, limits: std::sync::OnceLock::new() }
+    }
+
+    /// The module's declared limits, from its manifest answer.
+    async fn limits(&self) -> Result<&[crate::limiter::DeclaredLimit], String> {
+        if let Some(limits) = self.limits.get() {
+            return Ok(limits);
+        }
+        let manifest = self.client.call_async("manifest", Obj::new()).await?;
+        let limits = crate::limiter::limits_of(&manifest).map_err(|why| format!("{}'s manifest: {why}", self.client.label))?;
+        Ok(self.limits.get_or_init(|| limits))
+    }
+
+    /// One `models.call`, counted under the module's declared limits (`counted`).
+    pub async fn call(&self, call: &ModelCall<'_>) -> Result<ModelAnswer, String> {
+        self.counted(call_model(&self.client, call)).await?
+    }
+
+    /// `asking`, holding a place under the module's declared limits for as long as it runs, as an
+    /// adapter's call holds one: the permit is released when it ends, or handed to the runtime and
+    /// waited for at exit if it is dropped (crate::limiter::release_dropped).
+    pub async fn counted<T>(&self, asking: impl std::future::Future<Output = T>) -> Result<T, String> {
+        let limits = self.limits().await?;
+        let Counted { module, entry } = &self.counted;
+        let caller = crate::limiter::Caller { module, install: entry.as_deref(), credential: entry.as_deref(), team: crate::check::LOCAL_TENANT };
+        let held = crate::limiter::acquire(&crate::limiter::slot(), &caller.request(limits)).await.map_err(|why| format!("the limiter refused a call to {module}: {why}"))?;
+        let answered = asking.await;
+        drop(held);
+        Ok(answered)
     }
 
     /// The module's price table; `None` for a module that publishes none. A

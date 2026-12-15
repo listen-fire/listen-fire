@@ -18,6 +18,10 @@ pub struct RoleContract {
 /// The limiter role's contract, which a limiter run as a process is held to as well.
 pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30) };
 
+/// The models role's contract: a model call streams for minutes, and its deadline is the built in
+/// client's own request limit.
+pub const MODELS: RoleContract = RoleContract { slot: Slot::Models, call_deadline: Duration::from_secs(600) };
+
 /// How much longer than a deadline the other side of a call waits, when that deadline must always
 /// end the call first: the two timers start apart, and one with the same length can fire first.
 const PAST_DEADLINE: Duration = Duration::from_secs(5);
@@ -36,7 +40,7 @@ impl RoleContract {
 }
 
 /// The roles whose installed modules this release runs.
-pub const RUNS: &[RoleContract] = &[LIMITER];
+pub const RUNS: &[RoleContract] = &[LIMITER, MODELS];
 
 /// The adapter contract, with and without module state. Named here as well as in the module runtime
 /// because the light build, which has no runtime, still says which contract a module offers.
@@ -296,17 +300,19 @@ mod tests {
     }
 
     #[test]
-    fn this_release_runs_installed_modules_only_in_the_limiter_role() {
+    fn this_release_runs_installed_modules_in_the_limiter_and_models_roles() {
         assert_eq!(runs(Slot::Limiter).map(|c| c.call_deadline), Some(Duration::from_secs(30)));
-        assert!(runs(Slot::Models).is_none());
-        assert_eq!(runs_in_words(), "the limiter role");
+        // A model call may stream for minutes: the built in client's own request limit.
+        assert_eq!(runs(Slot::Models).map(|c| c.call_deadline), Some(Duration::from_secs(600)));
+        assert!(runs(Slot::Judge).is_none());
+        assert_eq!(runs_in_words(), "the limiter and models roles");
         assert_eq!(
-            role_not_supported(&parsed("models=@lf/anthropic"), Doing::Run).message,
-            "models=@lf/anthropic fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role."
+            role_not_supported(&parsed("judge=@lf/model"), Doing::Run).message,
+            "judge=@lf/model fills the judge role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles."
         );
         assert_eq!(
             role_not_supported(&parsed("store=@lf/pg"), Doing::Publish).message,
-            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter role."
+            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter and models roles."
         );
     }
 }

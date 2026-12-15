@@ -31,6 +31,8 @@ export async function roleModuleProject(options: {
   settings?: Record<string, string>;
   added?: boolean;
   cacheDir?: string;
+  /** The hosts the module's entry in the modules list allows (none by default). */
+  listed?: string[];
 }): Promise<RoleModuleProject> {
   const { wasm, written, manifest, settings, added = true } = options;
   const [role, name] = written.split('=');
@@ -38,7 +40,7 @@ export async function roleModuleProject(options: {
   const registry = await startFakeRegistry();
   const list = await startFakeModulesList();
   registry.push(repositoryOf(written), '1.0.0', { manifest: { version: '1.0.0', ...manifest }, wasm: readFileSync(wasm) });
-  list.follow(written, registry, []);
+  list.follow(written, registry, options.listed ?? []);
   const close = async () => void (await Promise.all([registry.close(), list.close()]));
   const dir = project();
   const env = { LF_MODULES_LIST: list.base, LF_CACHE_DIR: options.cacheDir ?? join(dir, '.cache') };

@@ -104,7 +104,7 @@ describe('a failure that is not a status', () => {
     ['a connection that could not be made', (echo) => ({ fetch: async () => { throw new Error(`connect ECONNREFUSED ${echo}`); } }), 'could not connect to the Anthropic API'],
     ['a connection cut while the answer was read', (echo) => ({ fetch: async () => ({ status: 200, headers: { get: () => null }, text: async () => { throw new Error(`socket hang up ${echo}`); } }) }), 'the connection to the Anthropic API was cut'],
     ['a request that hangs', () => ({ requestTimeoutMs: 20, fetch: () => new Promise(() => undefined) }), 'the request to the Anthropic API timed out'],
-    ['a request the host refused', (echo) => ({ fetch: async () => { throw refused(`this module may not reach ${echo}`); } }), 'the host did not let this module reach the Anthropic API'],
+    ['a request the host refused', (echo) => ({ fetch: async () => { throw refused(`this module may not reach ${echo}`); } }), 'the host did not let this module reach 127.0.0.1:9 (the Anthropic API)'],
   ];
   for (const [path, more, text] of throwing) {
     for (const [form, echo] of FORMS) {

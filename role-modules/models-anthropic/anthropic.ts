@@ -28,7 +28,11 @@ const STREAM_CUT = "the model stream ended before the reply's stop reason";
 const CONNECT_FAILED = 'could not connect to the Anthropic API';
 const CONNECTION_CUT = 'the connection to the Anthropic API was cut';
 const TIMED_OUT = 'the request to the Anthropic API timed out';
-const HOST_REFUSED = 'the host did not let this module reach the Anthropic API';
+/** The text of a request the host did not let out, naming where it was going. */
+function hostRefused(url: string): string {
+  const host = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0];
+  return `the host did not let this module reach ${host} (the Anthropic API)`;
+}
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 export type Effort = (typeof EFFORTS)[number];
@@ -365,10 +369,10 @@ function rateLimited(error: RequestError): boolean {
 
 /** Why `fetch` threw, as a connection error with a text of the module's own by
  *  where it threw; a host's refusal is not retried. */
-function connectionError(thrown: unknown, during: 'connecting' | 'reading'): RequestError {
+function connectionError(thrown: unknown, during: { at: 'connecting' | 'reading'; url: string }): RequestError {
   // module-kit's POLICY_REFUSAL_CODE: the host refused a host this module may not reach.
-  if (field(thrown, 'code') === 'LF_POLICY_REFUSAL') return { kind: 'connection', message: HOST_REFUSED, retryable: false };
-  return { kind: 'connection', message: during === 'connecting' ? CONNECT_FAILED : CONNECTION_CUT, retryable: true };
+  if (field(thrown, 'code') === 'LF_POLICY_REFUSAL') return { kind: 'connection', message: hostRefused(during.url), retryable: false };
+  return { kind: 'connection', message: during.at === 'connecting' ? CONNECT_FAILED : CONNECTION_CUT, retryable: true };
 }
 
 async function requestOnce(transport: Transport, body: string): Promise<Read> {
@@ -389,13 +393,13 @@ async function requestOnce(transport: Transport, body: string): Promise<Read> {
     try {
       reply = await transport.fetch(url, { method: 'POST', headers, body });
     } catch (thrown) {
-      return { ok: false, error: connectionError(thrown, 'connecting') };
+      return { ok: false, error: connectionError(thrown, { at: 'connecting', url }) };
     }
     let answered: string;
     try {
       answered = await reply.text();
     } catch (thrown) {
-      return { ok: false, error: connectionError(thrown, 'reading') };
+      return { ok: false, error: connectionError(thrown, { at: 'reading', url }) };
     }
     if (reply.status < 200 || reply.status >= 300) {
       const retryAfter = reply.headers.get('retry-after');

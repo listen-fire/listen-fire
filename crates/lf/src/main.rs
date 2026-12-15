@@ -32,6 +32,7 @@
 //!   listen-fire --contract-store-slot [--dir <project>]                   the same, over the project's store slot
 //!   listen-fire --contract-limiter                                        the built-in limiter served as a limiter module
 //!   listen-fire --contract-limiter-slot [--dir <project>]                 the same, over the project's limiter slot
+//!   listen-fire --contract-models-slot [--dir <project>]                  the project's models slot, through listen-fire's client of it
 //!   listen-fire --contract-wake-slot [--dir <project>]                    the project's wake module, served through listen-fire's client of it
 //!   listen-fire --contract-ocr-slot [--dir <project>]                     the project's OCR module, served through listen-fire's client of it
 //!   listen-fire --contract-models | --contract-judge | --contract-files   the built-in models, judge, files module served
@@ -73,6 +74,8 @@ mod contract_secrets_slot;
 #[cfg(feature = "serve")]
 #[cfg(feature = "serve")]
 mod contract_limiter;
+#[cfg(feature = "serve")]
+mod contract_models;
 #[cfg(feature = "serve")]
 mod contract_wake;
 #[cfg(feature = "serve")]
@@ -276,6 +279,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
        listen-fire --contract-store-slot [--dir <project>]
        listen-fire --contract-limiter
        listen-fire --contract-limiter-slot [--dir <project>]
+       listen-fire --contract-models-slot [--dir <project>]
        listen-fire --contract-wake-slot [--dir <project>]
        listen-fire --contract-ocr-slot [--dir <project>]
        listen-fire --contract-models | --contract-judge | --contract-files
@@ -313,6 +317,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   --contract-store-slot  the same, over the store module the project's store slot names
   --contract-limiter  serve listen-fire's built-in limiter as a limiter module, on --listen
   --contract-limiter-slot  the same, over the limiter module the project's limiter slot names
+  --contract-models-slot  serve the models module the project's models slot names, through listen-fire's client of it, on --listen
   --contract-wake-slot  serve the wake module the project's wake slot names, through listen-fire's client of it, on --listen
   --contract-models, --contract-judge, --contract-files  serve listen-fire's built-in models, judge or files module, on --listen (the slot conformance suites' bridges)
   --contract-doors  serve the inbound doors over HTTP, their world arranged over stdin/stdout JSON-RPC (the inbound contract suite's bridge)
@@ -362,6 +367,7 @@ struct Args {
     contract_store_slot: bool,
     contract_limiter: bool,
     contract_limiter_slot: bool,
+    contract_models_slot: bool,
     contract_wake_slot: bool,
     contract_secrets_slot: bool,
     contract_movements_slot: bool,
@@ -415,6 +421,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         contract_store_slot: false,
         contract_limiter: false,
         contract_limiter_slot: false,
+        contract_models_slot: false,
         contract_wake_slot: false,
         contract_secrets_slot: false,
         contract_movements_slot: false,
@@ -477,6 +484,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--contract-store-slot" => args.contract_store_slot = true,
             "--contract-limiter" => args.contract_limiter = true,
             "--contract-limiter-slot" => args.contract_limiter_slot = true,
+            "--contract-models-slot" => args.contract_models_slot = true,
             "--contract-wake-slot" => args.contract_wake_slot = true,
             "--contract-secrets-slot" => args.contract_secrets_slot = true,
             "--contract-movements-slot" => args.contract_movements_slot = true,
@@ -936,6 +944,12 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
     } else if args.contract_limiter_slot {
         let (project, env) = project_env()?;
         contract_limiter::serve(limiter::of_project(&project, secrets::Secrets::open(&project, &env)?.credentials())?, listen()?).await?;
+    } else if args.contract_models_slot {
+        let (project, env) = project_env()?;
+        let Some(models) = remote_slots::models_module(&project, secrets::Secrets::open(&project, &env)?.credentials())? else {
+            return Err(format!("the project's models slot names the built in client ({}): serve it with --contract-models", project.core.models.written()));
+        };
+        contract_models::serve(models, &project.core.models.written(), listen()?).await?;
     } else if args.contract_models {
         #[cfg(feature = "anthropic")]
         contract_slots::serve_models(listen()?).await?;
@@ -973,6 +987,7 @@ async fn serve_contract_bridge(args: &Args) -> Result<Option<i32>, String> {
         || args.contract_store_slot
         || args.contract_limiter
         || args.contract_limiter_slot
+        || args.contract_models_slot
         || args.contract_wake_slot
         || args.contract_secrets_slot
         || args.contract_movements_slot

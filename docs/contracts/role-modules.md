@@ -101,8 +101,9 @@ One request goes in as a JSON text and one answer comes out, as [the limiter slo
 | Role | Interface | Time limit of a call |
 |---|---|---|
 | `limiter` | `lf:module/limiter@0.1.0` | 30 seconds |
+| `models` | `lf:module/models@0.1.0` | 600 seconds |
 
-Any other role is refused as it is run: `{written} fills the {role} role. This release of listen-fire can run an installed module that fills a role only in the limiter role.` (`MODULE_ROLE_NOT_SUPPORTED`). Under `core:` it reads `lf.yaml: core.models: models=@lf/x fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)`. `modules publish` says `publish` where this says `run`.
+Any other role is refused as it is run: `{written} fills the {role} role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles.` (`MODULE_ROLE_NOT_SUPPORTED`). Under `core:` it reads `lf.yaml: core.judge: judge=@lf/x fills the judge role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles. (MODULE_ROLE_NOT_SUPPORTED)`. `modules publish` says `publish` where this says `run`.
 
 ## How it is loaded and kept
 
@@ -130,7 +131,7 @@ listen-fire compiles the module once, on a thread of its own, and keeps it for t
 
 | Code | Text |
 |---|---|
-| `MODULE_ROLE_NOT_SUPPORTED` | `{written} fills the {role} role. This release of listen-fire can {run or publish} an installed module that fills a role only in the limiter role.` For a role that does run, a command that does not take such a module yet says `{written} fills the limiter role. This command does not work with a module that fills a role yet.` |
+| `MODULE_ROLE_NOT_SUPPORTED` | `{written} fills the {role} role. This release of listen-fire can {run or publish} an installed module that fills a role only in the limiter and models roles.` For a role that does run, a command that does not take such a module yet says `{written} fills the limiter role. This command does not work with a module that fills a role yet.` |
 | `MODULE_CONTRACT_MISMATCH` | the five texts of check 1 |
 | `MODULE_CAPABILITIES_MISMATCH` | the text of check 2 |
 | `MODULE_CAPABILITY_NOT_LENT` | the text of check 3 |
@@ -158,6 +159,19 @@ Other refusals have no code:
 
 [Writing a module](../writing-a-module.md#a-module-that-fills-a-role) says how: a Rust crate built against the `limiter-component` world, built to `wasm32-wasip2` by a `build.mjs` such as `role-modules/limiter-postgres/build.mjs`. The limiter's methods and the cases a limiter must pass are in [the limiter slot](limiter-slot.md).
 
+## A models module
+
+`models=@lf/anthropic`, `models=@lf/openai` and `models=@lf/gemini` fill the models role. lf.yaml names one under `core: { models: "@lf/anthropic" }`, and every model call of a run goes to it.
+
+- **Its web requests go only to the hosts it is lent.** Those are the hosts its manifest's `reaches` names, and the host of the install's `base_url_override` when one is set. A request to any other host is refused before anything is sent. The call then fails with the module's text, which names the host: `the host did not let this module reach api.anthropic.com (the Anthropic API)`.
+- **`listen-fire connect models=@lf/anthropic`** asks the settings the module declares (`api_key`), the install field `lf_tls_roots`, and `base_url_override`: the address the module reaches its vendor at in place of the vendor's own, for a proxy or a test fake. `--setting base_url_override=http://127.0.0.1:8080` gives it. Anything but an http(s) URL is refused.
+- **`listen-fire check`** loads the module and reads its manifest. It sends nothing to the vendor.
+- **Calls overlap.** Calls from runs in flight at once go to the one loaded copy side by side. The copy answers each when its vendor does, so a slow answer holds up no other call. A limiter module's calls, by contrast, are sent one at a time (above).
+- **A call ends at 600 seconds** inside the copy. listen-fire waits 605 seconds for the answer.
+- **Calls are counted under the limits the module declares**, as an adapter's calls are. The models modules declare 8 calls at once for each credential. A call is counted under the module's written form and the secrets entry its settings are kept under, so two entries of one module are counted apart. Its place is released when the call ends, and before the process exits when the call was dropped.
+- **A vendor's "slow down"** is read by the module, which waits as the vendor asks (at least 1 second, at most 120) and tries the call again. listen-fire does not hold the module's limits for it.
+- **The contract bridge `--contract-models-slot [--dir <project>]`** serves the project's models module through listen-fire's own client of it, counted as a run counts it. The slot's conformance cases reach it there.
+
 ## Changes
 
-- **Unreleased** (listen-fire 0.18): the page is new. A module whose manifest names the role `limiter` is run, kept for the life of the process and sent the limiter slot's methods as one text each. It may declare `connect` and is lent `lf:module/net@0.1.0` ([the lent connection](lent-connection.md)). A manifest's setting may declare `address`. The install field `lf_tls_roots` is added. New refusals: `MODULE_CAPABILITY_NOT_LENT`, `ADDRESS_SETTING_INVALID`, `TLS_ROOTS_INVALID`, `LIMITER_NODE_RETIRED`. The text of `MODULE_ROLE_NOT_SUPPORTED` and the texts of `MODULE_CONTRACT_MISMATCH` for a file that offers another role's contract changed. Before this release a module that fills a role could be added and stored, and nothing ran it.
+- **Unreleased** (listen-fire 0.18): the page is new. A module whose manifest names the role `limiter` is run, kept for the life of the process and sent the limiter slot's methods as one text each. It may declare `connect` and is lent `lf:module/net@0.1.0` ([the lent connection](lent-connection.md)). A manifest's setting may declare `address`. The install field `lf_tls_roots` is added. New refusals: `MODULE_CAPABILITY_NOT_LENT`, `ADDRESS_SETTING_INVALID`, `TLS_ROOTS_INVALID`, `LIMITER_NODE_RETIRED`. The text of `MODULE_ROLE_NOT_SUPPORTED` and the texts of `MODULE_CONTRACT_MISMATCH` for a file that offers another role's contract changed. A module whose manifest names the role `models` is run too: its web requests are lent to its `reaches` and to the host of its `base_url_override`, its calls overlap on one loaded copy and are counted under its declared limits, and `--contract-models-slot` serves it. Before this release a module that fills a role could be added and stored, and nothing ran it.

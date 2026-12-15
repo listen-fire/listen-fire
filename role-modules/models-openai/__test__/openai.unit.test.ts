@@ -404,7 +404,7 @@ test('a request the host refuses is not retried', async () => {
       throw refused;
     },
   });
-  expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach the OpenAI API');
+  expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach 127.0.0.1:9 (the OpenAI API)');
   expect([asked, sleeps]).toEqual([1, []]);
 });
 

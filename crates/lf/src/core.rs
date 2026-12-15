@@ -651,7 +651,16 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             crate::limiter_module::ModuleLimiter::start(client)?;
             Ok(vec![format!("{} answered as a limiter", module.written())])
         }
-        (Fills::Installed(role), Slot::Models | Slot::Judge | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements) => {
+        (Fills::Installed(role), Slot::Models) => {
+            // Its manifest answer is read and checked, and nothing is asked of its vendor.
+            let client = match reached {
+                Some(client) => client,
+                None => reach_installed(role, settings, Lends::Nothing)?,
+            };
+            client.declared_settings()?;
+            Ok(vec![format!("{} answered as a models module", module.written())])
+        }
+        (Fills::Installed(role), Slot::Judge | Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements) => {
             Err(role_not_supported(&role.module, Doing::Run).to_string())
         }
         (Fills::Process(process), Slot::Limiter) => {
@@ -921,15 +930,15 @@ mod tests {
     #[test]
     fn a_module_installed_under_a_role_this_release_does_not_run_is_found_and_refused() {
         assert_eq!(
-            CoreChoice::of(&named(&[("models", "@lf/x")]), choosing(&[], &locked(&["models=@lf/x"]))).unwrap_err(),
-            "lf.yaml: core.models: models=@lf/x fills the models role. This release of listen-fire can run an installed module that fills a role only in the limiter role. (MODULE_ROLE_NOT_SUPPORTED)"
+            CoreChoice::of(&named(&[("judge", "@lf/x")]), choosing(&[], &locked(&["judge=@lf/x"]))).unwrap_err(),
+            "lf.yaml: core.judge: judge=@lf/x fills the judge role. This release of listen-fire can run an installed module that fills a role only in the limiter and models roles. (MODULE_ROLE_NOT_SUPPORTED)"
         );
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "an adapter is never found by a role: {refused}");
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["store=@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "a module of another role is not found: {refused}");
-        let refused = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &locked(&["models=@lf/anthropic"]))).unwrap_err();
-        assert!(refused.contains("(MODULE_ROLE_NOT_SUPPORTED)"), "a module installed under an old name's role is the module, not the retired part: {refused}");
+        let found = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &locked(&["models=@lf/anthropic"]))).unwrap();
+        assert!(matches!(&found.models.fills, Fills::Installed(role) if role.module == parsed("models=@lf/anthropic")), "a module installed under an old name's role is the module, not the retired part");
     }
 
     #[test]

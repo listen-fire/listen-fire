@@ -108,6 +108,7 @@ fn kept_postgres(url: &str, schema: &str) -> SlotClient {
         contract: crate::role_contract::runs(Slot::Limiter).unwrap(),
         connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
         cache_dir: None,
+        base_url_override: None,
     })
     .unwrap();
     let module = crate::module_name::ModuleName::parse("limiter=@lf/postgres").unwrap();

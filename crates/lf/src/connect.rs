@@ -758,7 +758,9 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         }
         crate::core::Fills::BuiltIn | crate::core::Fills::Process(_) => (std::borrow::Cow::Borrowed(module), None),
     };
-    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).collect();
+    // A module that reaches its vendor over the web may be pointed elsewhere (a proxy, a fake), as an adapter may.
+    let base_url = (module.slot == crate::core::Slot::Models).then(base_url_override_setting);
+    let asked: Vec<crate::core::Setting> = module.settings.iter().cloned().chain(reading.as_ref().map(|_| tls_roots_setting())).chain(reading.as_ref().and(base_url)).collect();
     options.given.unknown_settings(&written, asked.iter().map(|s| s.name.as_ref()))?;
     let mut fields: Vec<(String, String)> = Vec::new();
     for setting in &asked {
@@ -777,6 +779,11 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
         }
     }
     interview.finish(&written)?;
+    if let Some((_, url)) = fields.iter().find(|(name, _)| name == BASE_URL_OVERRIDE_FIELD)
+        && !url::Url::parse(url).is_ok_and(|u| u.scheme() == "http" || u.scheme() == "https")
+    {
+        return Err(format!("the setting {BASE_URL_OVERRIDE_FIELD} must be an http(s) URL, not \"{}\"", crate::installed::shown(url)).into());
+    }
     let settings = fields.iter().cloned().collect();
     // The module already compiled, lent the addresses these settings give once it answers again under them.
     let reached = reading.map(|reading| reading.kept_again(&settings, crate::core::Lends::AfterManifest { project_root: project.root.clone() })).transpose()?;
@@ -811,6 +818,16 @@ async fn connect_core(project: &Project, module: &crate::core::CoreModule, inter
 }
 
 /// The question an installed module that fills a role is asked beside its own settings.
+fn base_url_override_setting() -> crate::core::Setting {
+    crate::core::Setting {
+        name: std::borrow::Cow::Borrowed(BASE_URL_OVERRIDE_FIELD),
+        label: std::borrow::Cow::Borrowed("the base URL this module reaches its provider at, in place of the provider's own (a proxy, a test fake; empty: the provider's own). The module may reach its host besides the hosts it declares"),
+        secret: false,
+        optional: true,
+        address: None,
+    }
+}
+
 fn tls_roots_setting() -> crate::core::Setting {
     crate::core::Setting {
         name: std::borrow::Cow::Borrowed(crate::secrets::TLS_ROOTS_FIELD),

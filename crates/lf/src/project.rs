@@ -378,8 +378,16 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
     }
     let externals_dir = dir.join(&file.externals);
     // The externals folder and the lock are read only when `core:` names a module listen-fire does not
-    // build in, so a broken lf.lock fails only a project that needs it.
-    let all_built_in = file.core.iter().all(|(role, name)| crate::core::retired(name).is_some() || crate::core::Slot::of(role).is_some_and(|slot| crate::core::builtin(slot, name).is_some()));
+    // build in, so a broken lf.lock fails only a project that needs it. A built in part's old name may
+    // now be an installed module's in a role that runs one (`models: "@lf/anthropic"`), so with a lock
+    // it is looked up there.
+    let locked = dir.join(crate::installed::LOCK_FILE).exists();
+    let built_in = |role: &str, name: &str| {
+        let slot = crate::core::Slot::of(role);
+        let may_be_installed = locked && slot.is_some_and(|slot| crate::role_contract::runs(slot).is_some());
+        (crate::core::retired(name).is_some() && !may_be_installed) || slot.is_some_and(|slot| crate::core::builtin(slot, name).is_some())
+    };
+    let all_built_in = file.core.iter().all(|(role, name)| built_in(role, name));
     let (project_modules, installed) = match all_built_in {
         true => (Vec::new(), Vec::new()),
         false => (
@@ -493,6 +501,7 @@ mod tests {
         assert_eq!(load("  store: \"@builtin/postgres\"\n"), Ok("store=@builtin/postgres".to_string()));
         assert!(load("  store: \"@lf/postgres-store\"\n").unwrap_err().ends_with("(BUILTIN_NAME_RETIRED)"));
         assert!(load("  limiter: \"@lf/postgres\"\n").unwrap_err().contains("LOCK_"), "a module that is not built in is looked for in the lock");
+        assert!(load("  models: \"@lf/anthropic\"\n").unwrap_err().contains("LOCK_"), "an old name in a role that runs an installed module is looked for in the lock");
         fs::remove_dir_all(&root).ok();
     }
 

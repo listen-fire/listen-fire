@@ -367,7 +367,7 @@ async fn answer_by_module(models: &crate::remote_slots::ModelsModule, request: &
         max_continuations: max_continuations(request),
         run_id: request.run_id.as_deref(),
     };
-    let answered = crate::remote_slots::call_model(module, &call).await.map_err(ChatError::Failed)?;
+    let answered = models.call(&call).await.map_err(ChatError::Failed)?;
     let spent = answered.usage;
     let tokens = spent.input + spent.output + spent.cache_read + spent.cache_creation;
     let charged: i64 = answered.cost.iter().map(|(_, microdollars)| microdollars).sum();
@@ -778,7 +778,7 @@ mod tests {
         }
         let process = crate::core::ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None };
         let client = crate::slot_client::SlotClient::start("models", "acme_llm", &process, &Default::default()).unwrap();
-        (crate::remote_slots::ModelsModule::new(std::sync::Arc::new(client)), calls, seen)
+        (crate::remote_slots::ModelsModule::new(std::sync::Arc::new(client), crate::remote_slots::Counted { module: "acme_llm".into(), entry: None }), calls, seen)
     }
 
     fn module_request(user: &str) -> ModelRequest {

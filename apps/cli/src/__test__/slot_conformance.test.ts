@@ -9,12 +9,12 @@
 // its contract through the wire client, against the scripted page served as a
 // browser module.
 
-import { test } from 'node:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { after, test } from 'node:test';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { FILES_METHODS, JUDGE_METHODS, MODELS_METHODS, MOVEMENTS_METHODS, SECRETS_METHODS } from 'engine-contracts/slots';
 import {
   SlotClient,
@@ -30,8 +30,10 @@ import {
 } from 'movement-engine/public/module-wire';
 import { browserContractCases, type ContractSite } from 'movement-engine/services/browser/contract';
 import { fakeBrowser, type FakeSite } from 'movement-engine/services/browser/fake_browser';
+import { fakeGemini, fakeOpenAi } from '../../../../modules/models/__test__/fake_vendors';
 import { lfBinary } from './lf_bin';
 import { RELEASE } from './release';
+import { roleModuleProject, type RoleModuleProject } from './role_module';
 
 /** A Messages API that streams one text answer to every request, spending
  *  50 output tokens or the request's `max_tokens`, whichever is fewer. */
@@ -86,6 +88,51 @@ for (const builtIn of builtIns) {
       } finally {
         await module.close();
         anthropic?.server.close();
+      }
+    });
+  }
+}
+
+// Each installed models module, reached as a run reaches it (`listen-fire --contract-models-slot`):
+// added from a fake registry with its package's `lf` as its manifest, connected with a key that is
+// not real and an operator's base URL pointing at a fake of its vendor on loopback. One project and
+// one fake per module, shared by its cases.
+const installedModels = [
+  { folder: 'models-anthropic', vendor: async () => { const made = await fakeAnthropic(); return { url: made.url, close: async () => void made.server.close() }; } },
+  { folder: 'models-openai', vendor: fakeOpenAi },
+  { folder: 'models-gemini', vendor: fakeGemini },
+];
+const installedOpened: Array<{ close(): Promise<void> }> = [];
+after(async () => {
+  await Promise.all(installedOpened.map((o) => o.close()));
+});
+
+async function installedModelsProject(folder: string, vendor: () => Promise<{ url: string; close(): Promise<void> }>): Promise<RoleModuleProject> {
+  const at = join(resolve(__dirname, '../../../..'), 'role-modules', folder);
+  const declared = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8')).lf as { name: string; role: string; component: string; reaches: string[] };
+  const fake = await vendor();
+  installedOpened.push(fake);
+  const manifest = { name: declared.name, protocol: 2, protocolMinor: 0, runs: 'component', reaches: declared.reaches, role: declared.role, capabilities: [] };
+  const made = await roleModuleProject({ wasm: join(at, declared.component), written: `${declared.role}=${declared.name}`, manifest, settings: { api_key: 'test-key-not-real', base_url_override: fake.url }, listed: declared.reaches });
+  installedOpened.push(made);
+  return made;
+}
+
+for (const { folder, vendor } of installedModels) {
+  let project: Promise<RoleModuleProject> | undefined;
+  for (const conformance of [...commonSlotCases('models', MODELS_METHODS), ...modelsSlotCases]) {
+    test(`the installed models module in role-modules/${folder}, over --contract-models-slot: ${conformance.name}`, async () => {
+      project ??= installedModelsProject(folder, vendor);
+      const at = await project;
+      const cacheBefore = process.env.LF_CACHE_DIR;
+      process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
+      const module = await startModule(lfBinary(), ['--contract-models-slot', '--dir', at.dir]);
+      try {
+        await conformance.run(new SlotClient(module.address, {}));
+      } finally {
+        await module.close();
+        if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+        else process.env.LF_CACHE_DIR = cacheBefore;
       }
     });
   }
