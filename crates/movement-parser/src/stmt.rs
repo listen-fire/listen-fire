@@ -420,6 +420,21 @@ impl Parser {
         Ok(value)
     }
 
+    /// A piece read on its own (crate::fragment): the file's imports are not
+    /// in sight, as for a nested call.
+    pub(crate) fn reading_without_imports(&mut self) {
+        self.imports_unseen = true;
+    }
+
+    /// Nothing but blanks may follow what was read.
+    pub(crate) fn expect_end(&mut self, what: &str) -> SResult<()> {
+        self.skip_all_ws();
+        if !self.eof() {
+            return self.fail(format!("Expected {what} to end here, found {}", self.describe_here()));
+        }
+        Ok(())
+    }
+
     pub fn parse_program(&mut self) -> SResult<Program> {
         let mut statements = Vec::new();
         loop {
@@ -602,7 +617,7 @@ impl Parser {
     }
 
     /// All whitespace including newlines, plus `#`-comments.
-    fn skip_all_ws(&mut self) {
+    pub(crate) fn skip_all_ws(&mut self) {
         loop {
             if self.is(' ') || self.is('\t') || self.is('\r') || self.is('\n') {
                 self.pos += 1;
@@ -4282,7 +4297,7 @@ impl Parser {
     }
 
     /// A parameter's (or a return's) written type, the opening `<` next.
-    fn read_param_type(&mut self, param_name: &str, context: Option<&str>) -> SResult<ParamTypeRef> {
+    pub(crate) fn read_param_type(&mut self, param_name: &str, context: Option<&str>) -> SResult<ParamTypeRef> {
         if let Some(value_type) = self.try_read_value_type_marker(param_name)? {
             return Ok(ParamTypeRef::Value(value_type));
         }
@@ -5319,7 +5334,7 @@ impl Parser {
     /// `connect attio using acme { dryRun: true }`: the
     /// construction `attio(credentials: acme, dry_run: true)` the older language
     /// write, so nothing downstream learns a second form.
-    fn parse_connect(&mut self) -> SResult<ConstructionCall> {
+    pub(crate) fn parse_connect(&mut self) -> SResult<ConstructionCall> {
         let start = self.pos;
         self.pos += "connect".len();
         // Spaces only: a `#` here begins the module's name, not a comment
