@@ -247,9 +247,12 @@ const unreadable = (message: string): Read => ({ ok: false, error: { kind: 'conn
 function turnOfJson(body: string): Read {
   const json = parsed(body);
   if (!json.ok) return unreadable('the model endpoint answered a body that is not JSON');
+  const choices = field(json.value, 'choices');
+  // As the Anthropic module reads a body it cannot use: a transient fault, asked again.
+  if (!Array.isArray(choices) || choices.length === 0) return unreadable('the model endpoint answered with no choices');
   const turn = emptyTurn();
   turn.started = true;
-  take(turn, field(json.value, 'choices'), field(json.value, 'usage'));
+  take(turn, choices, field(json.value, 'usage'));
   return { ok: true, turn };
 }
 
