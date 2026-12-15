@@ -336,16 +336,38 @@ fn keep(port: u16) -> String {
 }
 
 #[test]
-fn a_call_past_its_time_limit_closes_every_connection_of_its_instance() {
+fn a_call_past_its_time_limit_closes_every_connection_of_its_instance_and_the_next_call_gets_a_fresh_copy() {
     on_listen_fires_runtime(async {
         let mut echo = Listener::open("127.0.0.1", Serves::Echo).await;
         let module = limiter(lent_within(connects(&[("127.0.0.1", echo.port)]), Duration::from_secs(1)));
         assert_eq!(ask(&module, "probe.connect", &keep(echo.port)).await.unwrap(), answered("k"));
         assert_eq!(ask(&module, "probe.hang", &to("127.0.0.1", echo.port, "")).await.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
         echo.ends(2, Duration::from_secs(1)).await;
-        assert_eq!(ask(&module, "probe.kept", "{}").await.unwrap(), r#"{"ok":true,"result":1}"#, "the same instance carries on");
-        assert_eq!(ask(&module, "probe.kept", r#"{"send":"x"}"#).await.unwrap(), refused_with("this connection was closed by listen-fire: a call passed its time limit"));
+        assert_eq!(module.instances(), module_component::InstanceCount { made: 1, alive: 0 }, "the copy whose call waited past its deadline was dropped then");
+        assert_eq!(ask(&module, "probe.kept", "{}").await.unwrap(), r#"{"ok":true,"result":0}"#, "a fresh copy holds none of the old one's connections");
         assert_eq!(ask(&module, "probe.connect", &to("127.0.0.1", echo.port, r#","send":"again""#)).await.unwrap(), answered("again"), "and may connect again");
+    });
+}
+
+/// A module its host stopped: the call running on it is interrupted at once, long before its deadline,
+/// and no copy of it starts after.
+#[test]
+fn a_module_stopped_by_its_host_is_interrupted_at_once_and_starts_no_copy_after() {
+    on_listen_fires_runtime(async {
+        let module = std::rc::Rc::new(limiter(Loading { call_deadline: Duration::from_secs(60), ..Loading::new(Reaches::default()) }));
+        ask(&module, "probe.state", "{}").await.unwrap();
+        let spinning = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { ask(&module, "probe.spin", "{}").await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let stopped = Instant::now();
+        module.stop();
+        assert_eq!(spinning.await.unwrap().unwrap_err(), ComponentError::Crashed("listen-fire stopped this copy of the module".to_owned()));
+        assert!(stopped.elapsed() < Duration::from_millis(500), "stopped after {:?}", stopped.elapsed());
+        assert_eq!(module.instances(), module_component::InstanceCount { made: 1, alive: 0 });
+        assert_eq!(ask(&module, "probe.state", "{}").await.unwrap_err(), ComponentError::Crashed("the instance stopped".to_owned()));
+        assert_eq!(module.instances().made, 1, "no copy started after");
     });
 }
 

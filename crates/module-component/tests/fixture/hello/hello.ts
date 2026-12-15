@@ -4,7 +4,8 @@
 // one, through module-kit's `retryingFetch` when `retrying`), waits 50 ms and
 // answers the response's body; one with `echo` answers at once, to time a bare
 // call. One with `config` answers the base URL the host lends it; one with
-// `loop` never answers, and one with `trap` crashes the instance. One with
+// `loop` never answers, one with `spinwait` computes 50 ms then waits 1 ms, for
+// ever, logging each round, and one with `trap` crashes the instance. One with
 // `count` answers how many `count` calls this instance has taken. Its requests
 // name their call when the host lends one (`component/call.ts`), as module-kit's
 // `ctx.fetch` does; `untagged` sends one that does not.
@@ -32,6 +33,7 @@ export const adapter = {
       echo?: string;
       config?: boolean;
       loop?: boolean;
+      spinwait?: boolean;
       trap?: boolean;
       count?: boolean;
     } = JSON.parse(envelope);
@@ -41,6 +43,13 @@ export const adapter = {
     if (asked.trap) throw new Error('hello was told to crash');
     // eslint-disable-next-line no-empty
     while (asked.loop) {}
+    for (let round = 0; asked.spinwait; round += 1) {
+      const until = Date.now() + 50;
+      // eslint-disable-next-line no-empty
+      while (Date.now() < until) {}
+      log('info', `spinwait round ${round}`);
+      await new Promise((waited) => setTimeout(waited, 1));
+    }
     if (asked.url === undefined) return asked.echo ?? '';
     log('info', `${tenant} fetches ${asked.url}`);
     let attempts = 0;

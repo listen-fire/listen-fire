@@ -345,7 +345,7 @@ fn a_looping_call_times_out_without_holding_the_thread() {
 }
 
 #[test]
-fn a_call_that_times_out_waiting_costs_no_other_call_and_keeps_the_instance() {
+fn a_call_that_times_out_waiting_costs_no_call_answered_before_and_its_copy_is_replaced() {
     let wasm = hello_wasm();
     on_listen_fires_runtime(async {
         // Never answered: two requests must arrive before the server answers either.
@@ -364,10 +364,31 @@ fn a_call_that_times_out_waiting_costs_no_other_call_and_keeps_the_instance() {
             let module = module.clone();
             async move { call(&module, "tenant-b", r#"{"echo":"meanwhile"}"#).await }
         });
-        assert_eq!(waiting.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_millis(500)));
         assert_eq!(meanwhile.await.unwrap().unwrap(), "meanwhile");
-        // The same instance: its count carried on.
-        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "2");
+        assert_eq!(waiting.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_millis(500)));
+        // A fresh instance: the one whose call passed its deadline was dropped, its count with it.
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1");
+    });
+}
+
+/// E17: a call whose code computes and waits by turns runs past its deadline. It is stopped then, not
+/// left running on the caller's thread: no round of it is logged after, and its copy is gone.
+#[test]
+fn a_call_that_computes_past_its_deadline_is_stopped_then() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let loading = Loading { call_deadline: Duration::from_millis(500), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
+        assert_eq!(call(&module, "t", r#"{"echo":"before"}"#).await.unwrap(), "before");
+        assert_eq!(call(&module, "t", r#"{"spinwait":true}"#).await.unwrap_err(), ComponentError::TimedOut(Duration::from_millis(500)));
+        let at_deadline = module.take_logs().len();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = module.take_logs();
+        eprintln!("{at_deadline} rounds by the deadline; after it: {after:?}");
+        assert!(at_deadline > 0, "the call computed before its deadline");
+        assert_eq!(after, Vec::new(), "no round ran after the deadline");
+        assert_eq!(module.instances(), module_component::InstanceCount { made: 1, alive: 0 });
+        assert_eq!(call(&module, "t", r#"{"echo":"after"}"#).await.unwrap(), "after");
     });
 }
 

@@ -225,7 +225,7 @@ fn a_call_may_make_a_thousand_writes_and_no_more() {
 }
 
 #[test]
-fn a_handle_used_after_its_call_passed_its_deadline_is_refused() {
+fn a_call_past_its_deadline_writes_nothing_after_it() {
     keeper_wasm();
     on_listen_fire_runtime(async {
         let store = Arc::new(Memory::default());
@@ -234,8 +234,9 @@ fn a_handle_used_after_its_call_passed_its_deadline_is_refused() {
         assert_eq!(call(&module, late, read_write(&store, "l")).await, Err(ComponentError::TimedOut(Duration::from_secs(1))));
         tokio::time::sleep(Duration::from_secs(2)).await;
         assert_eq!(store.held(), vec![]);
+        // Its copy was stopped at the deadline (E17), so the late write never ran.
         let logs = module.take_logs();
-        assert!(logs.iter().any(|line| line.message == format!("late-set late: err:{ENDED}")), "{logs:?}");
+        assert!(!logs.iter().any(|line| line.message.starts_with("late-set late")), "{logs:?}");
     });
 }
 
