@@ -61,6 +61,9 @@ struct Job {
 enum Work {
     Call(Job),
     Lend { connecting: Connecting, done: oneshot::Sender<Result<(), ComponentError>> },
+    /// How many of the module's log lines are held, untaken.
+    #[cfg(test)]
+    HeldLogs(oneshot::Sender<usize>),
 }
 
 /// A module that fills a role, compiled, on the thread that keeps it.
@@ -149,6 +152,13 @@ impl KeptModule {
         jobs.send(Work::Lend { connecting, done }).map_err(|_| stopped())?;
         lent.await.unwrap_or_else(|_| Err(stopped()))
     }
+
+    #[cfg(test)]
+    async fn held_logs(&self) -> usize {
+        let (held, count) = oneshot::channel();
+        self.jobs.as_ref().unwrap().send(Work::HeldLogs(held)).map_err(drop).unwrap();
+        count.await.unwrap()
+    }
 }
 
 impl Drop for KeptModule {
@@ -214,6 +224,7 @@ fn keep(kept: Kept) {
     // Declared after the runtime, so it is dropped first: its tasks (the calls in flight, the
     // instance) go before the runtime that drives them.
     let calls = tokio::task::LocalSet::new();
+    let named: Rc<str> = Rc::from(written.as_str());
     calls.block_on(&runtime, async move {
         while let Some(work) = queue.recv().await {
             let Job { envelope, reply } = match work {
@@ -224,16 +235,27 @@ fn keep(kept: Kept) {
                     let _ = done.send(lent);
                     continue;
                 }
+                #[cfg(test)]
+                Work::HeldLogs(held) => {
+                    let _ = held.send(module.take_logs().len());
+                    continue;
+                }
             };
             let module = module.clone();
+            let named = named.clone();
             tokio::task::spawn_local(async move {
+                let calling = module.clone();
                 // A panic in the call's own task is caught by the task set; the thread and the module carry on.
-                let call = tokio::task::spawn_local(async move { module.call_role(envelope.as_bytes()).await });
+                let call = tokio::task::spawn_local(async move { calling.call_role(envelope.as_bytes()).await });
                 let answered = match call.await {
                     Ok(answered) => answered,
                     Err(task) if task.is_panic() => Err(ComponentError::Crashed(failed_inside())),
                     Err(_) => Err(stopped()),
                 };
+                // Taken after every call, as an adapter's are, so a process that serves for long holds none.
+                for line in module.take_logs() {
+                    crate::protocol::module_log(&named, &line.level, &line.message);
+                }
                 reply.send(answered.and_then(|answer| String::from_utf8(answer).map_err(|e| ComponentError::Crashed(format!("the answer is not UTF-8: {e}")))));
             });
         }
@@ -847,7 +869,7 @@ data: {"type":"message_stop"}"#,
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let leaked = format!(r#"{{"type":"error","error":{{"type":"authentication_error","message":"invalid x-api-key {MODELS_KEY}"}}}}"#);
             let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", "the same company")], "end_turn", (1000, 500))), Scripted::Status(401, leaked)]).await;
-            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT)));
+            let judge = asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::Serving::on_the_error_output(crate::llm_calls::ASKED_CALLS_IN_FLIGHT))));
             let thread = std::thread::current().id();
             let answered = judge.call_async("probe.ask", crate::json::Obj::new()).await.unwrap().to_json();
             assert_eq!(std::thread::current().id(), thread);
@@ -920,6 +942,42 @@ data: {"type":"message_stop"}"#,
         SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept, fields: &BTreeMap::new(), lends: Lends::Nothing }).unwrap().answering_within(within)
     }
 
+    /// A role module's log lines are taken after each of its calls, as an adapter's are, so a kept judge
+    /// that logs every judgment holds none of them however long the process serves.
+    #[test]
+    fn a_kept_judges_log_lines_are_taken_after_each_call_and_never_held() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let (door, mut asks) = module_component::ModelsDoor::open();
+            tokio::task::spawn_local(async move {
+                while let Some(module_component::ModelAsk { answer, .. }) = asks.recv().await {
+                    let verdict = r#"{"match_index":1,"confidence":0.9,"reasoning":"the same domain"}"#;
+                    let _ = answer.send(Ok(format!(r#"{{"text":{},"data":{verdict},"cost":[]}}"#, crate::json::Js::str(verdict).to_json())));
+                }
+            });
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../role-modules/judge-model/judge-model.wasm");
+            let bytes = std::fs::read(&path).unwrap();
+            let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
+            let kept = KeptModule::start(Keeping {
+                written: "judge=@lf/model",
+                ready,
+                contract: &crate::role_contract::JUDGE,
+                connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
+                cache_dir: None,
+                base_url_override: None,
+                asking_models: AskingModels::To(door),
+            })
+            .unwrap();
+            let module = crate::module_name::ModuleName::parse("judge=@lf/model").unwrap();
+            let judge = SlotClient::kept(crate::slot_client::KeptReaching { module: &module, slot: Slot::Judge, kept: kept.clone(), fields: &BTreeMap::new(), lends: Lends::Nothing }).unwrap();
+            for _ in 0..5 {
+                let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
+                assert!(answer.starts_with(r#"{"index":1"#), "{answer}");
+                assert_eq!(kept.held_logs().await, 0, "the lines of the call just answered are taken");
+            }
+        });
+    }
+
     /// A fuzzy write of "Acme" whose search found two near names, as a run asks the judge.
     fn two_candidates() -> crate::json::Js {
         crate::json::Js::parse(
@@ -937,7 +995,7 @@ data: {"type":"message_stop"}"#,
         tokio::task::LocalSet::new().block_on(&runtime, async {
             let verdict = r#"{"match_index":1,"confidence":0.9,"reasoning":"the same domain"}"#;
             let (url, seen) = fake_anthropic(vec![Scripted::Stream(stream_of(&[("text", verdict)], "end_turn", (1000, 500)))]).await;
-            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT);
+            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::Serving::on_the_error_output(crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
             let judge = judge_model(AskingModels::To(door), crate::role_contract::JUDGE.host_waits());
             let answer = crate::remote_slots::arbitrate(&judge, &two_candidates()).await.to_json();
             // claude-sonnet-5 is $2 in / $10 out per million: 1000 * 2 + 500 * 10.
@@ -963,18 +1021,23 @@ data: {"type":"message_stop"}"#,
             assert_eq!(answer, r#"{"index":null,"judgeUnavailable":"the judge module judge=@lf/model: judge.arbitrate: did not answer within 300ms","cost":[]}"#);
             let asked = held.await.unwrap().expect("the judge asked before its deadline");
             assert!(!asked.answer.is_closed(), "the judge's instance still waits for the model call");
+            assert_eq!(
+                crate::remote_slots::judge_wait_ended(&judge),
+                "listen-fire: warning: the judge module judge=@lf/model did not answer within 300ms; a model call it asked for may still be running, and its cost will reach no run"
+            );
         });
     }
 
     /// Asked calls are bounded on the host's side, whichever instances asked them: three asks with a
-    /// bound of 2, their asker gone before any is answered, and the vendor never holds more than 2.
+    /// bound of 2, their asker gone before any is answered, and the vendor never holds more than 2. The
+    /// third, still waiting for a place when its asker went, is never made.
     #[test]
     fn asked_calls_are_bounded_on_the_hosts_side_and_an_ask_over_the_bound_waits_for_a_place() {
         use std::sync::atomic::Ordering::SeqCst;
         let (url, asked, most) = gauged_messages_api(|_| Duration::from_millis(400));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
-            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), 2);
+            let door = crate::llm_calls::serve_module_asks(models_credentials(&url), crate::llm_calls::Serving::on_the_error_output(2));
             let judge = Rc::new(asking_judge(AskingModels::To(door)));
             let asking = judge.clone();
             let asked_three = tokio::task::spawn_local(async move { asking.call_async("probe.ask", crate::obj! { "times" => crate::json::Js::Num(3.into()) }).await });
@@ -986,13 +1049,41 @@ data: {"type":"message_stop"}"#,
             asked_three.abort();
             let _ = asked_three.await;
             drop(judge);
-            while asked.load(SeqCst) < 3 && std::time::Instant::now() < until {
+            // Long enough for the first two to end and the third to be made, were it made.
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+        });
+        assert_eq!(asked.load(SeqCst), 2, "the third ask's asker was gone when it got a place, so it was not made");
+        assert_eq!(most.load(SeqCst), 2, "never more than the bound at once");
+    }
+
+    /// A call made for an asker that is gone before the answer comes leaves one warning line, which names
+    /// the model and the cost and nothing else.
+    #[cfg(feature = "anthropic")]
+    #[test]
+    fn an_answer_that_finds_its_asker_gone_leaves_the_warning_line() {
+        use std::cell::RefCell;
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(400));
+        let warned: Rc<RefCell<Vec<String>>> = Rc::default();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let seen = warned.clone();
+            let serving = crate::llm_calls::Serving { in_flight: 2, warn: Rc::new(move |line| seen.borrow_mut().push(line)) };
+            let judge = Rc::new(asking_judge(AskingModels::To(crate::llm_calls::serve_module_asks(models_credentials(&url), serving))));
+            let asking = judge.clone();
+            let asked_once = tokio::task::spawn_local(async move { asking.call_async("probe.ask", crate::json::Obj::new()).await });
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while asked.load(SeqCst) < 1 && std::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            asked_once.abort();
+            let _ = asked_once.await;
+            drop(judge);
+            tokio::time::sleep(Duration::from_millis(1_000)).await;
         });
-        assert_eq!(asked.load(SeqCst), 3, "the third ask waited for a place and was then made");
-        assert_eq!(most.load(SeqCst), 2, "never more than the bound at once");
+        let warned = warned.borrow();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].starts_with("listen-fire: warning: a model call an installed module asked for (\"") && warned[0].contains("ended after the module stopped waiting for it"), "{}", warned[0]);
     }
 
     /// The recorded replay (role-modules/judge-model/__fixtures__/replay.json) through the built

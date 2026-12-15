@@ -263,7 +263,7 @@ thread_local! {
 /// it is free to serve the judge's asks while it waits.
 #[cfg(feature = "wasm")]
 pub fn open_module_asks(credentials: &Credentials) {
-    let door = serve_module_asks(credentials.clone(), ASKED_CALLS_IN_FLIGHT);
+    let door = serve_module_asks(credentials.clone(), Serving::on_the_error_output(ASKED_CALLS_IN_FLIGHT));
     MODULE_ASKS.with(|asks| *asks.borrow_mut() = Some(door));
 }
 
@@ -273,24 +273,45 @@ pub fn module_asks() -> Option<module_component::ModelsDoor> {
     MODULE_ASKS.with(|asks| asks.borrow().clone())
 }
 
+/// How a door serves its asks: at most `in_flight` calls at once, and where a warning goes.
+#[cfg(feature = "wasm")]
+pub struct Serving {
+    pub in_flight: usize,
+    pub warn: std::rc::Rc<dyn Fn(String)>,
+}
+
+#[cfg(feature = "wasm")]
+impl Serving {
+    pub fn on_the_error_output(in_flight: usize) -> Serving {
+        Serving { in_flight, warn: std::rc::Rc::new(|line| eprintln!("{line}")) }
+    }
+}
+
 /// Serves, on this thread's task set, the model calls a module asks through `lf:module/host-models`
 /// (module_component's `ModelsDoor`): each is `host_model_call`, the answer a served module's door
-/// gives, made here and never on the asking module's thread, at most `in_flight` at once. A call
-/// whose module stopped waiting runs to its end, so it holds its place under the models role's limits
-/// until the vendor or the host's wait ends it; its answer, and so its cost, then reach no run, and
-/// the line `unanswered` says what it cost goes to the error output.
+/// gives, made here and never on the asking module's thread, at most `in_flight` at once. An ask whose
+/// module stopped waiting while it waited for a place is not made. A call whose module stopped waiting
+/// once it was made runs to its end, so it holds its place under the models role's limits until the
+/// vendor or the host's wait ends it; its answer, and so its cost, then reach no run, and the line
+/// `unanswered` says what it cost.
 #[cfg(feature = "wasm")]
-pub fn serve_module_asks(credentials: Credentials, in_flight: usize) -> module_component::ModelsDoor {
+pub fn serve_module_asks(credentials: Credentials, serving: Serving) -> module_component::ModelsDoor {
     let (door, mut asks) = module_component::ModelsDoor::open();
     let credentials = std::rc::Rc::new(credentials);
-    let places = std::sync::Arc::new(tokio::sync::Semaphore::new(in_flight));
+    let places = std::sync::Arc::new(tokio::sync::Semaphore::new(serving.in_flight));
+    let warn = serving.warn;
     tokio::task::spawn_local(async move {
         while let Some(module_component::ModelAsk { request, answer }) = asks.recv().await {
             let credentials = credentials.clone();
             let places = places.clone();
+            let warn = warn.clone();
             tokio::task::spawn_local(async move {
                 // Held until the call ends, whoever still waits for it.
                 let Ok(_place) = places.acquire_owned().await else { return };
+                // Nobody would read the answer, so the paid call is not made, and the place goes back.
+                if answer.is_closed() {
+                    return;
+                }
                 let body = Js::parse(request.as_bytes());
                 let answered = match &body {
                     Ok(body) => host_model_call(body, &credentials).await.map(|answer| answer.to_json()),
@@ -299,7 +320,7 @@ pub fn serve_module_asks(credentials: Credentials, in_flight: usize) -> module_c
                 };
                 if let Err(answered) = answer.send(answered) {
                     let model = body.as_ref().ok().and_then(|body| body.get("model")).and_then(Js::as_str).unwrap_or("sonnet").to_owned();
-                    eprintln!("{}", unanswered(&Unanswered { model: &model, answered: &answered }));
+                    warn(unanswered(&Unanswered { model: &model, answered: &answered }));
                 }
             });
         }
@@ -321,7 +342,9 @@ pub fn unanswered(call: &Unanswered<'_>) -> String {
         Ok(answer) => Js::parse(answer.as_bytes()).ok().and_then(|answer| answer.get("cost").map(Js::to_json)).unwrap_or_else(|| "[]".to_owned()),
         Err(_) => "none reported: the call failed".to_owned(),
     };
-    format!("listen-fire: warning: a model call an installed module asked for ({}) ended after the module stopped waiting for it; its cost reached no run: {cost}", Js::str(call.model).to_json())
+    // The request's model is the module's own text, of any length: only a name listen-fire knows is printed.
+    let model = models::wire_model(call.model).map(|_| Js::str(call.model).to_json()).unwrap_or_else(|| "unnamed".to_owned());
+    format!("listen-fire: warning: a model call an installed module asked for ({model}) ended after the module stopped waiting for it; its cost reached no run: {cost}")
 }
 
 // ── The request ─────────────────────────────────────────────────────────────
@@ -880,6 +903,10 @@ mod tests {
             unanswered(&Unanswered { model: "claude-sonnet-5", answered: &answered }),
             r#"listen-fire: warning: a model call an installed module asked for ("claude-sonnet-5") ended after the module stopped waiting for it; its cost reached no run: [{"microdollars":7000,"label":"anthropic/claude-sonnet-5"}]"#
         );
+        let long = "m".repeat(4 * 1024 * 1024);
+        let line = unanswered(&Unanswered { model: &long, answered: &answered });
+        assert!(line.starts_with("listen-fire: warning: a model call an installed module asked for (unnamed) ended"), "{}", &line[..line.len().min(200)]);
+        assert!(line.len() < 400, "a model listen-fire does not know is not printed: {} bytes", line.len());
         let failed = Err("529 overloaded, with the reply's own words".to_owned());
         let line = unanswered(&Unanswered { model: "claude-sonnet-5", answered: &failed });
         assert!(line.ends_with("its cost reached no run: none reported: the call failed"), "{line}");

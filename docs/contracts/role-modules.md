@@ -110,6 +110,7 @@ Any other role is refused as it is run: `{written} fills the {role} role. This r
 listen-fire compiles the module once, on a thread of its own, and keeps it for the life of the process.
 
 - **A command that runs programs** (`run`, `resume`, `runs rerun`, `drain`, `serve`, and the contract bridge `--contract-limiter-slot`) compiles the module as it opens, and keeps it as the process's limiter. A file that does not compile or does not agree with its manifest fails the command at that point.
+- **The contract bridges of the other roles** load an installed module as a run does: `--contract-models-slot` the models module, and `--contract-judge-slot` the judge, with the models role it asks and the door it asks through.
 - **The instance starts at the first call.** `drain` and `serve --doors-only` read the module's manifest as they open, so they start it then. `run` and a plain `serve` start it at the first call that needs the limiter. A module that speaks another protocol fails the open of the commands that read it at once, by name.
 - **`listen-fire connect limiter=@lf/postgres`** starts it, opens it once and drops it when the command ends.
 - **It is unloaded** when the process replaces the limiter, and when the process ends. Unloading closes every connection it holds.

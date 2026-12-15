@@ -319,7 +319,13 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
 /// As serve-module writes a module's log: one JSON line each, on stderr.
 #[cfg(feature = "wasm")]
 fn log_line(module: &Module<'_>, level: &str, message: &str) {
-    eprintln!("{}", json!({ "level": level, "module": module.package, "message": message }));
+    module_log(module.package, level, message);
+}
+
+/// One line a module logged, as serve-module writes it; a role module's lines go the same way.
+#[cfg(feature = "wasm")]
+pub fn module_log(module: &str, level: &str, message: &str) {
+    eprintln!("{}", json!({ "level": level, "module": module, "message": message }));
 }
 
 /// A component's failure as the fault a module process that crashed, failed

@@ -325,7 +325,12 @@ pub async fn arbitrate(client: &SlotClient, question: &Js) -> Js {
         }
     }
     let declined = |why: String| Js::from(obj! { "index" => Js::Null, "judgeUnavailable" => Js::str(why), "cost" => Js::Arr(Vec::new()) });
-    match client.call_async("judge.arbitrate", params).await {
+    match client.call_async_coded("judge.arbitrate", params).await.map_err(|error| {
+        if error.code == crate::slot_client::UNANSWERED_CODE {
+            eprintln!("{}", judge_wait_ended(client));
+        }
+        client.text("judge.arbitrate", error)
+    }) {
         Ok(answer) => {
             // The index goes on as the judge answered it: the engine reads
             // which candidate it names, or that it names none offered.
@@ -342,6 +347,13 @@ pub async fn arbitrate(client: &SlotClient, question: &Js) -> Js {
         }
         Err(message) => declined(message),
     }
+}
+
+/// The line left when the host stops waiting for a judge: the judge's instance may still wait on a
+/// model call it asked for, whose cost, not known yet, will reach no run. Nothing from the request.
+pub(crate) fn judge_wait_ended(client: &SlotClient) -> String {
+    let within = client.within().map(|limit| format!(" within {limit:?}")).unwrap_or_default();
+    format!("listen-fire: warning: {} did not answer{within}; a model call it asked for may still be running, and its cost will reach no run", client.label)
 }
 
 #[cfg(all(test, feature = "wasm"))]
