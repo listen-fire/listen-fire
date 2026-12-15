@@ -314,6 +314,14 @@ pub async fn run_fragment(hosts: &mut Hosts<'_>, input: &FragmentRunInput<'_>) -
     run::run(hosts, input).await
 }
 
+/// Runs `piece` to its end without hosts or an executor. A piece whose check
+/// says it reads, writes, calls an AI model, reads the clock, fires, waits or
+/// calls something the check cannot see into is refused (`NeedsHosts`): give it to
+/// [`run_fragment`].
+pub fn run_fragment_now(input: &FragmentRunInput<'_>) -> FragmentRun {
+    run::run_now(input)
+}
+
 /// Checks `piece` in `scope`: the checker's diagnostics with their existing
 /// codes, each placed in the caller's text, and for an expression or a
 /// block its type and its effects.

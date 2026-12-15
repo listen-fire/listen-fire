@@ -164,3 +164,27 @@ fn a_failed_or_refused_run_is_an_error_carrying_its_writes() {
     let error: Box<dyn std::error::Error> = Box::new(run(PieceKind::Script, "x = 1\n").into_result().unwrap_err());
     assert_eq!(error.to_string(), "a script cannot run; only an expression or a block can");
 }
+
+#[test]
+fn a_piece_that_needs_no_host_runs_now_without_an_executor() {
+    let scope = names(&[("n", "<number>")]);
+    let input = run_input(piece(PieceKind::Expression, "n > 0"), &scope, vec![("n", num(3.0))], FragmentLimits::default());
+    assert_eq!(run_fragment_now(&input).into_result().map(|done| done.value.as_bool()), Ok(Some(true)));
+}
+
+#[test]
+fn a_piece_that_reads_is_refused_by_the_run_now() {
+    let scope = names(&[("n", "<number>")]);
+    let input = run_input(piece(PieceKind::Expression, "count(billing-[:Invoices]->) > n"), &scope, vec![("n", num(3.0))], FragmentLimits::default());
+    let FragmentRun::Refused(refusal) = run_fragment_now(&input) else { panic!("not refused") };
+    assert_eq!(refusal.code(), "FRAGMENT_NEEDS_HOSTS");
+    assert!(matches!(&refusal, FragmentRefusal::NeedsHosts(effects) if effects.reads == ["billing"]), "{refusal:?}");
+    assert_eq!(refusal.to_string(), "the piece reads billing, so it needs hosts: run it with run_fragment");
+}
+
+#[test]
+fn a_piece_with_any_effect_or_effects_partly_unseen_needs_hosts() {
+    assert!(run::needs_hosts(&FragmentEffects { partial: true, ..FragmentEffects::default() }));
+    assert!(run::needs_hosts(&FragmentEffects { now: true, ..FragmentEffects::default() }));
+    assert!(!run::needs_hosts(&FragmentEffects::default()));
+}

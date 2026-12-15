@@ -2,6 +2,9 @@
 //! embedding's own drive loop, after every refusal that can be made before
 //! a host is asked anything.
 
+use std::future::Future;
+use std::task::{Context, Poll, Waker};
+
 use movement_parser::util::form::form_of_text;
 use serde_json::Value as Json;
 
@@ -10,12 +13,47 @@ use crate::embed::{Bounds, Data, Event, Hosts, RunFailure, RunInput, Severity, d
 use super::wrapper::{self, WRAPPER};
 use super::{FragmentCheck, FragmentEffects, FragmentLimits, FragmentRefusal, FragmentResult, FragmentReturn, FragmentRun, FragmentRunInput, PieceKind, check_fragment, values};
 
+/// Whether the caller gives the run hosts, and if so whether they start fired runs.
+#[derive(Clone, Copy)]
+enum Hosting {
+    Given { has_runs: bool },
+    Without,
+}
+
 pub(crate) async fn run(hosts: &mut Hosts<'_>, input: &FragmentRunInput<'_>) -> FragmentRun {
-    let run_input = match prepare(input, hosts.has_runs()) {
+    match prepare(input, Hosting::Given { has_runs: hosts.has_runs() }) {
+        Ok(run_input) => drive(hosts, &run_input, input.limits).await,
+        Err(refusal) => FragmentRun::Refused(refusal),
+    }
+}
+
+/// A piece the check says asks no host anything ends on the first poll, so
+/// it is polled once here. Still pending after it means the check was wrong.
+pub(crate) fn run_now(input: &FragmentRunInput<'_>) -> FragmentRun {
+    let run_input = match prepare(input, Hosting::Without) {
         Ok(run_input) => run_input,
         Err(refusal) => return FragmentRun::Refused(refusal),
     };
-    let driven = match drive_bounded(hosts, &run_input, bounds(input.limits)).await {
+    let mut hosts = Hosts::new();
+    let driven = std::pin::pin!(drive(&mut hosts, &run_input, input.limits));
+    match driven.poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(run) => run,
+        Poll::Pending => FragmentRun::Failed {
+            failure: RunFailure { code: None, message: "the piece waited on a host, though its check said it needs none".into(), host: None },
+            writes: Vec::new(),
+        },
+    }
+}
+
+/// Whether running `effects` may ask a host anything. The clock counts: what
+/// reads it is a plugin's call, which a host serves.
+pub(crate) fn needs_hosts(effects: &FragmentEffects) -> bool {
+    let FragmentEffects { reads, writes, ai, now, suspends, fires, partial } = effects;
+    !reads.is_empty() || !writes.is_empty() || *ai || *now || *suspends || *fires || *partial
+}
+
+async fn drive(hosts: &mut Hosts<'_>, run_input: &RunInput, limits: FragmentLimits) -> FragmentRun {
+    let driven = match drive_bounded(hosts, run_input, bounds(limits)).await {
         Ok(driven) => driven,
         Err(misuse) => return FragmentRun::Failed { failure: RunFailure { code: None, message: misuse.0, host: None }, writes: Vec::new() },
     };
@@ -36,13 +74,18 @@ pub(crate) async fn run(hosts: &mut Hosts<'_>, input: &FragmentRunInput<'_>) -> 
 }
 
 /// The run's input, or the first refusal, in the order a caller can act on them.
-fn prepare(input: &FragmentRunInput<'_>, has_runs: bool) -> Result<RunInput, FragmentRefusal> {
+fn prepare(input: &FragmentRunInput<'_>, hosting: Hosting) -> Result<RunInput, FragmentRefusal> {
     let piece = &input.piece;
     match piece.kind {
         PieceKind::Expression | PieceKind::Block => {}
         PieceKind::Script | PieceKind::Connect | PieceKind::Type => return Err(FragmentRefusal::NotRunnable(piece.kind)),
     }
     let effects = effects_of(check_fragment(piece, input.scope)?)?;
+    let has_runs = match hosting {
+        Hosting::Without if needs_hosts(&effects) => return Err(FragmentRefusal::NeedsHosts(effects)),
+        Hosting::Without => false,
+        Hosting::Given { has_runs } => has_runs,
+    };
     if effects.suspends {
         return Err(FragmentRefusal::Suspends);
     }

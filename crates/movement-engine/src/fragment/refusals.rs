@@ -5,7 +5,7 @@ use std::fmt;
 
 use crate::embed::{Data, RunFailure};
 
-use super::{FragmentDiagnostic, FragmentPlace, PieceKind};
+use super::{FragmentDiagnostic, FragmentEffects, FragmentPlace, PieceKind};
 
 /// A limit a run of a piece reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +51,9 @@ pub enum FragmentRefusal {
     Suspends,
     FiresWithoutHook,
     LimitReached { limit: FragmentLimit, writes: Vec<Data> },
+    /// A run without hosts was asked of a piece that uses one, or that
+    /// calls something the check could not see into (`partial`).
+    NeedsHosts(FragmentEffects),
 }
 
 impl FragmentRefusal {
@@ -69,6 +72,7 @@ impl FragmentRefusal {
             FragmentRefusal::Suspends => "FRAGMENT_WAITS",
             FragmentRefusal::FiresWithoutHook => "FRAGMENT_FIRES_WITHOUT_HOOK",
             FragmentRefusal::LimitReached { .. } => "FRAGMENT_LIMIT_REACHED",
+            FragmentRefusal::NeedsHosts(_) => "FRAGMENT_NEEDS_HOSTS",
         }
     }
 }
@@ -91,6 +95,7 @@ impl fmt::Display for FragmentRefusal {
             FragmentRefusal::Suspends => f.write_str("the piece waits, and a piece run cannot wait"),
             FragmentRefusal::FiresWithoutHook => f.write_str("the piece fires a run, and the hosts have nothing to start it with"),
             FragmentRefusal::LimitReached { limit, .. } => write!(f, "the run was stopped: {limit}"),
+            FragmentRefusal::NeedsHosts(effects) => write!(f, "the piece {}, so it needs hosts: run it with run_fragment", uses(effects)),
         }
     }
 }
@@ -141,6 +146,28 @@ impl std::error::Error for FragmentError {
     }
 }
 
+/// What a piece does that a host answers, as a phrase.
+fn uses(effects: &FragmentEffects) -> String {
+    let FragmentEffects { reads, writes, ai, now, suspends, fires, partial } = effects;
+    let mut phrases: Vec<String> = Vec::new();
+    if !reads.is_empty() {
+        phrases.push(format!("reads {}", reads.join(", ")));
+    }
+    if !writes.is_empty() {
+        phrases.push(format!("writes {}", writes.join(", ")));
+    }
+    for (does, phrase) in [(*ai, "calls an AI model"), (*now, "reads the clock"), (*fires, "fires a run"), (*suspends, "waits"), (*partial, "calls something the check cannot see into")] {
+        if does {
+            phrases.push(phrase.into());
+        }
+    }
+    match phrases.split_last() {
+        None => "uses a host".into(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 fn taker(place: &FragmentPlace) -> &'static str {
     match place {
         FragmentPlace::Connection { .. } => "a connection",
@@ -181,6 +208,7 @@ mod tests {
             FragmentRefusal::Suspends,
             FragmentRefusal::FiresWithoutHook,
             FragmentRefusal::LimitReached { limit: FragmentLimit::ModuleCalls(5), writes: Vec::new() },
+            FragmentRefusal::NeedsHosts(FragmentEffects { ai: true, ..FragmentEffects::default() }),
         ]
     }
 
