@@ -1,0 +1,44 @@
+# models=@lf/openai
+
+The models role answered by OpenAI's Chat Completions API, as a TypeScript module that the module kit builds into a WebAssembly component. It does what listen-fire's TypeScript OpenAI provider does (`packages/model-providers/providers/openai.ts`), with the OpenAI SDK replaced by the component's `fetch`.
+
+- It exports `lf:module/models@0.1.0` and answers `models.call` and `models.prices` ([the models slot's methods](../../docs/contracts/models-slot.md)).
+- One streamed request per turn to `POST /chat/completions`, read whole and reassembled from its events.
+- A reply cut off at `maxTokens` is continued where it stopped, up to `maxContinuations` times. Still cut off after that, the answer says `truncated: true` and how many continuations it made.
+- A call with a `schema` is asked for as one forced function call. The function's arguments are the answer, as `data` and as text. One request, no continuations; a call severed at the ceiling is a failure, never data.
+- An `effort` is sent as OpenAI's `reasoning_effort` (`xhigh` as `high`, which is the top of OpenAI's ladder) for the model names the platform sends one to. For any other name it is left out.
+- A failed request is retried with the attempts and delays of `modules/anthropic/behaviour.json`, the numbers the shared client retries by. Only a timeout, a conflict, a 429, a 5xx, a lost connection or a cut stream is retried; a 400, 401, 403, 404, a refusal by the model or a `content_filter` finish is the call's failure at once. A 429 waits the provider's `Retry-After` (else the file's rate limit wait).
+- Each answer carries its usage and its cost, priced from `modules/anthropic/prices.json`, the table the shared client bills from. `models.prices` publishes the prices of the OpenAI models the install sends the names to.
+- OpenAI's prompt count includes tokens read from its cache; the answer's `inputTokens` leaves them out and counts them as `cacheReadTokens`, so no token is priced twice.
+- The prompt's blocks are joined into one user message. OpenAI caches a prompt prefix by itself, so the blocks' cache marks are dropped.
+
+## Settings
+
+- `api_key` (secret): the OpenAI API key.
+- `model` (optional): the OpenAI model every name goes to. Default `gpt-5-mini`.
+- `model_map` (optional): a JSON object from a chat model name to `openai/<model>`, for the names that go to another model than `model`, for example `{"claude-sonnet-5": "openai/gpt-5"}`. A tier name (`sonnet`, `opus`, `opus5`, `haiku`) follows its registry model's line. Every model must have a price in the table, else the call is refused before any request.
+
+The module reaches `api.openai.com`, or the base URL the host lends it. A base URL is the API root as the OpenAI SDK reads it, `/v1` included (`https://api.openai.com/v1` is the default); the module adds `/chat/completions`.
+
+## Limits
+
+The manifest declares at most 8 requests at once for each key. The module keeps no count itself; the host is to keep the declared limit around each call.
+
+## What it does not do yet
+
+- It is not the models role's default: the built in Anthropic client still is.
+- listen-fire does not yet run it for the models role. That path is later work.
+- It does not read the provider's rate limit headers.
+- It does not send the `OpenAI-Organization` header.
+- It has no step down of effort: OpenAI returns no reasoning to tell a call that only thought from one that wrote nothing, so an answer never says `effortSteppedDown`.
+- It sends no `temperature` or stop sequences: the models contract has none.
+- A run's budget is checked by the host before the call, not between the turns of one call.
+
+## Building and testing
+
+```
+node role-modules/models-openai/build.mjs
+pnpm --filter @lf/models-openai-module test
+```
+
+The build writes `models-openai.wasm` beside this file. The tests run against a fake Chat Completions API on this machine, and against the repository's own fake OpenAI (`modules/models/__test__/fake_vendors.ts`); no test calls OpenAI. `crates/module-component/tests/models_openai.rs` loads the built component with the module runtime's own loader.
