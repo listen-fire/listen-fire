@@ -10,13 +10,17 @@
 //! own on the caller's `LocalSet`, fed by a channel, so calls from separate
 //! callers overlap on it.
 //!
-//! A call past its deadline is answered `TimedOut`, and its instance is
-//! stopped then: a guest running at that moment is interrupted at the next
-//! tick of the engine's epoch, one waiting is dropped with its instance. A
-//! guest that keeps the thread for a whole deadline outside any call, never
-//! waiting on anything, is stopped too, and so is every instance of a module
-//! its host stopped (`stop`). That, or a trap, fails every call in flight, and
-//! the next call starts a fresh instance, as a crashed module process restarts.
+//! A call past its deadline is answered `TimedOut`, and its instance takes no
+//! new call: the next call starts a fresh instance. The calls still in flight
+//! on the old one are left to end, each by its own answer or deadline, and the
+//! old instance is stopped as the last of them ends, so a late call's code runs
+//! on at most until then. At most `OLD_COPIES_PER_MODULE` old instances of one
+//! module are left so; past that, the oldest is stopped at once. A guest that
+//! keeps the thread for a whole deadline, never once waiting, is interrupted at
+//! the next tick of the engine's epoch, and so is every instance of a module
+//! its host stopped (`stop`). That, or a trap, fails every call in flight on
+//! the instance, and the next call starts a fresh instance, as a crashed module
+//! process restarts.
 //!
 //! A component that keeps module state exports `lf:module/scoped-adapter`
 //! instead, whose `handle` also takes the handle the host makes for that one
@@ -26,9 +30,9 @@
 //! `lf:module/<role>@0.1.0`, whose `handle` takes one slot request and
 //! answers it (`call_role`). Only such a module may be lent connections
 //! (`net`): loading an adapter that is offered some fails. An instance's
-//! connections are closed when one of its calls passes its deadline, when the
-//! instance ends, and when the module is dropped; making an instance is held to
-//! the call deadline too, as its start may wait on a connection.
+//! connections are closed when the instance ends and when the module is
+//! dropped; making an instance is held to the call deadline too, as its start
+//! may wait on a connection.
 //!
 //! Everything here runs on the current-thread runtime listen-fire runs on: no
 //! call blocks the thread, and only a module state store's work goes to the
@@ -48,7 +52,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, TypedFunc};
 use wasmtime::error::Context as _;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
@@ -306,24 +310,35 @@ struct Loaded {
     stopping: Arc<Stopping>,
 }
 
-/// A module its host stopped: read by the epoch check of a guest that is running, and woken in the
-/// instance's loop for one that is waiting.
-#[derive(Default)]
-struct Stopping {
-    stopped: AtomicBool,
-    woken: tokio::sync::Notify,
+/// A stop asked of a module (by its host) or of one instance (the oldest of too many old ones): read by
+/// the epoch check of a guest that is running, and awaited in each instance's loop for one that is waiting.
+struct Stopping(watch::Sender<bool>);
+
+impl Default for Stopping {
+    fn default() -> Self {
+        Stopping(watch::channel(false).0)
+    }
 }
 
 impl Stopping {
     fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.woken.notify_one();
+        self.0.send_replace(true);
     }
 
     fn is_stopped(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        *self.0.borrow()
+    }
+
+    async fn stopped(&self) {
+        // The sender is `self`, so the wait ends only by the stop.
+        let _ = self.0.subscribe().wait_for(|stopped| *stopped).await;
     }
 }
+
+/// The most old instances of one module (every module made from one compile) left to finish their calls
+/// in flight; an instance on which a call ran past its deadline is old. When one more would be, the oldest
+/// is stopped at once.
+const OLD_COPIES_PER_MODULE: usize = 2;
 
 /// When each call in flight on one instance began, so the epoch check can tell a call that ran past
 /// its deadline while its guest code still runs.
@@ -339,8 +354,10 @@ impl CallsInFlight {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
     }
 
-    fn any_past(&self, deadline: Duration) -> bool {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).values().any(|began| began.elapsed() > deadline)
+    /// There are calls in flight, and every one of them is past `deadline`: none is left to wait for.
+    fn every_one_past(&self, deadline: Duration) -> bool {
+        let calls = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        !calls.is_empty() && calls.values().all(|began| began.elapsed() > deadline)
     }
 
     fn is_past(&self, id: u64, deadline: Duration) -> bool {
@@ -348,11 +365,19 @@ impl CallsInFlight {
     }
 }
 
-/// How many instances the modules of one compile have made, and how many still run.
+/// How many instances the modules of one compile have made, how many still run, and the old ones among
+/// them (`OLD_COPIES_PER_MODULE`), oldest first.
 #[derive(Default)]
 struct Instances {
     made: std::sync::atomic::AtomicUsize,
     alive: std::sync::atomic::AtomicUsize,
+    old: Mutex<std::collections::VecDeque<Old>>,
+}
+
+/// An old instance, by the number it was made under, and its own stop.
+struct Old {
+    made: usize,
+    stop: Arc<Stopping>,
 }
 
 /// `Instances`, read at one moment.
@@ -362,20 +387,36 @@ pub struct InstanceCount {
     pub alive: usize,
 }
 
-/// One running instance, counted in `alive` until its task ends, however it ends.
-struct Running(Arc<Instances>);
+/// One running instance, counted in `alive` until its task ends, however it ends, and among the old ones
+/// from when it is made old until then.
+struct Running {
+    instances: Arc<Instances>,
+    made: usize,
+}
 
 impl Running {
     fn start(instances: &Arc<Instances>) -> Running {
-        instances.made.fetch_add(1, Ordering::SeqCst);
+        let made = instances.made.fetch_add(1, Ordering::SeqCst);
         instances.alive.fetch_add(1, Ordering::SeqCst);
-        Running(instances.clone())
+        Running { instances: instances.clone(), made }
+    }
+
+    /// This instance is old, stopped by `stop` if more than `OLD_COPIES_PER_MODULE` are; the oldest is stopped then.
+    fn made_old(&self, stop: Arc<Stopping>) {
+        let mut old = self.instances.old.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        old.push_back(Old { made: self.made, stop });
+        while old.len() > OLD_COPIES_PER_MODULE {
+            if let Some(oldest) = old.pop_front() {
+                oldest.stop.stop();
+            }
+        }
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.alive.fetch_sub(1, Ordering::SeqCst);
+        self.instances.alive.fetch_sub(1, Ordering::SeqCst);
+        self.instances.old.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|old| old.made != self.made);
     }
 }
 
@@ -742,6 +783,8 @@ impl Drop for ComponentModule {
 enum Ended {
     /// Answered: the instance carries on.
     Done,
+    /// Past its deadline while it waited: the instance takes no new call, and ends as the calls still on it do.
+    PastDeadline,
     /// The instance is no use any more: every other call in flight on it fails with this.
     Fatal(ComponentError),
 }
@@ -781,8 +824,8 @@ impl<F: Future> Future for Marking<F> {
     }
 }
 
-/// One instance, serving the queue until a call is fatal to it or every
-/// sender is gone.
+/// One instance, serving the queue until a call is fatal to it, every sender is gone, or a call on it
+/// passed its deadline; then serving the calls still in flight until they end.
 async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let Some(first) = queue.recv().await else { return };
     let Some(table) = loaded.table() else {
@@ -799,7 +842,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         }
     };
     // Dropped with the store as this task ends, or as its task set is dropped.
-    let _running = Running::start(&loaded.instances);
+    let running = Running::start(&loaded.instances);
     // The answers owed, kept outside the instance's run so a failing run
     // still answers each of them with why.
     let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();
@@ -810,20 +853,30 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let handles = store.data().handles.clone();
     let calls_in_flight = store.data().calls.clone();
     let stopping = loaded.stopping.clone();
+    let own_stop = store.data().own_stop.clone();
     let base_url_override = loaded.base_url_override.as_deref();
     let memory_limit = loaded.memory_limit;
-    let failed = |trap: &wasmtime::Error| match (stopping.is_stopped(), stopped.load(Ordering::Relaxed), out_of_memory.load(Ordering::Relaxed)) {
-        (true, _, _) => stopped_by_its_host(),
-        (false, true, _) => ComponentError::TimedOut(deadline),
-        (false, false, true) => ComponentError::OutOfMemory(memory_limit),
-        (false, false, false) => ComponentError::Crashed(trap.root_cause().to_string()),
+    let failed = |trap: &wasmtime::Error| {
+        if stopping.is_stopped() {
+            return stopped_by_its_host();
+        }
+        if own_stop.is_stopped() {
+            return another_ran_past(deadline);
+        }
+        match (stopped.load(Ordering::Relaxed), out_of_memory.load(Ordering::Relaxed)) {
+            (true, _) => ComponentError::TimedOut(deadline),
+            (false, true) => ComponentError::OutOfMemory(memory_limit),
+            (false, false) => ComponentError::Crashed(trap.root_cause().to_string()),
+        }
     };
-    let on_time_limit = table.clone();
+    // Whether a call on it passed its deadline, so its connections are closed for that reason as it ends.
+    let old = std::cell::Cell::new(false);
     let run = {
         let owed = owed.clone();
         let stopping = stopping.clone();
+        let own_stop = own_stop.clone();
         let calls_in_flight = calls_in_flight.clone();
-        let failed = &failed;
+        let (failed, running, old) = (&failed, &running, &old);
         store.run_concurrent(async move |accessor| {
             let serving = async {
                 let mut next_id = 0u64;
@@ -844,7 +897,6 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         }
                         None => envelope,
                     };
-                    let table = on_time_limit.clone();
                     let opened = match entry {
                         Entry::Plain(_) | Entry::Role(_) => None,
                         Entry::Scoped(_) => handles.open(lending),
@@ -877,12 +929,9 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                                 };
                                 (Err(why), Ended::Fatal(others))
                             }
-                            // Its guest is waiting, not running: the instance is dropped with it, so
-                            // nothing of the call runs on past its deadline.
-                            Err(_) => {
-                                table.close(Closed::TimeLimit);
-                                (Err(ComponentError::TimedOut(deadline)), Ended::Fatal(another_ran_past(deadline)))
-                            }
+                            // Its guest is waiting, not running: its code may run on while the calls
+                            // still on the instance do, and no longer.
+                            Err(_) => (Err(ComponentError::TimedOut(deadline)), Ended::PastDeadline),
                         };
                         if let Some(owed) = owed.borrow_mut().remove(&id) {
                             let _ = owed.send(answer);
@@ -891,18 +940,22 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     }
                 };
                 in_flight.push(call(first));
-                // Once every sender is gone the instance serves the calls in flight, then ends.
+                // Once every sender is gone, or a call passed its deadline, the instance serves the calls in
+                // flight, then ends.
                 let mut open = true;
                 loop {
                     tokio::select! {
                         biased;
-                        () = stopping.woken.notified() => {
+                        () = stopping.stopped() => {
                             queue.close();
                             return stopped_by_its_host();
                         }
-                        job = queue.recv(), if open => match job {
+                        () = own_stop.stopped() => {
+                            queue.close();
+                            return another_ran_past(deadline);
+                        }
+                        job = queue.recv(), if open && !old.get() => match job {
                             Some(job) => in_flight.push(call(job)),
-                            None if in_flight.is_empty() => return ComponentError::Crashed("the instance stopped".to_owned()),
                             None => open = false,
                         },
                         Some(ended) = in_flight.next(), if !in_flight.is_empty() => match ended {
@@ -910,9 +963,20 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                                 queue.close();
                                 return why;
                             }
-                            Ended::Done if !open && in_flight.is_empty() => return ComponentError::Crashed("the instance stopped".to_owned()),
-                            Ended::Done => {}
+                            Ended::PastDeadline if !old.get() => {
+                                old.set(true);
+                                // The module's next call starts a fresh instance; one sent before this was seen is served here.
+                                queue.close();
+                                while let Ok(job) = queue.try_recv() {
+                                    in_flight.push(call(job));
+                                }
+                                running.made_old(own_stop.clone());
+                            }
+                            Ended::PastDeadline | Ended::Done => {}
                         }
+                    }
+                    if (!open || old.get()) && in_flight.is_empty() {
+                        return ComponentError::Crashed("the instance stopped".to_owned());
                     }
                 }
             };
@@ -923,7 +987,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         Ok(why) => why,
         Err(trap) => failed(&trap),
     };
-    table.close(Closed::Unloaded);
+    table.close(if old.get() { Closed::TimeLimit } else { Closed::Unloaded });
     for (id, owed) in owed.borrow_mut().drain() {
         // A call that had itself run out its time is told so, whatever ended the instance.
         let answer = if calls_in_flight.is_past(id, deadline) { ComponentError::TimedOut(deadline) } else { why.clone() };
@@ -973,6 +1037,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         stopped: Arc::default(),
         calls: CallsInFlight::default(),
         stopping: loaded.stopping.clone(),
+        own_stop: Arc::default(),
         handles: Arc::default(),
         net,
         models: host_models::Asking::new(loaded.models.clone()),
@@ -982,16 +1047,17 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
     store.limiter(|guest| &mut guest.memory);
     // Every tick a running guest yields to the runtime, so a module that
     // computes for long cannot hold the thread. A running guest traps, and
-    // the instance goes with it, once a call in flight has passed its
-    // deadline (the call's own timer is not polled while the guest runs),
-    // once its host stopped the module, or once it has run a whole deadline
-    // without once waiting (the instance's loop had no turn): code left
-    // running outside any call. A call merely waiting is timed by its own timer.
+    // the instance goes with it, once its host stopped the module or this
+    // instance, once it has run a whole deadline without once waiting (the
+    // instance's loop had no turn), or once every call in flight on it is past
+    // its deadline (no call's own timer is polled while the guest runs), as
+    // none is left to wait for. A call merely waiting is timed by its own timer.
     let deadline = loaded.deadline;
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(move |store| {
         let guest = store.data();
-        if guest.stopping.is_stopped() || guest.calls.any_past(deadline) || guest.turns.since() > deadline {
+        let stopped = guest.stopping.is_stopped() || guest.own_stop.is_stopped();
+        if stopped || guest.turns.since() > deadline || guest.calls.every_one_past(deadline) {
             guest.stopped.store(true, Ordering::Relaxed);
             return Ok(UpdateDeadline::Interrupt);
         }
@@ -1034,6 +1100,8 @@ struct Guest {
     stopped: Arc<AtomicBool>,
     calls: CallsInFlight,
     stopping: Arc<Stopping>,
+    /// This instance's own stop: it is the oldest of too many old ones.
+    own_stop: Arc<Stopping>,
     /// The handles of the calls in flight that keep state.
     handles: Arc<state::Handles>,
     /// The instance's lent connections.

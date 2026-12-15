@@ -392,6 +392,192 @@ fn a_call_that_computes_past_its_deadline_is_stopped_then() {
     });
 }
 
+/// A server on 127.0.0.1 answering `late` to every request, `delay` after it arrived.
+async fn serve_after(delay: Duration) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::task::spawn_local(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::task::spawn_local(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                tokio::time::sleep(delay).await;
+                let _ = socket.write_all(b"HTTP/1.1 200 X\r\ncontent-length: 4\r\nconnection: close\r\n\r\nlate").await;
+            });
+        }
+    });
+    address
+}
+
+/// A server that takes every request and never answers one.
+async fn serve_never() -> (SocketAddr, Rc<Cell<usize>>) {
+    serve(hi, usize::MAX).await
+}
+
+/// `module`'s instances once at most `alive` of them run, or two seconds have passed.
+async fn alive_down_to(module: &ComponentModule, alive: usize) -> module_component::InstanceCount {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let count = module.instances();
+        if count.alive <= alive || Instant::now() > until {
+            return count;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn another_ran_past(seconds: u64) -> ComponentError {
+    ComponentError::Crashed(format!("another call on this copy of the module ran past its {seconds}s deadline, so the copy was stopped"))
+}
+
+/// E18: a call that waits past its deadline leaves its neighbour alone. The neighbour, answered a moment
+/// after that deadline, is answered; a call made meanwhile is served by a fresh copy; the old copy is
+/// stopped as the neighbour ends.
+#[test]
+fn a_call_past_its_deadline_leaves_its_neighbour_to_answer_and_its_copy_ends_with_the_neighbour() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let (never, accepted) = serve_never().await;
+        let slow = serve_after(Duration::from_millis(600)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(1), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1");
+        let spawn = |envelope: String| {
+            let module = module.clone();
+            tokio::task::spawn_local(async move { call(&module, "t", &envelope).await })
+        };
+        let waiting = spawn(fetch(never));
+        while accepted.get() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let neighbour = spawn(fetch(slow));
+        assert_eq!(waiting.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1", "a call made after the deadline is served by a fresh copy");
+        assert_eq!(module.instances(), module_component::InstanceCount { made: 2, alive: 2 }, "the old copy is still serving its neighbour");
+        assert_eq!(neighbour.await.unwrap().unwrap(), "late", "the neighbour was answered");
+        assert_eq!(alive_down_to(&module, 1).await, module_component::InstanceCount { made: 2, alive: 1 }, "the old copy was stopped as its last call ended");
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "2", "the fresh copy is kept");
+    });
+}
+
+/// E18: code of a call past its deadline that computes and waits by turns runs on while a neighbour is
+/// in flight on its copy, and not after: once the neighbour ends, the copy is stopped and no round of the
+/// late call is logged.
+#[test]
+fn a_late_call_runs_on_during_the_drain_and_never_after_its_copy_is_stopped() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let slow = serve_after(Duration::from_millis(600)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(1), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
+        assert_eq!(call(&module, "t", r#"{"echo":"before"}"#).await.unwrap(), "before");
+        let spinning = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { call(&module, "t", r#"{"spinwait":true}"#).await }
+        });
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let neighbour = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { call(&module, "t", &fetch(slow)).await }
+        });
+        let rounds = |module: &ComponentModule| module.take_logs().into_iter().filter(|line| line.message.starts_with("spinwait round")).count();
+        assert_eq!(spinning.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        let by_deadline = rounds(&module);
+        assert_eq!(neighbour.await.unwrap().unwrap(), "late", "the neighbour was answered");
+        let during_drain = rounds(&module);
+        assert_eq!(alive_down_to(&module, 0).await.alive, 0, "the copy was stopped as its neighbour ended");
+        rounds(&module);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let after = rounds(&module);
+        eprintln!("rounds by the deadline {by_deadline}, during the drain {during_drain}, after the copy was stopped {after}");
+        assert!(by_deadline > 0, "the call computed before its deadline");
+        assert!(during_drain > 0, "the late call's code ran on while its neighbour was in flight");
+        assert_eq!(after, 0, "no round ran after the copy was stopped");
+    });
+}
+
+/// E18: at most two old copies of one module (the modules made from one compile) are left to their calls.
+/// Three copies each have a call past its deadline while a neighbour is in flight: the oldest is stopped
+/// as the third begins to drain, its neighbour failed with the text of a copy that was stopped, and the two
+/// others' neighbours are answered.
+#[test]
+fn a_third_old_copy_stops_the_oldest_at_once() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let (never, _) = serve_never().await;
+        let slow = serve_after(Duration::from_millis(700)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(1), ..Loading::new(the_users_host()) };
+        let first = ComponentModule::load(&wasm, loading).unwrap();
+        let refused = || module_component::Connecting::Refused("none".to_owned());
+        let modules: Vec<Rc<ComponentModule>> = vec![Rc::new(first.lending(refused()).unwrap()), Rc::new(first.lending(refused()).unwrap()), Rc::new(first)];
+        for module in &modules {
+            assert_eq!(call(module, "t", r#"{"echo":"warm"}"#).await.unwrap(), "warm");
+        }
+        let spawn = |module: &Rc<ComponentModule>, envelope: String| {
+            let module = module.clone();
+            tokio::task::spawn_local(async move { call(&module, "t", &envelope).await })
+        };
+        let mut waiting = Vec::new();
+        for module in &modules {
+            waiting.push(spawn(module, fetch(never)));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let neighbours: Vec<_> = modules.iter().map(|module| spawn(module, fetch(slow))).collect();
+        for waited in waiting {
+            assert_eq!(waited.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(modules[0].instances().alive, 2, "two old copies are left to their neighbours");
+        let mut answers = Vec::new();
+        for neighbour in neighbours {
+            answers.push(neighbour.await.unwrap());
+        }
+        assert_eq!(answers, vec![Err(another_ran_past(1)), Ok("late".to_owned()), Ok("late".to_owned())]);
+        assert_eq!(alive_down_to(&modules[0], 0).await.alive, 0);
+    });
+}
+
+/// Code that computes without once giving its copy's loop a turn for a whole deadline is interrupted, and
+/// its copy ends at once with every call on it: a neighbour that was waiting could not have run meanwhile.
+#[test]
+fn a_spin_with_no_turn_for_a_whole_deadline_ends_its_copy_with_its_neighbour() {
+    let wasm = hello_wasm();
+    on_listen_fires_runtime(async {
+        let slow = serve_after(Duration::from_millis(300)).await;
+        let loading = Loading { call_deadline: Duration::from_secs(1), ..Loading::new(the_users_host()) };
+        let module = Rc::new(ComponentModule::load(&wasm, loading).unwrap());
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1");
+        let neighbour = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { call(&module, "t", &fetch(slow)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = Instant::now();
+        let looping = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { call(&module, "t", r#"{"loop":true}"#).await }
+        });
+        assert_eq!(looping.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        let ended = started.elapsed();
+        let answered = neighbour.await.unwrap();
+        eprintln!("the spin ended after {ended:?}; its neighbour: {answered:?}");
+        assert!(ended < Duration::from_millis(1_500), "interrupted after one deadline with no turn: {ended:?}");
+        assert_eq!(answered, Err(ComponentError::TimedOut(Duration::from_secs(1))), "the neighbour could not run while the guest spun, and passed its own deadline");
+        assert_eq!(alive_down_to(&module, 0).await.alive, 0, "the copy ended at once");
+        assert_eq!(call(&module, "t", r#"{"count":true}"#).await.unwrap(), "1", "the next call is a fresh copy's");
+    });
+}
+
 #[test]
 fn a_compiled_component_is_read_back_from_the_cache() {
     let wasm = hello_wasm();

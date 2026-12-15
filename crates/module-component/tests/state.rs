@@ -240,6 +240,40 @@ fn a_call_past_its_deadline_writes_nothing_after_it() {
     });
 }
 
+/// E18: two calls run past their deadline while a neighbour is in flight on the same copy. The copy takes
+/// no new call but is left to its neighbour: the first late call's code wakes during that drain and runs,
+/// and its write is refused because its call has ended. The neighbour answers, the copy is stopped as it
+/// does, and the second late call's code, due after that, never runs.
+#[test]
+fn a_late_write_during_the_drain_is_refused_and_none_runs_after_the_copy_is_stopped() {
+    keeper_wasm();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Memory::default());
+        let module = keeper(Loading { call_deadline: Duration::from_secs(2), ..loading() });
+        call(&module, r#"{"op":"echo"}"#, read_write(&store, "w")).await.unwrap();
+        let started = Instant::now();
+        let spawn = |envelope: &'static str, state: &'static str| {
+            let (module, store) = (module.clone(), store.clone());
+            tokio::task::spawn_local(async move { call(&module, envelope, read_write(&store, state)).await })
+        };
+        // Due during the drain (the neighbour answers about 2.6 s in), and after it.
+        let late = spawn(r#"{"op":"late-set","key":"late","afterMs":2300,"answerAfterMs":5000}"#, "l");
+        let later = spawn(r#"{"op":"late-set","key":"later","afterMs":4500,"answerAfterMs":5000}"#, "l");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let neighbour = spawn(r#"{"op":"set-get","key":"n","value":"1","pauseMs":1600}"#, "n");
+        assert_eq!(late.await.unwrap(), Err(ComponentError::TimedOut(Duration::from_secs(2))));
+        assert_eq!(later.await.unwrap(), Err(ComponentError::TimedOut(Duration::from_secs(2))));
+        assert_eq!(neighbour.await.unwrap().unwrap(), "ok|ok:1", "the neighbour was left to answer");
+        let drained = started.elapsed();
+        tokio::time::sleep(Duration::from_secs(5).saturating_sub(started.elapsed()) + Duration::from_millis(300)).await;
+        let logs: Vec<String> = module.take_logs().into_iter().map(|line| line.message).filter(|message| message.starts_with("late-set")).collect();
+        eprintln!("the neighbour answered {drained:?} in; late lines: {logs:?}; alive: {:?}", module.instances());
+        assert_eq!(logs, vec![format!("late-set late: err:{ENDED}")], "the late write due during the drain ran and was refused; the one due after never ran");
+        assert_eq!(store.held(), vec![("n".into(), "n".into(), "1".into())]);
+        assert_eq!(module.instances().alive, 0, "the copy was stopped as its last call ended");
+    });
+}
+
 #[test]
 fn a_handle_used_after_its_call_answered_is_refused() {
     keeper_wasm();
