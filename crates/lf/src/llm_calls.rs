@@ -284,7 +284,8 @@ pub const ASKED_CALLS_IN_FLIGHT: usize = 8;
 #[cfg(feature = "wasm")]
 pub const ASKED_BETWEEN_JUDGMENTS: &str = "listen-fire makes a judge's model calls only while it waits for that judge's answer; this one was asked after";
 
-/// A door served on this thread, and the judgments its asks belong to.
+/// A door served on this thread, and the judgments its asks belong to. A module kept to fill the judge
+/// role is lent another door to the same channel (`ModelsDoor::another`), its own.
 #[cfg(feature = "wasm")]
 #[derive(Clone)]
 pub struct ServedDoor {
@@ -338,16 +339,15 @@ impl Serving {
     }
 }
 
-/// The judgments the asks of one door belong to. A kept judge is sent one judgment at a time (`turn`,
-/// held by the thread that awaits the judge and serves its door), so every ask sent while a judgment is
-/// in flight is that judgment's, and the run's it is made for: the host knows the run without the
-/// module saying so.
+/// The judgments the asks served on this thread belong to. A kept judge is sent one judgment at a time
+/// (`turn`, held by the thread that awaits the judge and serves its asks), so every ask the judge's copy
+/// sends through its door while a judgment is in flight is that judgment's, and the run's it is made for:
+/// the host knows the run by the door, without the module saying so.
 #[cfg(feature = "wasm")]
 pub struct Judgments {
     turn: tokio::sync::Mutex<()>,
     /// The last judgment opened.
     current: RefCell<Option<std::rc::Rc<Judgment>>>,
-    sent: module_component::SentAsks,
 }
 
 /// What a judgment is made for.
@@ -369,6 +369,8 @@ pub struct Opening {
 #[cfg(feature = "wasm")]
 struct Judgment {
     opening: Opening,
+    /// The door of the copy it was sent to: only asks through it are its own. None: the copy is lent none.
+    door: Option<module_component::ModelsDoor>,
     /// Its asks are the ones numbered after this: the door's count when it opened.
     after: u64,
     /// The door's count once the judge answered: an ask numbered past it is not this judgment's.
@@ -387,8 +389,13 @@ struct Judgment {
 
 #[cfg(feature = "wasm")]
 impl Judgment {
-    fn owns(&self, number: u64) -> bool {
-        number > self.after && self.until.get().is_none_or(|until| number <= until)
+    fn owns(&self, door: u64, number: u64) -> bool {
+        self.door.as_ref().is_some_and(|own| own.id() == door) && number > self.after && self.until.get().is_none_or(|until| number <= until)
+    }
+
+    /// How many asks the copy's door has handed on.
+    fn sent(&self) -> u64 {
+        self.door.as_ref().map_or(0, module_component::ModelsDoor::sent)
     }
 
     /// What the run may still spend on the next asked call: its budget less what this judgment spent.
@@ -415,16 +422,24 @@ impl Judgment {
 }
 
 /// Answered as the judgment leaves: from then on its asks are not made, and its calls still running are
-/// charged as late. Set on the way out of `judgment`, whether it was answered or its caller stopped
-/// waiting (a cancelled run drops it).
+/// charged as late. Unless the judgment ended answered (`keeps_copy`), the judge's copy is retired, so
+/// nothing it asks later is made for another judgment. Set on the way out of `judgment`, whether it was
+/// answered or its caller stopped waiting (a cancelled run drops it).
 #[cfg(feature = "wasm")]
-struct Leaving<'a>(&'a Judgment);
+struct Leaving<'a> {
+    judgment: &'a Judgment,
+    judge: &'a crate::kept_module::KeptModule,
+    keeps_copy: bool,
+}
 
 #[cfg(feature = "wasm")]
 impl Drop for Leaving<'_> {
     fn drop(&mut self) {
-        self.0.left.set(true);
-        self.0.answered.set(true);
+        self.judgment.left.set(true);
+        self.judgment.answered.set(true);
+        if !self.keeps_copy {
+            self.judge.retire();
+        }
     }
 }
 
@@ -436,10 +451,12 @@ pub struct Asked {
     pub over_budget: bool,
 }
 
-/// What one judgment is made of: the door's judgments, what it is made for, and the call to the judge.
+/// What one judgment is made of: the thread's judgments, the judge's kept module, what it is made for,
+/// and the call to the judge.
 #[cfg(feature = "wasm")]
 pub struct Turn<'a, F> {
     pub judgments: &'a Judgments,
+    pub judge: &'a crate::kept_module::KeptModule,
     pub opening: Opening,
     pub judging: F,
 }
@@ -449,19 +466,22 @@ pub struct Turn<'a, F> {
 /// it answered have ended. The whole of it, the judge's call and that wait, has one deadline (`within`),
 /// taken when the judgment has its turn. When it passes, or the judge's own call ends unanswered, the
 /// judgment ends as an unanswered one: asks not yet made are not made, those running are charged as late,
-/// and the turn goes to the next judgment.
+/// the judge's copy is retired (crate::kept_module::KeptModule::retire), and the turn goes to the next
+/// judgment, which a fresh instance answers.
 #[cfg(feature = "wasm")]
 pub async fn judgment<F>(turn: Turn<'_, F>) -> (Result<Js, crate::slot_client::SlotError>, Asked)
 where
     F: std::future::Future<Output = Result<Js, crate::slot_client::SlotError>>,
 {
-    let Turn { judgments, opening, judging } = turn;
+    let Turn { judgments, judge, opening, judging } = turn;
     let _turn = judgments.turn.lock().await;
     let within = opening.within.unwrap_or(crate::role_contract::JUDGE.host_waits());
     let deadline = tokio::time::Instant::now() + within;
+    let door = judge.door();
     let judgment = std::rc::Rc::new(Judgment {
         opening,
-        after: judgments.sent.count(),
+        after: door.as_ref().map_or(0, module_component::ModelsDoor::sent),
+        door,
         until: Cell::new(None),
         received: Cell::new(0),
         in_flight: Cell::new(0),
@@ -472,13 +492,13 @@ where
         over_budget: Cell::new(false),
     });
     *judgments.current.borrow_mut() = Some(judgment.clone());
-    let leaving = Leaving(&judgment);
+    let mut leaving = Leaving { judgment: &judgment, judge, keeps_copy: false };
     let whole = async {
         let answered = judging.await;
         let gave_up = matches!(&answered, Err(error) if error.code == crate::slot_client::UNANSWERED_CODE);
         if !gave_up {
             // The asks it sent before it answered: received here, made, and ended before the answer is taken.
-            let until = judgments.sent.count();
+            let until = judgment.sent();
             judgment.until.set(Some(until));
             while judgment.received.get() < until - judgment.after || judgment.in_flight.get() > 0 {
                 judgment.changed.notified().await;
@@ -487,6 +507,7 @@ where
         answered
     };
     let answered = tokio::time::timeout_at(deadline, whole).await.unwrap_or_else(|_| Err(crate::slot_client::unanswered(within)));
+    leaving.keeps_copy = !matches!(&answered, Err(error) if error.code == crate::slot_client::UNANSWERED_CODE);
     drop(leaving);
     (answered, Asked { lines: judgment.spent.charged(), over_budget: judgment.over_budget.get() })
 }
@@ -494,7 +515,8 @@ where
 /// Serves, on this thread's task set, the model calls a module asks through `lf:module/host-models`
 /// (module_component's `ModelsDoor`): each is `asked_call`, the call a served module's door makes, made
 /// here and never on the asking module's thread, at most `in_flight` at once. Each ask belongs to the
-/// judgment in flight when it was sent (`Judgments`), or is not made: the run it is made for is that
+/// judgment in flight when it was sent through the door of the copy that judgment was sent to
+/// (`Judgments`), or is not made: the run it is made for is that
 /// judgment's, its budget is checked before the call, and its cost is charged to the judgment. An ask
 /// whose judgment the host stopped waiting for, or whose module stopped waiting, while it waited for a
 /// place is not made. A call already made runs to its end, so it holds its place under the models
@@ -504,13 +526,13 @@ where
 pub fn serve_module_asks(serving: Serving) -> ServedDoor {
     use std::rc::Rc;
     let (door, mut asks) = module_component::ModelsDoor::open();
-    let judgments = Rc::new(Judgments { turn: tokio::sync::Mutex::new(()), current: RefCell::new(None), sent: asks.sent() });
+    let judgments = Rc::new(Judgments { turn: tokio::sync::Mutex::new(()), current: RefCell::new(None) });
     let places = std::sync::Arc::new(tokio::sync::Semaphore::new(serving.in_flight));
     let Serving { warn, models, .. } = serving;
     let serving_judgments = judgments.clone();
     tokio::task::spawn_local(async move {
-        while let Some(module_component::ModelAsk { request, answer, number }) = asks.recv().await {
-            let Some(judgment) = serving_judgments.current.borrow().clone().filter(|judgment| judgment.owns(number)) else {
+        while let Some(module_component::ModelAsk { request, answer, door, number }) = asks.recv().await {
+            let Some(judgment) = serving_judgments.current.borrow().clone().filter(|judgment| judgment.owns(door, number)) else {
                 let _ = answer.send(Err(ASKED_BETWEEN_JUDGMENTS.to_owned()));
                 continue;
             };

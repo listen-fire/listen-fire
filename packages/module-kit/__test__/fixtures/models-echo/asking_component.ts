@@ -11,7 +11,10 @@
 // - `other-run`: one ask that names another run (`runId`), then declines;
 // - `fire-and-return`: four asks it does not wait for, then declines at once;
 // - `report`: one ask, then index 1 with the cost line in the setting `cost`
-//   (JSON) as its own.
+//   (JSON) as its own;
+// - `late`: waits the setting `wait` (milliseconds), then one ask, then index 1,
+//   or declines if the ask was refused;
+// - `spin`: computes for ever, never waiting on the host.
 
 import '../../../component/install';
 
@@ -23,7 +26,7 @@ import { componentModels } from '../../../component/host_models';
 import { componentRole } from '../../../component/role_entry';
 
 // `settings` is read by the host from the manifest's answer; the slot manifest's type does not name it.
-const declaring = { settings: [{ name: 'mode', label: 'mode', optional: true }, { name: 'cost', label: 'cost', optional: true }] };
+const declaring = { settings: [{ name: 'mode', label: 'mode', optional: true }, { name: 'cost', label: 'cost', optional: true }, { name: 'wait', label: 'wait', optional: true }] };
 const manifest: WireSlotManifestShape = { protocolVersion: 2, name: '@acme/asker', kind: 'core', slot: 'judge', methods: ['judge.arbitrate'], ...declaring };
 
 const asking = (userMessage = 'hi') => componentModels.chat({ label: 'judge.ask', system: 'sys', userMessage });
@@ -57,6 +60,19 @@ async function judged(settings: Record<string, unknown>): Promise<unknown> {
     case 'report':
       await asking();
       return { index: 1, cost: JSON.parse(typeof settings.cost === 'string' ? settings.cost : '[]') };
+    case 'late': {
+      await new Promise((waited) => setTimeout(waited, Number(settings.wait ?? 0)));
+      try {
+        await asking();
+      } catch {
+        return { index: null, cost: [] };
+      }
+      return { index: 1, cost: [] };
+    }
+    case 'spin': {
+      let turns = 0;
+      for (;;) turns += 1;
+    }
     default:
       throw new SlotRefusal('bad_request', `no mode ${mode}`);
   }

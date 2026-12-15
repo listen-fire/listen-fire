@@ -75,12 +75,12 @@ fn an_ask_is_answered_by_the_hosts_door_and_the_module_reports_no_cost_of_it() {
     });
 }
 
-/// Each ask is numbered in the order it was sent, and the door counts what it sent.
+/// Each ask is numbered in the order it was sent through its door, and the door counts what it sent.
 #[test]
 fn the_door_numbers_its_asks_in_the_order_sent_and_counts_them() {
     on_listen_fires_runtime(async {
         let (door, mut asks) = ModelsDoor::open();
-        let sent = asks.sent();
+        let sent = door.clone();
         let numbers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = numbers.clone();
         tokio::task::spawn_local(async move {
@@ -90,9 +90,9 @@ fn the_door_numbers_its_asks_in_the_order_sent_and_counts_them() {
             }
         });
         let module = judge(AskingModels::To(door));
-        assert_eq!(sent.count(), 0);
+        assert_eq!(sent.sent(), 0);
         ask(&module, r#"{"times":3}"#).await;
-        assert_eq!(sent.count(), 3);
+        assert_eq!(sent.sent(), 3);
         let mut numbers = numbers.borrow().clone();
         numbers.sort_unstable();
         assert_eq!(numbers, [1, 2, 3]);
@@ -159,4 +159,47 @@ fn an_ask_is_waited_for_while_its_instance_lives_and_no_longer_once_it_ends() {
     assert!(!asked.answer.is_closed(), "the instance still waits for the answer after its caller stopped");
     drop(tasks);
     assert!(asked.answer.is_closed(), "the instance is gone, and its wait with it");
+}
+
+/// A door the host closed answers every ask with the host's text, and the ask never reaches the host.
+#[test]
+fn a_closed_door_refuses_an_ask_with_the_hosts_text_before_it_reaches_the_host() {
+    on_listen_fires_runtime(async {
+        let (models, asked) = door_answering(Duration::ZERO);
+        let AskingModels::To(door) = &models else { unreachable!("door_answering lends a door") };
+        let door = door.clone();
+        let module = judge(models);
+        door.close("the host closed this door".to_owned());
+        assert_eq!(ask(&module, r#"{"times":2}"#).await, r#"{"ok":true,"result":{"answers":[{"refused":"the host closed this door"},{"refused":"the host closed this door"}],"cost":[]}}"#);
+        assert_eq!((asked.get(), door.sent()), (0, 0));
+    });
+}
+
+/// A module restarted with another door: its next call starts a fresh instance of the same compile,
+/// whose asks come through the new door, numbered from 1, while the first door counts only its own.
+#[test]
+fn a_restarted_module_starts_a_fresh_instance_that_asks_through_its_own_door() {
+    on_listen_fires_runtime(async {
+        let (first, mut asks) = ModelsDoor::open();
+        let doors = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = doors.clone();
+        tokio::task::spawn_local(async move {
+            while let Some(ModelAsk { answer, door, number, .. }) = asks.recv().await {
+                seen.borrow_mut().push((door, number));
+                let _ = answer.send(Ok(r#"{"text":"answered","cost":[]}"#.to_owned()));
+            }
+        });
+        let module = judge(AskingModels::To(first.clone()));
+        ask(&module, "{}").await;
+        let second = first.another();
+        assert_ne!(second.id(), first.id());
+        let restarted = module.restarting(AskingModels::To(second.clone())).unwrap();
+        ask(&restarted, "{}").await;
+        assert_eq!(*doors.borrow(), [(first.id(), 1), (second.id(), 1)]);
+        assert_eq!((first.sent(), second.sent()), (1, 1));
+        assert_eq!(restarted.instances(), module_component::InstanceCount { made: 2, alive: 2 }, "a fresh instance beside the first, which runs until its module goes");
+        drop(module);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(restarted.instances().alive, 1, "the first instance ended with its module");
+    });
 }

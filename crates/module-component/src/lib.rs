@@ -60,7 +60,7 @@ mod host_models;
 mod net;
 mod state;
 
-pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelAsks, ModelsDoor, SentAsks};
+pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelAsks, ModelsDoor};
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
     WRITE_BYTES, Within, shown,
@@ -299,6 +299,39 @@ struct Loaded {
     models: Arc<AskingModels>,
     memory_limit: usize,
     tables: Mutex<Tables>,
+    /// Shared by every module made from the same compile (`lending`, `restarting`).
+    instances: Arc<Instances>,
+}
+
+/// How many instances the modules of one compile have made, and how many still run.
+#[derive(Default)]
+struct Instances {
+    made: std::sync::atomic::AtomicUsize,
+    alive: std::sync::atomic::AtomicUsize,
+}
+
+/// `Instances`, read at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstanceCount {
+    pub made: usize,
+    pub alive: usize,
+}
+
+/// One running instance, counted in `alive` until its task ends, however it ends.
+struct Running(Arc<Instances>);
+
+impl Running {
+    fn start(instances: &Arc<Instances>) -> Running {
+        instances.made.fetch_add(1, Ordering::SeqCst);
+        instances.alive.fetch_add(1, Ordering::SeqCst);
+        Running(instances.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.alive.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The connection table of every instance still alive, so dropping the
@@ -328,6 +361,13 @@ impl Loaded {
 pub struct ComponentModule {
     loaded: Rc<Loaded>,
     driver: RefCell<Option<mpsc::UnboundedSender<Job>>>,
+}
+
+/// What a module made again from the same compile is lent, and where its log lines go.
+struct Again {
+    connecting: Arc<Connecting>,
+    models: Arc<AskingModels>,
+    logs: Arc<Mutex<Logs>>,
 }
 
 /// One component to compile, and what its errors say was being done.
@@ -484,6 +524,7 @@ impl ComponentModule {
             models: Arc::new(models),
             memory_limit,
             tables: Mutex::default(),
+            instances: Arc::default(),
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
@@ -497,22 +538,47 @@ impl ComponentModule {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
         }
-        let lent = Loaded {
+        Ok(self.made_again(Again { connecting: Arc::new(connecting), models: loaded.models.clone(), logs: Arc::default() }))
+    }
+
+    /// The same compiled component, its instances lent `models` in place of what this module lends, and
+    /// the rest as this module lends it: a host's way to start a fresh instance with a door of its own.
+    /// The instance running now is not shared with it, and its log lines are taken with the new one's.
+    pub fn restarting(&self, models: AskingModels) -> Result<Self, ComponentError> {
+        let loaded = &self.loaded;
+        match (&loaded.contract, &models) {
+            (Contract::Adapter, AskingModels::To(_)) => return Err(ComponentError::Load(MODELS_ONLY_TO_A_ROLE.to_owned())),
+            (Contract::Adapter, AskingModels::Refused(_)) | (Contract::Role { .. }, _) => {}
+        }
+        Ok(self.made_again(Again { connecting: loaded.connecting.clone(), models: Arc::new(models), logs: loaded.logs.clone() }))
+    }
+
+    fn made_again(&self, again: Again) -> Self {
+        let Again { connecting, models, logs } = again;
+        let loaded = &self.loaded;
+        let made = Loaded {
             engine: loaded.engine.clone(),
             linker: loaded.linker.clone(),
             component: loaded.component.clone(),
             reaches: loaded.reaches.clone(),
             base_url_override: loaded.base_url_override.clone(),
             deadline: loaded.deadline,
-            logs: Arc::default(),
+            logs,
             capabilities: loaded.capabilities,
             contract: loaded.contract.clone(),
-            connecting: Arc::new(connecting),
-            models: loaded.models.clone(),
+            connecting,
+            models,
             memory_limit: loaded.memory_limit,
             tables: Mutex::default(),
+            instances: loaded.instances.clone(),
         };
-        Ok(Self { loaded: Rc::new(lent), driver: RefCell::new(None) })
+        Self { loaded: Rc::new(made), driver: RefCell::new(None) }
+    }
+
+    /// How many instances this module, and every module made from its compile, made, and how many still run.
+    pub fn instances(&self) -> InstanceCount {
+        let instances = &self.loaded.instances;
+        InstanceCount { made: instances.made.load(Ordering::SeqCst), alive: instances.alive.load(Ordering::SeqCst) }
     }
 
     /// Calls `handle` once with one adapter-protocol envelope, on the
@@ -673,6 +739,8 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
             return refuse_all(first, queue, error).await;
         }
     };
+    // Dropped with the store as this task ends, or as its task set is dropped.
+    let _running = Running::start(&loaded.instances);
     // The answers owed, kept outside the instance's run so a failing run
     // still answers each of them with why.
     let owed: Rc<RefCell<HashMap<u64, oneshot::Sender<Result<String, ComponentError>>>>> = Rc::default();

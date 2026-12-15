@@ -523,12 +523,12 @@ impl SlotClient {
         self.within
     }
 
-    /// Whether the module is one listen-fire keeps loaded (crate::kept_module), not a process or an address.
-    pub fn is_kept(&self) -> bool {
+    /// The module, when listen-fire keeps it loaded.
+    #[cfg(feature = "wasm")]
+    pub fn kept_module(&self) -> Option<&crate::kept_module::KeptModule> {
         match &self.reached.target {
-            Target::Url { .. } | Target::Process { .. } => false,
-            #[cfg(feature = "wasm")]
-            Target::Kept(_) => true,
+            Target::Url { .. } | Target::Process { .. } => None,
+            Target::Kept(kept) => Some(kept),
         }
     }
 

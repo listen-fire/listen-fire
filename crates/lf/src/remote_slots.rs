@@ -308,7 +308,7 @@ pub async fn judged(judging: Judging<'_>) -> Js {
         return declined("listen-fire's judge (judge=@builtin/none) declines every question yet: an ambiguous match creates a new record".to_owned(), Vec::new());
     };
     #[cfg(feature = "wasm")]
-    if judge.is_kept()
+    if judge.kept_module().is_some()
         && let Some(judgments) = crate::llm_calls::module_judgments()
     {
         return judged_by_kept(KeptJudging { judge: &judge, judgments: &judgments, judging }).await;
@@ -342,10 +342,12 @@ pub(crate) struct KeptJudging<'a> {
 pub(crate) async fn judged_by_kept(kept: KeptJudging<'_>) -> Js {
     let KeptJudging { judge: client, judgments, judging } = kept;
     let Judging { question, run_id, budget, late } = judging;
+    // A judge run as a process has no copy to retire: it is asked as `judged` asks it.
+    let Some(judge) = client.kept_module() else { return arbitrate(client, question).await };
     // The judgment's one deadline is the wait the client holds the judge's call to (the judge role's deadline and its margin).
     let opening = crate::llm_calls::Opening { run_id: run_id.map(str::to_owned), budget, late, within: client.within() };
     let call = client.call_async_coded("judge.arbitrate", arbitrate_params(question));
-    let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments, opening, judging: call }).await;
+    let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments, judge, opening, judging: call }).await;
     let cost = engine_cost(&asked.lines);
     if asked.over_budget {
         return Js::from(obj! {

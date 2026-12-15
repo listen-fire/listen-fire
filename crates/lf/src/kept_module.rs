@@ -7,6 +7,9 @@
 //! The module runtime (module_component) keeps one instance for every call: a trap or a spin fails
 //! the calls in flight on it and the next call starts a fresh instance; a call past its deadline is
 //! answered `TimedOut` and the instance carries on.
+//!
+//! A judge's copy whose judgment ended unanswered is retired (`retire`): its door to the models role
+//! is closed, and the next call starts a fresh instance with a door of its own.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -57,13 +60,17 @@ struct Job {
     reply: Reply,
 }
 
-/// What the keeping thread is asked: a call, or to lend the module's next instances `connecting`.
+/// What the keeping thread is asked: a call, to lend the module's next instances `connecting`, or to
+/// start the next call on a fresh instance lent `models`.
 enum Work {
     Call(Job),
     Lend { connecting: Connecting, done: oneshot::Sender<Result<(), ComponentError>> },
+    Restart { models: AskingModels },
     /// How many of the module's log lines are held, untaken.
     #[cfg(test)]
     HeldLogs(oneshot::Sender<usize>),
+    #[cfg(test)]
+    Instances(oneshot::Sender<module_component::InstanceCount>),
 }
 
 /// A module that fills a role, compiled, on the thread that keeps it.
@@ -72,7 +79,12 @@ pub struct KeptModule {
     pub label: String,
     jobs: Option<mpsc::UnboundedSender<Work>>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// What the copy loaded now is lent of the models role.
+    lent: std::sync::Mutex<AskingModels>,
 }
+
+/// What a retired copy is answered when it asks a model.
+pub const RETIRED: &str = "listen-fire stopped waiting for this copy's judgment and replaced the copy, so it makes no model call this copy asks for";
 
 fn stopped() -> ComponentError {
     ComponentError::Crashed("the module's thread stopped before it answered".to_owned())
@@ -90,6 +102,12 @@ impl KeptModule {
         let Keeping { written, ready, contract, connecting, cache_dir, base_url_override, asking_models } = keeping;
         let crate::installed::Ready { checked, capabilities, reaches, .. } = ready;
         let label = format!("the {} module {written}", contract.slot.name());
+        // A door of its own, so the host tells this copy's asks from any other module's by the door.
+        let asking_models = match asking_models {
+            AskingModels::To(door) => AskingModels::To(door.another()),
+            AskingModels::Refused(why) => AskingModels::Refused(why),
+        };
+        let lent = std::sync::Mutex::new(asking_models.clone());
         // Lent web requests to the hosts its package declares, and to the origin (scheme, host and port)
         // the operator's override names: an override that names a local proxy lends that proxy, not every
         // service on its host.
@@ -113,7 +131,7 @@ impl KeptModule {
             .spawn(move || keep(Kept { bytes, loading, declaring, queue, compiled }))
             .map_err(|e| format!("{label}: no thread to keep it on: {e}"))?;
         let why = match answered.recv() {
-            Ok(Ok(())) => return Ok(Arc::new(KeptModule { label, jobs: Some(jobs), thread: Some(thread) })),
+            Ok(Ok(())) => return Ok(Arc::new(KeptModule { label, jobs: Some(jobs), thread: Some(thread), lent })),
             Ok(Err(Unkept::Refused(refusal))) => refusal.to_string(),
             Ok(Err(Unkept::Failed(error))) => format!("{label}: {}", shown(&error.to_string())),
             Err(_) => format!("{label}: its thread ended before it compiled"),
@@ -156,10 +174,45 @@ impl KeptModule {
         lent.await.unwrap_or_else(|_| Err(stopped()))
     }
 
+    /// The door the copy loaded now asks the models role through, if it is lent one.
+    pub fn door(&self) -> Option<module_component::ModelsDoor> {
+        match &*self.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            AskingModels::To(door) => Some(door.clone()),
+            AskingModels::Refused(_) => None,
+        }
+    }
+
+    /// Retires the copy loaded now: its door is closed, so an ask it sends from now on is answered
+    /// `RETIRED` and never reaches the host, and the next call starts a fresh instance of the same
+    /// compiled component with a door of its own. The retired instance goes once the calls already sent
+    /// to it have ended, each by its deadline at the latest.
+    pub fn retire(&self) {
+        let mut lent = self.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fresh = match &*lent {
+            AskingModels::To(door) => {
+                door.close(RETIRED.to_owned());
+                AskingModels::To(door.another())
+            }
+            AskingModels::Refused(why) => AskingModels::Refused(why.clone()),
+        };
+        *lent = fresh.clone();
+        // Sent while the lock is held, so the restarts reach the thread in the order the doors were made.
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Work::Restart { models: fresh });
+        }
+    }
+
     #[cfg(test)]
     async fn held_logs(&self) -> usize {
         let (held, count) = oneshot::channel();
         self.jobs.as_ref().unwrap().send(Work::HeldLogs(held)).map_err(drop).unwrap();
+        count.await.unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn instances(&self) -> module_component::InstanceCount {
+        let (counted, count) = oneshot::channel();
+        self.jobs.as_ref().unwrap().send(Work::Instances(counted)).map_err(drop).unwrap();
         count.await.unwrap()
     }
 }
@@ -238,9 +291,21 @@ fn keep(kept: Kept) {
                     let _ = done.send(lent);
                     continue;
                 }
+                Work::Restart { models } => {
+                    // Refused only for an adapter, which no kept module is: the copy is then kept as it is.
+                    if let Ok(restarted) = module.restarting(models) {
+                        module = Rc::new(restarted);
+                    }
+                    continue;
+                }
                 #[cfg(test)]
                 Work::HeldLogs(held) => {
                     let _ = held.send(module.take_logs().len());
+                    continue;
+                }
+                #[cfg(test)]
+                Work::Instances(counted) => {
+                    let _ = counted.send(module.instances());
                     continue;
                 }
             };
@@ -836,13 +901,18 @@ data: {"type":"message_stop"}"#,
 
     /// The fixture judge under `settings` (its `mode` says how it judges).
     fn asking_judge_set(asking_models: AskingModels, settings: &[(&str, &str)]) -> SlotClient {
+        asking_judge_under(&ASKING_JUDGE, asking_models, settings)
+    }
+
+    /// The fixture judge kept under `contract` (its call deadline), its settings `settings`.
+    fn asking_judge_under(contract: &'static RoleContract, asking_models: AskingModels, settings: &[(&str, &str)]) -> SlotClient {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/module-kit/__test__/fixtures/models-echo/asker.wasm");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node packages/module-kit/__test__/fixtures/models-echo/build.mjs asking): {e}", path.display()));
         let ready = crate::installed::Ready { wasm: path, reaches: Vec::new(), capabilities: vec![crate::capabilities::Capability::Models], checked: crate::installed::Checked { bytes, checksum: String::new() } };
         let kept = KeptModule::start(Keeping {
             written: "judge=@acme/asker",
             ready,
-            contract: &ASKING_JUDGE,
+            contract,
             connecting: Connecting::Refused(LENDS_NO_CONNECTIONS.to_owned()),
             cache_dir: None,
             base_url_override: None,
@@ -855,7 +925,13 @@ data: {"type":"message_stop"}"#,
 
     /// `probe.ask` with `params`, in a judgment of its own made for no run, as `--contract-judge-slot` makes one.
     async fn asked_in_a_judgment(served: &crate::llm_calls::ServedDoor, judge: &SlotClient, params: crate::json::Obj) -> (String, crate::llm_calls::Asked) {
-        let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn { judgments: &served.judgments, opening: crate::llm_calls::Opening::default(), judging: judge.call_async_coded("probe.ask", params) }).await;
+        let (answered, asked) = crate::llm_calls::judgment(crate::llm_calls::Turn {
+            judgments: &served.judgments,
+            judge: judge.kept_module().unwrap(),
+            opening: crate::llm_calls::Opening::default(),
+            judging: judge.call_async_coded("probe.ask", params),
+        })
+        .await;
         (answered.unwrap().to_json(), asked)
     }
 
@@ -1407,5 +1483,139 @@ data: {"type":"message_stop"}"#.to_owned(),
             played
         });
         assert_eq!(played, 40, "every case that needs neither Jev nor a budget");
+    }
+
+    /// One `judge.arbitrate` of two candidates, made for `run`, a call that ends after it charged to `late`.
+    async fn judged_for(judge: &SlotClient, served: &crate::llm_calls::ServedDoor, run: &str, late: &Rc<crate::llm_calls::LateCharges>) -> String {
+        let question = two_candidates();
+        let judging = crate::remote_slots::Judging { question: &question, run_id: Some(run), budget: None, late: Some(late.clone()) };
+        crate::remote_slots::judged_by_kept(crate::remote_slots::KeptJudging { judge, judgments: &served.judgments, judging }).await.to_json()
+    }
+
+    /// The same kept judge under other settings, its client waiting `within`.
+    fn same_module(judge: &SlotClient, settings: &[(&str, &str)], within: Duration) -> SlotClient {
+        judge.kept_again(&fields(settings), Lends::Nothing).unwrap().answering_within(within)
+    }
+
+    /// The judge's instances once at most `alive` of them run (or five seconds have passed), and how long after `started`.
+    async fn alive_down_to(judge: &SlotClient, alive: usize, started: Instant) -> (module_component::InstanceCount, Duration) {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let count = judge.kept_module().unwrap().instances().await;
+            if count.alive <= alive || Instant::now() > until {
+                return (count, started.elapsed());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The answer of a judgment that picked the second candidate after one model call of the gauged API.
+    const ANSWERED_ONE_CALL: &str = r#"{"index":1,"cost":[{"source":"model:claude-sonnet-5","microdollars":26}]}"#;
+
+    /// E14: a judgment that ends unanswered retires its copy. That copy's code asks a model after its
+    /// judgment ended, while the next run's judgment is in flight: the ask is refused at the copy's closed
+    /// door, so the vendor never sees it and no run pays for it. The next judgment is answered by a fresh
+    /// instance, and its run pays its own call only.
+    #[test]
+    fn a_late_ask_from_a_copy_whose_judgment_ended_unanswered_is_not_made_and_the_next_run_pays_only_its_own_call() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(600));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let late = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "late"), ("wait", "500")]).answering_within(Duration::from_millis(300));
+            let once = same_module(&late, &[("mode", "once")], Duration::from_secs(5));
+            let (first_late, second_late) = (Rc::new(crate::llm_calls::LateCharges::default()), Rc::new(crate::llm_calls::LateCharges::default()));
+            let first = judged_for(&late, &served, "run-1", &first_late).await;
+            assert!(first.contains("did not answer within 300ms"), "{first}");
+            let second = judged_for(&once, &served, "run-2", &second_late).await;
+            eprintln!("the next run's judgment: {second}");
+            assert_eq!(second, ANSWERED_ONE_CALL, "the next run pays its own call only");
+            tokio::time::sleep(Duration::from_millis(1_000)).await;
+            assert_eq!((first_late.close(), second_late.close()), (0, 0), "no late call was charged to either run");
+            let instances = late.kept_module().unwrap().instances().await;
+            assert_eq!(instances.made, 2, "the next judgment was answered by a fresh instance: {instances:?}");
+        });
+        assert_eq!(asked.load(SeqCst), 1, "the vendor saw the next run's call, never the late ask");
+    }
+
+    /// A late ask from a retired copy is refused at its door, so it never takes one of the places the host
+    /// holds for asked calls in flight: with one place, the next run's ask, sent after the late one, is made
+    /// at once.
+    #[test]
+    fn a_late_ask_from_a_retired_copy_takes_no_place_among_the_asked_calls_in_flight() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(1_000));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), 1));
+            let late = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "late"), ("wait", "500")]).answering_within(Duration::from_millis(300));
+            let later = same_module(&late, &[("mode", "late"), ("wait", "400")], Duration::from_secs(5));
+            let (first_late, second_late) = (Rc::new(crate::llm_calls::LateCharges::default()), Rc::new(crate::llm_calls::LateCharges::default()));
+            let first = judged_for(&late, &served, "run-1", &first_late).await;
+            assert!(first.contains("did not answer within 300ms"), "{first}");
+            let started = Instant::now();
+            let second = judged_for(&later, &served, "run-2", &second_late).await;
+            let took = started.elapsed();
+            eprintln!("the next run's judgment took {took:?}: {second}");
+            assert_eq!(second, ANSWERED_ONE_CALL);
+            assert!(took < Duration::from_millis(1_800), "the next run's ask had the one place when it asked: {took:?}");
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+        });
+        assert_eq!(asked.load(SeqCst), 1, "the late ask was never made");
+    }
+
+    /// After one retirement, the next three judgments are each answered, by the one fresh instance: the
+    /// copy is replaced once, then kept.
+    #[test]
+    fn after_a_retirement_the_next_three_judgments_are_answered_by_one_fresh_instance() {
+        let (url, _, _) = gauged_messages_api(|_| Duration::ZERO);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+            let late = asking_judge_set(AskingModels::To(served.door.clone()), &[("mode", "late"), ("wait", "500")]).answering_within(Duration::from_millis(300));
+            let once = same_module(&late, &[("mode", "once")], Duration::from_secs(5));
+            let charged = Rc::new(crate::llm_calls::LateCharges::default());
+            let first = judged_for(&late, &served, "run-1", &charged).await;
+            assert!(first.contains("did not answer within 300ms"), "{first}");
+            for run in ["run-2", "run-3", "run-4"] {
+                assert_eq!(judged_for(&once, &served, run, &charged).await, ANSWERED_ONE_CALL, "{run}");
+            }
+            let instances = late.kept_module().unwrap().instances().await;
+            assert_eq!(instances.made, 2, "one fresh instance, kept for the three: {instances:?}");
+        });
+    }
+
+    /// A judge's contract whose call deadline is short enough for a test to wait it out.
+    static SHORT_JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: Duration::from_secs(1) };
+
+    /// How long a retired copy lives: until its call's deadline (here one second), whether its code spins
+    /// without ever waiting on the host or waits for a minute. Meanwhile the next judgment is answered by
+    /// the fresh instance; after it, one instance runs, and the thread that keeps them answers at once.
+    #[test]
+    fn a_retired_copy_ends_by_its_calls_deadline_whether_it_spins_or_waits() {
+        for (mode, wait) in [("spin", "0"), ("late", "60000")] {
+            let (url, _, _) = gauged_messages_api(|_| Duration::ZERO);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            tokio::task::LocalSet::new().block_on(&runtime, async {
+                let served = crate::llm_calls::serve_module_asks(serving(models_role(&url), crate::llm_calls::ASKED_CALLS_IN_FLIGHT));
+                let stuck = asking_judge_under(&SHORT_JUDGE, AskingModels::To(served.door.clone()), &[("mode", mode), ("wait", wait)]).answering_within(Duration::from_millis(300));
+                let once = same_module(&stuck, &[("mode", "once")], Duration::from_secs(5));
+                let charged = Rc::new(crate::llm_calls::LateCharges::default());
+                let started = Instant::now();
+                let first = judged_for(&stuck, &served, "run-1", &charged).await;
+                assert!(first.contains("did not answer within 300ms"), "{mode}: {first}");
+                let second = judged_for(&once, &served, "run-2", &charged).await;
+                let answered_at = started.elapsed();
+                let (count, ended_at) = alive_down_to(&stuck, 1, started).await;
+                eprintln!("{mode}: the next judgment answered {answered_at:?} after the first began; the retired copy ended by {ended_at:?}: {count:?}; {second}");
+                assert_eq!(second, ANSWERED_ONE_CALL, "{mode}");
+                assert_eq!(count, module_component::InstanceCount { made: 2, alive: 1 }, "{mode}");
+                assert!(ended_at < Duration::from_millis(2_500), "{mode}: ended by its call's deadline: {ended_at:?}");
+                let quick = Instant::now();
+                assert_eq!(judged_for(&once, &served, "run-3", &charged).await, ANSWERED_ONE_CALL, "{mode}");
+                assert!(quick.elapsed() < Duration::from_millis(500), "{mode}: the keeping thread is free: {:?}", quick.elapsed());
+            });
+        }
     }
 }
