@@ -155,7 +155,7 @@ pub async fn open_checking(project: &Project) -> Result<Opened, String> {
 }
 
 pub async fn open_checking_in(project: &Project, scope: Scope) -> Result<Opened, String> {
-    open_reading(project, scope, None).await
+    open_reading(project, scope, Reading::Scanned(scan_movements(project)?)).await
 }
 
 /// What one program alone needs, whatever the project's files name: the
@@ -167,18 +167,27 @@ pub async fn open_checking_of(project: &Project, program: &MovementFile) -> Resu
     let externals = scan_externals(project)?;
     let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module_name() == Some(module)));
     let all_installed = parsed.program.as_ref().is_ok_and(|program| crate::secrets::Named::of(program).adapters().all(|module| installed(&module)));
-    open_reading(project, if all_installed { Scope::Used } else { Scope::Held }, Some(program)).await
+    open_reading(project, if all_installed { Scope::Used } else { Scope::Held }, Reading::One(program)).await
 }
 
-async fn open_reading(project: &Project, scope: Scope, program: Option<&MovementFile>) -> Result<Opened, String> {
+/// The files a check reads: the project's, already scanned once, or one program alone.
+enum Reading<'a> {
+    Scanned(Vec<MovementFile>),
+    One(&'a MovementFile),
+}
+
+async fn open_reading(project: &Project, scope: Scope, reading: Reading<'_>) -> Result<Opened, String> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::open(project, &env)?;
     let credentials = secrets.credentials();
+    let (files, program) = match reading {
+        Reading::Scanned(files) => (files, None),
+        Reading::One(program) => (vec![program.clone()], Some(program)),
+    };
     let read_files = || match program {
         Some(program) => Ok(vec![program.clone()]),
         None => scan_movements(project),
     };
-    let files = read_files()?;
     let parsed = Parsed::each(&files, &[]);
     let missing = missing_credentials(&parsed, &secrets);
     if !missing.is_empty() {
@@ -538,7 +547,7 @@ pub fn missing_line(m: &MissingCredential) -> String {
 /// The settings of each built in part the project fills, read as a run reads them: an entry a run
 /// refuses is an error of the check. An entry that is absent is not, as it is not a run's until a
 /// part needs a setting.
-fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, String> {
+fn parts_refused(project: &Project, files: &[MovementFile]) -> Result<Vec<crate::installed::Refusal>, String> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::open(project, &env)?;
     let built_in = project.core.filled().into_iter().filter(|part| part.is_built_in());
@@ -552,7 +561,7 @@ fn parts_refused(project: &Project) -> Result<Vec<crate::installed::Refusal>, St
             refused.extend(installed_part_refused(project, part, role, secrets.credentials()));
         }
     }
-    let parsed = Parsed::each(&scan_movements(project)?, &[]);
+    let parsed = Parsed::each(files, &[]);
     let externals = needed_externals(scan_externals(project)?, &parsed, |_| false);
     refused.extend(crate::models_role::refused(crate::models_role::Asking { project, files: &parsed, credentials: secrets.credentials(), externals: &externals }));
     Ok(refused)
@@ -649,7 +658,9 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
             return Ok(1);
         }
     }
-    let parts = parts_refused(project)?;
+    // Scanned once: a movements module is asked for its list once per check, and the refusals read what the check reads.
+    let files = scan_movements(project)?;
+    let parts = parts_refused(project, &files)?;
     let unread = entries_unread(project)?;
     if !json {
         for refusal in &parts {
@@ -670,7 +681,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
         Err(_) => crate::module_state::uninstall(),
     }
-    let checking = match open_checking(project).await? {
+    let checking = match open_reading(project, Scope::Used, Reading::Scanned(files)).await? {
         Opened::MissingCredentials(missing) => {
             if json {
                 return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, unread: &unread, waiting: &[] }), 1);
