@@ -5,15 +5,17 @@
 // deadlines in crates/module-component (tests/role.rs, tests/hello.rs) and crates/lf (kept_module.rs).
 
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import { stringify } from 'yaml';
 import { z } from 'zod';
 
-import { served } from './example';
+import { lfCommand, project, served } from './example';
+import { lf, ok } from './interactive';
 import { roleModulesProject, type RoleModule, type RoleModuleProject } from './role_module';
 
 const REPOSITORY = resolve(__dirname, '../../../..');
@@ -140,5 +142,77 @@ test('a judge that never returns holds no webhook, and the run waiting on it kee
   } finally {
     // A stop waits for the runs in flight, and these wait on the judge for ten minutes.
     await Promise.race([serving.stop(), pause(15_000).then(() => serving.kill())]);
+  }
+});
+
+/** A signed company event at the example's `/hooks` door, its company named `name`: the status it was answered. */
+function deliverCompany(port: number, id: string, name: string): Promise<number> {
+  const body = JSON.stringify({ companies: [{ id, Name: name }] });
+  const signature = createHmac('sha256', 'dev-acme-webhook-secret').update(body).digest('hex');
+  return fetch(`http://127.0.0.1:${port}/hooks/acme_crm/acme`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-listen-fire-signature': signature },
+    body,
+    signal: AbortSignal.timeout(30_000),
+  }).then(async (answer) => {
+    await answer.text();
+    return answer.status;
+  });
+}
+
+const Listed = z.object({ runs: z.array(z.object({ runId: z.string(), status: z.string() })) });
+
+// E18: two webhooks' runs in one `serve` each write through the kit's keeper fixture (a component), on the
+// one copy of it the server's thread keeps. Run 1's write runs past the 2 s limit while run 2's write is in
+// flight on that copy. Run 1 fails as timed out; run 2's write is left to end, is made once, and its run
+// completes. (E17 stopped the copy at run 1's limit, and run 2's write failed with it.)
+test('a call past its time limit leaves another run\'s write in flight on the same copy to end, made once', async () => {
+  const dir = project();
+  const modules = join(dir, 'lf-modules');
+  mkdirSync(join(modules, 'keeper'), { recursive: true });
+  const keeper = execFileSync(process.execPath, [join(MODULE_KIT, '__test__/fixtures/keeper/build.mjs')], { encoding: 'utf8' }).trim();
+  copyFileSync(keeper, join(modules, 'keeper', 'keeper.wasm'));
+  writeFileSync(join(modules, 'keeper', 'package.json'), JSON.stringify({ name: '@lf/keeper', version: '0.0.0', lf: { component: 'keeper.wasm', reaches: [], capabilities: ['state'] } }));
+  mkdirSync(join(dir, 'externals', 'keeper'), { recursive: true });
+  writeFileSync(join(dir, 'externals', 'keeper', 'lf-external.yaml'), 'name: keeper\ncomponent: "@lf/keeper"\n');
+  appendFileSync(join(dir, 'lf.yaml'), 'callTimeout: 2\n');
+  const env = { LF_MODULES_DIR: modules };
+  await ok(lf(dir, ['credential', 'add', '--module', 'keeper', 'k1'], { answers: ['secret-token'], env }));
+  rmSync(join(dir, 'movements', 'companies.mvt'));
+  writeFileSync(
+    join(dir, 'movements', 'noted.mvt'),
+    `import { acme_crm, \`@lf/keeper\` as keeper } from adapters
+import { acme, k1 } from credentials
+
+crm = connect acme_crm using acme
+far = connect keeper using k1
+
+function noted(company: <crm-[:Company]->>) {
+  write far-[:Notes]-> { Text: company.Name }
+  return 1
+}
+
+listen to crm-[:Company]-> fire noted
+`,
+  );
+  const inProject = (...args: string[]) => {
+    const run = spawnSync(...lfCommand(args), { cwd: dir, env: { ...process.env, ...env, NODE_NO_WARNINGS: '1' }, encoding: 'utf8' });
+    return `${run.stdout}${run.stderr}`;
+  };
+  const serving = await served(dir, [], env);
+  try {
+    const first = deliverCompany(serving.port, 'c-1', 'late:5000');
+    await pause(1_000);
+    const second = deliverCompany(serving.port, 'c-2', 'slow:1500');
+    assert.deepEqual(await Promise.all([first, second]), [202, 202]);
+    const { runs } = Listed.parse(JSON.parse(inProject('runs', '--json')));
+    console.log(`the two runs: ${JSON.stringify(runs.map(({ status }) => status))}`);
+    assert.deepEqual(runs.map(({ status }) => status).sort(), ['completed', 'failed']);
+    const failed = runs.find(({ status }) => status === 'failed');
+    assert.match(inProject('runs', 'show', failed?.runId ?? '', '--json'), /did not answer \\"createRecord\\" within 2s/);
+    assert.equal(serving.lines.filter((line) => line.includes('keeper slow write=')).length, 1, serving.lines.join('\n'));
+  } finally {
+    await serving.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

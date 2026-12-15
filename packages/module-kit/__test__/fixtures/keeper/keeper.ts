@@ -55,6 +55,12 @@ async function written(ctx: ModuleContext, text: string): Promise<void> {
         }, count);
       });
       return;
+    case 'slow':
+      // A write in flight for `count` ms: the note is kept at the end, and the log says so once per write made.
+      await new Promise((waited) => setTimeout(waited, count));
+      await ctx.kv.set(`note/${text}`, text);
+      ctx.log.info(`keeper slow write=${text}`);
+      return;
     default: {
       const reads = await ctx.kv.get('reads');
       await ctx.kv.set(`note/${typeof reads === 'number' ? reads : 0}`, text);
