@@ -146,6 +146,7 @@ fn a_call_is_answered_through_the_messages_api_at_the_hosts_base_url() {
 fn a_host_the_module_may_not_reach_is_refused_before_any_connection() {
     on_listen_fires_runtime(async {
         let (url, seen) = fake_anthropic(vec![stream_of("ok", "end_turn", 1, 1)]).await;
+        let refused = format!("the host did not let this module reach {} (the Anthropic API)", url.trim_start_matches("http://"));
         let module = load(Reaches { declared: declared(), user: vec![] }, Some(url));
         // Instantiating takes its own time; the call is what is timed.
         ask(&module, "manifest", "{}").await.unwrap();
@@ -153,7 +154,7 @@ fn a_host_the_module_may_not_reach_is_refused_before_any_connection() {
         let call = r#"{"label":"extract","system":"sys","userMessage":"hi","model":"sonnet","maxTokens":100,"maxContinuations":5}"#;
         let answer = ask(&module, "models.call", call).await.unwrap();
         assert!(answer.starts_with(r#"{"ok":false,"error":{"code":"model_failed""#), "{answer}");
-        assert!(answer.contains("the host did not let this module reach the Anthropic API"), "{answer}");
+        assert!(answer.contains(&refused), "{answer}");
         assert!(!answer.contains(KEY), "{answer}");
         assert!(seen.borrow().is_empty());
         // Not retried: the retries wait 1 s, 4 s and 16 s in turn, so an answer inside 15 s was not retried to the end, however loaded the machine.
