@@ -513,6 +513,49 @@ fn a_role_module_is_lent_fetch_to_the_hosts_it_may_reach_and_refused_the_rest() 
     });
 }
 
+/// Answers every request `302` to `location`.
+async fn redirecting_to(location: String) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::task::spawn_local(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let location = location.clone();
+            tokio::task::spawn_local(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let read = socket.read(&mut buffer).await.unwrap();
+                    if read == 0 {
+                        return;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                }
+                let answer = format!("HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    port
+}
+
+/// A host the module may reach redirects it to one it may not (`localhost`, which reaches the same
+/// loopback listener by another name): no request reaches the second host.
+#[test]
+fn a_redirect_from_a_host_the_module_may_reach_to_one_it_may_not_sends_no_second_request() {
+    on_listen_fires_runtime(async {
+        let (other, accepted) = answering_hi().await;
+        let allowed = redirecting_to(format!("http://localhost:{other}/second")).await;
+        let module = models(Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()] });
+        let answered = ask_slot(&module, "models.call", &format!(r#"{{"fetch":"http://127.0.0.1:{allowed}/first"}}"#)).await.unwrap();
+        eprintln!("redirected: {answered}");
+        assert_eq!(accepted.get(), 0, "the host it may not reach was sent no request: {answered}");
+        // Not followed: the module reads the redirect's own empty body.
+        assert_eq!(answered, r#"{"ok":true,"result":{"fetched":""}}"#);
+    });
+}
+
 #[test]
 fn a_role_module_logs_through_the_host() {
     on_listen_fires_runtime(async {
