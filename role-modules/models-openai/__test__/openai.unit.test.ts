@@ -273,9 +273,14 @@ test('a server error is retried, and a bad key or a bad request is not', async (
   expect(api.seen.length).toBe(2);
   expect(sleeps).toEqual([behaviour.retry.initialDelayMs]);
 
-  for (const status of [400, 401, 403, 404]) {
+  for (const status of [400, 404]) {
     const refusing = await fake([{ status, body: '{"error":{"message":"nope","type":"invalid_request_error"}}' }]);
     expect(await failure(chatDetailed(options(), transportTo(refusing.url)))).toBe(`${status} nope`);
+    expect(refusing.seen.length).toBe(1);
+  }
+  for (const status of [401, 403]) {
+    const refusing = await fake([{ status, body: '{"error":{"message":"nope","type":"invalid_request_error"}}' }]);
+    expect(await failure(chatDetailed(options(), transportTo(refusing.url)))).toBe(`the OpenAI API answered ${status} to the api_key setting: check that it is a current OpenAI API key that may use this model`);
     expect(refusing.seen.length).toBe(1);
   }
 });
@@ -368,6 +373,6 @@ test('a request the host refuses is not retried', async () => {
       throw refused;
     },
   });
-  expect(await failure(chatDetailed(options(), transport))).toBe('Connection error: this module may not reach 127.0.0.1: the host refused the request');
+  expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach the OpenAI API');
   expect([asked, sleeps]).toEqual([1, []]);
 });

@@ -19,7 +19,7 @@ import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_an
 import behaviour from '../../modules/anthropic/behaviour.json';
 import pricing from '../../modules/anthropic/prices.json';
 
-import { ChatFailure, chatDetailed, type ChatOptions, type TokenCounts, type Transport } from './anthropic';
+import { ChatFailure, chatDetailed, withoutKey, type ChatOptions, type TokenCounts, type Transport } from './anthropic';
 
 /** The output ceiling of one request when the host names none (the built in client's extraction ceiling). */
 const DEFAULT_MAX_TOKENS = 32_000;
@@ -130,7 +130,7 @@ export async function callModel(request: ModelsCallRequestShape, apiKey: string,
   const microdollars = costMicrodollars(`anthropic/${model}`, reply.usage);
   // The line the built in client charges a run (`charge_to_run` in
   // crates/lf/src/llm_calls.rs), so a run's cost lines read as they did.
-  const label = `model:${model}`;
+  const label = withoutKey(`model:${model}`, apiKey);
   return {
     text: reply.text,
     ...(request.schema !== undefined ? { data: dataOf(reply.text) } : {}),
@@ -147,8 +147,24 @@ function apiKeyOf(settings: Record<string, unknown>): string {
   return key;
 }
 
-/** The role's answers, reaching the vendor through `reaching`. */
+/** The role's answers, reaching the vendor through `reaching`. A refusal's or a
+ *  failure's text is the last thing to leave, so the key's runs are taken out of
+ *  it here too: a text built from a setting's value would repeat it. */
 export function modelsAnswer(reaching: () => Reaching): SlotAnswer {
+  const answer = answerOf(reaching);
+  return async (method, params, settings) => {
+    try {
+      return await answer(method, params, settings);
+    } catch (error) {
+      const key = settings.api_key;
+      if (typeof key !== 'string' || !(error instanceof Error)) throw error;
+      if (error instanceof SlotRefusal) throw new SlotRefusal(error.code, withoutKey(error.message, key), error.data);
+      throw new Error(withoutKey(error.message, key));
+    }
+  };
+}
+
+function answerOf(reaching: () => Reaching): SlotAnswer {
   return async (method, params, settings) => {
     switch (method) {
       case 'models.call': {

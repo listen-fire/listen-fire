@@ -209,7 +209,7 @@ export async function callModel(request: ModelsCallRequestShape, settings: Recor
   const microdollars = costMicrodollars(`${PROVIDER}/${model}`, answer.usage);
   // The line the built in client charges a run (`charge_to_run` in
   // crates/lf/src/llm_calls.rs), so a run's cost lines read as they did.
-  const label = `model:${model}`;
+  const label = withoutKey(`model:${model}`, apiKey);
   return {
     text: answer.text,
     ...(answer.data !== undefined ? { data: answer.data } : {}),
@@ -229,9 +229,26 @@ function apiKeyOf(settings: Record<string, unknown>): string {
   return key;
 }
 
-/** The role's answers, reaching the vendor through `reaching`. A refusal's text can repeat a setting's value (a bad `model_map` line quotes it), so the key is taken out of every refusal as a last step. */
+/** The role's answers, reaching the vendor through `reaching`. A refusal's or a
+ *  failure's text is the last thing to leave, so the key's runs are taken out of
+ *  it here too: a text built from a setting's value (a bad `model_map` line
+ *  quotes it) would repeat it. */
 export function modelsAnswer(reaching: () => Reaching): SlotAnswer {
-  const answer: SlotAnswer = async (method, params, settings) => {
+  const answer = answerOf(reaching);
+  return async (method, params, settings) => {
+    try {
+      return await answer(method, params, settings);
+    } catch (error) {
+      const key = settings.api_key;
+      if (typeof key !== 'string' || !(error instanceof Error)) throw error;
+      if (error instanceof SlotRefusal) throw new SlotRefusal(error.code, withoutKey(error.message, key), error.data);
+      throw new Error(withoutKey(error.message, key));
+    }
+  };
+}
+
+function answerOf(reaching: () => Reaching): SlotAnswer {
+  return async (method, params, settings) => {
     switch (method) {
       case 'models.call': {
         const request = ModelsCallRequest.safeParse(params);
@@ -242,15 +259,6 @@ export function modelsAnswer(reaching: () => Reaching): SlotAnswer {
         return prices(settings);
       default:
         throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
-    }
-  };
-  return async (method, params, settings) => {
-    try {
-      return await answer(method, params, settings);
-    } catch (error) {
-      const key = settings.api_key;
-      if (error instanceof SlotRefusal && typeof key === 'string') throw new SlotRefusal(error.code, withoutKey(error.message, key), error.data);
-      throw error;
     }
   };
 }

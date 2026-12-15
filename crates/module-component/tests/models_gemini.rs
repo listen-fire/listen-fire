@@ -153,7 +153,7 @@ fn a_host_the_module_may_not_reach_is_refused_before_any_connection() {
         let call = r#"{"label":"extract","system":"sys","userMessage":"hi","model":"sonnet","maxTokens":100,"maxContinuations":5}"#;
         let answer = ask(&module, "models.call", call).await.unwrap();
         assert!(answer.starts_with(r#"{"ok":false,"error":{"code":"model_failed""#), "{answer}");
-        assert!(answer.contains("Connection error: this module may not reach 127.0.0.1: the host refused the request"), "{answer}");
+        assert!(answer.contains("the host did not let this module reach the Gemini API"), "{answer}");
         assert!(!answer.contains(KEY), "{answer}");
         assert!(seen.borrow().is_empty());
         // Not retried: the retries' first wait alone is a second.

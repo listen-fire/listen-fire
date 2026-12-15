@@ -125,7 +125,7 @@ test('a server error is retried and a bad key is not', async () => {
   expect(sleeps).toEqual([behaviour.retry.initialDelayMs]);
 
   const refusing = await fake([{ status: 401, body: '{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}' }]);
-  expect(await failure(chatDetailed(options(), transportTo(refusing.url)))).toBe('401 authentication_error: invalid x-api-key');
+  expect(await failure(chatDetailed(options(), transportTo(refusing.url)))).toBe('the Anthropic API answered 401 to the api_key setting: check that it is a current Anthropic API key that may use this model');
   expect(refusing.seen.length).toBe(1);
 });
 
@@ -249,6 +249,6 @@ test('a request the host refuses is not retried', async () => {
       throw refused;
     },
   });
-  expect(await failure(chatDetailed(options(), transport))).toBe('Connection error: this module may not reach 127.0.0.1: the host refused the request');
+  expect(await failure(chatDetailed(options(), transport))).toBe('the host did not let this module reach the Anthropic API');
   expect([asked, sleeps]).toEqual([1, []]);
 });

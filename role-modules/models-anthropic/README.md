@@ -7,6 +7,7 @@ The models role answered by Anthropic's Messages API, as a TypeScript module tha
 - A reply cut off at `maxTokens` is continued where it stopped, up to `maxContinuations` times. Still cut off after that, the answer says `truncated: true` and how many continuations it made.
 - A reply that spent the whole ceiling thinking is asked again one effort lower, once, and the answer says so (`effortSteppedDown`).
 - A failed request is retried with the attempts and delays of `modules/anthropic/behaviour.json`. A 429 waits the provider's `Retry-After` (else the file's rate limit wait).
+- A failure's text holds no run of 6 or more characters of the `api_key` setting. A 401 or 403 answers a text of the module's own, and a `fetch` that throws answers a text by its kind (could not connect, timed out, the connection was cut, the host refused it), with nothing from the vendor's body or the thrown message. Any other failed answer keeps the Anthropic API's own message, with every run of 6 or more characters that also appears in the key taken out. That covers the key whole, a masked copy that keeps its first characters, and a piece of it. A key rewritten some other way (reversed, spelled out, split apart) is not caught. The same removal is applied to a refusal's text and to the cost line's label.
 - Each answer carries its usage and its cost, priced from `modules/anthropic/prices.json`, the table the built in client bills from. `models.prices` publishes that table for every model name a call may write.
 - The prompt's blocks are sent with their cache marks.
 

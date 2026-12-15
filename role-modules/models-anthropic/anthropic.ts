@@ -8,9 +8,13 @@
 // The module keeps no count of requests in flight: it declares its limit in
 // its manifest, and the host keeps it around each call.
 //
-// The key never reaches a message: every failure's text is built from fields
-// read out of the vendor's answer, never from its raw body, and the key's text
-// is taken out of whatever comes back as a last step.
+// The key reaches no failure's text in whole, masked or partial form that a
+// simple rule can catch: a 401 or 403, and a `fetch` that throws, answer a text
+// the module wrote, with nothing from the vendor's body or the thrown message;
+// every other failure keeps the vendor's own words, from fields read out of its
+// answer (never its raw body), with any run of 6 or more characters that also
+// appears in the key taken out (`withoutKey`). A key rewritten in some other
+// way (reversed, spelled out, split apart) is not caught.
 
 import behaviour from '../../modules/anthropic/behaviour.json';
 
@@ -20,6 +24,11 @@ export const REQUEST_TIMEOUT_MS = 600_000;
 const CONTINUE = 'Continue exactly where you left off.';
 /** The built in client's text for the same failure (`STREAM_CUT` in crates/lf/src/anthropic.rs). */
 const STREAM_CUT = "the model stream ended before the reply's stop reason";
+
+const CONNECT_FAILED = 'could not connect to the Anthropic API';
+const CONNECTION_CUT = 'the connection to the Anthropic API was cut';
+const TIMED_OUT = 'the request to the Anthropic API timed out';
+const HOST_REFUSED = 'the host did not let this module reach the Anthropic API';
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const;
 export type Effort = (typeof EFFORTS)[number];
@@ -92,7 +101,7 @@ export interface Transport {
   now(): number;
 }
 
-/** A chat call that failed: the message is the run's failure, and holds no part of the key. */
+/** A chat call that failed: the message is the run's failure, and holds no run of 6 or more characters of the key. */
 export class ChatFailure extends Error {
   constructor(message: string) {
     super(message);
@@ -293,8 +302,11 @@ function messageOfStream(body: string): Read {
 
 /** A failed status as the SDK's `APIError` words it: the status, then the
  *  message the body carries. The body itself is never shown: a proxy's or a
- *  fake's may repeat the request's headers. */
+ *  fake's may repeat the request's headers. A 401 or 403 is a text of the
+ *  module's own, with nothing from the body: that answer is the one that
+ *  repeats a key. */
 function httpErrorMessage(status: number, body: string): string {
+  if (status === 401 || status === 403) return `the Anthropic API answered ${status} to the api_key setting: check that it is a current Anthropic API key that may use this model`;
   const trimmed = body.trim();
   if (trimmed === '') return `${status} status code (no body)`;
   const json = parsed(trimmed);
@@ -344,12 +356,12 @@ function rateLimited(error: RequestError): boolean {
   return error.kind === 'http' && error.status === 429;
 }
 
-/** Why `fetch` threw, as a connection error; a host's refusal is not retried. */
-function connectionError(thrown: unknown): RequestError {
-  const message = thrown instanceof Error ? thrown.message : String(thrown);
+/** Why `fetch` threw, as a connection error with a text of the module's own by
+ *  where it threw; a host's refusal is not retried. */
+function connectionError(thrown: unknown, during: 'connecting' | 'reading'): RequestError {
   // module-kit's POLICY_REFUSAL_CODE: the host refused a host this module may not reach.
-  const refused = field(thrown, 'code') === 'LF_POLICY_REFUSAL';
-  return { kind: 'connection', message: `Connection error: ${message}`, retryable: !refused };
+  if (field(thrown, 'code') === 'LF_POLICY_REFUSAL') return { kind: 'connection', message: HOST_REFUSED, retryable: false };
+  return { kind: 'connection', message: during === 'connecting' ? CONNECT_FAILED : CONNECTION_CUT, retryable: true };
 }
 
 async function requestOnce(transport: Transport, body: string): Promise<Read> {
@@ -370,13 +382,13 @@ async function requestOnce(transport: Transport, body: string): Promise<Read> {
     try {
       reply = await transport.fetch(url, { method: 'POST', headers, body });
     } catch (thrown) {
-      return { ok: false, error: connectionError(thrown) };
+      return { ok: false, error: connectionError(thrown, 'connecting') };
     }
     let answered: string;
     try {
       answered = await reply.text();
     } catch (thrown) {
-      return { ok: false, error: connectionError(thrown) };
+      return { ok: false, error: connectionError(thrown, 'reading') };
     }
     if (reply.status < 200 || reply.status >= 300) {
       const retryAfter = reply.headers.get('retry-after');
@@ -389,7 +401,7 @@ async function requestOnce(transport: Transport, body: string): Promise<Read> {
   exchange.catch(() => undefined);
   try {
     const first = await Promise.race([exchange, timedOut]);
-    return first === 'timed out' ? { ok: false, error: { kind: 'connection', message: 'Request timed out.', retryable: true } } : first;
+    return first === 'timed out' ? { ok: false, error: { kind: 'connection', message: TIMED_OUT, retryable: true } } : first;
   } finally {
     clearTimeout(timer);
   }
@@ -418,9 +430,34 @@ async function requestWithBackoff(transport: Transport, body: string): Promise<R
   }
 }
 
-/** `text` with every copy of the key taken out. */
-function withoutKey(words: string, apiKey: string): string {
-  return apiKey === '' ? words : words.split(apiKey).join('[the api_key setting]');
+const KEY_MARK = '[the api_key setting]';
+/** The shortest run of the key that is taken out wherever it appears. */
+const KEY_RUN = 6;
+
+/** `words` with every run of 6 or more characters that also appears in the key
+ *  taken out (each stretch of such runs becomes one mark). That covers the key
+ *  whole, a masked copy that keeps its first characters, and a piece of it. A
+ *  key shorter than 6 characters is taken out only where it appears whole. */
+export function withoutKey(words: string, apiKey: string): string {
+  if (apiKey === '') return words;
+  if (apiKey.length < KEY_RUN) return words.split(apiKey).join(KEY_MARK);
+  const runs = new Set<string>();
+  for (let at = 0; at + KEY_RUN <= apiKey.length; at += 1) runs.add(apiKey.slice(at, at + KEY_RUN));
+  const taken = new Array<boolean>(words.length).fill(false);
+  for (let at = 0; at + KEY_RUN <= words.length; at += 1) {
+    if (runs.has(words.slice(at, at + KEY_RUN))) taken.fill(true, at, at + KEY_RUN);
+  }
+  let kept = '';
+  for (let at = 0; at < words.length; at += 1) {
+    if (!taken[at]) kept += words[at];
+    else if (at === 0 || !taken[at - 1]) kept += KEY_MARK;
+  }
+  return kept;
+}
+
+/** A failure of the call, its text with the key's runs taken out. */
+function failed(words: string, apiKey: string): ChatFailure {
+  return new ChatFailure(withoutKey(words, apiKey));
 }
 
 // ── A chat call ─────────────────────────────────────────────────────────────
@@ -452,7 +489,7 @@ export async function chatDetailed(options: ChatOptions, transport: Transport): 
       stream: true,
     };
     const read = await requestWithBackoff(transport, JSON.stringify(body));
-    if (!read.ok) throw new ChatFailure(withoutKey(read.error.message, transport.apiKey));
+    if (!read.ok) throw failed(read.error.message, transport.apiKey);
     const { message } = read;
     const turnText = textOf(message);
     accumulated += turnText;
