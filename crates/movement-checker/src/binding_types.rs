@@ -679,11 +679,24 @@ impl Checker<'_> {
         }
     }
 
+    /// The record a name names where a value type is written: a `type` alias
+    /// of a record or a union of records, or a declared node. An alias that
+    /// may be absent gives a maybe-empty position.
+    pub(crate) fn record_named(&self, name: &str, scope: ScopeId) -> Option<Position> {
+        match self.scopes.resolve(scope, name) {
+            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Shape => self.declared_root(id),
+            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Type => self.declared_plane_in(name, scope)?.pos.map(|pos| *pos),
+            _ => None,
+        }
+    }
+
     /// `valueMemberType`: a written value type (`<list of text>`,
     /// `<{ a: text, b?: number }>`, `<(c: <Company>) => <text>>`).
     pub fn value_member_type(&self, value: &ValueType, scope: ScopeId) -> Option<Ty> {
         match value {
-            ValueType::Name { name, .. } => Ty::from_scalar_name(name).or_else(|| self.declared_type_in(name, scope)),
+            ValueType::Name { name, .. } => Ty::from_scalar_name(name)
+                .or_else(|| self.declared_type_in(name, scope))
+                .or_else(|| self.record_named(name, scope).map(|position| crate::types::field::value_of_record(&position))),
             ValueType::List { of, .. } => self.value_member_type(of, scope).map(Ty::list),
             ValueType::Nullable { of, .. } => self.value_member_type(of, scope).map(maybe_absent),
             ValueType::Choices { options, .. } => Some(Ty::Enum { options: options.clone(), open: None }),

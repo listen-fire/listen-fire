@@ -520,12 +520,12 @@ impl Checker<'_> {
         use movement_parser::ast::{ParamTypeRef, ValueType};
         match value {
             ValueType::Name { name, span } => {
-                if crate::types::Ty::from_scalar_name(name).is_none() && self.declared_type_in(name, scope).is_none() {
-                    let names = self.type_names_in_scope(scope);
+                if crate::types::Ty::from_scalar_name(name).is_none() && self.declared_type_in(name, scope).is_none() && self.record_named(name, scope).is_none() {
+                    let names: Vec<String> = self.type_names_in_scope(scope).into_iter().filter(|candidate| candidate != name).collect();
                     self.report(
                         codes::UNKNOWN_TYPE_NAME,
                         format!(
-                            "'{name}' is not a value type — a list or record type holds values: a primitive ({}), a type you declare (`type {name} = <\"A\" | \"B\">`), or a list or record of them{}",
+                            "'{name}' is no type in scope — a list or record type holds a primitive ({}), a type you declare (`type {name} = <…>`), a record type (`<crm-[:Company]->[]>`) or a declared node, or a list or record of them{}",
                             PRIMITIVE_TYPE_NAMES.join(", "),
                             crate::meta::did_you_mean(name, &names)
                         ),
@@ -577,13 +577,13 @@ impl Checker<'_> {
         }
     }
 
-    /// `typeNamesInScope`: the primitives, then every `type` declared in scope.
+    /// `typeNamesInScope`: the primitives, then every `type` and declared node in scope.
     fn type_names_in_scope(&self, scope: ScopeId) -> Vec<String> {
         let mut names: Vec<String> = PRIMITIVE_TYPE_NAMES.iter().map(|s| s.to_string()).collect();
         for id in self.scopes.chain(scope) {
             for symbol in self.scopes.scope(id).symbols.values() {
                 let symbol = self.scopes.symbol(*symbol);
-                if symbol.kind == SymbolKind::Type && !names.contains(&symbol.name) {
+                if matches!(symbol.kind, SymbolKind::Type | SymbolKind::Shape) && !names.contains(&symbol.name) {
                     names.push(symbol.name.clone());
                 }
             }
