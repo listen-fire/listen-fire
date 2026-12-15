@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 
 use crate::backend::StoreSpec;
-use crate::doors::{EventSink, LfDoors, deliver_inline, hook_target};
+use crate::doors::{EventSink, LfDoors, Noting, deliver_noting, hook_target};
 use crate::http::{Request, Response, decode_component};
 use crate::inbound::{Answer, Delivery, DeliverySource, InboundStore, Push, PushStore, TextBody, answer_delivery, answer_push};
 use crate::json::{Js, Obj};
@@ -108,6 +108,18 @@ pub fn doors_only(flag: bool, env: Option<&str>) -> Result<bool, String> {
 /// past it is queued, as under `--doors-only`, and this process's drain runs it.
 const HOOK_DELIVERIES_IN_FLIGHT: usize = 64;
 
+/// How long a stop waits for the `/hooks` deliveries whose runs are in flight, unless `LF_SERVE_STOP_WAIT_MS`
+/// says otherwise; then the process exits, naming each run still in flight.
+const HOOK_RUNS_STOP_WAIT: Duration = Duration::from_secs(25);
+
+/// `LF_SERVE_STOP_WAIT_MS`, else `HOOK_RUNS_STOP_WAIT`.
+fn stop_wait(raw: Option<&str>) -> Result<Duration, String> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
+        None => Ok(HOOK_RUNS_STOP_WAIT),
+        Some(raw) => raw.parse::<u64>().map(Duration::from_millis).map_err(|_| format!("LF_SERVE_STOP_WAIT_MS is \"{raw}\": it must be a whole number of milliseconds")),
+    }
+}
+
 /// What every request the listener answers shares.
 struct Listening {
     session: Rc<Session>,
@@ -116,6 +128,45 @@ struct Listening {
     doors_only: bool,
     /// One place for each `/hooks` delivery whose runs are in flight (`HOOK_DELIVERIES_IN_FLIGHT`).
     hook_places: std::sync::Arc<tokio::sync::Semaphore>,
+    /// The runs of each `/hooks` delivery in flight, so a stop can name those it cuts off.
+    hooks_in_flight: Rc<HooksInFlight>,
+    /// Set by a stop: no delivery is taken after it.
+    stopping: std::cell::Cell<bool>,
+}
+
+/// The `/hooks` deliveries whose runs run in this process now, each with the runs it has minted.
+#[derive(Default)]
+struct HooksInFlight {
+    next: std::cell::Cell<u64>,
+    each: RefCell<std::collections::BTreeMap<u64, Rc<RefCell<crate::runs::Fired>>>>,
+}
+
+impl HooksInFlight {
+    /// A delivery's runs, noted here until the guard is dropped.
+    fn enter(self: &Rc<Self>) -> (Rc<RefCell<crate::runs::Fired>>, InFlight) {
+        let id = self.next.get();
+        self.next.set(id + 1);
+        let fired = Rc::default();
+        self.each.borrow_mut().insert(id, Rc::clone(&fired));
+        (fired, InFlight { hooks: self.clone(), id })
+    }
+
+    /// Every run minted by a delivery still in flight, in the order minted.
+    fn minted(&self) -> Vec<String> {
+        self.each.borrow().values().flat_map(|fired| fired.borrow().minted.clone()).collect()
+    }
+}
+
+/// One delivery's place in `HooksInFlight`, left as it is dropped, however its task ends.
+struct InFlight {
+    hooks: Rc<HooksInFlight>,
+    id: u64,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.hooks.each.borrow_mut().remove(&self.id);
+    }
 }
 
 /// `listen-fire serve [--port N] [--doors-only]`: until SIGINT or SIGTERM.
@@ -135,6 +186,7 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     let env: Vec<(String, String)> = std::env::vars().collect();
     crate::movements_slot::require_watch(&project, &env, "listen-fire serve")?;
     let role = if doors_only { Role::Doors } else { Role::Serve };
+    let stop_wait = stop_wait(std::env::var("LF_SERVE_STOP_WAIT_MS").ok().as_deref())?;
     // Accepting before the session opens: opening it calls modules (each
     // connection's describe), and a module that declares `hostLimits` asks
     // the limits door, on this listener, before its provider request. The
@@ -165,7 +217,8 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     session.documents.serve_at(port);
     let poke = Rc::new(Notify::new());
     let hook_places = std::sync::Arc::new(tokio::sync::Semaphore::new(HOOK_DELIVERIES_IN_FLIGHT));
-    opened.send_replace(Some(Rc::new(Listening { session: session.clone(), poke: poke.clone(), doors_only, hook_places })));
+    let listening = Rc::new(Listening { session: session.clone(), poke: poke.clone(), doors_only, hook_places, hooks_in_flight: Rc::default(), stopping: Default::default() });
+    opened.send_replace(Some(listening.clone()));
     // In both modes: a doors-only process takes a changed set too, so a
     // newly imported external's door answers.
     let watching = tokio::task::spawn_local({
@@ -186,7 +239,16 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     }
 
     stop.await;
-    for task in [doors, watching, drain, renewing] {
+    // The listener stays open while the runs in flight end: a module they call may ask its doors.
+    listening.stopping.set(true);
+    for task in [watching, drain] {
+        task.abort();
+        let _ = task.await;
+    }
+    for run in cut_off(&listening, stop_wait).await {
+        println!("run {run} was cut off by the stop: it had not ended {}s after listen-fire was asked to stop", stop_wait.as_secs_f64());
+    }
+    for task in [doors, renewing] {
         task.abort();
         let _ = task.await;
     }
@@ -196,6 +258,17 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     // The last holder: the session goes; its module processes stop as listen-fire exits (crate::module_hosts::stop_all).
     drop(session);
     Ok(0)
+}
+
+/// Waits until no `/hooks` delivery's runs are in flight, or `wait` has passed: the runs still running
+/// then, by id.
+async fn cut_off(listening: &Listening, wait: Duration) -> Vec<String> {
+    let places = u32::try_from(HOOK_DELIVERIES_IN_FLIGHT).unwrap_or(u32::MAX);
+    if let Ok(Ok(_all)) = tokio::time::timeout(wait, listening.hook_places.acquire_many(places)).await {
+        return Vec::new();
+    }
+    let running = |run: &String| listening.session.store.run(run).ok().flatten().is_some_and(|row| row.status == "running");
+    listening.hooks_in_flight.minted().into_iter().filter(running).collect()
 }
 
 /// Each connection whose sender posts to this listener, with the URL it
@@ -456,6 +529,10 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
         _ => {}
     }
 
+    // A sender answered this delivers again, to this process restarted or to another.
+    if listening.stopping.get() {
+        return Ok(Response::json(503, &Js::Obj(obj! { "error" => Js::str("stopping"), "message" => Js::str("listen-fire serve is stopping: deliver again") })));
+    }
     let notify = || poke.notify_one();
     let doors = LfDoors::of_session(session, EventSink::Queue, &notify);
     if let Some(response) = doors_route(&doors, &request).await? {
@@ -490,6 +567,7 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
     // with it would neither end nor keep its lease, while its arrival stays marked as run.
     let running = {
         let (session, poke) = (listening.session.clone(), listening.poke.clone());
+        let (fired, in_flight) = listening.hooks_in_flight.enter();
         tokio::task::spawn_local(async move {
             let notify = || poke.notify_one();
             let delivery = Delivery {
@@ -502,8 +580,9 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
                 query: &request.query,
                 source: DeliverySource::Hook,
             };
-            let (answer, fired) = deliver_inline(&session, delivery, &notify).await;
-            drop(place);
+            let answer = deliver_noting(Noting { session: &session, fired: &fired, notify: &notify }, delivery).await;
+            drop((place, in_flight));
+            let fired = fired.borrow();
             log_runs(&fired.outcomes);
             hook_ran(answer, &fired, &notify)
         })
@@ -800,7 +879,7 @@ mod tests {
         let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
         in_local(async {
             let session = Rc::new(project.session().await);
-            let listening = Listening { session: session.clone(), poke: Rc::new(Notify::new()), doors_only: false, hook_places: std::sync::Arc::new(tokio::sync::Semaphore::new(1)) };
+            let listening = Listening { session: session.clone(), poke: Rc::new(Notify::new()), doors_only: false, hook_places: std::sync::Arc::new(tokio::sync::Semaphore::new(1)), hooks_in_flight: Rc::default(), stopping: Default::default() };
             let request = |n: usize| {
                 let body = format!(r#"{{"notes":[{{"id":"n-{n}","Title":"hello"}}]}}"#).into_bytes();
                 let headers = signed(&body, &format!("d-{n}"));

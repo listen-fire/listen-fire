@@ -543,6 +543,9 @@ impl<R: Reader> InboundStore for LfDoors<'_, R> {
         // A listen that cannot judge an arrival is noted as the row runs: it
         // judges every listen on the arrival's edge again.
         let Minted { runs: minted, mut waits, .. } = self.mint_runs(adapter_type, Some(&kept.source.install), came_for.credential, &landed).await?;
+        if let (EventSink::Inline { fired, .. }, Js::Arr(runs)) = (&self.sink, &minted) {
+            fired.borrow_mut().minted.extend(runs.iter().filter_map(|run| run.get("runId").and_then(Js::as_str)).map(str::to_string));
+        }
         let delivered = Delivered { id: Some(&receipt.id), ..came_for };
         let inline = matches!(self.sink, EventSink::Inline { .. });
         // An event fires nothing from 0.13: it is kept with the delivery, and said.
@@ -1054,10 +1057,23 @@ pub fn hook_target(session: &Session, external: &str, install: Option<&str>) -> 
 /// its runs, or the line a duplicate ran nothing with.
 pub async fn deliver_inline(session: &Session, delivery: Delivery<'_>, notify: &dyn Fn()) -> (Answer, Fired) {
     let fired = RefCell::new(Fired::default());
-    let doors = LfDoors::of_session(session, EventSink::Inline { session, fired: &fired }, notify);
-    let answer = answer_delivery(&doors, delivery).await;
-    drop(doors);
+    let answer = deliver_noting(Noting { session, fired: &fired, notify }, delivery).await;
     (answer, fired.into_inner())
+}
+
+/// Where a delivery run inline notes its runs as it goes (`Fired::minted`, `Fired::outcomes`), so another
+/// task can read which are still in flight.
+pub struct Noting<'a> {
+    pub session: &'a Session,
+    pub fired: &'a RefCell<Fired>,
+    pub notify: &'a dyn Fn(),
+}
+
+/// `deliver_inline`, its runs noted in `noting.fired` as they are minted and as they end.
+pub async fn deliver_noting(noting: Noting<'_>, delivery: Delivery<'_>) -> Answer {
+    let Noting { session, fired, notify } = noting;
+    let doors = LfDoors::of_session(session, EventSink::Inline { session, fired }, notify);
+    answer_delivery(&doors, delivery).await
 }
 
 /// A delivery addressed by external, as `listen-fire run --webhook` names it.

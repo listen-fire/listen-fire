@@ -140,7 +140,7 @@ test('a judge that never returns holds no webhook, and the run waiting on it kee
     assert.equal(later?.status, 'running', later?.outcome ?? '');
     assert.ok(later.lease_until !== null && Date.parse(later.lease_until) > Date.now(), `its lease ends ${later.lease_until}`);
   } finally {
-    // A stop waits for the runs in flight, and these wait on the judge for ten minutes.
+    // A stop waits at most 25 s for the runs in flight, and these wait on the judge for ten minutes.
     await Promise.race([serving.stop(), pause(15_000).then(() => serving.kill())]);
   }
 });
@@ -231,6 +231,65 @@ test('a call past its time limit leaves another run\'s write in flight on the sa
     assert.match(forced, /attempt 2/);
   } finally {
     await serving.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Until `count` runs are running in the project's store, for at most ten seconds: their ids. */
+async function runningRuns(dir: string, count: number): Promise<string[]> {
+  const until = Date.now() + 10_000;
+  for (;;) {
+    const running = runsOf(dir).filter(({ status }) => status === 'running');
+    if (running.length >= count || Date.now() > until) return running.map(({ id }) => id);
+    await pause(100);
+  }
+}
+
+// E21: a stop (SIGTERM) waits for the runs that `/hooks` deliveries started: three writes of 3 s each, in
+// flight when the stop comes, are each made, every sender is answered 202, and the server exits after they
+// end, well within the 25 s it waits at most.
+test('a stop waits for the webhook runs in flight, and each of their writes is made', async () => {
+  const { dir, env } = await keeperProject('');
+  const serving = await served(dir, [], env);
+  try {
+    const senders = ['c-1', 'c-2', 'c-3'].map((id) => deliverCompany(serving.port, id, `slow:3000:${id}`));
+    assert.equal((await runningRuns(dir, 3)).length, 3, 'the three runs started');
+    const asked = Date.now();
+    await serving.stop();
+    const stoppedAfter = Date.now() - asked;
+    console.log(`serve exited ${stoppedAfter} ms after SIGTERM`);
+    assert.deepEqual(await Promise.all(senders), [202, 202, 202]);
+    assert.equal(serving.lines.filter((line) => line.includes('keeper slow write=')).length, 3, serving.lines.join('\n'));
+    assert.deepEqual(runsOf(dir).map(({ status }) => status), ['completed', 'completed', 'completed']);
+    assert.ok(stoppedAfter < 15_000, `exited ${stoppedAfter} ms after the stop`);
+    assert.ok(!serving.lines.some((line) => line.includes('cut off by the stop')), serving.lines.join('\n'));
+  } finally {
+    await serving.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// E21: a run longer than the stop's wait (one second here) is cut off: the server exits at the wait's end
+// and names the run.
+test('a stop exits at its wait with one line for each webhook run still in flight', async () => {
+  const { dir, env } = await keeperProject('');
+  const serving = await served(dir, [], { ...env, LF_SERVE_STOP_WAIT_MS: '1000' });
+  try {
+    const sender = deliverCompany(serving.port, 'c-1', 'slow:20000').then(String, (error: unknown) => `no answer (${String(error)})`);
+    const [run] = await runningRuns(dir, 1);
+    assert.ok(run !== undefined, 'the run started');
+    const asked = Date.now();
+    await Promise.race([serving.stop(), pause(15_000).then(() => serving.kill())]);
+    const stoppedAfter = Date.now() - asked;
+    console.log(`serve exited ${stoppedAfter} ms after SIGTERM; the sender: ${await sender}`);
+    assert.ok(stoppedAfter >= 1_000 && stoppedAfter < 6_000, `exited ${stoppedAfter} ms after the stop`);
+    assert.deepEqual(
+      serving.lines.filter((line) => line.includes('cut off by the stop')),
+      [`run ${run} was cut off by the stop: it had not ended 1s after listen-fire was asked to stop`],
+    );
+    assert.notEqual(await sender, '202');
+  } finally {
+    await serving.kill();
     rmSync(dir, { recursive: true, force: true });
   }
 });

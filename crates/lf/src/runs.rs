@@ -698,6 +698,8 @@ fn under_scope(arrivals: &[ArrivalIn], key: &crate::edge_polls::PollKey) -> Vec<
 pub struct Fired {
     pub outcomes: Vec<RunOutcome>,
     pub redelivered: Vec<String>,
+    /// Each run a delivery run inline minted, by id, as it is minted: a stop names those still running.
+    pub minted: Vec<String>,
 }
 
 /// The line an arrival every listen on its edge skips by its WHERE is told
