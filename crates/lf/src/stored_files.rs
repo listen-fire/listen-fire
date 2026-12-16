@@ -463,14 +463,13 @@ mod tests {
     /// `one`'s total.
     fn concurrent_records(open: &(dyn Fn() -> StoredFiles + Sync), one: &str, two: &str) {
         const THREADS: usize = 8;
+        // Opened first: opening a SQLite file for the first time races with another opener, which is not what is tried here.
+        let tables: Vec<StoredFiles> = (0..THREADS).map(|_| open()).collect();
         let outcomes: Vec<Recorded> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..THREADS)
-                .map(|n| {
-                    scope.spawn(move || {
-                        let files = open();
-                        files.record(one, &file(&format!("c-{n}"), n as i64, 30), 100).unwrap()
-                    })
-                })
+            let handles: Vec<_> = tables
+                .iter()
+                .enumerate()
+                .map(|(n, files)| scope.spawn(move || files.record(one, &file(&format!("c-{n}"), n as i64, 30), 100).unwrap()))
                 .collect();
             handles.into_iter().map(|handle| handle.join().unwrap()).collect()
         });
