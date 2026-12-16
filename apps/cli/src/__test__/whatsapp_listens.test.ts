@@ -7,10 +7,12 @@
 // rewrites a 0.12 `listen to wa { events }` onto the edge its events arrive on.
 
 import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
 import { until } from './attio_fixture';
@@ -44,13 +46,13 @@ listen to number-[l:Locations]-> fire shared
 /** A project with the WhatsApp module connected as a person connects it: the
  *  Meta access token and the number's id entered, the app's secret what the
  *  door verifies a delivery with. */
-async function whatsappProject(movement: string): Promise<string> {
+async function whatsappProject(movement: string, options: { baseUrl?: string; verifyToken?: string } = {}): Promise<string> {
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-whatsapp-')), 'wa-project');
   assert.equal(lf(join(dir, '..'), 'init', 'wa-project').code, 0);
   await ok(interactive(dir, ['connect', '@lf/whatsapp', '--yes', '--webhook-secret', APP_SECRET], { answers: [] }));
   await ok(
     interactive(dir, ['credential', 'add', '--module', 'whatsapp', 'wa', '--credential', 'whatsapp'], {
-      answers: ['EAAtoken', 'PN-1', '', '', '', ''],
+      answers: ['EAAtoken', 'PN-1', '', options.baseUrl ?? '', '', options.verifyToken ?? ''],
     }),
   );
   const secrets = join(dir, '.lf/secrets.yaml');
@@ -123,6 +125,157 @@ test('a reaction runs a listen on Reactions and never one on Messages; a message
   assert.match(returned, /reaction 👍 to wamid\.T1/);
   assert.match(returned, /location Home/);
   assert.doesNotMatch(returned, /psst|forged/);
+});
+
+/** Where Meta's webhook points: the provider facing door, not the project's own `/hooks`. */
+const metaDoor = (served: string): string => `${new URL(served).origin}/api/public/webhook-sync/whatsapp/wa`;
+
+const ONE_LISTEN = `import { whatsapp } from adapters
+import { wa } from credentials
+
+number = connect whatsapp using wa
+
+function heard(m: <number-[:Messages]->>) {
+  return "message \${m.Body}"
+}
+
+listen to number-[:Messages]-> fire heard
+`;
+
+test('a delivery sent twice runs its listen once, and a bad or missing signature runs nothing', async () => {
+  const dir = await whatsappProject(ONE_LISTEN);
+  const serving = await served(dir);
+  try {
+    const url = metaDoor((await serving.waitFor(/^whatsapp wa: /)).replace(/^whatsapp wa: /, ''));
+    const ran = () => serving.lines.filter((l) => /^run \S+ whatsapp:heard completed$/.test(l)).length;
+
+    const first = await deliver(url, [text('wamid.D1', 'once')]);
+    assert.equal(first.status, 200);
+    await until(() => ran() === 1, serving.lines);
+    // The same signed body again, as Meta resends it when it saw no 2xx: kept as a duplicate, run no more.
+    const second = await deliver(url, [text('wamid.D1', 'once')]);
+    assert.equal(second.status, 200);
+
+    // Signed with another secret, signed by nobody, or the header's value not a signature at all.
+    const body = JSON.stringify(envelope([text('wamid.D2', 'forged')]));
+    const refused = [
+      (await deliver(url, [text('wamid.D2', 'forged')], 'other')).status,
+      (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })).status,
+      (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=' }, body })).status,
+    ];
+    assert.deepEqual(refused, [401, 401, 401]);
+    await new Promise((done) => setTimeout(done, 500));
+    assert.equal(ran(), 1, serving.lines.join('\n'));
+  } finally {
+    await serving.stop();
+  }
+});
+
+test('Meta\'s handshake is answered with its challenge when the verify token is the credential\'s, and refused otherwise', async () => {
+  const dir = await whatsappProject(ONE_LISTEN, { verifyToken: 'verify-me' });
+  const serving = await served(dir);
+  try {
+    const url = metaDoor((await serving.waitFor(/^whatsapp wa: /)).replace(/^whatsapp wa: /, ''));
+    const handshake = async (token: string) => {
+      const answer = await fetch(`${url}?${new URLSearchParams({ 'hub.mode': 'subscribe', 'hub.verify_token': token, 'hub.challenge': '1158201444' })}`);
+      return { status: answer.status, text: await answer.text() };
+    };
+    assert.deepEqual(await handshake('verify-me'), { status: 200, text: '1158201444' });
+    assert.equal((await handshake('wrong')).status, 403);
+    await new Promise((done) => setTimeout(done, 300));
+    assert.equal(serving.lines.filter((l) => /^run /.test(l)).length, 0, serving.lines.join('\n'));
+  } finally {
+    await serving.stop();
+  }
+});
+
+test('a kept delivery the host replays is taken without its signature, and runs again only when forced', async () => {
+  const dir = await whatsappProject(ONE_LISTEN);
+  const serving = await served(dir);
+  try {
+    const url = (await serving.waitFor(/^whatsapp wa: /)).replace(/^whatsapp wa: /, '');
+    assert.equal((await deliver(url, [text('wamid.K1', 'kept')])).status, 202);
+    await until(() => serving.lines.some((l) => /^run \S+ whatsapp:heard completed$/.test(l)), serving.lines);
+  } finally {
+    await serving.stop();
+  }
+  const listed = JSON.parse(lf(dir, 'deliveries', '--json').out) as { deliveries: Array<{ id: string }> };
+  assert.equal(listed.deliveries.length, 1);
+  const id = listed.deliveries[0]!.id;
+  const same = lf(dir, 'listens', 'replay', 'whatsapp:heard', '--delivery', id);
+  assert.equal(same.code, 0, same.out);
+  assert.match(same.out, /whatsapp:heard: nothing replayed \(--force runs it again\)/);
+  const forced = lf(dir, 'listens', 'replay', 'whatsapp:heard', '--delivery', id, '--force');
+  assert.equal(forced.code, 0, forced.out);
+  const runs = (JSON.parse(lf(dir, 'runs', '--json').out) as { runs: unknown[] }).runs;
+  assert.equal(runs.length, 2);
+});
+
+interface FakeMeta {
+  url: string;
+  sent(): Promise<Array<Record<string, unknown>>>;
+  stop(): Promise<void>;
+}
+
+/** The shared fake services (packages/fake-channels) on loopback, whose WhatsApp routes answer as the Cloud API does. */
+async function fakeMeta(): Promise<FakeMeta> {
+  const child: ChildProcess = spawn(process.execPath, [require.resolve('@listen-fire/fake-channels/bin/fake-channels.cjs')], {
+    cwd: mkdtempSync(join(tmpdir(), 'lf-whatsapp-fake-')),
+    env: { ...process.env, FAKE_CHANNELS_PORT: '0' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = new Promise<void>((done) => child.once('exit', () => done()));
+  const url = await new Promise<string>((found, failed) => {
+    createInterface({ input: child.stdout! }).on('line', (line) => {
+      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
+      if (port !== undefined) found(`http://127.0.0.1:${port}`);
+    });
+    void exited.then(() => failed(new Error('fake-channels exited before listening')));
+  });
+  return {
+    url,
+    sent: async () => {
+      const rows: unknown = await (await fetch(`${url}/admin/whatsapp/message/state`)).json();
+      assert.ok(Array.isArray(rows), JSON.stringify(rows));
+      return rows.map((row: unknown) => {
+        assert.ok(typeof row === 'object' && row !== null && !Array.isArray(row), JSON.stringify(row));
+        return Object.fromEntries(Object.entries(row));
+      });
+    },
+    stop: async () => (child.kill('SIGTERM'), exited),
+  };
+}
+
+test('a listen replies to a message, reacts to it and shows typing, each sent once from the number it arrived on', async () => {
+  const fake = await fakeMeta();
+  try {
+    const dir = await whatsappProject(ONE_LISTEN, { baseUrl: `${fake.url}/whatsapp/graph` });
+    // The programs the module test kit holds for each write, as a project holds them.
+    const kitWrites = join(__dirname, '../../../../modules/whatsapp/kit-writes');
+    for (const name of ['reply', 'react', 'typing']) {
+      writeFileSync(join(dir, 'movements', `${name}.mvt`), readFileSync(join(kitWrites, `${name}.mvt`), 'utf8').replace('kit_test', 'wa'));
+    }
+    const checked = lf(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    const serving = await served(dir);
+    try {
+      const url = (await serving.waitFor(/^whatsapp wa: /)).replace(/^whatsapp wa: /, '');
+      assert.equal((await deliver(url, [text('wamid.W1', 'hello')])).status, 202);
+      await until(() => ['reply', 'react', 'typing'].every((name) => serving.lines.some((l) => new RegExp(`^run \\S+ ${name}:${name} completed$`).test(l))), serving.lines);
+    } finally {
+      await serving.stop();
+    }
+    const sent = await fake.sent();
+    assert.equal(sent.length, 3, JSON.stringify(sent));
+    const bodies = sent.map((row) => JSON.stringify(row));
+    assert.ok(bodies.some((b) => b.includes('"type":"text"') && b.includes('Made by the kit') && b.includes('"to":"+447700900001"') && b.includes('"message_id":"wamid.W1"')), bodies.join('\n'));
+    assert.ok(bodies.some((b) => b.includes('"type":"reaction"') && b.includes('"emoji":"👍"') && b.includes('"message_id":"wamid.W1"')), bodies.join('\n'));
+    assert.ok(bodies.some((b) => b.includes('"status":"read"') && b.includes('"typing_indicator"')), bodies.join('\n'));
+    assert.ok(sent.every((row) => row.phoneNumberId === 'PN-1'), bodies.join('\n'));
+  } finally {
+    await fake.stop();
+  }
 });
 
 test('upgrade rewrites a 0.12 listen to wa { events } onto the edge its events arrive on, and holds the pin on one naming two kinds', async () => {
