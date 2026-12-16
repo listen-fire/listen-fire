@@ -2442,7 +2442,7 @@ The run the delivery starts is judged as a program run by hand is, in the clean 
 
 A delivery runs every listen on its edge, and the kit's project holds all of the module's write programs. So a declared delivery must start exactly the one program it is declared for. When it starts none, or another one too, that program fails by name: `the delivery for 'reply' also started 'shout': make each program's listen match only its own delivery`. Narrow each listen with a `WHERE`, as `reply` does above.
 
-A host keeps each delivery it took, and takes a second copy as a duplicate that runs nothing. Each pass sends the same delivery again. So each delivery run gets a copy of the project's run store as it was just before that run, and the copy is removed after it. Every run of a program starts from the same store, as every run starts on a fresh fake.
+A host keeps each delivery it took, and takes a second copy as a duplicate that runs nothing. Each pass sends the same delivery again. So each delivery run gets a copy of the project's run store as it was just before that run, and the copy is removed after it. Programs started by hand share one store, which holds what the earlier programs wrote. A program started by a delivery runs on a copy of that store as the earlier programs left it, and the copy is thrown away. Every run starts on a fresh fake.
 
 ### The passes
 
