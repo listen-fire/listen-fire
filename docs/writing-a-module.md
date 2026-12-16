@@ -341,33 +341,119 @@ const won = await ctx.kv.compareAndSet('lock', undefined, 'mine'); // writes onl
 
 ## Move files
 
-A module that stores a file, reads one back, or sends one to a vendor declares `"files"`, the same way a module that keeps state declares `"state"`:
+A module that downloads a vendor's PDF and stores it, or reads a file a program hands it and uploads it to a vendor, moves the file's bytes through listen-fire as a stream. The module never holds the whole file. It declares `"files"`, the same way a module that keeps state declares `"state"`:
 
 ```json
 { "name": "@acme/vault", "lf": { "component": "dist/vault.wasm", "capabilities": ["files"] } }
 ```
 
-Export `scopedAdapter` from `component.ts` with the files import, and use `ctx.files` and `ctx.fetch` in your functions:
+Write the module with `defineFilesModule` where you wrote `defineModule`, and export `scopedAdapter` from `component.ts` with the files import:
 
 ```ts
 import * as files from 'lf:module/call-files@0.1.0';
 import { log } from 'lf:module/host@0.1.0';
 import { componentScopedAdapter } from '@listen-fire/module-kit/component_entry';
 
-export const scopedAdapter = componentScopedAdapter(vault, { log, files });
+export const scopedAdapter = componentScopedAdapter(filesKeeperModule, { log, files });
 ```
 
 ```ts
-const answer = await ctx.fetch(`${base}/report`);
-const stored = await ctx.files.put(answer.body, { name: 'report.pdf', contentType: 'application/pdf', size: Number(answer.headers.get('content-length')) });
-await ctx.fetch(`${base}/upload`, { method: 'POST', body: () => ctx.files.read(stored) });
+export const filesKeeperModule = defineFilesModule({
+  kind: 'adapter',
+  name: '@lf/files-keeper',
+  // ...
+  create: (ctx) => ({
 ```
 
-- `put` takes bytes or a stream and answers the file value. `read` gives a file's bytes in chunks. Neither holds the whole file in memory.
-- A body that is a function is opened again for each send, so a retry sends the whole file again. A stream read once cannot be sent again. `ctx.fetch` takes a function or a stream as a body in a module defined with `defineFilesModule`; a module defined with `defineModule` has the standard `fetch`, which fails such a body by name before anything is sent.
-- A call may hold eight streams open at once. Stopping a `read` early releases its stream.
-- `listen-fire modules test` lends files to a module that declares them. Each program starts from a copy of the store that holds the state `lf.kit.state` gives, and from an empty files folder, in a folder the command makes and removes. A program never sees a file or a state value an earlier program left.
-- A proof gets a file from the fake vendor: the fake serves it, the module reads it, and the program hands it on. A program cannot be given a file from the module's folder.
+A module defined with `defineModule` keeps the standard `fetch`. A module defined with `defineFilesModule` has a `ctx.fetch` that also takes a stream or a function as a body, and a `ctx.files`.
+
+### Store a file as it downloads
+
+In these samples `send` is the module's own wrapper around `retryingFetch(ctx.fetch)`.
+
+`ctx.files.put` takes the response body and the file's name, type and length, and answers the file value listen-fire made for it. A body is passed on in pieces of at most 65,536 bytes, so a 3 MB file is never in memory whole. Return the value in a record's field, or hand it to `ctx.files.read`.
+
+```ts
+const down = await send(`${base}/big`);
+const length = Number(down.headers.get('content-length'));
+if (down.body === null) throw new Error('the answer has no body');
+const stored = await ctx.files.put(down.body, { name: 'big.bin', contentType: 'application/octet-stream', size: length });
+```
+
+### Read a file and upload it
+
+`ctx.files.read(file)` gives a file's bytes in chunks. Pass it to `ctx.fetch` inside a function:
+
+```ts
+const plain = await send(`${base}/up`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/octet-stream', 'content-length': String(length) },
+  body: () => ctx.files.read(stored),
+});
+```
+
+The body is a function because a vendor may answer 429 and ask for the whole file again. listen-fire opens the function again for each send, so the retry reads the file from its start. A stream read once cannot be sent again: `retryingFetch` fails such a request at the first answer that needs a retry, and says so.
+
+A vendor that wants a form takes `multipartForm`. Each part names its exact length and gives a function that opens its bytes:
+
+```ts
+const form = multipartForm({
+  fields: { title: 'big "file"' },
+  files: [{ name: 'file', filename: 'big "one".bin', contentType: 'application/octet-stream', length, source: () => ctx.files.read(stored) }],
+});
+const formed = await send(`${base}/form`, { method: 'POST', headers: form.headers, body: form.body });
+```
+
+A part whose bytes end at another count than its `length` fails the send with `MultipartLengthError`.
+
+A module that needs a file's bytes whole, to parse a short JSON file for instance, gathers them with `collect`, and names the most it will take. There is no default:
+
+```ts
+import { collect, FileTooLargeError } from '@listen-fire/module-kit/component/files';
+
+const whole = await collect(source, { limit: 100 });
+```
+
+(From `packages/module-kit/__test__/component_files.unit.test.ts`.) Past the limit `collect` throws `FileTooLargeError` and stops reading `source`.
+
+### Answer `resolveFileRef` with a stream
+
+When a program needs the bytes of a file your module owns, such as an attachment, listen-fire asks `resolveFileRef`. Answer with the bytes you have. The kit stores them through `ctx.files.put` and answers listen-fire that the copy is stored, so you write nothing more:
+
+```ts
+async resolveFileRef({ ref }) {
+  const asked = String(ref.source !== undefined && 'handle' in ref.source ? ref.source.handle : '');
+  return { source: letters(VENDOR_BYTES, 70_000), contentType: 'text/plain', size: VENDOR_BYTES };
+},
+```
+
+(From `apps/cli/src/__test__/kit_files_module/module.ts`, which also logs and refuses by `asked`.) `source` is a stream, a `Uint8Array` or an async iterable. listen-fire keeps the copy for the rest of the run, so the module is asked once a run. [The contract](contracts/module-files.md#a-module-answers-resolvefileref-with-a-stored-copy) says when listen-fire accepts the answer.
+
+### What a module sees fail
+
+- **A limit.** A refusal by listen-fire reaches the module as a `FilesRefusedError` carrying listen-fire's own text, for example `the file "big.bin" is over the limit of 104857600 bytes`. [The contract](contracts/module-files.md#the-limits) lists each limit.
+- **A read that ends early.** When the file value carries a `size` and the stream ends at another count, the iterator throws `FileCutShortError`. A file value with no `size` is not checked.
+- **A read or an upload listen-fire cut.** The module's stream ends, and the call then fails whatever the module answers. A write fails as one that may have been applied.
+- **A request that outlives its call.** When a call returns, listen-fire ends each request that call started, and the body stops. A request sent while the module loads, before any call, is refused: `a request to <host> was made by work that belongs to no call of "<module>"`. `retryingFetch` does not send either again.
+- **Too many open.** A call may hold 8 files open at once, reads and puts together; the ninth is refused at once. Stopping a `read` early (a `break`, a thrown error) gives its place back, so stop a read you no longer need.
+
+A module served as a Node process gets the standard `fetch` and no file streams in this release: the first use of `ctx.files` fails with `files are served to a module built as a component in this release`, and a streamed body fails by name before anything is sent.
+
+### Prove it
+
+`listen-fire modules test` runs a module's programs through a real `listen-fire run`. A module that declares `"files"` is lent files there as in any run. Each program starts from a copy of the store that holds the state `lf.kit.state` gives, and from an empty files folder, in a folder the command makes and removes. A program never sees a file or a state value an earlier program left.
+
+A proof gets a file from the fake vendor: the fake serves it, the module reads it, and the program hands it on. This program, `apps/cli/src/__test__/files_keeper_module/kit-writes/keep_a_file.mvt`, makes the module download a file, upload it plain and upload it as a form; `fake.cjs` beside it answers the first upload with 429 so the retry is proved too:
+
+```
+far = connect `@lf/files-keeper` using kit_test
+
+function keep_a_file(run: <manual-[:Invocations]->>) {
+  write far-[:Notes]-> { Text: "roundtrip:" }
+}
+
+listen to manual-[:Invocations]-> fire keep_a_file
+```
 
 ## Publish it
 
