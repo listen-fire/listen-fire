@@ -339,6 +339,36 @@ const won = await ctx.kv.compareAndSet('lock', undefined, 'mine'); // writes onl
 - Updating a module leaves its state where it is, so a new version reads what the old one wrote. `listen-fire remove` deletes the module's state, for every credential, before it removes the module, so a module added again starts empty. `listen-fire modules state delete <id>` removes one state, and so does deleting the credential. For a credential that signs in with OAuth, signing in again with `listen-fire credential update <name>` deletes its state too, unless you add `--no-reauthorize`.
 - To start a test with state already in place, give `lf.kit` a `state` object: `"lf": { "kit": { "state": { "cursor": { "page": 3 } } } }`. `modules test` writes the keys, in sorted order, before the programs run.
 
+## Move files
+
+A module that stores a file, reads one back, or sends one to a vendor declares `"files"`, the same way a module that keeps state declares `"state"`:
+
+```json
+{ "name": "@acme/vault", "lf": { "component": "dist/vault.wasm", "capabilities": ["files"] } }
+```
+
+Export `scopedAdapter` from `component.ts` with the files import, and use `ctx.files` and `ctx.fetch` in your functions:
+
+```ts
+import * as files from 'lf:module/call-files@0.1.0';
+import { log } from 'lf:module/host@0.1.0';
+import { componentScopedAdapter } from '@listen-fire/module-kit/component_entry';
+
+export const scopedAdapter = componentScopedAdapter(vault, { log, files });
+```
+
+```ts
+const answer = await ctx.fetch(`${base}/report`);
+const stored = await ctx.files.put(answer.body, { name: 'report.pdf', contentType: 'application/pdf', size: Number(answer.headers.get('content-length')) });
+await ctx.fetch(`${base}/upload`, { method: 'POST', body: () => ctx.files.read(stored) });
+```
+
+- `put` takes bytes or a stream and answers the file value. `read` gives a file's bytes in chunks. Neither holds the whole file in memory.
+- A body that is a function is opened again for each send, so a retry sends the whole file again. A stream read once cannot be sent again.
+- A call may hold eight streams open at once. Stopping a `read` early releases its stream.
+- `listen-fire modules test` lends files to a module that declares them. Each test starts with an empty store in a folder the command makes and removes, and with the state `lf.kit.state` gives, so a test never sees a file or a state value an earlier test left.
+- `lf.kit.files` names files inside your module's folder for the tests to store: `"files": { "report": { "path": "fixtures/report.pdf", "contentType": "application/pdf" } }`. A file that is missing, outside the folder, or larger than one file may be (100 MiB) stops the command before any program runs, and the message names the key. A program cannot name a fixture file yet.
+
 ## Publish it
 
 You publish a module to a container registry, such as GitHub's. Check first:
