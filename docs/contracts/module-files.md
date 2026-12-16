@@ -178,4 +178,21 @@ function fire_a_file(run: <manual-[:Invocations]->>) {
 - Files stored before a failure are left to the collection.
 - A dry run traces a `fire` and sends nothing, so nothing is fetched or stored.
 
+## A write and files
+
+A program takes a file that lives at one vendor and gives it to a write of another module. What the write's module receives depends on how it is served.
+
+- **A component that declares `files`, called inside a run, receives every file of the write as a stored file.** It reads it with `ctx.files.read`. It gets no link and does no GET.
+- **A file that lives at a vendor is stored first.** The host fetches it through the vendor's module and stores it in the run before the write is sent, the way a `fire` stores its files. The same vendor file in the same run is stored once, so a retry or a second write finds the copy. A file the host held already goes as it is.
+- **A file that already carries a `url` goes with it.** Nothing is fetched or stored for it.
+- **A module served by Node receives a link on the host's own address**, as before. The host reads the whole file into memory and copies it into its `exposed` folder, and the link lives 24 hours.
+- **A call that is not made inside a run** (a command, an arrival) is lent no files, so a component called there still receives the link.
+- **The limits of a `fire` apply to one write:** 200 stored files, 1,073,741,824 bytes of them, and 104,857,600 bytes for one. A write over a limit is not sent. Each refusal begins `this write cannot send the file "{name}": ` and goes on with the module's or vendor's own failure, `it could not be stored ({reason})`, `a write sends at most 200 files that are stored for it` or `a write sends at most 1073741824 bytes of files that are stored for it, and with this one it would send {n}`. The text holds no host path and no link.
+- **A write whose file cannot be fetched or stored is not sent.** It fails as a refused write that was not applied.
+- **The fetch is a read.** It ends with the segment's reads (see the segment limit above). The write is then not sent.
+- **The fetch counts against the run's limit of module calls**, as the fetch of a write's file always did. A `fire`'s fetch does not.
+- **No check of the segment's lease is made before each file.** The write itself is sent with no check, and the fenced write of the segment's end finds a lost lease. A `fire` checks, because it starts a run.
+- **The host holds each file whole in memory while it stores it**, up to 104,857,600 bytes. A `fire` does the same.
+- A stored file made this way belongs to the run like a `fire`'s copy, and the collection treats it the same. A call of another tenant cannot read it.
+
 [host-families.md](host-families.md) has `runs.fire`.

@@ -2079,7 +2079,11 @@ A file ref anywhere else is data to Listen-Fire, whatever keys it carries.
     "url": "https://listen-fire.example/api/files/blob/abc123" }
   ```
 
-  `GET` the `url` at write time; it is short-lived. `__brand` is the ref's
+  `GET` the `url` at write time; it is short-lived. A component that declares
+  `files`, called inside a run, receives a stored file instead: the same value
+  with no `url` and a `source` of `{ "ownerAdapterType": "document-store", "handle": "…" }`.
+  It reads the bytes with `ctx.files.read` (see [module files](module-files.md#a-write-and-files)).
+  `__brand` is the ref's
   spelling; the field it sits in is what makes it a file. The `source` names
   the owner type and its handle only: no ref Listen-Fire sends names its
   credential or construction args. The reference kit makes the value at each
