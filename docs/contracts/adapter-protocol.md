@@ -2080,8 +2080,10 @@ A file ref anywhere else is data to Listen-Fire, whatever keys it carries.
   ```
 
   `GET` the `url` at write time; it is short-lived. A component that declares
-  `files`, called inside a run, receives a stored file instead: the same value
+  `files`, called inside a run, receives a file that has a `source` as a stored file instead,
+  whether or not it carries a `url`: the same value
   with no `url` and a `source` of `{ "ownerAdapterType": "document-store", "handle": "…" }`.
+  A file with a `url` and no `source` arrives with its `url`.
   It reads the bytes with `ctx.files.read` (see [module files](module-files.md#a-write-and-files)).
   `__brand` is the ref's
   spelling; the field it sits in is what makes it a file. The `source` names
