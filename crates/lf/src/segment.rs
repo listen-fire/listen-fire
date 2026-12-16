@@ -1948,10 +1948,11 @@ async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -
         let named = if !content_type.is_empty() { content_type.to_string() } else if !extension.is_empty() { extension } else { "an unknown type".into() };
         return Ok(unreadable("unsupported_type", Some(format!("listen-fire reads text files, PDFs and images, not {named}"))));
     }
+    let reading = format!("while reading the file \"{}\"", name.unwrap_or("a stored file"));
     let bytes = match owner_of(file.get("source")) {
         Some(Owner::Document { object_uri }) => match host.documents.open_stream(host.store.tenant(), &object_uri) {
-            Ok(chunks) => crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(String::from),
-            Err(refused) => Err(refused.into()),
+            Ok(chunks) => crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| e.for_the_run(&reading)),
+            Err(refused) => Err(refused.for_the_run(&reading)),
         },
         Some(Owner::Adapter { .. }) => match host.adapters.redeem(file).await {
             Ok((bytes, _)) => Ok(bytes),

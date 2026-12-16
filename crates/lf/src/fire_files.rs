@@ -185,7 +185,7 @@ pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>
                 let uri = uri_of(&put);
                 // Recorded where it came from, so the next fire of this vendor file in this run finds this copy.
                 if let Some(uri) = &uri {
-                    into.documents.note_from(into.tenant, uri, &came_from).map_err(|e| refused(&name, format!("its copy could not be recorded ({e})")))?;
+                    into.documents.note_from(into.tenant, uri, &came_from).map_err(|e| refused(&name, format!("its copy could not be recorded ({})", e.for_the_run("while recording its copy"))))?;
                 }
                 counted(&mut tally, Counted { name: &name, uri, size: bytes.len() as u64 }, limits)?;
                 put
@@ -241,7 +241,7 @@ impl Chunks for Pieces<'_> {
 
 async fn put_in_pieces(into: &StoreIn<'_>, name: &str, content_type: &str, bytes: &[u8]) -> Result<Obj, String> {
     let put = PutStream { tenant: into.tenant, name, content_type, size: Some(bytes.len() as u64), run: Some(into.run), chunks: Pieces { bytes, at: 0 } };
-    into.documents.put_stream(put).await.map_err(|e| e.message().to_string())
+    into.documents.put_stream(put).await.map_err(|e| e.for_the_run(&format!("while storing the file \"{name}\"")))
 }
 
 fn files_text(limits: Limits) -> String {
@@ -377,6 +377,24 @@ mod tests {
     fn stored_with(vendor: &Vendor, documents: &Documents, handles: &[&str], storing: Storing<'_>) -> Result<Vec<Js>, Stop> {
         let into = StoreIn { documents, run: RUN, tenant: TENANT };
         on_one_thread(store_files(vendor, into, &vendor_files(handles), storing))
+    }
+
+    #[test]
+    fn a_fire_storing_through_a_link_at_the_tenant_folder_tells_the_run_no_host_path() {
+        let (documents, dir) = store();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let tenant_folder = dir.join("files/movement-files").join(TENANT);
+        std::fs::create_dir_all(tenant_folder.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &tenant_folder).unwrap();
+        let refused = stored_with(&Vendor::of(3), &documents, &["a"], Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| false });
+        let Some(Stop::Failed(text)) = refused.err() else { panic!("a link where the tenant's folder belongs is refused") };
+        assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()), "{text}");
+        assert!(text.contains("a.txt") && text.contains("the operator's log has the detail"), "{text}");
+        let full = documents.put(TENANT, b"abc", "a.txt", "text/plain").unwrap_err();
+        assert!(full.contains("the operator's log has the detail"), "{full}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "something was written at the link's target");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

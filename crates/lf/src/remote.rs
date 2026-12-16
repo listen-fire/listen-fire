@@ -890,8 +890,9 @@ impl<'s> SegmentAdapters<'s> {
         match owner_of(file.get("source")) {
             Some(Owner::Document { object_uri }) => {
                 let name = file.get("name").and_then(Js::as_str).unwrap_or(&object_uri);
-                let chunks = ext.documents.open_stream(ext.tenant, &object_uri).map_err(CallFailure::adapter)?;
-                let bytes = crate::documents::collect(chunks, name, crate::documents::MAX_FILE_BYTES).await.map_err(CallFailure::adapter)?;
+                let reading = format!("while reading the file \"{name}\"");
+                let chunks = ext.documents.open_stream(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.for_the_run(&reading)))?;
+                let bytes = crate::documents::collect(chunks, name, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.for_the_run(&reading)))?;
                 Ok((bytes, file.get("contentType").and_then(Js::as_str).map(str::to_string)))
             }
             Some(Owner::Adapter { adapter_type, credential_id, handle }) => {
@@ -931,10 +932,10 @@ impl<'s> SegmentAdapters<'s> {
         // A file the owner already put in this run's store is read from there: the owner
         // is asked once a run, and another run asks again.
         if let CallOrigin::Run(in_run) = self.origin()
-            && let Some(object_uri) = in_run.documents.find_from(ext.tenant, &came_from.finding(in_run.id)).map_err(|e| CallFailure::adapter(e.message()))?
-            && let Some(chunks) = in_run.documents.open_found_copy(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.message()))?
+            && let Some(object_uri) = in_run.documents.find_from(ext.tenant, &came_from.finding(in_run.id)).map_err(|e| CallFailure::adapter(e.for_the_run("while finding a stored copy of a file")))?
+            && let Some(chunks) = in_run.documents.open_found_copy(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.for_the_run(&format!("while reading the file {object_uri}"))))?
         {
-            let bytes = crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.message()))?;
+            let bytes = crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.for_the_run(&format!("while reading the file {object_uri}"))))?;
             return Ok(Fetched::Held { object_uri, bytes, content_type: file.get("contentType").and_then(Js::as_str).map(str::to_string) });
         }
         let mut reference = file.clone();
@@ -954,7 +955,7 @@ impl<'s> SegmentAdapters<'s> {
                 return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file that is not one of this host's")));
             };
             let bytes = read_stored(in_run.documents, ext.tenant, &object_uri).await?;
-            in_run.documents.note_from(ext.tenant, &object_uri, &came_from).map_err(|e| CallFailure::adapter(e.message()))?;
+            in_run.documents.note_from(ext.tenant, &object_uri, &came_from).map_err(|e| CallFailure::adapter(e.for_the_run("while recording a stored copy of a file")))?;
             let content_type = resolved.get("contentType").or_else(|| stored.get("contentType")).and_then(Js::as_str).map(str::to_string);
             return Ok(Fetched::Held { object_uri, bytes, content_type });
         }
@@ -1168,8 +1169,9 @@ fn rebuild_with_files(value: &Hv, wired: &mut impl Iterator<Item = Js>) -> Js {
 }
 
 async fn read_stored(documents: &crate::documents::Documents, tenant: &str, object_uri: &str) -> Result<Vec<u8>, CallFailure> {
-    let chunks = documents.open_stream(tenant, object_uri).map_err(|e| CallFailure::adapter(e.message()))?;
-    crate::documents::collect(chunks, object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.message()))
+    let reading = format!("while reading the file {object_uri}");
+    let chunks = documents.open_stream(tenant, object_uri).map_err(|e| CallFailure::adapter(e.for_the_run(&reading)))?;
+    crate::documents::collect(chunks, object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.for_the_run(&reading)))
 }
 
 /// The bytes of a file its owner answered at `url`, and their content type.
@@ -1239,6 +1241,25 @@ async fn http_get(url: &str, limits: module_transport::Limits) -> Result<(Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stored_file_read_through_a_link_at_its_folder_tells_the_run_no_host_path() {
+        let dir = std::env::temp_dir().join(format!("lf-remote-read-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let documents = crate::documents::Documents::new(&dir);
+        let stored = documents.put("local", b"abc", "a.txt", "text/plain").unwrap();
+        let uri = stored.get("source").and_then(|source| source.get("objectUri")).and_then(Js::as_str).unwrap().to_string();
+        let own = std::fs::read_dir(dir.join("files/movement-files/local")).unwrap().next().unwrap().unwrap().path();
+        let outside = dir.join("outside");
+        std::fs::rename(&own, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &own).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let failure = runtime.block_on(read_stored(&documents, "local", &uri)).unwrap_err();
+        let text = failure.message().to_string();
+        assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()), "{text}");
+        assert!(text.contains("the operator's log has the detail"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn the_ceiling_reads_a_positive_number_and_otherwise_the_default() {

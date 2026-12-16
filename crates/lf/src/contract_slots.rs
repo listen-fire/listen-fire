@@ -8,7 +8,7 @@
 //! - judge (`judge=@builtin/none`): declines every question, saying why.
 //! - files (`files=@builtin/local`): a fresh folder of its own.
 
-use crate::documents::{Documents, StoreError, operator_line};
+use crate::documents::{Documents, StoreError, without_the_path};
 use crate::json::Js;
 use crate::obj;
 use crate::slot_server::{Listen, Refusal};
@@ -32,13 +32,6 @@ pub async fn serve_judge(listen: Listen) -> Result<(), String> {
         other => Err(Refusal::unknown(other)),
     })
     .await
-}
-
-/// A store's own failure text names the host's folders, so the caller of the slot is told what failed and that
-/// the operator's log has the rest, and the full text goes to that log.
-fn without_the_path(doing: &str, full: &str) -> String {
-    eprintln!("{}", operator_line(&format!("the file store failed {doing}: {full}")));
-    format!("the file store failed {doing}; the operator's log has the detail")
 }
 
 fn delete_refusal(error: StoreError) -> Refusal {

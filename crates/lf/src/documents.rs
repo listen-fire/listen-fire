@@ -83,6 +83,7 @@ const NOT_STORED: &str = "is not a stored document of this project";
 /// shows it as said. A failure is something that went wrong under the call.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
+    /// A refusal whose text names no host path (the caller's own request, or what a files module answered), so it is handed on as it is.
     Refused(String),
     /// A file past a size limit (its own, a module's, or what a caller collects).
     TooLarge(String),
@@ -97,6 +98,26 @@ impl StoreError {
             StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
         }
     }
+
+    /// The text for whoever the failure is handed to (a run, a module): a refusal of its own request or a limit
+    /// says what it was, any other failure names the host's folders, so it says only that the store failed and the
+    /// full text goes to the operator's log, once.
+    pub(crate) fn for_the_run(&self, doing: &str) -> String {
+        match self {
+            StoreError::Refused(message) | StoreError::TooLarge(message) => message.clone(),
+            StoreError::Missing(full) | StoreError::Failed(full) => without_the_path(doing, full),
+        }
+    }
+}
+
+fn store_failure_line(doing: &str, full: &str) -> String {
+    operator_line(&format!("the file store failed {doing}: {full}"))
+}
+
+/// The plain text of a store failure, and the full text to the operator's log.
+pub(crate) fn without_the_path(doing: &str, full: &str) -> String {
+    eprintln!("{}", store_failure_line(doing, full));
+    format!("the file store failed {doing}; the operator's log has the detail")
 }
 
 impl std::fmt::Display for StoreError {
@@ -520,20 +541,20 @@ impl Documents {
         let name = module.module_name();
         let answered_a_failure = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::ByTheModule);
         let put = (|| {
-            let answer = answer.map_err(|e| StoreError::Failed(module.text("files.put", e)))?;
+            let answer = answer.map_err(|e| StoreError::Refused(module.text("files.put", e)))?;
             let descriptor = match answer {
                 Js::Obj(descriptor) => descriptor,
-                other => return Err(StoreError::Failed(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
+                other => return Err(StoreError::Refused(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
             };
             let uri = descriptor
                 .get("source")
                 .and_then(|source| source.get("objectUri"))
                 .and_then(Js::as_str)
-                .ok_or_else(|| StoreError::Failed(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
+                .ok_or_else(|| StoreError::Refused(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
                 .to_string();
             // The prefix is the host's alone: it is what tells a row whose put never ended from a file the module holds.
             if uri.starts_with(PENDING_PREFIX) {
-                return Err(StoreError::Failed(format!("the files module \"{name}\": files.put answered an id that begins \"{PENDING_PREFIX}\", which listen-fire keeps for its own rows")));
+                return Err(StoreError::Refused(format!("the files module \"{name}\": files.put answered an id that begins \"{PENDING_PREFIX}\", which listen-fire keeps for its own rows")));
             }
             Ok((descriptor, uri))
         })();
@@ -596,7 +617,8 @@ impl Documents {
 
     /// `put` for a run: the row records the run it was stored for.
     pub fn put_bytes(&self, put: PutBytes<'_>) -> Result<Obj, String> {
-        self.put_checked(put).map_err(String::from)
+        let name = put.name;
+        self.put_checked(put).map_err(|e| e.for_the_run(&format!("while storing the file \"{name}\"")))
     }
 
     /// `put_bytes`, its failure as the kind it is: a caller that hands the text on tells a limit apart from a fault.
@@ -856,9 +878,10 @@ impl Documents {
     pub async fn expose(&self, expose: Expose<'_>) -> Result<String, String> {
         let Expose { tenant, name, content_type, bytes } = expose;
         let making = Making { tenant, name, content_type: content_type.unwrap_or(UNTYPED), run: None, declared: Some(bytes.len() as u64), place: Place::VendorCopy };
-        let mut writing = Writing::begin(self, making)?;
-        writing.append(bytes)?;
-        let (_, key) = writing.finish()?;
+        let doing = format!("while exposing the file \"{name}\"");
+        let mut writing = Writing::begin(self, making).map_err(|e| e.for_the_run(&doing))?;
+        writing.append(bytes).map_err(|e| e.for_the_run(&doing))?;
+        let (_, key) = writing.finish().map_err(|e| e.for_the_run(&doing))?;
         let id = key.strip_prefix(&format!("{EXPOSED}/")).unwrap_or(&key);
         let port = match self.serving.get() {
             Some(port) => *port,
@@ -1725,6 +1748,15 @@ mod tests {
         let uri = format!("{HANDLE_PREFIX}movement-files/local/0a0a/../../other/0a0a/secret.pdf");
         assert_eq!(documents.open_stream("local", &uri).err().unwrap(), StoreError::Refused(format!("the file {uri} {NOT_STORED}")));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_run_text_of_a_store_failure_has_no_path_and_the_operator_line_has_it() {
+        let failure = StoreError::Failed("/host/files/x is a link where a folder belongs".into());
+        let for_the_run = failure.for_the_run("while reading the file \"a.txt\"");
+        assert!(!for_the_run.contains("/host"), "{for_the_run}");
+        assert!(store_failure_line("while reading", failure.message()).contains("/host/files/x"));
+        assert_eq!(StoreError::Refused("its own words".into()).for_the_run("while storing"), "its own words");
     }
 
     /// A store whose folder `at` (below `files`) is a link to a folder of the test's own, empty, outside the store.
