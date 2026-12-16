@@ -425,7 +425,7 @@ export function slackRoutes(store: EntityStore): Router {
     const fileId = store.nextId(SVC, 'file');
     res.json({
       ok: true,
-      upload_url: `http://localhost:5556/slack/upload/${fileId}`,
+      upload_url: `${req.protocol}://${req.get('host')}/slack/upload/${fileId}`,
       file_id: fileId,
     });
   });

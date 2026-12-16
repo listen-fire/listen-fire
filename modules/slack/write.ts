@@ -12,7 +12,7 @@
 // riding as the file's `initial_comment` — one visible Slack message either
 // way (verified against the Slack API docs, design resolution 6).
 
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
 import { SlackApiError, type SlackAPIClient } from './api_client';
 import type { FileRef, WriteResult } from 'movement-engine/public/adapter';
 
@@ -135,7 +135,7 @@ export interface SlackWriteHost {
   fetch: typeof globalThis.fetch;
   /** The bytes of a file value with a source or a URL; it throws when the
    *  host cannot redeem it. */
-  readFile(ref: FileRef): Promise<{ body: Buffer; contentType?: string }>;
+  readFile(ref: FileRef): Promise<{ body: Uint8Array; contentType?: string }>;
 }
 
 export async function createUnifiedMessage(input: {
@@ -554,7 +554,7 @@ function asFileValue(raw: unknown): FileValue | null {
 }
 
 interface FileBytes {
-  body: Buffer;
+  body: Uint8Array;
   length: number;
   contentType: string;
 }
@@ -578,7 +578,7 @@ async function fetchFileBytes(fileValue: FileValue, host: SlackWriteHost): Promi
     }
   }
   if (typeof fileValue.content === 'string') {
-    const body = Buffer.from(fileValue.content);
+    const body = new TextEncoder().encode(fileValue.content);
     return {
       body,
       length: body.length,
@@ -588,10 +588,3 @@ async function fetchFileBytes(fileValue: FileValue, host: SlackWriteHost): Promi
   return null;
 }
 
-async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}

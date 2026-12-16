@@ -2,7 +2,10 @@
 // pointed at the install's base URL (Slack, or the dev loop's fake), with a
 // short cache on the reads a busy workspace repeats (the user and channel
 // lookups every inbound message makes). The cache is kept per token and base
-// URL for the life of the process.
+// URL for as long as the loaded copy lives, and an entry's age is read from the
+// clock when it is asked for: a component runs timers only while a call does,
+// so nothing here waits on one, and a call never needs the cache for a right
+// answer.
 //
 // Two clients share one connection's cache of that name. The ordinary one
 // waits what Slack's `Retry-After` asks, up to 120 seconds, at most 3 times
@@ -20,7 +23,12 @@
 // arrival, and a listen whose filter reads it is reported undecided.
 
 import { z } from 'zod';
-import { RetriesExhaustedError, WriteMayHaveAppliedError, WriteNotAppliedError, isPolicyRefusal, retryingFetch, type AdapterModuleDefinition, type ModuleLog, type RetryFetchOptions } from 'module-kit';
+import type { WriteOutcome } from 'engine-contracts';
+import type { AdapterModuleDefinition, ModuleLog } from 'module-kit/define';
+import { RetriesExhaustedError, declaredRequests, isPolicyRefusal, isRead, retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import packageJson from './package.json';
 
 const MINUTE = 60_000;
 
@@ -77,36 +85,48 @@ export class SlackApiError extends Error {
   readonly statusCode?: number;
   /** Seconds Slack asked to wait, for a rate limit. */
   readonly retryAfter?: number;
+  /** What the failure says of a write: it was not applied, or it may have been. Absent on a read's failure. The host reads it off the error. */
+  readonly writeOutcome?: WriteOutcome;
 
-  private constructor(code: SlackApiError['code'], message: string, extra: { data?: SlackFailure; statusCode?: number; retryAfter?: number; cause?: unknown } = {}) {
+  private constructor(code: SlackApiError['code'], message: string, extra: { data?: SlackFailure; statusCode?: number; retryAfter?: number; cause?: unknown; writeOutcome?: WriteOutcome } = {}) {
     super(message, extra.cause === undefined ? undefined : { cause: extra.cause });
     this.name = 'SlackApiError';
     this.code = code;
     if (extra.data !== undefined) this.data = extra.data;
     if (extra.statusCode !== undefined) this.statusCode = extra.statusCode;
     if (extra.retryAfter !== undefined) this.retryAfter = extra.retryAfter;
+    if (extra.writeOutcome !== undefined) this.writeOutcome = extra.writeOutcome;
   }
 
-  static platform(data: SlackFailure): SlackApiError {
-    return new SlackApiError('slack_webapi_platform_error', `An API error occurred: ${data.error}`, { data });
+  /** Slack answered `ok: false`. `outcome` is what that says of a write; `credential` appends that Slack refused the token. */
+  static platform(data: SlackFailure, outcome?: WriteOutcome, credential = false): SlackApiError {
+    return new SlackApiError('slack_webapi_platform_error', `An API error occurred: ${data.error}${credential ? REFUSED_TOKEN : ''}`, { data, ...(outcome !== undefined ? { writeOutcome: outcome } : {}) });
   }
-  static http(statusCode: number): SlackApiError {
-    return new SlackApiError('slack_webapi_http_error', `An HTTP protocol error occurred: statusCode = ${statusCode}`, { statusCode });
+  static http(statusCode: number, outcome?: WriteOutcome, credential = false): SlackApiError {
+    return new SlackApiError('slack_webapi_http_error', `An HTTP protocol error occurred: statusCode = ${statusCode}${credential ? REFUSED_TOKEN : ''}`, { statusCode, ...(outcome !== undefined ? { writeOutcome: outcome } : {}) });
   }
-  static rateLimited(retryAfter: number): SlackApiError {
-    return new SlackApiError('slack_webapi_rate_limited_error', `A rate-limit has been reached, you may retry this request in ${retryAfter} seconds`, { retryAfter });
+  static rateLimited(retryAfter: number, outcome?: WriteOutcome): SlackApiError {
+    return new SlackApiError('slack_webapi_rate_limited_error', `A rate-limit has been reached, you may retry this request in ${retryAfter} seconds`, { retryAfter, ...(outcome !== undefined ? { writeOutcome: outcome } : {}) });
   }
   static request(what: string, cause?: unknown): SlackApiError {
     return new SlackApiError('slack_webapi_request_error', `A request error occurred: ${what}`, { cause });
   }
   /** A rate limit the ordinary client will not wait out: names the method and the wait Slack asked for. */
-  static rateLimitNotWaited(why: string, retryAfter: number): SlackApiError {
-    return new SlackApiError('slack_webapi_rate_limited_error', why, { retryAfter });
+  static rateLimitNotWaited(why: string, retryAfter: number, outcome?: WriteOutcome): SlackApiError {
+    return new SlackApiError('slack_webapi_rate_limited_error', why, { retryAfter, ...(outcome !== undefined ? { writeOutcome: outcome } : {}) });
   }
-  static noRetryHeader(url: string, header: string | null): SlackApiError {
-    return new SlackApiError('slack_webapi_http_error', `Retry header did not contain a valid timeout (url: ${url}, retry-after header: ${header})`, { statusCode: 429 });
+  static noRetryHeader(url: string, header: string | null, outcome?: WriteOutcome): SlackApiError {
+    return new SlackApiError('slack_webapi_http_error', `Retry header did not contain a valid timeout (url: ${url}, retry-after header: ${header})`, { statusCode: 429, ...(outcome !== undefined ? { writeOutcome: outcome } : {}) });
   }
 }
+
+const REFUSED_TOKEN = '. Slack refused the bot token: reconnect the @lf/slack credential.';
+
+/** The codes Slack answers with `ok: false` when it did not accept the bot token. */
+const CREDENTIAL_CODES: ReadonlySet<string> = new Set(['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive']);
+
+/** The codes Slack answers with `ok: false` that do not say it did not act: its own documentation says some of the operation may have succeeded. */
+const MAY_HAVE_APPLIED_CODES: ReadonlySet<string> = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout']);
 
 /** Slack's refusal: an answer with `ok` false or missing. */
 export interface SlackFailure {
@@ -158,20 +178,8 @@ export interface SlackClientOptions {
 
 const DEFAULT_BASE_URL = 'https://slack.com/api/';
 
-/** The methods that only read, although every Slack call is a POST: the kit
- *  sends a read again after a failure, and a write only when Slack refused it. */
-const READS = [
-  'auth.test',
-  'users.list',
-  'users.info',
-  'conversations.list',
-  'conversations.info',
-  'conversations.members',
-  'conversations.history',
-  'conversations.replies',
-  'files.info',
-  'files.getUploadURLExternal',
-].map((method) => ({ method: 'POST', path: method }));
+/** The methods that only read, although every Slack call is a POST: declared in package.json (`lf.kit.onlyReads`), which is where the kit's retry and the module test tool read them from. The kit sends a read again after a failure, and a write only when Slack refused it. */
+const DECLARED = declaredRequests(packageJson);
 
 /** How long each read is kept; a method not named is never cached. */
 const TTL_MS: Readonly<Record<string, number>> = {
@@ -188,9 +196,13 @@ const TTL_MS: Readonly<Record<string, number>> = {
 };
 
 /** A call's answer, settled or in flight: callers asking while one is in
- *  flight share it. Kept for the life of the process, one per token, base URL
- *  and kind of client. */
-type CallCache = Map<string, Promise<SlackAnswer>>;
+ *  flight share it. `expiresAt` is set once it settles. Kept as long as the
+ *  loaded copy lives, one cache per token, base URL and kind of client. */
+interface CachedCall {
+  answer: Promise<SlackAnswer>;
+  expiresAt?: number;
+}
+type CallCache = Map<string, CachedCall>;
 
 const caches = new Map<string, CallCache>();
 
@@ -253,6 +265,7 @@ export class SlackWebApi {
   private readonly log: ModuleLog | undefined;
   private readonly bounds?: { timeoutMs: number; retries: number };
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
 
   constructor(options: { token: string; baseUrl: string; fetch: typeof fetch; cache: CallCache; failureTtlMs: number; bounds?: { timeoutMs: number; retries: number }; retry?: SlackClientOptions['retry']; log?: ModuleLog }) {
     this.token = options.token;
@@ -261,6 +274,7 @@ export class SlackWebApi {
     this.failureTtlMs = options.failureTtlMs;
     if (options.bounds !== undefined) this.bounds = options.bounds;
     this.sleep = options.retry?.sleep ?? sleepFor;
+    this.now = options.retry?.now ?? Date.now;
     this.hostFetch = options.fetch;
     this.retry = options.retry;
     this.log = options.log;
@@ -283,10 +297,10 @@ export class SlackWebApi {
         if (seconds === undefined) return response;
         await response.body?.cancel().catch(() => undefined);
         if (seconds > MAX_RATE_LIMIT_WAIT_SECONDS) {
-          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} and asked to wait ${seconds} seconds; this module waits at most ${MAX_RATE_LIMIT_WAIT_SECONDS} seconds`, seconds));
+          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} and asked to wait ${seconds} seconds; this module waits at most ${MAX_RATE_LIMIT_WAIT_SECONDS} seconds`, seconds, this.refusedWrite(method)));
         }
         if (waits >= MAX_RATE_LIMIT_WAITS) {
-          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} again after ${MAX_RATE_LIMIT_WAITS} waits (it now asked to wait ${seconds} seconds); this module waits at most ${MAX_RATE_LIMIT_WAITS} times in one call`, seconds));
+          throw new RateLimitStop(SlackApiError.rateLimitNotWaited(`Slack rate-limited ${method} again after ${MAX_RATE_LIMIT_WAITS} waits (it now asked to wait ${seconds} seconds); this module waits at most ${MAX_RATE_LIMIT_WAITS} times in one call`, seconds, this.refusedWrite(method)));
         }
         waits += 1;
         this.log?.warn(`[SlackAdapter] Slack rate-limited ${method}; waiting ${seconds}s (wait ${waits} of ${MAX_RATE_LIMIT_WAITS})`);
@@ -295,7 +309,7 @@ export class SlackWebApi {
     };
     return retryingFetch(waitingOutRateLimits, {
       ...this.retry,
-      declared: { onlyReads: READS },
+      declared: DECLARED,
       onRetry: (retry) => this.log?.warn(`[SlackAdapter] Slack call failed (${retry.because}); asking again in ${retry.waitMs}ms (attempt ${retry.attempt} of ${retry.of})`),
     });
   }
@@ -321,27 +335,42 @@ export class SlackWebApi {
     completeUploadExternal: (params: SlackParams) => this.call('files.completeUploadExternal', params),
   };
 
+  /** Whether a method only reads. Every call is a POST, so the name says. */
+  private reads(method: string): boolean {
+    return isRead('POST', `${this.url}${method}`, DECLARED);
+  }
+
+  /** What a failure Slack refused outright says of a write: it did not act. A read has no verdict. */
+  private refusedWrite(method: string): WriteOutcome | undefined {
+    return this.reads(method) ? undefined : 'not_applied';
+  }
+
   /** A Web API method by its name. */
   call(method: string, params: SlackParams = {}): Promise<SlackAnswer> {
     const ttl = TTL_MS[method];
     if (ttl === undefined) return this.request(method, params);
     const key = JSON.stringify([method, params]);
+    const now = this.now();
     const cached = this.cache.get(key);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined && (cached.expiresAt === undefined || cached.expiresAt > now)) return cached.answer;
 
-    const answer = this.request(method, params);
-    this.cache.set(key, answer);
-    // Unref'd: an eviction timer must not keep a host process alive.
-    const evictAfter = (ms: number) => {
-      setTimeout(() => {
-        if (this.cache.get(key) === answer) this.cache.delete(key);
-      }, ms).unref();
+    // Entries nobody asked for again are dropped as a new one is made, since no timer does it.
+    for (const [other, entry] of this.cache) if (entry.expiresAt !== undefined && entry.expiresAt <= now) this.cache.delete(other);
+    const entry: CachedCall = { answer: this.request(method, params) };
+    this.cache.set(key, entry);
+    const settledFor = (ms: number) => {
+      entry.expiresAt = this.now() + ms;
     };
-    answer.then(
-      () => evictAfter(ttl),
-      () => evictAfter(this.failureTtlMs),
+    entry.answer.then(
+      () => settledFor(ttl),
+      () => settledFor(this.failureTtlMs),
     );
-    return answer;
+    return entry.answer;
+  }
+
+  /** How many calls the cache holds, settled or in flight. */
+  cacheSize(): number {
+    return this.cache.size;
   }
 
   private async request(method: string, params: SlackParams): Promise<SlackAnswer> {
@@ -360,16 +389,17 @@ export class SlackWebApi {
   }
 
   /** `run`, given up on after `ms`: the request is aborted, and the wait ends even if the host's fetch ignores the abort. */
-  private async withinTime<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const controller = new AbortController();
+  private async withinTime<T>(ms: number, run: (signal: AbortSignal | undefined) => Promise<T>): Promise<T> {
+    // A component has no AbortController: the race below ends the wait there.
+    const controller = typeof AbortController === 'function' ? new AbortController() : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
-        controller.abort();
+        controller?.abort();
         reject(SlackApiError.request(`timeout of ${ms}ms exceeded`));
       }, ms);
     });
-    const running = run(controller.signal);
+    const running = run(controller?.signal);
     // The call this race gives up on may still fail later; nobody is waiting on it then.
     running.catch(() => undefined);
     try {
@@ -407,32 +437,48 @@ export class SlackWebApi {
       }
       throw SlackApiError.request(error instanceof Error ? error.message : String(error), error);
     }
+    const write = !this.reads(method);
     if (response.status === 429) {
       const header = response.headers.get('retry-after');
       await response.body?.cancel().catch(() => undefined);
       const seconds = retryAfterSeconds(header);
-      throw seconds === undefined ? SlackApiError.noRetryHeader(url, header) : SlackApiError.rateLimited(seconds);
+      // A 429 is Slack saying it did not act.
+      const outcome = write ? 'not_applied' : undefined;
+      throw seconds === undefined ? SlackApiError.noRetryHeader(url, header, outcome) : SlackApiError.rateLimited(seconds, outcome);
     }
     if (response.status !== 200) {
       await response.body?.cancel().catch(() => undefined);
-      throw SlackApiError.http(response.status);
+      throw SlackApiError.http(response.status, write ? outcomeOfStatus(response.status) : undefined, response.status === 401);
     }
     const text = await response.text();
-    const data = parseAnswer(text);
-    if (data.ok !== true) throw SlackApiError.platform(data);
+    const { data, readable } = parseAnswer(text);
+    if (data.ok !== true) {
+      const code = data.error ?? '';
+      throw SlackApiError.platform(data, write ? outcomeOfRefusal({ code, readable }) : undefined, CREDENTIAL_CODES.has(code));
+    }
     return data;
   }
 }
 
+/** What a status other than 200 says of a write. A 401 and any other refusal in the 4xx range mean Slack did not act; a 408 says the request timed out after it may have, and a status outside 4xx (a 2xx that is not 200, a 5xx the kit gave up on) does not say. */
+function outcomeOfStatus(status: number): WriteOutcome {
+  return status >= 400 && status < 500 && status !== 408 ? 'not_applied' : 'may_have_applied';
+}
+
+/** What an `ok: false` answer says of a write. An answer that is not JSON, or an error code Slack documents as possibly after some of the work, may have been applied; any other code is Slack refusing. */
+function outcomeOfRefusal({ code, readable }: { code: string; readable: boolean }): WriteOutcome {
+  return !readable || MAY_HAVE_APPLIED_CODES.has(code) ? 'may_have_applied' : 'not_applied';
+}
+
 /** Slack's answer: JSON, or text that is not JSON and is then the error. */
-function parseAnswer(text: string): SlackAnswer | SlackFailure {
+function parseAnswer(text: string): { data: SlackAnswer | SlackFailure; readable: boolean } {
   let parsed: SlackAnswer | SlackFailure | null;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { ok: false, error: text };
+    return { data: { ok: false, error: text }, readable: false };
   }
-  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : { ok: false, error: text };
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? { data: parsed, readable: true } : { data: { ok: false, error: text }, readable: false };
 }
 
 /** A connection's two clients over one host fetch. */

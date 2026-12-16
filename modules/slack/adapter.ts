@@ -25,9 +25,8 @@
 // `writeResource` stays undefined because Slack's outbound API doesn't model
 // "attach facts + per-property evidence to an existing message".
 
-import { Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
 
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type {
   Adapter,
   DeleteInput,
@@ -48,7 +47,7 @@ import type {
 } from 'movement-engine/public/adapter';
 import type { Arrival, ArrivalsCapability, AwaitHead, AwaitKey } from 'engine-contracts';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
 import type { SlackAPIClient } from './api_client';
 import type { SlackWriteHost } from './write';
 
@@ -108,8 +107,14 @@ import {
   type SlackChannelRecord,
   type SlackUserRecord,
 } from './read_graph';
+import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
 import { SLACK_ADAPTER_TYPE } from './types';
 import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
+
+/** What only a Node process can do with a download: hand the engine a Node stream. The component has none of it. */
+export interface NodeFileHandover {
+  stream(body: ReadableStream<Uint8Array>): Readable;
+}
 
 /**
  * What the adapter reaches Slack and the host through. The host decides
@@ -129,6 +134,8 @@ export interface SlackSources extends SlackWriteHost {
    *  carries so the host redeems it on this same install. */
   credentialRef?: string;
   log: ModuleLog;
+  /** How a download is handed to the engine; only the Node entry has one. */
+  nodeHandover?: NodeFileHandover;
   /** The composition function's model: the composed mrkdwn for a brief. */
   compose(args: { instructions: string; data: unknown[] }): Promise<string>;
 }
@@ -2060,7 +2067,10 @@ export class SlackAdapter extends BaseAdapter {
         `${SLACK_ADAPTER_TYPE}.resolveFileRef: FileRef has no source handle to resolve.`,
       );
     }
-    return this.streamSlackFileBytes(handle, input.ref.contentType);
+    // Waits for file bodies: a component has no Node stream to hand the engine.
+    const node = this.sources.nodeHandover;
+    if (node === undefined) throw new Error(`${SLACK_ADAPTER_TYPE}.resolveFileRef: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
+    return this.streamSlackFileBytes({ handle, node, fallbackContentType: input.ref.contentType });
   }
 
   /**
@@ -2069,10 +2079,12 @@ export class SlackAdapter extends BaseAdapter {
    * `files.info` and fetched WITH the bot token (the sources' fetch, given the
    * bearer). A fresh round trip each call.
    */
-  private async streamSlackFileBytes(
-    handle: string,
-    fallbackContentType?: string,
-  ): Promise<ResolveFileRefResult> {
+  private async streamSlackFileBytes(input: {
+    handle: string;
+    node: NodeFileHandover;
+    fallbackContentType?: string;
+  }): Promise<ResolveFileRefResult> {
+    const { handle, node, fallbackContentType } = input;
     const client = await this.getSlackApiClient();
     if (!client) throw new Error(this.sources.missingClient('streamSlackFileBytes'));
     const info = await client.api.files.info({ file: handle });
@@ -2092,7 +2104,7 @@ export class SlackAdapter extends BaseAdapter {
       );
     }
     return {
-      stream: Readable.fromWeb(res.body as unknown as WebReadableStream),
+      stream: node.stream(res.body),
       contentType: res.headers.get('content-type') ?? fallbackContentType ?? undefined,
     };
   }

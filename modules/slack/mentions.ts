@@ -16,7 +16,7 @@
 // C8 / M6 / M7
 
 import { z } from 'zod';
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
 import type { SlackAPIClient } from './api_client';
 
 type SlackClient = SlackAPIClient;
