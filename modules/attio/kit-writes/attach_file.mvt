@@ -1,0 +1,11 @@
+crm = connect `@lf/attio` using kit_test
+
+function attach_file(run: <manual-[:Invocations]->>) {
+  source = only(crm-[c:Companies WHERE c.Name == "Acme Robotics"]->-[f:Files]->)
+  if (source == null) { fail("no file on Acme Robotics") }
+  company = only(crm-[c:Companies WHERE c.Name == "Bluebird Labs"]->)
+  if (company == null) { fail("no company Bluebird Labs") }
+  write company-[:Files]-> { File: source.File }
+}
+
+listen to manual-[:Invocations]-> fire attach_file

@@ -1,0 +1,9 @@
+crm = connect `@lf/attio` using kit_test
+
+function read_file(run: <manual-[:Invocations]->>) {
+  source = only(crm-[c:Companies WHERE c.Name == "Acme Robotics"]->-[f:Files]->)
+  if (source == null) { fail("no file on Acme Robotics") }
+  write crm-[:Companies]-> { Name: "Read ${File.read(source.File)}" }
+}
+
+listen to manual-[:Invocations]-> fire read_file
