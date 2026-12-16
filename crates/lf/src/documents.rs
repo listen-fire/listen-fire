@@ -29,7 +29,7 @@ fn team_prefix(tenant: &str) -> String {
     format!("{TEAM_FOLDER}/{tenant}")
 }
 
-/// The handle names a file this store made when a program put bytes in it: `movement-files/<tenant>/<id>/<name>`, the id one this store drew for that put. Two runs that put the same bytes give two such handles, so a handle of this kind says nothing of what a program did.
+/// The handle names a file this store made when a program put bytes in it: `movement-files/<tenant>/<id>/<name>`, the id one this store drew for that put. Two runs that put the same bytes give two such handles, so a handle of this kind says nothing of what a program did. A comparison that goes by name, type and size instead cannot tell two such files of the same name, type and size but different bytes apart.
 pub fn made_by_a_put(object_uri: &str) -> bool {
     key_of(object_uri).is_some_and(|key| matches!(key.split('/').collect::<Vec<_>>().as_slice(), [TEAM_FOLDER, _, id, _] if uuid::Uuid::parse_str(id).is_ok()))
 }

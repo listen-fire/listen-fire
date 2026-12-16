@@ -2383,14 +2383,19 @@ function create_thing(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire create_thing
 ```
 
-The program must pass `listen-fire check`. Do not name a program `kit_reads`: the kit uses that name for the program it writes itself, and refuses yours. The kit writes that program from the module's own description (`listen-fire modules show`).
+The program must pass `listen-fire check`. Do not name a program `kit_reads` or `kit_reads_nested`: the kit uses those names for the programs it writes itself, and refuses yours. The kit writes them from the module's own description (`listen-fire modules show`).
 
 - It reads every collection whole, every page of it, and counts the records.
 - It reads the fields, and follows the links, of only the first three records of each list, in the order the module gave them. Reading every field and link of every record could pass the engine's limit on module calls in a run.
-- So a link counts as followed only when one of the first three records of a list carries it. Seed your fake so that one of them does.
+- A link counts as followed when one of the first three records of a list carries it.
+- A link none of them carries is read once more, by a second small program, `kit_reads_nested`. It reads only that link, on the records one level down, those reached through another link. The link counts if one of those records carries it. Only then is it reported as "landed nothing".
+  - Dropbox's file has a link to its parent folder. A file at the root has no parent folder, so the first three files of the root list may not carry it. A file inside a folder has one, and the second read reaches such a file through the link from a folder.
+  - The second read runs once, in the clean run, after the write programs. It is not repeated under the trouble passes (slow down, server error, and the rest), so those passes judge no link that only it reads.
+  - When the second read itself fails, the kit says so, with its error, and counts none of the links it would have read: `the second read program failed, so the links it would have read are not counted: <error>`. That is a failure, and the command fails.
 - It returns the count and those first three records, never every record. A trouble pass compares that with the clean run.
+- A file a program made from text it wrote inline is stored under a new key on each run. A pass compares two such files by name, content type and size. A pass that wrote different text of the same length under the same name is not noticed. Every other file value is compared exactly.
 
-The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read.
+The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read (`the read program failed, so nothing it would have read is counted: <error>`).
 
 A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not exercise listening.
 
@@ -2481,6 +2486,7 @@ Without the fault, every line says `pass` and the last line reads `no failures.`
 - Listens, polls and webhooks. The kit does not exercise them.
 - Updates and deletes. The kit exercises one only when a write program does it.
 - Coverage counts only the kinds of record a program created. It does not count updates or deletes.
+- Two files made from inline text, with the same name, content type and size but different text. The kit compares them as equal.
 - A wrong field or link in a record after the third of a list, when the count holds. A trouble pass compares only the count and the first three records.
 - A retry that returns the first page again in place of the second, when both pages hold the same number of records.
 - A program that makes two identical writes on purpose, when the module derives its repeat header from the write's content. Both writes carry the same value, so the kit counts one write, and the module fails though it is right. Make the value random for each write, or make the two writes differ.

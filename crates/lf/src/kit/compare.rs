@@ -67,7 +67,7 @@ pub fn first_difference(clean: &RunResult, other: &RunResult) -> Option<String> 
         .or_else(|| difference("writeRecords", Some(&Js::Arr(clean.write_records.clone())), Some(&Js::Arr(other.write_records.clone()))))
 }
 
-/// A file the host stored for the run itself, as what the run made of it: the handle holds an id drawn for each put, so only the name, the type and the size say what the program did. A file from anywhere else is not this, and is compared exactly.
+/// A file the host stored for the run itself, as what the run made of it: the handle holds an id drawn for each put, so only the name, the type and the size say what the program did. A file from anywhere else is not this, and is compared exactly. What is no longer checked: two inline files of the same name, type and size with different bytes compare equal.
 fn made_by_a_put(value: &Js) -> Option<Js> {
     let descriptor = file_ref::descriptor_of(value)?;
     match file_ref::owner_of(descriptor.get("source")) {
