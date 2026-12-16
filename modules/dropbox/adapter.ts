@@ -20,7 +20,9 @@
 // source the module builds per call; bytes a write carries are read through
 // the host (`ctx.files`), so nothing here knows a database or a team.
 
-import type { ModuleFiles, ModuleLog } from 'module-kit';
+import type { Readable } from 'node:stream';
+
+import type { ModuleFiles, ModuleLog } from 'module-kit/define';
 import type {
   DeleteInput,
   DeleteResult,
@@ -40,7 +42,7 @@ import type {
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { DropboxClient } from './api_client';
 
-import { fileHandle, ownedFileSource } from 'movement-engine/public/adapter';
+import { fileHandle, ownedFileSource } from 'engine-contracts/adapter';
 import { META_RECORD_TYPE, makeStablePosition, positionData } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
@@ -69,6 +71,9 @@ import {
 /** The client the host's credential reaches Dropbox with, read per call. */
 export type DropboxClientSource = () => Promise<DropboxClient>;
 
+/** How a host with Node turns a download into the stream the engine redeems a file through. */
+export type NodeStreamOf = (body: ReadableStream<Uint8Array>) => Readable;
+
 /** One Dropbox entry as the read surface projects it (listFolder's shape). */
 type DropboxEntryRecord = { name: string; path: string; isFolder: boolean; size: number | null };
 
@@ -83,12 +88,20 @@ export class DropboxAdapter extends BaseAdapter {
   private readonly client: DropboxClientSource;
   private readonly files: Pick<ModuleFiles, 'read'>;
   private readonly log: ModuleLog;
+  private readonly nodeStream: NodeStreamOf | undefined;
 
-  constructor(input: { client: DropboxClientSource; files: Pick<ModuleFiles, 'read'>; log: ModuleLog }) {
+  constructor(input: {
+    client: DropboxClientSource;
+    files: Pick<ModuleFiles, 'read'>;
+    log: ModuleLog;
+    /** Turns a download into the Node stream the engine redeems a file through; a host with no Node has none. */
+    nodeStream?: NodeStreamOf;
+  }) {
     super();
     this.client = input.client;
     this.files = input.files;
     this.log = input.log;
+    this.nodeStream = input.nodeStream;
   }
 
   // ── 1. Schema introspection ────────────────────────────────────────────
@@ -257,8 +270,11 @@ export class DropboxAdapter extends BaseAdapter {
     if (!handle) {
       throw new Error('DropboxAdapter.resolveFileRef: FileRef has no source handle.');
     }
+    if (this.nodeStream === undefined) {
+      throw new Error('DropboxAdapter.resolveFileRef: this host has no Node stream to hand a download through.');
+    }
     const client = await this.client();
-    return { stream: await client.download(handle), contentType: input.ref.contentType };
+    return { stream: this.nodeStream(await client.download(handle)), contentType: input.ref.contentType };
   }
 
   // ── 5. Writes ───────────────────────────────────────────────────────────

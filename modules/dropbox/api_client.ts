@@ -1,4 +1,9 @@
-import { Readable } from 'node:stream';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
+import type { ModuleLog } from 'module-kit/define';
+import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import packageJson from './package.json';
 
 /** An error's message with its `cause` chain unwound: undici throws
  *  `TypeError: fetch failed` and puts the reason (DNS, reset, TLS) on `cause`. */
@@ -22,6 +27,25 @@ export interface DropboxClientOptions {
   baseUrl?: string;
   /** The host's fetch. Default: the global one. */
   fetch?: typeof fetch;
+  /** Told of each retry. */
+  log?: ModuleLog;
+}
+
+/** Dropbox answered a read with a status that is not a success. */
+export class DropboxApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'DropboxApiError';
+  }
+}
+
+/** What a failed answer becomes. A 401 asks the host to refresh the credential and call again, which is safe
+ *  for a write too: Dropbox did nothing. Any other 4xx but 408 on a write means it did nothing as well. */
+function failedAnswer(message: string, options: { status: number; write: boolean }): Error {
+  const { status, write } = options;
+  if (status === 401) return new CredentialRefusedError(`${message}. Dropbox refused the access token: reconnect the @lf/dropbox credential.`);
+  if (!write) return new DropboxApiError(message, status);
+  return status >= 400 && status < 500 && status !== 408 ? new WriteNotAppliedError(message, { status }) : new Error(message);
 }
 
 export class DropboxClient {
@@ -34,7 +58,13 @@ export class DropboxClient {
   private contentBase: string;
 
   constructor(accessToken: string, options?: DropboxClientOptions) {
-    this.fetchImpl = options?.fetch ?? fetch;
+    // A read (a listing, a download) is sent again after a 429, a 5xx or a lost
+    // answer; a write only after a 429, since any other failure may have applied it.
+    // Dropbox takes a listing and a download as POSTs, so package.json declares them.
+    this.fetchImpl = retryingFetch(options?.fetch ?? fetch, {
+      declared: declaredRequests(packageJson),
+      onRetry: (note) => options?.log?.warn(`[dropbox] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
+    });
     this.accessToken = accessToken;
     this.apiBase = options?.baseUrl ?? 'https://api.dropboxapi.com';
     this.contentBase = options?.baseUrl ?? 'https://content.dropboxapi.com';
@@ -50,11 +80,15 @@ export class DropboxClient {
     try {
       return await this.fetchImpl(url, init);
     } catch (err) {
-      throw new Error(`Dropbox ${op} failed — ${describeError(err)}`);
+      const message = `Dropbox ${op} failed — ${describeError(err)}`;
+      // The kit says whether a write may have been applied; the prefix must not hide that.
+      if (err instanceof WriteMayHaveAppliedError) throw new WriteMayHaveAppliedError(message, { cause: err, ...(err.status === undefined ? {} : { status: err.status }) });
+      if (err instanceof WriteNotAppliedError) throw new WriteNotAppliedError(message, { cause: err, ...(err.status === undefined ? {} : { status: err.status }) });
+      throw new Error(message);
     }
   }
 
-  private async rpc(endpoint: string, body: Record<string, unknown>): Promise<unknown> {
+  private async rpc(endpoint: string, body: Record<string, unknown>, options: { write: boolean }): Promise<unknown> {
     const response = await this.netFetch(`rpc(${endpoint})`, `${this.apiBase}/2/${endpoint}`, {
       method: 'POST',
       headers: {
@@ -66,7 +100,8 @@ export class DropboxClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Dropbox API error (${endpoint}): ${response.status} ${text}`);
+      const message = `Dropbox API error (${endpoint}): ${response.status} ${text}`;
+      throw failedAnswer(message, { status: response.status, write: options.write });
     }
 
     return response.json();
@@ -79,7 +114,7 @@ export class DropboxClient {
       path: path || '',
       recursive: false,
       include_deleted: false,
-    }) as { entries: { name: string; path_display: string; '.tag': string; size?: number }[] };
+    }, { write: false }) as { entries: { name: string; path_display: string; '.tag': string; size?: number }[] };
 
     return data.entries.map((entry) => ({
       name: entry.name,
@@ -90,7 +125,7 @@ export class DropboxClient {
   }
 
   /** A file's bytes. Dropbox addresses by path; the path IS the handle. */
-  async download(path: string): Promise<Readable> {
+  async download(path: string): Promise<ReadableStream<Uint8Array>> {
     const response = await this.netFetch(`download(${path})`, `${this.contentBase}/2/files/download`, {
       method: 'POST',
       headers: {
@@ -100,9 +135,9 @@ export class DropboxClient {
     });
     if (!response.ok || !response.body) {
       const text = await response.text().catch(() => '');
-      throw new Error(`Dropbox download failed (${path}): ${response.status} ${text}`);
+      throw failedAnswer(`Dropbox download failed (${path}): ${response.status} ${text}`, { status: response.status, write: false });
     }
-    return Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream);
+    return response.body;
   }
 
   async findFolder({ name, parentPath }: { name: string; parentPath: string }): Promise<string | null> {
@@ -110,32 +145,21 @@ export class DropboxClient {
       const entries = await this.listFolder(parentPath);
       const match = entries.find((e) => e.isFolder && e.name.toLowerCase() === name.toLowerCase());
       return match?.path ?? null;
-    } catch {
-      return null;
+    } catch (error) {
+      // A parent Dropbox does not have holds no such folder, and creating one makes the parent too.
+      // Any other failure is not an answer about the folder: a write must not go on past it.
+      if (error instanceof DropboxApiError && error.status === 409 && error.message.includes('not_found')) return null;
+      throw error;
     }
   }
 
   async createFolder({ name, parentPath }: { name: string; parentPath: string }): Promise<{ path: string }> {
     const fullPath = `${parentPath}/${name}`;
-    const data = await this.rpc('files/create_folder_v2', { path: fullPath }) as {
+    const data = await this.rpc('files/create_folder_v2', { path: fullPath }, { write: true }) as {
       metadata: { path_display: string };
     };
 
     return { path: data.metadata.path_display };
-  }
-
-  async uploadFile({ name, parentPath, stream }: {
-    name: string;
-    parentPath: string;
-    stream: Readable;
-    mimeType?: string;
-  }): Promise<{ path: string }> {
-    // Dropbox's upload API expects the full body, so the stream is collected.
-    const chunks: Buffer[] = [];
-    for await (const chunk of stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    return this.uploadBytes({ name, parentPath, bytes: Buffer.concat(chunks) });
   }
 
   async uploadBytes({ name, parentPath, bytes }: {
@@ -162,7 +186,7 @@ export class DropboxClient {
 
     if (!response.ok) {
       const text = await response.text();
-      throw new Error(`Dropbox upload failed: ${response.status} ${text}`);
+      throw failedAnswer(`Dropbox upload failed: ${response.status} ${text}`, { status: response.status, write: true });
     }
 
     const data = await response.json() as { path_display: string };
@@ -175,11 +199,6 @@ export class DropboxClient {
     content: string;
     parentPath: string;
   }): Promise<{ path: string }> {
-    return this.uploadFile({
-      name,
-      parentPath,
-      stream: Readable.from(content),
-      mimeType: 'text/plain',
-    });
+    return this.uploadBytes({ name, parentPath, bytes: new TextEncoder().encode(content) });
   }
 }

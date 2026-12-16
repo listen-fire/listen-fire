@@ -8,6 +8,7 @@ import type { FileRef } from 'movement-engine/public/adapter';
 
 import { isStablePosition, makeMetaPosition } from 'movement-engine/public/catalog';
 import { DropboxAdapter } from '../adapter';
+import { nodeStreamOf } from '../node_stream';
 
 async function text(stream: Readable): Promise<string> {
   const chunks: Buffer[] = [];
@@ -29,9 +30,10 @@ describe('DropboxAdapter read graph', () => {
       client: async () =>
         ({
           listFolder: async (path: string) => entriesByPath[path] ?? [],
-          download: async () => Readable.from('notes bytes'),
+          download: async () => new Response('notes bytes').body,
         }) as never,
       files: { read: async () => Buffer.from('') },
+      nodeStream: nodeStreamOf,
       log: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
     });
   }

@@ -19,7 +19,7 @@
 // supported" error (a created folder/file has no in-place TG mutation path;
 // the API's `files/move_v2` re-parent is a recorded capability gap).
 
-import type { ModuleFiles, ModuleLog } from 'module-kit';
+import type { ModuleFiles, ModuleLog } from 'module-kit/define';
 import type {
   DeleteInput,
   DeleteResult,
@@ -33,7 +33,7 @@ import type {
 } from 'movement-engine/public/adapter';
 import type { DropboxClient } from './api_client';
 
-import { singleParentLink } from 'movement-engine/public/adapter';
+import { singleParentLink } from 'engine-contracts/adapter';
 import {
   DROPBOX_ADAPTER_TYPE,
   dropboxWebUrl,
@@ -157,9 +157,9 @@ function hasRetrievableBytes(ref: FileRef): boolean {
  *  read through the host (which holds only the run's team's). Fallback:
  *  inline string content composed in the program body. */
 async function uploadBytes(fileValue: FileValue | string, files: Pick<ModuleFiles, 'read'>): Promise<Uint8Array> {
-  if (typeof fileValue === 'string') return Buffer.from(fileValue);
+  if (typeof fileValue === 'string') return new TextEncoder().encode(fileValue);
   if (hasRetrievableBytes(fileValue)) return files.read(fileValue);
-  if (typeof fileValue.content === 'string') return Buffer.from(fileValue.content);
+  if (typeof fileValue.content === 'string') return new TextEncoder().encode(fileValue.content);
 
   throw new Error(
     `DropboxAdapter.createRecord(File): file value "${fileValue.name ?? 'unnamed'}" ` +
