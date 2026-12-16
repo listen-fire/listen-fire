@@ -25,6 +25,15 @@ interface call-scope {
   }
 }
 
+/// A call's files, moved as streams of bytes through the host. `put` answers
+/// the stored file's value as JSON; `read` takes a file value as JSON. Both take
+/// the call's handle, so the host lends files only to a call that has one.
+interface call-files {
+  use call-scope.{call-ctx};
+  put: async func(cx: borrow<call-ctx>, name: string, content-type: string, size: option<u64>, body: stream<u8>) -> result<string, string>;
+  read: async func(cx: borrow<call-ctx>, file: string) -> result<stream<u8>, string>;
+}
+
 interface scoped-adapter {
   use call-scope.{call-ctx};
   handle: async func(cx: call-ctx, tenant: string, envelope: string) -> string;
@@ -93,6 +102,29 @@ world adapter-component-state {
   import wasi:clocks/monotonic-clock@0.3.0;
   import wasi:random/random@0.3.0;
   import call-scope;
+  export scoped-adapter;
+}
+
+/// A module that moves files (`lf.capabilities: ["files"]`). Its handle is the
+/// call's, as for state.
+world adapter-component-files {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import call-files;
+  export scoped-adapter;
+}
+
+world adapter-component-state-files {
+  import host;
+  import wasi:http/types@0.3.0;
+  import wasi:http/client@0.3.0;
+  import wasi:clocks/monotonic-clock@0.3.0;
+  import wasi:random/random@0.3.0;
+  import call-scope;
+  import call-files;
   export scoped-adapter;
 }
 

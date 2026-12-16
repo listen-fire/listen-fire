@@ -106,7 +106,10 @@ export async function bundleComponent({ entry }) {
   return bundle.outputFiles[0].text;
 }
 
-const WORLDS = { state: 'adapter-component-state' };
+const WORLDS = { state: 'adapter-component-state', files: 'adapter-component-files' };
+
+/** The worlds that build two capabilities together, keyed by the sorted names. */
+const COMBINED_WORLDS = { 'files,state': 'adapter-component-state-files' };
 
 /** The world a module that declares `capabilities` is built against. */
 export function worldFor(capabilities) {
@@ -118,9 +121,10 @@ export function worldFor(capabilities) {
   }
   const repeated = declared.find((name, at) => declared.indexOf(name) !== at);
   if (repeated !== undefined) throw new Error(`lf.capabilities names "${repeated}" more than once`);
-  // Each capability is a world of its own until two are built together.
-  if (declared.length > 1) throw new Error(`lf.capabilities names ${declared.map((name) => `"${name}"`).join(' and ')}, and this module kit builds one capability at a time`);
-  return WORLDS[declared[0]];
+  if (declared.length === 1) return WORLDS[declared[0]];
+  const together = COMBINED_WORLDS[[...declared].sort().join(',')];
+  if (together === undefined) throw new Error(`lf.capabilities names ${declared.map((name) => `"${name}"`).join(' and ')}, which this module kit does not build together (it builds together: ${Object.keys(COMBINED_WORLDS).map((names) => names.split(',').join(' and ')).join('; ')})`);
+  return together;
 }
 
 const ROLE_WORLDS = { models: 'models-component', judge: 'judge-component' };
