@@ -19,7 +19,9 @@
 // supported" error (a created folder/file has no in-place TG mutation path;
 // the API's `files/move_v2` re-parent is a recorded capability gap).
 
-import type { ModuleFiles, ModuleLog } from 'module-kit/define';
+import type { ModuleFileStreams, ModuleLog } from 'module-kit/define';
+import type { RequestBodySource } from 'module-kit/request_body';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 import type {
   DeleteInput,
   DeleteResult,
@@ -45,7 +47,7 @@ import {
 export interface WriteHost {
   client: DropboxClient;
   /** The host's way to a file value's bytes (the run's own team's). */
-  files: Pick<ModuleFiles, 'read'>;
+  files: Pick<ModuleFileStreams, 'read'>;
   log: ModuleLog;
 }
 
@@ -132,13 +134,13 @@ async function createUpload(input: WriteHost & { write: WriteInput }): Promise<W
     );
   }
 
-  const resolved = await uploadBytes(fileValue, input.files);
+  const upload = bodyOf(fileValue, input.files);
   const name =
     String(write.fields.name ?? '') ||
     (typeof fileValue === 'object' ? fileValue.name : undefined) ||
     'file';
 
-  const result = await client.uploadBytes({ name, parentPath, bytes: resolved });
+  const result = await client.uploadStream({ name, parentPath, ...upload });
   log.info(`[Dropbox] Uploaded "${name}" → ${result.path}`);
   return {
     adapterType: DROPBOX_ADAPTER_TYPE,
@@ -153,18 +155,27 @@ function hasRetrievableBytes(ref: FileRef): boolean {
   return ref.source !== undefined || (typeof ref.url === 'string' && ref.url !== '');
 }
 
-/** Resolve a `file` field value to its bytes. Preferred: the FileRef's own,
- *  read through the host (which holds only the run's team's). Fallback:
- *  inline string content composed in the program body. */
-async function uploadBytes(fileValue: FileValue | string, files: Pick<ModuleFiles, 'read'>): Promise<Uint8Array> {
-  if (typeof fileValue === 'string') return new TextEncoder().encode(fileValue);
-  if (hasRetrievableBytes(fileValue)) return files.read(fileValue);
-  if (typeof fileValue.content === 'string') return new TextEncoder().encode(fileValue.content);
+/** What a `file` field value is sent as: a body that opens again for each send, and its length. Preferred: the FileRef's own bytes, read through the host as a stream (Dropbox takes them in one request, so the length is declared first). Fallback: inline string content composed in the program body. */
+function bodyOf(fileValue: FileValue | string, files: Pick<ModuleFileStreams, 'read'>): { body: RequestBodySource; length: number } {
+  if (typeof fileValue === 'string') return inlineBytes(fileValue);
+  if (hasRetrievableBytes(fileValue)) {
+    const { size } = fileValue;
+    if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+      throw new WriteNotAppliedError(`DropboxAdapter.createRecord(File): file value "${fileValue.name ?? 'unnamed'}" carries no length, and Dropbox takes a file in one request that declares its length.`);
+    }
+    return { body: () => files.read(fileValue), length: size };
+  }
+  if (typeof fileValue.content === 'string') return inlineBytes(fileValue.content);
 
   throw new Error(
     `DropboxAdapter.createRecord(File): file value "${fileValue.name ?? 'unnamed'}" ` +
       'has no retrievable file and no inline content.',
   );
+}
+
+function inlineBytes(text: string): { body: RequestBodySource; length: number } {
+  const bytes = new TextEncoder().encode(text);
+  return { body: bytes, length: bytes.byteLength };
 }
 
 // ── updateRecord / deleteRecord — create-only, so loud throws ──────────────────

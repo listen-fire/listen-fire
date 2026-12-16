@@ -1,6 +1,7 @@
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import type { ModuleLog } from 'module-kit/define';
 import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
+import type { RequestBodySource, StreamingFetch, StreamingRequestInit } from 'module-kit/request_body';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import packageJson from './package.json';
@@ -26,7 +27,7 @@ export interface DropboxClientOptions {
    *  from one. */
   baseUrl?: string;
   /** The host's fetch. Default: the global one. */
-  fetch?: typeof fetch;
+  fetch?: StreamingFetch;
   /** Told of each retry. */
   log?: ModuleLog;
 }
@@ -66,7 +67,7 @@ function stringOrUndefined(value: unknown): string | undefined {
 }
 
 export class DropboxClient {
-  private readonly fetchImpl: typeof fetch;
+  private readonly fetchImpl: StreamingFetch;
   private accessToken: string;
   /** RPC host; overridden by the test-harness redirect (fake-channels). */
   private apiBase: string;
@@ -93,7 +94,7 @@ export class DropboxClient {
    * ENOTFOUND …", not the bare "fetch failed". Non-OK HTTP responses are the
    * caller's to interpret (they carry status + body already).
    */
-  private async netFetch(op: string, url: string, init: RequestInit): Promise<Response> {
+  private async netFetch(op: string, url: string, init: StreamingRequestInit): Promise<Response> {
     try {
       return await this.fetchImpl(url, init);
     } catch (err) {
@@ -151,8 +152,8 @@ export class DropboxClient {
     }));
   }
 
-  /** A file's bytes. Dropbox addresses by path; the path IS the handle. */
-  async download(path: string): Promise<ReadableStream<Uint8Array>> {
+  /** A file's bytes, as the stream Dropbox answered with and the length it stated. Dropbox addresses by path; the path IS the handle. */
+  async download(path: string): Promise<{ body: ReadableStream<Uint8Array>; size?: number }> {
     const response = await this.netFetch(`download(${path})`, `${this.contentBase}/2/files/download`, {
       method: 'POST',
       headers: {
@@ -160,11 +161,13 @@ export class DropboxClient {
         'Dropbox-API-Arg': JSON.stringify({ path }),
       },
     });
-    if (!response.ok || !response.body) {
-      const text = await response.text().catch(() => '');
+    if (!response.ok) {
+      const text = await bodyForMessage(response);
       throw failedAnswer(`Dropbox download failed (${path}): ${response.status} ${text}`, { status: response.status, write: false });
     }
-    return response.body;
+    if (!response.body) throw new DropboxApiError(`Dropbox download failed (${path}): the answer has no body`, response.status);
+    const stated = Number(response.headers.get('content-length'));
+    return { body: response.body, ...(response.headers.has('content-length') && Number.isSafeInteger(stated) && stated >= 0 ? { size: stated } : {}) };
   }
 
   async findFolder({ name, parentPath }: { name: string; parentPath: string }): Promise<string | null> {
@@ -188,10 +191,12 @@ export class DropboxClient {
     return { path };
   }
 
-  async uploadBytes({ name, parentPath, bytes }: {
+  /** A file in one request, which Dropbox takes up to 150 MB; listen-fire's own limit for one file is lower. `body` is opened again for each send, so a retry after a 429 sends all of it from the start; `length` is declared up front, because the body is never held whole. */
+  async uploadStream({ name, parentPath, body, length }: {
     name: string;
     parentPath: string;
-    bytes: Uint8Array;
+    body: RequestBodySource;
+    length: number;
   }): Promise<{ path: string }> {
     const fullPath = `${parentPath}/${name}`;
     const dropboxArg = JSON.stringify({
@@ -205,9 +210,10 @@ export class DropboxClient {
       headers: {
         'Authorization': `Bearer ${this.accessToken}`,
         'Content-Type': 'application/octet-stream',
+        'Content-Length': String(length),
         'Dropbox-API-Arg': dropboxArg,
       },
-      body: bytes,
+      body,
     });
 
     if (!response.ok) {
@@ -219,6 +225,14 @@ export class DropboxClient {
     const path = isRecord(data) ? stringOrUndefined(data.path_display) : undefined;
     if (path === undefined) throw new WriteMayHaveAppliedError('Dropbox upload answered with no path for the file; the write may have been applied');
     return { path };
+  }
+
+  async uploadBytes({ name, parentPath, bytes }: {
+    name: string;
+    parentPath: string;
+    bytes: Uint8Array;
+  }): Promise<{ path: string }> {
+    return this.uploadStream({ name, parentPath, body: bytes, length: bytes.byteLength });
   }
 
   async createTextFile({ name, content, parentPath }: {

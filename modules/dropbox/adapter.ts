@@ -20,9 +20,7 @@
 // source the module builds per call; bytes a write carries are read through
 // the host (`ctx.files`), so nothing here knows a database or a team.
 
-import type { Readable } from 'node:stream';
-
-import type { ModuleFiles, ModuleLog } from 'module-kit/define';
+import type { ModuleFileStreams, ModuleLog, ResolvedFileSource } from 'module-kit/define';
 import type {
   DeleteInput,
   DeleteResult,
@@ -32,7 +30,6 @@ import type {
   RelatedResult,
   ResolveEntityInput,
   ResolveEntityResult,
-  ResolveFileRefResult,
   UpdateInput,
   UpdateResult,
   WriteInput,
@@ -71,9 +68,6 @@ import {
 /** The client the host's credential reaches Dropbox with, read per call. */
 export type DropboxClientSource = () => Promise<DropboxClient>;
 
-/** How a host with Node turns a download into the stream the engine redeems a file through. */
-export type NodeStreamOf = (body: ReadableStream<Uint8Array>) => Readable;
-
 /** One Dropbox entry as the read surface projects it (listFolder's shape). */
 type DropboxEntryRecord = { name: string; path: string; isFolder: boolean; size: number | null };
 
@@ -86,22 +80,18 @@ export class DropboxAdapter extends BaseAdapter {
   readonly webhookEventTypeId = undefined;
 
   private readonly client: DropboxClientSource;
-  private readonly files: Pick<ModuleFiles, 'read'>;
+  private readonly files: Pick<ModuleFileStreams, 'read'>;
   private readonly log: ModuleLog;
-  private readonly nodeStream: NodeStreamOf | undefined;
 
   constructor(input: {
     client: DropboxClientSource;
-    files: Pick<ModuleFiles, 'read'>;
+    files: Pick<ModuleFileStreams, 'read'>;
     log: ModuleLog;
-    /** Turns a download into the Node stream the engine redeems a file through; a host with no Node has none. */
-    nodeStream?: NodeStreamOf;
   }) {
     super();
     this.client = input.client;
     this.files = input.files;
     this.log = input.log;
-    this.nodeStream = input.nodeStream;
   }
 
   // ── 1. Schema introspection ────────────────────────────────────────────
@@ -265,16 +255,15 @@ export class DropboxAdapter extends BaseAdapter {
     };
   }
 
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  /** The module's `resolveFileRef` (see `dropbox_module.ts`): the kit stores the download's body through the host, so nothing here holds the file. */
+  async download(input: { ref: FileRef }): Promise<ResolvedFileSource> {
     const handle = fileHandle(input.ref);
     if (!handle) {
       throw new Error('DropboxAdapter.resolveFileRef: FileRef has no source handle.');
     }
-    if (this.nodeStream === undefined) {
-      throw new Error('DropboxAdapter.resolveFileRef: this module cannot move file bytes when it runs as a component yet, because only a Node process can hand a download through.');
-    }
     const client = await this.client();
-    return { stream: this.nodeStream(await client.download(handle)), contentType: input.ref.contentType };
+    const { body, size } = await client.download(handle);
+    return { source: body, ...(size === undefined ? {} : { size }) };
   }
 
   // ── 5. Writes ───────────────────────────────────────────────────────────

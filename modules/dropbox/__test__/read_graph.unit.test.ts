@@ -2,19 +2,10 @@
 // collections off the meta root, children via `folders`/`files` edges, bytes
 // via the file's `File` field (FileRef). The client is faked.
 
-import { Readable } from 'node:stream';
-
 import type { FileRef } from 'movement-engine/public/adapter';
 
 import { isStablePosition, makeMetaPosition } from 'movement-engine/public/catalog';
 import { DropboxAdapter } from '../adapter';
-import { nodeStreamOf } from '../node_stream';
-
-async function text(stream: Readable): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString('utf-8');
-}
 
 describe('DropboxAdapter read graph', () => {
   const entriesByPath: Record<string, unknown[]> = {
@@ -30,10 +21,9 @@ describe('DropboxAdapter read graph', () => {
       client: async () =>
         ({
           listFolder: async (path: string) => entriesByPath[path] ?? [],
-          download: async () => new Response('notes bytes').body,
+          download: async () => ({ body: new Response('notes bytes').body, size: 11 }),
         }) as never,
-      files: { read: async () => Buffer.from('') },
-      nodeStream: nodeStreamOf,
+      files: { read: async function* () {} },
       log: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
     });
   }
@@ -58,7 +48,9 @@ describe('DropboxAdapter read graph', () => {
     const ref = (await a.getFieldValue({ position: file.position, fieldId: 'File' })) as FileRef;
     // The file names its owner type and its handle; the host adds the install.
     expect(ref.source).toEqual({ adapterType: 'dropbox', handle: '/Deals/notes.txt' });
-    expect(await text((await a.resolveFileRef({ ref })).stream as Readable)).toBe('notes bytes');
+    const answer = await a.download({ ref });
+    expect(answer.size).toBe(11);
+    expect(await new Response(answer.source instanceof ReadableStream ? answer.source : null).text()).toBe('notes bytes');
   });
 
   it('file → parent and sub-folder → parent hop up the tree (path-derived, no round trip)', async () => {

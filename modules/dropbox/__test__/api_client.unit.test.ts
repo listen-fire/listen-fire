@@ -79,7 +79,8 @@ describe('a read is sent again', () => {
   it('a download, which Dropbox takes as a POST, is a read too', async () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([() => new Response('oops', { status: 502 }), () => new Response('file bytes')]);
-    const body = await settled(clientOver(fetchImpl).download('/Deals/a.txt'));
+    const downloaded = await settled(clientOver(fetchImpl).download('/Deals/a.txt'));
+    const body = typeof downloaded === 'object' && downloaded !== null ? Reflect.get(downloaded, 'body') : undefined;
     expect(body).toBeInstanceOf(ReadableStream);
     expect(await new Response(body instanceof ReadableStream ? body : null).text()).toBe('file bytes');
     expect(urls).toHaveLength(2);

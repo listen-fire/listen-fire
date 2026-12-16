@@ -1,9 +1,9 @@
 // Dropbox's performance gate (plan 22 #1: hosted p50/p99/RSS/boot within
 // +5%): the same Dropbox calls made the way the legacy line makes them (the
 // adapter driven directly over a client) and the way the module line does
-// (the module loaded in process over a host context, answers unvalidated as in
-// hosted production; `validated` adds the development validation for
-// reference). Each mode runs in its own process against one local fake
+// (the module's `create` run over a host context, answers unvalidated as in
+// hosted production; a module that declares `files` cannot be loaded through
+// the kit's in process validation, so there is no `validated` mode). Each mode runs in its own process against one local fake
 // Dropbox, constructing the adapter per round as the hosted resolver does.
 //
 //   pnpm bench            all modes, interleaved, 5 runs each
@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-const MODES = ['legacy', 'module', 'validated'] as const;
+const MODES = ['legacy', 'module'] as const;
 type Mode = (typeof MODES)[number];
 const ROUNDS = 1500;
 /** tsx, from the module kit (this package runs its sources as serve-module does). */
@@ -50,11 +50,12 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const dropbox: typeof import('../index') = require('../index');
   const kit: typeof import('module-kit') | undefined = mode === 'legacy' ? undefined : require('module-kit');
+  const inProcess: typeof import('module-kit/in_process') = require('module-kit/in_process');
   const { makeMetaPosition, makeStablePosition } = require('movement-engine/public/catalog') as typeof import('movement-engine/public/catalog');
   const fake = await fakeDropbox();
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
-  const files = { read: async () => new Uint8Array() };
+  const files = { read: async function* (): AsyncGenerator<Uint8Array> {} };
   const adapterFor = (accessToken: string) => {
     if (kit === undefined) {
       const client = new dropbox.DropboxClient(accessToken, { baseUrl: fake.url, fetch });
@@ -62,14 +63,14 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
     }
     // As the platform's secrets family answers: the same fields until they change.
     const fields = { access_token: accessToken, baseUrl: fake.url };
-    return kit.adapterInProcess(dropbox.dropboxModule, {
+    return dropbox.dropboxModule.create(inProcess.lentContext({
       tenant: 't',
       credential: { name: 'dropbox', fields: async () => fields, update: async () => {} },
       log: quiet,
-      files: { ...files, put: async () => ({ __brand: 'FileRef' as const }), expose: async () => Promise.reject(new Error('no')) },
+      files: { put: async () => ({ __brand: 'FileRef' as const }), read: files.read },
       kv: kit.refusingKv('none'),
-      validateResults: mode === 'validated',
-    }).adapter;
+      validateResults: false,
+    }));
   };
   // Boot: the code loaded and the first adapter constructed.
   adapterFor('boot');

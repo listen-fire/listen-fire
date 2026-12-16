@@ -2,20 +2,21 @@
 // credential — already refreshed, the host's job — and a fetch; the module
 // builds a client per call from them, so a token refreshed between calls is
 // read by the next one. `ctx.config.baseUrlOverride` (the dev loop's fake)
-// wins over the credential's own base URL. Bytes a write carries are read at
-// the URL the host handed, else through `ctx.files`; a file the module
+// wins over the credential's own base URL. Bytes a write carries are read
+// through `ctx.files` as a stream and sent in one request; a file the module
 // returns is a handle (a Dropbox path) the host redeems through
-// `resolveFileRef`.
+// `resolveFileRef`, which answers the download's body for the kit to store.
 
-import { defineModule, type CredentialFields, type ModuleContext } from 'module-kit/define';
-import { readHandedFile } from 'module-kit/files';
+import { defineFilesModule, type CredentialFields, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
-import { DropboxAdapter, type DropboxClientSource, type NodeStreamOf } from './adapter';
+import type { FileRef } from 'engine-contracts';
+
+import { DropboxAdapter, type DropboxClientSource } from './adapter';
 import { DropboxClient } from './api_client';
 import { DROPBOX_MANIFEST, DROPBOX_OAUTH2 } from './manifest';
 
 /** The client the context's credential reaches Dropbox with. */
-export function dropboxClientFrom(ctx: ModuleContext): DropboxClientSource {
+export function dropboxClientFrom(ctx: ModuleContext<ModuleFileStreams>): DropboxClientSource {
   // The client for the fields last read: a host hands back the same fields
   // until the credential changes, so one client serves until then.
   let last: { fields: CredentialFields; client: DropboxClient } | undefined;
@@ -33,9 +34,8 @@ export function dropboxClientFrom(ctx: ModuleContext): DropboxClientSource {
   };
 }
 
-/** `nodeStream` is what a Node host adds so a download can be redeemed as a file; the component has none. */
-export function defineDropboxModule(options: { nodeStream?: NodeStreamOf }) {
-  return defineModule({
+export function defineDropboxModule() {
+  return defineFilesModule({
     kind: 'adapter',
     name: '@lf/dropbox',
     manifest: DROPBOX_MANIFEST,
@@ -50,12 +50,10 @@ export function defineDropboxModule(options: { nodeStream?: NodeStreamOf }) {
         oauth2: DROPBOX_OAUTH2,
       },
     ],
-    create: (ctx) =>
-      new DropboxAdapter({
-        client: dropboxClientFrom(ctx),
-        files: { read: (ref) => readHandedFile(ctx, ref) },
-        log: ctx.log,
-        ...(options.nodeStream === undefined ? {} : { nodeStream: options.nodeStream }),
-      }),
+    create: (ctx) => {
+      const adapter = new DropboxAdapter({ client: dropboxClientFrom(ctx), files: ctx.files, log: ctx.log });
+      // A download is answered with the response body, which the kit stores through the host.
+      return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
+    },
   });
 }

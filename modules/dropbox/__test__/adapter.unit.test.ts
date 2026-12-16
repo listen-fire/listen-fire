@@ -15,6 +15,7 @@
 // The Dropbox client is faked and the host's files are a map of bytes;
 // fake-channels is never hit.
 
+import type { RequestBodySource } from 'module-kit/request_body';
 import type { FileRef, ResolveEntityInput, WriteInput, UpdateInput, DeleteInput } from 'movement-engine/public/adapter';
 
 import { DropboxAdapter } from '../adapter';
@@ -40,11 +41,23 @@ const PARENT_FOLDER = '/Clients';
 interface FakeClientCalls {
   findFolder: Array<{ name: string; parentPath: string }>;
   createFolder: Array<{ name: string; parentPath: string }>;
-  uploadBytes: Array<{ name: string; parentPath: string; body: string }>;
+  uploadStream: Array<{ name: string; parentPath: string; body: string; length: number }>;
 }
 
 /** The bytes the host holds, by the handle a file value names. */
 const HOST_FILES: Record<string, string> = { 'file-1': 'file-bytes' };
+
+/** What a body is sent as, read to its end here (a function that opens a source is opened, as the kit does for each send). */
+async function bodyText(body: RequestBodySource): Promise<string> {
+  const source = typeof body === 'function' ? body() : body;
+  if (source instanceof Uint8Array) return Buffer.from(source).toString('utf8');
+  const parts: Buffer[] = [];
+  if (!('getReader' in source)) {
+    for await (const chunk of source) parts.push(Buffer.from(chunk));
+    return Buffer.concat(parts).toString('utf8');
+  }
+  throw new Error('a web stream is not sent by the adapter');
+}
 
 function makeAdapter(options?: { existingFolderPath?: string }): {
   adapter: DropboxAdapter;
@@ -53,7 +66,7 @@ function makeAdapter(options?: { existingFolderPath?: string }): {
   const calls: FakeClientCalls = {
     findFolder: [],
     createFolder: [],
-    uploadBytes: [],
+    uploadStream: [],
   };
   const fakeClient = {
     findFolder: async (args: { name: string; parentPath: string }) => {
@@ -64,19 +77,19 @@ function makeAdapter(options?: { existingFolderPath?: string }): {
       calls.createFolder.push(args);
       return { path: `${args.parentPath}/${args.name}` };
     },
-    uploadBytes: async (args: { name: string; parentPath: string; bytes: Uint8Array }) => {
-      calls.uploadBytes.push({ name: args.name, parentPath: args.parentPath, body: Buffer.from(args.bytes).toString('utf8') });
+    uploadStream: async (args: { name: string; parentPath: string; body: RequestBodySource; length: number }) => {
+      calls.uploadStream.push({ name: args.name, parentPath: args.parentPath, body: await bodyText(args.body), length: args.length });
       return { path: `${args.parentPath}/${args.name}` };
     },
   };
   const adapter = new DropboxAdapter({
     client: async () => fakeClient as never,
     files: {
-      read: async (ref: FileRef) => {
+      read: async function* (ref: FileRef) {
         const handle = ref.source !== undefined && 'handle' in ref.source ? ref.source.handle : undefined;
         const bytes = handle !== undefined ? HOST_FILES[handle] : undefined;
         if (bytes === undefined) throw new Error('the host holds no such file');
-        return Buffer.from(bytes);
+        yield Buffer.from(bytes);
       },
     },
     log: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -247,10 +260,10 @@ describe('DropboxAdapter.createRecord — file', () => {
       parentLinks: [{ recordType: FOLDER_TYPE, externalId: PARENT_FOLDER, edgeName: 'Files' }],
     } as WriteInput);
 
-    expect(calls.uploadBytes).toHaveLength(1);
-    expect(calls.uploadBytes[0].name).toBe('notes.txt');
-    expect(calls.uploadBytes[0].parentPath).toBe(PARENT_FOLDER);
-    expect(calls.uploadBytes[0].body).toBe('hello world');
+    expect(calls.uploadStream).toHaveLength(1);
+    expect(calls.uploadStream[0].name).toBe('notes.txt');
+    expect(calls.uploadStream[0].parentPath).toBe(PARENT_FOLDER);
+    expect(calls.uploadStream[0].body).toBe('hello world');
     expect(result.externalId).toBe('/Clients/notes.txt');
   });
 
@@ -260,6 +273,7 @@ describe('DropboxAdapter.createRecord — file', () => {
       __brand: 'FileRef',
       name: 'report.pdf',
       contentType: 'application/pdf',
+      size: 10,
       source: { adapterType: 'email', handle: 'file-1' },
     };
 
@@ -270,8 +284,18 @@ describe('DropboxAdapter.createRecord — file', () => {
       parentLinks: [{ recordType: FOLDER_TYPE, externalId: PARENT_FOLDER, edgeName: 'Files' }],
     } as WriteInput);
 
-    expect(calls.uploadBytes[0].name).toBe('report.pdf');
-    expect(calls.uploadBytes[0].body).toBe('file-bytes');
+    expect(calls.uploadStream[0].name).toBe('report.pdf');
+    expect(calls.uploadStream[0].body).toBe('file-bytes');
+    expect(calls.uploadStream[0].length).toBe(10);
+  });
+
+  it('refuses a file value that carries no length, as not applied, before anything is sent', async () => {
+    const { adapter, calls } = makeAdapter();
+    const file: FileRef = { __brand: 'FileRef', name: 'report.pdf', source: { adapterType: 'email', handle: 'file-1' } };
+    await expect(
+      adapter.createRecord({ recordType: FILE_TYPE, fields: { file }, mutationContext: {} as never } as WriteInput),
+    ).rejects.toThrow(/carries no length/);
+    expect(calls.uploadStream).toHaveLength(0);
   });
 
   it('defaults to the Dropbox ROOT when no parent is given', async () => {
@@ -281,7 +305,7 @@ describe('DropboxAdapter.createRecord — file', () => {
       fields: { name: 'top.txt', file: 'x' },
       mutationContext: {} as never,
     } as WriteInput);
-    expect(calls.uploadBytes[0].parentPath).toBe('');
+    expect(calls.uploadStream[0].parentPath).toBe('');
     expect(result.externalId).toBe('/top.txt');
   });
 

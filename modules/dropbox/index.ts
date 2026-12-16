@@ -1,10 +1,9 @@
-// `@lf/dropbox` on a Node host: the module of `dropbox_module.ts` with the one
-// Node-only piece it needs, handing a download to the engine as a Node stream.
+// `@lf/dropbox` on a Node host: the module of `dropbox_module.ts`. Served as a Node process it moves no file
+// bytes (the kit says so by name); built as a component it does.
 
 import { defineDropboxModule } from './dropbox_module';
-import { nodeStreamOf } from './node_stream';
 
-export const dropboxModule = defineDropboxModule({ nodeStream: nodeStreamOf });
+export const dropboxModule = defineDropboxModule();
 
 export default dropboxModule;
 
