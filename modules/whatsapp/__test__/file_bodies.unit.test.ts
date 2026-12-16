@@ -115,6 +115,8 @@ interface Meta {
   sends: unknown[];
   /** An upload answers 429 this many times before it is accepted. */
   slowDownUploads: number;
+  /** When set, the send that follows an upload answers this status and sends nothing. */
+  sendStatus?: number;
   stop(): Promise<void>;
 }
 
@@ -155,6 +157,7 @@ async function meta(): Promise<Meta> {
       return void json(200, { id: `MEDIA-UP-${state.uploads.length}` });
     }
     if (request.method === 'POST' && url === `/v19.0/${PHONE}/messages`) {
+      if (state.sendStatus !== undefined) return void json(state.sendStatus, { error: { message: 'the send was refused' } });
       state.sends.push(JSON.parse(body.toString('utf8')));
       return void json(200, { messaging_product: 'whatsapp', messages: [{ id: `wamid.OUT-${state.sends.length}` }] });
     }
@@ -447,6 +450,22 @@ describe('a reply that sends a stored file', () => {
     expect(vendor.requests.filter((request) => request.method === 'POST' && request.url.endsWith('/media'))).toHaveLength(2);
     expect(host.opened).toHaveLength(2);
     expect(vendor.uploads.map((upload) => [upload.partLength, upload.partSha256])).toEqual([[EIGHT_MB, sha256Of(pattern(EIGHT_MB))]]);
+  });
+
+  it.each([
+    [400, 'WriteNotAppliedError'],
+    [500, 'WriteMayHaveAppliedError'],
+  ])('uploaded, then refused with a %s on the send, fails as %s, and the upload stays at Meta unused', async (status, errorClass) => {
+    vendor.sendStatus = status;
+    const host = hostFiles({ reads: { total: 100 } });
+    const logged = logging();
+    const adapter = moduleOver({ base: vendor.graph, files: host.files, logged });
+    const outcome = await adapter.createRecord(reply({ Body: 'the deck', File: stored(100) })).catch((error: unknown) => error);
+    expect(outcome).toBeInstanceOf(Error);
+    expect(outcome instanceof Error ? outcome.name : '').toBe(errorClass);
+    expect(vendor.uploads).toHaveLength(1);
+    expect(vendor.sends).toEqual([]);
+    expectNoSecrets([...textsOf(outcome), ...logged.lines]);
   });
 
   it('with no length is refused as not applied, before anything is sent', async () => {
