@@ -913,9 +913,15 @@ pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, t
             // The lock comes before the claim: a collector that holds the lock must not use up this hour's claim.
             let held = match database.hold() {
                 Ok(held) => held,
-                Err(why) if why == another_holds() => return Ok(()),
+                Err(why) if why == another_holds() => {
+                    if let Some(line) = lock_found_held(&LOCK_FOUND_HELD_IN_A_ROW) {
+                        eprintln!("listen-fire: {}", operator_line(&line));
+                    }
+                    return Ok(());
+                }
                 Err(why) => return Err(why),
             };
+            LOCK_FOUND_HELD_IN_A_ROW.store(0, std::sync::atomic::Ordering::Relaxed);
             if !database.start_collection(&tenant, now_ms, BESIDE_THE_SWEEP_EVERY)? {
                 return Ok(());
             }
@@ -929,6 +935,20 @@ pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, t
         },
         |why| eprintln!("listen-fire: {}", operator_line(&format!("the collector of stored files: {why}"))),
     )
+}
+
+/// How many collections in a row this process skipped because another held the lock. Two workers on one
+/// database meet at the lock now and then, which is normal and says nothing; a collector that holds it for hours
+/// is not, and is said once.
+static LOCK_FOUND_HELD_IN_A_ROW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+const SAID_AFTER_HELD_IN_A_ROW: u32 = 3;
+
+/// Counts one more skipped collection; the line to say when that is the third in a row, and never again for the
+/// same streak.
+fn lock_found_held(in_a_row: &std::sync::atomic::AtomicU32) -> Option<String> {
+    let now = in_a_row.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    (now == SAID_AFTER_HELD_IN_A_ROW).then(|| format!("the collection of stored files was skipped {SAID_AFTER_HELD_IN_A_ROW} times in a row because another collector holds the lock on this database; it is not said again until one runs here"))
 }
 
 /// Runs `job` on a thread of its own. A failure, or a panic, is passed once to `say` and ends only that thread.
@@ -1981,6 +2001,14 @@ mod tests {
     }
 
     // ── The collection beside the sweep ──
+
+    #[test]
+    fn a_collection_skipped_for_the_lock_is_said_once_on_the_third_in_a_row() {
+        let streak = std::sync::atomic::AtomicU32::new(0);
+        let said: Vec<Option<String>> = (0..5).map(|_| lock_found_held(&streak)).collect();
+        assert_eq!(said.iter().map(Option::is_some).collect::<Vec<_>>(), [false, false, true, false, false]);
+        assert!(said[2].as_deref().unwrap().contains("another collector holds the lock"));
+    }
 
     #[test]
     fn two_processes_asking_within_the_hour_start_one_collection() {
