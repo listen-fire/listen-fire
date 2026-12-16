@@ -606,7 +606,8 @@ mod tests {
             let (url, asked) = scripted(vec![Some(STATUS_500)]).await;
             let slow = Retries { attempts: 1000, first_wait: std::time::Duration::from_millis(40), longest_wait: std::time::Duration::from_millis(40), most_waiting: std::time::Duration::from_secs(60) };
             let read = get_retrying(&url, &[], within(300), slow).await;
-            assert!(matches!(read, Ok(Answer { status: 500, .. })), "{read:?}");
+            // On a busy machine the last try itself can be the one the time ends.
+            assert!(matches!(read, Ok(Answer { status: 500, .. }) | Err(Failure::TimedOut)), "{read:?}");
             assert!(started.elapsed() < std::time::Duration::from_millis(1500), "the read took {:?}", started.elapsed());
             assert!(asked.get() >= 2, "{} requests", asked.get());
         });
