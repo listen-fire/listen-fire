@@ -39,15 +39,20 @@ pub const BESIDE_THE_SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// The least a row stays condemned before a collection may delete it. A segment (one running stretch of a run)
 /// holds a file value only in memory until it parks or ends, and runs for at most the host's segment limit
-/// (`segment::DEFAULT_WALL_CLOCK_SECONDS` unless `MOVEMENT_MAX_SEGMENT_SECONDS` sets another). A file that two
-/// scans a whole segment apart both find unmentioned has no such holder left from before the first scan. What
-/// remains is a mention made and removed between the two scans while a segment still holds the value at the
-/// second. `condemned_for_ms` lengthens the wait to twice the limit when that is more than this.
+/// (`segment::DEFAULT_WALL_CLOCK_SECONDS` unless `MOVEMENT_MAX_SEGMENT_SECONDS` sets another), and a module
+/// call in flight when the limit passes may take up to the call time limit more. A file that two scans a whole
+/// segment apart both find unmentioned has no such holder left from before the first scan. What remains is a
+/// mention made and removed between the two scans while a segment still holds the value at the second.
+/// `condemned_for_ms` lengthens the wait to cover that when it is more than this. The database does not record
+/// when a running segment began (the run's lease holds a token, its expiry and an arrival mark), so the limit
+/// is read from this process's environment: every process on one database must run with the same setting.
 pub const CONDEMNED_AT_LEAST_MS: i64 = 60 * 60 * 1000;
 
 /// How long a row stays condemned on a host whose segments may run for `segment_limit`.
 fn condemned_for_ms(segment_limit: Duration) -> i64 {
-    CONDEMNED_AT_LEAST_MS.max(i64::try_from(segment_limit.as_millis()).unwrap_or(i64::MAX).saturating_mul(2))
+    let limit = i64::try_from(segment_limit.as_millis()).unwrap_or(i64::MAX);
+    let call = i64::try_from(crate::module_hosts::call_timeout().as_millis()).unwrap_or(i64::MAX);
+    CONDEMNED_AT_LEAST_MS.max(limit.saturating_mul(2).saturating_add(call))
 }
 
 /// No search term is shorter than this: a shorter id could occur by chance in unrelated text, so a file whose
@@ -1516,15 +1521,18 @@ mod tests {
         collect(&collecting, &mut Vec::new()).unwrap()
     }
 
-    both!(the_wait_between_marking_and_deleting_is_the_larger_of_an_hour_and_twice_the_segment_limit, |env| {
+    both!(the_wait_between_marking_and_deleting_is_the_larger_of_an_hour_and_twice_the_segment_limit_plus_the_call_time_limit, |env| {
         let two_hours = Duration::from_secs(2 * 60 * 60);
         let ninety_minutes = env.stored("a.txt", 30 * HOUR, None);
         let over_four_hours = env.stored("b.txt", 30 * HOUR, None);
         env.set_mark(&ninety_minutes, NOW - 90 * MINUTE);
-        env.set_mark(&over_four_hours, NOW - 4 * HOUR - MINUTE);
+        let under_the_call_limit_more = env.stored("e.txt", 30 * HOUR, None);
+        env.set_mark(&over_four_hours, NOW - 4 * HOUR - 11 * MINUTE);
+        env.set_mark(&under_the_call_limit_more, NOW - 4 * HOUR - 9 * MINUTE);
         let done = collect_with_segment_limit(env, NOW, two_hours);
         assert_eq!(done.deleted, 1);
         assert!(stays(env, &ninety_minutes), "a segment may run two hours, so a mark of ninety minutes is too young");
+        assert!(stays(env, &under_the_call_limit_more), "a call in flight may run the call time limit (ten minutes) past the segment's, twice over the limit and that more");
         assert!(goes(env, &over_four_hours));
 
         let under_an_hour = env.stored("c.txt", 30 * HOUR, None);
