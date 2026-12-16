@@ -6,7 +6,8 @@
 //! but reads fields and follows links only of the first few records of each
 //! list: a field read off a record can be a call to the module, and reading
 //! every field and link of every record would pass the engine's limit on
-//! module calls in a run. It returns, for each collection, how many records it
+//! module calls in a run. A link to a type read in full elsewhere is followed
+//! once more, so the links of a record only a link reaches are read too. It returns, for each collection, how many records it
 //! read and those first few records, with their fields and links. That stays
 //! small, so the run's 64 KiB cut on a returned value never reaches it. A run
 //! that read a different number of records, or other values in the first few,
@@ -23,6 +24,9 @@ pub const READ_FUNCTION: &str = "kit_reads";
 
 /// How many links the read program follows away from a collection's record.
 const MOST_HOPS: usize = 3;
+
+/// How many links the read program follows from a record it reaches through a link to a type it reads in full elsewhere: the links of such a record are read once, so a link only nested records have (a root entry has no parent) is still read.
+const REREAD_LINKS_DEEP: usize = 1;
 
 /// How many records of each list the read program follows links from.
 pub const LINKS_FOLLOWED_FROM: usize = 3;
@@ -52,7 +56,7 @@ pub struct RecordRead {
 
 pub struct LinkRead {
     pub name: String,
-    /// `None` where the target type is read in full elsewhere in the plan.
+    /// Where the target type is read in full elsewhere in the plan, only its fields and its links, once (`REREAD_LINKS_DEEP`).
     pub expanded: Option<RecordRead>,
 }
 
@@ -289,12 +293,27 @@ fn record_read(shapes: &Shapes, reached: &HashMap<&str, (Expander, usize)>, type
             .iter()
             .map(|(link, target)| {
                 let expands_here = reached.get(target.as_str()).is_some_and(|(by, _)| matches!(by, Expander::Link { from, link: via } if from == type_name && via == link));
-                LinkRead { name: link.clone(), expanded: expands_here.then(|| record_read(shapes, reached, target, hops + 1)) }
+                let expanded = if expands_here {
+                    Some(record_read(shapes, reached, target, hops + 1))
+                } else if reached.contains_key(target.as_str()) {
+                    Some(reread(shapes, target, REREAD_LINKS_DEEP))
+                } else {
+                    None
+                };
+                LinkRead { name: link.clone(), expanded }
             })
             .collect()
     };
     // A link is what coverage looks for, so a field of the same name gives way to it.
     let fields = shape.fields.iter().filter(|field| !links.iter().any(|l: &LinkRead| &l.name == *field)).cloned().collect();
+    RecordRead { type_name: type_name.to_string(), fields, links }
+}
+
+/// A type already read in full elsewhere, read again where a link reaches it: its fields, and its links `depth` deep, each landing on records read only as present.
+fn reread(shapes: &Shapes, type_name: &str, depth: usize) -> RecordRead {
+    let Some(shape) = shapes.types.get(type_name) else { return RecordRead { type_name: type_name.to_string(), fields: vec![], links: vec![] } };
+    let links: Vec<LinkRead> = shape.edges.iter().map(|(link, target)| LinkRead { name: link.clone(), expanded: (depth > 1).then(|| reread(shapes, target, depth - 1)) }).collect();
+    let fields = shape.fields.iter().filter(|field| !links.iter().any(|l| &l.name == *field)).cloned().collect();
     RecordRead { type_name: type_name.to_string(), fields, links }
 }
 
@@ -428,10 +447,33 @@ mod tests {
         assert_eq!(organization.expanded.as_ref().map(|r| r.fields.clone()), Some(vec!["Name".to_string()]));
         let person = person.expanded.as_ref().expect("Person read under Deal");
         assert_eq!(person.links[0].name, "Organization");
-        assert!(person.links[0].expanded.is_none(), "Organization is read in full under Deal, not again under Person");
+        let organization_again = person.links[0].expanded.as_ref().expect("a record reached through a link has its own links read once");
+        assert_eq!(organization_again.fields, vec!["Name".to_string()]);
+        assert!(organization_again.links.is_empty());
         assert_eq!(plan.writable, vec!["Deal".to_string()]);
         let unfollowed: Vec<String> = plan.unfollowed.iter().map(|u| format!("{} {}: {}", u.type_name, u.link, u.why)).collect();
         assert_eq!(unfollowed, vec!["Note Deal: no collection reaches Note".to_string()]);
+    }
+
+    const FOLDERS: &str = r#"{"schema":{"source":"module"},
+        "collections":[{"name":"Files","target":"File","readable":true},{"name":"Folders","target":"Folder","readable":true}],
+        "records":[
+          {"name":"File","fields":[{"name":"Name","type":"text"}],"edges":[{"name":"Parent","target":"Folder","readable":true}]},
+          {"name":"Folder","fields":[{"name":"Name","type":"text"}],"edges":[
+            {"name":"Files","target":"File","readable":true},
+            {"name":"Folders","target":"Folder","readable":true},
+            {"name":"Parent","target":"Folder","readable":true}]}],
+        "writes":[]}"#;
+
+    #[test]
+    fn the_links_of_a_record_reached_through_a_link_are_read_once_and_no_deeper() {
+        let plan = read_plan_of_module(&show(FOLDERS)).unwrap();
+        let folder = &plan.collections[1].record;
+        let files = folder.links.iter().find(|l| l.name == "Files").unwrap();
+        let nested_file = files.expanded.as_ref().expect("the File a Folder holds is read for its own links");
+        let [parent] = &nested_file.links[..] else { panic!("File has one link") };
+        assert_eq!(parent.name, "Parent");
+        assert!(parent.expanded.is_none(), "one level only: the Folder a nested File names is not read again");
     }
 
     #[test]
@@ -464,7 +506,7 @@ mod tests {
       }
       k17 = reduce(Number.sort(l15, (r19) => 0), (k20, r19) => count(k20) < 3 ? [...k20, r19] : k20, [])
       v18 = map(k17, (r21) => {
-        return true
+        return { Name: r21.Name }
       })
       return { `Full Name`: r14.`Full Name`, Organization: v18 }
     })
