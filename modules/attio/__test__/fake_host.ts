@@ -4,22 +4,15 @@
 import type { FileRef } from 'movement-engine/public/adapter';
 
 import type { AttioHost } from '../adapter';
-import { nodeFileBytes } from '../node_stream';
 
 const heldFiles = new Map<string, Uint8Array>();
 
-const testFiles = {
-  put: async (): Promise<never> => {
-    throw new Error('no put in this test');
-  },
-  read: async (ref: FileRef): Promise<Uint8Array> => {
+const testFiles: AttioHost['files'] = {
+  read: async function* (ref: FileRef) {
     const source = ref.source;
     const bytes = source !== undefined && 'handle' in source && typeof source.handle === 'string' ? heldFiles.get(source.handle) : undefined;
     if (bytes === undefined) throw new Error(`no such file: ${ref.name ?? '(unnamed)'}`);
-    return bytes;
-  },
-  expose: async (): Promise<never> => {
-    throw new Error('no expose in this test');
+    yield bytes;
   },
 };
 
@@ -30,8 +23,6 @@ export function testHost(tenant: string): AttioHost {
       throw new Error('this test replaces the client');
     },
     files: testFiles,
-    fetch,
-    node: nodeFileBytes,
   };
 }
 
@@ -39,8 +30,9 @@ export function testFileStore(): { file(bytes: Uint8Array | string, meta: { name
   return {
     file(bytes, meta) {
       const handle = `held-${heldFiles.size + 1}`;
-      heldFiles.set(handle, typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes);
-      return { __brand: 'FileRef', ...meta, source: { adapterType: 'test', handle } };
+      const held = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+      heldFiles.set(handle, held);
+      return { __brand: 'FileRef', ...meta, size: held.byteLength, source: { adapterType: 'test', handle } };
     },
   };
 }

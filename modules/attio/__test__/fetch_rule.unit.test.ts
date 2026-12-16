@@ -10,7 +10,6 @@ import { z } from 'zod';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { AttioAPIClient } from '../api_client';
-import { nodeFileBytes } from '../node_stream';
 
 afterEach(() => {
   jest.useRealTimers();
@@ -41,7 +40,7 @@ const waits: number[] = [];
 function clientOver(fetchImpl: typeof fetch): AttioAPIClient {
   return new AttioAPIClient(
     { accessToken: 'token', baseUrl: 'http://attio.test' },
-    { fetch: fetchImpl, prepareUpload: nodeFileBytes.prepareUpload, retry: { sleep: async (ms) => void waits.push(ms), random: () => 1, baseDelayMs: 100 } },
+    { fetch: fetchImpl, retry: { sleep: async (ms) => void waits.push(ms), random: () => 1, baseDelayMs: 100 } },
   );
 }
 
@@ -226,7 +225,7 @@ describe.each(writes)('a write: $name', (call) => {
 });
 
 describe('a file upload, which is a write with a form for its body', () => {
-  const upload = (client: AttioAPIClient) => client.uploadFile({ file: new Blob(['bytes']), fileName: 'report.pdf', objectSlug: 'people', recordId: 'r-1' });
+  const upload = (client: AttioAPIClient) => client.uploadFile({ file: { source: new TextEncoder().encode('bytes'), length: 5, contentType: 'application/pdf' }, fileName: 'report.pdf', objectSlug: 'people', recordId: 'r-1' });
   const stored = (): Response =>
     new Response(JSON.stringify({ data: { id: { workspace_id: 'w', file_id: 'f-1' }, name: 'report.pdf', content_type: null, content_size: null } }), { status: 200 });
 

@@ -2,12 +2,12 @@
 // credentials, an OAuth sign-in or a static access token, and either reaches
 // Attio as the same bearer header.
 
-import type { ModuleContext } from 'module-kit';
+import type { ModuleContext, ModuleFileStreams } from 'module-kit/define';
 
 import { attioClientFrom, attioModule } from '../index';
 
-function context(fields: Record<string, string>, baseUrlOverride?: string): ModuleContext {
-  return { credential: { fields: async () => fields }, config: { tenant: 't', baseUrlOverride } } as unknown as ModuleContext;
+function context(fields: Record<string, string>, baseUrlOverride?: string): ModuleContext<ModuleFileStreams> {
+  return { credential: { fields: async () => fields }, config: { tenant: 't', baseUrlOverride } } as unknown as ModuleContext<ModuleFileStreams>;
 }
 
 describe('@lf/attio credentials', () => {

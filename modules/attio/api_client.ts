@@ -12,7 +12,8 @@ import { reportAttioFieldRejected } from './field_rejections';
 import { RetriesExhaustedError, declaredRequests, isPolicyRefusal, isRead, retryingFetch, type DeclaredRequests, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
-import { NO_FILE_BYTES_IN_A_COMPONENT, type AttioPrepareUpload, type AttioUploadSource } from './file_bytes';
+import { multipartForm, type MultipartForm } from 'module-kit/multipart';
+import { fetchWithoutStreamedBodies, type RequestBodySource, type StreamingFetch, type StreamingRequestInit } from 'module-kit/request_body';
 
 import packageJson from './package.json';
 
@@ -555,10 +556,15 @@ const MAX_UPLOAD_ATTEMPTS = 5;
 
 export interface AttioClientOptions {
   retry?: RetryFetchOptions;
-  /** What every request goes through; the global `fetch` when absent. */
-  fetch?: typeof fetch;
-  /** Turns a file into the form an upload sends. Only a Node process has one. */
-  prepareUpload?: AttioPrepareUpload;
+  /** What every request goes through; the global `fetch` when absent. A component's fetch also takes a source as a request body. */
+  fetch?: StreamingFetch;
+}
+
+/** A file as an upload sends it: its bytes as a source opened again for each attempt, and their exact length. */
+export interface AttioUploadFile {
+  source: RequestBodySource;
+  length: number;
+  contentType: string;
 }
 
 class AttioAPIClient implements AttioConfigurer {
@@ -575,16 +581,13 @@ class AttioAPIClient implements AttioConfigurer {
   // long as Attio's Retry-After asked and no longer. A read is sent again, a
   // write only when Attio refused it or it never arrived. `withBackoff` below
   // only re-sends a body Attio rejected as invalid, and a read that failed.
-  private readonly transportFetch: typeof fetch;
+  private readonly transportFetch: StreamingFetch;
 
   private readonly declared: DeclaredRequests;
 
-  private readonly prepareUpload: AttioPrepareUpload | undefined;
-
   constructor(creds: z.infer<typeof attioCredsParser>, options: AttioClientOptions = {}) {
     this.declared = options.retry?.declared ?? declaredRequests(packageJson);
-    this.transportFetch = retryingFetch(options.fetch ?? ((input, init) => fetch(input, init)), { ...options.retry, declared: this.declared });
-    this.prepareUpload = options.prepareUpload;
+    this.transportFetch = retryingFetch(options.fetch ?? fetchWithoutStreamedBodies((input, init) => fetch(input, init)), { ...options.retry, declared: this.declared });
     this.accessToken = creds.accessToken;
     this.baseUrl = creds.baseUrl ?? 'https://api.attio.com';
   }
@@ -614,7 +617,7 @@ class AttioAPIClient implements AttioConfigurer {
     route,
     method,
     body,
-    formData,
+    multipart,
     query,
     responseValidator,
     customRetryHandler,
@@ -622,7 +625,7 @@ class AttioAPIClient implements AttioConfigurer {
     route: string;
     method: string;
     body?: U;
-    formData?: FormData;
+    multipart?: MultipartForm;
     query?: Record<string, string>;
     responseValidator?: z.ZodType<T>;
     payloadValidator?: z.ZodType<U>;
@@ -638,6 +641,7 @@ class AttioAPIClient implements AttioConfigurer {
     if (body) {
       headers['Content-Type'] = 'application/json';
     }
+    if (multipart) Object.assign(headers, multipart.headers);
 
     logger.info(url.toString());
 
@@ -650,7 +654,7 @@ class AttioAPIClient implements AttioConfigurer {
           const response = await this.transportFetch(url, {
             method,
             headers,
-            body: currentBody ? JSON.stringify(currentBody) : formData,
+            body: currentBody ? JSON.stringify(currentBody) : multipart?.body,
           });
 
           if (response.status >= 400) {
@@ -1809,26 +1813,26 @@ class AttioAPIClient implements AttioConfigurer {
     return names;
   }
 
+  /** `file.source` is opened again for each attempt: the kit's own retries, and the name conflict retry below, send all of it from the start. */
   async uploadFile({
     file,
     fileName,
     objectSlug,
     recordId,
   }: {
-    file: AttioUploadSource;
+    file: AttioUploadFile;
     fileName: string;
     objectSlug: string;
     recordId: string;
   }) {
-    if (this.prepareUpload === undefined) throw new Error(`AttioAPIClient.uploadFile: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
-    // The file is read once, up front: a name conflict sends it again under another name.
-    const formFor = await this.prepareUpload(file);
-
     const upload = (name: string) => {
       return this.fetch({
         route: '/v2/files/upload',
         method: 'POST',
-        formData: formFor({ fileName: name, objectSlug, recordId }),
+        multipart: multipartForm({
+          fields: { object: objectSlug, record_id: recordId },
+          files: [{ name: 'file', filename: name, contentType: file.contentType, length: file.length, source: file.source }],
+        }),
         responseValidator: z.object({
           data: z.object({
             id: z.object({
@@ -1879,33 +1883,46 @@ class AttioAPIClient implements AttioConfigurer {
   }
 
   /**
-   * Download a file's bytes by id. `GET /v2/files/{file_id}/download` returns
-   * a 302 redirect to a short-lived signed URL; `fetch` follows it
-   * automatically (default redirect mode), so the response body carries the
-   * raw bytes. We bypass `this.fetch` here because that path expects a JSON
-   * body — this one is binary. Auth is the same Bearer token the upload path
-   * uses, so the read side (`AttioAdapter.resolveFileRef`, redeeming a file
-   * descriptor) fetches with the write side's credential.
+   * Download a file's bytes by id. `GET /v2/files/{file_id}/download` answers
+   * a 302 to a short-lived signed link on another host. A component's fetch
+   * never follows a redirect, so the module does: a second request to the
+   * link, which carries no Authorization (the token is Attio's, not the
+   * link host's). The answer is the final response's body, never collected,
+   * with the length it states.
    *
-   * Returns a Web `ReadableStream` of the bytes plus the resolved content type
-   * (the signed-URL host sets it). Throws on a non-2xx so a file the author
-   * mapped that can't be downloaded surfaces as a loud failure, not a silent
-   * empty.
+   * The signed link and the token are left out of every text a failure
+   * carries; the link's host stays in it, since a host the module does not
+   * declare in `lf.reaches` is refused by name.
    */
   async downloadFile({
     fileId,
   }: {
     fileId: string;
-  }): Promise<{ stream: ReadableStream<Uint8Array>; contentType: string | null }> {
+  }): Promise<{ body: ReadableStream<Uint8Array>; size?: number; contentType: string | null }> {
+    const route = `/v2/files/${fileId}/download`;
+    const named = `GET ${route}`;
     let response: Response;
     try {
-      response = await this.transportFetch(new URL(`${this.baseUrl}/v2/files/${fileId}/download`), {
+      response = await this.transportFetch(new URL(`${this.baseUrl}${route}`), {
         method: 'GET',
         headers: { Authorization: 'Bearer ' + this.accessToken },
+        redirect: 'manual',
       });
     } catch (error) {
       if (isPolicyRefusal(error)) throw error;
-      throw new Error(`Attio file download failed: GET /v2/files/${fileId}/download — ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new Error(`Attio file download failed: ${named} — ${this.withoutSecrets(error instanceof Error ? error.message : String(error), [])}`, { cause: error });
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      void response.body?.cancel().catch(() => undefined);
+      if (location === null || location === '') throw new Error(`Attio file download failed: ${named} → ${response.status}, which names no link to follow`);
+      let link: URL;
+      try {
+        link = new URL(location, `${this.baseUrl}${route}`);
+      } catch {
+        throw new Error(`Attio file download failed: ${named} → ${response.status}, whose link is not a web address`);
+      }
+      response = await this.followSignedLink({ link, named });
     }
     if (response.status >= 400 || !response.body) {
       let text: string | undefined;
@@ -1915,13 +1932,48 @@ class AttioAPIClient implements AttioConfigurer {
         // ignore
       }
       throw new Error(
-        `Attio file download failed: GET /v2/files/${fileId}/download → ${response.status} (${response.statusText})${text ? `: ${text}` : ''}`,
+        `Attio file download failed: ${named} → ${response.status} (${response.statusText})${text ? `: ${this.withoutSecrets(text, [])}` : ''}`,
       );
     }
+    const stated = Number(response.headers.get('content-length'));
     return {
-      stream: response.body,
+      body: response.body,
+      ...(response.headers.has('content-length') && Number.isSafeInteger(stated) && stated >= 0 ? { size: stated } : {}),
       contentType: response.headers.get('content-type'),
     };
+  }
+
+  /** The one hop to the signed link: no Authorization, no further redirect, and nothing of the link in a failure's text. */
+  private async followSignedLink({ link, named }: { link: URL; named: string }): Promise<Response> {
+    const secrets = [link];
+    const fail = (why: string): Error => new Error(`Attio file download failed: ${named} — the signed link on ${link.host} ${why}`);
+    let response: Response;
+    try {
+      response = await this.transportFetch(link, { method: 'GET', redirect: 'manual' });
+    } catch (error) {
+      if (isPolicyRefusal(error)) throw error;
+      if (error instanceof RetriesExhaustedError) throw fail(`answered ${this.withoutSecrets(error.message, secrets)}`);
+      throw fail(`could not be fetched (${this.withoutSecrets(error instanceof Error ? error.message : String(error), secrets)})`);
+    }
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => undefined);
+      throw fail(`answered ${response.status}, a redirect the module does not follow`);
+    }
+    if (response.status >= 400) {
+      void response.body?.cancel().catch(() => undefined);
+      throw fail(`answered ${response.status} (${response.statusText})`);
+    }
+    return response;
+  }
+
+  /** `text` without the token, and without the signed link: its address is written as its host alone, and its query is dropped wherever it stands. */
+  private withoutSecrets(text: string, links: URL[]): string {
+    let clean = this.accessToken === '' ? text : text.split(this.accessToken).join('[token]');
+    for (const link of links) {
+      clean = clean.split(link.href).join(`${link.origin}/[signed link]`);
+      if (link.search.length > 1) clean = clean.split(link.search).join('?[signed link]');
+    }
+    return clean;
   }
 
   // -- Webhook management --
@@ -2010,7 +2062,7 @@ const clientsByAccessToken: Record<string, { client: AttioAPIClient; options: At
 const getAttioClient = (accessToken: string, baseUrl?: string, options: AttioClientOptions = {}): AttioAPIClient => {
   const cacheKey = baseUrl ? `${accessToken}:${baseUrl}` : accessToken;
   const held = clientsByAccessToken[cacheKey];
-  if (held !== undefined && held.options.fetch === options.fetch && held.options.prepareUpload === options.prepareUpload) return held.client;
+  if (held !== undefined && held.options.fetch === options.fetch) return held.client;
   const client = new AttioAPIClient({ accessToken, baseUrl }, options);
   clientsByAccessToken[cacheKey] = { client, options };
   return client;

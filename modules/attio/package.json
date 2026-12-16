@@ -15,8 +15,12 @@
   },
   "lf": {
     "name": "@lf/attio",
+    "component": "dist/attio.wasm",
     "reaches": [
       "api.attio.com"
+    ],
+    "capabilities": [
+      "files"
     ],
     "kit": {
       "fake": [

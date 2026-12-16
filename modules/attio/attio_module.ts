@@ -1,6 +1,4 @@
-// `@lf/attio`: Attio as a module, with no Node in this file: `index.ts` gives
-// it the Node-only pieces of file bytes (`node_stream.ts`), `component.ts`
-// gives it none. The host hands it the install's OAuth
+// `@lf/attio`: Attio as a module. The host hands it the install's OAuth
 // credential (the protocol's access token, optionally a base URL), a fetch and
 // its files. A connection holds one of two credentials: an OAuth sign-in
 // (`attio`) or a static access token the user created in Attio
@@ -10,18 +8,21 @@
 // credential's own base URL. Deliveries are signed with the secret Attio
 // issued for the webhook; the host refuses one with no secret or a bad
 // signature, and hands the rest to `preprocessInbound`, whose arrivals land
-// on each changed record's `Changes`.
+// on each changed record's `Changes`. Bytes a write carries are read through
+// `ctx.files` as a stream and sent as one multipart part; a file the module
+// returns is a handle (Attio's file id) the host redeems through
+// `resolveFileRef`, which answers Attio's download body for the kit to store.
 
-import { defineModule, type ModuleContext } from 'module-kit/define';
+import { DOCUMENT_STORE_OWNER, type FileRef } from 'engine-contracts';
+import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
 import { AttioAdapter } from './adapter';
 import { getAttioClient, type AttioAPIClient } from './api_client';
-import type { AttioNodeFileBytes } from './file_bytes';
 import { ATTIO_MANIFEST } from './manifest';
 import { attioOAuth2 } from './oauth';
 
 /** The client the context's credential reaches Attio with, over the context's fetch. */
-export function attioClientFrom(ctx: ModuleContext, node?: AttioNodeFileBytes): () => Promise<AttioAPIClient> {
+export function attioClientFrom(ctx: ModuleContext<ModuleFileStreams>): () => Promise<AttioAPIClient> {
   return async () => {
     const fields = await ctx.credential.fields();
     const token = fields.access_token ?? fields.accessToken;
@@ -29,13 +30,32 @@ export function attioClientFrom(ctx: ModuleContext, node?: AttioNodeFileBytes): 
       throw new Error('Attio: the connected credential holds no access token. Connect Attio again.');
     }
     const baseUrl = ctx.config.baseUrlOverride ?? fields.baseUrl;
-    return getAttioClient(token, baseUrl === '' ? undefined : baseUrl, { fetch: ctx.fetch, ...(node === undefined ? {} : { prepareUpload: node.prepareUpload }) });
+    return getAttioClient(token, baseUrl === '' ? undefined : baseUrl, { fetch: ctx.fetch });
   };
 }
 
-/** `@lf/attio`; `node` is what only a Node process can do with file bytes, and a component has none. */
-export function defineAttioModule(node?: AttioNodeFileBytes) {
-  return defineModule({
+/** In a component a response body is an async iterable of chunks with no reader, so a body is iterated, never read through `getReader`. */
+function isChunks(body: unknown): body is AsyncIterable<Uint8Array> {
+  return typeof body === 'object' && body !== null && typeof Reflect.get(body, Symbol.asyncIterator) === 'function';
+}
+
+/** The bytes of a file a write carries, as a stream opened again for each attempt. A file the host stores is read through `ctx.files`. A file that carries only a link (a program made it from a web address, or the write was made outside a run) is read from that link, fetched anew for each attempt. */
+export function handedFileStream(ctx: Pick<ModuleContext<ModuleFileStreams>, 'fetch' | 'files'>, ref: FileRef): AsyncIterable<Uint8Array> {
+  const link = ref.url;
+  const stored = ref.source !== undefined && 'ownerAdapterType' in ref.source && ref.source.ownerAdapterType === DOCUMENT_STORE_OWNER;
+  if (stored || typeof link !== 'string' || link === '') return ctx.files.read(ref);
+  return (async function* () {
+    const answer = await ctx.fetch(link);
+    if (!answer.ok) throw new Error(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} could not be fetched from its url (status ${answer.status})`);
+    const body: unknown = answer.body;
+    if (!isChunks(body)) throw new Error(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} came with no body`);
+    yield* body;
+  })();
+}
+
+/** `@lf/attio`. */
+export function defineAttioModule() {
+  return defineFilesModule({
     kind: 'adapter',
     name: '@lf/attio',
     manifest: ATTIO_MANIFEST,
@@ -76,7 +96,10 @@ export function defineAttioModule(node?: AttioNodeFileBytes) {
     // (`parents`), `about` it and `occurredAt`, and its webhook is registered
     // for an edge (`ensureEventSubscription({ edge })`).
     protocolMinor: 6,
-    create: (ctx) =>
-      new AttioAdapter({ tenant: ctx.config.tenant, client: attioClientFrom(ctx, node), files: ctx.files, fetch: ctx.fetch, ...(node === undefined ? {} : { node }) }),
+    create: (ctx) => {
+      const adapter = new AttioAdapter({ tenant: ctx.config.tenant, client: attioClientFrom(ctx), files: { read: (ref) => handedFileStream(ctx, ref) } });
+      // A download is answered with the response body, which the kit stores through the host.
+      return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
+    },
   });
 }

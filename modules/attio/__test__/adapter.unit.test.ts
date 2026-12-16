@@ -28,7 +28,6 @@ jest.mock('movement-engine/public/log', () => ({
   },
 }));
 
-import { Readable } from 'node:stream';
 
 import type { SourcePosition } from 'movement-engine/public/catalog';
 import type { FileRef, WriteInput } from 'movement-engine/public/adapter';
@@ -41,6 +40,7 @@ import {
 } from '../adapter';
 import { CredentialRefusedError, WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit';
 
+import type { AttioUploadFile } from '../api_client';
 import { ATTIO_MANIFEST } from '../manifest';
 import { testHost, testFileStore } from './fake_host';
 import { fileValue, RESOURCES_REFERENCE_FIELD_ID, type FileValue } from 'movement-engine/public/adapter';
@@ -91,29 +91,35 @@ function makeAdapter(input: {
     downloadFile: async (args: { fileId: string }) => {
       input.downloadCalls?.push({ fileId: args.fileId });
       return {
-        stream: Readable.toWeb(Readable.from(Buffer.from(DOWNLOAD_BYTES))),
+        body: new Response(DOWNLOAD_BYTES).body,
+        size: DOWNLOAD_BYTES.byteLength,
         contentType: 'application/pdf',
       };
     },
     uploadFile: async (args: {
-      file: Blob;
+      file: AttioUploadFile;
       fileName: string;
       objectSlug: string;
       recordId: string;
     }) => {
       if (input.uploadShouldThrow) throw input.uploadShouldThrow;
-      const bytes = await args.file.arrayBuffer();
+      const source = typeof args.file.source === 'function' ? args.file.source() : args.file.source;
+      const chunks: Uint8Array[] = [];
+      if (source instanceof Uint8Array) chunks.push(source);
+      else if (!(source instanceof ReadableStream)) for await (const chunk of source) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      expect(args.file.length).toBe(bytes.byteLength);
       input.uploadCalls?.push({
         fileName: args.fileName,
         objectSlug: args.objectSlug,
         recordId: args.recordId,
-        bytes,
-        blobType: args.file.type,
+        bytes: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        blobType: args.file.contentType,
       });
       return {
         fileId: 'file-uploaded-1',
         name: args.fileName,
-        contentType: args.file.type,
+        contentType: args.file.contentType,
         contentSize: bytes.byteLength,
       };
     },
@@ -310,12 +316,9 @@ describe('AttioAdapter file read (`record-[:files]->.`File`)', () => {
 
     // The owner streams the bytes via the Attio download endpoint, with the
     // same credential the write path uploads with.
-    const resolved = await adapter.resolveFileRef({ ref: fileRef });
-    const chunks: Buffer[] = [];
-    for await (const chunk of resolved.stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    expect(new Uint8Array(Buffer.concat(chunks))).toEqual(DOWNLOAD_BYTES);
+    const resolved = await adapter.download({ ref: fileRef });
+    expect(new Uint8Array(await new Response(resolved.source).arrayBuffer())).toEqual(DOWNLOAD_BYTES);
+    expect(resolved.size).toBe(DOWNLOAD_BYTES.byteLength);
     expect(resolved.contentType).toBe('application/pdf');
     // The download hit Attio by the file id (the write-side credential).
     expect(downloadCalls).toEqual([{ fileId: 'file-pitch-123' }]);
@@ -1256,7 +1259,7 @@ describe('AttioAdapter file-on-write', () => {
     await expect(
       adapter.createRecord({
         recordType: 'Companies',
-        fields: { logo: fileValue({ __brand: 'FileRef', name: 'x.png' }) },
+        fields: { logo: fileValue({ __brand: 'FileRef', name: 'x.png', size: 4 }) },
         mutationContext: writeMutationContext,
       }),
       // The host's refusal surfaces as the write error (the platform's own
@@ -1264,11 +1267,25 @@ describe('AttioAdapter file-on-write', () => {
     ).rejects.toThrow(/no such file: x\.png/);
   });
 
+  it('createRecord: a file with no length is refused before anything is sent, as a write that was not applied', async () => {
+    const uploadCalls: UploadCall[] = [];
+    const createCalls: RecordWriteCall[] = [];
+    const adapter = makeAdapter({ teamId: 'team-fow-8', uploadCalls, createCalls });
+    const error = await adapter
+      .createRecord({ recordType: 'Companies', fields: { logo: fileValue({ __brand: 'FileRef', name: 'x.png' }) }, mutationContext: writeMutationContext })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toHaveProperty('message', expect.stringContaining('file value "x.png" carries no length'));
+    expect(createCalls).toHaveLength(0);
+    expect(uploadCalls).toHaveLength(0);
+  });
+
   it('createRecord: a failed byte retrieval surfaces as a write error', async () => {
     const adapter = makeAdapter({ teamId: 'team-fow-7' });
     const failing = fileValue({
       __brand: 'FileRef',
       name: 'deck.pdf',
+      size: 4,
       source: { store: 'document', objectUri: 'mem://doc/gone' },
     });
     await expect(

@@ -2,6 +2,8 @@ jest.mock('movement-engine/public/log', () => ({
   logger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
+import type { StreamingRequestInit } from 'module-kit/request_body';
+
 import { parseAttributeIdFromError } from '../api_client';
 
 // The two shapes Attio uses to report a rejected field on a 400. The
@@ -194,14 +196,31 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
     );
   }
 
-  // `formData.append('file', blob, name)` mints a `File` under the hood —
-  // this is how each mock attempt learns which candidate name was tried.
-  function uploadedNameFrom(init?: RequestInit): string {
-    const filePart = (init?.body as FormData).get('file');
-    if (!(filePart instanceof File)) {
-      throw new Error('expected uploadFile to send a named File part');
+  /** The client's fetch as a component's is: a body that is a function opens a source, which the mock then reads whole. */
+  async function openingFetch(input: Parameters<typeof fetch>[0], init?: StreamingRequestInit): Promise<Response> {
+    const { body, ...rest } = init ?? {};
+    const opened = typeof body === 'function' ? body() : body;
+    if (opened === undefined || opened === null || typeof opened === 'string' || opened instanceof Uint8Array || !(Symbol.asyncIterator in opened)) {
+      return fetchMock(input, { ...rest, body: opened });
     }
-    return filePart.name;
+    const chunks: Buffer[] = [];
+    for await (const chunk of opened as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+    return fetchMock(input, { ...rest, body: Buffer.concat(chunks) });
+  }
+
+  const upload = {
+    source: async function* () {
+      yield new TextEncoder().encode('bytes');
+    },
+    length: 5,
+    contentType: 'application/pdf',
+  };
+
+  // The multipart part's `filename` tells each mock attempt which candidate name was tried.
+  function uploadedNameFrom(init?: RequestInit): string {
+    const match = /filename="([^"]*)"/.exec(String(init?.body));
+    if (match === null) throw new Error('expected uploadFile to send a named file part');
+    return match[1];
   }
 
   function uploadCalls() {
@@ -215,7 +234,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
   }
 
   it('lists existing files on conflict and uploads under the lowest free suffix', async () => {
-    const client = new AttioAPIClient({ accessToken: 'test-token' });
+    const client = new AttioAPIClient({ accessToken: 'test-token' }, { fetch: openingFetch, retry: { sleep: async () => undefined } });
     fetchMock.mockImplementation(async (url: URL, init?: RequestInit) => {
       if (url.pathname === '/v2/files' && init?.method === 'GET') {
         return listFilesResponse(['report.pdf', 'report (1).pdf', 'report (2).pdf']);
@@ -228,7 +247,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
     });
 
     const result = await client.uploadFile({
-      file: new Blob(['bytes']),
+      file: upload,
       fileName: 'report.pdf',
       objectSlug: 'companies',
       recordId: 'rec-1',
@@ -240,7 +259,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
   });
 
   it('does not retry a non-uniqueness 409 — rethrows immediately', async () => {
-    const client = new AttioAPIClient({ accessToken: 'test-token' });
+    const client = new AttioAPIClient({ accessToken: 'test-token' }, { fetch: openingFetch, retry: { sleep: async () => undefined } });
     fetchMock.mockImplementation(async (url: URL, init?: RequestInit) => {
       if (url.pathname === '/v2/files/upload') {
         return otherConflictResponse();
@@ -250,7 +269,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
 
     await expect(
       client.uploadFile({
-        file: new Blob(['bytes']),
+        file: upload,
         fileName: 'report.pdf',
         objectSlug: 'companies',
         recordId: 'rec-1',
@@ -262,7 +281,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
   });
 
   it('bumps past a computed name that itself races into a conflict', async () => {
-    const client = new AttioAPIClient({ accessToken: 'test-token' });
+    const client = new AttioAPIClient({ accessToken: 'test-token' }, { fetch: openingFetch, retry: { sleep: async () => undefined } });
     fetchMock.mockImplementation(async (url: URL, init?: RequestInit) => {
       if (url.pathname === '/v2/files' && init?.method === 'GET') {
         // Nothing suffixed exists yet, so the computed candidate is `(1)` —
@@ -279,7 +298,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
     });
 
     const result = await client.uploadFile({
-      file: new Blob(['bytes']),
+      file: upload,
       fileName: 'report.pdf',
       objectSlug: 'companies',
       recordId: 'rec-1',
@@ -292,7 +311,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
   });
 
   it('caps at 5 total upload attempts and rethrows the last 409', async () => {
-    const client = new AttioAPIClient({ accessToken: 'test-token' });
+    const client = new AttioAPIClient({ accessToken: 'test-token' }, { fetch: openingFetch, retry: { sleep: async () => undefined } });
     fetchMock.mockImplementation(async (url: URL, init?: RequestInit) => {
       if (url.pathname === '/v2/files' && init?.method === 'GET') {
         return listFilesResponse([]);
@@ -305,7 +324,7 @@ describe('AttioAPIClient.uploadFile — name-uniqueness conflict retry', () => {
 
     await expect(
       client.uploadFile({
-        file: new Blob(['bytes']),
+        file: upload,
         fileName: 'report.pdf',
         objectSlug: 'companies',
         recordId: 'rec-1',

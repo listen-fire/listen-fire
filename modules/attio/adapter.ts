@@ -10,9 +10,8 @@
 import { LRUCache } from 'lru-cache';
 
 import type { EnsureEdgeSubscriptionInput, RemoveEdgeSubscriptionInput } from 'module-kit';
-import type { ModuleFiles } from 'module-kit/define';
-import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
-import { NO_FILE_BYTES_IN_A_COMPONENT, type AttioNodeFileBytes } from './file_bytes';
+import type { ModuleFileStreams } from 'module-kit/define';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import type { ArrivalsCapability, AwaitHead, AwaitKey } from 'engine-contracts';
 import type { AttioRecord } from './api_client';
@@ -64,6 +63,7 @@ import { logger } from 'movement-engine/public/log';
 import {
   attioCredsParser,
   getAttioClient,
+  type AttioUploadFile,
 } from './api_client';
 
 
@@ -3014,6 +3014,8 @@ export class AttioAdapter extends BaseAdapter {
     // the record to already exist. Split them out, create the record from the
     // remaining fields, then upload each file against the new record id.
     const { recordFields, fileRefs } = partitionFileFields(input.fields);
+    // Before anything is sent: a file that cannot be declared would fail after the record was written.
+    for (const ref of fileRefs) fileUploadOf(ref, this.host);
     // Record→record relationships (e.g. Person → Company): wire every edge
     // the record was authored under — one for an ordinary linked write, N
     // for a tuple-path multi-parent create. References living on the CHILD
@@ -3073,10 +3075,9 @@ export class AttioAdapter extends BaseAdapter {
     if (input.fileRefs.length === 0) return;
     const client = await this.getApiClient();
     for (const ref of input.fileRefs) {
-      const blob = await fileRefToBlob(ref, this.host);
+      const upload = fileUploadOf(ref, this.host);
       await client.uploadFile({
-        file: blob.body,
-        fileName: blob.fileName,
+        ...upload,
         objectSlug: input.objectSlug,
         recordId: input.recordId,
       });
@@ -3168,11 +3169,10 @@ export class AttioAdapter extends BaseAdapter {
           `(an attachment's \`File\` read, or FILE(...)) — got ${typeof value}.`,
       );
     }
-    const blob = await fileRefToBlob(value, this.host);
+    const upload = fileUploadOf(value, this.host);
     const client = await this.getApiClient();
     const uploaded = await client.uploadFile({
-      file: blob.body,
-      fileName: blob.fileName,
+      ...upload,
       objectSlug: parent.objectSlug,
       recordId: parent.recordId,
     });
@@ -3454,6 +3454,8 @@ export class AttioAdapter extends BaseAdapter {
     // already exists here, so the upload order relative to the patch doesn't
     // matter; we patch the scalar fields first, then attach the files.
     const { recordFields, fileRefs } = partitionFileFields(input.fields);
+    // Before anything is sent: a file that cannot be declared would fail after the record was written.
+    for (const ref of fileRefs) fileUploadOf(ref, this.host);
     // Wire the parent relationship the same way createRecord does — a matched
     // (vs newly-created) child still needs its edge(s) to the parent(s) set.
     // A linked write carries one parent, a tuple write N; both ride
@@ -3748,34 +3750,16 @@ export class AttioAdapter extends BaseAdapter {
     };
   }
 
-  /** Bytes for a file this instance read, by its Attio file id — the download
-   *  endpoint serves any file id the credential can see. */
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  /** The module's `resolveFileRef` (see `attio_module.ts`): the answer is Attio's download body, which the kit stores through the host, so nothing here holds the file. */
+  async download(input: { ref: FileRef }): Promise<{ source: ReadableStream<Uint8Array>; contentType?: string; size?: number }> {
     const handle = fileHandle(input.ref);
     if (!handle) {
       throw new Error('AttioAdapter.resolveFileRef: FileRef has no source handle to resolve.');
     }
-    return this.streamAttioFileBytes(handle, input.ref.contentType);
-  }
-
-  /**
-   * The byte channel for an Attio file id. `GET /v2/files/{file_id}/download`
-   * 302-redirects to a short-lived signed URL; `client.downloadFile` follows it
-   * and streams the bytes — fetched WITH the same Bearer credential the upload
-   * path uses. A fresh round trip each call (a fresh signed URL).
-   */
-  private async streamAttioFileBytes(
-    handle: string,
-    fallbackContentType?: string,
-  ): Promise<ResolveFileRefResult> {
-    const node = this.host.node;
-    if (node === undefined) throw new Error(`AttioAdapter.resolveFileRef: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
     const client = await this.getApiClient();
-    const { stream, contentType } = await client.downloadFile({ fileId: handle });
-    return {
-      stream: node.handover(stream),
-      contentType: contentType ?? fallbackContentType ?? undefined,
-    };
+    const { body, size, contentType } = await client.downloadFile({ fileId: handle });
+    const type = contentType ?? input.ref.contentType;
+    return { source: body, ...(size === undefined ? {} : { size }), ...(type === undefined || type === null ? {} : { contentType: type }) };
   }
 
   // ── 7. File read / write ────────────────────────────────────────────────
@@ -4616,29 +4600,22 @@ function partitionFileFields(fields: Record<string, unknown>): {
 }
 
 /**
- * The bytes of a `FileRef`, buffered into a Blob ready for
- * `client.uploadFile`: redeemed from the host's files, or — served as a
- * process, where the host holds them — fetched from the URL the file was sent
- * over the wire with. Throws on a missing byte channel or a retrieval failure —
- * a file the author mapped that can't be retrieved is a write failure the
- * engine should surface, not silently drop.
+ * A `FileRef` as `client.uploadFile` takes it: its bytes as a stream the host
+ * opens again for each attempt, and the length the upload declares first (Attio
+ * takes a file as one multipart part, so the form's length is known before a
+ * byte is sent). A file with no length cannot be declared, so it is refused
+ * before anything is sent. A file the host could not read fails the write, as
+ * an unreadable file should, rather than being dropped.
  */
-async function fileRefToBlob(
-  ref: FileRef,
-  host: Pick<AttioHost, 'files' | 'fetch' | 'node'>,
-): Promise<{ body: Blob; fileName: string }> {
-  // Waits for file bodies: the host's file door reads a file whole into memory, and only a Node process can then upload it.
-  if (host.node === undefined) throw new Error(`AttioAdapter.createRecord: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
-  let bytes: Uint8Array;
-  try {
-    bytes = await host.files.read(ref);
-  } catch (error) {
-    if (typeof ref.url !== 'string') throw error;
-    bytes = new Uint8Array(await (await host.fetch(ref.url)).arrayBuffer());
+function fileUploadOf(ref: FileRef, host: Pick<AttioHost, 'files'>): { file: AttioUploadFile; fileName: string } {
+  const { size } = ref;
+  if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+    throw new WriteNotAppliedError(`AttioAdapter.createRecord: file value "${ref.name ?? 'unnamed'}" carries no length, and Attio takes a file in one request that declares its length.`);
   }
-  const contentType = ref.contentType ?? 'application/octet-stream';
-  const fileName = ref.name ?? 'attachment';
-  return { body: host.node.blobOf(bytes, contentType), fileName };
+  return {
+    file: { source: () => host.files.read(ref), length: size, contentType: ref.contentType ?? 'application/octet-stream' },
+    fileName: ref.name ?? 'attachment',
+  };
 }
 
 /** What the adapter is built over: the client for the install's credential,
@@ -4648,10 +4625,8 @@ export interface AttioHost {
   tenant: string;
   /** The client for the install's credential, asked for on first use. */
   client(): Promise<AttioApiClient>;
-  files: ModuleFiles;
-  fetch: typeof fetch;
-  /** What only a Node process can do with file bytes; absent in a component. */
-  node?: AttioNodeFileBytes;
+  /** The bytes of a file a write carries, opened as a stream. */
+  files: Pick<ModuleFileStreams, 'read'>;
 }
 
 /** The rest of a write call after its first request was applied. A failure
