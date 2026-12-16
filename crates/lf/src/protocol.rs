@@ -602,6 +602,23 @@ mod tests {
         }
     }
 
+    /// An upload the host cut at the call's total reaches the caller as the same fault: a write may have
+    /// applied (part of the body reached the vendor), any other method fails plainly, and the text names the host.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn an_upload_cut_by_the_limit_fails_a_write_as_may_have_applied_and_names_the_host() {
+        use module_component::{ComponentError, CutKind, CutShort};
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let cut = || ComponentError::ReadCutShort(CutShort { file: "api.airtable.com".into(), reason: "this call moved 1073741824 bytes of files, the most one call may".into(), kind: CutKind::UploadLimit });
+        let text = "the body of a request to api.airtable.com was cut short while \"airtable\" sent it: this call moved 1073741824 bytes of files, the most one call may";
+        for (method, code) in [("createRecord", "write_may_have_applied"), ("records.list", "adapter_error")] {
+            match component_fault(&airtable, method, cut()) {
+                RpcError::Protocol { code: failed, message, .. } => assert_eq!((failed.as_str(), message.as_str()), (code, text), "{method}"),
+                other => panic!("{method}: {other:?}"),
+            }
+        }
+    }
+
     /// A call that failed on its own after a read of it was cut short: a write's plain failure is "may have
     /// applied" with the module's text kept, its typed outcomes stand, and any other method keeps its failure.
     #[cfg(feature = "wasm")]

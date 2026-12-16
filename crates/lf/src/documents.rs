@@ -556,8 +556,8 @@ impl Documents {
         }))
     }
 
-    /// The stored copy `find_from` found, opened. A copy whose file is gone leaves a stale row: the
-    /// row is forgotten and the answer is None, so the caller asks as if no copy were recorded.
+    /// The stored copy `find_from` found, opened. A copy whose file is confirmed gone (the open answers not found) leaves a
+    /// stale row: the row is forgotten and the answer is None, so the caller asks as if no copy were recorded. Any other fault keeps the row.
     pub fn open_found_copy(&self, tenant: &str, object_uri: &str) -> Result<Option<FileChunks>, StoreError> {
         match self.open_stream(tenant, object_uri) {
             Err(StoreError::Missing(_)) => {
@@ -601,10 +601,19 @@ impl Documents {
         }
         let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(not_stored)?;
         let path = self.root.join(key);
-        if !path.is_file() {
-            return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", self.root.display())));
+        // Only an open that answers "not found" says the file is gone: a folder where the file should be, or a
+        // fault in reaching it, leaves the row for the operator and fails the read by what it was.
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", self.root.display())));
+            }
+            Err(e) => return Err(StoreError::Failed(format!("{}: {e} ({:?})", path.display(), e.kind()))),
+        };
+        if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+            return Err(StoreError::Failed(format!("{} is not a file", path.display())));
         }
-        std::fs::File::open(&path).map(FileChunks::Folder).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))
+        Ok(FileChunks::Folder(file))
     }
 
     /// Expose files from the listener on `port` (`listen-fire serve`'s), which answers
@@ -1247,6 +1256,29 @@ mod tests {
         std::fs::remove_file(dir.join("files").join(key_of(&uri).unwrap())).unwrap();
         assert!(matches!(documents.open_found_copy("local", &uri), Ok(None)));
         assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), None, "the stale row is forgotten");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_found_copy_that_cannot_be_opened_for_another_reason_keeps_its_row_and_fails_the_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let vendor = VendorHandle { owner: "@acme/chat".into(), credential: None, handle: "h-1".into() };
+        let stored = run(documents.put_stream(PutStream { tenant: "local", name: "a.txt", content_type: "text/plain", size: Some(3), run: Some("run-1"), chunks: Generated::of(3).0 })).unwrap();
+        let uri = uri_of(&stored);
+        documents.note_from("local", &uri, &vendor).unwrap();
+        let path = dir.join("files").join(key_of(&uri).unwrap());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = documents.open_found_copy("local", &uri);
+        assert!(matches!(&refused, Err(StoreError::Failed(why)) if why.contains("PermissionDenied")), "{:?}", refused.err());
+        assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), Some(uri.clone()), "the row stays");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let in_its_place = documents.open_found_copy("local", &uri);
+        assert!(matches!(&in_its_place, Err(StoreError::Failed(why)) if why.ends_with("is not a file")), "{:?}", in_its_place.err());
+        assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), Some(uri), "the row stays");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
