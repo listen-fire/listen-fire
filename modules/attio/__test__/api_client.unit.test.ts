@@ -98,7 +98,8 @@ describe('omitNullish', () => {
   });
 });
 
-import { AttioAPIClient, suffixFileName } from '../api_client';
+import { suffixFileName } from '../api_client';
+import { AttioAPIClient } from '../index';
 
 // `report.pdf` → `report (1).pdf`, matching the OS/browser-download
 // convention — inserted before the FINAL extension, and appended outright

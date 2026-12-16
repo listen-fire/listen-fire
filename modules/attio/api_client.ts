@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import { backOff } from 'exponential-backoff';
 
 import { logger } from 'movement-engine/public/log';
-import { Queue } from 'movement-engine/public/adapter-support';
+import { Queue } from 'movement-engine/public/queue';
 import {
   AttioAttribute,
   attioAttributeTypeValidator,
@@ -10,7 +9,9 @@ import {
   KNOWN_ATTIO_ATTRIBUTE_TYPES,
 } from './attributes';
 import { reportAttioFieldRejected } from './field_rejections';
-import { RetriesExhaustedError, WriteMayHaveAppliedError, WriteNotAppliedError, declaredRequests, retryingFetch, type RetryFetchOptions } from 'module-kit';
+import { RetriesExhaustedError, declaredRequests, isRead, retryingFetch, type DeclaredRequests, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+import { NO_FILE_BYTES_IN_A_COMPONENT, type AttioPrepareUpload, type AttioUploadSource } from './file_bytes';
 
 import packageJson from './package.json';
 
@@ -198,6 +199,39 @@ async function parseJsonResponse(response: Response, serviceName: string): Promi
   } catch {
     logger.error(`${serviceName} returned non-JSON response`, { status: response.status, body: text });
     throw new Error(`${serviceName} returned non-JSON response (${response.status}): ${text.slice(0, 200)}`);
+  }
+}
+
+/** Attio refused a write with a 4xx: it did not act, so running it again is safe. The retry below tells it from the kit's own
+ *  `WriteNotAppliedError`, which stops a write that was never sent, because only Attio's refusal can be mended and sent again. */
+export class AttioWriteRefusedError extends WriteNotAppliedError {
+  constructor(message: string, options: { status: number }) {
+    super(message, options);
+    this.name = 'AttioWriteRefusedError';
+  }
+}
+
+/** What an answer of 400 or more becomes. A read keeps the plain error. A write Attio refused with a 4xx did not apply; a 408 or
+ *  a server error says nothing about whether it did. */
+function failedAnswer(message: string, options: { status: number; write: boolean }): Error {
+  const { status, write } = options;
+  if (!write) return new Error(message);
+  return status === 408 || status >= 500 ? new WriteMayHaveAppliedError(message, { status }) : new AttioWriteRefusedError(message, { status });
+}
+
+/** Runs `request` up to `attempts` times, waiting `startingDelayMs` times `timeMultiple` to the power of the tries so far between them, for as long as `retry` says to. */
+async function withBackoff<T>(
+  request: () => Promise<T>,
+  options: { attempts: number; startingDelayMs: number; timeMultiple: number; retry: (error: unknown, attempt: number) => Promise<boolean> },
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request();
+    } catch (error) {
+      if (!(await options.retry(error, attempt)) || attempt >= options.attempts) throw error;
+      const wait = options.startingDelayMs * options.timeMultiple ** (attempt - 1);
+      await new Promise<void>((done) => setTimeout(done, wait));
+    }
   }
 }
 
@@ -518,6 +552,14 @@ export function suffixFileName(originalName: string, n: number): string {
 // computed name first) — not a long blind search.
 const MAX_UPLOAD_ATTEMPTS = 5;
 
+export interface AttioClientOptions {
+  retry?: RetryFetchOptions;
+  /** What every request goes through; the global `fetch` when absent. */
+  fetch?: typeof fetch;
+  /** Turns a file into the form an upload sends. Only a Node process has one. */
+  prepareUpload?: AttioPrepareUpload;
+}
+
 class AttioAPIClient implements AttioConfigurer {
   private accessToken: string;
   private baseUrl: string;
@@ -529,12 +571,19 @@ class AttioAPIClient implements AttioConfigurer {
   private workspaceSlugCache: string | null = null;
 
   // Transient failures (429, 5xx, network) are retried here, so a 429 waits as
-  // long as Attio's Retry-After asked and no longer. The backOff below only
-  // re-sends a body Attio rejected as invalid.
+  // long as Attio's Retry-After asked and no longer. A read is sent again, a
+  // write only when Attio refused it or it never arrived. `withBackoff` below
+  // only re-sends a body Attio rejected as invalid, and a read that failed.
   private readonly transportFetch: typeof fetch;
 
-  constructor(creds: z.infer<typeof attioCredsParser>, options: { retry?: RetryFetchOptions } = {}) {
-    this.transportFetch = retryingFetch((input, init) => fetch(input, init), { declared: declaredRequests(packageJson), ...options.retry });
+  private readonly declared: DeclaredRequests;
+
+  private readonly prepareUpload: AttioPrepareUpload | undefined;
+
+  constructor(creds: z.infer<typeof attioCredsParser>, options: AttioClientOptions = {}) {
+    this.declared = options.retry?.declared ?? declaredRequests(packageJson);
+    this.transportFetch = retryingFetch(options.fetch ?? ((input, init) => fetch(input, init)), { ...options.retry, declared: this.declared });
+    this.prepareUpload = options.prepareUpload;
     this.accessToken = creds.accessToken;
     this.baseUrl = creds.baseUrl ?? 'https://api.attio.com';
   }
@@ -592,9 +641,10 @@ class AttioAPIClient implements AttioConfigurer {
     logger.info(url.toString());
 
     let currentBody = body;
+    const write = !isRead(method, url.toString(), this.declared);
 
     return this.rateLimitQueue.enqueue(async () => {
-      return backOff(
+      return withBackoff(
         async (): Promise<T> => {
           const response = await this.transportFetch(url, {
             method,
@@ -619,15 +669,21 @@ class AttioAPIClient implements AttioConfigurer {
               responseBody: text,
               requestBody: currentBody,
             });
-            throw new Error(`Attio Error: ${response.status} (${response.statusText}): ${text}`);
+            throw failedAnswer(`Attio Error: ${response.status} (${response.statusText}): ${text}`, { status: response.status, write });
           }
 
           if (responseValidator) {
-            const json = await parseJsonResponse(response, 'Attio');
             try {
-              return responseValidator.parse(json);
+              const json = await parseJsonResponse(response, 'Attio');
+              try {
+                return responseValidator.parse(json);
+              } catch (e) {
+                logger.error(json);
+                throw e;
+              }
             } catch (e) {
-              logger.error(json);
+              // Attio took the write and its answer cannot be read, so sending it again could apply it twice.
+              if (write) throw new WriteMayHaveAppliedError(`${method} ${route}: the answer could not be read (${e instanceof Error ? e.message : String(e)}); the write may have been applied`, { cause: e });
               throw e;
             }
           }
@@ -635,12 +691,11 @@ class AttioAPIClient implements AttioConfigurer {
           return null as T;
         },
         {
-          jitter: 'none',
-          numOfAttempts: RETRY_LIMIT,
-          startingDelay: INITIAL_DELAY,
-          timeMultiple: TIME_MULTIPLE, // 0s, 1s, 4s, 16s, 64s
+          attempts: RETRY_LIMIT,
+          startingDelayMs: INITIAL_DELAY,
+          timeMultiple: TIME_MULTIPLE, // 1s, 5s, 25s, 125s between the five tries
           retry: async (e, attempt) => {
-            if (e instanceof RetriesExhaustedError || e instanceof WriteNotAppliedError || e instanceof WriteMayHaveAppliedError) {
+            if (e instanceof RetriesExhaustedError || e instanceof WriteMayHaveAppliedError || (e instanceof WriteNotAppliedError && !(e instanceof AttioWriteRefusedError))) {
               // The transport already retried and waited as Attio asked, or
               // stopped a write it could not safely send again.
               return false;
@@ -661,6 +716,10 @@ class AttioAPIClient implements AttioConfigurer {
                 return false;
               }
             }
+
+            // A write Attio answered, and no handler above could mend, is never
+            // sent again: only a refused body is, with its field removed.
+            if (write) return false;
 
             // A 4xx is a DETERMINISTIC client
             // error — the identical request will fail identically, so retrying
@@ -1753,34 +1812,20 @@ class AttioAPIClient implements AttioConfigurer {
     objectSlug,
     recordId,
   }: {
-    file: ReadableStream | NodeJS.ReadableStream | Blob;
+    file: AttioUploadSource;
     fileName: string;
     objectSlug: string;
     recordId: string;
   }) {
-    let blob: Blob;
-    if (file instanceof Blob) {
-      blob = file;
-    } else {
-      // Convert Node.js readable stream to a Blob once, up front — a stream
-      // can only be read once, so the name-conflict retry below must reuse
-      // this rather than re-consuming the source.
-      const chunks: Uint8Array[] = [];
-      for await (const chunk of file as AsyncIterable<Uint8Array>) {
-        chunks.push(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk as ArrayBuffer));
-      }
-      blob = new Blob(chunks);
-    }
+    if (this.prepareUpload === undefined) throw new Error(`AttioAPIClient.uploadFile: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
+    // The file is read once, up front: a name conflict sends it again under another name.
+    const formFor = await this.prepareUpload(file);
 
     const upload = (name: string) => {
-      const formData = new FormData();
-      formData.append('file', blob, name);
-      formData.append('object', objectSlug);
-      formData.append('record_id', recordId);
       return this.fetch({
         route: '/v2/files/upload',
         method: 'POST',
-        formData,
+        formData: formFor({ fileName: name, objectSlug, recordId }),
         responseValidator: z.object({
           data: z.object({
             id: z.object({
@@ -1849,7 +1894,7 @@ class AttioAPIClient implements AttioConfigurer {
   }: {
     fileId: string;
   }): Promise<{ stream: ReadableStream<Uint8Array>; contentType: string | null }> {
-    const response = await fetch(new URL(`${this.baseUrl}/v2/files/${fileId}/download`), {
+    const response = await this.transportFetch(new URL(`${this.baseUrl}/v2/files/${fileId}/download`), {
       method: 'GET',
       headers: { Authorization: 'Bearer ' + this.accessToken },
     });
@@ -1950,15 +1995,16 @@ class AttioAPIClient implements AttioConfigurer {
   }
 }
 
-const clientsByAccessToken: Record<string, AttioAPIClient> = {};
+const clientsByAccessToken: Record<string, { client: AttioAPIClient; options: AttioClientOptions }> = {};
 
-const getAttioClient = (accessToken: string, baseUrl?: string): AttioAPIClient => {
+/** One client per token (and base URL), so the attributes it caches are shared; a caller that gives another fetch or upload gets a client of its own. */
+const getAttioClient = (accessToken: string, baseUrl?: string, options: AttioClientOptions = {}): AttioAPIClient => {
   const cacheKey = baseUrl ? `${accessToken}:${baseUrl}` : accessToken;
-  if (!clientsByAccessToken[cacheKey]) {
-    clientsByAccessToken[cacheKey] = new AttioAPIClient({ accessToken, baseUrl });
-  }
-
-  return clientsByAccessToken[cacheKey];
+  const held = clientsByAccessToken[cacheKey];
+  if (held !== undefined && held.options.fetch === options.fetch && held.options.prepareUpload === options.prepareUpload) return held.client;
+  const client = new AttioAPIClient({ accessToken, baseUrl }, options);
+  clientsByAccessToken[cacheKey] = { client, options };
+  return client;
 };
 export {
   AttioAPIClient,

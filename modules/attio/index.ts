@@ -1,87 +1,53 @@
-// `@lf/attio`: Attio as a module. The host hands it the install's OAuth
-// credential (the protocol's access token, optionally a base URL), a fetch and
-// its files. A connection holds one of two credentials: an OAuth sign-in
-// (`attio`) or a static access token the user created in Attio
-// (`attio_token`); both reach the client as the same bearer token; the module builds one client per token, so a workspace's cached
-// attributes are shared by every install on that token. Attio's tokens do not
-// expire. `ctx.config.baseUrlOverride` (the dev loop's fake) wins over the
-// credential's own base URL. Deliveries are signed with the secret Attio
-// issued for the webhook; the host refuses one with no secret or a bad
-// signature, and hands the rest to `preprocessInbound`, whose arrivals land
-// on each changed record's `Changes`.
+// `@lf/attio` on a Node host: the module of `attio_module.ts` with the
+// Node-only pieces it needs for file bytes (`node_stream.ts`).
 
-import { defineModule, type ModuleContext } from 'module-kit';
+import type { ModuleContext } from 'module-kit/define';
 
-import { AttioAdapter } from './adapter';
-import { getAttioClient, type AttioAPIClient } from './api_client';
-import { ATTIO_MANIFEST } from './manifest';
-import { attioOAuth2 } from './oauth';
+import { AttioAdapter as ComponentSafeAdapter, type AttioHost } from './adapter';
+import { AttioAPIClient as ComponentSafeClient, getAttioClient as componentSafeClient, type AttioClientOptions } from './api_client';
+import { attioClientFrom as componentSafeClientFrom, defineAttioModule } from './attio_module';
+import { nodeFileBytes } from './node_stream';
 
-/** The client the context's credential reaches Attio with. */
-export function attioClientFrom(ctx: ModuleContext): () => Promise<AttioAPIClient> {
-  return async () => {
-    const fields = await ctx.credential.fields();
-    const token = fields.access_token ?? fields.accessToken;
-    if (token === undefined || token === '') {
-      throw new Error('Attio: the connected credential holds no access token. Connect Attio again.');
-    }
-    const baseUrl = ctx.config.baseUrlOverride ?? fields.baseUrl;
-    return getAttioClient(token, baseUrl === '' ? undefined : baseUrl);
-  };
+// The names below shadow the ones `export *` brings from the files a component
+// also loads. A caller that builds them as it did before file bytes moved out of
+// the client and the adapter gets the Node file bytes it always got; only the
+// component's own entry (`component.ts`) builds the others.
+
+/** The client; an upload is built as a Node form unless the caller passes its own. */
+export class AttioAPIClient extends ComponentSafeClient {
+  constructor(creds: ConstructorParameters<typeof ComponentSafeClient>[0], options: AttioClientOptions = {}) {
+    super(creds, { ...options, prepareUpload: options.prepareUpload ?? nodeFileBytes.prepareUpload });
+  }
 }
 
-export const attioModule = defineModule({
-  kind: 'adapter',
-  name: '@lf/attio',
-  manifest: ATTIO_MANIFEST,
-  credentials: [
-    {
-      name: 'attio',
-      kind: 'oauth2',
-      oauth2: attioOAuth2,
-      fields: [
-        { name: 'baseUrl', label: 'Base URL', secret: false, optional: true },
-        // The id of the API token Attio assigns to the access token, captured
-        // at connect; a delivery caused by our own write carries it as actor.
-        { name: 'apiTokenId', label: 'API token id', secret: false, optional: true },
-      ],
-    },
-    // An access token made in Attio (Workspace settings, Developers), entered
-    // once and never refreshed. The field names are the contract with the
-    // platform's connect page.
-    {
-      name: 'attio_token',
-      kind: 'static',
-      fields: [
-        { name: 'accessToken', label: 'Access token' },
-        { name: 'baseUrl', label: 'Base URL', secret: false, optional: true },
-      ],
-    },
-  ],
-  // Today's provider key and header chain, so every registered webhook URL and
-  // every valid signature keeps working.
-  inbound: {
-    providerKey: 'attio',
-    scheme: 'attio',
-    signatureHeaders: ['attio-signature', 'x-attio-signature', 'x-airtable-content-mac', 'x-webhook-signature'],
-    // Attio issues each webhook's secret when it is registered.
-    secretIssuedBy: 'provider',
-  },
-  // Adapter protocol 2.6: a record's change arrives carrying the record
-  // (`parents`), `about` it and `occurredAt`, and its webhook is registered
-  // for an edge (`ensureEventSubscription({ edge })`).
-  protocolMinor: 6,
-  create: (ctx) =>
-    new AttioAdapter({ tenant: ctx.config.tenant, client: attioClientFrom(ctx), files: ctx.files, fetch: ctx.fetch }),
-});
+/** The client for a token; an upload is built as a Node form unless the caller passes its own. */
+export function getAttioClient(accessToken: string, baseUrl?: string, options: AttioClientOptions = {}): AttioAPIClient {
+  return componentSafeClient(accessToken, baseUrl, { ...options, prepareUpload: options.prepareUpload ?? nodeFileBytes.prepareUpload });
+}
+
+/** The adapter; a download is handed to the engine as a Node stream unless the caller passes its own handover. */
+export class AttioAdapter extends ComponentSafeAdapter {
+  constructor(host: AttioHost) {
+    super({ ...host, node: host.node ?? nodeFileBytes });
+  }
+}
+
+/** The client the context's credential reaches Attio with, with the Node file bytes. */
+export function attioClientFrom(ctx: ModuleContext, node = nodeFileBytes): () => Promise<AttioAPIClient> {
+  return componentSafeClientFrom(ctx, node);
+}
+
+export const attioModule = defineAttioModule(nodeFileBytes);
 
 export default attioModule;
 
+export { defineAttioModule } from './attio_module';
 export * from './adapter';
 export * from './api_client';
 export * from './attributes';
 export * from './changes';
 export * from './field_rejections';
+export type { AttioNodeFileBytes, AttioPrepareUpload, AttioUploadSource } from './file_bytes';
 export * from './manifest';
 export * from './oauth';
 export * from './types';

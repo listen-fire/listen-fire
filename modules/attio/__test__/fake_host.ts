@@ -4,6 +4,7 @@
 import type { FileRef } from 'movement-engine/public/adapter';
 
 import type { AttioHost } from '../adapter';
+import { nodeFileBytes } from '../node_stream';
 
 const heldFiles = new Map<string, Uint8Array>();
 
@@ -30,6 +31,7 @@ export function testHost(tenant: string): AttioHost {
     },
     files: testFiles,
     fetch,
+    node: nodeFileBytes,
   };
 }
 

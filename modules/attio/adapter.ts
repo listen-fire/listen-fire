@@ -7,12 +7,12 @@
 // getRelated are deferred — declared in their absence so the engine fails
 // loudly when something not-yet-built is invoked.
 
-import { Readable } from 'node:stream';
-
 import { LRUCache } from 'lru-cache';
 
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
-import { WriteMayHaveAppliedError, type EnsureEdgeSubscriptionInput, type ModuleFiles, type RemoveEdgeSubscriptionInput } from 'module-kit';
+import type { EnsureEdgeSubscriptionInput, RemoveEdgeSubscriptionInput } from 'module-kit';
+import type { ModuleFiles } from 'module-kit/define';
+import { WriteMayHaveAppliedError } from 'module-kit/write_outcome';
+import { NO_FILE_BYTES_IN_A_COMPONENT, type AttioNodeFileBytes } from './file_bytes';
 
 import type { ArrivalsCapability, AwaitHead, AwaitKey } from 'engine-contracts';
 import type { AttioRecord } from './api_client';
@@ -69,9 +69,9 @@ import {
 
 
 
-import { fileHandle, isFileValue, iterateRelatedPages, ownedFileSource, writeParentLinks, type ParentAssociation } from 'movement-engine/public/adapter';
+import { fileHandle, isFileValue, iterateRelatedPages, ownedFileSource, writeParentLinks, type ParentAssociation } from 'engine-contracts/adapter';
 import { BaseAdapter } from 'module-kit/adapter/base';
-import { stubTargetOf, type EdgesFromResult } from 'movement-engine/public/adapter';
+import { stubTargetOf, type EdgesFromResult } from 'engine-contracts/adapter';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { UPDATE_NOT_FOUND, isHttp404 } from 'module-kit/adapter/not_found';
 import { naturalName } from 'module-kit/adapter/name_resolution';
@@ -3768,10 +3768,12 @@ export class AttioAdapter extends BaseAdapter {
     handle: string,
     fallbackContentType?: string,
   ): Promise<ResolveFileRefResult> {
+    const node = this.host.node;
+    if (node === undefined) throw new Error(`AttioAdapter.resolveFileRef: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
     const client = await this.getApiClient();
     const { stream, contentType } = await client.downloadFile({ fileId: handle });
     return {
-      stream: Readable.fromWeb(stream as unknown as WebReadableStream<Uint8Array>),
+      stream: node.handover(stream),
       contentType: contentType ?? fallbackContentType ?? undefined,
     };
   }
@@ -4623,8 +4625,10 @@ function partitionFileFields(fields: Record<string, unknown>): {
  */
 async function fileRefToBlob(
   ref: FileRef,
-  host: Pick<AttioHost, 'files' | 'fetch'>,
+  host: Pick<AttioHost, 'files' | 'fetch' | 'node'>,
 ): Promise<{ body: Blob; fileName: string }> {
+  // Waits for file bodies: the host's file door reads a file whole into memory, and only a Node process can then upload it.
+  if (host.node === undefined) throw new Error(`AttioAdapter.createRecord: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
   let bytes: Uint8Array;
   try {
     bytes = await host.files.read(ref);
@@ -4634,15 +4638,7 @@ async function fileRefToBlob(
   }
   const contentType = ref.contentType ?? 'application/octet-stream';
   const fileName = ref.name ?? 'attachment';
-  return { body: new Blob([bytes], { type: contentType }), fileName };
-}
-
-async function streamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
+  return { body: host.node.blobOf(bytes, contentType), fileName };
 }
 
 /** What the adapter is built over: the client for the install's credential,
@@ -4654,6 +4650,8 @@ export interface AttioHost {
   client(): Promise<AttioApiClient>;
   files: ModuleFiles;
   fetch: typeof fetch;
+  /** What only a Node process can do with file bytes; absent in a component. */
+  node?: AttioNodeFileBytes;
 }
 
 /** The rest of a write call after its first request was applied. A failure
