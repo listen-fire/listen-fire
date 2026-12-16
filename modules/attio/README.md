@@ -31,6 +31,34 @@ listen-fire credential add --module attio henry_attio --credential attio
 Either way the movement says ``connect `@lf/attio` using henry_attio``; Attio receives the
 same bearer header from both.
 
+## Files
+
+The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a
+file's bytes as a stream.
+
+- **Read a file.** A record's `Files` hold the files attached to it. A program reads one's text with `File.read(file)`,
+  or passes the file to another system. Attio answers the download with a redirect to a link on another host. The module
+  asks that link for the file in a second request that does not carry your token, and listen-fire stores the answer as it
+  arrives, in pieces. The link's host has to be one the module may reach.
+- **Attach a file to a record.** Give a write along `Files` a `File` that holds a file, from Attio or from anywhere
+  else, and the module sends it as one multipart part that states its length.
+
+```
+write company-[:Files]-> { File: source.File }
+```
+
+- **A name that is taken.** Attio keeps one file name per record. When the name is taken the module lists the record's
+  files and sends the whole file again under the lowest free `name (1).ext`.
+- **A file with no length** is refused before anything is written.
+- **A download that is cut short** fails the step, and no file is stored. The text names the file and says how many
+  bytes arrived of how many the link declared.
+- **A file is at most 100 MiB**, which is listen-fire's limit for one file.
+- **Served as a Node process** the module cannot read or create a file from a file argument in this release: the first
+  call that needs them fails with `files are served to a module built as a component in this release`.
+
+`pnpm build:component` makes `dist/attio.wasm`. `listen-fire modules test modules/attio` runs the programs in
+`kit-writes/` against the fake Attio, among them one that reads a file and one that attaches a file to a record.
+
 ## Listening
 
 A record's changes arrive on its `Changes`, one record type per object (a deal's
