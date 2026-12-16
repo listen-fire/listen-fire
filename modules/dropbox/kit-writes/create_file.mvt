@@ -1,0 +1,7 @@
+dbx = connect `@lf/dropbox` using kit_test
+
+function create_file(run: <manual-[:Invocations]->>) {
+  write dbx-[:Files]-> { Name: "written-by-the-kit.txt", File: File.from("Written by the kit", "text") }
+}
+
+listen to manual-[:Invocations]-> fire create_file

@@ -39,13 +39,13 @@ export class DropboxApiError extends Error {
   }
 }
 
-/** What a failed answer becomes. A 401 asks the host to refresh the credential and call again, which is safe
- *  for a write too: Dropbox did nothing. Any other 4xx but 408 on a write means it did nothing as well. */
+/** What a failed answer becomes. A 401 becomes `CredentialRefusedError`: the host refreshes the credential and calls again, and a write is called again as well because Dropbox answered before it did anything. A 408 on a write means the request timed out after Dropbox may have acted, so it becomes `WriteMayHaveAppliedError`, as a lost answer does. Any other 4xx on a write is `WriteNotAppliedError`, since Dropbox refused it. */
 function failedAnswer(message: string, options: { status: number; write: boolean }): Error {
   const { status, write } = options;
   if (status === 401) return new CredentialRefusedError(`${message}. Dropbox refused the access token: reconnect the @lf/dropbox credential.`);
   if (!write) return new DropboxApiError(message, status);
-  return status >= 400 && status < 500 && status !== 408 ? new WriteNotAppliedError(message, { status }) : new Error(message);
+  if (status === 408) return new WriteMayHaveAppliedError(message, { status });
+  return status >= 400 && status < 500 ? new WriteNotAppliedError(message, { status }) : new Error(message);
 }
 
 export class DropboxClient {

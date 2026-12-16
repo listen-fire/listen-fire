@@ -40,10 +40,31 @@ listen to manual-[:Invocations]-> fire make
 `,
 };
 
+interface Entry {
+  path: string;
+  content: string | null;
+  isFolder: boolean;
+}
+
 interface Fake {
   url: string;
-  state(): Promise<{ path: string; content: string | null; isFolder: boolean }[]>;
+  state(): Promise<Entry[]>;
   stop(): Promise<void>;
+}
+
+function isObject(value: unknown): value is object {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function entriesOf(value: unknown): Entry[] {
+  if (!Array.isArray(value)) throw new Error(`the fake's state is not a list: ${JSON.stringify(value)}`);
+  return value.map((entry: unknown): Entry => {
+    const path = isObject(entry) ? Reflect.get(entry, 'path') : undefined;
+    const content = isObject(entry) ? Reflect.get(entry, 'content') : undefined;
+    const isFolder = isObject(entry) ? Reflect.get(entry, 'isFolder') : undefined;
+    if (typeof path !== 'string' || (typeof content !== 'string' && content !== null) || typeof isFolder !== 'boolean') throw new Error(`not an entry of the fake: ${JSON.stringify(entry)}`);
+    return { path, content, isFolder };
+  });
 }
 
 async function fakeChannels(): Promise<Fake> {
@@ -63,7 +84,7 @@ async function fakeChannels(): Promise<Fake> {
   });
   return {
     url,
-    state: async () => (await (await fetch(`${url}/admin/dropbox/entry/state`)).json()) as { path: string; content: string | null; isFolder: boolean }[],
+    state: async () => entriesOf(await (await fetch(`${url}/admin/dropbox/entry/state`)).json()),
     stop: async () => (child.kill('SIGTERM'), exited),
   };
 }
@@ -83,13 +104,36 @@ interface Shown {
   run?: { status?: string; returned?: { value?: unknown }; writeRecords?: { action?: string; recordType?: string; committed?: boolean }[] };
 }
 
+function shownOf(value: unknown): Shown {
+  const run = isObject(value) ? Reflect.get(value, 'run') : undefined;
+  if (run === undefined) return {};
+  if (!isObject(run)) throw new Error(`run is not an object: ${JSON.stringify(run)}`);
+  const status = Reflect.get(run, 'status');
+  const returned = Reflect.get(run, 'returned');
+  const records = Reflect.get(run, 'writeRecords');
+  if (status !== undefined && typeof status !== 'string') throw new Error(`run.status is not text: ${JSON.stringify(status)}`);
+  if (records !== undefined && !Array.isArray(records)) throw new Error(`run.writeRecords is not a list: ${JSON.stringify(records)}`);
+  return {
+    run: {
+      ...(status === undefined ? {} : { status }),
+      ...(isObject(returned) ? { returned: { value: Reflect.get(returned, 'value') } } : {}),
+      ...(records === undefined ? {} : { writeRecords: records.map((record: unknown) => ({ action: textOf(record, 'action'), recordType: textOf(record, 'recordType'), committed: Reflect.get(isObject(record) ? record : {}, 'committed') === true })) }),
+    },
+  };
+}
+
+function textOf(value: unknown, key: string): string | undefined {
+  const member = isObject(value) ? Reflect.get(value, key) : undefined;
+  return typeof member === 'string' ? member : undefined;
+}
+
 /** The run a movement's latest run is, as `listen-fire runs show --json` gives it. */
 async function shown(dir: string, movement: string): Promise<{ record: Shown; out: string }> {
   const runs = await ok('runs', lf(dir, ['runs']));
   const id = runs.trim().split('\n').find((line) => line.includes(`${movement}:${movement}`))?.split(' ')[0];
   assert.ok(id !== undefined, `no run of ${movement}:\n${runs}`);
   const out = await ok('runs show', lf(dir, ['runs', 'show', id, '--json']));
-  return { record: JSON.parse(out) as Shown, out };
+  return { record: shownOf(JSON.parse(out)), out };
 }
 
 test('Dropbox served as a Node process: a walk, a folder and an inline file made, and the walk again', { timeout: 5 * 60_000 }, async () => {

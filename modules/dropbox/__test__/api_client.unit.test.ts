@@ -38,6 +38,11 @@ async function settled<T>(call: Promise<T>): Promise<T | unknown> {
   return outcome;
 }
 
+function messageOf(outcome: unknown): string {
+  if (!(outcome instanceof Error)) throw new Error(`expected an error, got ${String(outcome)}`);
+  return outcome.message;
+}
+
 describe('a read is sent again', () => {
   it('after a 429 that names a Retry-After', async () => {
     jest.useFakeTimers();
@@ -74,8 +79,9 @@ describe('a read is sent again', () => {
   it('a download, which Dropbox takes as a POST, is a read too', async () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([() => new Response('oops', { status: 502 }), () => new Response('file bytes')]);
-    const body = (await settled(clientOver(fetchImpl).download('/Deals/a.txt'))) as ReadableStream<Uint8Array>;
-    expect(await new Response(body).text()).toBe('file bytes');
+    const body = await settled(clientOver(fetchImpl).download('/Deals/a.txt'));
+    expect(body).toBeInstanceOf(ReadableStream);
+    expect(await new Response(body instanceof ReadableStream ? body : null).text()).toBe('file bytes');
     expect(urls).toHaveLength(2);
   });
 
@@ -83,7 +89,7 @@ describe('a read is sent again', () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([() => new Response('down', { status: 500 })]);
     const outcome = await settled(clientOver(fetchImpl).listFolder(''));
-    expect((outcome as Error).message).toMatch(/^Dropbox rpc\(files\/list_folder\) failed — HTTP 500 after 4 attempts/);
+    expect(messageOf(outcome)).toMatch(/^Dropbox rpc\(files\/list_folder\) failed — HTTP 500 after 4 attempts/);
     expect(urls).toHaveLength(4);
   });
 });
@@ -95,7 +101,7 @@ describe('a write is never sent again once it may have been applied', () => {
     const outcome = await settled(clientOver(fetchImpl).uploadBytes({ name: 'a.txt', parentPath: '/Deals', bytes: new TextEncoder().encode('hi') }));
     expect(urls).toHaveLength(1);
     expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
-    expect((outcome as Error).message).toMatch(/^Dropbox upload failed — POST \/2\/files\/upload: network error/);
+    expect(messageOf(outcome)).toMatch(/^Dropbox upload failed — POST \/2\/files\/upload: network error/);
   });
 
   it('a create folder answered 500 is sent once, and says it may have been applied', async () => {
@@ -104,7 +110,24 @@ describe('a write is never sent again once it may have been applied', () => {
     const outcome = await settled(clientOver(fetchImpl).createFolder({ name: 'New', parentPath: '/Deals' }));
     expect(urls).toHaveLength(1);
     expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
-    expect((outcome as Error).message).toMatch(/^Dropbox rpc\(files\/create_folder_v2\) failed — POST \/2\/files\/create_folder_v2: HTTP 500/);
+    expect(messageOf(outcome)).toMatch(/^Dropbox rpc\(files\/create_folder_v2\) failed — POST \/2\/files\/create_folder_v2: HTTP 500/);
+  });
+
+  it('a create folder answered 408 is sent once, and says it may have been applied', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([() => new Response('timed out', { status: 408 }), () => new Response(JSON.stringify({ metadata: { path_display: '/Deals/New' } }))]);
+    const outcome = await settled(clientOver(fetchImpl).createFolder({ name: 'New', parentPath: '/Deals' }));
+    expect(urls).toHaveLength(1);
+    expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(messageOf(outcome)).toBe('Dropbox API error (files/create_folder_v2): 408 timed out');
+  });
+
+  it('an upload answered 408 is sent once, and says it may have been applied', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([() => new Response('timed out', { status: 408 }), () => new Response(JSON.stringify({ path_display: '/Deals/a.txt' }))]);
+    const outcome = await settled(clientOver(fetchImpl).uploadBytes({ name: 'a.txt', parentPath: '/Deals', bytes: new TextEncoder().encode('hi') }));
+    expect(urls).toHaveLength(1);
+    expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
   });
 
   it('a write the vendor refused with a 429 is sent again, because it did nothing', async () => {
@@ -123,14 +146,14 @@ describe('a write is never sent again once it may have been applied', () => {
     const outcome = await clientOver(fetchImpl).createFolder({ name: 'New', parentPath: '/Deals' }).catch((error: unknown) => error);
     expect(urls).toHaveLength(1);
     expect(outcome).toBeInstanceOf(WriteNotAppliedError);
-    expect((outcome as Error).message).toBe('Dropbox API error (files/create_folder_v2): 409 {"error_summary":"path/conflict/folder"}');
+    expect(messageOf(outcome)).toBe('Dropbox API error (files/create_folder_v2): 409 {"error_summary":"path/conflict/folder"}');
   });
 
   it('an upload refused with a 400 says it was not applied, in the words it always used', async () => {
     const { fetchImpl } = scripted([() => new Response('bad arg', { status: 400 })]);
     const outcome = await clientOver(fetchImpl).uploadBytes({ name: 'a.txt', parentPath: '', bytes: new Uint8Array() }).catch((error: unknown) => error);
     expect(outcome).toBeInstanceOf(WriteNotAppliedError);
-    expect((outcome as Error).message).toBe('Dropbox upload failed: 400 bad arg');
+    expect(messageOf(outcome)).toBe('Dropbox upload failed: 400 bad arg');
   });
 });
 
@@ -140,7 +163,7 @@ describe('a refused token', () => {
     const outcome = await clientOver(fetchImpl).listFolder('').catch((error: unknown) => error);
     expect(urls).toHaveLength(1);
     expect(outcome).toBeInstanceOf(CredentialRefusedError);
-    expect((outcome as Error).message).toMatch(/^Dropbox API error \(files\/list_folder\): 401 .*@lf\/dropbox/);
+    expect(messageOf(outcome)).toMatch(/^Dropbox API error \(files\/list_folder\): 401 .*@lf\/dropbox/);
   });
 
   it('on a write says so, too', async () => {
@@ -148,7 +171,7 @@ describe('a refused token', () => {
     const outcome = await clientOver(fetchImpl).uploadBytes({ name: 'a.txt', parentPath: '', bytes: new Uint8Array() }).catch((error: unknown) => error);
     expect(urls).toHaveLength(1);
     expect(outcome).toBeInstanceOf(CredentialRefusedError);
-    expect((outcome as Error).message).toMatch(/^Dropbox upload failed: 401 .*@lf\/dropbox/);
+    expect(messageOf(outcome)).toMatch(/^Dropbox upload failed: 401 .*@lf\/dropbox/);
   });
 });
 
@@ -162,7 +185,7 @@ describe('looking for a folder by name', () => {
     jest.useFakeTimers();
     const { fetchImpl } = scripted([() => new Response('down', { status: 500 })]);
     const outcome = await settled(clientOver(fetchImpl).findFolder({ name: 'New', parentPath: '/Deals' }));
-    expect((outcome as Error).message).toMatch(/^Dropbox rpc\(files\/list_folder\) failed — HTTP 500 after 4 attempts/);
+    expect(messageOf(outcome)).toMatch(/^Dropbox rpc\(files\/list_folder\) failed — HTTP 500 after 4 attempts/);
   });
 });
 
@@ -174,6 +197,7 @@ describe('the bytes a file carries', () => {
       return new Response(JSON.stringify({ path_display: '/a.txt' }));
     }) as typeof fetch;
     await clientOver(fetchImpl).createTextFile({ name: 'a.txt', content: 'héllo', parentPath: '' });
-    expect(Array.from(sent as Uint8Array)).toEqual(Array.from(new TextEncoder().encode('héllo')));
+    expect(sent).toBeInstanceOf(Uint8Array);
+    expect(Array.from(sent instanceof Uint8Array ? sent : [])).toEqual(Array.from(new TextEncoder().encode('héllo')));
   });
 });

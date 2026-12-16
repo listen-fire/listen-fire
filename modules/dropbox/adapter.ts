@@ -271,7 +271,7 @@ export class DropboxAdapter extends BaseAdapter {
       throw new Error('DropboxAdapter.resolveFileRef: FileRef has no source handle.');
     }
     if (this.nodeStream === undefined) {
-      throw new Error('DropboxAdapter.resolveFileRef: this host has no Node stream to hand a download through.');
+      throw new Error('DropboxAdapter.resolveFileRef: this module cannot move file bytes when it runs as a component yet, because only a Node process can hand a download through.');
     }
     const client = await this.client();
     return { stream: this.nodeStream(await client.download(handle)), contentType: input.ref.contentType };
