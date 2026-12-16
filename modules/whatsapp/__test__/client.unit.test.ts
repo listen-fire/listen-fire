@@ -14,13 +14,13 @@ type Answer = () => Response | Error;
 /** A fetch that answers each request in turn with the next answer (the last one again and again), and counts them. */
 function scripted(answers: Answer[]): { fetchImpl: typeof fetch; urls: string[] } {
   const urls: string[] = [];
-  const fetchImpl = (async (input: Parameters<typeof fetch>[0]) => {
+  const fetchImpl: typeof fetch = async (input) => {
     urls.push(String(input));
     // Made fresh each time: a body is read once, and the kit lets the failed ones go.
     const next = answers[Math.min(urls.length, answers.length) - 1]();
     if (next instanceof Error) throw next;
     return next;
-  }) as typeof fetch;
+  };
   return { fetchImpl, urls };
 }
 
@@ -88,6 +88,17 @@ describe('a read is sent again', () => {
     expect(urls).toHaveLength(4);
   });
 
+  it('a media link that runs out of tries keeps the module\'s prefix, names the media item, and leaves out the link\'s query', async () => {
+    jest.useFakeTimers();
+    const signedLink = 'https://lookaside.test/MEDIA-1?sig=SECRET-SIGNATURE';
+    const link = () => new Response(JSON.stringify({ url: signedLink }));
+    const { fetchImpl, urls } = scripted([link, status(500)]);
+    const outcome = await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'));
+    expect(messageOf(outcome)).toMatch(/^whatsapp: Meta media MEDIA-1 could not be fetched — HTTP 500 after 4 attempts/);
+    expect(messageOf(outcome)).not.toMatch(/SECRET-SIGNATURE|TOKEN/);
+    expect(urls).toHaveLength(5);
+  });
+
   it('keeps the old text for an answer that is not a passing failure', async () => {
     const { fetchImpl, urls } = scripted([status(404)]);
     await expect(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1')).rejects.toThrow('whatsapp: Meta media MEDIA-1 could not be described (status 404).');
@@ -147,6 +158,26 @@ describe('a send is never sent again once it may have been applied', () => {
     await expect(senderOver(fetchImpl).sendTextMessage('+447700900001', 'hi')).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
   });
 
+  for (const send of sends) {
+    it(`${send.name}, after a 401, says the access token was refused and names this module's credential, and is sent once`, async () => {
+      const { fetchImpl, urls } = scripted([status(401), sent]);
+      const outcome = await send.call(fetchImpl).catch((error: unknown) => error);
+      expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+      expect(messageOf(outcome)).toMatch(/^Failed to send/);
+      expect(messageOf(outcome)).toMatch(/refused the access token: reconnect the @lf\/whatsapp credential/);
+      expect(urls).toHaveLength(1);
+    });
+  }
+
+  it('a media upload after a 401 says the same', async () => {
+    const { fetchImpl, urls } = scripted([status(401), uploaded]);
+    const sender = whatsappNumbers({ accessToken: 'TOKEN', phoneNumberId: 'PN-1', graphBaseUrl: 'http://graph.test/v19.0', fetch: fetchImpl, log: silent, uploadBody: () => 'multipart' })();
+    const outcome = await sender.sendMediaMessage('+447700900001', { buffer: new Uint8Array([1]), filename: 'a.png', mimeType: 'image/png' }).catch((error: unknown) => error);
+    expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+    expect(messageOf(outcome)).toMatch(/@lf\/whatsapp credential/);
+    expect(urls).toHaveLength(1);
+  });
+
   it('a send Meta refuses with a 400 is not sent again', async () => {
     const { fetchImpl, urls } = scripted([status(400), sent]);
     await expect(senderOver(fetchImpl).sendTextMessage('+447700900001', 'hi')).rejects.toThrow('Failed to send message');
@@ -160,5 +191,15 @@ describe('a send is never sent again once it may have been applied', () => {
     const outcome = await settled(senderOver(fetchImpl).sendTextMessage('+447700900001', 'hi'));
     expect(outcome).toBeInstanceOf(WriteNotAppliedError);
     expect(urls).toHaveLength(4);
+  });
+});
+
+describe('where a component cannot move file bytes', () => {
+  it('a media message says so plainly, and does not say Meta refused it', async () => {
+    const { fetchImpl, urls } = scripted([uploaded, sent]);
+    const outcome = await senderOver(fetchImpl).sendMediaMessage('+447700900001', { buffer: new Uint8Array([1]), filename: 'a.png', mimeType: 'image/png' }).catch((error: unknown) => error);
+    expect(messageOf(outcome)).toMatch(/cannot move file bytes when it runs as a component yet/);
+    expect(messageOf(outcome)).not.toMatch(/did not accept|24 hours/);
+    expect(urls).toHaveLength(0);
   });
 });

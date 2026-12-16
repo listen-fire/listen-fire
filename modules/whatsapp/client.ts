@@ -43,10 +43,10 @@ function described(error: unknown): Record<string, unknown> {
  * 429 or a connection that was never made; any other failure ends it as "may
  * have been applied".
  */
-export function retryingMetaFetch(fetchImpl: typeof fetch, log: ModuleLog): typeof fetch {
+export function retryingMetaFetch(fetchImpl: typeof fetch, log?: ModuleLog): typeof fetch {
   return retryingFetch(fetchImpl, {
     declared: declaredRequests(packageJson),
-    onRetry: (note) => log.warn(`[whatsapp] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
+    ...(log === undefined ? {} : { onRetry: (note) => log.warn(`[whatsapp] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`) }),
   });
 }
 
@@ -61,6 +61,13 @@ function withOutcomeKept(what: string, error: unknown): WriteMayHaveAppliedError
 function requireNotTimedOut(response: Response, what: string): void {
   if (response.status === 408) {
     throw new WriteMayHaveAppliedError(`${what}: HTTP 408 (the request timed out); the write may have been applied, so it was not sent again`, { status: 408 });
+  }
+}
+
+/** A 401 is Meta refusing the access token before it did anything, so nothing was sent; the text names the credential to reconnect. */
+function requireSignedIn(response: Response, what: string): void {
+  if (response.status === 401) {
+    throw new WriteNotAppliedError(`${what}: HTTP 401, Meta refused the access token: reconnect the @lf/whatsapp credential`, { status: 401 });
   }
 }
 
@@ -87,12 +94,19 @@ function mediaKind(mimeType: string): 'image' | 'video' | 'audio' | 'document' {
   return 'document';
 }
 
+export interface WhatsappClientOptions {
+  graphBaseUrl: string;
+  fetch: typeof fetch;
+  log: ModuleLog;
+  uploadBody?: UploadBody;
+}
+
 export class WhatsappCloudClient {
   private readonly messagesUrl: string;
 
   constructor(
     private readonly creds: WhatsappNumberCreds,
-    private readonly options: { graphBaseUrl: string; fetch: typeof fetch; log: ModuleLog; uploadBody?: UploadBody },
+    private readonly options: WhatsappClientOptions,
   ) {
     this.messagesUrl = `${options.graphBaseUrl}/${creds.phoneNumberId}/messages`;
   }
@@ -121,6 +135,7 @@ export class WhatsappCloudClient {
         typing_indicator: { type: 'text' },
       });
       requireNotTimedOut(response, 'Meta typing indicator');
+      requireSignedIn(response, 'Meta typing indicator');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API Error:', { error: errorData });
@@ -144,6 +159,7 @@ export class WhatsappCloudClient {
         reaction: { message_id: waMessageId, emoji },
       });
       requireNotTimedOut(response, 'Meta reaction');
+      requireSignedIn(response, 'Meta reaction');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API reaction error:', { error: errorData });
@@ -171,6 +187,7 @@ export class WhatsappCloudClient {
         ...(options.replyToMessageId !== undefined ? { context: { message_id: options.replyToMessageId } } : {}),
       });
       requireNotTimedOut(response, 'Meta message send');
+      requireSignedIn(response, 'Meta message send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API Error:', { status: response.status, statusText: response.statusText, error: errorData });
@@ -200,6 +217,7 @@ export class WhatsappCloudClient {
         ...(options.replyToMessageId !== undefined ? { context: { message_id: options.replyToMessageId } } : {}),
       });
       requireNotTimedOut(response, 'Meta interactive send');
+      requireSignedIn(response, 'Meta interactive send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API interactive-send error:', { error: errorData });
@@ -224,6 +242,8 @@ export class WhatsappCloudClient {
     media: { buffer: Uint8Array; filename: string; mimeType: string },
     options: { caption?: string; replyToMessageId?: string } = {},
   ): Promise<string | null> {
+    // Outside the try: a client that cannot build an upload is not Meta refusing the message.
+    if (this.options.uploadBody === undefined) throw new Error(NO_FILE_BYTES_IN_A_COMPONENT);
     try {
       const mediaId = await this.uploadMedia(media.buffer, media.filename, media.mimeType);
       const kind = mediaKind(media.mimeType);
@@ -240,6 +260,7 @@ export class WhatsappCloudClient {
         ...(options.replyToMessageId !== undefined ? { context: { message_id: options.replyToMessageId } } : {}),
       });
       requireNotTimedOut(response, 'Meta media send');
+      requireSignedIn(response, 'Meta media send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API media-send error:', { error: errorData });
@@ -275,6 +296,7 @@ export class WhatsappCloudClient {
         body,
       });
       requireNotTimedOut(response, 'Meta media upload');
+      requireSignedIn(response, 'Meta media upload');
       answer = await response.json().catch(() => ({}));
       if (response.status !== 200) {
         this.options.log.error('WhatsApp API upload error response:', { status: response.status, statusText: response.statusText, data: answer });
@@ -361,7 +383,7 @@ export function whatsappNumbers(config: WhatsappNumbersConfig): (phoneNumberId?:
  * which is fetched with the same token. The answer is the bytes' response.
  */
 export async function downloadMetaMedia(
-  config: { graphBaseUrl: string; accessToken: string; fetch: typeof fetch; log: ModuleLog },
+  config: { graphBaseUrl: string; accessToken: string; fetch: typeof fetch; log?: ModuleLog },
   mediaId: string,
 ): Promise<Response> {
   const auth = { Authorization: `Bearer ${config.accessToken}` };
@@ -375,5 +397,17 @@ export async function downloadMetaMedia(
   if (!described.ok) throw new Error(`whatsapp: Meta media ${mediaId} could not be described (status ${described.status}).`);
   const { url } = (await described.json()) as { url?: unknown };
   if (typeof url !== 'string' || url === '') throw new Error(`whatsapp: Meta media ${mediaId} has no download URL.`);
-  return fetchImpl(url, { headers: auth });
+  try {
+    return await fetchImpl(url, { headers: auth });
+  } catch (error: unknown) {
+    throw new Error(`whatsapp: Meta media ${mediaId} could not be fetched — ${withoutLink(error instanceof Error ? error.message : String(error), url)}`, { cause: error });
+  }
+}
+
+/** The link Meta handed out is signed in its query: the text keeps where it points, not the signature. */
+function withoutLink(text: string, link: string): string {
+  if (!URL.canParse(link)) return text.split(link).join('the media link');
+  const { origin, pathname, search } = new URL(link);
+  const kept = text.split(link).join(`${origin}${pathname}`);
+  return search.length > 1 ? kept.split(search).join('') : kept;
 }

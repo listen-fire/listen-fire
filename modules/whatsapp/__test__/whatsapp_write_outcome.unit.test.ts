@@ -6,6 +6,8 @@ import type { CredentialFields, ModuleCredential } from 'module-kit/define';
 
 import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit/in_process';
 
+import type { WriteInput } from 'movement-engine/public/adapter';
+
 import { whatsappModule } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -22,9 +24,13 @@ function loadAnswering(answer: () => Response) {
   return { adapter: loaded.adapter, urls };
 }
 
-const mutationContext = { source: {}, occurredAt: '2026-10-19T00:00:00.000Z' };
-const along = (edgeName: string, fields: Record<string, unknown>, recordType: string) =>
-  ({ mutationContext, recordType, fields, parentLinks: [{ recordType: 'Message', externalId: 'wamid.IN', edgeName, data: { from: '447700900001' } }] }) as never;
+const mutationContext = { source: { type: 'api' as const }, occurredAt: '2026-10-19T00:00:00.000Z' };
+const along = (edgeName: string, fields: Record<string, unknown>, recordType: string): WriteInput => ({
+  mutationContext,
+  recordType,
+  fields,
+  parentLinks: [{ recordType: 'Message', externalId: 'wamid.IN', edgeName, data: { from: '447700900001' } }],
+});
 
 const writes = {
   reply: along('Replies', { Body: 'hi' }, 'Message'),
