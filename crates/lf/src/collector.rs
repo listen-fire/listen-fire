@@ -1427,6 +1427,40 @@ mod tests {
         env.exec(&format!("drop schema {schema} cascade"));
     }
 
+    /// A file a collection would delete, with the folder (a number of levels up from the file) swapped for a link
+    /// to a folder beside the store that holds a file of its own: the collection deletes nothing and keeps the row.
+    #[cfg(unix)]
+    fn a_link_in_the_path_is_never_followed(levels_up: usize, what: &str) {
+        let env = Env::sqlite();
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        let path = env.dir.join("files").join(&file.file_id);
+        let swapped = path.ancestors().nth(levels_up).unwrap().to_path_buf();
+        let outside = env.dir.join("outside");
+        let elsewhere = if levels_up == 0 { outside.join("a.txt") } else { outside.clone() };
+        std::fs::create_dir_all(&outside).unwrap();
+        if levels_up == 0 {
+            std::fs::rename(&path, &elsewhere).unwrap();
+        } else {
+            std::fs::rename(&swapped, &outside).unwrap();
+        }
+        std::os::unix::fs::symlink(&elsewhere, &swapped).unwrap();
+        let survivor = if levels_up == 0 { elsewhere.clone() } else { outside.join(path.strip_prefix(&swapped).unwrap()) };
+        env.collect_at(NOW, false);
+        let (done, said) = env.collect_at(NOW + HOUR + MINUTE, false);
+        assert!(survivor.exists(), "{what}: the file the link leads to was deleted");
+        assert_eq!((done.deleted, done.failed), (0, 1), "{what}: {said}");
+        assert!(env.has_row(&file), "{what}: the row is kept");
+        assert!(said.contains("link"), "{what}: {said}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_never_follows_a_link_in_the_files_folders() {
+        a_link_in_the_path_is_never_followed(1, "the uuid folder is a link");
+        a_link_in_the_path_is_never_followed(2, "the tenant folder is a link");
+        a_link_in_the_path_is_never_followed(0, "the file is a link");
+    }
+
     #[test]
     fn a_table_named_like_the_sqlite_prefix_but_not_it_is_searched() {
         let env = Env::sqlite();

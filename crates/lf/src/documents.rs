@@ -578,13 +578,7 @@ impl Documents {
         }
         let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(|| StoreError::Refused(format!("the file {object_uri} {NOT_STORED}")))?;
         let path = self.root.join(key);
-        for gone in [type_file(&path), path.clone()] {
-            match std::fs::remove_file(&gone) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(StoreError::Failed(format!("{}: {e}", gone.display()))),
-            }
-        }
+        self.remove_plain_files(key)?;
         if let Some(folder) = path.parent() {
             let _ = std::fs::remove_dir(folder);
         }
@@ -617,17 +611,55 @@ impl Documents {
                 Err(e) => Err(StoreError::Failed(module.text("files.delete", e))),
             };
         }
-        let path = self.root.join(self.folder_key_of(tenant, row)?);
-        for gone in [type_file(&path), path.clone()] {
+        let key = self.folder_key_of(tenant, row)?;
+        let path = self.root.join(key);
+        self.remove_plain_files(key)?;
+        if let Some(folder) = path.parent() {
+            // Only an empty folder goes: a folder that holds anything else stays.
+            let _ = std::fs::remove_dir(folder);
+        }
+        Ok(())
+    }
+
+    /// Removes the file at `key` in this store's folder and its type file, never following a link: every folder
+    /// from the store's root down to the file must be a real folder and each file a plain file, or nothing is
+    /// removed and the error names what was found where. A path that is not there is taken as done. A link
+    /// swapped in between the check and the remove is not caught: closing that needs directory handles.
+    fn remove_plain_files(&self, key: &str) -> Result<(), StoreError> {
+        let kind_of = |m: &std::fs::Metadata| match m.file_type() {
+            t if t.is_symlink() => "a link",
+            t if t.is_dir() => "a folder",
+            t if t.is_file() => "a plain file",
+            _ => "a special file",
+        };
+        let mut at = self.root.clone();
+        let parts: Vec<&str> = key.split('/').collect();
+        let Some((_, folders)) = parts.split_last() else { return Ok(()) };
+        for folder in folders {
+            at.push(folder);
+            match std::fs::symlink_metadata(&at) {
+                Ok(m) if m.is_dir() => {}
+                Ok(m) => return Err(StoreError::Failed(format!("{} is {} where a folder belongs, so nothing is deleted for it", at.display(), kind_of(&m)))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(StoreError::Failed(format!("{}: {e}", at.display()))),
+            }
+        }
+        let path = self.root.join(key);
+        let mut found = Vec::new();
+        for file in [type_file(&path), path.clone()] {
+            match std::fs::symlink_metadata(&file) {
+                Ok(m) if m.is_file() => found.push(file),
+                Ok(m) => return Err(StoreError::Failed(format!("{} is {} where a plain file belongs, so nothing is deleted for it", file.display(), kind_of(&m)))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(StoreError::Failed(format!("{}: {e}", file.display()))),
+            }
+        }
+        for gone in found {
             match std::fs::remove_file(&gone) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(StoreError::Failed(format!("{}: {e}", gone.display()))),
             }
-        }
-        if let Some(folder) = path.parent() {
-            // Only an empty folder goes: a folder that holds anything else stays.
-            let _ = std::fs::remove_dir(folder);
         }
         Ok(())
     }
@@ -665,7 +697,8 @@ impl Documents {
 
     /// Removes one file `partial_writes` listed, checking again that it is a plain file directly in that folder.
     pub fn remove_partial(&self, path: &Path) -> std::io::Result<()> {
-        let there = path.parent() == Some(self.root.join(WRITING).as_path());
+        let folder = self.root.join(WRITING);
+        let there = path.parent() == Some(folder.as_path()) && std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir());
         let plain = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
         if !(there && plain) {
             return Err(std::io::Error::other(format!("{} is not a partial write of this store", path.display())));
