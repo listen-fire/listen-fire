@@ -1,0 +1,32 @@
+{
+  "name": "@listen-fire/kit-inbox",
+  "private": true,
+  "version": "0.0.0",
+  "description": "A tiny made up module whose only write answers a delivered note, with its own fake vendor, which the module test kit's own tests run against. It uses the kit fixture's node_modules.",
+  "main": "index.ts",
+  "types": "index.ts",
+  "type": "commonjs",
+  "lf": {
+    "name": "@lf/kit-inbox",
+    "reaches": [
+      "api.kit-inbox.invalid"
+    ],
+    "kit": {
+      "fake": ["node", "--require", "tsx/cjs", "fake.ts"],
+      "credential": { "answers": ["kit-inbox-token"] },
+      "writes": "kit-writes",
+      "deliveries": {
+        "webhookSecret": "kit-inbox-secret",
+        "programs": {
+          "reply": {
+            "body": "kit-deliveries/reply.json",
+            "headers": {
+              "content-type": "application/json",
+              "x-kit-signature": "sha256=6c4b20f067e362dda28b559f06acd2dc69694302c945d60d6896663b2aef3d4f"
+            }
+          }
+        }
+      }
+    }
+  }
+}

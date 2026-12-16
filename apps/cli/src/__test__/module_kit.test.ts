@@ -2,7 +2,7 @@
 // (test-modules/kit-fixture) and its fake, with the real `listen-fire` binary.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -782,4 +782,62 @@ test('a refusal declared on a type that is only written is judged against that d
   t.after(() => rmSync(declared.modules, { recursive: true, force: true }));
   const again = kit([], { modules: declared.modules, env: SERVED_HERE });
   assert.doesNotMatch(again.out, /which it never declares/);
+});
+
+const INBOX = join(FIXTURE, 'inbox');
+const INBOX_SECRET = 'kit-inbox-secret';
+
+/** A copy of the inbox fixture in a temporary folder, its node_modules a link to the kit fixture's, as the inbox's own resolve through its parent. */
+function inboxCopy(t: { after(fn: () => void): void }): string {
+  const elsewhere = mkdtempSync(join(tmpdir(), 'lf-kit-inbox-'));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const folder = join(elsewhere, 'inbox');
+  cpSync(INBOX, folder, { recursive: true, filter: (from) => from === INBOX || basename(from) !== 'kit-report.json' });
+  symlinkSync(join(FIXTURE, 'node_modules'), join(folder, 'node_modules'));
+  return folder;
+}
+
+function signed(body: string): string {
+  return `sha256=${createHmac('sha256', INBOX_SECRET).update(body).digest('hex')}`;
+}
+
+test('a module whose only write answers a delivered note has that program started by its delivery, in every pass', () => {
+  const ran = kit([], { module: INBOX, env: SERVED_HERE });
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /\nstarted by a delivery\s+reply\n/);
+  assert.match(ran.out, /covered\s+0 of 0 collections, 0 of 0 links, 1 of 1 creates\nsecond page\s+not applicable: the module has no collection a program can read/);
+  assert.match(ran.out, /clean run\s+pass/);
+  assert.match(ran.out, /server error on writes\s+pass/);
+  assert.match(ran.out, /lost answer on writes\s+pass/);
+  assert.match(ran.out, /no failures\./);
+  const report = JSON.parse(readFileSync(join(INBOX, 'kit-report.json'), 'utf8')) as { passes: Array<{ programs: Array<{ program: string; startedBy: string }> }> };
+  assert.deepEqual(report.passes[0]!.programs.map((p) => [p.program, p.startedBy]), [['kit_reads', 'hand'], ['reply', 'delivery']]);
+  rmSync(join(INBOX, 'kit-report.json'), { force: true });
+});
+
+test('a delivery whose signature the module refuses fails its program, with the status', (t) => {
+  const folder = inboxCopy(t);
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  manifest.lf.kit.deliveries.programs.reply.headers['x-kit-signature'] = signed('another body');
+  writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
+  const ran = kit([], { module: folder, env: SERVED_HERE });
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /FAIL  reply: the delivery for 'reply' was not taken: signature did not verify for external "kit_inbox" \(401\)/);
+});
+
+test('a delivery that also starts another program fails by name', (t) => {
+  const folder = inboxCopy(t);
+  writeFileSync(
+    join(folder, 'kit-writes/shout.mvt'),
+    'inbox = connect `@lf/kit-inbox` using kit_test\n\nfunction shout(n: <inbox-[:Notes]->>) {\n  write n-[:Replies]-> { Text: "HEARD" }\n}\n\nlisten to inbox-[:Notes]-> fire shout\n',
+  );
+  const shout = '{"notes":[{"id":"note-2","text":"shout"}]}\n';
+  writeFileSync(join(folder, 'kit-deliveries/shout.json'), shout);
+  const manifest = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8'));
+  manifest.lf.kit.deliveries.programs.shout = { body: 'kit-deliveries/shout.json', headers: { 'content-type': 'application/json', 'x-kit-signature': signed(shout) } };
+  writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest, null, 2));
+  const ran = kit([], { module: folder, env: SERVED_HERE });
+  assert.equal(ran.code, 1, ran.out);
+  assert.match(ran.out, /FAIL  reply: the delivery for 'reply' also started 'shout': make each program's listen match only its own delivery/);
+  assert.doesNotMatch(ran.out, /FAIL  shout:/);
 });
