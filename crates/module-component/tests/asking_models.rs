@@ -33,7 +33,7 @@ fn asker() -> Vec<u8> {
 }
 
 fn judge(models: AskingModels) -> ComponentModule {
-    ComponentModule::load_bytes(&asker(), Loading { contract: Contract::Role { export: JUDGE.to_owned() }, models, ..Loading::new(Reaches::default()) }).unwrap()
+    ComponentModule::load_bytes(&asker(), Loading { contract: Contract::Role { export: JUDGE.to_owned() }, models, ..Loading::new(Reaches::default(), declares_state_and_files()) }).unwrap()
 }
 
 /// A door that answers every ask after `delay` with a fixed answer and one cost line, and counts the asks.
@@ -135,7 +135,7 @@ fn a_module_lent_no_model_calls_is_answered_why() {
 #[test]
 fn an_adapter_is_never_lent_model_calls() {
     let (door, _asks) = ModelsDoor::open();
-    let refused = ComponentModule::load_bytes(&asker(), Loading { models: AskingModels::To(door), ..Loading::new(Reaches::default()) }).err().unwrap();
+    let refused = ComponentModule::load_bytes(&asker(), Loading { models: AskingModels::To(door), ..Loading::new(Reaches::default(), declares_state_and_files()) }).err().unwrap();
     assert_eq!(refused, ComponentError::Load(MODELS_ONLY_TO_A_ROLE.to_owned()));
 }
 
@@ -202,4 +202,9 @@ fn a_restarted_module_starts_a_fresh_instance_that_asks_through_its_own_door() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(restarted.instances().alive, 1, "the first instance ended with its module");
     });
+}
+
+/// The package declares state and files: each call is lent what its lending carries.
+fn declares_state_and_files() -> module_component::Declared {
+    module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }

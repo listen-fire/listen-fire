@@ -37,7 +37,7 @@ fn models_openai() -> Vec<u8> {
 }
 
 fn load(reaches: Reaches, base_url: Option<String>) -> ComponentModule {
-    let loading = Loading { contract: Contract::Role { export: MODELS.to_owned() }, base_url_override: base_url, ..Loading::new(reaches) };
+    let loading = Loading { contract: Contract::Role { export: MODELS.to_owned() }, base_url_override: base_url, ..Loading::new(reaches, declares_state_and_files()) };
     ComponentModule::load_bytes(&models_openai(), loading).unwrap()
 }
 
@@ -160,4 +160,9 @@ fn a_host_the_module_may_not_reach_is_refused_before_any_connection() {
         // Not retried: the retries wait 1 s, 4 s and 16 s in turn, so an answer inside 15 s was not retried to the end, however loaded the machine.
         assert!(started.elapsed() < std::time::Duration::from_secs(15), "answered after {:?}", started.elapsed());
     });
+}
+
+/// The package declares state and files: each call is lent what its lending carries.
+fn declares_state_and_files() -> module_component::Declared {
+    module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }

@@ -1102,7 +1102,7 @@ mod tests {
             std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
         });
         let reaches = module_component::Reaches { declared: vec!["api.airtable.com".into()], user: user.iter().map(|host| host.to_string()).collect(), origins: Vec::new() };
-        Reach::Component(std::rc::Rc::new(module_component::ComponentModule::load(wasm, module_component::Loading::new(reaches)).unwrap()))
+        Reach::Component(std::rc::Rc::new(module_component::ComponentModule::load(wasm, module_component::Loading::new(reaches, module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared })).unwrap()))
     }
 
     /// Answers every connection `hi`, once it has read the request; how many it took.

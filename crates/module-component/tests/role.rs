@@ -66,7 +66,7 @@ fn a_role_module_is_told_apart_by_what_it_exports_and_imports() {
 #[test]
 fn one_instance_answers_calls_one_after_another() {
     on_listen_fires_runtime(async {
-        let module = limiter(Loading::new(Reaches::default()));
+        let module = limiter(Loading::new(Reaches::default(), declares_state_and_files()));
         assert_eq!(ask(&module, "limiter.open", "{}").await.unwrap(), r#"{"ok":true,"result":null}"#);
         assert_eq!(ask(&module, "limiter.acquire", "{}").await.unwrap(), r#"{"ok":true,"result":{"granted":true,"permit":"p-1"}}"#);
         assert_eq!(ask(&module, "limiter.acquire", "{}").await.unwrap(), r#"{"ok":true,"result":{"granted":true,"permit":"p-2"}}"#);
@@ -77,7 +77,7 @@ fn one_instance_answers_calls_one_after_another() {
 #[test]
 fn a_trap_fails_the_call_and_the_next_call_gets_a_fresh_instance() {
     on_listen_fires_runtime(async {
-        let module = limiter(Loading::new(Reaches::default()));
+        let module = limiter(Loading::new(Reaches::default(), declares_state_and_files()));
         ask(&module, "limiter.open", "{}").await.unwrap();
         ask(&module, "limiter.acquire", "{}").await.unwrap();
         let trapped = ask(&module, "probe.trap", "{}").await.unwrap_err();
@@ -91,7 +91,7 @@ fn a_trap_fails_the_call_and_the_next_call_gets_a_fresh_instance() {
 fn a_call_that_allocates_past_the_memory_limit_fails_by_the_limit_and_the_next_call_starts_a_fresh_copy() {
     on_listen_fires_runtime(async {
         let most = 32 * 1024 * 1024;
-        let module = limiter(Loading { memory_limit: most, ..Loading::new(Reaches::default()) });
+        let module = limiter(Loading { memory_limit: most, ..Loading::new(Reaches::default(), declares_state_and_files()) });
         assert_eq!(ask(&module, "probe.allocate", r#"{"bytes":1048576}"#).await.unwrap(), r#"{"ok":true,"result":{"allocated":1048576}}"#);
         ask(&module, "limiter.open", "{}").await.unwrap();
         let refused = ask(&module, "probe.allocate", r#"{"bytes":67108864}"#).await.unwrap_err();
@@ -105,7 +105,7 @@ fn a_call_that_allocates_past_the_memory_limit_fails_by_the_limit_and_the_next_c
 #[test]
 fn a_spinning_call_is_stopped_at_its_deadline_and_the_next_call_answers() {
     on_listen_fires_runtime(async {
-        let module = limiter(Loading { call_deadline: Duration::from_secs(1), ..Loading::new(Reaches::default()) });
+        let module = limiter(Loading { call_deadline: Duration::from_secs(1), ..Loading::new(Reaches::default(), declares_state_and_files()) });
         // Instantiating holds the thread as it compiles; the spin is what is timed.
         ask(&module, "probe.state", "{}").await.unwrap();
         let spun = Instant::now();
@@ -123,9 +123,9 @@ fn refused_with(why: &str) -> String {
 fn a_connect_is_answered_with_what_the_loader_lends() {
     on_listen_fires_runtime(async {
         let connect = r#"{"host":"127.0.0.1","port":9}"#;
-        let module = limiter(Loading::new(Reaches::default()));
+        let module = limiter(Loading::new(Reaches::default(), declares_state_and_files()));
         assert_eq!(ask(&module, "probe.connect", connect).await.unwrap(), refused_with(LENDS_ONLY_TO_A_ROLE));
-        let module = limiter(Loading { connecting: Connecting::Refused("this command lends no connections".to_owned()), ..Loading::new(Reaches::default()) });
+        let module = limiter(Loading { connecting: Connecting::Refused("this command lends no connections".to_owned()), ..Loading::new(Reaches::default(), declares_state_and_files()) });
         assert_eq!(ask(&module, "probe.connect", connect).await.unwrap(), refused_with("this command lends no connections"));
     });
 }
@@ -133,12 +133,12 @@ fn a_connect_is_answered_with_what_the_loader_lends() {
 #[test]
 fn a_component_without_the_contract_it_is_loaded_for_fails_to_load() {
     on_listen_fires_runtime(async {
-        let as_adapter = ComponentModule::load_bytes(&probe(), Loading::new(Reaches::default())).unwrap();
+        let as_adapter = ComponentModule::load_bytes(&probe(), Loading::new(Reaches::default(), declares_state_and_files())).unwrap();
         assert_eq!(
             as_adapter.call("t", br#"{"method":"manifest"}"#).await.unwrap_err(),
             ComponentError::Load("the component exports no lf:module/adapter@0.1.0#handle".to_owned())
         );
-        let hello_as_limiter = ComponentModule::load_bytes(&hello(), as_limiter(Loading::new(Reaches::default()))).unwrap();
+        let hello_as_limiter = ComponentModule::load_bytes(&hello(), as_limiter(Loading::new(Reaches::default(), declares_state_and_files()))).unwrap();
         assert_eq!(
             hello_as_limiter.call_role(br#"{"method":"manifest"}"#).await.unwrap_err(),
             ComponentError::Load("the component exports no lf:module/limiter@0.1.0#handle".to_owned())
@@ -149,9 +149,9 @@ fn a_component_without_the_contract_it_is_loaded_for_fails_to_load() {
 #[test]
 fn a_module_answers_only_the_calls_of_the_contract_it_was_loaded_for() {
     on_listen_fires_runtime(async {
-        let as_adapter = ComponentModule::load_bytes(&probe(), Loading::new(Reaches::default())).unwrap();
+        let as_adapter = ComponentModule::load_bytes(&probe(), Loading::new(Reaches::default(), declares_state_and_files())).unwrap();
         assert_eq!(as_adapter.call_role(b"{}").await.unwrap_err(), ComponentError::Load("this module was loaded for the adapter contract".to_owned()));
-        let as_limiter = limiter(Loading::new(Reaches::default()));
+        let as_limiter = limiter(Loading::new(Reaches::default(), declares_state_and_files()));
         assert_eq!(as_limiter.call("t", b"{}").await.unwrap_err(), ComponentError::Load(format!("this module was loaded for the {LIMITER} contract")));
     });
 }
@@ -159,7 +159,7 @@ fn a_module_answers_only_the_calls_of_the_contract_it_was_loaded_for() {
 // The lent connection, against listeners on loopback (tests/listeners).
 
 fn lent(connects: Connects) -> Loading {
-    Loading { connecting: Connecting::To(connects), ..Loading::new(Reaches::default()) }
+    Loading { connecting: Connecting::To(connects), ..Loading::new(Reaches::default(), declares_state_and_files()) }
 }
 
 fn lent_within(connects: Connects, deadline: Duration) -> Loading {
@@ -176,7 +176,7 @@ fn to(host: &str, port: u16, more: &str) -> String {
 
 #[test]
 fn an_adapter_is_lent_no_connection_and_fails_to_load_when_offered_one() {
-    let refused = ComponentModule::load_bytes(&hello(), Loading { connecting: Connecting::To(connects(&[("127.0.0.1", 9)])), ..Loading::new(Reaches::default()) }).err().unwrap();
+    let refused = ComponentModule::load_bytes(&hello(), Loading { connecting: Connecting::To(connects(&[("127.0.0.1", 9)])), ..Loading::new(Reaches::default(), declares_state_and_files()) }).err().unwrap();
     assert_eq!(refused, ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned()));
 }
 
@@ -194,14 +194,14 @@ fn a_connection_to_an_address_in_the_settings_carries_bytes_both_ways() {
 fn a_module_lent_connections_after_it_was_compiled_connects_and_the_one_it_came_from_still_does_not() {
     on_listen_fires_runtime(async {
         let echo = Listener::open("127.0.0.1", Serves::Echo).await;
-        let reading = limiter(Loading { connecting: Connecting::Refused("this command lends no connections".to_owned()), ..Loading::new(Reaches::default()) });
+        let reading = limiter(Loading { connecting: Connecting::Refused("this command lends no connections".to_owned()), ..Loading::new(Reaches::default(), declares_state_and_files()) });
         assert_eq!(ask(&reading, "limiter.acquire", "{}").await.unwrap(), r#"{"ok":true,"result":{"granted":true,"permit":"p-1"}}"#);
         let lent = reading.lending(Connecting::To(connects(&[("127.0.0.1", echo.port)]))).unwrap();
         assert_eq!(ask(&lent, "probe.connect", &to("127.0.0.1", echo.port, r#","send":"ping""#)).await.unwrap(), answered("ping"));
         assert_eq!(ask(&lent, "probe.state", "{}").await.unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "an instance of its own");
         assert_eq!(ask(&reading, "probe.connect", &to("127.0.0.1", echo.port, "")).await.unwrap(), refused_with("this command lends no connections"));
         assert_eq!(echo.accepted(), 1);
-        let adapter = ComponentModule::load_bytes(&hello(), Loading::new(Reaches::default())).unwrap();
+        let adapter = ComponentModule::load_bytes(&hello(), Loading::new(Reaches::default(), declares_state_and_files())).unwrap();
         assert_eq!(adapter.lending(Connecting::To(connects(&[("127.0.0.1", 9)]))).err().unwrap(), ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned()));
     });
 }
@@ -354,7 +354,7 @@ fn a_call_past_its_time_limit_closes_every_connection_of_its_instance_and_the_ne
 #[test]
 fn a_module_stopped_by_its_host_is_interrupted_at_once_and_starts_no_copy_after() {
     on_listen_fires_runtime(async {
-        let module = std::rc::Rc::new(limiter(Loading { call_deadline: Duration::from_secs(60), ..Loading::new(Reaches::default()) }));
+        let module = std::rc::Rc::new(limiter(Loading { call_deadline: Duration::from_secs(60), ..Loading::new(Reaches::default(), declares_state_and_files()) }));
         ask(&module, "probe.state", "{}").await.unwrap();
         let spinning = tokio::task::spawn_local({
             let module = module.clone();
@@ -490,7 +490,7 @@ async fn ask_slot(module: &ComponentModule, method: &str, params: &str) -> Resul
 }
 
 fn models(reaches: Reaches) -> ComponentModule {
-    ComponentModule::load_bytes(&models_echo(), Loading { contract: Contract::Role { export: MODELS.to_owned() }, ..Loading::new(reaches) }).unwrap()
+    ComponentModule::load_bytes(&models_echo(), Loading { contract: Contract::Role { export: MODELS.to_owned() }, ..Loading::new(reaches, declares_state_and_files()) }).unwrap()
 }
 
 #[test]
@@ -660,7 +660,7 @@ fn a_typescript_module_fills_the_judge_role() {
     assert!(exports_of(&judge_echo(), None).unwrap().contains(&JUDGE.to_string()));
     assert!(!exports_of(&judge_echo(), None).unwrap().contains(&MODELS.to_string()));
     on_listen_fires_runtime(async {
-        let module = ComponentModule::load_bytes(&judge_echo(), Loading { contract: Contract::Role { export: JUDGE.to_owned() }, ..Loading::new(Reaches::default()) }).unwrap();
+        let module = ComponentModule::load_bytes(&judge_echo(), Loading { contract: Contract::Role { export: JUDGE.to_owned() }, ..Loading::new(Reaches::default(), declares_state_and_files()) }).unwrap();
         let answer = ask_slot(&module, "models.call", r#"{"prompt":"hi"}"#).await.unwrap();
         assert_eq!(answer, r#"{"ok":true,"result":{"text":"echo: hi"}}"#);
     });
@@ -702,4 +702,9 @@ fn a_request_that_is_not_json_is_answered_with_fixed_text_that_quotes_none_of_it
         assert_eq!(refusal_of(&answer), ("bad_request".to_owned(), "the request is not JSON".to_owned()));
         assert!(!answer.contains("sk-made-up") && !answer.contains("7731") && !answer.contains("apiKey"), "{answer}");
     });
+}
+
+/// The package declares state and files: each call is lent what its lending carries.
+fn declares_state_and_files() -> module_component::Declared {
+    module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }

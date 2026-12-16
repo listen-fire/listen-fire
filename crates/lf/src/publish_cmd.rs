@@ -146,8 +146,15 @@ fn starting_loading(limit: Duration) -> Loading {
         // The component enforces its own deadline too, but its refusal advises lf.yaml's `callTimeout`, which
         // does not apply to publish; publish's own timer fires first and the component's is only a backstop.
         call_deadline: crate::role_contract::after_deadline(limit),
-        ..Loading::new(Reaches::default())
+        ..Loading::new(Reaches::default(), lends_nothing_per_call())
     }
+}
+
+/// A module asked its manifest by publish or `modules show` is lent no state and no files.
+fn lends_nothing_per_call() -> module_component::Declared {
+    use module_component::Declaration;
+    let refused = |what: &str| Declaration::NotDeclared(format!("a module asked its manifest is lent no {what}"));
+    module_component::Declared { state: refused("state"), files: refused("files") }
 }
 
 /// The module loaded as publish starts it, with no host to reach, for `modules show <module folder>`, which asks

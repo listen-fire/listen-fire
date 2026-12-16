@@ -137,7 +137,7 @@ fn keeper(loading: Loading) -> Rc<ComponentModule> {
 }
 
 fn loading() -> Loading {
-    Loading::new(Reaches::default())
+    Loading::new(Reaches::default(), declares_state_and_files())
 }
 
 async fn call(module: &ComponentModule, envelope: &str, lending: Lending) -> Result<String, ComponentError> {
@@ -438,4 +438,9 @@ fn the_adapter_export_a_component_offers_is_read_from_its_bytes() {
     let keeper = std::fs::read(keeper_wasm()).unwrap();
     assert_eq!(module_component::adapter_export_of(&keeper, None).unwrap(), Some("lf:module/scoped-adapter@0.1.0"));
     assert!(module_component::adapter_export_of(b"not wasm", None).is_err());
+}
+
+/// The package declares state and files: each call is lent what its lending carries.
+fn declares_state_and_files() -> module_component::Declared {
+    module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }

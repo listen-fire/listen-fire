@@ -32,7 +32,7 @@ fn on_listen_fire_runtime<F: Future>(future: F) -> F::Output {
 }
 
 fn loading() -> Loading {
-    Loading::new(Reaches::default())
+    Loading::new(Reaches::default(), declares_state_and_files())
 }
 
 const NOT_SERVED: &str = "listen-fire does not serve files yet";
@@ -119,7 +119,7 @@ fn a_module_that_does_not_declare_state_is_lent_none_though_its_component_has_th
         let declared = module_component::capabilities_of(&std::fs::read(filer).unwrap(), None).unwrap();
         assert!(declared.call_handle);
         let store = Arc::new(Held::default());
-        let loading = Loading { state_refusal: Some(NOT_DECLARED.to_owned()), ..loading() };
+        let loading = Loading { declared: module_component::Declared { state: module_component::Declaration::NotDeclared(NOT_DECLARED.to_owned()), files: module_component::Declaration::Declared }, ..loading() };
         let module = ComponentModule::load(filer, loading).unwrap();
         assert_eq!(ask_lent_state(&module, &store, r#"{"op":"get","key":"k"}"#).await, format!("err:{NOT_DECLARED}"));
         assert_eq!(ask_lent_state(&module, &store, r#"{"op":"set","key":"k","value":"1"}"#).await, format!("err:{NOT_DECLARED}"));
@@ -138,4 +138,9 @@ fn a_module_that_declares_state_and_files_is_lent_state() {
         assert_eq!(ask_lent_state(&module, &store, r#"{"op":"set","key":"k","value":"1"}"#).await, "ok:undefined");
         assert_eq!(*store.0.lock().unwrap(), vec![("k".to_owned(), "1".to_owned())]);
     });
+}
+
+/// The package declares state and files: each call is lent what its lending carries.
+fn declares_state_and_files() -> module_component::Declared {
+    module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }

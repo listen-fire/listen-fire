@@ -1391,7 +1391,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         connecting: module_component::Connecting::Refused(module_component::LENDS_ONLY_TO_A_ROLE.to_owned()),
         models: module_component::AskingModels::Refused(module_component::MODELS_ONLY_TO_A_ROLE.to_owned()),
         memory_limit: module_component::MEMORY_LIMIT,
-        state_refusal: crate::capabilities::state_refusal(module_name, &capabilities),
+        declared: crate::capabilities::declared_per_call(module_name, &capabilities),
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
@@ -2433,6 +2433,89 @@ pub(crate) mod tests {
             assert!(refused.ends_with("(MODULE_CAPABILITY_NOT_LENT)"), "{refused}");
             std::fs::remove_dir_all(&root).ok();
             std::fs::remove_dir_all(&cache).ok();
+        }
+
+        /// Holds what is written to it, so a test can say nothing was.
+        #[cfg(feature = "wasm")]
+        #[derive(Default)]
+        struct Held(std::sync::Mutex<Vec<(String, String)>>);
+
+        #[cfg(feature = "wasm")]
+        impl module_component::StateStore for Held {
+            fn get(&self, _: &module_component::StateAt, key: &str) -> Result<Option<String>, String> {
+                Ok(self.0.lock().unwrap().iter().find(|(held, _)| held == key).map(|(_, value)| value.clone()))
+            }
+            fn set(&self, _: &module_component::StateAt, key: &str, value: &str) -> Result<(), String> {
+                self.0.lock().unwrap().push((key.to_owned(), value.to_owned()));
+                Ok(())
+            }
+            fn delete(&self, _: &module_component::StateAt, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn entries(&self, _: &module_component::StateAt, _: &str, _: Option<&str>) -> Result<module_component::StatePage, String> {
+                Ok(module_component::StatePage { entries: Vec::new(), next: None })
+            }
+            fn compare_and_set(&self, _: &module_component::StateAt, _: module_component::Swap<'_>) -> Result<bool, String> {
+                Ok(false)
+            }
+        }
+
+        /// The filer fixture (crates/module-component/tests/fixture/filer): one source built for files
+        /// only (`filer.wasm`) and for state and files (`state-filer.wasm`).
+        #[cfg(feature = "wasm")]
+        fn filer_fixture(file: &str) -> Vec<u8> {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/filer").join(file);
+            std::fs::read(&path).unwrap_or_else(|e| panic!("{} is not built (node crates/module-component/tests/fixture/filer/build.mjs): {e}", path.display()))
+        }
+
+        /// What the installed module answers a state `get` and `set` through the real loader, each call
+        /// lent read and write to `store`; and whether it is said to keep state.
+        #[cfg(feature = "wasm")]
+        fn installed_and_asked_state(wasm: &[u8], declared: serde_json::Value, store: &std::sync::Arc<Held>) -> (String, String, bool) {
+            let root = temp_root();
+            let mut locked = lock_airtable(&root, wasm);
+            locked.manifest["capabilities"] = declared;
+            let mut lock = Lock::default();
+            lock.modules.insert(AIRTABLE.into(), locked.clone());
+            lock.write(&root).unwrap();
+            place_airtable(&root, Placed { locked: &locked, wasm });
+            let project = test_project(&root);
+            let found = scan_externals(&project).unwrap();
+            let module = match reach(&project, &found[0], &Vec::new()) {
+                Ok(Reach::Component(module)) => module,
+                Ok(_) => panic!("expected a component"),
+                Err(refusal) => panic!("the installed module did not load: {refusal}"),
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let asked = tokio::task::LocalSet::new().block_on(&runtime, async {
+                let ask = |envelope: &'static str| {
+                    let place = module_component::StatePlace { store: store.clone(), at: module_component::StateAt { state_id: "s".to_owned(), module: AIRTABLE.to_owned() } };
+                    let lending = module_component::Lending { state: module_component::StateAccess::ReadWrite(place), run: None };
+                    let module = module.clone();
+                    async move {
+                        let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending };
+                        String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
+                    }
+                };
+                (ask(r#"{"op":"get","key":"k"}"#).await, ask(r#"{"op":"set","key":"k","value":"1"}"#).await)
+            });
+            std::fs::remove_dir_all(&root).ok();
+            (asked.0, asked.1, module.keeps_state())
+        }
+
+        /// The review of C-1b: a module whose package declares only files is refused state as the
+        /// real loader loads it, whatever its call's lending carries.
+        #[cfg(feature = "wasm")]
+        #[test]
+        fn an_installed_module_that_declares_only_files_is_refused_state_and_one_that_declares_state_and_files_is_lent_it() {
+            let refused = "err:\"@lf/airtable\" does not declare state, so it is lent none";
+            let store = std::sync::Arc::new(Held::default());
+            let files_only = installed_and_asked_state(&filer_fixture("filer.wasm"), serde_json::json!(["files"]), &store);
+            assert_eq!(files_only, (refused.to_owned(), refused.to_owned(), false));
+            assert!(store.0.lock().unwrap().is_empty());
+            let both = installed_and_asked_state(&filer_fixture("state-filer.wasm"), serde_json::json!(["state", "files"]), &store);
+            assert_eq!(both, ("ok:(unset)".to_owned(), "ok:undefined".to_owned(), true));
+            assert_eq!(*store.0.lock().unwrap(), vec![("k".to_owned(), "1".to_owned())]);
         }
 
         #[cfg(feature = "wasm")]

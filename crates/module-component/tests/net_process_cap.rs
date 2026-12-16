@@ -22,7 +22,7 @@ fn limiter(port: u16, within: Within) -> ComponentModule {
     let loading = Loading {
         contract: Contract::Role { export: "lf:module/limiter@0.1.0".to_owned() },
         connecting: Connecting::To(connects(&[("127.0.0.1", port)]).with_limits(within)),
-        ..Loading::new(Reaches::default())
+        ..Loading::new(Reaches::default(), declares_state_and_files())
     };
     ComponentModule::load_bytes(&probe(), loading).unwrap()
 }
@@ -68,4 +68,9 @@ fn the_process_opens_at_most_8_connections_at_once() {
         }
         assert!((CONNECTING_IN_PROCESS..=12).contains(&silent.ever_talked()), "{} handshakes began", silent.ever_talked());
     });
+}
+
+/// The package declares state and files: each call is lent what its lending carries.
+fn declares_state_and_files() -> module_component::Declared {
+    module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }

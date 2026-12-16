@@ -270,17 +270,33 @@ pub struct Loading {
     pub models: AskingModels,
     /// The most memory one instance may have (`MEMORY_LIMIT`).
     pub memory_limit: usize,
-    /// Why the module is lent no module state, when its package does not declare state: every call's
-    /// state lending is replaced by this refusal. The handle's existence (`Capabilities::call_handle`)
-    /// does not say the module declared state, so the host that read the package says it here.
-    /// None lends what the call's lending carries.
-    pub state_refusal: Option<String>,
+    /// What the module's package declares of state and files. No default: every loader says it, so
+    /// the compiler finds a path that forgets to.
+    pub declared: Declared,
+}
+
+/// Whether a module's package declares one capability the host lends per call. The component's
+/// imports do not say it (a files component imports the handle's interface too), so the host that
+/// read the package says it here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Declaration {
+    /// Each call is lent what its lending carries.
+    Declared,
+    /// Not declared: every call's lending of it is replaced by this refusal.
+    NotDeclared(String),
+}
+
+/// What a module's package declares of the capabilities lent per call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declared {
+    pub state: Declaration,
+    pub files: Declaration,
 }
 
 impl Loading {
-    /// An adapter reaching `reaches`, with a served module's default
-    /// `callTimeout`, no cache and no connection.
-    pub fn new(reaches: Reaches) -> Self {
+    /// An adapter reaching `reaches`, its package declaring `declared`, with a served module's
+    /// default `callTimeout`, no cache and no connection.
+    pub fn new(reaches: Reaches, declared: Declared) -> Self {
         Self {
             reaches,
             base_url_override: None,
@@ -290,7 +306,7 @@ impl Loading {
             connecting: Connecting::Refused(LENDS_ONLY_TO_A_ROLE.to_owned()),
             models: AskingModels::Refused(MODELS_ONLY_TO_A_ROLE.to_owned()),
             memory_limit: MEMORY_LIMIT,
-            state_refusal: None,
+            declared,
         }
     }
 }
@@ -310,7 +326,7 @@ struct Loaded {
     connecting: Arc<Connecting>,
     models: Arc<AskingModels>,
     memory_limit: usize,
-    state_refusal: Option<String>,
+    declared: Declared,
     tables: Mutex<Tables>,
     /// Shared by every module made from the same compile (`lending`, `restarting`).
     instances: Arc<Instances>,
@@ -587,7 +603,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, state_refusal } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -636,7 +652,7 @@ impl ComponentModule {
             connecting: Arc::new(connecting),
             models: Arc::new(models),
             memory_limit,
-            state_refusal,
+            declared,
             tables: Mutex::default(),
             instances: Arc::default(),
             stopping: Arc::default(),
@@ -684,7 +700,7 @@ impl ComponentModule {
             connecting,
             models,
             memory_limit: loaded.memory_limit,
-            state_refusal: loaded.state_refusal.clone(),
+            declared: loaded.declared.clone(),
             tables: Mutex::default(),
             instances: loaded.instances.clone(),
             stopping: Arc::default(),
@@ -722,9 +738,9 @@ impl ComponentModule {
             Contract::Role { .. } => return Err(self.loaded_for_another()),
         }
         let Calling { tenant, envelope, header, lending } = calling;
-        let lending = match &self.loaded.state_refusal {
-            Some(why) => Lending { state: StateAccess::Refused(why.clone()), run: lending.run },
-            None => lending,
+        let lending = match &self.loaded.declared.state {
+            Declaration::NotDeclared(why) => Lending { state: StateAccess::Refused(why.clone()), run: lending.run },
+            Declaration::Declared => lending,
         };
         self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending }).await
     }
@@ -757,9 +773,12 @@ impl ComponentModule {
     }
 
     /// Whether calls of this module are lent module state: its component has the handle for it and its
-    /// package declared state (`Loading::state_refusal`).
+    /// package declared state (`Loading::declared`).
     pub fn keeps_state(&self) -> bool {
-        self.loaded.capabilities.call_handle && self.loaded.state_refusal.is_none()
+        match self.loaded.declared.state {
+            Declaration::Declared => self.loaded.capabilities.call_handle,
+            Declaration::NotDeclared(_) => false,
+        }
     }
 
     /// What the component takes from its host, read from its imports.

@@ -56,10 +56,17 @@ pub fn declared(lf: Option<&Js>) -> Result<Vec<Capability>, String> {
     declared_names(names)
 }
 
-/// Why a module is lent no module state: its package does not declare it. Having the handle
-/// (a files component imports the scope for the handle's type) never decides this.
-pub fn state_refusal(module: &str, declared: &[Capability]) -> Option<String> {
-    (!declared.contains(&Capability::State)).then(|| format!("\"{module}\" does not declare state, so it is lent none"))
+/// What a module's package declares of the capabilities lent per call: a capability it does not
+/// declare is refused to every call, by name. Having the handle (a files component imports the scope
+/// for the handle's type) never decides this.
+#[cfg(feature = "wasm")]
+pub fn declared_per_call(module: &str, declared: &[Capability]) -> module_component::Declared {
+    use module_component::Declaration;
+    let declaration = |capability: Capability| match declared.contains(&capability) {
+        true => Declaration::Declared,
+        false => Declaration::NotDeclared(format!("\"{module}\" does not declare {}, so it is lent none", capability.name())),
+    };
+    module_component::Declared { state: declaration(Capability::State), files: declaration(Capability::Files) }
 }
 
 #[cfg(feature = "wasm")]
@@ -145,11 +152,18 @@ mod tests {
         assert_eq!(compared(&[], false), Ok(()));
     }
 
+    #[cfg(feature = "wasm")]
     #[test]
-    fn only_a_declaration_of_state_lends_state() {
-        assert_eq!(state_refusal("@acme/filer", &[Capability::Files]), Some("\"@acme/filer\" does not declare state, so it is lent none".to_string()));
-        assert_eq!(state_refusal("@acme/filer", &[Capability::State, Capability::Files]), None);
-        assert_eq!(state_refusal("@acme/keeper", &[Capability::State]), None);
+    fn only_a_declaration_of_state_lends_state_and_only_a_declaration_of_files_lends_files() {
+        use module_component::Declaration;
+        let filer = declared_per_call("@acme/filer", &[Capability::Files]);
+        assert_eq!(filer.state, Declaration::NotDeclared("\"@acme/filer\" does not declare state, so it is lent none".to_string()));
+        assert_eq!(filer.files, Declaration::Declared);
+        let both = declared_per_call("@acme/filer", &[Capability::State, Capability::Files]);
+        assert_eq!((both.state, both.files), (Declaration::Declared, Declaration::Declared));
+        let keeper = declared_per_call("@acme/keeper", &[Capability::State]);
+        assert_eq!(keeper.state, Declaration::Declared);
+        assert_eq!(keeper.files, Declaration::NotDeclared("\"@acme/keeper\" does not declare files, so it is lent none".to_string()));
     }
 
     #[test]
