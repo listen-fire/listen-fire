@@ -421,10 +421,26 @@ mod pg {
         format!("the collector's read of the database failed: {}", failed(e))
     }
 
+    /// A read of one table that failed, named: whatever the cause, a table the scan cannot read in full means no
+    /// collection may delete anything.
+    fn table_read_failed(schema: &str, table: &str, e: tokio_postgres::Error) -> String {
+        let cause = failed(e).to_string();
+        let hides_rows = cause.contains("row-level security");
+        format!(
+            "the collector cannot read every row and column of {}.{}{}: {cause}; no collection will delete anything on this database until the role the host connects as can read every row of it",
+            super::quoted(schema),
+            super::quoted(table),
+            if hides_rows { ", because row level security hides rows from that role" } else { "" }
+        )
+    }
+
     impl PgSnapshot {
         pub(super) fn open(url: &str) -> Result<PgSnapshot, String> {
             let client = crate::pg_store::connect_client(url).map_err(|e| e.to_string())?;
             block_on(client.batch_execute("begin isolation level repeatable read read only")).map_err(read_failed)?;
+            // With the setting on, a table whose policy hides rows from this role reads as fewer rows with no
+            // error; off, Postgres raises an error for such a table, and the scan fails by name.
+            block_on(client.batch_execute("set local row_security = off")).map_err(read_failed)?;
             // The first query of a repeatable read transaction fixes what it sees.
             block_on(client.query_one("select 1", &[])).map_err(read_failed)?;
             Ok(PgSnapshot { client })
@@ -547,9 +563,9 @@ mod pg {
                     break;
                 }
                 let list: Vec<String> = columns.iter().map(|(name, bytes)| if *bytes { format!("{}::bytea", super::quoted(name)) } else { format!("{}::text", super::quoted(name)) }).collect();
-                block_on(self.client.batch_execute(&format!("declare lf_scan no scroll cursor for select {} from {}.{}", list.join(", "), super::quoted(&schema), super::quoted(&table)))).map_err(read_failed)?;
+                block_on(self.client.batch_execute(&format!("declare lf_scan no scroll cursor for select {} from {}.{}", list.join(", "), super::quoted(&schema), super::quoted(&table)))).map_err(|e| table_read_failed(&schema, &table, e))?;
                 loop {
-                    let rows = block_on(self.client.query(&format!("fetch {FETCH} from lf_scan"), &[])).map_err(read_failed)?;
+                    let rows = block_on(self.client.query(&format!("fetch {FETCH} from lf_scan"), &[])).map_err(|e| table_read_failed(&schema, &table, e))?;
                     for row in &rows {
                         for (at, (_, bytes)) in columns.iter().enumerate() {
                             if *bytes {
@@ -1308,6 +1324,105 @@ mod tests {
         env.exec(&format!("create schema {schema}; create table {schema}.t (v text)"));
         env.mention(&format!("{schema}.t"), &file.file_id);
         assert_eq!(env.collect().deleted, 0);
+        assert!(stays(&env, &file));
+        env.exec(&format!("drop schema {schema} cascade"));
+    }
+
+    /// A login role of its own in the test's database, standing for the role a host connects as: it is no owner of
+    /// the tables the test makes and can read the tables of the host's own schema.
+    #[cfg(feature = "postgres")]
+    struct HostRole<'a> {
+        env: &'a Env,
+        name: String,
+        database: Database,
+    }
+
+    #[cfg(feature = "postgres")]
+    impl<'a> HostRole<'a> {
+        fn new(env: &'a Env) -> HostRole<'a> {
+            let name = format!("lf_c15a_{}", uuid::Uuid::new_v4().simple());
+            let Sql::Postgres(url) = &env.sql else { panic!("a Postgres test") };
+            env.exec(&format!(
+                "create role {name} login password 'role'; grant usage on schema lf to {name}; grant select, insert, update, delete on all tables in schema lf to {name}; grant usage on schema public to {name}"
+            ));
+            let (scheme, rest) = url.split_once("://").unwrap();
+            let (_, address) = rest.split_once('@').unwrap();
+            let role_url = format!("{scheme}://{name}:role@{address}");
+            let spec = StoreSpec::Postgres { url: role_url, tenant: env.tenant.clone() };
+            HostRole { env, database: Database::open(&spec).unwrap(), name }
+        }
+
+        fn collect_at(&self, now_ms: i64) -> Result<Collected, String> {
+            let collecting = Collecting { database: &self.database, documents: &self.env.documents, tenant: &self.env.tenant, now_ms, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
+            collect(&collecting, &mut Vec::new())
+        }
+
+        /// A collection that condemns, then one an hour and a minute later that deletes.
+        fn collect_twice(&self) -> Result<Collected, String> {
+            self.collect_at(NOW)?;
+            self.collect_at(NOW + HOUR + MINUTE)
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    impl Drop for HostRole<'_> {
+        fn drop(&mut self) {
+            self.env.exec(&format!("drop owned by {0}; drop role {0}", self.name));
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_table_whose_row_security_hides_rows_from_the_hosts_role_fails_the_scan_by_name_and_keeps_the_file_in_postgres() {
+        let env = Env::postgres();
+        let role = HostRole::new(&env);
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        let table = env.add_table(false);
+        env.mention(&table, &file.file_id);
+        env.exec(&format!("grant select on {table} to {0}; alter table {table} enable row level security; create policy hides on {table} for select to {0} using (false)", role.name));
+        let failed = role.collect_twice().unwrap_err();
+        assert!(failed.contains(table.trim_start_matches("public.")) && failed.contains("row level security hides rows") && failed.contains("no collection will delete anything"), "{failed}");
+        assert!(stays(&env, &file));
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_table_the_hosts_role_owns_with_row_security_on_but_not_forced_is_read_in_full_in_postgres() {
+        let env = Env::postgres();
+        let role = HostRole::new(&env);
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        let table = env.add_table(false);
+        env.mention(&table, &file.file_id);
+        env.exec(&format!("alter table {table} owner to {0}; alter table {table} enable row level security; create policy hides on {table} for select using (false)", role.name));
+        assert_eq!(role.collect_twice().unwrap().deleted, 0, "a mention the owner reads keeps the file");
+        assert!(stays(&env, &file));
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_table_a_column_or_a_schema_the_hosts_role_cannot_read_fails_the_scan_by_name_in_postgres() {
+        let env = Env::postgres();
+        let role = HostRole::new(&env);
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        let schema = format!("lf_collect_{}", uuid::Uuid::new_v4().simple());
+        env.exec(&format!("create schema {schema}; grant usage on schema {schema} to {0}", role.name));
+        let fails = |what: &str, setup: &str, named: &str| {
+            env.exec(setup);
+            let failed = role.collect_twice().unwrap_err();
+            assert!(failed.contains(named) && failed.contains("no collection will delete anything"), "{what}: {failed}");
+            assert!(stays(&env, &file), "{what}");
+            env.exec(&format!("drop schema if exists {schema} cascade"));
+            env.exec(&format!("create schema {schema}; grant usage on schema {schema} to {0}", role.name));
+        };
+        fails("no select on the table", &format!("create table {schema}.t (v text); insert into {schema}.t values ({})", lit(&file.file_id)), "\"t\"");
+        fails("no select on one column", &format!("create table {schema}.c (a text, v text); grant select (a) on {schema}.c to {0}", role.name), "\"c\"");
+        env.exec(&format!("revoke usage on schema {schema} from {0}", role.name));
+        env.exec(&format!("create table {schema}.u (v text)"));
+        let failed = role.collect_twice().unwrap_err();
+        assert!(failed.contains("\"u\"") && failed.contains("no collection will delete anything"), "no usage on the schema: {failed}");
         assert!(stays(&env, &file));
         env.exec(&format!("drop schema {schema} cascade"));
     }
