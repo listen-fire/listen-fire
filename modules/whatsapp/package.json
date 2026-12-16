@@ -36,7 +36,33 @@
           ""
         ]
       },
-      "writes": "kit-writes"
+      "writes": "kit-writes",
+      "deliveries": {
+        "webhookSecret": "kit-whatsapp-secret",
+        "programs": {
+          "reply": {
+            "body": "kit-deliveries/reply.json",
+            "headers": {
+              "content-type": "application/json",
+              "x-hub-signature-256": "sha256=7b13bb1e30dd77e9a5f20516597172fab0d3c6a0df0840a4fd5736f6d1cd94bb"
+            }
+          },
+          "react": {
+            "body": "kit-deliveries/react.json",
+            "headers": {
+              "content-type": "application/json",
+              "x-hub-signature-256": "sha256=bcfab152a244f28db454a319764c8ecba73471c73331840514ae07dd6d942263"
+            }
+          },
+          "typing": {
+            "body": "kit-deliveries/typing.json",
+            "headers": {
+              "content-type": "application/json",
+              "x-hub-signature-256": "sha256=cea78d82b97ec9efc44dcb38508f8e3fcdbfbf888851e1e24df987768f0e697c"
+            }
+          }
+        }
+      }
     }
   },
   "dependencies": {

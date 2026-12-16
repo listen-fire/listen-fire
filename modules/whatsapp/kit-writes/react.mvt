@@ -4,4 +4,4 @@ function react(m: <wa-[:Messages]->>) {
   write m-[:Reactions]-> { Emoji: "👍" }
 }
 
-listen to wa-[:Messages]-> fire react
+listen to wa-[m:Messages WHERE m.Body == "kit react"]-> fire react

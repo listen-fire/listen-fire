@@ -4,4 +4,4 @@ function typing(m: <wa-[:Messages]->>) {
   write m-[:Typing]-> { }
 }
 
-listen to wa-[:Messages]-> fire typing
+listen to wa-[m:Messages WHERE m.Body == "kit typing"]-> fire typing

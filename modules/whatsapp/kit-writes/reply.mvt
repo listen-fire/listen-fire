@@ -4,4 +4,4 @@ function reply(m: <wa-[:Messages]->>) {
   write m-[:Replies]-> { Body: "Made by the kit" }
 }
 
-listen to wa-[:Messages]-> fire reply
+listen to wa-[m:Messages WHERE m.Body == "kit reply"]-> fire reply
