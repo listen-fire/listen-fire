@@ -663,6 +663,17 @@ describe('Twilio media', () => {
     expect(new TextDecoder().decode(host.stored.get('stored-0')?.[0])).toBe('twilio bytes');
   });
 
+  it('answered with a 401 says that Twilio asks for a login this module does not hold, and names no address', async () => {
+    const fetchImpl: typeof fetch = async () => new Response('{"message":"Authenticate"}', { status: 401 });
+    const host = hostFiles();
+    const logged = logging();
+    const outcome = { error: await moduleOver({ base: 'http://graph.test/v19.0', files: host.files, logged, fetchImpl }).resolveFileRef?.({ ref: twilio('ME1') }).catch((error: unknown) => error) };
+    const message = outcome.error instanceof Error ? outcome.error.message : '';
+    expect(message).toContain('api.twilio.com answered 401: it asks for a login, and this module holds none for media');
+    expect(message).not.toContain('Accounts/AC1');
+    expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
+  });
+
   it('is not followed through a second redirect, and the failure names the host and no address', async () => {
     const fetchImpl: typeof fetch = async () => new Response(null, { status: 307, headers: { location: 'https://media.twilio-cdn.test/ME1?sig=SECRET-SIGNATURE-123' } });
     const host = hostFiles();

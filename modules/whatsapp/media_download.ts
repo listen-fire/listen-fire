@@ -10,7 +10,9 @@
 // the link is refused by name, since the token would go with it.
 //
 // An issued media URL (Twilio's) is fetched with no credential. A redirect is
-// followed once, also with no credential.
+// followed once, also with no credential. Twilio's documentation says its media
+// URLs ask for HTTP Basic authentication, and the credential holds only the
+// account id (no auth token), so a 401 is reported as a missing login.
 //
 // The token and the media link are left out of every text a failure carries
 // (its message, its causes, the retry lines logged); the link's host stays.
@@ -177,6 +179,10 @@ export async function downloadIssuedMedia(config: IssuedMediaConfig, address: st
       link = new URL(location, link.href);
       mask = maskerFor({ token: '', links: [first, link] });
       continue;
+    }
+    if (response.status === 401) {
+      await discarded(response.body);
+      throw failed(`${link.host} answered 401: it asks for a login, and this module holds none for media (its credential has Twilio's account id and no auth token), so Twilio media cannot be read until it does`);
     }
     if (!response.ok) {
       await discarded(response.body);
