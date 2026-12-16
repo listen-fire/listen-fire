@@ -4121,6 +4121,28 @@ mod tests {
     }
 
     #[test]
+    fn the_collection_beside_the_sweep_waits_by_the_projects_call_time_limit() {
+        let root = refresh_project(&[]);
+        let yaml = root.join("lf.yaml");
+        let text = std::fs::read_to_string(&yaml).unwrap();
+        std::fs::write(&yaml, format!("{text}\ncallTimeout: 7200\n")).unwrap();
+        with_session(&root.clone(), async |session| {
+            let tenant = session.store.tenant().to_string();
+            let made = session.documents.put(&tenant, b"bytes", "a.txt", "text/plain").unwrap();
+            let uri = made["source"].get("objectUri").and_then(Js::as_str).unwrap().to_string();
+            const HOUR: i64 = 3_600_000;
+            // Old enough to be collected at all; the first collection marks it.
+            let marked = crate::limiter::now_ms() + 30 * HOUR;
+            session.collect_beside(marked).expect("the first ask goes to the database").join().unwrap();
+            session.collected_at.set(None);
+            // Two hours and a minute on: past the one hour a default call limit waits, short of the two and a half
+            // hours a call limit of two hours waits, so the file is deleted only if the project's limit was not passed on.
+            session.collect_beside(marked + 2 * HOUR + 60_000).expect("a second ask, the process's own wait being reset").join().unwrap();
+            assert!(session.documents.open_stream(&tenant, &uri).is_ok(), "the project's call time limit of two hours was not what the collection waited by");
+        });
+    }
+
+    #[test]
     fn a_removed_files_cron_stops_and_its_parked_run_still_resumes() {
         let tick = "function tock(t: <cron-[:Ticks]->>) {\n  fail(\"tick ${t.`Fired at`} on ${t.`Schedule`}\")\n}\nlisten to cron-[t:Ticks WHERE t.Schedule == \"* * * * *\"]-> fire tock\n";
         let nap = "function nap(run: <manual-[:Invocations]->>) {\n  await sleep(1h)\n  return \"woke\"\n}\nlisten to manual-[:Invocations]-> fire nap\n";
