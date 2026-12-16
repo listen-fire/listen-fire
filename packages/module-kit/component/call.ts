@@ -9,7 +9,7 @@
 //
 // listen-fire's host hands every call its id (an adapter's, a plugin's and a role's) and takes the header off
 // every request before it leaves. Only where the module test kit asks for call labels does it also swap in
-// the kit's own header, and lend the user's base URL.
+// the kit's own header.
 
 import { headerEntries, type HeadersInput } from './web';
 

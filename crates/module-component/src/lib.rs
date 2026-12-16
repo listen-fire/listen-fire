@@ -1149,15 +1149,13 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let ending = watch::channel(Ending::Open).0;
                     let live = live.clone();
                     live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall { counted: counted.clone(), ending: ending.clone() });
-                    // Every call is told its id, lent a header or not: the module names its requests by it.
-                    let envelope = match header {
-                        Some(header) => {
-                            ever_lent.store(true, Ordering::Relaxed);
-                            lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), LentCall::new(header));
-                            with_host_part(&envelope, &id.to_string(), base_url_override)
-                        }
-                        None => with_host_part(&envelope, &id.to_string(), None),
-                    };
+                    // Every call is told its id, lent a header or not. The user's base address goes with it, as a
+                    // module built before calls were named reads it from here, and only from here, once it is told an id.
+                    if let Some(header) = header {
+                        ever_lent.store(true, Ordering::Relaxed);
+                        lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), LentCall::new(header));
+                    }
+                    let envelope = with_host_part(&envelope, &id.to_string(), base_url_override);
                     let opened = match entry {
                         Entry::Plain(_) | Entry::Role(_) => None,
                         Entry::Scoped(_) => handles.open(lending, files, logs.clone(), counted.clone()),
