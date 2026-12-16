@@ -609,9 +609,15 @@ fn whose_request(live: &Live, named: Option<u64>) -> Belongs {
     }
 }
 
-/// The call id a request names in its `lf-call` header, when it names one.
+/// The call id a request names in its `lf-call` header: exactly one value, written as the decimal digits of an
+/// id with no sign, space or leading zero. Any other writing names no call, so no reading of it can name a
+/// call other than the one the plain digits would.
 fn named_call(headers: &http::HeaderMap) -> Option<u64> {
-    headers.get(CALL_HEADER)?.to_str().ok()?.parse().ok()
+    let mut values = headers.get_all(CALL_HEADER).iter();
+    let (Some(value), None) = (values.next(), values.next()) else { return None };
+    let text = value.to_str().ok()?;
+    let canonical = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) && (text == "0" || !text.starts_with('0'));
+    if canonical { text.parse().ok() } else { None }
 }
 
 fn no_live_call(host: &str, module: &str) -> String {
@@ -637,18 +643,22 @@ fn declared_length(headers: &http::HeaderMap) -> LengthHeaders {
 
 const LENGTHS_DISAGREE: &str = "listen-fire refused this request: its headers declare two lengths for the body that disagree";
 
+/// Held while a chunk is checked against every call's count and then added to each, so no other request
+/// sees a count that holds a chunk some other call's count then refused.
+static CHARGING: Mutex<()> = Mutex::new(());
+
 /// Adds `n` bytes to each call's count when every one of them stays within `limit`, and says which calls
-/// it would have put over. A chunk that would put any call over is added to none.
+/// it would have put over. A chunk that would put any call over is added to none, and no count is ever
+/// raised and given back.
 fn charge(counted: &[Counted], n: u64, limit: u64) -> Vec<bool> {
-    let added: Vec<bool> = counted.iter().map(|call| call.sent.try_update(Ordering::Relaxed, Ordering::Relaxed, |moved| moved.checked_add(n).filter(|&moved| moved <= limit)).is_ok()).collect();
-    if added.contains(&false) {
-        for (call, added) in counted.iter().zip(&added) {
-            if *added {
-                call.sent.fetch_sub(n, Ordering::Relaxed);
-            }
+    let _one_step = CHARGING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let over: Vec<bool> = counted.iter().map(|call| call.sent.load(Ordering::Relaxed).checked_add(n).is_none_or(|moved| moved > limit)).collect();
+    if !over.contains(&true) {
+        for call in counted {
+            call.sent.fetch_add(n, Ordering::Relaxed);
         }
     }
-    added.into_iter().map(|added| !added).collect()
+    over
 }
 
 /// Counts the bytes of a request's body as they leave, against the call's total. A chunk that would pass
@@ -1139,13 +1149,14 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let ending = watch::channel(Ending::Open).0;
                     let live = live.clone();
                     live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall { counted: counted.clone(), ending: ending.clone() });
+                    // Every call is told its id, lent a header or not: the module names its requests by it.
                     let envelope = match header {
                         Some(header) => {
                             ever_lent.store(true, Ordering::Relaxed);
                             lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string(), LentCall::new(header));
                             with_host_part(&envelope, &id.to_string(), base_url_override)
                         }
-                        None => envelope,
+                        None => with_host_part(&envelope, &id.to_string(), None),
                     };
                     let opened = match entry {
                         Entry::Plain(_) | Entry::Role(_) => None,
@@ -1424,9 +1435,9 @@ impl WasiHttpView for Guest {
 struct Hooks {
     reaches: Arc<Reaches>,
     lent: Lent,
-    /// Set when this instance first lends an id and never cleared: from then on
-    /// `lf-call` is the host's own header, so it never leaves, even naming an id
-    /// that has since left `lent` (a call past its deadline keeps running).
+    /// Set when this instance first lends a header and never cleared: from then on a request naming
+    /// a call that is not in flight is refused, even one naming an id that has since left `lent`
+    /// (a call past its deadline keeps running).
     ever_lent: Arc<AtomicBool>,
     /// Every call in flight on this instance, lent a header or not: what a request's body is counted against.
     live: Live,
@@ -1436,30 +1447,44 @@ struct Hooks {
 
 /// Whose a request is, by the `lf-call` header a call's `ctx.fetch` names its id in.
 enum Whose {
-    /// No call's: the instance never lent an id, or the request names none.
+    /// No call's in particular: it names none, or names a call in flight that was lent no header, and
+    /// goes out as it is.
     Unnamed,
-    /// A call in flight's: it goes out with that call's header, and is cut if the call passes its deadline.
+    /// A call in flight's, lent a header: it goes out with that call's header, and is cut if the call passes its deadline.
     InFlight(watch::Receiver<bool>),
-    /// A call that has ended (or an id this instance never lent): it is refused.
+    /// A call that has ended (or an id this instance never lent), on an instance that lends headers: it is refused.
     Ended,
 }
 
-/// Swaps the `lf-call` header of a request for the header its call was lent, and says whose the request
-/// is. An instance that never lent an id sends every request as it always did.
-fn swap_call_header(headers: &mut http::HeaderMap, lent: &Lent, ever_lent: &AtomicBool) -> Whose {
-    if !ever_lent.load(Ordering::Relaxed) {
+/// What an instance knows of its calls when a request names one.
+struct Calls<'a> {
+    lent: &'a Lent,
+    live: &'a Live,
+    ever_lent: &'a AtomicBool,
+}
+
+/// Takes the `lf-call` header off a request, whatever it holds, and puts in its place the header its call was
+/// lent, when it was lent one. A request naming a call in flight that was lent none is an ordinary request.
+/// Once the instance has lent any header, a request naming a call that is not in flight (or writing the
+/// name some other way) is refused; before then it goes out as an ordinary request.
+fn swap_call_header(headers: &mut http::HeaderMap, calls: &Calls<'_>) -> Whose {
+    let named = named_call(headers);
+    if headers.remove(CALL_HEADER).is_none() {
         return Whose::Unnamed;
     }
-    let Some(id) = headers.remove(CALL_HEADER) else { return Whose::Unnamed };
-    let lent = lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    match id.to_str().ok().and_then(|id| lent.get(id)) {
-        Some(call) => {
+    if let Some(id) = named {
+        let lent = calls.lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(call) = lent.get(&id.to_string()) {
             let (name, value) = call.header.clone();
             headers.insert(name, value);
-            Whose::InFlight(call.past_deadline.subscribe())
+            return Whose::InFlight(call.past_deadline.subscribe());
         }
-        None => Whose::Ended,
+        drop(lent);
+        if calls.live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&id) {
+            return Whose::Unnamed;
+        }
     }
+    if calls.ever_lent.load(Ordering::Relaxed) { Whose::Ended } else { Whose::Unnamed }
 }
 
 /// `envelope` (a JSON object) with the host part lending the call `id`, and
@@ -1524,7 +1549,7 @@ impl WasiHttpHooks for Hooks {
         let limit = self.sent_limit;
         request = request.map(|body| http_body_util::BodyExt::boxed_unsync(Counting { body, counted, limit, host, cut: false }));
         let mut ends = Ends { endings, past_deadline: None };
-        match swap_call_header(request.headers_mut(), &self.lent, &self.ever_lent) {
+        match swap_call_header(request.headers_mut(), &Calls { lent: &self.lent, live: &self.live, ever_lent: &self.ever_lent }) {
             Whose::Unnamed => {}
             Whose::Ended => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
             Whose::InFlight(past_deadline) => ends.past_deadline = Some(past_deadline),
@@ -1580,7 +1605,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends) -> wasmtime_wasi
 #[cfg(test)]
 mod tests {
     use super::{
-        Belongs, Counted, Ending, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
+        Belongs, Calls, Counted, Ending, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
         with_host_part,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1598,10 +1623,22 @@ mod tests {
         lent
     }
 
+    fn live_ids(ids: &[u64]) -> Live {
+        let live = Live::default();
+        for id in ids {
+            live.lock().unwrap().insert(*id, LiveCall { counted: Counted::default(), ending: watch::channel(Ending::Open).0 });
+        }
+        live
+    }
+
+    fn swapped(sent: &mut http::HeaderMap, lent: &Lent, live: &Live, ever_lent: bool) -> Whose {
+        swap_call_header(sent, &Calls { lent, live, ever_lent: &AtomicBool::new(ever_lent) })
+    }
+
     #[test]
     fn a_request_naming_a_lent_id_goes_out_with_the_kits_header_alone() {
         let mut sent = headers("7");
-        assert!(matches!(swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true)), Whose::InFlight(_)));
+        assert!(matches!(swapped(&mut sent, &lent_one(), &live_ids(&[7]), true), Whose::InFlight(_)));
         assert!(sent.get("lf-call").is_none());
         assert_eq!(sent.get("x-listen-fire-kit-call").unwrap(), "7 describe");
     }
@@ -1609,16 +1646,56 @@ mod tests {
     #[test]
     fn a_request_naming_an_id_no_longer_lent_is_refused() {
         let mut sent = headers("8");
-        assert!(matches!(swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(true)), Whose::Ended));
+        assert!(matches!(swapped(&mut sent, &lent_one(), &live_ids(&[7]), true), Whose::Ended));
         assert!(sent.is_empty());
     }
 
     #[test]
-    fn an_instance_that_never_lent_an_id_sends_a_modules_own_lf_call_untouched() {
+    fn a_request_naming_a_call_in_flight_that_was_lent_no_header_is_an_ordinary_request_without_the_name() {
+        let mut sent = headers("5");
+        assert!(matches!(swapped(&mut sent, &lent_one(), &live_ids(&[5, 7]), true), Whose::Unnamed));
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn an_instance_that_never_lent_an_id_still_takes_the_modules_lf_call_off_every_request() {
         let mut sent = headers("7");
-        assert!(matches!(swap_call_header(&mut sent, &lent_one(), &AtomicBool::new(false)), Whose::Unnamed));
-        assert_eq!(sent.get("lf-call").unwrap(), "7");
-        assert!(sent.get("x-listen-fire-kit-call").is_none());
+        assert!(matches!(swapped(&mut sent, &Lent::default(), &live_ids(&[7]), false), Whose::Unnamed));
+        assert!(sent.is_empty());
+        let mut sent = headers("99");
+        assert!(matches!(swapped(&mut sent, &Lent::default(), &Live::default(), false), Whose::Unnamed));
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn every_casing_and_every_value_of_the_header_is_removed() {
+        let mut sent = http::HeaderMap::new();
+        sent.append("LF-Call", "1".parse().unwrap());
+        sent.append("lf-call", "2".parse().unwrap());
+        assert!(matches!(swapped(&mut sent, &Lent::default(), &live_ids(&[1, 2]), false), Whose::Unnamed));
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn a_name_not_written_as_plain_digits_or_given_twice_names_no_call() {
+        for odd in [" 4", "4 ", "+4", "04", "-4", "", "4.0", "0x4", "١"] {
+            let mut sent = headers(odd);
+            assert_eq!(named_call(&sent), None, "{odd:?}");
+            let live = live_ids(&[4]);
+            assert!(matches!(swapped(&mut sent, &Lent::default(), &live, false), Whose::Unnamed), "{odd:?}");
+            assert!(sent.is_empty(), "{odd:?}");
+        }
+        let mut twice = headers("4");
+        twice.append("lf-call", "5".parse().unwrap());
+        assert_eq!(named_call(&twice), None);
+        assert_eq!(named_call(&headers("0")), Some(0));
+        assert_eq!(named_call(&headers("4")), Some(4));
+    }
+
+    #[test]
+    fn an_odd_name_on_an_instance_that_lends_headers_is_refused_never_charged_to_another_call() {
+        let mut sent = headers("+7");
+        assert!(matches!(swapped(&mut sent, &lent_one(), &live_ids(&[7]), true), Whose::Ended));
     }
 
     #[test]
@@ -1734,6 +1811,20 @@ mod tests {
         assert_eq!((near.sent.load(Ordering::Relaxed), far.sent.load(Ordering::Relaxed)), (900, 0));
         assert_eq!(charge(&calls, 100, 1_000), vec![false, false]);
         assert_eq!((near.sent.load(Ordering::Relaxed), far.sent.load(Ordering::Relaxed)), (1_000, 100));
+    }
+
+    #[test]
+    fn a_count_is_never_seen_raised_by_a_chunk_that_another_call_refused() {
+        let (open, full) = (Counted::default(), Counted::default());
+        full.sent.store(1_000, Ordering::Relaxed);
+        let refused = std::thread::spawn({
+            let calls = [open.clone(), full.clone()];
+            move || (0..20_000).for_each(|_| assert_eq!(charge(&calls, 10, 1_000), vec![false, true]))
+        });
+        for _ in 0..20_000 {
+            assert_eq!(open.sent.load(Ordering::Relaxed), 0, "the refused chunk was counted, even for a moment");
+        }
+        refused.join().unwrap();
     }
 
     fn live_calls(ids: &[u64]) -> (Live, Vec<Counted>) {

@@ -717,6 +717,8 @@ struct Vendor {
     received: Arc<Mutex<Vec<u64>>>,
     /// How many connections the other side ended while the vendor was still reading.
     closed: Arc<AtomicU64>,
+    /// The head (request line and headers, lower case) of each request, in the order the heads arrived.
+    heads: Arc<Mutex<Vec<String>>>,
 }
 
 impl Vendor {
@@ -734,15 +736,16 @@ impl Vendor {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/up", listener.local_addr().unwrap());
         let (started, received, closed) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicU64::new(0)));
-        let (counting, kept, ending) = (started.clone(), received.clone(), closed.clone());
+        let heads: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (counting, kept, ending, said) = (started.clone(), received.clone(), closed.clone(), heads.clone());
         tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else { return };
                 counting.fetch_add(1, Ordering::Relaxed);
-                let (kept, ending) = (kept.clone(), ending.clone());
+                let (kept, ending, said) = (kept.clone(), ending.clone(), said.clone());
                 tokio::spawn(async move {
                     let (mut seen, mut buffer) = (Vec::new(), [0u8; 4096]);
-                    let (mut at, mut recorded) = (None, false);
+                    let (mut at, mut recorded, mut head_said) = (None, false, false);
                     loop {
                         let n = socket.read(&mut buffer).await.unwrap_or(0);
                         if n == 0 {
@@ -757,6 +760,10 @@ impl Vendor {
                             continue;
                         };
                         let head = String::from_utf8_lossy(&seen[..head_end]).to_lowercase();
+                        if !head_said {
+                            head_said = true;
+                            said.lock().unwrap().push(head.clone());
+                        }
                         let declared = head.lines().find_map(|line| line.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()));
                         let whole = match declared {
                             Some(declared) => seen.len() >= head_end + declared,
@@ -783,7 +790,7 @@ impl Vendor {
                 });
             }
         });
-        Vendor { url, started, received, closed }
+        Vendor { url, started, received, closed, heads }
     }
 
     fn started(&self) -> u64 {
@@ -792,6 +799,10 @@ impl Vendor {
 
     fn received(&self) -> Vec<u64> {
         self.received.lock().unwrap().clone()
+    }
+
+    fn heads(&self) -> Vec<String> {
+        self.heads.lock().unwrap().clone()
     }
 
     fn closed(&self) -> u64 {
@@ -959,20 +970,148 @@ fn a_request_naming_another_live_call_is_charged_to_the_named_call() {
 }
 
 #[test]
+fn every_call_is_told_its_id_and_the_header_naming_it_never_leaves() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        // Never lent a header, a call still reads its id from its envelope: the name it writes is its own.
+        let asked = json!({ "op": "send", "url": vendor.url, "names": "self", "bytes": 100 }).to_string();
+        assert_eq!(ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap(), "ok:status 200");
+        assert_eq!(ask_lent_an_id(&module, &asked).await.unwrap(), "ok:status 200");
+        let heads = vendor.heads();
+        assert_eq!(heads.len(), 2);
+        assert!(heads.iter().all(|head| !head.contains("lf-call")), "a name left with a request: {heads:?}");
+        assert_eq!(heads.iter().filter(|head| head.contains("x-test-call: kit")).count(), 1, "only the call lent a header sent it: {heads:?}");
+    });
+}
+
+#[test]
+fn a_module_that_writes_a_name_of_its_own_on_an_instance_that_lent_nothing_does_not_send_it() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let asked = json!({ "op": "send", "url": vendor.url, "names": "someone-else", "bytes": 100 }).to_string();
+        assert_eq!(ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap(), "ok:status 200");
+        assert!(vendor.heads().iter().all(|head| !head.contains("lf-call")), "{:?}", vendor.heads());
+    });
+}
+
+#[test]
+fn two_calls_not_lent_a_header_each_naming_itself_are_each_charged_only_their_own_bytes() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        // As the pair of calls in a real run: no header lent, every call told its id. The first streams past its
+        // limit and is cut; the second sends 6,000 meanwhile, which fits its own total and not the first's.
+        let cut = json!({ "op": "send", "url": vendor.url, "names": "self", "mode": "streamed", "bytes": 100_000, "chunk": 1_000, "holdMs": 800 }).to_string();
+        let other = json!({ "op": "send", "url": vendor.url, "names": "self", "bytes": 6_000, "waitMs": 300 }).to_string();
+        let not_lent = || FilesLending::not_lent("records.list");
+        let (first, second) = futures::join!(ask_with(&module, &cut, not_lent()), ask_with(&module, &other, not_lent()));
+        assert!(matches!(first, Err(ComponentError::ReadCutShort(ref cut)) if cut.kind == module_component::CutKind::UploadLimit), "{first:?}");
+        assert_eq!(second.unwrap(), "ok:status 200");
+        assert!(vendor.heads().iter().all(|head| !head.contains("lf-call")), "{:?}", vendor.heads());
+    });
+}
+
+#[test]
+fn a_request_naming_a_live_call_that_was_lent_no_header_is_an_ordinary_request_on_an_instance_that_lends_headers() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        // The first call is lent a header and the second is not; the second names itself and is sent.
+        let lent = json!({ "op": "send", "url": vendor.url, "names": "self", "bytes": 100, "holdMs": 600 }).to_string();
+        let unlent = json!({ "op": "send", "url": vendor.url, "names": "self", "bytes": 100, "waitMs": 200 }).to_string();
+        let (a, b) = futures::join!(ask_lent_an_id(&module, &lent), ask_with(&module, &unlent, FilesLending::not_lent("records.list")));
+        assert_eq!((a.unwrap(), b.unwrap()), ("ok:status 200".to_owned(), "ok:status 200".to_owned()));
+        assert!(vendor.heads().iter().all(|head| !head.contains("lf-call")), "{:?}", vendor.heads());
+    });
+}
+
+#[test]
+fn a_streamed_request_with_two_length_headers_that_disagree_is_refused_and_nothing_is_sent() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let asked = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 100, "chunk": 50, "contentLength": "100", "contentLengths": ["900"] }).to_string();
+        let answer = ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap();
+        println!("two lengths: {answer}; the vendor saw {:?}", vendor.heads());
+        assert!(answer.starts_with("err:"), "{answer}");
+        assert_eq!(vendor.started(), 0, "nothing reached the vendor");
+    });
+}
+
+#[test]
+fn a_module_that_writes_transfer_encoding_itself_has_it_refused_or_sent_and_counted() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let asked = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 100, "chunk": 50, "transferEncoding": "chunked" }).to_string();
+        let answer = ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap();
+        println!("transfer-encoding: {answer}; the vendor saw {:?} and {:?}", vendor.heads(), vendor.received());
+        assert!(answer.starts_with("err:"), "{answer}");
+        assert_eq!(vendor.started(), 0, "nothing reached the vendor");
+    });
+}
+
+#[test]
+fn a_name_written_any_way_but_plain_digits_names_no_call_and_never_leaves() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        for odd in [" 1", "+1", "01", "1 "] {
+            // Call 0 writes the odd name of call 1 and sends 6,000 bytes; call 1 only waits. A name read as call 1's
+            // would charge call 1 alone; unnamed, it is charged to both live calls, and call 1 is cut either way.
+            let sender = json!({ "op": "send", "url": vendor.url, "names": odd, "bytes": 6_000, "waitMs": 100 }).to_string();
+            let waiting = json!({ "op": "wait", "ms": 600 }).to_string();
+            let not_lent = || FilesLending::not_lent("records.list");
+            let (sent, waited) = futures::join!(ask_with(&module, &sender, not_lent()), ask_with(&module, &waiting, not_lent()));
+            assert_eq!(sent.unwrap(), "ok:status 200", "{odd:?}");
+            assert!(matches!(waited, Ok(_) | Err(ComponentError::ReadCutShort(_))), "{odd:?}: {waited:?}");
+        }
+        assert_eq!(vendor.heads().len(), 4);
+        assert!(vendor.heads().iter().all(|head| !head.contains("lf-call")), "{:?}", vendor.heads());
+        let twice = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 100, "chunk": 50, "names": "0", "namesTwice": "1" }).to_string();
+        let answer = ask_with(&module, &twice, FilesLending::not_lent("records.list")).await.unwrap();
+        println!("two lf-call values: {answer}; heads {:?}", vendor.heads());
+        assert!(vendor.heads().iter().all(|head| !head.contains("lf-call")), "{:?}", vendor.heads());
+    });
+}
+
+#[test]
 fn an_unnamed_request_with_two_calls_live_ends_when_the_last_of_the_two_ends() {
     on_listen_fire_runtime(async {
         let vendor = Vendor::start_silent().await;
         let module = sending_to_loopback(10_000);
-        let starts = json!({ "op": "bg-send", "url": vendor.url, "bytes": 100, "waitMs": 100, "holdMs": 100 }).to_string();
-        let stays = json!({ "op": "wait", "ms": 1_200 }).to_string();
+        // The starter holds 500 ms after sending, so the request is in flight and both calls are live while it is watched.
+        let starts = json!({ "op": "bg-send", "url": vendor.url, "bytes": 100, "waitMs": 100, "holdMs": 500 }).to_string();
+        let stays = json!({ "op": "wait", "ms": 1_500 }).to_string();
         let (starter, stayer) = (ask_with(&module, &starts, FilesLending::not_lent("records.list")), ask_with(&module, &stays, FilesLending::not_lent("records.list")));
         let watching = async {
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            assert_eq!((vendor.started(), vendor.closed()), (1, 0), "the request is in flight with both calls live");
+            tokio::time::sleep(Duration::from_millis(500)).await;
             assert_eq!((vendor.started(), vendor.closed()), (1, 0), "the starter has returned and the other call is live: the request goes on");
             assert!(vendor.closing(1, Duration::from_secs(4)).await, "the request ended with the last of the two calls");
         };
         let (starter, stayer, ()) = futures::join!(starter, stayer, watching);
         assert_eq!((starter.unwrap(), stayer.unwrap()), ("started".to_owned(), "waited".to_owned()));
+    });
+}
+
+#[test]
+fn an_unnamed_request_with_two_calls_live_is_charged_to_both() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        // The first body (6,000 bytes, in flight) is charged to both calls. Had it been charged to only one, the
+        // second body (streamed, so not refused for its declared length) would fit the other call's total; it fits neither, so both calls are told a body was cut.
+        let first = json!({ "op": "bg-send", "url": vendor.url, "bytes": 6_000, "waitMs": 50, "holdMs": 700 }).to_string();
+        let second = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 6_000, "chunk": 1_000, "waitMs": 400 }).to_string();
+        let not_lent = || FilesLending::not_lent("records.list");
+        let (a, b) = futures::join!(ask_with(&module, &first, not_lent()), ask_with(&module, &second, not_lent()));
+        for answered in [a, b] {
+            assert!(matches!(answered, Err(ComponentError::ReadCutShort(ref cut)) if cut.kind == module_component::CutKind::UploadLimit), "{answered:?}");
+        }
     });
 }
 

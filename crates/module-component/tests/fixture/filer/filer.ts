@@ -25,7 +25,8 @@
 //   `get` instead GETs it; `times` sends it that many times, stopping at the first failure; `file` is
 //   read first. `names` writes the header `lf-call` on each request: `self` is the id this call was
 //   lent in its envelope, anything else is written as it is. `contentLength` writes that
-//   `content-length` on a streamed request. `holdMs` waits after the sending, before answering.
+//   `content-length` on a streamed request; `contentLengths` writes each of them as a further `content-length`;
+//   `namesTwice` writes a second `lf-call`; `transferEncoding` writes that header. `holdMs` waits after the sending, before answering.
 //   Answers `ok:status <code>` or `err:<the failure>`, joined by `|`;
 //   `bg-send` starts the same sending without waiting for it, and answers `started` after `holdMs`
 //   (50 by default); `bg-result` answers what it got;
@@ -69,6 +70,9 @@ type Asked = {
   times?: number;
   names?: string;
   contentLength?: string;
+  contentLengths?: string[];
+  transferEncoding?: string;
+  namesTwice?: string;
   holdMs?: number;
   lfHost?: { call?: string };
 };
@@ -171,7 +175,10 @@ async function sending(asked: Asked): Promise<string> {
   const naming: Record<string, string> = {};
   if (asked.names !== undefined) naming['lf-call'] = asked.names === 'self' ? (asked.lfHost?.call ?? '') : asked.names;
   const fields = Object.entries(naming);
+  if (asked.namesTwice !== undefined) fields.push(['lf-call', asked.namesTwice]);
   if (asked.contentLength !== undefined) fields.push(['content-length', asked.contentLength]);
+  for (const length of asked.contentLengths ?? []) fields.push(['content-length', length]);
+  if (asked.transferEncoding !== undefined) fields.push(['transfer-encoding', asked.transferEncoding]);
   const answers: string[] = [];
   for (let i = 0; i < (asked.times ?? 1); i++) {
     const answer = await attempt(async () => {

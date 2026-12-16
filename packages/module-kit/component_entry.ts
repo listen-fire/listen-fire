@@ -89,7 +89,8 @@ async function answerCall(definition: AnyModuleDefinition, options: ComponentAda
   }
   try {
     const part = takeHostPart(parsed);
-    const baseUrlOverride = part !== undefined ? part.baseUrlOverride : options.baseUrlOverride?.();
+    // The host names every call, but lends a base address only where it lends a header.
+    const baseUrlOverride = part?.baseUrlOverride ?? options.baseUrlOverride?.();
     const called = part === undefined ? host : { ...host, fetch: fetchAs(part.call, host.fetch) };
     const lent = baseUrlOverride === undefined ? called : { ...called, baseUrlOverride };
     const answer = await answerEnvelope(definition, { tenant: call.tenant, envelope: parsed }, lent);
