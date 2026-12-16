@@ -59,3 +59,29 @@ describe('a write that may have reached Meta is reported as may have applied, an
     }
   }
 });
+
+describe('a failed answer that is neither a 4xx nor one the kit sends again is reported as may have applied', () => {
+  for (const [name, write] of Object.entries(writes)) {
+    for (const code of [501, 302]) {
+      it(`${name}: a ${code}`, async () => {
+        const { adapter, urls } = loadAnswering(() => new Response('', { status: code }));
+        await expect(adapter.createRecord(write)).rejects.toMatchObject({ writeOutcome: 'may_have_applied' });
+        expect(urls).toHaveLength(1);
+      });
+    }
+  }
+});
+
+describe('a body that cannot be read never changes the kind the status decided', () => {
+  const brokenBody = (status: number) => (): Response => new Response(new ReadableStream({ start(controller) { controller.error(new Error('socket hang up')); } }), { status });
+  for (const [name, write] of Object.entries(writes)) {
+    it(`${name}: a 400 is not applied`, async () => {
+      const { adapter } = loadAnswering(brokenBody(400));
+      await expect(adapter.createRecord(write)).rejects.toMatchObject({ writeOutcome: 'not_applied' });
+    });
+    it(`${name}: a 501 may have applied`, async () => {
+      const { adapter } = loadAnswering(brokenBody(501));
+      await expect(adapter.createRecord(write)).rejects.toMatchObject({ writeOutcome: 'may_have_applied' });
+    });
+  }
+});

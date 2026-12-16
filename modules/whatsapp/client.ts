@@ -71,6 +71,13 @@ function requireSignedIn(response: Response, what: string): void {
   }
 }
 
+/** A failed answer that is not a 4xx (a 501, a redirect) is no refusal: nothing says Meta did not act, so the send is not sent again. A 5xx the kit sends again never gets here as a response. */
+function requireRefusal(response: Response, what: string): void {
+  if (!response.ok && (response.status < 400 || response.status >= 500)) {
+    throw new WriteMayHaveAppliedError(`${what}: HTTP ${response.status}; the write may have been applied, so it was not sent again`, { status: response.status });
+  }
+}
+
 /** Meta answered a send with success and no message id: it may have sent it. */
 function sentIdOrThrow(answer: unknown, what: string): string {
   const id = sentMessageId(answer);
@@ -136,6 +143,7 @@ export class WhatsappCloudClient {
       });
       requireNotTimedOut(response, 'Meta typing indicator');
       requireSignedIn(response, 'Meta typing indicator');
+      requireRefusal(response, 'Meta typing indicator');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API Error:', { error: errorData });
@@ -160,6 +168,7 @@ export class WhatsappCloudClient {
       });
       requireNotTimedOut(response, 'Meta reaction');
       requireSignedIn(response, 'Meta reaction');
+      requireRefusal(response, 'Meta reaction');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API reaction error:', { error: errorData });
@@ -188,6 +197,7 @@ export class WhatsappCloudClient {
       });
       requireNotTimedOut(response, 'Meta message send');
       requireSignedIn(response, 'Meta message send');
+      requireRefusal(response, 'Meta message send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API Error:', { status: response.status, statusText: response.statusText, error: errorData });
@@ -218,6 +228,7 @@ export class WhatsappCloudClient {
       });
       requireNotTimedOut(response, 'Meta interactive send');
       requireSignedIn(response, 'Meta interactive send');
+      requireRefusal(response, 'Meta interactive send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API interactive-send error:', { error: errorData });
@@ -261,6 +272,7 @@ export class WhatsappCloudClient {
       });
       requireNotTimedOut(response, 'Meta media send');
       requireSignedIn(response, 'Meta media send');
+      requireRefusal(response, 'Meta media send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API media-send error:', { error: errorData });
