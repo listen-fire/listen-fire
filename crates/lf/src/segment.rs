@@ -1895,8 +1895,10 @@ async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -
         return Ok(unreadable("unsupported_type", Some(format!("listen-fire reads text files, PDFs and images, not {named}"))));
     }
     let bytes = match owner_of(file.get("source")) {
-        Some(Owner::Document { object_uri }) if host.documents.owns(&object_uri, TEAM) => host.documents.open(&object_uri),
-        Some(Owner::Document { object_uri }) => Err(format!("the file {object_uri} is not a stored document of this project")),
+        Some(Owner::Document { object_uri }) => match host.documents.open_stream(TEAM, &object_uri) {
+            Ok(chunks) => crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(String::from),
+            Err(refused) => Err(refused.into()),
+        },
         Some(Owner::Adapter { .. }) => host.adapters.redeem(file).await.map(|(bytes, _)| bytes).map_err(|failure| failure.message().to_string()),
         None => Err("a file with no owner has no bytes".into()),
     };

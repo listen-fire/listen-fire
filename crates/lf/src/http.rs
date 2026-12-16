@@ -49,30 +49,36 @@ pub fn header<'h>(headers: &'h [(String, String)], name: &str) -> Option<&'h str
 
 pub struct Response {
     pub status: u16,
-    pub content_type: Option<&'static str>,
+    pub content_type: Option<std::borrow::Cow<'static, str>>,
+    pub headers: Vec<(&'static str, &'static str)>,
     pub body: Vec<u8>,
 }
 
 impl Response {
     pub fn json(status: u16, body: &Js) -> Response {
-        Response { status, content_type: Some("application/json"), body: body.to_json().into_bytes() }
+        Response { status, content_type: Some("application/json".into()), headers: Vec::new(), body: body.to_json().into_bytes() }
     }
 
     /// Exactly `text`, nothing added (a handshake echo is compared whole).
     pub fn plain(status: u16, text: &str) -> Response {
-        Response { status, content_type: Some("text/plain; charset=utf-8"), body: text.as_bytes().to_vec() }
+        Response { status, content_type: Some("text/plain; charset=utf-8".into()), headers: Vec::new(), body: text.as_bytes().to_vec() }
     }
 
     pub fn html(status: u16, html: &str) -> Response {
-        Response { status, content_type: Some("text/html; charset=utf-8"), body: html.as_bytes().to_vec() }
+        Response { status, content_type: Some("text/html; charset=utf-8".into()), headers: Vec::new(), body: html.as_bytes().to_vec() }
     }
 
     pub fn text(status: u16, text: &str) -> Response {
-        Response { status, content_type: Some("text/plain; charset=utf-8"), body: format!("{text}\n").into_bytes() }
+        Response { status, content_type: Some("text/plain; charset=utf-8".into()), headers: Vec::new(), body: format!("{text}\n").into_bytes() }
+    }
+
+    /// A stored file under the type it was stored with, which a browser is told to keep.
+    pub fn file(body: Vec<u8>, content_type: String) -> Response {
+        Response { status: 200, content_type: Some(content_type.into()), headers: vec![("x-content-type-options", "nosniff")], body }
     }
 
     pub fn bytes(status: u16, body: Vec<u8>) -> Response {
-        Response { status, content_type: None, body }
+        Response { status, content_type: None, headers: Vec::new(), body }
     }
 }
 
@@ -123,7 +129,10 @@ where
                     let response = handler(request).await;
                     let mut answer = hyper::Response::builder().status(response.status);
                     if let Some(content_type) = response.content_type {
-                        answer = answer.header("content-type", content_type);
+                        answer = answer.header("content-type", content_type.as_ref());
+                    }
+                    for (name, value) in &response.headers {
+                        answer = answer.header(*name, *value);
                     }
                     let answer = answer.body(Full::new(Bytes::from(response.body))).unwrap_or_else(|_| {
                         let mut failed = hyper::Response::new(Full::new(Bytes::new()));

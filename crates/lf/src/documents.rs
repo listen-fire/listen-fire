@@ -8,6 +8,7 @@
 //! stand-in for the hosted API's short-lived blob route.
 
 use std::cell::OnceCell;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "serve")]
@@ -18,6 +19,7 @@ use crate::http::Response;
 
 use crate::json::{Js, Obj};
 use crate::obj;
+use crate::stored_files::{FileKind, StoredFile, StoredFiles};
 
 const HANDLE_PREFIX: &str = "lf-files:";
 const EXPOSED: &str = "exposed";
@@ -43,17 +45,373 @@ pub struct Documents {
     /// put, owned and opened through it (docs/contracts/files-slot.md);
     /// exposing a file for an external still copies it here.
     module: Option<crate::slot_client::SlotClient>,
+    /// The table every stored file is recorded in; none where the project's
+    /// store keeps no such table, and then no tenant total is held.
+    rows: Option<StoredFiles>,
+    tenant_limit: u64,
+}
+
+/// One file's most bytes.
+pub const MAX_FILE_BYTES: u64 = 104_857_600;
+/// One file's most bytes through a files module, which is called with base64.
+pub const MODULE_FILE_BYTES: u64 = 16_777_216;
+/// A tenant's stored files, summed, unless the store is given another limit. A
+/// constant: lf.yaml has no files section, and a key would need its page.
+pub const TENANT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// How much of a file is read at once.
+pub const CHUNK_BYTES: usize = 65_536;
+
+/// Where a file is written until it is whole; inside the store's own folder so
+/// the final rename never crosses a filesystem.
+const PARTIAL: &str = ".partial";
+const NOT_STORED: &str = "is not a stored document of this project";
+
+/// A refusal is the store holding its limits or its tenant lines: a caller
+/// shows it as said. A failure is something that went wrong under the call.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoreError {
+    Refused(String),
+    Failed(String),
+}
+
+impl StoreError {
+    pub fn message(&self) -> &str {
+        match self {
+            StoreError::Refused(message) | StoreError::Failed(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<StoreError> for String {
+    fn from(error: StoreError) -> String {
+        match error {
+            StoreError::Refused(message) | StoreError::Failed(message) => message,
+        }
+    }
+}
+
+impl From<String> for StoreError {
+    fn from(message: String) -> StoreError {
+        StoreError::Failed(message)
+    }
+}
+
+fn over_the_limit(name: &str) -> StoreError {
+    StoreError::Refused(format!("the file \"{name}\" is over the limit of {MAX_FILE_BYTES} bytes"))
+}
+
+/// `label` is how messages name the module ("the files module acme_files").
+fn over_the_module_limit(label: &str, bytes: u64) -> StoreError {
+    let module = label.strip_prefix("the files module ").unwrap_or(label);
+    StoreError::Refused(format!("the files module \"{module}\" takes a file of at most {MODULE_FILE_BYTES} bytes; this one is {bytes}"))
+}
+
+fn not_the_declared_size(name: &str, declared: u64, arrived: &str) -> StoreError {
+    StoreError::Refused(format!("the file \"{name}\" was declared to be {declared} bytes, but {arrived} arrived"))
+}
+
+/// A file's bytes as they arrive or leave, one chunk at a time.
+#[allow(async_fn_in_trait)]
+pub trait Chunks {
+    /// The next chunk; none at the end. An error ends the stream.
+    async fn next(&mut self) -> Option<Result<Vec<u8>, String>>;
+}
+
+/// A stored file read back in chunks of `CHUNK_BYTES`.
+pub enum FileChunks {
+    Folder(std::fs::File),
+    /// A files module answers whole (at most `MODULE_FILE_BYTES`); its answer is handed on in chunks.
+    Held { bytes: Vec<u8>, at: usize },
+}
+
+impl Chunks for FileChunks {
+    async fn next(&mut self) -> Option<Result<Vec<u8>, String>> {
+        match self {
+            FileChunks::Folder(file) => {
+                let mut chunk = vec![0u8; CHUNK_BYTES];
+                let mut filled = 0;
+                while filled < CHUNK_BYTES {
+                    match file.read(&mut chunk[filled..]) {
+                        Ok(0) => break,
+                        Ok(n) => filled += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => return Some(Err(e.to_string())),
+                    }
+                }
+                chunk.truncate(filled);
+                (filled > 0).then_some(Ok(chunk))
+            }
+            FileChunks::Held { bytes, at } => {
+                let end = (*at + CHUNK_BYTES).min(bytes.len());
+                let chunk = bytes[*at..end].to_vec();
+                *at = end;
+                (!chunk.is_empty()).then_some(Ok(chunk))
+            }
+        }
+    }
+}
+
+/// A whole file's bytes from its chunks, the one place a caller that needs them
+/// whole reads a file: past `limit` it refuses, by the file's name.
+pub async fn collect<C: Chunks>(mut chunks: C, name: &str, limit: u64) -> Result<Vec<u8>, StoreError> {
+    let mut whole = Vec::new();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(StoreError::Failed)?;
+        if (whole.len() + chunk.len()) as u64 > limit {
+            return Err(StoreError::Refused(format!("the file \"{name}\" is over the {limit} bytes this module collects")));
+        }
+        whole.extend_from_slice(&chunk);
+    }
+    Ok(whole)
+}
+
+/// What `put_stream` is given.
+pub struct PutStream<'a, C: Chunks> {
+    pub tenant: &'a str,
+    pub name: &'a str,
+    pub content_type: &'a str,
+    /// The size the sender declared: a stream of another length is refused.
+    pub size: Option<u64>,
+    pub run: Option<&'a str>,
+    pub chunks: C,
+}
+
+/// What `expose` is given.
+pub struct Expose<'a> {
+    pub tenant: &'a str,
+    pub name: &'a str,
+    pub content_type: Option<&'a str>,
+    pub bytes: &'a [u8],
+}
+
+/// An exposed copy, with the type it was stored under.
+pub struct ExposedFile {
+    pub bytes: Vec<u8>,
+    pub content_type: String,
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    Stored,
+    VendorCopy,
+}
+
+struct Making<'a> {
+    tenant: &'a str,
+    name: &'a str,
+    content_type: &'a str,
+    run: Option<&'a str>,
+    declared: Option<u64>,
+    place: Place,
+}
+
+/// The file being written. It removes itself when dropped, so a call that ends
+/// by failing or by its future being dropped leaves no half written file.
+struct Part {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+
+impl Part {
+    fn create(root: &Path) -> Result<Part, StoreError> {
+        let folder = root.join(PARTIAL);
+        std::fs::create_dir_all(&folder).map_err(|e| StoreError::Failed(format!("{}: {e}", folder.display())))?;
+        let path = folder.join(uuid::Uuid::new_v4().to_string());
+        let file = std::fs::File::create(&path).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))?;
+        Ok(Part { path, file: Some(file) })
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        self.file.take();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+enum Destination {
+    Folder(Part),
+    Module(Vec<u8>),
+}
+
+/// One file being stored: its bytes counted as they arrive, its limits held
+/// before and while they do.
+struct Writing<'a> {
+    store: &'a Documents,
+    making: Making<'a>,
+    key: String,
+    destination: Destination,
+    written: u64,
+}
+
+impl<'a> Writing<'a> {
+    fn begin(store: &'a Documents, making: Making<'a>) -> Result<Writing<'a>, StoreError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let key = match making.place {
+            Place::Stored => stored_key(making.tenant, &id, &path_segment(making.name)).map_err(StoreError::Refused)?,
+            Place::VendorCopy => format!("{EXPOSED}/{id}"),
+        };
+        let module = match making.place {
+            Place::Stored => store.module.as_ref(),
+            Place::VendorCopy => None,
+        };
+        if let Some(declared) = making.declared {
+            if declared > MAX_FILE_BYTES {
+                return Err(over_the_limit(making.name));
+            }
+            if let Some(module) = module
+                && declared > MODULE_FILE_BYTES
+            {
+                return Err(over_the_module_limit(&module.label, declared));
+            }
+            store.within_the_tenants_total(making.tenant, declared)?;
+        }
+        let destination = match module {
+            Some(_) => Destination::Module(Vec::new()),
+            None => Destination::Folder(Part::create(&store.root)?),
+        };
+        Ok(Writing { store, making, key, destination, written: 0 })
+    }
+
+    fn append(&mut self, chunk: &[u8]) -> Result<(), StoreError> {
+        self.written += chunk.len() as u64;
+        if self.written > MAX_FILE_BYTES {
+            return Err(over_the_limit(self.making.name));
+        }
+        if let Some(declared) = self.making.declared
+            && self.written > declared
+        {
+            return Err(not_the_declared_size(self.making.name, declared, "more"));
+        }
+        let store = self.store;
+        match &mut self.destination {
+            Destination::Module(held) => {
+                if self.written > MODULE_FILE_BYTES {
+                    let label = store.module.as_ref().map(|m| m.label.as_str()).unwrap_or_default();
+                    return Err(over_the_module_limit(label, self.written));
+                }
+                held.extend_from_slice(chunk);
+                Ok(())
+            }
+            Destination::Folder(part) => {
+                let file = part.file.as_mut().ok_or_else(|| StoreError::Failed("the file was already finished".into()))?;
+                file.write_all(chunk).map_err(|e| StoreError::Failed(format!("{}: {e}", part.path.display())))
+            }
+        }
+    }
+
+    /// The file whole: its descriptor, and the id its row is under.
+    fn finish(self) -> Result<(Obj, String), StoreError> {
+        let Writing { store, making, key, destination, written } = self;
+        if let Some(declared) = making.declared
+            && written != declared
+        {
+            return Err(not_the_declared_size(making.name, declared, &written.to_string()));
+        }
+        store.within_the_tenants_total(making.tenant, written)?;
+        let (descriptor, file_id, kind) = match destination {
+            Destination::Module(bytes) => {
+                let module = store.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
+                let params = obj! {
+                    "tenant" => Js::str(making.tenant),
+                    "name" => Js::str(making.name),
+                    "contentType" => Js::str(making.content_type),
+                    "bytes" => Js::str(crate::http_out::base64(&bytes)),
+                };
+                let descriptor = match module.call_text("files.put", params).map_err(StoreError::Failed)? {
+                    Js::Obj(descriptor) => descriptor,
+                    other => return Err(StoreError::Failed(format!("{}: files.put answered {}, not a file's descriptor", module.label, other.to_json()))),
+                };
+                let uri = descriptor
+                    .get("source")
+                    .and_then(|source| source.get("objectUri"))
+                    .and_then(Js::as_str)
+                    .ok_or_else(|| StoreError::Failed(format!("{}: files.put answered a descriptor with no source.objectUri", module.label)))?
+                    .to_string();
+                (descriptor, uri, FileKind::Stored)
+            }
+            Destination::Folder(mut part) => {
+                drop(part.file.take());
+                let path = store.root.join(&key);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| StoreError::Failed(format!("{}: {e}", parent.display())))?;
+                }
+                std::fs::rename(&part.path, &path).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))?;
+                let kind = match making.place {
+                    Place::Stored => FileKind::Stored,
+                    Place::VendorCopy => FileKind::VendorCopy,
+                };
+                let sidecar = type_file(&path);
+                if let Place::VendorCopy = making.place
+                    && let Err(e) = std::fs::write(&sidecar, making.content_type)
+                {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(StoreError::Failed(format!("{}: {e}", sidecar.display())));
+                }
+                let descriptor = obj! {
+                    "__brand" => Js::str("FileRef"),
+                    "name" => Js::str(making.name),
+                    "contentType" => Js::str(making.content_type),
+                    "size" => Js::Num(written.into()),
+                    "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::str(format!("{HANDLE_PREFIX}{key}")) }),
+                };
+                if let Some(rows) = &store.rows {
+                    let row = StoredFile { file_id: key.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
+                    if let Err(why) = rows.record(making.tenant, &row) {
+                        let _ = std::fs::remove_file(&path);
+                        let _ = std::fs::remove_file(&sidecar);
+                        return Err(StoreError::Failed(why));
+                    }
+                }
+                return Ok((descriptor, key));
+            }
+        };
+        // A file a module holds cannot be taken back (files.delete is the collector's), so a row that
+        // cannot be written is an error and the file stays where the module put it.
+        if let Some(rows) = &store.rows {
+            let row = StoredFile { file_id: file_id.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
+            rows.record(making.tenant, &row).map_err(StoreError::Failed)?;
+        }
+        Ok((descriptor, file_id))
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn type_file(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".type");
+    path.with_file_name(name)
 }
 
 impl Documents {
     pub fn new(lf_dir: &Path) -> Documents {
-        Documents { root: lf_dir.join("files"), serving: OnceCell::new(), module: None }
+        Documents { root: lf_dir.join("files"), serving: OnceCell::new(), module: None, rows: None, tenant_limit: TENANT_BYTES }
     }
 
     pub fn with_module(lf_dir: &Path, module: Option<crate::slot_client::SlotClient>) -> Documents {
         Documents { module, ..Documents::new(lf_dir) }
     }
 
+    /// Every file stored from now on is recorded in `rows`, and a tenant's total is held to the limit.
+    pub fn with_rows(self, rows: Option<StoredFiles>) -> Documents {
+        Documents { rows, ..self }
+    }
+
+    #[cfg(test)]
+    fn with_tenant_limit(self, tenant_limit: u64) -> Documents {
+        Documents { tenant_limit, ..self }
+    }
+
+    #[cfg(test)]
     fn write(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
         let path = self.root.join(key);
         if let Some(parent) = path.parent() {
@@ -62,30 +420,32 @@ impl Documents {
         std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// `put`: store the bytes; the stored file's descriptor
-    /// (`documentStoreFileRef`).
-    pub fn put(&self, tenant: &str, bytes: &[u8], name: &str, content_type: &str) -> Result<Obj, String> {
-        if let Some(module) = &self.module {
-            let params = obj! {
-                "tenant" => Js::str(tenant),
-                "name" => Js::str(name),
-                "contentType" => Js::str(content_type),
-                "bytes" => Js::str(crate::http_out::base64(bytes)),
-            };
-            return match module.call_text("files.put", params)? {
-                Js::Obj(descriptor) => Ok(descriptor),
-                other => Err(format!("{}: files.put answered {}, not a file's descriptor", module.label, other.to_json())),
-            };
+    fn within_the_tenants_total(&self, tenant: &str, size: u64) -> Result<(), StoreError> {
+        let Some(rows) = &self.rows else { return Ok(()) };
+        let would_hold = rows.tenant_bytes(tenant).map_err(StoreError::Failed)?.saturating_add(size);
+        if would_hold > self.tenant_limit {
+            return Err(StoreError::Refused(format!("this tenant's stored files would hold {would_hold} bytes; it may hold {}", self.tenant_limit)));
         }
-        let key = stored_key(tenant, &uuid::Uuid::new_v4().to_string(), &path_segment(name))?;
-        self.write(&key, bytes)?;
-        Ok(obj! {
-            "__brand" => Js::str("FileRef"),
-            "name" => Js::str(name),
-            "contentType" => Js::str(content_type),
-            "size" => Js::Num(bytes.len().into()),
-            "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::str(format!("{HANDLE_PREFIX}{key}")) }),
-        })
+        Ok(())
+    }
+
+    /// `put` of a file that arrives as a stream: written to a temporary file and
+    /// renamed when whole, its bytes counted as they arrive. The descriptor
+    /// (`documentStoreFileRef`).
+    pub async fn put_stream<C: Chunks>(&self, put: PutStream<'_, C>) -> Result<Obj, StoreError> {
+        let PutStream { tenant, name, content_type, size, run, mut chunks } = put;
+        let mut writing = Writing::begin(self, Making { tenant, name, content_type, run, declared: size, place: Place::Stored })?;
+        while let Some(chunk) = chunks.next().await {
+            writing.append(&chunk.map_err(StoreError::Failed)?)?;
+        }
+        writing.finish().map(|(descriptor, _)| descriptor)
+    }
+
+    /// `put`: store the bytes; the stored file's descriptor.
+    pub fn put(&self, tenant: &str, bytes: &[u8], name: &str, content_type: &str) -> Result<Obj, String> {
+        let mut writing = Writing::begin(self, Making { tenant, name, content_type, run: None, declared: Some(bytes.len() as u64), place: Place::Stored })?;
+        writing.append(bytes)?;
+        Ok(writing.finish().map(|(descriptor, _)| descriptor)?)
     }
 
     /// `owns`: the handle names one of the tenant's stored documents.
@@ -97,17 +457,32 @@ impl Documents {
         key_of(object_uri).is_some_and(|key| key.starts_with(&format!("{}/", team_prefix(tenant))) && self.root.join(key).exists())
     }
 
-    /// `open`: a stored document's bytes.
-    pub fn open(&self, object_uri: &str) -> Result<Vec<u8>, String> {
+    /// `open`: a stored document, in chunks. The tenant's own only: a handle that is another
+    /// tenant's is refused. A file stored before the table of stored files has no row, and is
+    /// read as before: the tenant is the second part of its path.
+    pub fn open_stream(&self, tenant: &str, object_uri: &str) -> Result<FileChunks, StoreError> {
+        let not_stored = || StoreError::Refused(format!("the file {object_uri} {NOT_STORED}"));
         if let Some(module) = &self.module {
             use base64::Engine;
-            let answer = module.call_text("files.open", obj! { "objectUri" => Js::str(object_uri) })?;
-            let bytes = answer.get("bytes").and_then(Js::as_str).ok_or_else(|| format!("{}: files.open answered {}, not {{ bytes }}", module.label, answer.to_json()))?;
-            return base64::engine::general_purpose::STANDARD.decode(bytes).map_err(|e| format!("{}: files.open: its bytes are not base64: {e}", module.label));
+            if !self.owns(object_uri, tenant) {
+                return Err(not_stored());
+            }
+            let answer = module.call_text("files.open", obj! { "objectUri" => Js::str(object_uri) }).map_err(StoreError::Failed)?;
+            let bytes = answer.get("bytes").and_then(Js::as_str).ok_or_else(|| StoreError::Failed(format!("{}: files.open answered {}, not {{ bytes }}", module.label, answer.to_json())))?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(bytes)
+                .map_err(|e| StoreError::Failed(format!("{}: files.open: its bytes are not base64: {e}", module.label)))?;
+            if bytes.len() as u64 > MODULE_FILE_BYTES {
+                return Err(over_the_module_limit(&module.label, bytes.len() as u64));
+            }
+            return Ok(FileChunks::Held { bytes, at: 0 });
         }
-        let path = key_of(object_uri).map(|key| self.root.join(key)).filter(|p| p.exists());
-        let Some(path) = path else { return Err(format!("no stored document {object_uri} in {}", self.root.display())) };
-        std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+        let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(not_stored)?;
+        let path = self.root.join(key);
+        if !path.is_file() {
+            return Err(StoreError::Failed(format!("no stored document {object_uri} in {}", self.root.display())));
+        }
+        std::fs::File::open(&path).map(FileChunks::Folder).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))
     }
 
     /// Expose files from the listener on `port` (`listen-fire serve`'s), which answers
@@ -116,15 +491,19 @@ impl Documents {
         let _ = self.serving.set(port);
     }
 
-    /// An exposed file's bytes, by the id its URL names.
-    pub fn exposed(&self, id: &str) -> Option<Vec<u8>> {
+    /// An exposed file, by the id its URL names.
+    pub fn exposed(&self, id: &str) -> Option<ExposedFile> {
         exposed_file(&self.root.join(EXPOSED), id)
     }
 
-    /// `expose`: the bytes at a URL an external can fetch.
-    pub async fn expose(&self, bytes: &[u8]) -> Result<String, String> {
-        let id = uuid::Uuid::new_v4().to_string();
-        self.write(&format!("{EXPOSED}/{id}"), bytes)?;
+    /// `expose`: the bytes at a URL an external can fetch, a copy recorded as one.
+    pub async fn expose(&self, expose: Expose<'_>) -> Result<String, String> {
+        let Expose { tenant, name, content_type, bytes } = expose;
+        let making = Making { tenant, name, content_type: content_type.unwrap_or(UNTYPED), run: None, declared: Some(bytes.len() as u64), place: Place::VendorCopy };
+        let mut writing = Writing::begin(self, making)?;
+        writing.append(bytes)?;
+        let (_, key) = writing.finish()?;
+        let id = key.strip_prefix(&format!("{EXPOSED}/")).unwrap_or(&key);
         let port = match self.serving.get() {
             Some(port) => *port,
             None => {
@@ -151,14 +530,21 @@ impl Documents {
                 Some(id) if request.method == "GET" => exposed_file(&exposed, id),
                 _ => None,
             };
-            async move {
-                match found {
-                    Some(bytes) => Response::bytes(200, bytes),
-                    None => Response::bytes(404, Vec::new()),
-                }
-            }
+            async move { served(found) }
         }));
         Ok(port)
+    }
+}
+
+const UNTYPED: &str = "application/octet-stream";
+
+/// An exposed file as it is answered: under its stored type, which a browser is
+/// told to keep (`nosniff`) rather than guess at.
+#[cfg(feature = "serve")]
+pub fn served(found: Option<ExposedFile>) -> Response {
+    match found {
+        Some(file) => Response::file(file.bytes, file.content_type),
+        None => Response::bytes(404, Vec::new()),
     }
 }
 
@@ -203,11 +589,22 @@ fn path_segment(name: &str) -> String {
 }
 
 /// The exposed file an id names: a uuid's characters only, never a path.
-fn exposed_file(exposed: &Path, id: &str) -> Option<Vec<u8>> {
+fn exposed_file(exposed: &Path, id: &str) -> Option<ExposedFile> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return None;
     }
-    std::fs::read(exposed.join(id)).ok()
+    let path = exposed.join(id);
+    let bytes = std::fs::read(&path).ok()?;
+    let content_type = std::fs::read_to_string(type_file(&path)).unwrap_or_else(|_| UNTYPED.to_string());
+    Some(ExposedFile { bytes, content_type })
+}
+
+/// The tenant a handle's path names.
+pub fn tenant_of(object_uri: &str) -> Option<&str> {
+    match key_of(object_uri)?.split('/').collect::<Vec<_>>().as_slice() {
+        [TEAM_FOLDER, tenant, ..] => Some(tenant),
+        _ => None,
+    }
 }
 
 /// The key a handle names: `/`-separated names, never a way out of the folder.
@@ -219,6 +616,17 @@ fn key_of(object_uri: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "serve")]
+    use std::sync::{Arc, Mutex};
+
+    fn run<F: std::future::Future>(future: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(future)
+    }
+
+    /// A stored document's bytes, read the way a caller that needs them whole reads them.
+    fn read(documents: &Documents, tenant: &str, object_uri: &str) -> Vec<u8> {
+        run(collect(documents.open_stream(tenant, object_uri).unwrap(), "test", MAX_FILE_BYTES)).unwrap()
+    }
 
     #[test]
     fn a_handle_made_by_a_put_is_told_from_any_other() {
@@ -246,7 +654,7 @@ mod tests {
         let uri = file["source"].get("objectUri").and_then(Js::as_str).unwrap().to_string();
         assert!(documents.owns(&uri, "local"));
         assert!(!documents.owns(&uri, "other"));
-        assert_eq!(documents.open(&uri).unwrap(), b"hello");
+        assert_eq!(read(&documents, "local", &uri), b"hello");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -273,7 +681,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].parent().unwrap(), folder, "the bytes landed outside the file's folder: {found:?}");
         assert!(documents.owns(&uri, "local"));
-        assert_eq!(documents.open(&uri).unwrap(), b"bytes");
+        assert_eq!(read(&documents, "local", &uri), b"bytes");
         std::fs::remove_dir_all(dir).unwrap();
         parts[3].to_string()
     }
@@ -350,7 +758,7 @@ mod tests {
         documents.write(key, b"old").unwrap();
         let uri = format!("{HANDLE_PREFIX}{key}");
         assert!(documents.owns(&uri, "local"));
-        assert_eq!(documents.open(&uri).unwrap(), b"old");
+        assert_eq!(read(&documents, "local", &uri), b"old");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -367,7 +775,7 @@ mod tests {
             let mut stored: Vec<(String, String, String)> = Vec::new();
             for mut stream in listener.incoming().flatten() {
                 let mut received = Vec::new();
-                let mut chunk = [0u8; 4096];
+                let mut chunk = vec![0u8; 1 << 20];
                 let body = loop {
                     let n = stream.read(&mut chunk).unwrap();
                     received.extend_from_slice(&chunk[..n]);
@@ -423,9 +831,282 @@ mod tests {
         let uri = file["source"].get("objectUri").and_then(Js::as_str).unwrap().to_string();
         assert!(documents.owns(&uri, "local"));
         assert!(!documents.owns(&uri, "other"));
-        assert_eq!(documents.open(&uri).unwrap(), b"hello");
+        assert_eq!(read(&documents, "local", &uri), b"hello");
         // The manifest is read once, first, and checked against the protocol.
-        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put", "files.owns", "files.owns", "files.open"]);
+        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put", "files.owns", "files.owns", "files.owns", "files.open"]);
         assert!(!dir.join("files").exists(), "nothing was written to the project's folder");
+    }
+
+    use crate::backend::StoreSpec;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    enum End {
+        Normal,
+        Error,
+        Hang(Box<dyn Fn()>),
+    }
+
+    /// `left` bytes of zeros, a chunk at a time: only one chunk is ever in memory, so a test at
+    /// 100 MB holds 64 KiB, not 100 MB.
+    struct Generated {
+        left: u64,
+        polls: Rc<Cell<u32>>,
+        end: End,
+    }
+
+    impl Generated {
+        fn of(left: u64) -> (Generated, Rc<Cell<u32>>) {
+            let polls = Rc::new(Cell::new(0));
+            (Generated { left, polls: polls.clone(), end: End::Normal }, polls)
+        }
+    }
+
+    impl Chunks for Generated {
+        async fn next(&mut self) -> Option<Result<Vec<u8>, String>> {
+            self.polls.set(self.polls.get() + 1);
+            if self.left == 0 {
+                return match &self.end {
+                    End::Normal => None,
+                    End::Error => Some(Err("the sender stopped".into())),
+                    End::Hang(seen) => {
+                        seen();
+                        std::future::pending().await
+                    }
+                };
+            }
+            let n = self.left.min(CHUNK_BYTES as u64);
+            self.left -= n;
+            Some(Ok(vec![0u8; n as usize]))
+        }
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lf-docs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(at) = pending.pop() {
+            for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+                if entry.path().is_dir() { pending.push(entry.path()) } else { found.push(entry.path()) }
+            }
+        }
+        found
+    }
+
+    fn with_table(dir: &Path) -> Documents {
+        Documents::new(dir).with_rows(Some(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap()))
+    }
+
+    fn put_of<C: Chunks>(documents: &Documents, tenant: &str, size: Option<u64>, chunks: C) -> Result<Obj, StoreError> {
+        run(documents.put_stream(PutStream { tenant, name: "big.bin", content_type: "application/octet-stream", size, run: None, chunks }))
+    }
+
+    fn uri_of(file: &Obj) -> String {
+        file["source"].get("objectUri").and_then(Js::as_str).unwrap().to_string()
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_limit_is_stored_and_one_byte_more_is_refused() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let (stream, _) = Generated::of(MAX_FILE_BYTES);
+        let file = put_of(&documents, "local", None, stream).unwrap();
+        assert_eq!(file["size"].to_json(), MAX_FILE_BYTES.to_string());
+        assert_eq!(std::fs::metadata(dir.join("files").join(key_of(&uri_of(&file)).unwrap())).unwrap().len(), MAX_FILE_BYTES);
+        assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), MAX_FILE_BYTES);
+
+        let (stream, polls) = Generated::of(MAX_FILE_BYTES + 1);
+        let refused = put_of(&documents, "local", None, stream).unwrap_err();
+        assert_eq!(refused, StoreError::Refused("the file \"big.bin\" is over the limit of 104857600 bytes".into()));
+        assert!(polls.get() as u64 <= MAX_FILE_BYTES / CHUNK_BYTES as u64 + 2, "it stopped reading at the count, not at the end");
+        assert_eq!(files_under(&dir.join("files")).len(), 1, "only the first file is left, no half written one");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_declared_size_past_the_limit_writes_nothing_and_reads_nothing() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let (stream, polls) = Generated::of(10);
+        let refused = put_of(&documents, "local", Some(MAX_FILE_BYTES + 1), stream).unwrap_err();
+        assert!(matches!(refused, StoreError::Refused(ref m) if m.contains("is over the limit of 104857600 bytes")), "{refused}");
+        assert_eq!(polls.get(), 0);
+        assert!(!dir.join("files").exists(), "not even the folder was made");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stream_that_is_not_the_declared_size_is_refused_either_way() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let (shorter, _) = Generated::of(90);
+        let refused = put_of(&documents, "local", Some(100), shorter).unwrap_err();
+        assert_eq!(refused, StoreError::Refused("the file \"big.bin\" was declared to be 100 bytes, but 90 arrived".into()));
+        let (longer, _) = Generated::of(110);
+        let refused = put_of(&documents, "local", Some(100), longer).unwrap_err();
+        assert_eq!(refused, StoreError::Refused("the file \"big.bin\" was declared to be 100 bytes, but more arrived".into()));
+        assert!(files_under(&dir.join("files")).is_empty());
+        assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stream_that_fails_midway_leaves_no_file_and_no_row() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let (mut stream, _) = Generated::of(2 * CHUNK_BYTES as u64);
+        stream.end = End::Error;
+        let failed = put_of(&documents, "local", None, stream).unwrap_err();
+        assert_eq!(failed, StoreError::Failed("the sender stopped".into()));
+        assert!(files_under(&dir.join("files")).is_empty());
+        assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_dropped_put_leaves_no_temporary_file() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let partial = dir.join("files").join(PARTIAL);
+        let seen = {
+            let partial = partial.clone();
+            move || assert_eq!(std::fs::read_dir(&partial).unwrap().count(), 1, "the half written file exists while the stream is open")
+        };
+        let (mut stream, _) = Generated::of(CHUNK_BYTES as u64);
+        stream.end = End::Hang(Box::new(seen));
+        let dropped = run(async {
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                documents.put_stream(PutStream { tenant: "local", name: "a.bin", content_type: "x/y", size: None, run: None, chunks: stream }),
+            )
+            .await
+        });
+        assert!(dropped.is_err(), "the put was still waiting when it was dropped");
+        assert_eq!(std::fs::read_dir(&partial).unwrap().count(), 0);
+        assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tenants_total_is_held_before_and_after_the_bytes_arrive() {
+        let dir = temp_dir();
+        let documents = with_table(&dir).with_tenant_limit(100);
+        put_of(&documents, "local", Some(60), Generated::of(60).0).unwrap();
+        // A declared size that would pass it is refused before anything is read or written.
+        let (stream, polls) = Generated::of(41);
+        let refused = put_of(&documents, "local", Some(41), stream).unwrap_err();
+        assert_eq!(refused, StoreError::Refused("this tenant's stored files would hold 101 bytes; it may hold 100".into()));
+        assert_eq!(polls.get(), 0);
+        // One that declares nothing is held to it against the real count.
+        let refused = put_of(&documents, "local", None, Generated::of(41).0).unwrap_err();
+        assert!(matches!(refused, StoreError::Refused(ref m) if m.contains("would hold 101 bytes")), "{refused}");
+        assert_eq!(files_under(&dir.join("files")).len(), 1);
+        // Exactly the limit is stored; another tenant has a total of its own.
+        put_of(&documents, "local", Some(40), Generated::of(40).0).unwrap();
+        put_of(&documents, "other", Some(100), Generated::of(100).0).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_read_in_chunks_and_only_by_its_tenant() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let bytes: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        let file = documents.put("local", &bytes, "a.bin", "x/y").unwrap();
+        let uri = uri_of(&file);
+        let mut chunks = documents.open_stream("local", &uri).unwrap();
+        let mut sizes = Vec::new();
+        let mut whole = Vec::new();
+        while let Some(chunk) = run(chunks.next()) {
+            let chunk = chunk.unwrap();
+            sizes.push(chunk.len());
+            whole.extend(chunk);
+        }
+        assert_eq!(sizes, [65_536, 65_536, 65_536, 3_392]);
+        assert_eq!(whole, bytes);
+        let refused = documents.open_stream("other", &uri).err().unwrap();
+        assert_eq!(refused, StoreError::Refused(format!("the file {uri} {NOT_STORED}")));
+        let rows = StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap();
+        let row = &rows.candidates("local", i64::MAX).unwrap()[0];
+        assert_eq!((row.size, row.kind), (200_000, FileKind::Stored));
+        assert!(rows.candidates("other", i64::MAX).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_stored_before_the_table_is_read_by_its_tenant_without_a_row() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        documents.write("movement-files/local/0a0a/old.pdf", b"old").unwrap();
+        let uri = format!("{HANDLE_PREFIX}movement-files/local/0a0a/old.pdf");
+        assert_eq!(read(&documents, "local", &uri), b"old");
+        assert!(documents.open_stream("other", &uri).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn collecting_refuses_past_its_limit_by_the_files_name() {
+        let (stream, _) = Generated::of(100);
+        assert_eq!(run(collect(stream, "a.pdf", 100)).unwrap().len(), 100);
+        let (stream, _) = Generated::of(101);
+        let refused = run(collect(stream, "a.pdf", 100)).unwrap_err();
+        assert_eq!(refused, StoreError::Refused("the file \"a.pdf\" is over the 100 bytes this module collects".into()));
+    }
+
+    #[test]
+    fn an_exposed_copy_is_a_vendor_copy_row_kept_with_its_type() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        documents.serve_at(9);
+        let url = run(documents.expose(Expose { tenant: "local", name: "a.csv", content_type: Some("text/csv"), bytes: b"a,b" })).unwrap();
+        let id = url.strip_prefix("http://127.0.0.1:9/files/").unwrap();
+        let exposed = documents.exposed(id).unwrap();
+        assert_eq!((exposed.bytes.as_slice(), exposed.content_type.as_str()), (b"a,b".as_slice(), "text/csv"));
+        let rows = StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap();
+        let row = &rows.candidates("local", i64::MAX).unwrap()[0];
+        assert_eq!((row.file_id.as_str(), row.size, row.kind), (format!("exposed/{id}").as_str(), 3, FileKind::VendorCopy));
+        assert!(documents.exposed("../state.db").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_served_file_carries_its_stored_type_and_nosniff() {
+        let served = served(Some(ExposedFile { bytes: b"<b>".to_vec(), content_type: "text/csv".into() }));
+        assert_eq!((served.status, served.content_type.as_deref()), (200, Some("text/csv")));
+        assert_eq!(served.headers, [("x-content-type-options", "nosniff")]);
+        assert_eq!(super::served(None).status, 404);
+    }
+
+    #[cfg(feature = "serve")]
+    fn module_documents(dir: &Path) -> (Documents, Arc<Mutex<Vec<String>>>) {
+        let (url, methods) = fake_files_module();
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
+        let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
+        (Documents::with_module(dir, Some(client)), methods)
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_file_through_a_files_module_is_refused_by_name_past_16_mib_before_the_module_is_called() {
+        let dir = temp_dir();
+        let (documents, methods) = module_documents(&dir);
+        let (stream, polls) = Generated::of(10);
+        let refused = put_of(&documents, "local", Some(MODULE_FILE_BYTES + 1), stream).unwrap_err();
+        assert_eq!(refused, StoreError::Refused("the files module \"acme_files\" takes a file of at most 16777216 bytes; this one is 16777217".into()));
+        assert_eq!(polls.get(), 0);
+        let refused = put_of(&documents, "local", None, Generated::of(MODULE_FILE_BYTES + 1).0).unwrap_err();
+        assert!(matches!(refused, StoreError::Refused(ref m) if m.contains("takes a file of at most 16777216 bytes")), "{refused}");
+        assert!(methods.lock().unwrap().is_empty(), "the module was not called at all");
+        // Exactly 16 MiB goes through, base64.
+        let file = put_of(&documents, "local", None, Generated::of(MODULE_FILE_BYTES).0).unwrap();
+        assert!(file["source"].get("objectUri").is_some());
+        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put"]);
+        std::fs::remove_dir_all(dir).ok();
     }
 }

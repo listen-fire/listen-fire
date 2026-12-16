@@ -719,7 +719,9 @@ impl<'s> SegmentAdapters<'s> {
             out.insert("url".into(), url.clone());
         } else if file.get("source").is_some() {
             let (bytes, content_type) = self.redeem(file).await?;
-            let url = self.externals.documents.expose(&bytes).await.map_err(CallFailure::adapter)?;
+            let name = file.get("name").and_then(Js::as_str).unwrap_or("file");
+            let expose = crate::documents::Expose { tenant: self.externals.tenant, name, content_type: content_type.as_deref(), bytes: &bytes };
+            let url = self.externals.documents.expose(expose).await.map_err(CallFailure::adapter)?;
             out.insert("url".into(), Js::Str(url));
             if !out.contains_key("contentType")
                 && let Some(content_type) = content_type
@@ -737,10 +739,9 @@ impl<'s> SegmentAdapters<'s> {
         let ext = self.externals;
         match owner_of(file.get("source")) {
             Some(Owner::Document { object_uri }) => {
-                if !ext.documents.owns(&object_uri, ext.tenant) {
-                    return Err(CallFailure::adapter(format!("the file {object_uri} is not a stored document of this project")));
-                }
-                let bytes = ext.documents.open(&object_uri).map_err(CallFailure::adapter)?;
+                let name = file.get("name").and_then(Js::as_str).unwrap_or(&object_uri);
+                let chunks = ext.documents.open_stream(ext.tenant, &object_uri).map_err(CallFailure::adapter)?;
+                let bytes = crate::documents::collect(chunks, name, crate::documents::MAX_FILE_BYTES).await.map_err(CallFailure::adapter)?;
                 Ok((bytes, file.get("contentType").and_then(Js::as_str).map(str::to_string)))
             }
             Some(Owner::Adapter { adapter_type, credential_id, handle }) => {

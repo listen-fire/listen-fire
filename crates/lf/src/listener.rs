@@ -573,10 +573,7 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
             return Ok(Response::text(status, &text));
         }
         if let Some([id]) = segments(&request.path, "/files/").as_deref() {
-            return Ok(match session.documents.exposed(id) {
-                Some(bytes) => Response::bytes(200, bytes),
-                None => Response::bytes(404, Vec::new()),
-            });
+            return Ok(crate::documents::served(session.documents.exposed(id)));
         }
         // A provider's handshake at a module's door (Meta's verify GET).
         if segments(&request.path, "/api/public/webhook-sync/").is_some() {
