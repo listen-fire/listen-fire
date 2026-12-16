@@ -47,6 +47,11 @@ pub const CONDEMNED_FOR_MS: i64 = 60 * 60 * 1000;
 /// id offers no term this long is never collected.
 const SHORTEST_TERM: usize = 16;
 
+/// A read walk's work is given the run id `read:<uuid>` (crate::runs::Session::read_positions). No table records
+/// a walk in flight, so what protects a file stored in one is the age and the mention rules; once a day has
+/// passed the id is a run with no record, as a deleted run's is.
+const READ_WALK_PREFIX: &str = "read:";
+
 /// A run's status, as the host writes it in the run's row (`parked`, `running`, `completed`, `failed`, and
 /// `success`, which is how the hosted database spells `completed`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +123,10 @@ pub enum Holding {
     Session(tokio_postgres::Client),
 }
 
+fn another_holds() -> String {
+    "another collector holds this database: only one runs at a time".to_string()
+}
+
 impl Database {
     pub fn open(spec: &StoreSpec) -> Result<Database, String> {
         Ok(Database { spec: spec.clone(), table: StoredFiles::open(spec)? })
@@ -127,7 +136,7 @@ impl Database {
     /// database's own write lock is not held for a whole collection, since runs write meanwhile);
     /// Postgres takes an advisory lock on a connection of its own, which ends with the connection.
     pub fn hold(&self) -> Result<Holding, String> {
-        let another = || "another collector holds this database: only one runs at a time".to_string();
+        let another = another_holds;
         match &self.spec {
             StoreSpec::Sqlite(path) => {
                 let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
@@ -351,7 +360,7 @@ impl Snapshot for SqliteSnapshot {
 
     fn scan(&self, finder: &mut Finder) -> Result<(), String> {
         use rusqlite::types::ValueRef;
-        let mut tables = self.db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' and name <> 'stored_file' order by name").map_err(read_failed)?;
+        let mut tables = self.db.prepare("select name from sqlite_master where type = 'table' and substr(name, 1, 7) <> 'sqlite_' and name <> 'stored_file' order by name").map_err(read_failed)?;
         let names: Vec<String> = tables.query_map([], |row| row.get(0)).map_err(read_failed)?.collect::<Result<_, _>>().map_err(read_failed)?;
         for table in names {
             if finder.is_done() {
@@ -415,6 +424,34 @@ mod pg {
         }
     }
 
+    enum Held {
+        Not,
+        /// The column's value is bytea, or a domain over bytea: read as bytea it is the raw bytes.
+        Whole,
+        /// bytea inside an array or a record's field: its text form writes the bytes as hex.
+        Inside,
+    }
+
+    /// What the type `oid` holds, following a domain to the type it is over.
+    fn holds_bytea(types: &std::collections::HashMap<u32, (String, u32, u32, String)>, oid: u32) -> Held {
+        const BYTEA: u32 = 17;
+        let mut at = oid;
+        while let Some((kind, base, _, _)) = types.get(&at) {
+            if kind != "d" {
+                break;
+            }
+            at = *base;
+        }
+        match types.get(&at) {
+            Some((_, _, element, category)) if category == "A" && *element != 0 => match holds_bytea(types, *element) {
+                Held::Not => Held::Not,
+                _ => Held::Inside,
+            },
+            _ if at == BYTEA => Held::Whole,
+            _ => Held::Not,
+        }
+    }
+
     impl Snapshot for PgSnapshot {
         fn rows_before(&self, tenant: &str, before: i64) -> Result<Vec<Row>, String> {
             let rows = block_on(self.client.query(&format!("select {COLUMNS}, condemned_at from lf.stored_file where team_id = $1::text::uuid and stored_at < $2::int8 order by stored_at, file_id"), &[&tenant, &before])).map_err(read_failed)?;
@@ -430,7 +467,7 @@ mod pg {
         /// host connects as: a column that role cannot read fails the scan, which keeps everything.
         fn scan(&self, finder: &mut Finder) -> Result<(), String> {
             let columns = block_on(self.client.query(
-                "select n.nspname::text, c.relname::text, a.attname::text, a.atttypid::regtype::text
+                "select n.nspname::text, c.relname::text, a.attname::text, a.atttypid::regtype::text, a.atttypid
                  from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
                  where c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
                    and n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and not (n.nspname = 'lf' and c.relname = 'stored_file')
@@ -438,19 +475,26 @@ mod pg {
                 &[],
             ))
             .map_err(read_failed)?;
+            let types = block_on(self.client.query("select oid, typtype::text, typbasetype, typelem, typcategory::text from pg_type where typtype = 'd' or typcategory = 'A'", &[])).map_err(read_failed)?;
+            let types: std::collections::HashMap<u32, (String, u32, u32, String)> = types.iter().map(|t| (t.get(0), (t.get(1), t.get(2), t.get(3), t.get(4)))).collect();
             let mut tables: Vec<((String, String), Vec<(String, bool)>)> = Vec::new();
             for column in &columns {
-                let (schema, table, name, kind): (String, String, String, String) = (column.get(0), column.get(1), column.get(2), column.get(3));
+                let (schema, table, name, kind, oid): (String, String, String, String, u32) = (column.get(0), column.get(1), column.get(2), column.get(3), column.get(4));
+                let raw = match holds_bytea(&types, oid) {
+                    Held::Not => false,
+                    Held::Whole => true,
+                    Held::Inside => return Err(format!("the column {} of {}.{} has the type {kind}, which holds bytea in a form this collector cannot read as written: the collection stopped and nothing was changed", super::quoted(&name), super::quoted(&schema), super::quoted(&table))),
+                };
                 match tables.last_mut() {
-                    Some((at, found)) if *at == (schema.clone(), table.clone()) => found.push((name, kind == "bytea")),
-                    _ => tables.push(((schema, table), vec![(name, kind == "bytea")])),
+                    Some((at, found)) if *at == (schema.clone(), table.clone()) => found.push((name, raw)),
+                    _ => tables.push(((schema, table), vec![(name, raw)])),
                 }
             }
             for ((schema, table), columns) in tables {
                 if finder.is_done() {
                     break;
                 }
-                let list: Vec<String> = columns.iter().map(|(name, bytes)| if *bytes { super::quoted(name) } else { format!("{}::text", super::quoted(name)) }).collect();
+                let list: Vec<String> = columns.iter().map(|(name, bytes)| if *bytes { format!("{}::bytea", super::quoted(name)) } else { format!("{}::text", super::quoted(name)) }).collect();
                 block_on(self.client.batch_execute(&format!("declare lf_scan no scroll cursor for select {} from {}.{}", list.join(", "), super::quoted(&schema), super::quoted(&table)))).map_err(read_failed)?;
                 loop {
                     let rows = block_on(self.client.query(&format!("fetch {FETCH} from lf_scan"), &[])).map_err(read_failed)?;
@@ -533,7 +577,7 @@ fn judge(database: &Database, tenant: &str, now_ms: i64) -> Result<Vec<Judged>, 
                 (FileKind::VendorCopy, _) => Verdict::Collect { why: Why::VendorCopyExpired, needs_mark: false },
                 (FileKind::Stored, _) if row.file.file_id.starts_with(PENDING_PREFIX) => Verdict::Collect { why: Why::PendingExpired, needs_mark: false },
                 (FileKind::Stored, None) => Verdict::Collect { why: Why::NoRunUnmentioned, needs_mark: true },
-                (FileKind::Stored, Some(run)) if uuid::Uuid::parse_str(run).is_err() => Verdict::Keep(Why::RunUnknown),
+                (FileKind::Stored, Some(run)) if uuid::Uuid::parse_str(run.strip_prefix(READ_WALK_PREFIX).unwrap_or(run)).is_err() => Verdict::Keep(Why::RunUnknown),
                 (FileKind::Stored, Some(run)) => {
                     let state = match states.get(run) {
                         Some(state) => *state,
@@ -637,9 +681,14 @@ fn minutes_until(at: i64, now_ms: i64) -> i64 {
 /// One collection of the tenant's rows. A file's own failure is said and counted and the next file goes on; the
 /// collection fails outright only when the database cannot be read, in which case nothing has been deleted.
 pub fn collect(collecting: &Collecting<'_>, out: &mut dyn Write) -> Result<Collected, String> {
+    let held = if collecting.dry_run { None } else { Some(collecting.database.hold()?) };
+    collect_holding(collecting, out, held)
+}
+
+/// `collect`, with the one collector's lock already taken by the caller (none for a dry run).
+fn collect_holding(collecting: &Collecting<'_>, out: &mut dyn Write, _one_collector: Option<Holding>) -> Result<Collected, String> {
     let Collecting { database, documents, tenant, now_ms, dry_run, speak_only_of_work } = collecting;
     let (tenant, now_ms, dry_run) = (*tenant, *now_ms, *dry_run);
-    let _one_collector = if dry_run { None } else { Some(database.hold()?) };
     let judged = judge(database, tenant, now_ms)?;
 
     let mut done = Collected::default();
@@ -780,11 +829,17 @@ pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, t
     contained(
         move || {
             let database = Database::open(&spec)?;
+            // The lock comes before the claim: a collector that holds the lock must not use up this hour's claim.
+            let held = match database.hold() {
+                Ok(held) => held,
+                Err(why) if why == another_holds() => return Ok(()),
+                Err(why) => return Err(why),
+            };
             if !database.start_collection(&tenant, now_ms, BESIDE_THE_SWEEP_EVERY)? {
                 return Ok(());
             }
             let mut lines = Vec::new();
-            let collected = collect(&Collecting { database: &database, documents: &documents, tenant: &tenant, now_ms, dry_run: false, speak_only_of_work: true }, &mut lines);
+            let collected = collect_holding(&Collecting { database: &database, documents: &documents, tenant: &tenant, now_ms, dry_run: false, speak_only_of_work: true }, &mut lines, Some(held));
             for line in String::from_utf8_lossy(&lines).lines() {
                 eprintln!("listen-fire: {line}");
             }
@@ -1132,6 +1187,18 @@ mod tests {
         assert!(goes(env, &missing));
     });
 
+    both!(a_file_stored_during_a_read_walk_is_collected_like_one_of_a_run_whose_record_is_gone, |env| {
+        let walked = env.stored("a.txt", 50 * HOUR, Some(&format!("read:{}", env.run_id())));
+        let mentioned = env.stored("b.txt", 50 * HOUR, Some(&format!("read:{}", env.run_id())));
+        let not_a_walk = env.stored("c.txt", 50 * HOUR, Some(&format!("read:{}-x", env.run_id())));
+        let table = env.add_table(false);
+        env.mention(&table, &mentioned.file_id);
+        env.collect_at(NOW, false);
+        env.collect_at(NOW + HOUR + MINUTE, false);
+        assert!(goes(env, &walked));
+        assert!(stays(env, &mentioned) && stays(env, &not_a_walk));
+    });
+
     // ── What is a mention ──
 
     both!(a_mention_in_a_plain_column_in_a_table_added_by_the_test_and_in_json_keeps_the_file, |env| {
@@ -1185,6 +1252,82 @@ mod tests {
         assert_eq!(env.collect().deleted, 0);
         assert!(stays(&env, &file));
         env.exec(&format!("drop schema {schema} cascade"));
+    }
+
+    #[test]
+    fn a_table_named_like_the_sqlite_prefix_but_not_it_is_searched() {
+        let env = Env::sqlite();
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        env.exec("create table sqliteXyz (v text)");
+        env.mention("sqliteXyz", &file.file_id);
+        assert_eq!(env.collect().deleted, 0);
+        assert!(stays(&env, &file));
+    }
+
+    #[test]
+    fn a_scan_that_fails_partway_sets_no_mark_clears_none_and_deletes_nothing() {
+        let env = Env::sqlite();
+        let run = finished_run(&env);
+        let unmarked = env.stored("a.txt", 30 * HOUR, Some(&run));
+        let marked = env.stored("b.txt", 30 * HOUR, Some(&run));
+        env.set_mark(&marked, NOW - 2 * HOUR);
+        let kept = env.stored("c.txt", 30 * HOUR, Some(&run));
+        env.set_mark(&kept, NOW - 2 * HOUR);
+        env.exec("create table aa_mentions_c (v text); create table zz_broken (a text); insert into zz_broken values ('x'); alter table zz_broken add column b generated always as (abs(-9223372036854775808)) virtual");
+        env.mention("aa_mentions_c", &kept.file_id);
+        let mut out = Vec::new();
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW, dry_run: false, speak_only_of_work: false };
+        assert!(collect(&collecting, &mut out).is_err());
+        assert!(stays(&env, &unmarked) && stays(&env, &marked) && stays(&env, &kept));
+        assert_eq!((env.mark_of(&unmarked), env.mark_of(&marked), env.mark_of(&kept)), (None, Some(NOW - 2 * HOUR), Some(NOW - 2 * HOUR)));
+    }
+
+    both!(a_mark_set_in_the_future_does_not_delete_the_file, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
+        env.set_mark(&file, NOW + 5 * HOUR);
+        let (done, out) = env.collect_at(NOW, false);
+        assert_eq!(done.deleted, 0, "{out}");
+        assert!(stays(env, &file));
+    });
+
+    #[test]
+    fn a_collector_holding_the_lock_does_not_use_up_the_hours_claim_of_the_collection_beside_the_sweep() {
+        let env = Env::sqlite();
+        let file = env.stored("a.txt", 30 * HOUR, None);
+        let spec = match &env.sql { Sql::Sqlite(path) => StoreSpec::Sqlite(path.clone()), #[cfg(feature = "postgres")] _ => unreachable!() };
+        let documents = Arc::new(Documents::new(&env.dir).with_rows(Rows::Table(StoredFiles::open(&spec).unwrap())));
+        let holding = env.database.hold().unwrap();
+        beside_the_sweep(spec.clone(), documents.clone(), env.tenant.clone(), NOW).join().unwrap();
+        assert_eq!(env.mark_of(&file), None, "the lock was held, so nothing ran");
+        drop(holding);
+        beside_the_sweep(spec, documents, env.tenant.clone(), NOW + MINUTE).join().unwrap();
+        assert_eq!(env.mark_of(&file), Some(NOW + MINUTE), "the hour was not used up");
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_domain_over_bytea_is_read_raw_and_an_array_of_bytea_fails_the_scan_by_name_in_postgres() {
+        struct Schema<'a>(&'a Env, String);
+        impl Drop for Schema<'_> {
+            fn drop(&mut self) {
+                self.0.exec(&format!("drop schema if exists {} cascade", self.1));
+            }
+        }
+        let env = Env::postgres();
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        let schema = Schema(&env, format!("lf_collect_{}", uuid::Uuid::new_v4().simple()));
+        let name = &schema.1;
+        env.exec(&format!("create schema {name}; create domain {name}.raw as bytea; create domain {name}.nested as {name}.raw; create table {name}.t (v {name}.nested)"));
+        env.exec(&format!("insert into {name}.t values (convert_to({}, 'UTF8'))", lit(&file.file_id)));
+        assert_eq!(env.collect().deleted, 0, "a mention in a domain over bytea keeps the file");
+        assert!(stays(&env, &file));
+        env.exec(&format!("create table {name}.u (w bytea[])"));
+        let mut out = Vec::new();
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false };
+        let failed = collect(&collecting, &mut out).unwrap_err();
+        assert!(failed.contains("\"w\"") && failed.contains(name.as_str()) && failed.contains("bytea[]"), "{failed}");
+        assert!(stays(&env, &file));
     }
 
     // ── A module's ids ──
@@ -1487,6 +1630,18 @@ mod tests {
         assert!(deletes(&log).is_empty());
         assert!(rows.iter().all(|row| env.has_row(row) && env.mark_of(row).is_none()));
         assert!(!env.has_row(&pending), "a pending row names no object, so only its row goes");
+    }
+
+    #[test]
+    fn a_vendor_copy_is_deleted_from_the_hosts_own_folder_and_the_connected_files_module_is_not_asked() {
+        let env = Env::sqlite();
+        let copy = env.copy_for_a_vendor(30 * HOUR);
+        let (module, log) = fake_module(&["files.put", "files.owns", "files.open", "files.delete"], "ok");
+        let documents = Documents::with_module(&env.dir, Some(module)).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(match &env.sql { Sql::Sqlite(path) => path.clone(), #[cfg(feature = "postgres")] _ => unreachable!() })).unwrap()));
+        let (done, out) = collect_in(&env, &documents, NOW, false);
+        assert_eq!(done.deleted, 1, "{out}");
+        assert!(goes(&env, &copy), "{out}");
+        assert!(deletes(&log).is_empty(), "{:?}", log.lock().unwrap());
     }
 
     #[test]

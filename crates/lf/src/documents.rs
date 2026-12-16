@@ -574,7 +574,8 @@ impl Documents {
     /// as done. A row whose id is not a place this store makes is refused, so a row cannot name a path to delete.
     /// The tenant is the row's.
     pub fn delete_object(&self, tenant: &str, row: &StoredFile) -> Result<(), StoreError> {
-        if let Some(module) = &self.module {
+        // A vendor copy is always in this host's own folder, whatever the store is (Writing::begin).
+        if let (Some(module), FileKind::Stored) = (&self.module, row.kind) {
             return match module.call("files.delete", obj! { "objectUri" => Js::str(&row.file_id), "tenant" => Js::str(tenant) }) {
                 Ok(_) => Ok(()),
                 Err(e) if e.code == "not_found" => Ok(()),
