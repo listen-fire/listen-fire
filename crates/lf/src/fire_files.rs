@@ -528,15 +528,15 @@ mod tests {
     }
 
     #[test]
-    fn the_201st_file_is_refused_by_name_and_the_ones_before_it_are_left_stored() {
+    fn the_201st_file_is_refused_by_name_before_any_file_is_fetched_or_stored() {
         let (documents, dir) = store();
         let vendor = Vendor::of(3);
         let handles: Vec<String> = (0..201).map(|n| format!("f{n}")).collect();
         let handles: Vec<&str> = handles.iter().map(String::as_str).collect();
         let refused = stored_with(&vendor, &documents, &handles, Storing { limits: Limits { files: 200, bytes: BYTES }, still_held: &|| true, stopped: &|| false });
         assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"f200.txt\": a fire passes at most 200 files that are stored for it".into())));
-        assert_eq!(vendor.asked.borrow().len(), 201, "the 201st was fetched (at most the room left) and then refused");
-        assert_eq!(documents.find_from(TENANT, &came_from("f199").finding(RUN)).unwrap().is_some(), true);
+        assert!(vendor.asked.borrow().is_empty(), "no file was fetched before the refusal");
+        assert!(documents.find_from(TENANT, &came_from("f0").finding(RUN)).unwrap().is_none(), "nothing was stored");
         let _ = std::fs::remove_dir_all(dir);
     }
 
