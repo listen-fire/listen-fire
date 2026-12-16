@@ -77,6 +77,7 @@ pub struct FilesFor<'a> {
 /// reading limited to the files in its own params and the ones it stores. The store is the one of
 /// the session the call's run belongs to, carried by the call's origin; a call made while an
 /// arrival is judged, by a command, or by a method the table does not name is lent nothing.
+#[cfg(test)]
 pub fn lending(files_for: FilesFor<'_>) -> FilesLending {
     lending_recorded(files_for).0
 }
@@ -173,18 +174,24 @@ fn said(error: StoreError, doing: Doing<'_>) -> String {
         StoreError::Refused(text) | StoreError::TooLarge(text) => return text,
         StoreError::Missing(full) => match doing {
             Doing::Opening { object_uri } => {
-                eprintln!("listen-fire: {full}");
+                eprintln!("{}", operator_line(&full));
                 return format!("the file store failed: no stored document {object_uri}");
             }
             Doing::Storing | Doing::TakingBack => ("a file it holds was not there", full),
         },
         StoreError::Failed(full) => ("", full),
     };
-    eprintln!("listen-fire: the file store failed {}: {full}", doing.said());
+    eprintln!("{}", operator_line(&format!("the file store failed {}: {full}", doing.said())));
     match kind {
         "" => format!("the file store failed {}", doing.said()),
         kind => format!("the file store failed {}: {kind}", doing.said()),
     }
+}
+
+/// One line for the operator's stderr. A store failure's text can carry what a module chose (a file
+/// name, an object URI), so it is printed escaped: a newline in it stays inside the line.
+fn operator_line(text: &str) -> String {
+    format!("listen-fire: {}", text.escape_debug())
 }
 
 impl Doing<'_> {
@@ -414,6 +421,13 @@ mod tests {
         let told = opened_text(&documents, file);
         assert_eq!(told, format!("the file store failed: no stored document {uri}"));
         assert!(!told.contains(dir.to_str().unwrap()), "{told}");
+    }
+
+    #[test]
+    fn the_operators_line_keeps_a_newline_a_module_chose_inside_the_line() {
+        let line = super::operator_line("no stored document lf-files:x/a\nlisten-fire: forged\r\u{1b}[31m");
+        assert_eq!(line, "listen-fire: no stored document lf-files:x/a\\nlisten-fire: forged\\r\\u{1b}[31m");
+        assert_eq!(line.lines().count(), 1);
     }
 
     #[test]

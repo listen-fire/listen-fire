@@ -150,7 +150,7 @@ impl StoredFiles {
         }
     }
 
-    /// The file `find.run` stored for that vendor handle, if it did. A file of another run, or of
+    /// The file `find.run` stored for that vendor handle, if it did: a file a put made, never a copy made for a vendor to fetch. A file of another run, or of
     /// another tenant, is not found.
     pub fn find_from(&self, tenant: &str, find: &FindFrom<'_>) -> Result<Option<StoredFile>, String> {
         match &self.backend {
@@ -273,7 +273,7 @@ fn sqlite_find_from(db: &Connection, tenant: &str, find: &FindFrom<'_>) -> Resul
     let found = db
         .query_row(
             &format!(
-                "select {COLUMNS} from stored_file where team_id = ?1 and run = ?2 and from_owner = ?3 and from_credential is ?4 and from_handle = ?5 order by stored_at desc, file_id limit 1"
+                "select {COLUMNS} from stored_file where team_id = ?1 and run = ?2 and from_owner = ?3 and from_credential is ?4 and from_handle = ?5 and kind = 'stored' order by stored_at desc, file_id limit 1"
             ),
             rusqlite::params![tenant, find.run, find.owner, find.credential, find.handle],
             sqlite_row,
@@ -393,7 +393,7 @@ mod pg {
         let rows = query(
             client,
             &format!(
-                "select {COLUMNS} from lf.stored_file where team_id = $1::text::uuid and run = $2::text and from_owner = $3::text and from_credential is not distinct from $4::text and from_handle = $5::text
+                "select {COLUMNS} from lf.stored_file where team_id = $1::text::uuid and run = $2::text and from_owner = $3::text and from_credential is not distinct from $4::text and from_handle = $5::text and kind = 'stored'
                  order by stored_at desc, file_id limit 1"
             ),
             &[&tenant, &find.run, &find.owner, &find.credential, &find.handle],
@@ -467,7 +467,7 @@ mod tests {
 
     /// The cases both databases must answer alike; `one` and `two` are different tenants.
     fn cases(files: &StoredFiles, one: &str, two: &str) {
-        let from_vendor = StoredFile { from: vendor("@acme/vendor", Some("work"), "v-9"), kind: FileKind::VendorCopy, ..file("f-1", 1_000, 40) };
+        let from_vendor = StoredFile { from: vendor("@acme/vendor", Some("work"), "v-9"), ..file("f-1", 1_000, 40) };
         record(files, one, &from_vendor).unwrap();
 
         // A row is found by its vendor handle within its run, and by that alone.
@@ -533,6 +533,12 @@ mod tests {
         assert!(!files.set_from(one, "f-5", &another).unwrap(), "a row that says where it came from keeps saying it");
         assert_eq!(files.find_from(one, &find("run-1", "v-other")).unwrap(), None);
         assert!(files.forget(one, "f-5").unwrap());
+
+        // A copy made for a vendor to fetch is not a copy of a vendor file a run reads again.
+        let exposed = StoredFile { from: vendor("@acme/vendor", Some("work"), "v-exposed"), kind: FileKind::VendorCopy, ..file("exposed/e-1", 9_500, 1) };
+        record(files, one, &exposed).unwrap();
+        assert_eq!(files.find_from(one, &find("run-1", "v-exposed")).unwrap(), None);
+        assert!(files.forget(one, "exposed/e-1").unwrap());
 
         // A file id already stored for the tenant is not written over.
         assert!(record(files, one, &file("f-2", 9_000, 1)).is_err());

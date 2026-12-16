@@ -770,8 +770,10 @@ impl<'s> SegmentAdapters<'s> {
                 if let CallOrigin::Run(in_run) = self.origin()
                     && let Some(object_uri) = in_run.documents.find_from(ext.tenant, &came_from.finding(in_run.id)).map_err(|e| CallFailure::adapter(e.message()))?
                 {
-                    let bytes = read_stored(in_run.documents, ext.tenant, &object_uri).await?;
-                    return Ok((bytes, file.get("contentType").and_then(Js::as_str).map(str::to_string)));
+                    if let Some(chunks) = in_run.documents.open_found_copy(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.message()))? {
+                        let bytes = crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.message()))?;
+                        return Ok((bytes, file.get("contentType").and_then(Js::as_str).map(str::to_string)));
+                    }
                 }
                 let mut reference = file.clone();
                 let source = reference.shift_remove("source");
@@ -779,10 +781,9 @@ impl<'s> SegmentAdapters<'s> {
                     reference.insert("source".into(), on_wire);
                 }
                 let resolved = self.rpc(owner, "resolveFileRef", Js::Obj(obj! { "ref" => Js::Obj(reference) })).await?;
-                if let Some(stored) = resolved.get("stored") {
-                    let CallOrigin::Run(in_run) = self.origin() else {
-                        return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file to a call made outside a run")));
-                    };
+                // Outside a run a `stored` answer never gets here: the call's own record is empty, so the
+                // answer is refused as a file the call did not store before the host reads it.
+                if let (Some(stored), CallOrigin::Run(in_run)) = (resolved.get("stored"), self.origin()) {
                     let Some(Owner::Document { object_uri }) = owner_of(stored.get("source")) else {
                         return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file that is not one of this host's")));
                     };

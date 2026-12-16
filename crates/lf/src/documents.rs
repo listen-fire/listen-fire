@@ -556,6 +556,20 @@ impl Documents {
         }))
     }
 
+    /// The stored copy `find_from` found, opened. A copy whose file is gone leaves a stale row: the
+    /// row is forgotten and the answer is None, so the caller asks as if no copy were recorded.
+    pub fn open_found_copy(&self, tenant: &str, object_uri: &str) -> Result<Option<FileChunks>, StoreError> {
+        match self.open_stream(tenant, object_uri) {
+            Err(StoreError::Missing(_)) => {
+                if let Some(id) = self.row_id(object_uri) {
+                    self.forget(tenant, id)?;
+                }
+                Ok(None)
+            }
+            opened => opened.map(Some),
+        }
+    }
+
     /// `owns`: the handle names one of the tenant's stored documents.
     pub fn owns(&self, object_uri: &str, tenant: &str) -> bool {
         if let Some(module) = &self.module {
@@ -1219,6 +1233,21 @@ mod tests {
         assert_eq!(find("local", "run-1", &VendorHandle { credential: Some("home".into()), ..vendor("h-1") }), None);
         assert_eq!(find("local", "run-1", &VendorHandle { credential: None, ..vendor("h-1") }), None);
         assert!(documents.note_from("other", &uri, &vendor("h-3")).is_err(), "a tenant names the source of its own files only");
+    }
+
+    #[test]
+    fn a_found_copy_whose_file_is_gone_forgets_its_row_and_is_not_found_again() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let vendor = VendorHandle { owner: "@acme/chat".into(), credential: None, handle: "h-1".into() };
+        let stored = run(documents.put_stream(PutStream { tenant: "local", name: "a.txt", content_type: "text/plain", size: Some(3), run: Some("run-1"), chunks: Generated::of(3).0 })).unwrap();
+        let uri = uri_of(&stored);
+        documents.note_from("local", &uri, &vendor).unwrap();
+        assert!(matches!(documents.open_found_copy("local", &uri), Ok(Some(_))));
+        std::fs::remove_file(dir.join("files").join(key_of(&uri).unwrap())).unwrap();
+        assert!(matches!(documents.open_found_copy("local", &uri), Ok(None)));
+        assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), None, "the stale row is forgotten");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
