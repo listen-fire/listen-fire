@@ -54,7 +54,7 @@ Every limit is a constant of `listen-fire`; no setting changes one. A limit that
 | A call's time | the project's `callTimeout`, 600 seconds unless `lf.yaml` sets another | `the file "{name}" was still being stored when this call's time limit of {s}s passed` |
 
 - A stream reserves 131,072 of those bytes for as long as it is open, whether or not it moves.
-- A file is declared to be `{declared}` bytes and the bytes that arrive are counted: `the file "{name}" was declared to be {declared} bytes, but {arrived} arrived`.
+- A file is declared to be `{declared}` bytes and the bytes that arrive are counted. Fewer than declared: `the file "{name}" was declared to be {declared} bytes, but {arrived} arrived`, with the count that arrived. More than declared: `the file "{name}" was declared to be {declared} bytes, but more arrived`, with no count.
 
 ## When listen-fire cuts a read or an upload short
 
@@ -80,6 +80,17 @@ A module that owns a file answers `resolveFileRef` with `{ stored: <file value>,
 - listen-fire accepts the answer only when the value, compared whole, is one the same call stored. Any other is refused: `"{module}" answered resolveFileRef with a file this call did not store`. A call made outside a run, and a module served as a process, can only answer a URL.
 - The stored file's row records the module, the credential and the module's handle for it. Later in the same run, a need for the same file reads that copy and does not ask the module. Another run asks the module again.
 - A store with no table of rows (a files module's own store) records nothing, so the module is asked each time.
+
+## A module answers resolveFileRef with a link
+
+A module that owns a file can answer `resolveFileRef` with `{ url }` instead. listen-fire fetches the link with a GET, and the bytes come to the program or to a `fire` from there.
+
+- The fetch is held to the file limit and to the call time limit. A declared length over the file limit is refused before the body is read.
+- The fetch is sent again after a 429, a 5xx other than 501, a connection that could not be made, and a connection that ended before the whole body arrived. It is four tries in all. The wait before the second try is up to half a second, and each next wait doubles it, to at most 8 seconds, chosen at random. A `Retry-After` of 1 to 120 seconds is waited as the vendor asks (a date is not read). At most 20 seconds are spent waiting. A wait that would pass the call time limit ends the tries, and the last answer is the result. The bytes of a try that failed are dropped.
+- A 4xx other than 429, a 501, a link that is not HTTP, a body over the file limit and a call that ran out of time are not sent again.
+- A read of a file whose link still fails fails the step and names the file. From 0.18.0 the program is no longer given an empty file. The text is one of `the vendor answered {status} for the file "{name}"`, `the vendor closed the connection before the whole file "{name}" arrived ({arrived} of {declared} bytes)`, `the vendor could not be reached for the file "{name}": {reason}` or `the vendor's answer with the file "{name}" was not HTTP`. The text never holds the link, because a link can carry the vendor's signed token.
+- The host reads as many bytes as the answer declares and stops there. A vendor that sends more than it declared reads as a file of the declared length.
+- A `fire` fetches the files of its arguments one after another inside its segment. A fire whose files are slow to fetch can use up the segment limit before the last one arrives. The segment then ends with `MOVENG_LIMIT_WALL_CLOCK: this segment took longer than {n} seconds`, and the `fire` that was waiting for its files starts no run.
 
 ## The files slot
 

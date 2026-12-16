@@ -461,7 +461,7 @@ function keep_a_file(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire keep_a_file
 ```
 
-A proof that `fire`s a file shows that listen-fire accepted the `fire` and fetched and stored the file the module gave it, and does not run the fired run.
+A proof that `fire`s a file shows that listen-fire accepted the `fire` and fetched and stored the file the module gave it, and does not run the fired run. Build the link from the address the module was given, as for every other request of the module. Under `modules test` that address is the proxy that breaks the vendor's answers, so listen-fire's own fetch of the link meets the same trouble and sends it again.
 
 ## Publish it
 
