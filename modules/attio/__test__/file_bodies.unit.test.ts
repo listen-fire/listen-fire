@@ -14,6 +14,9 @@ import type { FileBytes, ModuleFileStreams } from 'module-kit/define';
 import { lentContext } from 'module-kit/in_process';
 import type { StreamingRequestInit } from 'module-kit/request_body';
 
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import { attioFileTooLarge } from '../api_client';
 import { AttioAPIClient, attioModule } from '../index';
 import packageJson from '../package.json';
 
@@ -253,6 +256,40 @@ describe('an upload', () => {
     expect(lengths[0]).toBeGreaterThan(FIVE_MIB);
     // The two forms differ only by the longer name, which the second form's length counts.
     expect(lengths[1] - lengths[0]).toBe('big (1).bin'.length - 'big.bin'.length);
+  });
+
+  it('after a 429 opens the file again and sends all of it', async () => {
+    vendor.slowDownOnce = true;
+    let opened = 0;
+    const source = (): FileBytes => {
+      opened += 1;
+      return asyncOf(pattern(1024 * 1024));
+    };
+
+    const result = await clientOver(vendor.attio).uploadFile({ file: { source, length: 1024 * 1024, contentType: 'application/octet-stream' }, fileName: 'slow.bin', objectSlug: 'people', recordId: 'r-1' });
+
+    expect(result.name).toBe('slow.bin');
+    expect(opened).toBe(2);
+    expect(vendor.uploads.map((upload) => [upload.fileName, upload.partLength])).toEqual([
+      ['slow.bin', 1024 * 1024],
+      ['slow.bin', 1024 * 1024],
+    ]);
+  });
+
+  it('a file over 50 MB is refused as not applied before any request, naming the limit', async () => {
+    let opened = 0;
+    const length = 50 * 1024 * 1024 + 1;
+    const error = await clientOver(vendor.attio)
+      .uploadFile({ file: { source: () => ((opened += 1), asyncOf([])), length, contentType: 'application/pdf' }, fileName: 'huge.pdf', objectSlug: 'people', recordId: 'r-1' })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toHaveProperty('message', expect.stringContaining('50 MB'));
+    expect(opened).toBe(0);
+    expect(vendor.attioRequests).toHaveLength(0);
+  });
+
+  it('a file of exactly 50 MB is not refused for its size', () => {
+    expect(attioFileTooLarge({ fileName: 'edge.pdf', length: 50 * 1024 * 1024 })).toBeUndefined();
   });
 
   it('hands fetch a function that opens the file, with the form declaring its length', async () => {

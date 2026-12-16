@@ -62,6 +62,7 @@ import { logger } from 'movement-engine/public/log';
 
 import {
   attioCredsParser,
+  attioFileTooLarge,
   getAttioClient,
   type AttioUploadFile,
 } from './api_client';
@@ -4618,6 +4619,8 @@ function fileUploadOf({ ref, host, operation }: { ref: FileRef; host: Pick<Attio
         `A file made from a web address has no length and cannot be attached: pass a file that came from a module or was stored instead.`,
     );
   }
+  const tooLarge = attioFileTooLarge({ fileName: ref.name ?? 'attachment', length: size });
+  if (tooLarge !== undefined) throw new WriteNotAppliedError(`AttioAdapter.${operation}: ${tooLarge.message}`);
   return {
     file: { source: () => host.files.read(ref), length: size, contentType: ref.contentType ?? 'application/octet-stream' },
     fileName: ref.name ?? 'attachment',

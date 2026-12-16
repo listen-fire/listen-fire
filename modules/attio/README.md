@@ -52,7 +52,7 @@ write company-[:Files]-> { File: source.File }
 - **A file with no length** is refused before anything is written. A file a program made from a web address has no length, so it cannot be attached: pass a file that came from a module or was stored.
 - **A download that is cut short** fails the step, and no file is stored. The text names the file and says how many
   bytes arrived of how many the link declared.
-- **A file is at most 100 MiB**, which is listen-fire's limit for one file.
+- **A file is at most 50 MB** to attach to a record, which is Attio's limit: a larger file is refused before any request, as not applied. Reading a file is limited only by listen-fire's 100 MiB for one file.
 - **Served as a Node process** the module cannot read or create a file from a file argument in this release: the first
   call that needs them fails with `files are served to a module built as a component in this release`.
 

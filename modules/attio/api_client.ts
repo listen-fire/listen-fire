@@ -553,6 +553,14 @@ export function suffixFileName(originalName: string, n: number): string {
 // attempt plus a couple of race backstops (a concurrent upload landing the
 // computed name first) — not a long blind search.
 const MAX_UPLOAD_ATTEMPTS = 5;
+/** Attio takes one uploaded file of at most 50 MB; a file over it is refused before any request. Counted in MiB, as the module counts listen-fire's own file limit. */
+export const ATTIO_FILE_LIMIT_BYTES = 50 * 1024 * 1024;
+
+/** The refusal for a file over Attio's limit, the same on every path that would send it. */
+export function attioFileTooLarge({ fileName, length }: { fileName: string; length: number }): WriteNotAppliedError | undefined {
+  if (length <= ATTIO_FILE_LIMIT_BYTES) return undefined;
+  return new WriteNotAppliedError(`Attio takes a file of at most 50 MB: "${fileName}" is ${length} bytes, so nothing was sent.`);
+}
 
 export interface AttioClientOptions {
   retry?: RetryFetchOptions;
@@ -1825,6 +1833,8 @@ class AttioAPIClient implements AttioConfigurer {
     objectSlug: string;
     recordId: string;
   }) {
+    const tooLarge = attioFileTooLarge({ fileName, length: file.length });
+    if (tooLarge !== undefined) throw tooLarge;
     const upload = (name: string) => {
       return this.fetch({
         route: '/v2/files/upload',

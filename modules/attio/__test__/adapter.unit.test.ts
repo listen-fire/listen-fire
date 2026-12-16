@@ -1282,6 +1282,19 @@ describe('AttioAdapter file-on-write', () => {
     expect(uploadCalls).toHaveLength(0);
   });
 
+  it('createRecord: a file over 50 MB is refused before the record is written, as not applied', async () => {
+    const uploadCalls: UploadCall[] = [];
+    const createCalls: RecordWriteCall[] = [];
+    const adapter = makeAdapter({ teamId: 'team-fow-10', uploadCalls, createCalls });
+    const error = await adapter
+      .createRecord({ recordType: 'Companies', fields: { logo: fileValue({ __brand: 'FileRef', name: 'huge.pdf', size: 50 * 1024 * 1024 + 1 }) }, mutationContext: writeMutationContext })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toHaveProperty('message', expect.stringContaining('50 MB'));
+    expect(createCalls).toHaveLength(0);
+    expect(uploadCalls).toHaveLength(0);
+  });
+
   it('updateRecord: a file with no length is refused before the record is patched, naming updateRecord', async () => {
     const uploadCalls: UploadCall[] = [];
     const updateCalls: RecordWriteCall[] = [];
