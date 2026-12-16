@@ -378,18 +378,34 @@ fn cut_short_text(module: &str, cut: &module_component::CutShort) -> String {
 
 /// A call that answered a failure of its own after a read it made was cut short. The module's own
 /// typed outcomes stand: "not applied" is what its vendor answered, and "may have applied" is already the
-/// cautious kind. A write's plain failure becomes "may have applied", since the module may have sent the
-/// short file on before it failed; its own text stays, with the cut after it. Any other method keeps its failure.
+/// cautious kind. Any other failure of a write, whatever its shape, becomes "may have applied", since the
+/// module may have sent the short file on before it failed; its own text stays, with the cut after it. Any
+/// other method keeps its failure.
 #[cfg(feature = "wasm")]
 fn failed_after_cut_short(module: &Module<'_>, call: &Call<'_>, answer: &[u8], cut: &module_component::CutShort, beside: &mut Beside) -> Result<Js, RpcError> {
+    let read = read_answer(call, answer, beside);
+    if !crate::remote::WRITE_METHODS.contains(&call.method) {
+        return read;
+    }
+    let failure = read.err().unwrap_or_else(|| RpcError::Shape(format!("module \"{}\" answered \"{}\" with a success after a failure", module.name, call.method)));
+    Err(write_failure_after_cut_short(module.name, call.method, cut, failure))
+}
+
+/// What a write's failure is after a read of it was cut short: the module's typed outcome, else "may have applied".
+#[cfg(feature = "wasm")]
+fn write_failure_after_cut_short(module: &str, method: &str, cut: &module_component::CutShort, failure: RpcError) -> RpcError {
     use module_wire::envelope::{WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE};
-    match read_answer(call, answer, beside) {
-        Err(RpcError::Protocol { code, message, method, refusal })
-            if crate::remote::WRITE_METHODS.contains(&call.method) && code != WRITE_NOT_APPLIED_CODE && code != WRITE_MAY_HAVE_APPLIED_CODE =>
-        {
-            Err(RpcError::Protocol { code: WRITE_MAY_HAVE_APPLIED_CODE.to_owned(), message: format!("{message}; {}", cut_short_text(module.name, cut)), method, refusal })
-        }
-        other => other,
+    let may_have_applied = |message: String, refusal: Option<Js>| RpcError::Protocol {
+        code: WRITE_MAY_HAVE_APPLIED_CODE.to_owned(),
+        message: format!("{message}; {}", cut_short_text(module, cut)),
+        method: method.to_owned(),
+        refusal,
+    };
+    match failure {
+        RpcError::Protocol { code, message, method, refusal } if code == WRITE_NOT_APPLIED_CODE || code == WRITE_MAY_HAVE_APPLIED_CODE => RpcError::Protocol { code, message, method, refusal },
+        RpcError::Protocol { message, refusal, .. } => may_have_applied(message, refusal),
+        RpcError::Unreachable(message) | RpcError::Unanswered(message) | RpcError::Shape(message) => may_have_applied(message, None),
+        RpcError::Transport { status, .. } => may_have_applied(format!("module \"{module}\" answered \"{method}\" with status {status}"), None),
     }
 }
 
@@ -608,6 +624,43 @@ mod tests {
         assert_eq!(failure("createRecord", "write_not_applied"), ("write_not_applied".to_owned(), "the vendor said no".to_owned()));
         assert_eq!(failure("createRecord", "write_may_have_applied"), ("write_may_have_applied".to_owned(), "the vendor said no".to_owned()));
         assert_eq!(failure("records.list", "module_error"), ("module_error".to_owned(), "the vendor said no".to_owned()));
+    }
+
+    /// A write's answer after a cut short read whose error has a bad shape is "may have applied" too, so a rerun
+    /// is not silent; and no failure of any shape leaves a write as anything but the module's typed outcome or that.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn every_failure_of_a_write_after_a_read_cut_short_is_typed_or_may_have_applied() {
+        use module_component::{CutKind, CutShort};
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let cut = CutShort { file: "a.csv".into(), reason: "the disk failed".into(), kind: CutKind::StoreFailed };
+        let call = Call { base_url: "x", bearer: None, team_id: "local", method: "createRecord", cache_scope_id: "s", params: serde_json::Value::Null, auth: None, kit_label: None };
+        let malformed = br#"{"ok":false,"error":{"message":"no code here"}}"#;
+        match failed_after_cut_short(&airtable, &call, malformed, &cut, &mut Beside::default()) {
+            Err(RpcError::Protocol { code, message, .. }) => {
+                assert_eq!(code, "write_may_have_applied");
+                assert!(message.ends_with("the file \"a.csv\" was cut short while \"airtable\" read it: the disk failed"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        for body in [&b"not json"[..], br#"{"ok":"maybe"}"#, br#"{"ok":true,"result":1}"#] {
+            assert!(matches!(failed_after_cut_short(&airtable, &call, body, &cut, &mut Beside::default()), Err(RpcError::Protocol { code, .. }) if code == "write_may_have_applied"), "{}", String::from_utf8_lossy(body));
+        }
+        let every = [
+            RpcError::Unreachable("u".into()),
+            RpcError::Unanswered("a".into()),
+            RpcError::Transport { status: 502, method: "createRecord".into() },
+            RpcError::Protocol { code: "module_error".into(), message: "p".into(), method: "createRecord".into(), refusal: None },
+            RpcError::Protocol { code: "write_not_applied".into(), message: "p".into(), method: "createRecord".into(), refusal: None },
+            RpcError::Protocol { code: "write_may_have_applied".into(), message: "p".into(), method: "createRecord".into(), refusal: None },
+            RpcError::Shape("s".into()),
+        ];
+        for failure in every {
+            match write_failure_after_cut_short("airtable", "createRecord", &cut, failure) {
+                RpcError::Protocol { code, .. } => assert!(code == "write_not_applied" || code == "write_may_have_applied", "{code}"),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     const LF: &str = env!("CARGO_PKG_VERSION");

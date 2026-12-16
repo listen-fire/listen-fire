@@ -365,7 +365,6 @@ mod pg {
         };
         let step = |sql: &str| block_on(client.batch_execute(sql)).map_err(|e| failed(e).to_string());
         // Stated, not the server's default: under a snapshot isolation the sum would be read from before the lock was granted.
-        // Stated, not the server's default: under a snapshot isolation the sum would be read from before the lock was granted.
         step("begin isolation level read committed")?;
         let recorded = (|| {
             block_on(client.execute("select pg_advisory_xact_lock(hashtextextended('lf.stored_file:' || $1::text, 0))", &[&tenant])).map_err(|e| failed(e).to_string())?;

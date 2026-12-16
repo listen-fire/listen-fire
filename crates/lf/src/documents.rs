@@ -414,7 +414,8 @@ impl Documents {
     }
 
     /// A file a module holds cannot be taken back, so the table accepts the size first, under a pending
-    /// id, and the module is asked only then. A put that fails after that forgets the row; one that
+    /// id, and the module is asked only then. A put the module answered with a failure forgets the row; one that ends without its answer
+    /// keeps it pending, since the module may hold the file; one that
     /// succeeds gives the row the module's own id. A process that dies between the two leaves a row whose
     /// id starts `lf-pending:`, with the size, the run and the time, and no file the host knows of.
     fn put_through_module(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(Obj, String), StoreError> {
@@ -428,8 +429,13 @@ impl Documents {
             "contentType" => Js::str(making.content_type),
             "bytes" => Js::str(crate::http_out::base64(bytes)),
         };
+        let answered_a_failure = std::cell::Cell::new(false);
         let put = (|| {
-            let descriptor = match module.call_text("files.put", params).map_err(StoreError::Failed)? {
+            let answer = module.call("files.put", params).map_err(|e| {
+                answered_a_failure.set(e.decided() == crate::slot_client::Decided::ByTheModule);
+                StoreError::Failed(module.text("files.put", e))
+            })?;
+            let descriptor = match answer {
                 Js::Obj(descriptor) => descriptor,
                 other => return Err(StoreError::Failed(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
             };
@@ -442,7 +448,9 @@ impl Documents {
             Ok((descriptor, uri))
         })();
         let completed = put.and_then(|(descriptor, uri)| self.complete(making.tenant, &pending, &uri).map(|()| (descriptor, uri)));
-        if completed.is_err() {
+        // A put that ended without the module's answer (a time limit, a lost answer, a fault on the way) may
+        // have left the file in the module, so its row stays pending, counted, for the collector to remove.
+        if completed.is_err() && answered_a_failure.get() {
             let _ = self.forget(making.tenant, &pending);
         }
         completed
@@ -873,6 +881,13 @@ mod tests {
     /// A files module reached at its url, keeping documents in memory, whose
     /// request log the test reads back.
     fn fake_files_module() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        fake_files_module_that(Box::new(|_| {}))
+    }
+
+    /// `fake_files_module`, which also runs `inside_put` (given the file's name) while it handles each `files.put`.
+    /// A file named `slow.txt` is answered after three seconds, and `lost.txt` is never answered.
+    #[cfg(feature = "serve")]
+    fn fake_files_module_that(inside_put: Box<dyn Fn(&str) + Send>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -902,6 +917,15 @@ mod tests {
                 log.lock().unwrap().push(method.clone());
                 let params = request.get("params").unwrap();
                 let field = |k: &str| params.get(k).and_then(Js::as_str).unwrap_or_default().to_string();
+                if method == "files.put" {
+                    inside_put(&field("name"));
+                    if field("name") == "lost.txt" {
+                        continue;
+                    }
+                    if field("name") == "slow.txt" {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                    }
+                }
                 let result = match method.as_str() {
                     "manifest" => crate::slot_server::manifest("acme_files", "files", &["files.put", "files.owns", "files.open"]),
                     "files.put" => {
@@ -1400,6 +1424,57 @@ mod tests {
         assert_eq!(held(&documents, "local"), before);
         let Rows::Table(rows) = &documents.rows else { panic!("no table") };
         assert_eq!(rows.candidates("local", i64::MAX).unwrap().len(), 1, "only the first file has a row");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_row_accepted_before_the_module_is_asked_holds_its_place_against_a_rival_recorded_inside_the_put() {
+        let dir = temp_dir();
+        let spec = StoreSpec::Sqlite(dir.join("state.db"));
+        let rival: Arc<Mutex<Option<Recorded>>> = Arc::new(Mutex::new(None));
+        let seen = rival.clone();
+        let (url, methods) = fake_files_module_that(Box::new(move |_| {
+            let rows = StoredFiles::open(&spec).unwrap();
+            let row = StoredFile { file_id: "rival".into(), stored_at: 1, run: None, size: 41, from: None, kind: FileKind::Stored };
+            *seen.lock().unwrap() = Some(rows.record("local", &row, 100).unwrap());
+        }));
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
+        let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
+        let documents = Documents::with_module(&dir, Some(client)).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap())).with_tenant_limit(100);
+        let file = put_of(&documents, "local", Some(60), Generated::of(60).0).unwrap();
+        assert_eq!(*rival.lock().unwrap(), Some(Recorded::OverTheTotal { held: 60 }), "the pending row counted, so the rival was the one refused");
+        let Rows::Table(rows) = &documents.rows else { panic!("no table") };
+        let ids: Vec<String> = rows.candidates("local", i64::MAX).unwrap().into_iter().map(|row| row.file_id).collect();
+        assert_eq!(ids, [uri_of(&file)], "exactly one of the two landed");
+        assert_eq!(held(&documents, "local"), 60);
+        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_put_with_no_answer_keeps_its_pending_row_and_one_the_module_answered_a_failure_forgets_it() {
+        let dir = temp_dir();
+        let (url, _) = fake_files_module();
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
+        let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap().answering_within(std::time::Duration::from_millis(500));
+        let documents = Documents::with_module(&dir, Some(client)).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap())).with_tenant_limit(100);
+        let Rows::Table(rows) = &documents.rows else { panic!("no table") };
+        let pending = || -> Vec<String> { rows.candidates("local", i64::MAX).unwrap().into_iter().map(|row| row.file_id).collect() };
+
+        documents.put("local", b"hello", "refuse.txt", "text/plain").unwrap_err();
+        assert!(pending().is_empty(), "an answered failure forgets the row");
+
+        documents.put("local", b"hello", "slow.txt", "text/plain").unwrap_err();
+        assert_eq!(pending().len(), 1, "a time limit keeps the row");
+        assert!(pending()[0].starts_with(PENDING_PREFIX));
+        assert_eq!(held(&documents, "local"), 5);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+
+        documents.put("local", b"world", "lost.txt", "text/plain").unwrap_err();
+        assert_eq!(pending().len(), 2, "a lost answer keeps the row");
+        assert_eq!(held(&documents, "local"), 10);
         std::fs::remove_dir_all(dir).ok();
     }
 }
