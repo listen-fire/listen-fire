@@ -223,10 +223,10 @@ interface Stand {
   stop(): Promise<void>;
 }
 
-/** A Dropbox of two 20 MiB files at the root: `big.bin`, and `cut.bin`, which Dropbox stops sending at 5 MiB. */
+/** A Dropbox of three 20 MiB files at the root: `big.bin`, `cut.bin`, which Dropbox stops sending at 5 MiB, and `hang.bin`, which it never starts to send. */
 async function standIn(options: { host?: string } = {}): Promise<Stand> {
   const state: Stand = { url: '', uploads: [], downloads: [], slowDownOnce: false, stop: async () => undefined };
-  const listing = JSON.stringify({ entries: ['big.bin', 'cut.bin'].map((name) => ({ '.tag': 'file', name, path_display: `/${name}`, size: SIZE })), has_more: false, cursor: 'c' });
+  const listing = JSON.stringify({ entries: ['big.bin', 'cut.bin', 'hang.bin'].map((name) => ({ '.tag': 'file', name, path_display: `/${name}`, size: SIZE })), has_more: false, cursor: 'c' });
   const arg = (request: IncomingMessage): string => {
     const parsed: unknown = JSON.parse(String(request.headers['dropbox-api-arg'] ?? '{}'));
     const path = isObject(parsed) ? Reflect.get(parsed, 'path') : undefined;
@@ -262,6 +262,7 @@ async function standIn(options: { host?: string } = {}): Promise<Stand> {
       const path = arg(request);
       state.downloads.push(path);
       response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(SIZE) });
+      if (path === '/hang.bin') return;
       for (let at = 0; at < SIZE; at += PIECE) {
         if (path === '/cut.bin' && at >= CUT_AT) {
           response.destroy();
@@ -356,6 +357,33 @@ test('Dropbox as a component: a file copied is stored by the host and read by th
     assert.equal(copied.code, 0, copied.out);
     assert.deepEqual(dropbox.uploads, [{ path: '/big_copy.bin', length: String(SIZE), bytes: SIZE, sha256: EXPECTED_SHA }], 'Dropbox holds the same bytes, sent once');
     assert.deepEqual(dropbox.downloads, ['/big.bin'], 'the file was downloaded once, by the module into the host\'s store');
+  } finally {
+    await dropbox.stop();
+    await fake.stop();
+  }
+});
+
+test('Dropbox as a component: a copy whose file is still being fetched when the segment stops is not sent', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  const dropbox = await standIn();
+  try {
+    execFileSync(process.execPath, [join(__dirname, '../../../../packages/module-kit/component/build.mjs')], { cwd: join(__dirname, '../../../../modules/dropbox'), stdio: 'inherit' });
+    const dir = await connected({ base: dropbox.url, oauth: fake.url });
+    writeFileSync(join(dir, 'movements', 'copy_hang.mvt'), COPY('hang.bin', 'hang_copy'));
+    const checked = await run(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    const running = lf(dir, ['run', 'copy_hang_copy'], { env: { MOVEMENT_MAX_SEGMENT_SECONDS: '2' } });
+    let ended: { code: number; out: string };
+    try {
+      ended = await within('the copy of a file that never arrives', running.done);
+    } catch (e) {
+      running.stop();
+      throw e;
+    }
+    assert.notEqual(ended.code, 0, ended.out);
+    assert.match(ended.out, /MOVENG_LIMIT_WALL_CLOCK/, ended.out);
+    assert.deepEqual(dropbox.uploads, [], 'the write was not sent');
   } finally {
     await dropbox.stop();
     await fake.stop();
