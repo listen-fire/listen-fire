@@ -11,6 +11,7 @@
 // every request before it leaves. Only where the module test kit asks for call labels does it also swap in
 // the kit's own header.
 
+import type { StreamingFetch } from '../request_body';
 import { headerEntries, type HeadersInput } from './web';
 
 /** The envelope member a host lends one call through; never seen by the module. */
@@ -38,7 +39,7 @@ export function takeHostPart(envelope: unknown): HostPart | undefined {
 }
 
 /** `fetch` whose every request names `call`. */
-export function fetchAs(call: string, fetch: typeof globalThis.fetch): typeof globalThis.fetch {
+export function fetchAs(call: string, fetch: StreamingFetch): StreamingFetch {
   return (input, init = {}) => {
     const headers: HeadersInput | undefined = init.headers;
     return fetch(input, { ...init, headers: [...headerEntries(headers).filter(([name]) => name.toLowerCase() !== CALL_HEADER), [CALL_HEADER, call]] });

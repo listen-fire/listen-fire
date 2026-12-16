@@ -4,7 +4,7 @@
 import { fetchAs, CALL_HEADER } from '../component/call';
 import { MultipartLengthError, multipartForm } from '../multipart';
 import { RetriesExhaustedError, retryingFetch } from '../retry_fetch';
-import { canBeSentAgain } from '../request_body';
+import { canBeSentAgain, type StreamingFetch } from '../request_body';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
 
 const URL_ = 'https://api.example.com/upload';
@@ -31,7 +31,7 @@ async function drain(body: unknown): Promise<string> {
 /** A vendor answering `statuses` in turn; what each attempt carried is in `seen`. */
 function vendor(statuses: number[]) {
   const seen: Array<{ body: string; call: string | null }> = [];
-  const impl: typeof fetch = async (_input, init) => {
+  const impl: StreamingFetch = async (_input, init) => {
     const text = await drain(init?.body);
     const headers = new Headers(init?.headers);
     seen.push({ body: text, call: headers.get(CALL_HEADER) });

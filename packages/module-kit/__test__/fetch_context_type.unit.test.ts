@@ -6,6 +6,7 @@
 import type { PluginDeclaration } from 'engine-contracts';
 
 import { defineFilesModule, defineModule } from '../define';
+import { retryingFetch } from '../retry_fetch';
 import { fetchWithoutStreamedBodies, STREAMED_BODY_REFUSED, type RequestBodySource, type StreamingFetch } from '../request_body';
 
 const plugin: PluginDeclaration = {
@@ -30,6 +31,8 @@ const standard = defineModule({
       await ctx.fetch('https://example.test/', { method: 'POST', body: source });
       // @ts-expect-error nor is a source read once
       await ctx.fetch('https://example.test/', { method: 'POST', body: source() });
+      // @ts-expect-error retrying the standard fetch gives back the standard fetch: a function is still no body for it
+      await retryingFetch(ctx.fetch)('https://example.test/', { method: 'POST', body: source });
       return { data: { value: 'ok' } };
     },
   }),
@@ -45,6 +48,7 @@ const streaming = defineFilesModule({
       const body: RequestBodySource = source;
       await ctx.fetch('https://example.test/', { method: 'POST', body });
       await ctx.fetch('https://example.test/', { method: 'POST', body: source() });
+      await retryingFetch(ctx.fetch)('https://example.test/', { method: 'POST', body: source });
       return { data: { value: 'ok' } };
     },
   }),

@@ -302,6 +302,8 @@ async function statedWaitMs(response: Response, read: RetryFetchOptions['askedWa
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
 
+// The fetch that comes out takes the bodies the fetch that went in takes and no more: a standard fetch wrapped here still refuses a streamed body.
+export function retryingFetch<F extends StreamingFetch>(fetchImpl: F, options?: RetryFetchOptions): F;
 export function retryingFetch(fetchImpl: StreamingFetch, options: RetryFetchOptions = {}): StreamingFetch {
   const attempts = options.attempts ?? 4;
   const base = options.baseDelayMs ?? 500;
