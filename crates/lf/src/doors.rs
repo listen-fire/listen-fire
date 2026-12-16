@@ -1148,6 +1148,8 @@ pub(crate) mod tests {
             /// Run once, as the next `awaitKeys` is asked: what lands while a
             /// run's wait opens.
             pub on_await_keys: OnAwaitKeys,
+            /// The tenant each of its webhook calls (`optional` methods) was told.
+            pub tenants: Arc<Mutex<Vec<String>>>,
         }
 
         impl Adapter for Inbox {
@@ -1196,6 +1198,7 @@ pub(crate) mod tests {
 
             async fn optional(&self, ctx: &Ctx, method: &str, params: Js) -> Answer<Js> {
                 let token = ctx.credential.as_ref().and_then(|c| c.get("fields")).and_then(|f| f.get("token")).cloned().unwrap_or(Js::Null);
+                self.tenants.lock().unwrap().push(ctx.team_id.clone().unwrap_or_default());
                 match method {
                     "ensureEventSubscription" if self.down.load(Ordering::SeqCst) => Err(ModuleError::bad_request("the inbox is down")),
                     "ensureEventSubscription" => {
@@ -1307,6 +1310,8 @@ pub(crate) mod tests {
         pub registrations: Arc<std::sync::Mutex<Vec<Js>>>,
         /// Run once, as the inbox is next asked `awaitKeys`.
         pub on_await_keys: inbox::OnAwaitKeys,
+        /// The tenant each webhook call was told, in order.
+        pub tenants: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     /// One connection of the inbox and a movement on its notes.
@@ -1340,7 +1345,8 @@ pub(crate) mod tests {
             let down = Arc::new(AtomicBool::new(false));
             let registrations = Arc::new(std::sync::Mutex::new(Vec::new()));
             let on_await_keys = Arc::new(std::sync::Mutex::new(None));
-            let port = inbox::serve(inbox::Inbox { down: down.clone(), registrations: registrations.clone(), expiring, on_await_keys: on_await_keys.clone() });
+            let tenants = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = inbox::serve(inbox::Inbox { down: down.clone(), registrations: registrations.clone(), expiring, on_await_keys: on_await_keys.clone(), tenants: tenants.clone() });
             let root = std::env::temp_dir().join(format!("lf-doors-inline-{}", uuid::Uuid::new_v4()));
             crate::init::run(&root, &mut Vec::new()).unwrap();
             std::fs::create_dir_all(root.join("externals/inbox")).unwrap();
@@ -1357,12 +1363,16 @@ pub(crate) mod tests {
             let secrets_file = root.join(".lf/secrets.yaml");
             std::fs::write(&secrets_file, secrets).unwrap();
             std::fs::set_permissions(&secrets_file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-            InboxProject { root, down, registrations, on_await_keys }
+            InboxProject { root, down, registrations, on_await_keys, tenants }
         }
 
         pub(crate) async fn session(&self) -> Session {
+            self.session_on(&StoreSpec::Sqlite(self.root.join(".lf/state.db"))).await
+        }
+
+        pub(crate) async fn session_on(&self, store: &StoreSpec) -> Session {
             let project = crate::project::load_project(&self.root).unwrap();
-            crate::runs::open_session(project, &crate::runs::Opening { ephemeral: false, store: &StoreSpec::Sqlite(self.root.join(".lf/state.db")), role: crate::runs::Role::Serve, routes_listens: false }).await.unwrap()
+            crate::runs::open_session(project, &crate::runs::Opening { ephemeral: false, store, role: crate::runs::Role::Serve, routes_listens: false }).await.unwrap()
         }
     }
 
@@ -3047,7 +3057,7 @@ pub(crate) mod tests {
     async fn shown_text(session: &Session, run: &str) -> String {
         let doc = crate::lfjson::run_show_doc(&*session.store, run).unwrap();
         let mut out = Vec::new();
-        crate::run_show::command(&session.project, &doc, &mut out).await.unwrap();
+        crate::run_show::command(&session.project, &doc, session.store.tenant(), &mut out).await.unwrap();
         String::from_utf8(out).unwrap()
     }
 
@@ -3147,7 +3157,7 @@ pub(crate) mod tests {
             assert_eq!(shown.get("fired"), Some(&Js::Arr(Vec::new())));
             assert_eq!(shown.get("firedError").and_then(Js::as_str), Some("the store is away"));
             let mut out = Vec::new();
-            crate::run_show::command(&session.project, &doc, &mut out).await.unwrap();
+            crate::run_show::command(&session.project, &doc, session.store.tenant(), &mut out).await.unwrap();
             let text = String::from_utf8(out).unwrap();
             assert!(text.lines().any(|l| l == "fired runs could not be listed: the store is away"), "{text}");
         });

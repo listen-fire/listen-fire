@@ -456,7 +456,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     let _slot_holds = slot_processes.iter().map(|process| process.hold(role.keep())).collect();
     let imported = imported_credentials(&parsed);
     let imported = &imported;
-    let describing = crate::check::Describing { credentials, state: crate::credential_calls::StateOf::of(state.as_ref()) };
+    let describing = crate::check::Describing { credentials, state: crate::credential_calls::StateOf::of(state.as_ref()), tenant: store.tenant() };
     let describing = &describing;
     let described = join_all(
         running
@@ -3060,7 +3060,7 @@ impl Session {
         for r in running.iter().filter(|r| !r.is_plugin()) {
             let name = &r.external.manifest.name;
             let known = schemas.shift_remove(name).unwrap_or_default();
-            match describe_external(r, &crate::check::Describing { credentials, state: self.state_of() }, &imported, known).await {
+            match describe_external(r, &crate::check::Describing { credentials, state: self.state_of(), tenant: self.store.tenant() }, &imported, known).await {
                 Ok(described) => {
                     schemas.insert(name.clone(), described);
                 }
@@ -3132,7 +3132,7 @@ impl Session {
         let one = start_externals(&self.project, std::slice::from_ref(external), credentials, self.store.tenant()).await?.into_iter().next().ok_or("it did not answer its manifest")?;
         let schema = match one.is_plugin() {
             true => None,
-            false => Some(describe_external(&one, &crate::check::Describing { credentials, state: self.state_of() }, imported, ConnectionSchemas::new()).await?),
+            false => Some(describe_external(&one, &crate::check::Describing { credentials, state: self.state_of(), tenant: self.store.tenant() }, imported, ConnectionSchemas::new()).await?),
         };
         Ok((Rc::new(one), schema))
     }

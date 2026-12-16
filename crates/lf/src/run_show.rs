@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use crate::catalog::{connections_of, unit_schema};
-use crate::check::{LOCAL_TENANT, describe_as};
+use crate::check::describe_as;
 use crate::externals::{scan_externals, start_externals};
 use crate::json::{Js, Obj};
 use crate::project::Project;
@@ -37,10 +37,10 @@ struct Declared {
 /// The record types the event's records are, by name; or why they could not be read.
 type Typing = Result<BTreeMap<String, Declared>, String>;
 
-pub async fn command(project: &Project, doc: &Js, out: &mut impl Write) -> Result<i32, String> {
+pub async fn command(project: &Project, doc: &Js, tenant: &str, out: &mut impl Write) -> Result<i32, String> {
     let run = doc.get("run").cloned().unwrap_or(Js::Null);
     let typing = match run.get("event").and_then(|e| e.get("arrival")) {
-        Some(arrival) => declared_fields(project, arrival).await,
+        Some(arrival) => declared_fields(project, arrival, tenant).await,
         None => Ok(BTreeMap::new()),
     };
     writeln!(out, "{}", text(&run, &typing)).map_err(|e| e.to_string())?;
@@ -48,7 +48,7 @@ pub async fn command(project: &Project, doc: &Js, out: &mut impl Write) -> Resul
 }
 
 /// The fields each record type on the arrival declares, read from its module.
-async fn declared_fields(project: &Project, arrival: &Js) -> Typing {
+async fn declared_fields(project: &Project, arrival: &Js, tenant: &str) -> Typing {
     let adapter = arrival.get("adapterType").and_then(Js::as_str).ok_or("the arrival names no module")?;
     let records = records_of(arrival);
     let wanted: Vec<&str> = records.iter().filter_map(|(record, _)| record.get("recordType").and_then(Js::as_str)).collect();
@@ -59,7 +59,7 @@ async fn declared_fields(project: &Project, arrival: &Js) -> Typing {
     let external = externals.into_iter().find(|e| e.manifest.name == adapter).ok_or_else(|| format!("no module \"{adapter}\" is installed here"))?;
     let secrets = Secrets::open(project, &crate::connect::process_env())?;
     let credentials = secrets.credentials();
-    let running = start_externals(project, std::slice::from_ref(&external), credentials, LOCAL_TENANT).await?;
+    let running = start_externals(project, std::slice::from_ref(&external), credentials, tenant).await?;
     let running = running.first().ok_or_else(|| format!("module \"{adapter}\" did not answer its manifest"))?;
     let connections = connections_of(running, credentials);
     // Every connection the module can make, credential-free first: one
@@ -68,7 +68,7 @@ async fn declared_fields(project: &Project, arrival: &Js) -> Typing {
     let mut found = BTreeMap::new();
     let mut refused = None;
     for credential in tries {
-        match describe_as(running, &crate::check::Describing { credentials, state: crate::credential_calls::StateOf::none() }, credential, None).await {
+        match describe_as(running, &crate::check::Describing { credentials, state: crate::credential_calls::StateOf::none(), tenant }, credential, None).await {
             Ok((_, schema)) => {
                 for (name, declared) in declared_in(&schema, &wanted) {
                     found.entry(name).or_insert(declared);

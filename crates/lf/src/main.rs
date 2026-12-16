@@ -604,42 +604,55 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
         "example" => examples::run(&args.rest, &mut out),
         "catalog" if !args.rest.is_empty() => match args.rest.as_slice() {
             [_] if args.json => Err("listen-fire catalog <address> has no --json form yet: it is not designed. Leave out --json for the text, or the address for the whole snapshot".to_string()),
-            [one] => address::run(&load()?, one, &mut out).await,
+            [one] => {
+                let project = load()?;
+                let tenant = backend::tenant_told(&store_of(&args, &project));
+                address::run(&project, one, &tenant, &mut out).await
+            }
             _ => {
                 eprintln!("usage: listen-fire catalog ['<address>'] [--json]");
                 Ok(2)
             }
         },
-        "catalog" => match check::open_checking_in(&load()?, check::Scope::Held).await? {
-            check::Opened::Ready(checking) => {
-                // A connection that cannot be described hides no other: the
-                // rest are printed, it is named with why, and the exit says so.
-                let undescribed: Vec<String> = checking.undescribed.iter().map(|u| format!("connection {}: could not be described: {}", u.connection, u.why)).collect();
-                if args.json {
-                    writeln!(out, "{}", checking.catalog.to_json()).map_err(|e| e.to_string())?;
-                    for line in &undescribed {
-                        eprintln!("{line}");
+        "catalog" => {
+            let project = load()?;
+            let tenant = backend::tenant_told(&store_of(&args, &project));
+            let opened = check::open_checking_in(&project, check::CheckingIn { scope: check::Scope::Held, tenant: &tenant }).await?;
+            match opened {
+                check::Opened::Ready(checking) => {
+                    // A connection that cannot be described hides no other: the
+                    // rest are printed, it is named with why, and the exit says so.
+                    let undescribed: Vec<String> = checking.undescribed.iter().map(|u| format!("connection {}: could not be described: {}", u.connection, u.why)).collect();
+                    if args.json {
+                        writeln!(out, "{}", checking.catalog.to_json()).map_err(|e| e.to_string())?;
+                        for line in &undescribed {
+                            eprintln!("{line}");
+                        }
+                    } else {
+                        writeln!(out, "{}", catalog::catalog_text(&checking.catalog)).map_err(|e| e.to_string())?;
+                        if !undescribed.is_empty() {
+                            writeln!(out, "\n{}", undescribed.join("\n")).map_err(|e| e.to_string())?;
+                        }
                     }
-                } else {
-                    writeln!(out, "{}", catalog::catalog_text(&checking.catalog)).map_err(|e| e.to_string())?;
-                    if !undescribed.is_empty() {
-                        writeln!(out, "\n{}", undescribed.join("\n")).map_err(|e| e.to_string())?;
+                    Ok(if undescribed.is_empty() { 0 } else { 1 })
+                }
+                check::Opened::MissingCredentials(missing) => {
+                    if args.json {
+                        return lfjson::emit(&mut out, &lfjson::missing_doc(&missing), 1);
                     }
+                    for m in &missing {
+                        writeln!(out, "{}", check::missing_line(m)).map_err(|e| e.to_string())?;
+                    }
+                    Ok(1)
                 }
-                Ok(if undescribed.is_empty() { 0 } else { 1 })
             }
-            check::Opened::MissingCredentials(missing) => {
-                if args.json {
-                    return lfjson::emit(&mut out, &lfjson::missing_doc(&missing), 1);
-                }
-                for m in &missing {
-                    writeln!(out, "{}", check::missing_line(m)).map_err(|e| e.to_string())?;
-                }
-                Ok(1)
-            }
-        },
+        }
         "lsp" => lsp::run(&args.dir, &mut out).await,
-        "upgrade" => upgrade::run(&load_with(project::load_project_to_upgrade)?, upgrade::UpgradeOptions { check_only: args.check_only, all: args.all }, &mut out).await,
+        "upgrade" => {
+            let project = load_with(project::load_project_to_upgrade)?;
+            let tenant = backend::tenant_told(&store_of(&args, &project));
+            upgrade::run(&project, upgrade::UpgradeOptions { check_only: args.check_only, all: args.all, tenant: &tenant }, &mut out).await
+        }
         "run" => {
             if args.text.is_some() && (args.event.is_some() || args.poll.is_some() || args.webhook.is_some()) {
                 eprintln!("listen-fire run --text gives a manual run its text: listen-fire run <movement> --text \"…\" (an event file carries its own payload)");
@@ -732,7 +745,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
                 if args.json {
                     return lfjson::emit(&mut out, &doc, 0);
                 }
-                return run_show::command(&project, &doc, &mut out).await;
+                return run_show::command(&project, &doc, store.tenant(), &mut out).await;
             }
             let rows = store.runs(50).map_err(|e| e.to_string())?;
             if args.json {

@@ -8,7 +8,7 @@
 //! schema comes from the connected account (its manifest says
 //! `introspectedSchema`) is not described: the summary says so, and what to do.
 
-use crate::check::{LOCAL_TENANT, describe_as};
+use crate::check::describe_as;
 use crate::schema_view::{LEGEND, SchemaView};
 use crate::connect::{find_external, known_modules, process_env};
 use crate::externals::{External, ExternalManifest, RunningExternal, start_externals};
@@ -480,19 +480,22 @@ struct Reading<'a> {
 
 async fn read_module(project: &Project, reading: Reading<'_>) -> Result<Summary, String> {
     let Reading { reference, external, credentials, origin } = reading;
-    let running = start_externals(project, std::slice::from_ref(external), credentials, LOCAL_TENANT).await?;
+    let tenant = crate::backend::tenant_of_project(project);
+    let running = start_externals(project, std::slice::from_ref(external), credentials, &tenant).await?;
     let running = running.first().ok_or_else(|| format!("module \"{reference}\" did not answer its manifest"))?;
-    summary_of(running, Shown { reference, origin }).await
+    summary_of(running, Shown { reference, origin, tenant: &tenant }).await
 }
 
 /// What a started module is shown as.
 struct Shown<'a> {
     reference: &'a str,
     origin: Origin,
+    /// The tenant the module is told while it is described; a folder shown with no project has no store, so `local`.
+    tenant: &'a str,
 }
 
 async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summary, String> {
-    let Shown { reference, origin } = shown;
+    let Shown { reference, origin, tenant } = shown;
     let external = &running.external;
     let answer = &running.manifest_answer;
     let live = Js::is_true(answer.get("introspectedSchema"));
@@ -519,7 +522,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
     summary.schema = if live {
         Schema::FromAccount
     } else {
-        match describe_as(running, &crate::check::Describing { credentials: &Vec::new(), state: crate::credential_calls::StateOf::none() }, None, None).await {
+        match describe_as(running, &crate::check::Describing { credentials: &Vec::new(), state: crate::credential_calls::StateOf::none(), tenant }, None, None).await {
             Ok((_, schema)) => match SchemaView::of(&external.manifest.name, &schema) {
                 Ok(view) => Schema::Described(view),
                 Err(why) => Schema::Unread(format!("its schema does not read ({why})")),
@@ -749,7 +752,7 @@ async fn folder_summary(module: &crate::module_argument::FolderModule, file: &st
     let external = External { dir: module.folder.clone(), manifest, installed: None };
     let running = crate::externals::start_component_alone(&external, component).await?;
     let file = file.strip_prefix(&module.folder).unwrap_or(file).display().to_string();
-    summary_of(&running, Shown { reference: &module.name, origin: Origin::Folder { folder: module.folder.clone(), runs: Runs::File(file) } }).await
+    summary_of(&running, Shown { reference: &module.name, origin: Origin::Folder { folder: module.folder.clone(), runs: Runs::File(file) }, tenant: crate::check::LOCAL_TENANT }).await
 }
 
 /// How long a module served from its source has to start and describe itself.

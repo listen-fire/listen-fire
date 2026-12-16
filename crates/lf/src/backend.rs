@@ -94,6 +94,16 @@ impl StoreSpec {
         }
     }
 
+    /// The tenant a module is told on every call made for this store: SQLite's one tenant, or a
+    /// Postgres store's team. A store module names its own tenant when it is opened, so it has none here.
+    pub fn tenant(&self) -> Option<&str> {
+        match self {
+            StoreSpec::Sqlite(_) => Some(SQLITE_TENANT),
+            StoreSpec::Postgres { tenant, .. } => Some(tenant),
+            StoreSpec::Module { .. } => None,
+        }
+    }
+
     /// How the store is named in a message: a Postgres URL without its password.
     pub fn display(&self) -> String {
         match self {
@@ -102,6 +112,19 @@ impl StoreSpec {
             StoreSpec::Module { name, .. } => format!("the store module {name}"),
         }
     }
+}
+
+/// The tenant a command that starts modules but runs nothing tells them: the one a run on the same
+/// store tells (`StoreSpec::tenant`). A store that cannot be named, or a store module (it names its
+/// tenant only once started, which these commands do not do), tells `local`.
+pub fn tenant_told(store: &std::result::Result<StoreSpec, String>) -> String {
+    store.as_ref().ok().and_then(StoreSpec::tenant).unwrap_or(SQLITE_TENANT).to_string()
+}
+
+/// `tenant_told` for a command that takes no `--store` or `--team`: the project's own store, under
+/// the team a Postgres store has when no `--team` names one.
+pub fn tenant_of_project(project: &Project) -> String {
+    tenant_told(&StoreSpec::of_command(None, project, None, &crate::connect::process_env()))
 }
 
 fn redact_password(url: &str) -> String {

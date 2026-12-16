@@ -76,7 +76,6 @@ use crate::doors::inbound_of;
 use crate::edge_polls::{edge_subscription, pushed_keys};
 use crate::credential_calls::CallOrigin;
 use crate::externals::{ModuleCall, RunningExternal, rpc_reaching};
-use crate::check::LOCAL_TENANT;
 use crate::json::{Js, Obj};
 use crate::routing::Scope;
 use crate::runs::{FileSet, Session};
@@ -733,10 +732,11 @@ async fn reconcile_one(session: &Session, webhook: &Webhook) -> Result<Option<(S
     let registered = Registered::of(credential, &webhook.key, &secret_field);
     let kept = Kept { credential, key: &webhook.key, secret_field: &secret_field };
     let position = webhook.subscribed.position();
+    let tenant = session.store.tenant();
     let call = |method: &'static str, params: serde_json::Value| {
         let position = position.clone();
         async move {
-            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command(crate::credential_calls::StateOf::none()) };
+            let call = ModuleCall { credentials, credential: Some(credential), tenant, method, params, settings: position, origin: CallOrigin::Command(crate::credential_calls::StateOf::none()) };
             let raw = rpc_reaching(running, call).await.map_err(String::from)?;
             module_wire::results::check(method, name, &raw)
         }
@@ -976,11 +976,12 @@ async fn refresh_one(session: &Session, external: &str, webhook: &Refreshing<'_>
     let credential = held.as_ref().map_or(credential, |held| &held.credential);
     let registered = Registered::of(credential, webhook.key, &setup.secret_field);
     let Some(id) = registered.id.clone() else { return (None, None) };
+    let tenant = session.store.tenant();
     let call = |method: &'static str, params: serde_json::Value| {
         let params = subscribed.on(params);
         let position = subscribed.position();
         async move {
-            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command(crate::credential_calls::StateOf::none()) };
+            let call = ModuleCall { credentials, credential: Some(credential), tenant, method, params, settings: position, origin: CallOrigin::Command(crate::credential_calls::StateOf::none()) };
             let raw = rpc_reaching(running, call).await.map_err(String::from)?;
             module_wire::results::check(method, external, &raw)
         }
@@ -1419,6 +1420,45 @@ mod tests {
             let made = project.registrations.lock().unwrap();
             assert_eq!(made.last().map(Js::to_json), Some(format!(r#"{{"token":"b","removed":"{b_id}","edge":"Notes"}}"#)));
         });
+    }
+
+    /// A module is told the store's tenant when its webhook is registered, and again when it is removed:
+    /// the one a run for the same team is told, never a fixed `local`.
+    #[test]
+    fn a_webhook_is_registered_and_removed_under_the_tenant_of_the_store() {
+        let project = InboxProject::with(TWO_CONNECTIONS, TWO_CREDENTIALS, "publicUrl: https://lf.example\n");
+        let told = |project: &InboxProject| std::mem::take(&mut *project.tenants.lock().unwrap());
+        in_local(async {
+            let session = project.session().await;
+            reconcile(&session).await;
+        });
+        let on_sqlite = told(&project);
+        assert!(!on_sqlite.is_empty() && on_sqlite.iter().all(|t| t == "local"), "SQLite has one tenant: {on_sqlite:?}");
+        // Over Postgres when LF_TEST_PG names a database to set up and write into.
+        #[cfg(feature = "postgres")]
+        if let Some(url) = std::env::var("LF_TEST_PG").ok().filter(|u| !u.is_empty()) {
+            crate::pg_store::PgStore::migrate(&url).unwrap();
+            let teams = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
+            for team in &teams {
+                let store = crate::backend::StoreSpec::Postgres { url: url.clone(), tenant: team.clone() };
+                in_local(async {
+                    let session = project.session_on(&store).await;
+                    reconcile(&session).await;
+                });
+                let registered = told(&project);
+                assert!(!registered.is_empty() && registered.iter().all(|t| t == team), "registering for {team}: {registered:?}");
+            }
+            // b's listen gone: its webhook is removed, still under the team.
+            let movement = project.root.join("movements/noted.mvt");
+            std::fs::write(&movement, TWO_CONNECTIONS.replace("listen to b-[:Notes]-> fire noted_b\n", "")).unwrap();
+            let store = crate::backend::StoreSpec::Postgres { url, tenant: teams[0].clone() };
+            in_local(async {
+                let session = project.session_on(&store).await;
+                reconcile(&session).await;
+            });
+            let removed = told(&project);
+            assert!(!removed.is_empty() && removed.iter().all(|t| *t == teams[0]), "removing for {}: {removed:?}", teams[0]);
+        }
     }
 
     const SCOPED_SECRETS: &str = "inbox_a:\n  external: inbox\n  webhook_secret: secret-a\n  token: a\n";

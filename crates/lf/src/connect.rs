@@ -15,7 +15,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::check::LOCAL_TENANT;
 use crate::externals::{
     AUTHORIZE_URL_OVERRIDE_FIELD, BASE_URL_OVERRIDE_FIELD, EXTERNAL_MANIFEST, External, ExternalManifest, TOKEN_URL_OVERRIDE_FIELD, scan_externals, start_externals,
 };
@@ -58,7 +57,7 @@ pub struct ManifestFacts {
 /// Start one external long enough to read its manifest answer.
 pub async fn read_manifest(project: &Project, external: &External, install: Option<&Credential>) -> Result<ManifestFacts, String> {
     let credentials: Credentials = install.into_iter().cloned().collect();
-    let running = start_externals(project, std::slice::from_ref(external), &credentials, LOCAL_TENANT).await?;
+    let running = start_externals(project, std::slice::from_ref(external), &credentials, &crate::backend::tenant_of_project(project)).await?;
     let started = running.into_iter().next().ok_or_else(|| format!("external \"{}\" did not answer its manifest", external.manifest.name))?;
     Ok(ManifestFacts { declarations: started.credential_declarations.clone(), answer: started.manifest_answer.clone() })
 }

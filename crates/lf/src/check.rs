@@ -33,7 +33,7 @@ use crate::schema::{Declarant, Introspected, RETIRED_ENTRY_KEYS, RETIRED_MANIFES
 use crate::secrets::{Construction, Credential, Credentials, Imported, MissingCredential, Secrets, imported_credentials, missing_credentials};
 use crate::sources::{MovementFile, Parsed, scan_movements};
 
-/// The one tenant a local project is (`LOCAL_TENANT`).
+/// What a command tells a module where no store names a tenant (`crate::backend::tenant_told`), and the one tenant a SQLite store has.
 pub const LOCAL_TENANT: &str = "local";
 
 /// A parse refusal, worded as `MovementParseError` words it.
@@ -132,6 +132,8 @@ pub struct Checking {
     pub undescribed: Vec<Undescribed>,
     /// The module state store the check that opened this opened, for the describes `catalog_with` asks again.
     state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
+    /// The tenant the modules are told while the catalog is read (`crate::backend::tenant_told`).
+    tenant: String,
 }
 
 /// Which connections are described.
@@ -152,24 +154,31 @@ pub enum Opened {
     MissingCredentials(Vec<MissingCredential>),
 }
 
-pub async fn open_checking(project: &Project) -> Result<Opened, String> {
-    open_checking_in(project, Scope::Used).await
+pub async fn open_checking(project: &Project, tenant: &str) -> Result<Opened, String> {
+    open_checking_in(project, CheckingIn { scope: Scope::Used, tenant }).await
 }
 
-pub async fn open_checking_in(project: &Project, scope: Scope) -> Result<Opened, String> {
-    open_reading(project, Opening { scope, reading: Reading::Scanned(scan_movements(project)?), state: None }).await
+/// How far a check reads, and the tenant its modules are told (`crate::backend::tenant_told`).
+pub struct CheckingIn<'a> {
+    pub scope: Scope,
+    pub tenant: &'a str,
+}
+
+pub async fn open_checking_in(project: &Project, reading: CheckingIn<'_>) -> Result<Opened, String> {
+    let CheckingIn { scope, tenant } = reading;
+    open_reading(project, Opening { scope, reading: Reading::Scanned(scan_movements(project)?), state: None, tenant }).await
 }
 
 /// What one program alone needs, whatever the project's files name: the
 /// connection it makes, described and narrowed by the hops it walks, by the
 /// step every check uses. A module not installed is refused by naming the
 /// ones that are, so then each of those is read too.
-pub async fn open_checking_of(project: &Project, program: &MovementFile) -> Result<Opened, String> {
+pub async fn open_checking_of(project: &Project, program: &MovementFile, tenant: &str) -> Result<Opened, String> {
     let parsed = Parsed::of(program);
     let externals = scan_externals(project)?;
     let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module_name() == Some(module)));
     let all_installed = parsed.program.as_ref().is_ok_and(|program| crate::secrets::Named::of(program).adapters().all(|module| installed(&module)));
-    open_reading(project, Opening { scope: if all_installed { Scope::Used } else { Scope::Held }, reading: Reading::One(program), state: None }).await
+    open_reading(project, Opening { scope: if all_installed { Scope::Used } else { Scope::Held }, reading: Reading::One(program), state: None, tenant }).await
 }
 
 /// The files a check reads: the project's, already scanned once, or one program alone.
@@ -184,10 +193,11 @@ struct Opening<'a> {
     scope: Scope,
     reading: Reading<'a>,
     state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
+    tenant: &'a str,
 }
 
 async fn open_reading(project: &Project, opening: Opening<'_>) -> Result<Opened, String> {
-    let Opening { scope, reading, state } = opening;
+    let Opening { scope, reading, state, tenant } = opening;
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::open(project, &env)?;
     let credentials = secrets.credentials();
@@ -208,9 +218,9 @@ async fn open_reading(project: &Project, opening: Opening<'_>) -> Result<Opened,
     // read live, so its module runs for the check.
     let held = |e: &External| scope == Scope::Held && e.manifest.kind != "plugin";
     let externals = needed_externals(scan_externals(project)?, &parsed, held);
-    let running: Vec<Rc<RunningExternal>> = start_externals(project, &externals, credentials, LOCAL_TENANT).await?.into_iter().map(Rc::new).collect();
+    let running: Vec<Rc<RunningExternal>> = start_externals(project, &externals, credentials, tenant).await?.into_iter().map(Rc::new).collect();
     let imported = imported_in(scope, imported_credentials(&parsed), credentials);
-    let describing = Describing { credentials, state: StateOf::of(state.as_ref()) };
+    let describing = Describing { credentials, state: StateOf::of(state.as_ref()), tenant };
     let mut schemas = IndexMap::new();
     let mut undescribed = Vec::new();
     for r in running.iter().filter(|r| !r.is_plugin()) {
@@ -227,7 +237,7 @@ async fn open_reading(project: &Project, opening: Opening<'_>) -> Result<Opened,
     // Scanned again after the externals start: one may have written a movement file.
     let files = read_files()?;
     let catalog = catalog_of(&running, &schemas, credentials, &files);
-    Ok(Opened::Ready(Checking { files, catalog, _running: running, secrets, schemas, scope, undescribed, state }))
+    Ok(Opened::Ready(Checking { files, catalog, _running: running, secrets, schemas, scope, undescribed, state, tenant: tenant.to_string() }))
 }
 
 fn imported_in(scope: Scope, imported: Imported, credentials: &Credentials) -> Imported {
@@ -244,6 +254,7 @@ fn imported_in(scope: Scope, imported: Imported, credentials: &Credentials) -> I
 pub struct Describing<'a> {
     pub credentials: &'a Credentials,
     pub state: StateOf<'a>,
+    pub tenant: &'a str,
 }
 
 impl<'a> Describing<'a> {
@@ -258,7 +269,7 @@ impl<'a> Describing<'a> {
 pub async fn catalog_with(checking: &mut Checking, walked: &[MovementFile]) -> Result<Js, String> {
     let sources: Vec<MovementFile> = checking.files.iter().chain(walked).cloned().collect();
     let credentials = checking.secrets.credentials();
-    let describing = Describing { credentials, state: StateOf::of(checking.state.as_ref()) };
+    let describing = Describing { credentials, state: StateOf::of(checking.state.as_ref()), tenant: &checking.tenant };
     let imported = imported_in(checking.scope, imported_credentials(&Parsed::each(&sources, &[])), credentials);
     for running in checking._running.iter().filter(|r| !r.is_plugin()) {
         let name = running.external.manifest.name.clone();
@@ -420,7 +431,7 @@ impl Walk for ConnectionWalk<'_> {
         if let Some(cursor) = cursor {
             params["cursor"] = crate::wire::json_of_js(cursor);
         }
-        let call = ModuleCall { credentials: self.describing.credentials, credential: self.credential, tenant: LOCAL_TENANT, method: "edgesFrom", params, settings: self.settings.clone(), origin: self.describing.origin() };
+        let call = ModuleCall { credentials: self.describing.credentials, credential: self.credential, tenant: self.describing.tenant, method: "edgesFrom", params, settings: self.settings.clone(), origin: self.describing.origin() };
         Ok(rpc_reaching(self.running, call).await?)
     }
 }
@@ -470,7 +481,7 @@ fn positions_of<'a>(running: &RunningExternal, imported: &'a Imported) -> Vec<(&
 pub(crate) async fn describe_as(running: &RunningExternal, describing: &Describing<'_>, credential: Option<&Credential>, settings: Option<serde_json::Value>) -> Result<(Vec<Js>, Js), String> {
     let name = &running.external.manifest.name;
     let rpc = |method: &'static str, params: serde_json::Value| {
-        let call = ModuleCall { credentials: describing.credentials, credential, tenant: LOCAL_TENANT, method, params, settings: settings.clone(), origin: describing.origin() };
+        let call = ModuleCall { credentials: describing.credentials, credential, tenant: describing.tenant, method, params, settings: settings.clone(), origin: describing.origin() };
         async move { Ok::<_, String>(rpc_reaching(running, call).await?) }
     };
     if let Some(refusal) = retired_entry_key(name, &running.manifest_answer, &RETIRED_MANIFEST_KEYS) {
@@ -708,7 +719,7 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
         Err(_) => None,
     };
-    let checking = match open_reading(project, Opening { scope: Scope::Used, reading: Reading::Scanned(files), state }).await? {
+    let checking = match open_reading(project, Opening { scope: Scope::Used, reading: Reading::Scanned(files), state, tenant: &crate::backend::tenant_told(&store) }).await? {
         Opened::MissingCredentials(missing) => {
             if json {
                 return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, unread: &unread, waiting: &[] }), 1);
