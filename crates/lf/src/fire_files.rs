@@ -466,6 +466,16 @@ mod tests {
     }
 
     #[test]
+    fn a_fire_whose_segment_is_stopped_before_its_first_file_asks_the_vendor_for_nothing() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let ended = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| true });
+        assert_eq!(ended.err(), Some(Stop::SegmentStopped));
+        assert!(vendor.asked.borrow().is_empty(), "no request was made: {:?}", vendor.asked.borrow());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_copy_stored_for_a_fire_is_recorded_as_the_copy_of_its_vendor_file_in_that_run() {
         let (documents, dir) = store();
         let vendor = Vendor::of(5);

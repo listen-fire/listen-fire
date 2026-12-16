@@ -2274,6 +2274,95 @@ mod tests {
         assert!(refusing.started_with.borrow().is_none(), "nothing was fired");
     }
 
+    /// A write that needs a vendor file, through the whole wiring: `drive` sets when the segment's reads end,
+    /// and the fetch of the file (answered by the module with an address that never answers) is cut at that time,
+    /// so the write is not sent. `drive` is given something that is no program, so it sets its clock and ends.
+    #[test]
+    fn a_write_needing_a_vendor_file_is_cut_with_the_segments_reads_and_is_not_applied() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = format!("http://{}/file", silent.local_addr().unwrap());
+            let asked = std::rc::Rc::new(Cell::new(0));
+            tokio::task::spawn_local({
+                let asked = asked.clone();
+                async move {
+                    let mut held = Vec::new();
+                    while let Ok((stream, _)) = silent.accept().await {
+                        asked.set(asked.get() + 1);
+                        held.push(stream);
+                    }
+                }
+            });
+            let session = project.session().await;
+            let (set, secrets) = (session.file_set(), session.secrets());
+            let externals = session.externals_in(&set, &secrets);
+            let adapters = SegmentAdapters::new("seg-1", &externals, crate::credential_calls::CallOrigin::Arrival);
+            adapters.resolve("inbox", Some("inbox"), None, false).unwrap();
+            let host = SegmentHost::new(SegmentHostParts {
+                segment_id: "seg-1".into(),
+                run_id: "run-7".into(),
+                fence: None,
+                store: &*session.store,
+                adapters,
+                documents: &session.documents,
+                resumed_leaf: None,
+                resumed_state: None,
+                settling_race: None,
+                keeps_trace: true,
+                fires: None,
+            });
+            let started = std::time::Instant::now();
+            let _ = drive(&host, "this is no program", std::time::Duration::from_millis(100)).await;
+            let vendor = obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("report.pdf"), "source" => Js::Obj(obj! { "adapterType" => Js::str("inbox"), "handle" => Js::Str(address) }) };
+            let fields = Hv::Obj(vec![("Attachment".to_string(), Hv::File { id: 0, descriptor: vendor })]);
+            let write = Hv::Obj(vec![("fields".to_string(), fields)]);
+            // Without the cut the fetch waits for ever: the bound is only so that the test fails rather than hangs.
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(30), host.adapters.to_wire_write_input(&Js::Obj(Obj::new()), &write)).await;
+            let failed = ended.expect("the fetch outlived the segment's reads").unwrap_err();
+            assert_eq!(asked.get(), 1, "the vendor's address was asked, and never answered");
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+            assert!(failed.message().contains("the segment was stopped at its wall clock"), "{}", failed.message());
+            assert_eq!(WriteOutcome::of_failed("createRecord", &failed), Some(WriteOutcome::NotApplied));
+        });
+    }
+
+    /// A `fire` through the route itself (`runs.fire` served) whose segment has stopped: it fails with the wall clock's
+    /// text and starts nothing.
+    #[test]
+    fn a_fire_served_to_a_stopped_segment_fails_with_the_wall_clock_and_fires_nothing() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let fires = Fires { answer: None, started_with: Default::default() };
+        let answer = tokio::task::LocalSet::new().block_on(&runtime, async {
+            let session = project.session().await;
+            let (set, secrets) = (session.file_set(), session.secrets());
+            let externals = session.externals_in(&set, &secrets);
+            let host = SegmentHost::new(SegmentHostParts {
+                segment_id: "seg-1".into(),
+                run_id: "run-7".into(),
+                fence: None,
+                store: &*session.store,
+                adapters: SegmentAdapters::new("seg-1", &externals, crate::credential_calls::CallOrigin::Arrival),
+                documents: &session.documents,
+                resumed_leaf: None,
+                resumed_state: None,
+                settling_race: None,
+                keeps_trace: true,
+                fires: Some(&fires),
+            });
+            host.stops_at.set(Some((tokio::time::Instant::now(), std::time::Duration::from_secs(5))));
+            let request = json!({ "family": "runs", "method": "fire", "args": { "segmentId": "seg-1", "function": "noted", "imported": false, "args": [], "key": "k" } });
+            serve(&host, &request).await.unwrap_or_else(|Fault(message)| panic!("the host faulted: {message}"))
+        });
+        let message = answer.pointer("/error/message").and_then(Json::as_str).unwrap_or_default();
+        assert!(message.starts_with("MOVENG_LIMIT_WALL_CLOCK: this segment took longer than 5 seconds"), "{answer}");
+        assert!(fires.started_with.borrow().is_none(), "nothing was fired");
+    }
+
     #[test]
     fn the_fetches_a_write_makes_end_when_the_segments_reads_do_and_the_write_is_then_not_applied() {
         use crate::doors::tests::{InboxProject, NOTED, SECRET};

@@ -746,7 +746,7 @@ impl<'s> SegmentAdapters<'s> {
 
     /// `toWireWriteInput`: the parent set as a list, every file (in a field
     /// or a resource) exposed at a fetchable URL.
-    async fn to_wire_write_input(&self, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
+    pub(crate) async fn to_wire_write_input(&self, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
         self.exposed_write_input(plain, args).await.map_err(CallFailure::before_the_write_was_sent)
     }
 

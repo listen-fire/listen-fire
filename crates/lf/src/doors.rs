@@ -1155,7 +1155,7 @@ pub(crate) mod tests {
         impl Adapter for Inbox {
             fn manifest(&self) -> AdapterManifest {
                 let credential = Js::parse(br#"[{"name":"inbox","kind":"static","fields":[{"name":"token","optional":true}]}]"#).unwrap();
-                let mut methods = vec!["preprocessInbound", "ensureEventSubscription", "removeEventSubscription", "awaitKeys"];
+                let mut methods = vec!["preprocessInbound", "ensureEventSubscription", "removeEventSubscription", "awaitKeys", "resolveFileRef"];
                 methods.extend(self.expiring.is_some().then_some("refreshEventSubscription"));
                 AdapterManifest::new("inbox").triggers(["webhook"]).optional(methods).declare("credentials", credential).declare("protocolMinor", Js::Num(6.into()))
             }
@@ -1255,6 +1255,8 @@ pub(crate) mod tests {
                         });
                         Ok(Js::Arr(keys.collect()))
                     }
+                    // The file's handle is the address its bytes are at, so a test chooses where they come from.
+                    "resolveFileRef" => Ok(Js::Obj(obj! { "url" => params.get("ref").and_then(|file| file.get("source")).and_then(|source| source.get("handle")).cloned().unwrap_or(Js::Null) })),
                     "preprocessInbound" => {
                         let raw = |key: &str| params.get("raw").and_then(|raw| raw.get(key)).and_then(Js::as_array).unwrap_or(&[]).to_vec();
                         // A note lands on `Notes`.
