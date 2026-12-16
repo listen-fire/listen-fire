@@ -1382,6 +1382,7 @@ mod tests {
 
     both!(a_stored_file_a_user_named_like_a_partial_write_follows_the_ordinary_rules_and_is_never_swept_as_one, |env| {
         let run = finished_run(env);
+        std::fs::create_dir_all(env.dir.join("files/.writing")).unwrap();
         let name = format!(".partial-{}", uuid::Uuid::new_v4());
         let mentioned = env.stored(&name, 25 * HOUR, Some(&run));
         let unmentioned = env.stored(&name, 25 * HOUR, Some(&run));
