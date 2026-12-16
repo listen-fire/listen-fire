@@ -753,6 +753,7 @@ describe('the module', () => {
 
   it.each(sources)('%s collects no file body and imports no Node stream, Blob or form', (name) => {
     const text = readFileSync(join(__dirname, '..', name), 'utf8');
-    expect(text).not.toMatch(/arrayBuffer\(|Buffer\.concat|collect\(|node:stream|new FormData|new Blob|\bBuffer\b/);
+    // A small JSON answer is read with `.json()` and is no file body; every other way to read a whole body is a pattern here.
+    expect(text).not.toMatch(/\.text\(|\.blob\(|\.bytes\(|\.arrayBuffer\(|\.getReader\(|arrayBuffer\(|Buffer\.concat|collect\(|node:stream|new FormData|new Blob|\bBuffer\b/);
   });
 });
