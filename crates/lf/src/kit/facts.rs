@@ -26,18 +26,8 @@ pub struct Facts {
     pub settings: Vec<(String, String)>,
     /// Module state the test credential's state already holds when the tests start; keys in sorted order (the parser keeps no insertion order).
     pub state: Vec<(String, Value)>,
-    /// `lf.kit.files`: fixture files, each already checked to be a file inside the module's folder and within the limit for one file.
-    pub files: Vec<FixtureFile>,
     /// `lf.kit.deliveries`: the write programs a delivery starts, and the secret the kit's install is connected with.
     pub deliveries: Deliveries,
-}
-
-/// A file the module's folder holds for the tests to store, under the name `lf.kit.files` gives it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct FixtureFile {
-    pub name: String,
-    pub path: PathBuf,
-    pub content_type: String,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -124,7 +114,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "files", "deliveries"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -238,7 +228,6 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         Some(_) => return Err("lf.kit.state must be an object of keys and their JSON values".into()),
     };
 
-    let files = fixture_files_of(kit.get("files"), folder)?;
     let writes = folder.join(inside_the_module("writes", text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?);
     let deliveries = deliveries_of(kit.get("deliveries"), &Places { folder, writes: &writes })?;
 
@@ -258,52 +247,8 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         connect_with: text_of(kit.get("connectWith"), "lf.kit.connectWith")?,
         settings,
         state,
-        files,
         deliveries,
     })
-}
-
-/// `lf.kit.files`: `{ "<name>": { "path": "<file>", "contentType": "<type>" } }`. Each file is checked here, so a fixture that cannot be stored fails the test by name before any program runs.
-fn fixture_files_of(value: Option<&Value>, folder: &Path) -> Result<Vec<FixtureFile>, String> {
-    let Some(files) = (match value {
-        None => None,
-        Some(Value::Object(map)) => Some(map),
-        Some(_) => return Err("lf.kit.files must be an object of names and their files".into()),
-    }) else {
-        return Ok(Vec::new());
-    };
-    files
-        .iter()
-        .map(|(name, file)| {
-            // A name or path is the author's text: escaped, so a newline in it cannot break the line.
-            let at = format!("lf.kit.files.{}", name.escape_debug());
-            let file = file.as_object().ok_or_else(|| format!("{at} must be an object: {{ \"path\": \"<file>\", \"contentType\": \"<type>\" }}"))?;
-            let given = required_text(file, "path", &at)?;
-            let content_type = required_text(file, "contentType", &at)?;
-            let shown = given.escape_debug().to_string();
-            let relative = Path::new(&given);
-            if relative.is_absolute() || relative.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::Prefix(_))) {
-                return Err(format!("{at}.path is \"{shown}\"; name a file inside the module's own folder, with no \"..\""));
-            }
-            let path = folder.join(relative);
-            if !path.is_file() {
-                return Err(format!("{at}.path is \"{shown}\", which is no file in the module's folder"));
-            }
-            // A link is followed by `is_file` and by the read, so where it ends is what has to be inside.
-            let leaves = match (path.canonicalize(), folder.canonicalize()) {
-                (Ok(real), Ok(home)) => !real.starts_with(home),
-                _ => true,
-            };
-            if leaves {
-                return Err(format!("{at}.path is \"{shown}\", a link that leaves the module's folder"));
-            }
-            let size = std::fs::metadata(&path).map_err(|e| format!("{at}.path is \"{shown}\": {e}"))?.len();
-            if size > module_component::FILE_BYTES {
-                return Err(format!("{at}.path is \"{shown}\", {size} bytes, over the limit of {} bytes for one file", module_component::FILE_BYTES));
-            }
-            Ok(FixtureFile { name: name.clone(), path, content_type })
-        })
-        .collect()
 }
 
 /// The module's folder and its write programs' folder, which a declared delivery's files are read from.
@@ -469,57 +414,11 @@ mod tests {
         assert_eq!(facts_in("@acme/words", &dir).err().unwrap(), "lf.kit.credential is required: { \"answers\": [...] }");
     }
 
-    fn module_with_files(files: &str, make: impl FnOnce(&Path)) -> Folder {
-        let dir = folder_with(&format!(r#"{{ "name": "@lf/k", "lf": {{ "kit": {{ "files": {files} }} }} }}"#));
-        make(&dir);
-        dir
-    }
-
     #[test]
-    fn kit_files_name_fixture_files_inside_the_module() {
-        let dir = module_with_files(r#"{ "report": { "path": "fixtures/report.txt", "contentType": "text/plain" } }"#, |dir| {
-            std::fs::create_dir_all(dir.join("fixtures")).unwrap();
-            std::fs::write(dir.join("fixtures/report.txt"), "hello").unwrap();
-        });
-        let facts = facts_in("@lf/k", &dir).unwrap();
-        assert_eq!(facts.files, vec![FixtureFile { name: "report".into(), path: dir.join("fixtures/report.txt"), content_type: "text/plain".into() }]);
-    }
-
-    #[test]
-    fn a_refusal_prints_a_fixture_name_and_path_with_its_control_characters_escaped() {
-        let refused = |files: &str| facts_in("@lf/k", &module_with_files(files, |_| ())).err().unwrap();
-        let said = refused(r#"{ "a\nb": { "path": "no\nfile.txt", "contentType": "text/plain" } }"#);
-        assert_eq!(said, r#"lf.kit.files.a\nb.path is "no\nfile.txt", which is no file in the module's folder"#);
-        let said = refused(r#"{ "a\nb": { "path": "../x\ny.txt", "contentType": "text/plain" } }"#);
-        assert!(said.starts_with(r#"lf.kit.files.a\nb.path is "../x\ny.txt"; name a file inside"#), "{said}");
-        assert!(!said.contains('\n'));
-    }
-
-    #[test]
-    fn a_fixture_file_that_is_missing_outside_the_module_or_too_large_is_refused_by_name() {
-        let refused = |files: &str, make: fn(&Path)| facts_in("@lf/k", &module_with_files(files, make)).err().unwrap();
-        assert_eq!(
-            refused(r#"{ "report": { "path": "fixtures/report.txt", "contentType": "text/plain" } }"#, |_| ()),
-            "lf.kit.files.report.path is \"fixtures/report.txt\", which is no file in the module's folder"
-        );
-        assert!(refused(r#"{ "report": { "path": "../report.txt", "contentType": "text/plain" } }"#, |_| ()).starts_with("lf.kit.files.report.path is \"../report.txt\"; name a file inside the module's own folder"));
-        assert!(refused(r#"{ "report": { "path": "/etc/hosts", "contentType": "text/plain" } }"#, |_| ()).starts_with("lf.kit.files.report.path is \"/etc/hosts\"; name a file inside"));
-        #[cfg(unix)]
-        {
-            let outside = std::env::temp_dir().join(format!("lf-kit-outside-{}", uuid::Uuid::new_v4()));
-            std::fs::write(&outside, "x").unwrap();
-            let link = outside.display().to_string();
-            let dir = module_with_files(r#"{ "report": { "path": "link.txt", "contentType": "text/plain" } }"#, |dir| std::os::unix::fs::symlink(&link, dir.join("link.txt")).unwrap());
-            let error = facts_in("@lf/k", &dir).err().unwrap();
-            let _ = std::fs::remove_file(&outside);
-            assert!(error.starts_with("lf.kit.files.report.path is \"link.txt\", a link that leaves the module's folder"), "{error}");
-        }
-        let error = refused(r#"{ "big": { "path": "big.bin", "contentType": "application/octet-stream" } }"#, |dir| {
-            std::fs::File::create(dir.join("big.bin")).unwrap().set_len(module_component::FILE_BYTES + 1).unwrap();
-        });
-        assert_eq!(error, format!("lf.kit.files.big.path is \"big.bin\", {} bytes, over the limit of {} bytes for one file", module_component::FILE_BYTES + 1, module_component::FILE_BYTES));
-        assert_eq!(refused("[]", |_| ()), "lf.kit.files must be an object of names and their files");
-        assert_eq!(refused(r#"{ "a": { "path": "a.txt" } }"#, |_| ()), "lf.kit.files.a.contentType is required");
+    fn kit_files_is_refused_by_name_like_any_fact_the_kit_does_not_read() {
+        let dir = folder_with(r#"{ "name": "@lf/k", "lf": { "kit": { "files": { "report": { "path": "fixtures/report.txt", "contentType": "text/plain" } } } } }"#);
+        let said = facts_in("@lf/k", &dir).err().unwrap();
+        assert!(said.starts_with("lf.kit has \"files\", which the kit does not read (it reads: "), "{said}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // `listen-fire modules test` on modules that declare `files` or `state`: the fixture module files-keeper
-// (files_keeper_module/) passes against its fake with files lent; `lf.kit.files` naming a file that is missing,
-// outside the module or too large stops the command by name before any program runs; a module that keeps state
+// (files_keeper_module/) passes against its fake with files lent; `lf.kit.files`, which the kit no longer reads, is
+// refused by name like any unknown fact; a module that keeps state
 // is lent it, with what `lf.kit.state` seeded; and the scratch folders the command makes are gone afterwards.
 
 import assert from 'node:assert/strict';
@@ -50,28 +50,13 @@ test('files-keeper passes under modules test with files lent, and the command le
   assert.deepEqual(readdirSync(scratch), [], 'the command left a folder in the temporary directory');
 });
 
-test('a fixture file that is missing fails by name before any program runs', { timeout: 60_000 }, async () => {
-  const dir = filesKeeperWith('keeper-missing', { files: { report: { path: 'fixtures/report.txt', contentType: 'text/plain' } } });
+test('lf.kit.files is refused by name like any fact the kit does not read, before any program runs', { timeout: 60_000 }, async () => {
+  const dir = filesKeeperWith('keeper-files-fact', { files: { report: { path: 'fixtures/report.txt', contentType: 'text/plain' } } });
   const { code, out } = await tested(dir);
   assert.notEqual(code, 0, out);
-  assert.match(out, /lf\.kit\.files\.report\.path is "fixtures\/report\.txt", which is no file in the module's folder/);
+  assert.match(out, /lf\.kit has "files", which the kit does not read/);
   assert.doesNotMatch(out, /clean run/);
   assert.deepEqual(readdirSync(scratch), []);
-});
-
-test('a fixture file that leaves the module fails by name', { timeout: 60_000 }, async () => {
-  const dir = filesKeeperWith('keeper-outside', { files: { report: { path: '../report.txt', contentType: 'text/plain' } } });
-  const { code, out } = await tested(dir);
-  assert.notEqual(code, 0, out);
-  assert.match(out, /lf\.kit\.files\.report\.path is "\.\.\/report\.txt"; name a file inside the module's own folder/);
-});
-
-test('a fixture file that is there is accepted', { timeout: 5 * 60_000 }, async () => {
-  const dir = filesKeeperWith('keeper-present', { files: { report: { path: 'fixtures/report.txt', contentType: 'text/plain' } } });
-  mkdirSync(join(dir, 'fixtures'));
-  writeFileSync(join(dir, 'fixtures', 'report.txt'), 'a fixture');
-  const { code, out } = await tested(dir);
-  assert.equal(code, 0, out);
 });
 
 const STATE_KEEPER = resolve(__dirname, 'state_keeper_module');
