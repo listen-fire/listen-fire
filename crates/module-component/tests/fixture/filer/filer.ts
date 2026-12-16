@@ -12,6 +12,9 @@
 // - `many`: stores `count` files of one byte, stopping at the first refusal;
 // - `reads-then-put`: reads each file value of `files`, then stores one byte;
 // - `keep`: keeps the call's handle in a module global; `use-kept` puts and reads through it;
+// - `streams`: opens `count` reads of `file` without taking a byte from any, and answers what each
+//   `read` answered, `open` or `err:<the host's text>`;
+// - `peek`: reads one chunk of `file` and stops, dropping its stream;
 // - `wait`: answers after `ms`;
 // - `get` `key`, `set` `key` `value`: the state functions the handle also has;
 // - `echo`: answers at once, touching nothing.
@@ -138,6 +141,19 @@ export const scopedAdapter = {
         const stored = await attempt(() => put(cx, 'one.bin', 'application/octet-stream', 1n, pattern({ op: 'put', bytes: 1 })));
         return `read ${read}|${stored}`;
       }
+      case 'streams': {
+        const open: unknown[] = [];
+        const answers: string[] = [];
+        for (let i = 0; i < (asked.count ?? 0); i++) {
+          answers.push(await attempt(async () => (open.push(await read(cx, asked.file ?? '{"id":"f-1"}')), 'open')));
+        }
+        return answers.join('|');
+      }
+      case 'peek':
+        return attempt(async () => {
+          for await (const chunk of await read(cx, asked.file ?? '{"id":"f-1"}')) return chunk.length;
+          return 'empty';
+        });
       case 'keep':
         kept = cx;
         return 'kept';

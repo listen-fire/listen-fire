@@ -73,7 +73,8 @@ pub use net::{
     WRITE_BYTES, Within, shown,
 };
 pub use files::{
-    BYTES_PER_CALL, CHUNK, FILE_BYTES, FILE_VALUE_BYTES, FILE_VALUE_DEPTH, FILES_PER_CALL, FileBytes, FileStore, FilesLending, IN_FLIGHT_BYTES, InFlight, LentFiles, Putting, STREAM_HOLDS, Storing,
+    BYTES_PER_CALL, CHUNK, CONTENT_TYPE_BYTES, CutKind, CutShort, FILE_BYTES, FILE_NAME_BYTES, FILE_VALUE_BYTES, FILE_VALUE_DEPTH, FILES_PER_CALL, FileBytes, FileStore, FilesLending, IN_FLIGHT_BYTES,
+    InFlight, LentFiles, Putting, STREAM_HOLDS, STREAMS_PER_CALL, Storing,
 };
 pub use state::{
     BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, WAITING_PER_CALL,
@@ -112,6 +113,10 @@ pub enum ComponentError {
     /// The instance asked for more memory than one instance may have, this many bytes: it is dropped,
     /// and the next call starts a fresh one.
     OutOfMemory(usize),
+    /// The call answered success after the host ended a file it was reading before the file's end.
+    /// The module's stream looked to it like the end of the file, so the answer is not given: the
+    /// caller decides what kind of failure this is for the method it called.
+    ReadCutShort(CutShort),
 }
 
 impl ComponentError {
@@ -126,6 +131,7 @@ impl fmt::Display for ComponentError {
             Self::Load(message) | Self::Crashed(message) => f.write_str(message),
             Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
             Self::OutOfMemory(most) => write!(f, "the module asked for more memory than the {most} bytes one copy of it may have; the copy was dropped"),
+            Self::ReadCutShort(cut) => cut.fmt(f),
         }
     }
 }
@@ -923,6 +929,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let out_of_memory = store.data().memory.passed.clone();
     let ever_lent = store.data().hooks.ever_lent.clone();
     let handles = store.data().handles.clone();
+    let logs = loaded.logs.clone();
     let calls_in_flight = store.data().calls.clone();
     let stopping = loaded.stopping.clone();
     let own_stop = store.data().own_stop.clone();
@@ -976,7 +983,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     };
                     let opened = match entry {
                         Entry::Plain(_) | Entry::Role(_) => None,
-                        Entry::Scoped(_) => handles.open(lending, files),
+                        Entry::Scoped(_) => handles.open(lending, files, logs.clone()),
                     };
                     let calls_in_flight = calls_in_flight.clone();
                     calls_in_flight.began(id);
@@ -991,6 +998,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             // which numbers its handles afresh.
                             (Entry::Scoped(_), None) => Ok(Err(wasmtime::format_err!("this instance has lent every handle number it has"))),
                         };
+                        let cut_short = opened.as_ref().and_then(|opened| opened.cut_short());
                         // A call past its time limit closes its handle saying so: a `put` it was
                         // waiting on is told the time was met.
                         match (&called, opened) {
@@ -1004,12 +1012,15 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             ended.past_deadline.send_replace(true);
                         }
                         let (answer, ended) = match called {
-                            Ok(Ok((answer,))) => (Ok(answer), Ended::Done),
+                            Ok(Ok((answer,))) => match cut_short {
+                                Some(cut) if !answers_failure(&answer) => (Err(ComponentError::ReadCutShort(cut)), Ended::Done),
+                                Some(_) | None => (Ok(answer), Ended::Done),
+                            },
                             Ok(Err(trap)) => {
                                 let why = failed(&trap);
                                 let others = match &why {
                                     ComponentError::TimedOut(_) => another_ran_past(deadline),
-                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) => {
+                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::ReadCutShort(_) => {
                                         ComponentError::Crashed("an earlier call crashed the instance".to_owned())
                                     }
                                 };
@@ -1093,6 +1104,12 @@ fn another_ran_past(deadline: Duration) -> ComponentError {
 /// What the calls in flight on an instance its host stopped are answered.
 fn stopped_by_its_host() -> ComponentError {
     ComponentError::Crashed("listen-fire stopped this copy of the module".to_owned())
+}
+
+/// Whether `answer` is an envelope that says the call failed. One that is not an envelope is not
+/// taken for a failure.
+fn answers_failure(answer: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(answer).ok().and_then(|envelope| envelope.get("ok").and_then(serde_json::Value::as_bool)) == Some(false)
 }
 
 /// Answers `first` and every call queued behind it with `error`; no instance serves them.

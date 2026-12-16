@@ -6,6 +6,7 @@
 //! stream of it is closed, every half written file removed, and the bytes it held of the host's
 //! budget given back.
 
+use std::collections::HashMap;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -20,7 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use wasmtime::component::{Accessor, Destination, Linker, Resource, Source, StreamConsumer, StreamProducer, StreamReader, StreamResult, VecBuffer};
 use wasmtime::{AsContextMut, StoreContextMut};
 
-use super::Guest;
+use super::{Guest, Logs};
 use super::state::CallCtx;
 
 pub(crate) const CALL_FILES: &str = "lf:module/call-files@0.1.0";
@@ -33,8 +34,19 @@ pub const FILES_PER_CALL: u32 = 200;
 /// The most bytes of files one call may store and read, together.
 pub const BYTES_PER_CALL: u64 = 1_073_741_824;
 /// The bytes of files the whole process may hold at once, every call's streams together. A stream
-/// that would pass it waits for another to end, until its own call ends.
+/// that would pass it waits for another to end, until its own call ends. One tenant holds at most
+/// half of it (`InFlight`).
 pub const IN_FLIGHT_BYTES: usize = 268_435_456;
+/// The most streams, `put`s and `read`s together, one call may have open at once. A call over it is
+/// refused at once, not made to wait: a call waiting on its own streams could only end at its time
+/// limit.
+pub const STREAMS_PER_CALL: u32 = 8;
+/// The longest name `put` takes, and the longest content type, in bytes.
+pub const FILE_NAME_BYTES: usize = 1_024;
+pub const CONTENT_TYPE_BYTES: usize = 255;
+/// The most empty chunks a store may give in a row before the read yields the thread and asks
+/// again: a store that gives them for ever is ended by the call's time limit, not spun on.
+const EMPTY_CHUNKS_PER_TURN: u32 = 64;
 /// The most bytes moved at once, either way.
 pub const CHUNK: usize = 65_536;
 /// What one stream holds at most, and so reserves of the budget for its whole life: the chunk the
@@ -62,8 +74,9 @@ pub trait FileStore: Send + Sync {
     fn open(&self, tenant: &str, file: &Value) -> BoxFuture<'static, Result<FileBytes, String>>;
     /// Removes the half written file `part` of `tenant`, if it is there. Called with the `stored`
     /// future of it already dropped, and after `stored` answered an error. It runs where a call's
-    /// handle closes, so it hands slow work elsewhere rather than wait for it.
-    fn remove(&self, tenant: &str, part: &str);
+    /// handle closes, so it hands slow work elsewhere rather than wait for it. A removal that
+    /// failed is answered as an error, which goes to the module's log.
+    fn remove(&self, tenant: &str, part: &str) -> Result<(), String>;
 }
 
 pub struct Putting {
@@ -106,11 +119,14 @@ pub struct LentFiles {
 }
 
 /// A budget of bytes in flight. Each stream reserves `STREAM_HOLDS` of it for its whole life, and
-/// waits while there is not that much left.
+/// waits while there is not that much left. A tenant, as the host names it, holds at most half of
+/// it: its streams wait for its own to end, whatever the others hold.
 #[derive(Clone)]
 pub struct InFlight {
     free: Arc<Semaphore>,
     most: usize,
+    share: usize,
+    tenants: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
 }
 
 impl InFlight {
@@ -120,9 +136,10 @@ impl InFlight {
         HOST.get_or_init(|| InFlight::of(IN_FLIGHT_BYTES)).clone()
     }
 
-    /// A budget of `most` bytes of its own. One under `STREAM_HOLDS` lets no stream start.
+    /// A budget of `most` bytes of its own, of which one tenant holds at most half. One under
+    /// twice `STREAM_HOLDS` lets no stream start.
     pub fn of(most: usize) -> InFlight {
-        InFlight { free: Arc::new(Semaphore::new(most)), most }
+        InFlight { free: Arc::new(Semaphore::new(most)), most, share: most / 2, tenants: Arc::default() }
     }
 
     /// The bytes streams hold of it now.
@@ -130,9 +147,45 @@ impl InFlight {
         self.most - self.free.available_permits()
     }
 
-    async fn reserve(&self) -> Result<OwnedSemaphorePermit, String> {
-        // The semaphore is never closed, so this waits until it has the bytes.
-        self.free.clone().acquire_many_owned(STREAM_HOLDS as u32).await.map_err(|_| ENDED.to_owned())
+    /// The bytes the streams of `tenant` hold of it now.
+    pub fn held_by(&self, tenant: &str) -> usize {
+        lock(&self.tenants).get(tenant).map_or(0, |share| self.share - share.available_permits())
+    }
+
+    fn share_of(&self, tenant: &str) -> Arc<Semaphore> {
+        let mut tenants = lock(&self.tenants);
+        if let Some(share) = tenants.get(tenant) {
+            return share.clone();
+        }
+        // A tenant none of whose streams is open or waiting has nothing to remember.
+        tenants.retain(|_, share| Arc::strong_count(share) > 1);
+        let share = Arc::new(Semaphore::new(self.share));
+        tenants.insert(tenant.to_owned(), share.clone());
+        share
+    }
+
+    /// The tenant's share first, then the host's budget. The share is held, in a value of this
+    /// function, before the wait for the host's, so a wait given up gives it back.
+    async fn reserve(&self, tenant: &str) -> Result<Reserved, String> {
+        // The semaphores are never closed, so each waits until it has the bytes.
+        let _tenant = self.share_of(tenant).acquire_many_owned(STREAM_HOLDS as u32).await.map_err(|_| ENDED.to_owned())?;
+        let _host = self.free.clone().acquire_many_owned(STREAM_HOLDS as u32).await.map_err(|_| ENDED.to_owned())?;
+        Ok(Reserved { _tenant, _host })
+    }
+}
+
+/// What one stream reserves of the budget, a tenant's share and the host's; both given back as it drops.
+struct Reserved {
+    _tenant: OwnedSemaphorePermit,
+    _host: OwnedSemaphorePermit,
+}
+
+/// One of the streams a call has open, counted from when it is admitted until it is closed.
+struct OpenStream(Arc<AtomicU32>);
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -150,6 +203,18 @@ fn files_a_call() -> String {
 
 fn bytes_a_call() -> String {
     format!("this call moved {BYTES_PER_CALL} bytes of files, the most one call may")
+}
+
+fn streams_a_call() -> String {
+    format!("this call has {STREAMS_PER_CALL} files open at once, the most one call may")
+}
+
+/// Why `put` refuses `name` or `content_type`, if it does. The text does not repeat what it refuses.
+fn refused_label(what: &str, label: &str, most: usize) -> Option<String> {
+    if label.len() > most {
+        return Some(format!("a file's {what} is at most {most} bytes; this one is {}", label.len()));
+    }
+    label.chars().any(char::is_control).then(|| format!("a file's {what} holds a control character"))
 }
 
 fn not_readable(file: &Value) -> String {
@@ -173,6 +238,35 @@ pub(crate) enum Closing {
     PassedItsTime(Duration),
 }
 
+/// Why the host ended a `read` before the file's end, as a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CutKind {
+    /// The store failed partway through the file.
+    StoreFailed,
+    /// The file passed the most one file may hold.
+    FileLimit,
+    /// The call's bytes of files were used up.
+    CallLimit,
+    /// The store gave a chunk over `CHUNK`.
+    ChunkTooLarge,
+}
+
+/// A `read` the host ended before the file's end: to the module its stream looks like the end of the
+/// file, so the call is kept from answering success.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CutShort {
+    /// The file's name when its value has one, else its value.
+    pub file: String,
+    pub reason: String,
+    pub kind: CutKind,
+}
+
+impl std::fmt::Display for CutShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the file \"{}\" was cut short while the module read it: {}", self.file, self.reason)
+    }
+}
+
 /// What a function the module was waiting on is answered when the handle closes: a `put` that
 /// was storing `storing` says the time limit was met.
 fn closed_text(closing: Closing, storing: Option<&str>) -> String {
@@ -188,6 +282,12 @@ pub(crate) struct CallFiles {
     files: AtomicU32,
     bytes: Arc<AtomicU64>,
     stored: Mutex<Vec<Value>>,
+    /// The streams the call has open now (`STREAMS_PER_CALL`).
+    open: Arc<AtomicU32>,
+    /// The first read the host cut short.
+    cut_short: Arc<Mutex<Option<CutShort>>>,
+    /// Where a failure the host cannot return to the module is said.
+    logs: Arc<Mutex<Logs>>,
     /// Every stream the call opened; none once the handle closed, so none opens after.
     streams: Mutex<Option<Vec<Moving>>>,
     closing: watch::Sender<Closing>,
@@ -204,7 +304,8 @@ struct HeldPut {
     stored: BoxFuture<'static, Result<String, String>>,
     from_module: Arc<Handoff>,
     part: Part,
-    _budget: OwnedSemaphorePermit,
+    _budget: Reserved,
+    _open: OpenStream,
 }
 
 impl Drop for HeldPut {
@@ -219,12 +320,15 @@ struct Part {
     store: Arc<dyn FileStore>,
     tenant: String,
     part: Option<String>,
+    logs: Arc<Mutex<Logs>>,
 }
 
 impl Drop for Part {
     fn drop(&mut self) {
-        if let Some(part) = self.part.take() {
-            self.store.remove(&self.tenant, &part);
+        if let Some(part) = self.part.take()
+            && let Err(failed) = self.store.remove(&self.tenant, &part)
+        {
+            lock(&self.logs).push("warn".to_owned(), format!("the half written file \"{part}\" of a call could not be removed: {failed}"));
         }
     }
 }
@@ -232,10 +336,13 @@ impl Drop for Part {
 /// What the host holds of one `read` while it runs.
 struct HeldRead {
     bytes: FileBytes,
+    /// Names the file in what is said of a cut short read.
+    file: String,
     /// A chunk the module has not yet taken all of, and how much of it it took.
     pending: Option<(Vec<u8>, usize)>,
     sent: u64,
-    _budget: OwnedSemaphorePermit,
+    _budget: Reserved,
+    _open: OpenStream,
 }
 
 /// What a call's lending lends a stream.
@@ -243,6 +350,8 @@ struct Lent {
     store: Arc<dyn FileStore>,
     tenant: String,
     in_flight: InFlight,
+    /// The place among the call's open streams, given back wherever the stream ends, or is refused.
+    slot: OpenStream,
 }
 
 pub(crate) struct PutAsked {
@@ -252,12 +361,15 @@ pub(crate) struct PutAsked {
 }
 
 impl CallFiles {
-    pub(crate) fn new(lending: FilesLending) -> CallFiles {
+    pub(crate) fn new(lending: FilesLending, logs: Arc<Mutex<Logs>>) -> CallFiles {
         CallFiles {
             lending,
             files: AtomicU32::new(0),
             bytes: Arc::default(),
             stored: Mutex::default(),
+            open: Arc::default(),
+            cut_short: Arc::default(),
+            logs,
             streams: Mutex::new(Some(Vec::new())),
             closing: watch::channel(Closing::Open).0,
         }
@@ -290,24 +402,40 @@ impl CallFiles {
         }
     }
 
-    fn lent(&self) -> Result<Lent, String> {
+    /// What the call is lent, while its handle is open.
+    fn lent(&self) -> Result<&LentFiles, String> {
         match &self.lending {
             FilesLending::Refused(why) => Err(why.clone()),
             FilesLending::Lent(lent) => match *self.closing.borrow() {
-                Closing::Open => Ok(Lent { store: lent.store.clone(), tenant: lent.tenant.clone(), in_flight: lent.in_flight.clone() }),
+                Closing::Open => Ok(lent),
                 Closing::Returned | Closing::PassedItsTime(_) => Err(ENDED.to_owned()),
             },
         }
+    }
+
+    /// A place among the call's open streams, or why there is none. The last check before the waits.
+    fn open_stream(&self, lent: &LentFiles) -> Result<Lent, String> {
+        self.open.try_update(Ordering::Relaxed, Ordering::Relaxed, |open| (open < STREAMS_PER_CALL).then_some(open + 1)).map_err(|_| streams_a_call())?;
+        Ok(Lent { store: lent.store.clone(), tenant: lent.tenant.clone(), in_flight: lent.in_flight.clone(), slot: OpenStream(self.open.clone()) })
+    }
+
+    /// The first read the host cut short, if one was.
+    pub(crate) fn cut_short(&self) -> Option<CutShort> {
+        lock(&self.cut_short).clone()
     }
 
     fn count_file(&self) -> Result<(), String> {
         self.files.try_update(Ordering::Relaxed, Ordering::Relaxed, |files| (files < FILES_PER_CALL).then_some(files + 1)).map(|_| ()).map_err(|_| files_a_call())
     }
 
-    /// Whether the call may begin storing `asked`: each limit its declared size already passes,
-    /// then its place among the call's files.
+    /// Whether the call may begin storing `asked`: the caps on its name and content type, each limit
+    /// its declared size already passes, its place among the call's files, then among its open
+    /// streams. Nothing is reserved before a refusal.
     fn admit_put(&self, asked: &PutAsked) -> Result<Lent, String> {
         let lent = self.lent()?;
+        if let Some(refused) = refused_label("name", &asked.name, FILE_NAME_BYTES).or_else(|| refused_label("content type", &asked.content_type, CONTENT_TYPE_BYTES)) {
+            return Err(refused);
+        }
         if let Some(size) = asked.size {
             if size > FILE_BYTES {
                 return Err(over_the_file_limit(&asked.name));
@@ -317,30 +445,26 @@ impl CallFiles {
             }
         }
         self.count_file()?;
-        Ok(lent)
+        self.open_stream(lent)
     }
 
     /// Whether the call may read `file`: a file value it was given or stored.
     fn admit_read(&self, file: &str) -> Result<(Lent, Value), String> {
         let lent = self.lent()?;
         let value = file_value(file)?;
-        let given = match &self.lending {
-            FilesLending::Lent(lent) => lent.readable.contains(&value),
-            FilesLending::Refused(_) => false,
-        };
-        if !given && !lock(&self.stored).contains(&value) {
+        if !lent.readable.contains(&value) && !lock(&self.stored).contains(&value) {
             return Err(not_readable(&value));
         }
         self.count_file()?;
-        Ok((lent, value))
+        Ok((self.open_stream(lent)?, value))
     }
 
-    /// The stream's reservation of the budget, waited for until the handle closes.
-    async fn reserve(&self, lent: &Lent, storing: Option<&str>) -> Result<OwnedSemaphorePermit, String> {
+    /// The stream's reservation of its tenant's share and the budget, waited for until the handle closes.
+    async fn reserve(&self, lent: &Lent, storing: Option<&str>) -> Result<Reserved, String> {
         tokio::select! {
             biased;
             closing = self.closed() => Err(closed_text(closing, storing)),
-            reserved = lent.in_flight.reserve() => reserved,
+            reserved = lent.in_flight.reserve(&lent.tenant) => reserved,
         }
     }
 
@@ -364,13 +488,13 @@ impl CallFiles {
     }
 
     /// Hands the store a body fed by the module's stream, and keeps what it holds with the handle.
-    fn start_put(&self, lent: Lent, asked: PutAsked, budget: OwnedSemaphorePermit) -> Result<(Arc<Mutex<Option<HeldPut>>>, Arc<Handoff>), String> {
+    fn start_put(&self, lent: Lent, asked: PutAsked, budget: Reserved) -> Result<(Arc<Mutex<Option<HeldPut>>>, Arc<Handoff>), String> {
         let from_module = Arc::new(Handoff::new(&asked, self.bytes.clone()));
         let PutAsked { name, content_type, size } = asked;
         let putting = Putting { name, content_type, size, body: Box::pin(ToStore(from_module.clone())) };
         let Storing { part, stored } = lent.store.put(&lent.tenant, putting)?;
-        let part = Part { store: lent.store, tenant: lent.tenant, part: Some(part) };
-        let held = Arc::new(Mutex::new(Some(HeldPut { stored, from_module: from_module.clone(), part, _budget: budget })));
+        let part = Part { store: lent.store, tenant: lent.tenant, part: Some(part), logs: self.logs.clone() };
+        let held = Arc::new(Mutex::new(Some(HeldPut { stored, from_module: from_module.clone(), part, _budget: budget, _open: lent.slot })));
         self.keep(Moving::In(held.clone()))?;
         Ok((held, from_module))
     }
@@ -400,13 +524,14 @@ impl CallFiles {
     }
 
     /// Opens `file` for the module to read, and keeps it with the handle.
-    async fn open(&self, lent: Lent, file: &Value, budget: OwnedSemaphorePermit) -> Result<Arc<Mutex<Option<HeldRead>>>, String> {
+    async fn open(&self, lent: Lent, file: &Value, budget: Reserved) -> Result<Arc<Mutex<Option<HeldRead>>>, String> {
         let bytes = tokio::select! {
             biased;
             closing = self.closed() => return Err(closed_text(closing, None)),
             opened = lent.store.open(&lent.tenant, file) => opened?,
         };
-        let held = Arc::new(Mutex::new(Some(HeldRead { bytes, pending: None, sent: 0, _budget: budget })));
+        let name = file.get("name").and_then(Value::as_str).map_or_else(|| file.to_string(), str::to_owned);
+        let held = Arc::new(Mutex::new(Some(HeldRead { bytes, file: name, pending: None, sent: 0, _budget: budget, _open: lent.slot })));
         self.keep(Moving::Out(held.clone()))?;
         Ok(held)
     }
@@ -621,6 +746,8 @@ impl Stream for ToStore {
 struct ToModule {
     held: Arc<Mutex<Option<HeldRead>>>,
     call_bytes: Arc<AtomicU64>,
+    /// Where the call's handle records a read the host ended before the file's end.
+    cut_short: Arc<Mutex<Option<CutShort>>>,
 }
 
 impl<D> StreamProducer<D> for ToModule {
@@ -642,6 +769,12 @@ impl<D> StreamProducer<D> for ToModule {
             (Next::Waiting, true) => return Poll::Ready(Ok(StreamResult::Cancelled)),
             (Next::Waiting, false) => return Poll::Pending,
             (Next::End, _) => {
+                held.take();
+                return Poll::Ready(Ok(StreamResult::Dropped));
+            }
+            (Next::Cut(cut), _) => {
+                // Recorded before the module's stream ends, so before its call can answer.
+                lock(&this.cut_short).get_or_insert(cut);
                 held.take();
                 return Poll::Ready(Ok(StreamResult::Dropped));
             }
@@ -668,31 +801,51 @@ impl<D> StreamProducer<D> for ToModule {
 enum Next {
     Chunk,
     Waiting,
-    /// The file ended, failed, or met a limit: the module's stream ends.
+    /// The file ended: the module's stream ends.
     End,
+    /// The host ended the file before its end, which the module cannot tell from `End`.
+    Cut(CutShort),
 }
 
 impl HeldRead {
     /// A chunk pending for the module, asked of the store when there is none.
     fn fill(&mut self, cx: &mut Context<'_>, call_bytes: &AtomicU64) -> Next {
+        let mut empty = 0;
         while self.pending.is_none() {
             match self.bytes.as_mut().poll_next(cx) {
                 Poll::Pending => return Next::Waiting,
-                Poll::Ready(Some(Ok(chunk))) if chunk.is_empty() => {}
+                Poll::Ready(Some(Ok(chunk))) if chunk.is_empty() => {
+                    empty += 1;
+                    if empty == EMPTY_CHUNKS_PER_TURN {
+                        cx.waker().wake_by_ref();
+                        return Next::Waiting;
+                    }
+                }
                 Poll::Ready(Some(Ok(chunk))) => {
                     let n = chunk.len() as u64;
                     // A store's chunk over `CHUNK`, a file past `FILE_BYTES`, or the call's bytes used
-                    // up: the module sees its stream end there.
-                    if chunk.len() > CHUNK || self.sent + n > FILE_BYTES || CallFiles::count_bytes(call_bytes, n).is_err() {
-                        return Next::End;
+                    // up: the module's stream ends there, and the call is told so.
+                    if chunk.len() > CHUNK {
+                        return self.cut(CutKind::ChunkTooLarge, format!("the store gave a chunk of {n} bytes, over the {CHUNK} a chunk may hold"));
+                    }
+                    if self.sent + n > FILE_BYTES {
+                        return self.cut(CutKind::FileLimit, format!("the file is over the limit of {FILE_BYTES} bytes"));
+                    }
+                    if CallFiles::count_bytes(call_bytes, n).is_err() {
+                        return self.cut(CutKind::CallLimit, bytes_a_call());
                     }
                     self.sent += n;
                     self.pending = Some((chunk, 0));
                 }
-                Poll::Ready(Some(Err(_)) | None) => return Next::End,
+                Poll::Ready(Some(Err(failed))) => return self.cut(CutKind::StoreFailed, failed),
+                Poll::Ready(None) => return Next::End,
             }
         }
         Next::Chunk
+    }
+
+    fn cut(&self, kind: CutKind, reason: String) -> Next {
+        Next::Cut(CutShort { file: self.file.clone(), reason, kind })
     }
 }
 
@@ -755,7 +908,7 @@ async fn read(accessor: &Accessor<Guest>, this: Resource<CallCtx>, file: String)
         Ok(held) => held,
         Err(refused) => return Ok(Err(refused)),
     };
-    let producer = ToModule { held, call_bytes: call.bytes.clone() };
+    let producer = ToModule { held, call_bytes: call.bytes.clone(), cut_short: call.cut_short.clone() };
     let reader = accessor.with(|mut access| StreamReader::new(&mut access, producer))?;
     Ok(Ok(reader))
 }
@@ -785,11 +938,19 @@ mod tests {
     use futures::future::BoxFuture;
     use serde_json::Value;
 
-    use super::{CallFiles, Closing, FileBytes, FileStore, FilesLending, InFlight, LentFiles, PutAsked, Putting, STREAM_HOLDS, Storing, file_value, nesting};
+    use super::{
+        CHUNK, CONTENT_TYPE_BYTES, CallFiles, Closing, CutKind, FILE_NAME_BYTES, FileBytes, FileStore, FilesLending, HeldRead, InFlight, LentFiles, Next, PutAsked, Putting, STREAM_HOLDS, STREAMS_PER_CALL,
+        Storing, file_value, nesting,
+    };
+    use crate::Logs;
 
     /// A store whose puts never finish and whose reads never give a byte; it says what it removed.
+    /// Its removals fail when it is made to.
     #[derive(Default)]
-    struct Never(Mutex<Vec<String>>);
+    struct Never {
+        removed: Mutex<Vec<String>>,
+        unremovable: bool,
+    }
 
     impl FileStore for Never {
         fn put(&self, _: &str, _: Putting) -> Result<Storing, String> {
@@ -798,13 +959,19 @@ mod tests {
         fn open(&self, _: &str, _: &Value) -> BoxFuture<'static, Result<FileBytes, String>> {
             Box::pin(async { Ok(Box::pin(futures::stream::pending()) as FileBytes) })
         }
-        fn remove(&self, _: &str, part: &str) {
-            self.0.lock().unwrap().push(part.to_owned());
+        fn remove(&self, _: &str, part: &str) -> Result<(), String> {
+            self.removed.lock().unwrap().push(part.to_owned());
+            if self.unremovable { Err("the disk is read only".to_owned()) } else { Ok(()) }
         }
     }
 
+    fn lent_to(tenant: &str, store: &Arc<Never>, in_flight: &InFlight) -> CallFiles {
+        let lent = LentFiles { store: store.clone(), tenant: tenant.to_owned(), readable: vec![serde_json::json!({ "id": "f-1" })], in_flight: in_flight.clone() };
+        CallFiles::new(FilesLending::Lent(lent), Arc::default())
+    }
+
     fn lent(store: &Arc<Never>, in_flight: &InFlight) -> CallFiles {
-        CallFiles::new(FilesLending::Lent(LentFiles { store: store.clone(), tenant: "t".to_owned(), readable: vec![serde_json::json!({ "id": "f-1" })], in_flight: in_flight.clone() }))
+        lent_to("t", store, in_flight)
     }
 
     fn asked() -> PutAsked {
@@ -824,17 +991,17 @@ mod tests {
     #[test]
     fn a_put_whose_future_is_dropped_holds_its_budget_until_its_handle_closes_and_then_holds_none() {
         on_runtime(async {
-            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(STREAM_HOLDS));
+            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(2 * STREAM_HOLDS));
             let call = lent(&store, &in_flight);
             let lent_files = call.admit_put(&asked()).unwrap();
             let budget = call.reserve(&lent_files, Some("a.bin")).await.unwrap();
             let (held, from_module) = call.start_put(lent_files, asked(), budget).unwrap();
             drop(polled_once(call.finish_put(&held, &from_module, "a.bin")));
             assert_eq!(in_flight.held(), STREAM_HOLDS, "the handle, not the dropped future, holds the stream");
-            assert_eq!(*store.0.lock().unwrap(), Vec::<String>::new());
+            assert_eq!(*store.removed.lock().unwrap(), Vec::<String>::new());
             drop(call);
             assert_eq!(in_flight.held(), 0);
-            assert_eq!(*store.0.lock().unwrap(), vec!["part-1".to_owned()]);
+            assert_eq!(*store.removed.lock().unwrap(), vec!["part-1".to_owned()]);
             assert!(held.lock().unwrap().is_none());
         });
     }
@@ -842,14 +1009,16 @@ mod tests {
     #[test]
     fn a_read_holds_its_budget_until_its_handle_closes() {
         on_runtime(async {
-            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(STREAM_HOLDS));
+            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(2 * STREAM_HOLDS));
             let call = lent(&store, &in_flight);
             let (lent_files, value) = call.admit_read(r#"{"id":"f-1"}"#).unwrap();
             let budget = call.reserve(&lent_files, None).await.unwrap();
             let held = call.open(lent_files, &value, budget).await.unwrap();
             assert_eq!(in_flight.held(), STREAM_HOLDS);
+            assert_eq!(call.open.load(std::sync::atomic::Ordering::Relaxed), 1);
             call.close(Closing::Returned);
             assert_eq!(in_flight.held(), 0);
+            assert_eq!(call.open.load(std::sync::atomic::Ordering::Relaxed), 0);
             assert!(held.lock().unwrap().is_none());
         });
     }
@@ -857,7 +1026,7 @@ mod tests {
     #[test]
     fn a_stream_waiting_for_the_budget_is_answered_when_its_call_passes_its_time() {
         on_runtime(async {
-            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(STREAM_HOLDS));
+            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(2 * STREAM_HOLDS));
             let (first, second) = (lent(&store, &in_flight), lent(&store, &in_flight));
             let held = first.reserve(&first.admit_put(&asked()).unwrap(), Some("a.bin")).await.unwrap();
             let lent_files = second.admit_put(&asked()).unwrap();
@@ -872,11 +1041,145 @@ mod tests {
     }
 
     #[test]
+    fn a_read_waiting_for_the_budget_is_answered_this_call_has_ended_when_its_call_passes_its_time_and_holds_nothing() {
+        on_runtime(async {
+            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(2 * STREAM_HOLDS));
+            let (first, second) = (lent(&store, &in_flight), lent(&store, &in_flight));
+            let held = first.reserve(&first.admit_put(&asked()).unwrap(), Some("a.bin")).await.unwrap();
+            let (lent_files, _) = second.admit_read(r#"{"id":"f-1"}"#).unwrap();
+            let mut waiting = polled_once(second.reserve(&lent_files, None));
+            second.close(Closing::PassedItsTime(Duration::from_secs(300)));
+            let answered = std::future::poll_fn(|cx| waiting.as_mut().poll(cx).map(Some)).await;
+            assert_eq!(answered.map(|reserved| reserved.map(drop)), Some(Err("this call has ended".to_owned())));
+            drop(waiting);
+            drop(lent_files);
+            drop(held);
+            assert_eq!(in_flight.held(), 0);
+            assert_eq!(in_flight.held_by("t"), 0);
+            assert_eq!(second.open.load(std::sync::atomic::Ordering::Relaxed), 0);
+        });
+    }
+
+    #[test]
     fn a_call_lent_nothing_is_refused_before_it_is_counted() {
-        let call = CallFiles::new(FilesLending::not_lent("records.list"));
+        let call = CallFiles::new(FilesLending::not_lent("records.list"), Arc::default());
         assert_eq!(call.admit_put(&asked()).err(), Some("files are not lent to a \"records.list\" call".to_owned()));
         assert_eq!(call.admit_read(r#"{"id":"f-1"}"#).err(), Some("files are not lent to a \"records.list\" call".to_owned()));
         assert_eq!(call.files.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn the_ninth_stream_open_at_once_is_refused_at_once_and_reserves_nothing_and_a_closed_stream_gives_its_place_back() {
+        on_runtime(async {
+            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(64 * STREAM_HOLDS));
+            let call = lent(&store, &in_flight);
+            let mut open = Vec::new();
+            for n in 0..STREAMS_PER_CALL {
+                // Puts and reads count together.
+                open.push(if n % 2 == 0 { call.admit_put(&asked()).unwrap() } else { call.admit_read(r#"{"id":"f-1"}"#).unwrap().0 });
+            }
+            let refused = "this call has 8 files open at once, the most one call may".to_owned();
+            assert_eq!(call.admit_put(&asked()).err(), Some(refused.clone()));
+            assert_eq!(call.admit_read(r#"{"id":"f-1"}"#).err(), Some(refused));
+            assert_eq!(in_flight.held(), 0, "a refusal reserves nothing");
+            drop(open.pop());
+            assert!(call.admit_put(&asked()).is_ok(), "a place given back is lent again");
+        });
+    }
+
+    #[test]
+    fn a_tenant_at_its_share_waits_while_another_tenant_proceeds_and_its_wait_ends_when_its_own_stream_does() {
+        on_runtime(async {
+            // Four streams of budget, two of them one tenant's share.
+            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(4 * STREAM_HOLDS));
+            let (x, also_x, y) = (lent_to("x", &store, &in_flight), lent_to("x", &store, &in_flight), lent_to("y", &store, &in_flight));
+            let mut held = Vec::new();
+            for call in [&x, &x] {
+                held.push(call.reserve(&call.admit_put(&asked()).unwrap(), Some("a.bin")).await.unwrap());
+            }
+            assert_eq!(in_flight.held_by("x"), 2 * STREAM_HOLDS);
+            let third = also_x.admit_put(&asked()).unwrap();
+            let mut waiting = polled_once(also_x.reserve(&third, Some("c.bin")));
+            assert_eq!(in_flight.held(), 2 * STREAM_HOLDS, "the host's budget has room; the tenant's share has none");
+            let other = y.reserve(&y.admit_put(&asked()).unwrap(), Some("d.bin")).await.unwrap();
+            assert_eq!(in_flight.held_by("y"), STREAM_HOLDS);
+            drop(held.pop());
+            let proceeded = std::future::poll_fn(|cx| waiting.as_mut().poll(cx).map(Some)).await;
+            assert!(matches!(proceeded, Some(Ok(_))));
+            drop((proceeded, other, held, waiting));
+            assert_eq!((in_flight.held(), in_flight.held_by("x"), in_flight.held_by("y")), (0, 0, 0));
+        });
+    }
+
+    #[test]
+    fn a_put_s_name_and_content_type_are_capped_and_refused_before_anything_is_counted() {
+        let call = CallFiles::new(FilesLending::Lent(LentFiles { store: Arc::new(Never::default()), tenant: "t".to_owned(), readable: Vec::new(), in_flight: InFlight::of(4 * STREAM_HOLDS) }), Arc::default());
+        let with = |name: String, content_type: String| PutAsked { name, content_type, size: None };
+        let plain = || "text/plain".to_owned();
+        assert_eq!(call.admit_put(&with("a".repeat(FILE_NAME_BYTES + 1), plain())).err(), Some("a file's name is at most 1024 bytes; this one is 1025".to_owned()));
+        assert_eq!(call.admit_put(&with("a".to_owned(), "t".repeat(CONTENT_TYPE_BYTES + 1))).err(), Some("a file's content type is at most 255 bytes; this one is 256".to_owned()));
+        assert_eq!(call.admit_put(&with("a\nb".to_owned(), plain())).err(), Some("a file's name holds a control character".to_owned()));
+        assert_eq!(call.admit_put(&with("a".to_owned(), "text/\u{7f}plain".to_owned())).err(), Some("a file's content type holds a control character".to_owned()));
+        assert_eq!(call.files.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(call.admit_put(&with("a".repeat(FILE_NAME_BYTES), "t".repeat(CONTENT_TYPE_BYTES))).is_ok(), "the caps themselves are allowed");
+    }
+
+    #[test]
+    fn a_half_written_file_that_cannot_be_removed_is_said_in_the_module_s_log() {
+        on_runtime(async {
+            let (store, in_flight) = (Arc::new(Never { unremovable: true, ..Never::default() }), InFlight::of(2 * STREAM_HOLDS));
+            let logs: Arc<Mutex<Logs>> = Arc::default();
+            let lent = LentFiles { store: store.clone(), tenant: "t".to_owned(), readable: Vec::new(), in_flight: in_flight.clone() };
+            let call = CallFiles::new(FilesLending::Lent(lent), logs.clone());
+            let lent_files = call.admit_put(&asked()).unwrap();
+            let budget = call.reserve(&lent_files, Some("a.bin")).await.unwrap();
+            call.start_put(lent_files, asked(), budget).unwrap();
+            drop(call);
+            let lines: Vec<String> = logs.lock().unwrap().take().into_iter().map(|line| format!("{}: {}", line.level, line.message)).collect();
+            assert_eq!(lines, vec!["warn: the half written file \"part-1\" of a call could not be removed: the disk is read only".to_owned()]);
+            assert_eq!(in_flight.held(), 0);
+        });
+    }
+
+    fn reading(chunks: Vec<Result<Vec<u8>, String>>) -> HeldRead {
+        let lent = LentFiles { store: Arc::new(Never::default()), tenant: "t".to_owned(), readable: Vec::new(), in_flight: InFlight::of(2 * STREAM_HOLDS) };
+        let call = CallFiles::new(FilesLending::Lent(lent), Arc::default());
+        let slot = call.open_stream(call.lent().unwrap()).unwrap();
+        let budget = on_runtime(async { InFlight::of(2 * STREAM_HOLDS).reserve("t").await.unwrap() });
+        HeldRead { bytes: Box::pin(futures::stream::iter(chunks)), file: "a.bin".to_owned(), pending: None, sent: 0, _budget: budget, _open: slot.slot }
+    }
+
+    #[test]
+    fn a_read_the_store_fails_partway_is_cut_short_with_the_store_s_reason_and_a_read_that_ends_whole_is_not() {
+        let cx = &mut Context::from_waker(Waker::noop());
+        let calls = std::sync::atomic::AtomicU64::new(0);
+        let mut failing = reading(vec![Ok(vec![1; 10]), Err("the disk failed".to_owned())]);
+        assert!(matches!(failing.fill(cx, &calls), Next::Chunk));
+        failing.pending = None;
+        match failing.fill(cx, &calls) {
+            Next::Cut(cut) => assert_eq!((cut.kind, cut.reason.as_str(), cut.file.as_str()), (CutKind::StoreFailed, "the disk failed", "a.bin")),
+            _ => panic!("a store's error must be a cut"),
+        }
+        let mut whole = reading(vec![Ok(vec![1; 10])]);
+        assert!(matches!(whole.fill(cx, &calls), Next::Chunk));
+        whole.pending = None;
+        assert!(matches!(whole.fill(cx, &calls), Next::End));
+        let mut large = reading(vec![Ok(vec![1; CHUNK + 1])]);
+        assert!(matches!(large.fill(cx, &calls), Next::Cut(cut) if cut.kind == CutKind::ChunkTooLarge));
+    }
+
+    #[test]
+    fn a_store_that_gives_empty_chunks_for_ever_is_not_spun_on() {
+        // Run apart, so a loop that never returns fails the test instead of hanging it.
+        let (done, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let cx = &mut Context::from_waker(Waker::noop());
+            let mut held = reading(Vec::new());
+            held.bytes = Box::pin(futures::stream::repeat_with(|| Ok(Vec::new())));
+            let next = held.fill(cx, &std::sync::atomic::AtomicU64::new(0));
+            done.send(matches!(next, Next::Waiting)).ok();
+        });
+        assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok(true), "the read gives the thread back so the call's time limit can be heard");
     }
 
     #[test]

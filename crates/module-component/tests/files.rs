@@ -50,19 +50,22 @@ fn filer(loading: Loading) -> ComponentModule {
 
 /// A store on disk, in a folder of its own: a file's part is `part-<n>` until it is whole, then `<n>`.
 /// It says what it was asked, and the largest chunk it was given. `{"synthetic":n}` opens n bytes of
-/// sevens that are nowhere on disk.
+/// sevens that are nowhere on disk; `{"failing":n}` gives n bytes of sevens and then an error;
+/// `{"empty":true}` gives empty chunks for ever.
 struct Disk {
     root: PathBuf,
     next: AtomicU64,
     said: Arc<Mutex<Vec<String>>>,
     largest: Arc<AtomicU64>,
+    /// When set, every `open` waits here before it answers.
+    meeting: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl Disk {
     fn new() -> Arc<Disk> {
         let root = std::env::temp_dir().join(format!("lf-files-{}-{}", std::process::id(), NEXT_DISK.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&root).unwrap();
-        Arc::new(Disk { root, next: AtomicU64::new(1), said: Arc::default(), largest: Arc::default() })
+        Arc::new(Disk { root, next: AtomicU64::new(1), said: Arc::default(), largest: Arc::default(), meeting: Mutex::default() })
     }
 
     fn said(&self) -> Vec<String> {
@@ -120,15 +123,23 @@ impl FileStore for Disk {
     fn open(&self, tenant: &str, file: &Value) -> BoxFuture<'static, Result<FileBytes, String>> {
         let opened = match (file["synthetic"].as_u64(), file["id"].as_str()) {
             (Some(size), _) => Ok(sevens(size)),
+            (None, _) if file["failing"].is_u64() => Ok(failing_after(file["failing"].as_u64().unwrap())),
+            (None, _) if file["empty"].is_boolean() => Ok(Box::pin(futures::stream::repeat_with(|| Ok(Vec::new()))) as FileBytes),
             (None, Some(id)) => std::fs::File::open(self.root.join(tenant).join(id)).map(chunks).map_err(|e| e.to_string()),
             (None, None) => Err(format!("no such file {file}")),
         };
-        Box::pin(async move { opened })
+        let meeting = self.meeting.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(meeting) = meeting {
+                meeting.wait().await;
+            }
+            opened
+        })
     }
 
-    fn remove(&self, tenant: &str, part: &str) {
+    fn remove(&self, tenant: &str, part: &str) -> Result<(), String> {
         self.said.lock().unwrap().push(format!("removed {part}"));
-        std::fs::remove_file(self.root.join(tenant).join(part)).ok();
+        std::fs::remove_file(self.root.join(tenant).join(part)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e.to_string()) })
     }
 }
 
@@ -144,6 +155,10 @@ fn chunks(file: std::fs::File) -> FileBytes {
             Err(e) => Some((Err(e.to_string()), file)),
         }
     }))
+}
+
+fn failing_after(size: u64) -> FileBytes {
+    Box::pin(sevens(size).chain(futures::stream::once(async { Err("the disk failed".to_owned()) })))
 }
 
 fn sevens(size: u64) -> FileBytes {
@@ -231,7 +246,7 @@ fn a_module_whose_package_does_not_declare_files_is_lent_none_whatever_its_call_
         let refused = "\"@acme/keeper\" does not declare files, so it is lent none";
         let declared = module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::NotDeclared(refused.to_owned()) };
         let module = filer(Loading { declared, ..loading() });
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let put = ask_with(&module, r#"{"op":"put"}"#, lent(&store, Vec::new(), &in_flight)).await.unwrap();
         assert_eq!(put, format!("err:{refused}"));
         assert_eq!(store.said(), Vec::<String>::new());
@@ -242,7 +257,7 @@ fn a_module_whose_package_does_not_declare_files_is_lent_none_whatever_its_call_
 fn a_file_a_call_stores_is_readable_by_it_whole_in_chunks_of_64_kib() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let bytes = 200_000;
         let stored = ask_with(&filer(loading()), &json!({ "op": "put", "name": "a.bin", "bytes": bytes }).to_string(), lent(&store, Vec::new(), &in_flight)).await.unwrap();
         let value = ok(&stored).to_owned();
@@ -269,7 +284,7 @@ fn a_file_a_call_stores_is_readable_by_it_whole_in_chunks_of_64_kib() {
 fn a_file_value_that_is_not_json_or_too_deep_is_refused_before_it_is_looked_for() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(loading());
         let read = |file: &str| json!({ "op": "read", "file": file }).to_string();
         let not_json = ask_with(&module, &read("{id"), lent(&store, Vec::new(), &in_flight)).await.unwrap();
@@ -288,7 +303,10 @@ fn two_calls_at_once_each_read_only_their_own_files() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
         let in_flight = InFlight::of(8 * STREAM_HOLDS);
-        let module = filer(loading());
+        // Each call's read of its own file waits here for the other's, so the test ends only if both
+        // calls are inside `read` on the one instance at the same moment.
+        *store.meeting.lock().unwrap() = Some(Arc::new(tokio::sync::Barrier::new(2)));
+        let module = filer(Loading { call_deadline: Duration::from_secs(20), ..loading() });
         let a = ask_with(&module, r#"{"op":"cross","me":"a","other":"b","bytes":300000}"#, lent(&store, Vec::new(), &in_flight));
         let b = ask_with(&module, r#"{"op":"cross","me":"b","other":"a","bytes":300000}"#, lent(&store, Vec::new(), &in_flight));
         let (a, b) = futures::join!(a, b);
@@ -300,6 +318,7 @@ fn two_calls_at_once_each_read_only_their_own_files() {
             assert!(others.ends_with("is not in this call's arguments and was not stored by this call"), "{others}");
         }
         assert_eq!(in_flight.held(), 0);
+        assert_eq!(module.instances(), module_component::InstanceCount { made: 1, alive: 1 }, "both calls ran on one kept instance");
     });
 }
 
@@ -307,7 +326,7 @@ fn two_calls_at_once_each_read_only_their_own_files() {
 fn a_declared_size_over_the_limit_is_refused_before_anything_is_read() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let asked = json!({ "op": "put", "name": "big.bin", "bytes": 5, "size": FILE_BYTES + 1 }).to_string();
         let answer = ask_with(&filer(loading()), &asked, lent(&store, Vec::new(), &in_flight)).await.unwrap();
         assert_eq!(answer, "err:the file \"big.bin\" is over the limit of 104857600 bytes");
@@ -319,7 +338,7 @@ fn a_declared_size_over_the_limit_is_refused_before_anything_is_read() {
 fn a_stream_that_does_not_match_its_declared_size_is_refused_and_its_part_removed() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(loading());
         let short = ask_with(&module, r#"{"op":"put","name":"s.bin","bytes":5,"size":10}"#, lent(&store, Vec::new(), &in_flight)).await.unwrap();
         assert_eq!(short, "err:the file \"s.bin\" was declared to be 10 bytes, but 5 arrived");
@@ -335,7 +354,7 @@ fn a_stream_that_does_not_match_its_declared_size_is_refused_and_its_part_remove
 fn the_201st_file_of_a_call_is_refused() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let answer = ask_with(&filer(loading()), r#"{"op":"many","count":201}"#, lent(&store, Vec::new(), &in_flight)).await.unwrap();
         assert_eq!(answer, "stored 200, then err:this call stored 200 files, the most one call may");
         assert_eq!(store.files("t").len(), 200);
@@ -346,7 +365,7 @@ fn the_201st_file_of_a_call_is_refused() {
 fn a_handle_kept_after_its_call_is_refused_both_functions() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(loading());
         assert_eq!(ask_with(&module, r#"{"op":"keep"}"#, lent(&store, Vec::new(), &in_flight)).await.unwrap(), "kept");
         let later = ask_with(&module, r#"{"op":"use-kept"}"#, lent(&store, vec![json!({ "id": "f-1" })], &in_flight)).await.unwrap();
@@ -359,7 +378,7 @@ fn a_handle_kept_after_its_call_is_refused_both_functions() {
 fn a_put_stalled_past_the_call_s_time_limit_is_removed_its_files_closed_and_it_is_told_the_time_was_met() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(Loading { call_deadline: Duration::from_secs(2), ..loading() });
         assert_eq!(ask(&module, "echo").await, "echo");
         assert_eq!(open_files(&store.root), 0);
@@ -390,7 +409,7 @@ fn a_put_stalled_past_the_call_s_time_limit_is_removed_its_files_closed_and_it_i
 fn a_stream_that_would_pass_the_budget_waits_for_another_to_end_then_proceeds() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(loading());
         let first = ask_with(&module, r#"{"op":"put","name":"first.bin","bytes":200000,"pauseAt":65536,"pauseMs":600}"#, lent(&store, Vec::new(), &in_flight));
         let second = async {
@@ -410,10 +429,10 @@ fn a_stream_that_would_pass_the_budget_waits_for_another_to_end_then_proceeds() 
 fn the_budget_is_given_back_and_the_part_removed_after_a_call_whose_copy_traps() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(Loading { call_deadline: Duration::from_secs(1), ..loading() });
         let spun = ask_with(&module, r#"{"op":"put","name":"spun.bin","bytes":400000,"spinAt":131072}"#, lent(&store, Vec::new(), &in_flight)).await;
-        assert!(matches!(spun, Err(ComponentError::TimedOut(_) | ComponentError::Crashed(_))), "{spun:?}");
+        assert_eq!(spun, Err(ComponentError::TimedOut(Duration::from_secs(1))), "a guest that spins is stopped at the call's time limit");
         assert_eq!(in_flight.held(), 0);
         assert_eq!(store.said(), vec!["put spun.bin", "removed part-1"]);
         assert_eq!(store.files("t"), Vec::<String>::new());
@@ -450,7 +469,7 @@ fn sixty_four_mb_go_in_out_and_piped_byte_for_byte_and_the_process_grows_by_less
     on_listen_fire_runtime(async {
         let store = Disk::new();
         // The pipe holds a read and a put at once.
-        let in_flight = InFlight::of(2 * STREAM_HOLDS);
+        let in_flight = InFlight::of(4 * STREAM_HOLDS);
         let module = filer(Loading { call_deadline: Duration::from_secs(600), ..loading() });
         assert_eq!(ask(&module, "echo").await, "echo");
         let baseline = resident();
@@ -478,7 +497,7 @@ fn sixty_four_mb_go_in_out_and_piped_byte_for_byte_and_the_process_grows_by_less
 fn a_file_of_100_mb_is_stored_and_one_byte_more_is_refused_partway() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(Loading { call_deadline: Duration::from_secs(600), ..loading() });
         let whole = ask_with(&module, &json!({ "op": "put", "name": "whole.bin", "bytes": FILE_BYTES, "size": "none" }).to_string(), lent(&store, Vec::new(), &in_flight)).await.unwrap();
         ok(&whole);
@@ -494,15 +513,16 @@ fn a_file_of_100_mb_is_stored_and_one_byte_more_is_refused_partway() {
 fn the_byte_past_1_gb_a_call_is_refused() {
     on_listen_fire_runtime(async {
         let store = Disk::new();
-        let in_flight = InFlight::of(STREAM_HOLDS);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
         let module = filer(Loading { call_deadline: Duration::from_secs(600), ..loading() });
         let synthetic = json!({ "synthetic": FILE_BYTES });
         // Ten reads of 100 MB, an eleventh that ends at 1 GB, then one byte stored.
         let reads: Vec<String> = (0..11).map(|_| synthetic.to_string()).collect();
         let asked = json!({ "op": "reads-then-put", "files": reads }).to_string();
-        let answer = ask_with(&module, &asked, lent(&store, vec![synthetic], &in_flight)).await.unwrap();
+        let answer = ask_with(&module, &asked, lent(&store, vec![synthetic], &in_flight)).await;
+        // The eleventh read ended at the call's bytes, which the module saw as the end of its file.
         let bytes_a_call = "this call moved 1073741824 bytes of files, the most one call may";
-        assert_eq!(answer, format!("read 1073741824|err:{bytes_a_call}"));
+        assert_eq!(answer.as_ref().map_err(ToString::to_string), Err(format!("the file \"{{\"synthetic\":104857600}}\" was cut short while the module read it: {bytes_a_call}")));
         assert_eq!(in_flight.held(), 0);
     });
 }
@@ -575,4 +595,68 @@ fn a_module_that_declares_state_and_files_is_lent_state() {
 /// The package declares state and files: each call is lent what its lending carries.
 fn declares_state_and_files() -> module_component::Declared {
     module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
+}
+
+#[test]
+fn a_read_the_host_cuts_short_fails_the_call_that_answers_success_after_it() {
+    on_listen_fire_runtime(async {
+        let store = Disk::new();
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
+        let module = filer(loading());
+        let failing = json!({ "failing": 100_000 });
+        let asked = json!({ "op": "read", "file": failing.to_string() }).to_string();
+        let answered = ask_with(&module, &asked, lent(&store, vec![failing.clone()], &in_flight)).await;
+        let cut = match answered {
+            Err(ComponentError::ReadCutShort(cut)) => cut,
+            other => panic!("the module's short file must not be answered as a whole one: {other:?}"),
+        };
+        assert_eq!((cut.kind, cut.reason.as_str(), cut.file.as_str()), (module_component::CutKind::StoreFailed, "the disk failed", r#"{"failing":100000}"#));
+        assert_eq!(in_flight.held(), 0);
+        // Another call on the same copy is answered as it always is.
+        assert_eq!(ask(&module, "echo").await, "echo");
+    });
+}
+
+#[test]
+fn a_read_the_module_abandons_is_not_cut_short() {
+    on_listen_fire_runtime(async {
+        let store = Disk::new();
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
+        let module = filer(loading());
+        let file = json!({ "synthetic": 300_000 });
+        let asked = json!({ "op": "peek", "file": file.to_string() }).to_string();
+        assert_eq!(ask_with(&module, &asked, lent(&store, vec![file], &in_flight)).await, Ok("ok:65536".to_owned()));
+        assert_eq!(in_flight.held(), 0);
+    });
+}
+
+#[test]
+fn a_ninth_read_open_at_once_is_refused_by_name_and_the_eight_give_their_places_back_when_the_call_ends() {
+    on_listen_fire_runtime(async {
+        let store = Disk::new();
+        let in_flight = InFlight::of(64 * STREAM_HOLDS);
+        let module = filer(loading());
+        let file = json!({ "synthetic": 1_000_000 });
+        let asked = json!({ "op": "streams", "count": 9, "file": file.to_string() }).to_string();
+        let answer = ask_with(&module, &asked, lent(&store, vec![file.clone()], &in_flight)).await.unwrap();
+        let refused = "err:this call has 8 files open at once, the most one call may";
+        assert_eq!(answer, format!("ok:open|ok:open|ok:open|ok:open|ok:open|ok:open|ok:open|ok:open|{refused}"));
+        assert_eq!(in_flight.held(), 0);
+        assert_eq!(in_flight.held_by("t"), 0);
+    });
+}
+
+#[test]
+fn a_store_that_gives_empty_chunks_for_ever_ends_at_the_call_s_time_limit_and_leaves_nothing_reserved() {
+    on_listen_fire_runtime(async {
+        let store = Disk::new();
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
+        let module = filer(Loading { call_deadline: Duration::from_secs(1), ..loading() });
+        let file = json!({ "empty": true });
+        let asked = json!({ "op": "read", "file": file.to_string() }).to_string();
+        let answered = ask_with(&module, &asked, lent(&store, vec![file], &in_flight)).await;
+        assert_eq!(answered, Err(ComponentError::TimedOut(Duration::from_secs(1))));
+        assert_eq!(in_flight.held(), 0);
+        assert_eq!(ask(&module, "echo").await, "echo");
+    });
 }
