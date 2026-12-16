@@ -44,6 +44,8 @@ interface Held {
   body: Buffer;
   /** Stop sending after this many bytes, with the connection dropped. */
   cutAt?: number;
+  /** Answer the file's fetch with this status and a description that quotes the file's URL, as a vendor's error text may. */
+  refusedWith?: number;
 }
 
 interface Stand {
@@ -74,6 +76,10 @@ async function telegramStandIn(held: Record<string, Held>): Promise<Stand> {
     }
     const prefix = `/file/bot${TOKEN}/`;
     const file = request.url?.startsWith(prefix) === true ? Object.values(held).find((candidate) => candidate.path === request.url?.slice(prefix.length)) : undefined;
+    if (request.method === 'GET' && file?.refusedWith !== undefined) {
+      response.writeHead(file.refusedWith, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: false, error_code: file.refusedWith, description: `cannot serve http://127.0.0.1${request.url}` }));
+      return;
+    }
     if (request.method === 'GET' && file !== undefined) {
       response.writeHead(200, { 'content-type': 'text/plain', 'content-length': String(file.cutAt === undefined ? file.body.length : file.stated) });
       if (file.cutAt === undefined) {
@@ -151,13 +157,61 @@ test('Telegram as a component: a file is read through the host, and a cut or a s
       const shown = runs.map((run: unknown) => lfSync(dir, 'runs', 'show', String(isObject(run) ? Reflect.get(run, 'runId') : ''), '--json').out);
       const complete = shown.find((out) => out.includes(TEXT));
       assert.ok(complete !== undefined && complete.includes(`Read ${TEXT}`) && /"status":"completed"/.test(complete), shown.join('\n'));
-      // The host says by name what failed to store, on the tool's own output. (It does not fail the run: File.read answers null; reported.)
+      // The host says by name what failed to store, on the tool's own output.
       const said = serving.lines.join('\n');
       assert.match(said, /the file \\?"doc-cut\.txt\\?" was declared to be 4000 bytes, but 1000 arrived/, said);
       assert.match(said, /the file \\?"doc-short\.txt\\?" was declared to be 4000 bytes, but 100 arrived/, said);
 
       // The module reached the stand-in through the token's own path, and the token is in no text the run or the tool made.
       assert.ok(stand.asked.some((line) => line.includes(`/bot${TOKEN}/getFile`)), stand.asked.join('\n'));
+      for (const text of [...shown, ...serving.lines, lfSync(dir, 'runs').out]) {
+        assert.ok(!text.includes(TOKEN), `the bot token is in a text:\n${text}`);
+        assert.ok(!text.includes(encodeURIComponent(TOKEN)), `the encoded bot token is in a text:\n${text}`);
+        assert.ok(!text.includes(`bot${TOKEN.split(':')[0]}`), `the token's bot path is in a text:\n${text}`);
+      }
+    } finally {
+      await serving.stop();
+    }
+  } finally {
+    await stand.stop();
+  }
+});
+
+test('Telegram as a component: a file fetch answered 404 or 500 fails the run naming the file, and no token is in any text', { timeout: 10 * 60_000 }, async () => {
+  const stand = await telegramStandIn({
+    'doc-gone': { path: 'documents/gone.txt', stated: 10, body: Buffer.alloc(10), refusedWith: 404 },
+    'doc-broken': { path: 'documents/broken.txt', stated: 10, body: Buffer.alloc(10), refusedWith: 500 },
+  });
+  try {
+    execFileSync(process.execPath, [join(__dirname, '../../../../packages/module-kit/component/build.mjs')], { cwd: join(__dirname, '../../../../modules/telegram'), stdio: 'inherit' });
+    const dir = await connected(stand.url);
+    const checked = lfSync(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    const serving = await served(dir);
+    try {
+      const url = (await serving.waitFor(/^telegram tg: /)).replace(/^telegram tg: /, '');
+      const finished = () => serving.lines.filter((line) => /^run \S+ read:read (completed|failed)/.test(line));
+      let id = 0;
+      for (const fileId of ['doc-gone', 'doc-broken']) {
+        id += 1;
+        const delivered = await deliver(url, withFile(id, fileId, `${fileId}.txt`));
+        assert.equal(delivered.status, 202, delivered.text);
+        await until(() => finished().length === id, serving.lines);
+      }
+
+      const listed: unknown = JSON.parse(lfSync(dir, 'runs', '--json').out);
+      const runs = isObject(listed) ? Reflect.get(listed, 'runs') : undefined;
+      assert.ok(Array.isArray(runs) && runs.length === 2, JSON.stringify(listed));
+      const shown = runs.map((run: unknown) => lfSync(dir, 'runs', 'show', String(isObject(run) ? Reflect.get(run, 'runId') : ''), '--json').out);
+      for (const out of shown) assert.ok(/"status":"failed"/.test(out), `a run did not fail:\n${out}`);
+      assert.equal(finished().filter((line) => / failed/.test(line)).length, 2, serving.lines.join('\n'));
+      const record = shown.join('\n');
+      assert.match(record, /doc-gone\.txt/, record);
+      assert.match(record, /doc-broken\.txt/, record);
+      // The 500 is sent again before it gives up: the stand-in saw the file asked for more than once.
+      assert.ok(stand.asked.filter((line) => line.includes('documents/broken.txt')).length > 1, stand.asked.join('\n'));
+
       for (const text of [...shown, ...serving.lines, lfSync(dir, 'runs').out]) {
         assert.ok(!text.includes(TOKEN), `the bot token is in a text:\n${text}`);
         assert.ok(!text.includes(encodeURIComponent(TOKEN)), `the encoded bot token is in a text:\n${text}`);
