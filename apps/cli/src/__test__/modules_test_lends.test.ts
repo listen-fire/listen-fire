@@ -96,6 +96,16 @@ test('a module that keeps state is lent it under modules test, with what lf.kit.
   assert.deepEqual(readdirSync(scratch), []);
 });
 
+test('state written in one call is read in a later call of the program, and is absent from the next program', { timeout: 5 * 60_000 }, async () => {
+  const dir = stateKeeperWith('state-written', { seeded: 'from lf.kit.state' });
+  const { code, out } = await tested(dir);
+  assert.equal(code, 0, out);
+  // The program that expects nothing must run after the one that writes, or it would pass for no reason.
+  const report: { passes: { pass: string; programs: { program: string; ok: boolean | null }[] }[] } = JSON.parse(readFileSync(join(dir, 'kit-report.json'), 'utf8'));
+  const clean = report.passes.find((pass) => pass.pass === 'clean');
+  assert.deepEqual(clean?.programs.map((p) => [p.program, p.ok]), [['remember', true], ['remembers_nothing', true]]);
+});
+
 test('the same module with nothing seeded reads nothing, so the test above proves the seed arrived', { timeout: 5 * 60_000 }, async () => {
   const { code, out } = await tested(stateKeeperWith('state-unseeded', {}));
   assert.notEqual(code, 0, out);

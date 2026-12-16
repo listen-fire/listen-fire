@@ -1,0 +1,8 @@
+import { `@lf/state-keeper` as keeper } from plugins
+
+function remembers_nothing(run: <manual-[:Invocations]->>) {
+  kept = keeper.recall("once")
+  if (kept != "absent") { fail("a program found ${kept}: what an earlier program kept") }
+}
+
+listen to manual-[:Invocations]-> fire remembers_nothing
