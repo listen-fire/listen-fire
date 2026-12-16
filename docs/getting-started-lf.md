@@ -272,6 +272,17 @@ For Attio, Affinity and Airtable, `listen-fire serve` registers a webhook at the
 
 Other senders post to a URL you give them: Stripe, a form service or your own app, through `@lf/webhook`. `listen-fire serve` prints each connection's URL as it starts: `<publicUrl>/hooks/<folder>/<credential>`, where `<folder>` is the module's folder in `externals/`. Each delivery's signature is checked, and so is its body, against the record type your listen states (`listen to stripe-[:Requests]-><Payment>`). A delivery that doesn't fit gets a 400 naming the fields, and runs nothing. A delivery's runs go on when the sender hangs up. At most 64 deliveries from this door run at once, and one more is queued and run by the server's queue.
 
+### Stopping `serve`
+
+SIGTERM or Ctrl-C starts a stop. A stop has one time budget, 25 seconds by default, so it ends before the 30 seconds many hosts give a process before they kill it.
+
+- A new delivery is answered 503 once the stop has begun, so its sender delivers it again.
+- The runs that `/hooks` deliveries started are waited for, up to 20 seconds of the budget. Then `serve` prints one line for each run still running, `run <id> was cut off by the stop: it had not ended 20s after listen-fire was asked to stop`.
+- A second SIGTERM or Ctrl-C ends that wait at once. The lines for the runs still running are printed, and `serve` goes on to stop.
+- Releases to a limiter module are then waited for, for what is left of the budget and at least 3 seconds. After that the externals `serve` started are stopped.
+
+`LF_SERVE_STOP_WAIT_MS` sets the budget, in whole milliseconds. The wait for runs gets the budget less a reserve for the steps after it. The reserve is a fifth of the budget, and at most 5 seconds. A value that is not a whole number of milliseconds, a negative one included, stops `serve` before it starts, and says so. Zero waits for no runs.
+
 ### Runs that start more runs
 
 A run's writes can start more runs. A program that syncs two systems hears its own write come back, and two programs can feed each other.

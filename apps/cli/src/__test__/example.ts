@@ -46,6 +46,9 @@ export interface Served {
   /** Resolves with the first output line matching, or rejects after `ms`. */
   waitFor(pattern: RegExp, ms?: number): Promise<string>;
   stop(): Promise<void>;
+  /** Sends `signal` and returns; `exited` ends when the process has. */
+  signal(signal: 'SIGTERM' | 'SIGINT'): void;
+  exited: Promise<void>;
   /** Killed outright, as a crash leaves it: nothing it does on stopping runs. */
   kill(): Promise<void>;
 }
@@ -94,6 +97,10 @@ export async function served(dir: string, args: string[] = [], env: Record<strin
     port,
     lines,
     waitFor,
+    signal: (signal) => {
+      server.kill(signal);
+    },
+    exited,
     stop: async () => {
       server.kill('SIGTERM');
       await exited;

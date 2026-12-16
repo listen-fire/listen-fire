@@ -686,9 +686,33 @@ fn unsent_line(limiter: &str, count: usize, waited: Duration) -> String {
 /// Awaited on the runtime that sends them, so it drives them meanwhile. The client's own limit ends
 /// each release first, so the bound is a backstop.
 pub async fn releases_sent() {
-    let Some(bound) = SENDING.bound() else { return };
+    let Some(bound) = SENDING.bound().map(exit_bound_now) else { return };
     for line in SENDING.wait(bound).await {
         eprintln!("{line}");
+    }
+}
+
+/// The least the waits at exit may be given, whatever a deadline leaves: a release that is sent and
+/// answered takes a moment.
+const LEAST_EXIT_WAIT: Duration = Duration::from_secs(3);
+
+static EXIT_DEADLINE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// A process with a time to be gone by (`listen-fire serve`'s stop, which fits the 30 s a host gives
+/// before it kills the process) says so: the waits at exit then end at `deadline`, but never give less
+/// than `LEAST_EXIT_WAIT`. Without it they wait their limiters' own limits, which can pass 30 s.
+pub fn end_exit_waits_by(deadline: std::time::Instant) {
+    let _ = EXIT_DEADLINE.set(deadline);
+}
+
+fn exit_bound_now(bound: Duration) -> Duration {
+    exit_bound(bound, EXIT_DEADLINE.get().copied(), std::time::Instant::now())
+}
+
+fn exit_bound(bound: Duration, deadline: Option<std::time::Instant>, now: std::time::Instant) -> Duration {
+    match deadline {
+        None => bound,
+        Some(deadline) => bound.min(deadline.saturating_duration_since(now).max(LEAST_EXIT_WAIT)),
     }
 }
 
@@ -708,7 +732,7 @@ pub fn on_the_way_out_blocking() {
 /// `releases_sent` for a thread that is not the runtime's, which goes on sending meanwhile: never
 /// call it on the runtime's own thread, whose tasks would then stand still for the whole bound.
 pub fn releases_sent_blocking() {
-    let Some(bound) = SENDING.bound() else { return };
+    let Some(bound) = SENDING.bound().map(exit_bound_now) else { return };
     for line in SENDING.wait_blocking(bound) {
         eprintln!("{line}");
     }
@@ -1654,6 +1678,19 @@ mod tests {
             unsent_line("the limiter module acme_limits", 2, Duration::from_secs(30)),
             "listen-fire: 2 releases to the limiter module acme_limits not answered within 30s, so not sent before listen-fire exits; the place each holds lapses at its holdMs"
         );
+    }
+
+    /// The waits at exit end at the deadline a stop gives them, never under three seconds, and never
+    /// past the limiters' own limit.
+    #[test]
+    fn the_waits_at_exit_are_given_what_the_deadline_leaves_and_at_least_three_seconds() {
+        let now = std::time::Instant::now();
+        let secs = Duration::from_secs;
+        assert_eq!(exit_bound(secs(35), None, now), secs(35), "no deadline: the limiters' limit");
+        assert_eq!(exit_bound(secs(35), Some(now + secs(5)), now), secs(5));
+        assert_eq!(exit_bound(secs(35), Some(now + secs(1)), now), secs(3), "never under three seconds");
+        assert_eq!(exit_bound(secs(35), Some(now), now), secs(3), "a deadline reached");
+        assert_eq!(exit_bound(secs(4), Some(now + secs(20)), now), secs(4), "never past the limiters' limit");
     }
 
     fn on_its_way(table: &Arc<Table>, limiter: &str) -> OnItsWay {

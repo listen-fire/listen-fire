@@ -289,7 +289,7 @@ test('a stop waits for the webhook runs in flight, and each of their writes is m
   }
 });
 
-// E21: a run longer than the stop's wait (one second here) is cut off: the server exits at the wait's end
+// E21: a run longer than the stop's wait (a second of budget here, of which the runs get 0.8 s) is cut off: the server exits at the wait's end
 // and names the run.
 test('a stop exits at its wait with one line for each webhook run still in flight', async () => {
   const { dir, env } = await keeperProject('');
@@ -300,13 +300,47 @@ test('a stop exits at its wait with one line for each webhook run still in fligh
     assert.ok(run !== undefined, 'the run started');
     const stoppedAfter = await stoppedWithItsExternal(serving, dir);
     console.log(`serve exited ${stoppedAfter} ms after SIGTERM; the sender: ${await sender}`);
-    assert.ok(stoppedAfter >= 1_000 && stoppedAfter < 6_000, `exited ${stoppedAfter} ms after the stop`);
+    assert.ok(stoppedAfter >= 800 && stoppedAfter < 6_000, `exited ${stoppedAfter} ms after the stop`);
     assert.deepEqual(
       serving.lines.filter((line) => line.includes('cut off by the stop')),
-      [`run ${run} was cut off by the stop: it had not ended 1s after listen-fire was asked to stop`],
+      [`run ${run} was cut off by the stop: it had not ended 0.8s after listen-fire was asked to stop`],
     );
     assert.notEqual(await sender, '202');
   } finally {
+    await serving.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// E22: a second signal during the wait ends it at once: the run still running is named, and the external is
+// stopped. The wait would be 20 s (the default 25 s budget less 5 s), and the run needs 40 s.
+test('a second stop signal ends the wait for the webhook runs at once', async () => {
+  const { dir, env } = await keeperProject('');
+  const serving = await served(dir, [], env);
+  try {
+    const sender = deliverCompany(serving.port, 'c-1', 'slow:40000').then(String, (error: unknown) => `no answer (${String(error)})`);
+    const [run] = await runningRuns(dir, 1);
+    assert.ok(run !== undefined, 'the run started');
+    serving.signal('SIGTERM');
+    await pause(1_500);
+    assert.ok(!serving.lines.some((line) => line.includes('cut off by the stop')), 'the first signal waits');
+    const second = Date.now();
+    serving.signal('SIGINT');
+    const exited = await Promise.race([serving.exited.then(() => true), pause(10_000).then(() => false)]);
+    const secondToExit = Date.now() - second;
+    console.log(`serve exited ${secondToExit} ms after the second signal; the sender: ${await sender}`);
+    assert.ok(exited, `serve had not exited 10 s after the second signal:\n${serving.lines.join('\n')}`);
+    assert.ok(secondToExit < 5_000, `exited ${secondToExit} ms after the second signal`);
+    assert.equal(serving.lines.filter((line) => line.includes('cut off by the stop')).length, 1, serving.lines.join('\n'));
+    assert.match(serving.lines.find((line) => line.includes('cut off by the stop')) ?? '', new RegExp(`^run ${run} was cut off by the stop: it had not ended 1\\.\\d?s?`));
+    const answered = await fetch(`http://127.0.0.1:${externalPort(dir)}/`, { signal: AbortSignal.timeout(2_000) }).then(
+      () => 'answered',
+      (error: unknown) => `no answer (${String(error instanceof Error ? (error.cause ?? error) : error)})`,
+    );
+    assert.match(answered, /ECONNREFUSED/, `the external after serve exited: ${answered}`);
+  } finally {
+    // Left to end by itself: a kill would leave the external it started running.
+    await Promise.race([serving.exited, pause(45_000)]);
     await serving.kill();
     rmSync(dir, { recursive: true, force: true });
   }

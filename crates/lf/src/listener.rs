@@ -108,16 +108,44 @@ pub fn doors_only(flag: bool, env: Option<&str>) -> Result<bool, String> {
 /// past it is queued, as under `--doors-only`, and this process's drain runs it.
 const HOOK_DELIVERIES_IN_FLIGHT: usize = 64;
 
-/// How long a stop waits for the `/hooks` deliveries whose runs are in flight, unless `LF_SERVE_STOP_WAIT_MS`
-/// says otherwise; then the process exits, naming each run still in flight.
-const HOOK_RUNS_STOP_WAIT: Duration = Duration::from_secs(25);
+/// How long the whole stop of `serve` may take, unless `LF_SERVE_STOP_WAIT_MS` says otherwise: the wait for
+/// the `/hooks` deliveries whose runs are in flight, the releases to the limiter, and stopping the externals.
+/// Under the 30 s many hosts give a process before they kill it, which would leave the externals running.
+const STOP_BUDGET: Duration = Duration::from_secs(25);
 
-/// `LF_SERVE_STOP_WAIT_MS`, else `HOOK_RUNS_STOP_WAIT`.
-fn stop_wait(raw: Option<&str>) -> Result<Duration, String> {
-    match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
-        None => Ok(HOOK_RUNS_STOP_WAIT),
-        Some(raw) => raw.parse::<u64>().map(Duration::from_millis).map_err(|_| format!("LF_SERVE_STOP_WAIT_MS is \"{raw}\": it must be a whole number of milliseconds")),
+/// The most of the budget kept for what follows the wait for runs: the limiter's step.
+const STOP_RESERVED: Duration = Duration::from_secs(5);
+
+/// How one stop spends its budget.
+#[derive(Debug, PartialEq)]
+struct StopBudget {
+    whole: Duration,
+    /// The part the wait for runs may take: the whole less a fifth of it, at most `STOP_RESERVED` (20 s of 25 s).
+    runs: Duration,
+}
+
+impl StopBudget {
+    fn of(whole: Duration) -> StopBudget {
+        StopBudget { whole, runs: whole - STOP_RESERVED.min(whole / 5) }
     }
+}
+
+/// `LF_SERVE_STOP_WAIT_MS`: unset or blank gives `STOP_BUDGET`; zero means no wait; anything that is not a
+/// whole number of milliseconds (a negative one included) stops `serve` before it starts.
+fn stop_budget(raw: Option<&str>) -> Result<StopBudget, String> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()) {
+        None => Ok(StopBudget::of(STOP_BUDGET)),
+        Some(raw) => raw
+            .parse::<u64>()
+            .map(|ms| StopBudget::of(Duration::from_millis(ms)))
+            .map_err(|_| format!("LF_SERVE_STOP_WAIT_MS is \"{raw}\": it must be a whole number of milliseconds, such as 25000")),
+    }
+}
+
+/// A span of seconds as a line says it: to a tenth, without a trailing zero (`1`, `0.8`).
+fn seconds(span: Duration) -> String {
+    let tenths = (span.as_secs_f64() * 10.0).round() / 10.0;
+    format!("{tenths}")
 }
 
 /// What every request the listener answers shares.
@@ -186,7 +214,7 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     let env: Vec<(String, String)> = std::env::vars().collect();
     crate::movements_slot::require_watch(&project, &env, "listen-fire serve")?;
     let role = if doors_only { Role::Doors } else { Role::Serve };
-    let stop_wait = stop_wait(std::env::var("LF_SERVE_STOP_WAIT_MS").ok().as_deref())?;
+    let budget = stop_budget(std::env::var("LF_SERVE_STOP_WAIT_MS").ok().as_deref())?;
     // Accepting before the session opens: opening it calls modules (each
     // connection's describe), and a module that declares `hostLimits` asks
     // the limits door, on this listener, before its provider request. The
@@ -229,7 +257,7 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     // the workers resolve (a drain follows them as it drains).
     let drain = if doors_only { tokio::task::spawn_local(follow_heads_forever(session.clone())) } else { tokio::task::spawn_local(drain_forever(session.clone(), poke.clone())) };
     let renewing = tokio::task::spawn_local(renew_forever(session.clone()));
-    let stop = stopped();
+    let mut stops = stops();
     println!("listen-fire serving on http://127.0.0.1:{port}/hooks/<external>/<install>");
     for line in hook_urls(&session, &format!("http://127.0.0.1:{port}")) {
         println!("{line}");
@@ -238,15 +266,20 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
         println!("doors only: nothing drains in this process; workers (`listen-fire drain`) run what the doors queue");
     }
 
-    stop.await;
+    stops.asked().await;
+    let began = tokio::time::Instant::now();
+    // The limiter's step at the process's exit (main) is given what this budget has left.
+    crate::limiter::end_exit_waits_by(began.into_std() + budget.whole);
     // The listener stays open while the runs in flight end: a module they call may ask its doors.
     listening.stopping.set(true);
     for task in [watching, drain] {
         task.abort();
         let _ = task.await;
     }
-    for run in cut_off(&listening, stop_wait).await {
-        println!("run {run} was cut off by the stop: it had not ended {}s after listen-fire was asked to stop", stop_wait.as_secs_f64());
+    // A second signal ends the wait: whoever sends it wants the process gone now.
+    let (cut, waited) = cut_off(&listening, CutOff { wait: budget.runs, began, again: stops.asked() }).await;
+    for run in cut {
+        println!("run {run} was cut off by the stop: it had not ended {}s after listen-fire was asked to stop", seconds(waited));
     }
     for task in [doors, renewing] {
         task.abort();
@@ -260,15 +293,27 @@ pub async fn run(project: Project, serving: Serving<'_>) -> Result<i32, String> 
     Ok(0)
 }
 
-/// Waits until no `/hooks` delivery's runs are in flight, or `wait` has passed: the runs still running
-/// then, by id.
-async fn cut_off(listening: &Listening, wait: Duration) -> Vec<String> {
+/// How long the wait for runs lasts: `wait` from `began`, or until `again` (a second stop signal) ends.
+struct CutOff<Again> {
+    wait: Duration,
+    began: tokio::time::Instant,
+    again: Again,
+}
+
+/// Waits until no `/hooks` delivery's runs are in flight, or the wait ends: the runs still running then, by
+/// id, and how long the stop had waited.
+async fn cut_off(listening: &Listening, CutOff { wait, began, again }: CutOff<impl std::future::Future<Output = ()>>) -> (Vec<String>, Duration) {
     let places = u32::try_from(HOOK_DELIVERIES_IN_FLIGHT).unwrap_or(u32::MAX);
-    if let Ok(Ok(_all)) = tokio::time::timeout(wait, listening.hook_places.acquire_many(places)).await {
-        return Vec::new();
+    let all_ended = async { matches!(tokio::time::timeout(wait, listening.hook_places.acquire_many(places)).await, Ok(Ok(_))) };
+    let ended = tokio::select! {
+        ended = all_ended => ended,
+        () = again => false,
+    };
+    if ended {
+        return (Vec::new(), began.elapsed());
     }
     let running = |run: &String| listening.session.store.run(run).ok().flatten().is_some_and(|row| row.status == "running");
-    listening.hooks_in_flight.minted().into_iter().filter(running).collect()
+    (listening.hooks_in_flight.minted().into_iter().filter(running).collect(), began.elapsed().min(wait))
 }
 
 /// Each connection whose sender posts to this listener, with the URL it
@@ -350,31 +395,55 @@ fn hook_url(base: &str, external: &str, credential: &str) -> Option<String> {
     Some(url.to_string())
 }
 
-/// What `listen-fire serve` waits on. SIGTERM's handler is in place from this
-/// call, not from the first await: one sent the moment the serving line is
-/// printed stops the process in order, not by the signal's default action.
+/// What `listen-fire serve` waits on: each SIGINT or SIGTERM, in turn. The handlers are in place from
+/// `stops()`, not from the first await: a signal sent the moment the serving line is printed stops the
+/// process in order, not by the signal's default action, and a second one is kept for the next `asked`.
 #[cfg(unix)]
-fn stopped() -> impl std::future::Future<Output = ()> {
+struct Stops {
+    interrupt: Option<tokio::signal::unix::Signal>,
+    terminate: Option<tokio::signal::unix::Signal>,
+}
+
+#[cfg(unix)]
+fn stops() -> Stops {
     use tokio::signal::unix::{SignalKind, signal};
-    let term = signal(SignalKind::terminate());
-    async move {
-        match term {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
+    Stops { interrupt: signal(SignalKind::interrupt()).ok(), terminate: signal(SignalKind::terminate()).ok() }
+}
+
+#[cfg(unix)]
+impl Stops {
+    async fn asked(&mut self) {
+        let Stops { interrupt, terminate } = self;
+        let interrupted = async {
+            match interrupt {
+                Some(interrupt) => interrupt.recv().await,
+                None => tokio::signal::ctrl_c().await.ok(),
             }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
+        };
+        let terminated = async {
+            match terminate {
+                Some(terminate) => terminate.recv().await,
+                None => std::future::pending().await,
             }
+        };
+        tokio::select! {
+            _ = interrupted => {}
+            _ = terminated => {}
         }
     }
 }
 
 #[cfg(not(unix))]
-fn stopped() -> impl std::future::Future<Output = ()> {
-    async {
+struct Stops;
+
+#[cfg(not(unix))]
+fn stops() -> Stops {
+    Stops
+}
+
+#[cfg(not(unix))]
+impl Stops {
+    async fn asked(&mut self) {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
@@ -531,7 +600,7 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
 
     // A sender answered this delivers again, to this process restarted or to another.
     if listening.stopping.get() {
-        return Ok(Response::json(503, &Js::Obj(obj! { "error" => Js::str("stopping"), "message" => Js::str("listen-fire serve is stopping: deliver again") })));
+        return Ok(stopping_answer());
     }
     let notify = || poke.notify_one();
     let doors = LfDoors::of_session(session, EventSink::Queue, &notify);
@@ -552,6 +621,10 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
         true => None,
         false => listening.hook_places.clone().try_acquire_owned().ok(),
     };
+    // The stop may have begun while the doors answered above: a run taken now could outlast the wait for runs.
+    if listening.stopping.get() {
+        return Ok(stopping_answer());
+    }
     let taking = match place {
         Some(place) => {
             let (fired, in_flight) = listening.hooks_in_flight.enter();
@@ -587,6 +660,11 @@ async fn route(listening: &Listening, request: Request) -> Result<Response, Stri
         }
     });
     running.await.map_err(|e| format!("the delivery's runs stopped: {e}"))
+}
+
+/// What a sender is told once the stop has begun: it delivers again, to this process restarted or to another.
+fn stopping_answer() -> Response {
+    Response::json(503, &Js::Obj(obj! { "error" => Js::str("stopping"), "message" => Js::str("listen-fire serve is stopping: deliver again") }))
 }
 
 /// How a `/hooks` delivery is taken: its runs run in this process, in one of the places; or, past them, it
@@ -859,6 +937,55 @@ mod tests {
     fn a_connections_hook_url_encodes_its_credential() {
         assert_eq!(hook_url("http://127.0.0.1:8977", "webhook", "Stripe Hook").as_deref(), Some("http://127.0.0.1:8977/hooks/webhook/Stripe%20Hook"));
         assert_eq!(hook_url("https://lf.example/base/", "webhook", "StripeHook").as_deref(), Some("https://lf.example/base/hooks/webhook/StripeHook"));
+    }
+
+    #[test]
+    fn the_stop_budget_keeps_a_fifth_of_it_at_most_five_seconds_for_what_follows_the_wait_for_runs() {
+        let secs = Duration::from_secs;
+        assert_eq!(stop_budget(None), Ok(StopBudget { whole: secs(25), runs: secs(20) }), "unset: 25 s, 20 s of it for the runs");
+        assert_eq!(StopBudget::of(secs(100)).runs, secs(95));
+        assert_eq!(StopBudget::of(secs(1)).runs, Duration::from_millis(800));
+        assert_eq!(StopBudget::of(Duration::ZERO).runs, Duration::ZERO);
+    }
+
+    #[test]
+    fn the_stop_limits_setting_is_a_whole_number_of_milliseconds() {
+        let whole = |raw| stop_budget(Some(raw)).map(|budget| budget.whole);
+        assert_eq!(whole("1500"), Ok(Duration::from_millis(1500)));
+        assert_eq!(whole(" 2000 "), Ok(Duration::from_secs(2)), "spaces around it are ignored");
+        assert_eq!(whole("0"), Ok(Duration::ZERO), "zero: no wait for runs");
+        assert_eq!(stop_budget(Some("")), stop_budget(None), "blank is unset");
+        for bad in ["abc", "-5", "1.5", "25s"] {
+            assert_eq!(whole(bad), Err(format!("LF_SERVE_STOP_WAIT_MS is \"{bad}\": it must be a whole number of milliseconds, such as 25000")));
+        }
+    }
+
+    #[test]
+    fn a_span_of_seconds_is_said_to_a_tenth_without_a_trailing_zero() {
+        let ms = Duration::from_millis;
+        assert_eq!([seconds(ms(1000)), seconds(ms(800)), seconds(ms(412)), seconds(ms(20_000))], ["1", "0.8", "0.4", "20"]);
+    }
+
+
+    /// Both checks answer 503. The second (after the place is taken) cannot be reached by a stop that begins
+    /// mid request today: nothing on a `/hooks` path awaits between the first check and the place.
+    #[test]
+    fn a_hooks_delivery_after_the_stop_began_is_answered_503_and_runs_nothing_and_holds_no_place() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET, in_local, signed};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        in_local(async {
+            let session = Rc::new(project.session().await);
+            let listening = Rc::new(Listening { session: session.clone(), poke: Rc::new(Notify::new()), doors_only: false, hook_places: std::sync::Arc::new(tokio::sync::Semaphore::new(1)), hooks_in_flight: Rc::default(), stopping: Default::default() });
+            let body = br#"{"notes":[{"id":"n-1","Title":"hello"}]}"#.to_vec();
+            let headers = signed(&body, "d-1");
+            let request = Request { method: "POST".into(), path: "/hooks/inbox".into(), query: String::new(), headers, body, too_large: false };
+            listening.stopping.set(true);
+            let answer = route(&listening, request).await.unwrap();
+            eprintln!("answered {} {}", answer.status, String::from_utf8_lossy(&answer.body));
+            assert_eq!(answer.status, 503);
+            assert!(session.store.runs(10).unwrap().is_empty(), "nothing ran");
+            assert_eq!(listening.hook_places.available_permits(), 1, "the place was given back");
+        });
     }
 
     #[test]
