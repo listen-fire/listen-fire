@@ -154,7 +154,7 @@ async function setUp(vendor: string): Promise<{ dir: string; env: Record<string,
 function runs(project: { dir: string; env: Record<string, string> }, text: string): Promise<{ code: number; out: string; ms: number; peakKb: number }> {
   writeFileSync(
     join(project.dir, 'movements', 'keep.mvt'),
-    `import { \`@lf/files-keeper\` as keeper } from adapters
+    `import { \`@lf/files_keeper\` as keeper } from adapters
 import { k1 } from credentials
 
 far = connect keeper using k1
