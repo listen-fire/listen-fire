@@ -22,9 +22,16 @@ use crate::obj;
 const HANDLE_PREFIX: &str = "lf-files:";
 const EXPOSED: &str = "exposed";
 
+const TEAM_FOLDER: &str = "movement-files";
+
 /// `teamDocumentKeyPrefix`.
 fn team_prefix(tenant: &str) -> String {
-    format!("movement-files/{tenant}")
+    format!("{TEAM_FOLDER}/{tenant}")
+}
+
+/// The handle names a file this store made when a program put bytes in it: `movement-files/<tenant>/<id>/<name>`, the id one this store drew for that put. Two runs that put the same bytes give two such handles, so a handle of this kind says nothing of what a program did.
+pub fn made_by_a_put(object_uri: &str) -> bool {
+    key_of(object_uri).is_some_and(|key| matches!(key.split('/').collect::<Vec<_>>().as_slice(), [TEAM_FOLDER, _, id, _] if uuid::Uuid::parse_str(id).is_ok()))
 }
 
 pub struct Documents {
@@ -212,6 +219,16 @@ fn key_of(object_uri: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_handle_made_by_a_put_is_told_from_any_other() {
+        let key = stored_key("local", &uuid::Uuid::new_v4().to_string(), "a.txt").unwrap();
+        assert!(made_by_a_put(&format!("lf-files:{key}")));
+        assert!(!made_by_a_put("lf-files:movement-files/local/not-an-id/a.txt"));
+        assert!(!made_by_a_put("lf-files:movement-files/local/a.txt"));
+        assert!(!made_by_a_put("lf-files:elsewhere/local/00000000-0000-4000-8000-000000000000/a.txt"));
+        assert!(!made_by_a_put("/Deals/a.txt"));
+    }
 
     #[test]
     fn a_handle_never_names_a_way_out_of_the_folder() {

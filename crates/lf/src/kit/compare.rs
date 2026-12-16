@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use crate::json::Js;
+use crate::documents;
+use crate::file_ref::{self, Owner};
+use crate::json::{Js, Obj};
 use crate::segment::WriteRefused;
 
 pub struct RunResult {
@@ -65,7 +67,22 @@ pub fn first_difference(clean: &RunResult, other: &RunResult) -> Option<String> 
         .or_else(|| difference("writeRecords", Some(&Js::Arr(clean.write_records.clone())), Some(&Js::Arr(other.write_records.clone()))))
 }
 
+/// A file the host stored for the run itself, as what the run made of it: the handle holds an id drawn for each put, so only the name, the type and the size say what the program did. A file from anywhere else is not this, and is compared exactly.
+fn made_by_a_put(value: &Js) -> Option<Js> {
+    let descriptor = file_ref::descriptor_of(value)?;
+    match file_ref::owner_of(descriptor.get("source")) {
+        Some(Owner::Document { object_uri }) if documents::made_by_a_put(&object_uri) => {
+            let made: Obj = ["name", "contentType", "size"].into_iter().filter_map(|key| descriptor.get(key).map(|v| (key.to_string(), v.clone()))).collect();
+            Some(Js::Obj(made))
+        }
+        _ => None,
+    }
+}
+
 fn difference(path: &str, clean: Option<&Js>, other: Option<&Js>) -> Option<String> {
+    if let (Some(a), Some(b)) = (clean.and_then(made_by_a_put), other.and_then(made_by_a_put)) {
+        return difference(path, Some(&a), Some(&b));
+    }
     match (clean, other) {
         (Some(Js::Arr(a)), Some(Js::Arr(b))) => (0..a.len().max(b.len())).find_map(|i| difference(&format!("{path}[{i}]"), a.get(i), b.get(i))),
         (Some(Js::Obj(a)), Some(Js::Obj(b))) => a.keys().chain(b.keys().filter(|key| !a.contains_key(*key))).find_map(|key| difference(&member(path, key), a.get(key), b.get(key))),
@@ -136,5 +153,40 @@ pub(crate) mod tests {
         let clean = RunResult { write_records: vec![Js::parse(br#"{"recordId":"1000","action":"create"}"#).unwrap()], ..run_returning("null") };
         let other = RunResult { write_records: vec![Js::parse(br#"{"recordId":"1001","action":"create"}"#).unwrap()], ..run_returning("null") };
         assert_eq!(first_difference(&clean, &other).as_deref(), Some(r#"writeRecords[0].recordId: "1000" in the clean run, "1001" here"#));
+    }
+
+    fn stored(id: &str, name: &str, size: u32) -> String {
+        format!(r#"{{"__brand":"FileRef","name":"{name}","contentType":"text/plain","size":{size},"source":{{"store":"document","objectUri":"lf-files:movement-files/local/{id}/{name}"}}}}"#)
+    }
+
+    const ONE: &str = "6f1b2c3d-0000-4000-8000-000000000001";
+    const TWO: &str = "6f1b2c3d-0000-4000-8000-000000000002";
+
+    #[test]
+    fn two_files_the_host_stored_for_the_run_are_equal_when_their_name_type_and_size_are() {
+        let clean = RunResult { write_records: vec![Js::parse(format!(r#"{{"values":{{"File":{}}}}}"#, stored(ONE, "a.txt", 5)).as_bytes()).unwrap()], ..run_returning("null") };
+        let other = RunResult { write_records: vec![Js::parse(format!(r#"{{"values":{{"File":{}}}}}"#, stored(TWO, "a.txt", 5)).as_bytes()).unwrap()], ..run_returning("null") };
+        assert_eq!(first_difference(&clean, &other), None);
+        let wire = r#"{"values":{"File":{"__brand":"FileRef","name":"a.txt","contentType":"text/plain","size":5,"source":{"ownerAdapterType":"document-store","handle":"lf-files:movement-files/local/6f1b2c3d-0000-4000-8000-000000000002/a.txt"}}}}"#;
+        let on_the_wire = RunResult { write_records: vec![Js::parse(wire.as_bytes()).unwrap()], ..run_returning("null") };
+        assert_eq!(first_difference(&clean, &on_the_wire), None);
+    }
+
+    #[test]
+    fn a_stored_file_of_another_size_or_name_is_a_difference() {
+        let clean = run_returning(&stored(ONE, "a.txt", 5));
+        let bigger = run_returning(&stored(TWO, "a.txt", 6));
+        assert_eq!(first_difference(&clean, &bigger).as_deref(), Some("returned.size: 5 in the clean run, 6 here"));
+        let renamed = run_returning(&stored(TWO, "b.txt", 5));
+        assert_eq!(first_difference(&clean, &renamed).as_deref(), Some(r#"returned.name: "a.txt" in the clean run, "b.txt" here"#));
+    }
+
+    #[test]
+    fn a_file_from_anywhere_else_is_compared_exactly() {
+        let vendor = |handle: &str| format!(r#"{{"__brand":"FileRef","name":"a.txt","contentType":"text/plain","size":5,"source":{{"ownerAdapterType":"dropbox","handle":"{handle}"}}}}"#);
+        let difference = first_difference(&run_returning(&vendor("/Deals/a.txt")), &run_returning(&vendor("/Deals/b.txt")));
+        assert_eq!(difference.as_deref(), Some(r#"returned.source.handle: "/Deals/a.txt" in the clean run, "/Deals/b.txt" here"#));
+        let stored_and_vendor = first_difference(&run_returning(&stored(ONE, "a.txt", 5)), &run_returning(&vendor("/Deals/a.txt")));
+        assert!(stored_and_vendor.is_some());
     }
 }
