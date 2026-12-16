@@ -89,6 +89,8 @@ jobs:
         run: corepack pnpm --filter @listen-fire/pdf build:component
       - name: Jev's WebAssembly component
         run: corepack pnpm --filter @listen-fire/jev build:component
+      - name: Dropbox's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/dropbox build:component
       # The module test kit, run on its own fixture: the real command, no network.
       # The fixture's fake and the served module run from TypeScript sources (tsx),
       # so the workspace install above is all they need. The description's cache is
