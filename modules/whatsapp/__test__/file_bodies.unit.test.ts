@@ -15,6 +15,7 @@ import { POLICY_REFUSAL_CODE } from 'module-kit/retry_fetch';
 import { fileValue, ownedFileSource } from 'movement-engine/public/adapter';
 
 import { whatsappModule } from '../index';
+import { downloadMetaMedia } from '../media_download';
 import { whatsappNumbers } from '../client';
 import packageJson from '../package.json';
 import { isChunks, loadedWhatsapp, refusingStreams } from './loaded';
@@ -347,6 +348,60 @@ describe('an inbound document', () => {
     const outcome = await downloadedAndStored(moduleOver({ base: 'https://graph.facebook.com/v19.0', files: host.files, logged: logging(), fetchImpl }), host, 'MEDIA-1');
     expect(requests).toHaveLength(2);
     expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('answered 302, a redirect this module does not follow');
+  });
+
+  it.each([
+    ['http on the declared host', 'http://graph.facebook.com/lookaside/MEDIA-1'],
+    ['another port on the declared host', 'https://graph.facebook.com:8443/lookaside/MEDIA-1'],
+    ['user info before another host', 'https://graph.facebook.com@other.example/lookaside/MEDIA-1'],
+    ['user info on the declared host', 'https://user:pw@graph.facebook.com/lookaside/MEDIA-1'],
+    ['a host that only starts with the declared one', 'https://graph.facebook.com.other.example/lookaside/MEDIA-1'],
+    ['the declared host with a trailing dot', 'https://graph.facebook.com./lookaside/MEDIA-1'],
+  ])('is refused when its link is %s, with no request beyond the description and no token in any text', async (_name, link) => {
+    const requests: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      requests.push(String(input));
+      return new Response(JSON.stringify({ url: `${link}?sig=${SIGNATURE}`, file_size: 10 }));
+    };
+    const host = hostFiles();
+    const logged = logging();
+    const outcome = await downloadedAndStored(moduleOver({ base: 'https://graph.facebook.com/v19.0', files: host.files, logged, fetchImpl }), host, 'MEDIA-1');
+    expect(requests).toEqual(['https://graph.facebook.com/v19.0/MEDIA-1']);
+    expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('does not send the access token to');
+    expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
+  });
+
+  it('asks for its description without following a redirect, and refuses one by name with no second request', async () => {
+    const requests: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      requests.push({ url: String(input), redirect: init?.redirect });
+      return new Response(null, { status: 302, headers: { location: 'https://cdn.example/MEDIA-1' } });
+    };
+    const host = hostFiles();
+    const logged = logging();
+    const outcome = await downloadedAndStored(moduleOver({ base: 'https://graph.facebook.com/v19.0', files: host.files, logged, fetchImpl }), host, 'MEDIA-1');
+    expect(requests).toEqual([{ url: 'https://graph.facebook.com/v19.0/MEDIA-1', redirect: 'manual' }]);
+    expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('answered 302, a redirect this module does not follow');
+    expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
+  });
+
+  it('on a second allowed host gets the token over https, and only on the hosts it is given', async () => {
+    const seen: Array<{ url: string; authorization: string | null }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      seen.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
+      if (seen.length === 1) return new Response(JSON.stringify({ url: 'https://media.example/MEDIA-1', file_size: 3 }));
+      return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'image/png' } });
+    };
+    const config = { graphBaseUrl: 'https://graph.facebook.com/v19.0', accessToken: TOKEN, fetch: fetchImpl };
+    const answer = await downloadMetaMedia({ ...config, reaches: ['graph.facebook.com', 'media.example'] }, 'MEDIA-1');
+    expect(answer.size).toBe(3);
+    expect(seen.map((request) => [request.url, request.authorization])).toEqual([
+      ['https://graph.facebook.com/v19.0/MEDIA-1', `Bearer ${TOKEN}`],
+      ['https://media.example/MEDIA-1', `Bearer ${TOKEN}`],
+    ]);
+    seen.length = 0;
+    await expect(downloadMetaMedia({ ...config, reaches: ['graph.facebook.com'] }, 'MEDIA-1')).rejects.toThrow('media.example');
+    expect(seen).toHaveLength(1);
   });
 });
 

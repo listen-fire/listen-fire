@@ -51,9 +51,16 @@ function statedLength(response: Response): number | undefined {
 }
 
 /** The hosts the access token may go to: those `lf.reaches` names for Meta (Twilio's is a different vendor's), and the host of the Graph base URL in use, which is where the token goes first. */
-export function tokenHosts(graphBaseUrl: string): string[] {
+export function tokenHosts(graphBaseUrl: string, reaches: readonly string[] = packageJson.lf.reaches): string[] {
   const own = URL.canParse(graphBaseUrl) ? [new URL(graphBaseUrl).host] : [];
-  return [...packageJson.lf.reaches.filter((host) => host !== TWILIO_MEDIA_HOST), ...own];
+  return [...reaches.filter((host) => host !== TWILIO_MEDIA_HOST), ...own];
+}
+
+/** The token goes over https to an allowed host, or to the exact origin of the Graph base URL in use (a user's own base URL, a fake on loopback). A link with user info never gets it. */
+function receivesToken(link: URL, graphBaseUrl: string, hosts: readonly string[]): boolean {
+  if (link.username !== '' || link.password !== '') return false;
+  if (URL.canParse(graphBaseUrl) && link.origin === new URL(graphBaseUrl).origin) return true;
+  return link.protocol === 'https:' && hosts.includes(link.host);
 }
 
 /** A 401 is Meta refusing the access token; the text names the credential to reconnect. */
@@ -66,6 +73,8 @@ export interface MetaMediaConfig {
   accessToken: string;
   fetch: StreamingFetch;
   log?: ModuleLog;
+  /** The hosts the token may go to over https; `lf.reaches` unless a test names others. */
+  reaches?: readonly string[];
 }
 
 /**
@@ -83,10 +92,14 @@ export async function downloadMetaMedia(config: MetaMediaConfig, mediaId: string
 
   let described: Response;
   try {
-    described = await fetchImpl(`${graphBaseUrl}/${encodeURIComponent(mediaId)}`, { headers: auth });
+    described = await fetchImpl(`${graphBaseUrl}/${encodeURIComponent(mediaId)}`, { headers: auth, redirect: 'manual' });
   } catch (error: unknown) {
     if (isPolicyRefusal(error)) throw maskedError(error, mask);
     throw new Error(`whatsapp: ${named} could not be described — ${mask(error instanceof Error ? error.message : String(error))}`, { cause: maskedError(error, mask) });
+  }
+  if (described.status >= 300 && described.status < 400) {
+    await discarded(described.body);
+    throw new Error(`whatsapp: ${named} could not be described: the Graph API answered ${described.status}, a redirect this module does not follow (it would carry the access token)`);
   }
   if (described.status === 401) {
     await discarded(described.body);
@@ -101,9 +114,9 @@ export async function downloadMetaMedia(config: MetaMediaConfig, mediaId: string
   if (typeof linkText !== 'string' || linkText === '') throw new Error(`whatsapp: ${named} has no download URL.`);
   const link = URL.canParse(linkText) ? new URL(linkText) : undefined;
   if (link === undefined) throw new Error(`whatsapp: ${named} has a download URL that is not a web address.`);
-  const hosts = tokenHosts(graphBaseUrl);
-  if (!hosts.includes(link.host)) {
-    throw new Error(`whatsapp: ${named} is served from ${link.host}, which this module does not send the access token to (it sends it to ${hosts.join(', ')}), so nothing was requested from it.`);
+  const hosts = tokenHosts(graphBaseUrl, config.reaches);
+  if (!receivesToken(link, graphBaseUrl, hosts)) {
+    throw new Error(`whatsapp: ${named} is served from ${link.protocol}//${link.host}, which this module does not send the access token to (it sends it over https to ${hosts.join(', ')}), so nothing was requested from it.`);
   }
 
   const masks = maskerFor({ token: accessToken, links: [link] });
