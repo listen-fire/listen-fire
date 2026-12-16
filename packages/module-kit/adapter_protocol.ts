@@ -329,6 +329,7 @@ export async function answerAdapterRequest(
       try {
         const resolved = await call({ ref });
         if (!isFileSource(resolved)) throw new Error('resolveFileRef answered no stream');
+        if (Reflect.get(resolved, 'url') !== undefined) throw new Error('resolveFileRef answered both a source and a url: answer one of them');
         const contentType = resolved.contentType ?? ref.contentType;
         const stored = await storeFile({
           source: resolved.source,

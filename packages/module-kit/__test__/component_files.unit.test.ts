@@ -357,6 +357,25 @@ describe('resolveFileRef', () => {
     expect(fake.record.puts[0].chunks.map((chunk) => chunk.length)).toEqual([65_536, 34_464]);
   });
 
+  test('an answer carrying both a source and a url is refused by name', async () => {
+    const both = defineFilesModule({
+      kind: 'adapter',
+      name: '@lf/streamer',
+      manifest: { adapterType: 'streamer', displayName: 'Streamer', supportedTriggers: [], methods: ['resolveFileRef'] },
+      credentials: [],
+      create: () => ({
+        ...FAKE_ADAPTER,
+        async resolveFileRef() {
+          return { source: split(bytes(10)), url: 'https://example.test/a' };
+        },
+      }),
+    });
+    const fake = fakeHost();
+    const answer = JSON.parse(await componentScopedAdapter(both, { log: () => undefined, files: fake.imports }).handle(HANDLE, 'local', envelope));
+    expect(answer).toMatchObject({ ok: false, error: { message: 'resolveFileRef answered both a source and a url: answer one of them' } });
+    expect(fake.record.puts).toHaveLength(0);
+  });
+
   test('outside a run the host\'s refusal is passed on by its own text, and nothing is collected', async () => {
     const fake = fakeHost();
     fake.record.refusal = 'files are lent only to a call inside a run';
