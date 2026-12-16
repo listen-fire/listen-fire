@@ -1381,6 +1381,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
+    let module_name = external.package().unwrap_or(name);
     let loading = module_component::Loading {
         reaches: module_component::Reaches { declared: reaches, user, origins: Vec::new() },
         base_url_override: config.base_url_override.map(str::to_string),
@@ -1390,13 +1391,13 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         connecting: module_component::Connecting::Refused(module_component::LENDS_ONLY_TO_A_ROLE.to_owned()),
         models: module_component::AskingModels::Refused(module_component::MODELS_ONLY_TO_A_ROLE.to_owned()),
         memory_limit: module_component::MEMORY_LIMIT,
+        state_refusal: crate::capabilities::state_refusal(module_name, &capabilities),
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),
         None => ComponentModule::load(&path, loading),
     };
     let module = Rc::new(loaded.map_err(|error| format!("external \"{name}\": {error}"))?);
-    let module_name = external.package().unwrap_or(name);
     // The comparison `check` makes of the same lock, so a run loads only what `check` passes.
     crate::role_contract::compiled_agrees(crate::role_contract::Declaring { written: module_name, role: None, declared: &capabilities }, &module).map_err(|refusal| format!("external \"{name}\": {refusal}"))?;
     LOADED.with_borrow_mut(|loaded| loaded.insert(key, module.clone()));

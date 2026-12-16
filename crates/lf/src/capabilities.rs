@@ -56,6 +56,12 @@ pub fn declared(lf: Option<&Js>) -> Result<Vec<Capability>, String> {
     declared_names(names)
 }
 
+/// Why a module is lent no module state: its package does not declare it. Having the handle
+/// (a files component imports the scope for the handle's type) never decides this.
+pub fn state_refusal(module: &str, declared: &[Capability]) -> Option<String> {
+    (!declared.contains(&Capability::State)).then(|| format!("\"{module}\" does not declare state, so it is lent none"))
+}
+
 #[cfg(feature = "wasm")]
 pub struct Comparing<'a> {
     pub module: &'a str,
@@ -70,7 +76,7 @@ pub fn compare(comparing: Comparing<'_>) -> Result<(), String> {
     let imports: Vec<Capability> = Capability::LENT
         .into_iter()
         .filter(|capability| match capability {
-            Capability::State => imported.state && !imported.files,
+            Capability::State => imported.call_handle && !imported.files,
             Capability::Connect => imported.connect,
             Capability::Models => imported.models,
             Capability::Files => imported.files,
@@ -126,7 +132,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_declaration_that_differs_from_the_imports_names_the_module() {
-        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state, connect: false, models: false, files: false } });
+        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { call_handle: state, connect: false, models: false, files: false } });
         assert_eq!(
             compared(&[], true),
             Err("module \"@acme/keeper\" declares capabilities [] in its package, but its component imports [state]: rebuild it with the module kit, or correct lf.capabilities".to_string())
@@ -140,6 +146,13 @@ mod tests {
     }
 
     #[test]
+    fn only_a_declaration_of_state_lends_state() {
+        assert_eq!(state_refusal("@acme/filer", &[Capability::Files]), Some("\"@acme/filer\" does not declare state, so it is lent none".to_string()));
+        assert_eq!(state_refusal("@acme/filer", &[Capability::State, Capability::Files]), None);
+        assert_eq!(state_refusal("@acme/keeper", &[Capability::State]), None);
+    }
+
+    #[test]
     fn files_are_declared_by_name() {
         assert_eq!(declared(Some(&lf(r#"{"capabilities":["files"]}"#))), Ok(vec![Capability::Files]));
         assert_eq!(declared_names(["state", "files"]), Ok(vec![Capability::State, Capability::Files]));
@@ -148,7 +161,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn declared_files_are_compared_with_the_files_import() {
-        let compared = |declared: &[Capability], state, files| compare(Comparing { module: "@acme/filer", declared, imported: module_component::Capabilities { state, connect: false, models: false, files } });
+        let compared = |declared: &[Capability], state, files| compare(Comparing { module: "@acme/filer", declared, imported: module_component::Capabilities { call_handle: state, connect: false, models: false, files } });
         assert_eq!(
             compared(&[Capability::Files], false, false),
             Err("module \"@acme/filer\" declares capabilities [files] in its package, but its component imports []: rebuild it with the module kit, or correct lf.capabilities".to_string())
@@ -165,7 +178,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_declared_connection_is_compared_with_the_net_import() {
-        let compared = |declared: &[Capability], connect| compare(Comparing { module: "limiter=@lf/postgres", declared, imported: module_component::Capabilities { state: false, connect, models: false, files: false } });
+        let compared = |declared: &[Capability], connect| compare(Comparing { module: "limiter=@lf/postgres", declared, imported: module_component::Capabilities { call_handle: false, connect, models: false, files: false } });
         assert_eq!(compared(&[Capability::Connect], true), Ok(()));
         assert_eq!(
             compared(&[], true),

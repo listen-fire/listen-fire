@@ -61,7 +61,7 @@ async fn ask(module: &ComponentModule, params: &str) -> String {
 
 #[test]
 fn a_judge_that_asks_the_models_role_imports_it() {
-    assert_eq!(capabilities_of(&asker(), None).unwrap(), Capabilities { state: false, connect: false, models: true, files: false });
+    assert_eq!(capabilities_of(&asker(), None).unwrap(), Capabilities { call_handle: false, connect: false, models: true, files: false });
 }
 
 /// The host charges what the call cost itself, so the module reports none of it on its own answer.

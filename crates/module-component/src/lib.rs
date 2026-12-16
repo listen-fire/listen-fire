@@ -270,6 +270,11 @@ pub struct Loading {
     pub models: AskingModels,
     /// The most memory one instance may have (`MEMORY_LIMIT`).
     pub memory_limit: usize,
+    /// Why the module is lent no module state, when its package does not declare state: every call's
+    /// state lending is replaced by this refusal. The handle's existence (`Capabilities::call_handle`)
+    /// does not say the module declared state, so the host that read the package says it here.
+    /// None lends what the call's lending carries.
+    pub state_refusal: Option<String>,
 }
 
 impl Loading {
@@ -285,6 +290,7 @@ impl Loading {
             connecting: Connecting::Refused(LENDS_ONLY_TO_A_ROLE.to_owned()),
             models: AskingModels::Refused(MODELS_ONLY_TO_A_ROLE.to_owned()),
             memory_limit: MEMORY_LIMIT,
+            state_refusal: None,
         }
     }
 }
@@ -304,6 +310,7 @@ struct Loaded {
     connecting: Arc<Connecting>,
     models: Arc<AskingModels>,
     memory_limit: usize,
+    state_refusal: Option<String>,
     tables: Mutex<Tables>,
     /// Shared by every module made from the same compile (`lending`, `restarting`).
     instances: Arc<Instances>,
@@ -580,7 +587,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, state_refusal } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -629,6 +636,7 @@ impl ComponentModule {
             connecting: Arc::new(connecting),
             models: Arc::new(models),
             memory_limit,
+            state_refusal,
             tables: Mutex::default(),
             instances: Arc::default(),
             stopping: Arc::default(),
@@ -676,6 +684,7 @@ impl ComponentModule {
             connecting,
             models,
             memory_limit: loaded.memory_limit,
+            state_refusal: loaded.state_refusal.clone(),
             tables: Mutex::default(),
             instances: loaded.instances.clone(),
             stopping: Arc::default(),
@@ -713,6 +722,10 @@ impl ComponentModule {
             Contract::Role { .. } => return Err(self.loaded_for_another()),
         }
         let Calling { tenant, envelope, header, lending } = calling;
+        let lending = match &self.loaded.state_refusal {
+            Some(why) => Lending { state: StateAccess::Refused(why.clone()), run: lending.run },
+            None => lending,
+        };
         self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending }).await
     }
 
@@ -741,6 +754,12 @@ impl ComponentModule {
             Ok(answer) => answer.map(String::into_bytes),
             Err(_) => Err(ComponentError::Crashed("the instance stopped before it answered".to_owned())),
         }
+    }
+
+    /// Whether calls of this module are lent module state: its component has the handle for it and its
+    /// package declared state (`Loading::state_refusal`).
+    pub fn keeps_state(&self) -> bool {
+        self.loaded.capabilities.call_handle && self.loaded.state_refusal.is_none()
     }
 
     /// What the component takes from its host, read from its imports.
@@ -1101,7 +1120,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         .instantiate_async(&mut store, &loaded.component)
         .await
         .map_err(|e| ComponentError::load("instantiating", e))?;
-    let exported = match (&loaded.contract, loaded.capabilities.state) {
+    let exported = match (&loaded.contract, loaded.capabilities.call_handle) {
         (Contract::Adapter, true) => state::SCOPED_ADAPTER,
         (Contract::Adapter, false) => ADAPTER,
         (Contract::Role { export }, _) => export.as_str(),
@@ -1111,7 +1130,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         .and_then(|adapter| instance.get_export_index(&mut store, Some(&adapter), HANDLE))
         .ok_or_else(|| ComponentError::Load(format!("the component exports no {exported}#{HANDLE}")))?;
     let reading = |e| ComponentError::load(&format!("reading {exported}#{HANDLE}"), e);
-    let entry = match (&loaded.contract, loaded.capabilities.state) {
+    let entry = match (&loaded.contract, loaded.capabilities.call_handle) {
         (Contract::Adapter, true) => Entry::Scoped(instance.get_typed_func(&mut store, handle).map_err(reading)?),
         (Contract::Adapter, false) => Entry::Plain(instance.get_typed_func(&mut store, handle).map_err(reading)?),
         (Contract::Role { .. }, _) => Entry::Role(instance.get_typed_func(&mut store, handle).map_err(reading)?),

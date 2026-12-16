@@ -122,6 +122,7 @@ impl KeptModule {
             connecting,
             models: asking_models,
             memory_limit: module_component::MEMORY_LIMIT,
+            state_refusal: None,
         };
         let bytes = checked.bytes;
         let (jobs, queue) = mpsc::unbounded_channel();

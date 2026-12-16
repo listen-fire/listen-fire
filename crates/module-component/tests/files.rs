@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use module_component::{ComponentModule, Lending, Loading, Reaches};
+use std::sync::{Arc, Mutex};
+
+use module_component::{ComponentModule, Lending, Loading, Reaches, StateAccess, StateAt, StatePage, StatePlace, StateStore, Swap};
 
 /// Builds the two fixtures once per test binary, with module-kit's tools.
 fn built() -> &'static (PathBuf, PathBuf) {
@@ -76,5 +78,64 @@ fn put_and_read_answer_that_this_listen_fire_serves_no_files() {
             assert_eq!(ask(&module, "put").await, format!("err:{NOT_SERVED}"));
             assert_eq!(ask(&module, "read").await, format!("err:{NOT_SERVED}"));
         }
+    });
+}
+
+/// Holds what is written to it, so a test can say nothing was.
+#[derive(Default)]
+struct Held(Mutex<Vec<(String, String)>>);
+
+impl StateStore for Held {
+    fn get(&self, _: &StateAt, key: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().iter().find(|(held, _)| held == key).map(|(_, value)| value.clone()))
+    }
+    fn set(&self, _: &StateAt, key: &str, value: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push((key.to_owned(), value.to_owned()));
+        Ok(())
+    }
+    fn delete(&self, _: &StateAt, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn entries(&self, _: &StateAt, _: &str, _: Option<&str>) -> Result<StatePage, String> {
+        Ok(StatePage { entries: Vec::new(), next: None })
+    }
+    fn compare_and_set(&self, _: &StateAt, _: Swap<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+const NOT_DECLARED: &str = "\"@acme/filer\" does not declare state, so it is lent none";
+
+async fn ask_lent_state(module: &ComponentModule, store: &Arc<Held>, envelope: &str) -> String {
+    let place = StatePlace { store: store.clone(), at: StateAt { state_id: "s".to_owned(), module: "@acme/filer".to_owned() } };
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending: Lending { state: StateAccess::ReadWrite(place), run: None } };
+    String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
+}
+
+#[test]
+fn a_module_that_does_not_declare_state_is_lent_none_though_its_component_has_the_handle() {
+    let (filer, _) = built();
+    on_listen_fire_runtime(async {
+        let declared = module_component::capabilities_of(&std::fs::read(filer).unwrap(), None).unwrap();
+        assert!(declared.call_handle);
+        let store = Arc::new(Held::default());
+        let loading = Loading { state_refusal: Some(NOT_DECLARED.to_owned()), ..loading() };
+        let module = ComponentModule::load(filer, loading).unwrap();
+        assert_eq!(ask_lent_state(&module, &store, r#"{"op":"get","key":"k"}"#).await, format!("err:{NOT_DECLARED}"));
+        assert_eq!(ask_lent_state(&module, &store, r#"{"op":"set","key":"k","value":"1"}"#).await, format!("err:{NOT_DECLARED}"));
+        assert!(store.0.lock().unwrap().is_empty());
+        assert!(!module.keeps_state());
+    });
+}
+
+#[test]
+fn a_module_that_declares_state_and_files_is_lent_state() {
+    let (_, state_filer) = built();
+    on_listen_fire_runtime(async {
+        let store = Arc::new(Held::default());
+        let module = ComponentModule::load(state_filer, loading()).unwrap();
+        assert!(module.keeps_state());
+        assert_eq!(ask_lent_state(&module, &store, r#"{"op":"set","key":"k","value":"1"}"#).await, "ok:undefined");
+        assert_eq!(*store.0.lock().unwrap(), vec![("k".to_owned(), "1".to_owned())]);
     });
 }

@@ -59,8 +59,8 @@ async fn ask(module: &ComponentModule, method: &str, params: &str) -> Result<Str
 fn a_role_module_is_told_apart_by_what_it_exports_and_imports() {
     assert!(exports_of(&probe(), None).unwrap().contains(&LIMITER.to_string()));
     assert!(!exports_of(&hello(), None).unwrap().iter().any(|e| e.starts_with("lf:module/limiter")));
-    assert_eq!(capabilities_of(&probe(), None).unwrap(), Capabilities { state: false, connect: true, models: false, files: false });
-    assert_eq!(capabilities_of(&hello(), None).unwrap(), Capabilities { state: false, connect: false, models: false, files: false });
+    assert_eq!(capabilities_of(&probe(), None).unwrap(), Capabilities { call_handle: false, connect: true, models: false, files: false });
+    assert_eq!(capabilities_of(&hello(), None).unwrap(), Capabilities { call_handle: false, connect: false, models: false, files: false });
 }
 
 #[test]
@@ -496,7 +496,7 @@ fn models(reaches: Reaches) -> ComponentModule {
 #[test]
 fn a_typescript_module_fills_the_models_role() {
     assert!(exports_of(&models_echo(), None).unwrap().contains(&MODELS.to_string()));
-    assert_eq!(capabilities_of(&models_echo(), None).unwrap(), Capabilities { state: false, connect: false, models: false, files: false });
+    assert_eq!(capabilities_of(&models_echo(), None).unwrap(), Capabilities { call_handle: false, connect: false, models: false, files: false });
     on_listen_fires_runtime(async {
         let module = models(Reaches::default());
         let manifest = ask_slot(&module, "manifest", "{}").await.unwrap();

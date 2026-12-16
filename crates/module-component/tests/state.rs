@@ -151,10 +151,10 @@ const ENDED: &str = "this call has ended";
 fn a_component_that_keeps_state_says_so_and_one_that_does_not_does_not() {
     let (keeper_wasm, hello_wasm) = (keeper_wasm(), hello_wasm());
     on_listen_fire_runtime(async {
-        assert!(ComponentModule::load(&keeper_wasm, loading()).unwrap().capabilities().state);
-        assert!(!ComponentModule::load(&hello_wasm, loading()).unwrap().capabilities().state);
+        assert!(ComponentModule::load(&keeper_wasm, loading()).unwrap().capabilities().call_handle);
+        assert!(!ComponentModule::load(&hello_wasm, loading()).unwrap().capabilities().call_handle);
         let bytes = std::fs::read(&keeper_wasm).unwrap();
-        assert!(module_component::capabilities_of(&bytes, None).unwrap().state);
+        assert!(module_component::capabilities_of(&bytes, None).unwrap().call_handle);
     });
 }
 

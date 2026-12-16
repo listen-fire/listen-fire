@@ -326,7 +326,7 @@ mod tests {
 
         let exports = module_component::exports_of(&bytes, None).unwrap();
         assert_eq!(offered(&exports), Offered::Role { slot: Slot::Limiter, export: "lf:module/limiter@0.1.0".into() });
-        assert_eq!(module_component::capabilities_of(&bytes, None).unwrap(), module_component::Capabilities { state: false, connect: true, models: false, files: false });
+        assert_eq!(module_component::capabilities_of(&bytes, None).unwrap(), module_component::Capabilities { call_handle: false, connect: true, models: false, files: false });
         let written = module.written();
         assert_eq!(component_agrees(&bytes, Declaring { written: &written, role: module.role, declared: &module.capabilities }), Ok(()));
     }
