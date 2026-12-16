@@ -25,7 +25,7 @@ export function loadedWhatsapp(definition: typeof whatsappModule, host: Omit<Mod
   return { adapter: definition.create(ctx), manifest: moduleManifest(loadedModule(definition, ctx)) };
 }
 
-function isChunks(value: unknown): value is AsyncIterable<Uint8Array> {
+export function isChunks(value: unknown): value is AsyncIterable<Uint8Array> {
   return typeof value === 'object' && value !== null && typeof Reflect.get(value, Symbol.asyncIterator) === 'function';
 }
 

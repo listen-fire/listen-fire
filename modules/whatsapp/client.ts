@@ -7,9 +7,9 @@
 // legacy pipeline's replies) build on this client too (lf-platform's apps/api
 // services/whatsapp/metaApi.ts).
 
-import type { FileBytes, ModuleLog } from 'module-kit/define';
+import type { ModuleLog } from 'module-kit/define';
 import { multipartForm } from 'module-kit/multipart';
-import type { StreamingFetch } from 'module-kit/request_body';
+import type { RequestBodySource, StreamingFetch } from 'module-kit/request_body';
 import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
@@ -87,9 +87,9 @@ function sentIdOrThrow(answer: unknown, what: string): string {
   return id;
 }
 
-/** The file a media upload sends: its bytes as a source opened again for each attempt, and its exact length (the form declares it before the first byte). */
+/** The file a media upload sends: its bytes as a source, which a function opens again for each attempt (a source read once cannot be sent again, and the kit says so), and its exact length (the form declares it before the first byte). */
 export interface MediaUpload {
-  source: () => FileBytes;
+  source: RequestBodySource;
   length: number;
   filename: string;
   mimeType: string;
