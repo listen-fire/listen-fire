@@ -8,7 +8,7 @@
 //! - judge (`judge=@builtin/none`): declines every question, saying why.
 //! - files (`files=@builtin/local`): a fresh folder of its own.
 
-use crate::documents::{Documents, StoreError};
+use crate::documents::{Documents, StoreError, operator_line};
 use crate::json::Js;
 use crate::obj;
 use crate::slot_server::{Listen, Refusal};
@@ -34,6 +34,21 @@ pub async fn serve_judge(listen: Listen) -> Result<(), String> {
     .await
 }
 
+/// A store's own failure text names the host's folders, so the caller of the slot is told what failed and that
+/// the operator's log has the rest, and the full text goes to that log.
+fn without_the_path(doing: &str, full: &str) -> String {
+    eprintln!("{}", operator_line(&format!("the file store failed {doing}: {full}")));
+    format!("the file store failed {doing}; the operator's log has the detail")
+}
+
+fn delete_refusal(error: StoreError) -> Refusal {
+    match error {
+        StoreError::Refused(message) => Refusal::new("not_found", message),
+        StoreError::Missing(full) => Refusal::new("not_found", without_the_path("while deleting a file", &full)),
+        StoreError::TooLarge(full) | StoreError::Failed(full) => Refusal::failed(without_the_path("while deleting a file", &full)),
+    }
+}
+
 pub async fn serve_files(listen: Listen) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("lf-files-{}", uuid::Uuid::new_v4()));
     let documents = std::rc::Rc::new(Documents::new(&dir));
@@ -51,10 +66,7 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     documents.put(text("tenant")?, &bytes, text("name")?, text("contentType")?).map(Js::from).map_err(Refusal::failed)
                 }
                 "files.owns" => Ok(Js::Bool(documents.owns(text("objectUri")?, text("tenant")?))),
-                "files.delete" => documents.remove(text("tenant")?, text("objectUri")?).map(|()| Js::Null).map_err(|error| match error {
-                    StoreError::Refused(message) | StoreError::Missing(message) => Refusal::new("not_found", message),
-                    StoreError::TooLarge(message) | StoreError::Failed(message) => Refusal::failed(message),
-                }),
+                "files.delete" => documents.remove(text("tenant")?, text("objectUri")?).map(|()| Js::Null).map_err(delete_refusal),
                 "files.open" => {
                     // files.open names no tenant: the handle's own is the one the host already checked `owns` for.
                     let object_uri = text("objectUri")?;
@@ -62,7 +74,8 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     let tenant = crate::documents::tenant_of(object_uri).ok_or_else(|| missing(format!("no stored document {object_uri}")))?;
                     let answered = |error: StoreError| match error {
                         StoreError::TooLarge(message) => Refusal::new("file_too_large", message),
-                        StoreError::Refused(message) | StoreError::Missing(message) | StoreError::Failed(message) => missing(message),
+                        StoreError::Refused(message) => missing(message),
+                        StoreError::Missing(full) | StoreError::Failed(full) => missing(without_the_path("while opening a file", &full)),
                     };
                     let chunks = documents.open_stream(tenant, object_uri).map_err(answered)?;
                     let bytes = crate::documents::collect(chunks, object_uri, crate::documents::MODULE_FILE_BYTES).await.map_err(answered)?;
@@ -73,4 +86,28 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_delete_tells_the_caller_no_host_path() {
+        let dir = std::env::temp_dir().join(format!("lf-slot-delete-{}", uuid::Uuid::new_v4()));
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let documents = Documents::new(&dir.join("lf"));
+        let tenant = "local";
+        let folder = dir.join("lf/files/movement-files/local");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("linked")).unwrap();
+        let error = documents.remove(tenant, "lf-files:movement-files/local/linked/file.txt").map(|()| ()).expect_err("a link where a folder belongs is refused");
+        let refusal = delete_refusal(error);
+        assert!(!refusal.message.contains(dir.to_str().unwrap()), "{}", refusal.message);
+        assert!(!refusal.message.contains("lf/files"), "{}", refusal.message);
+        assert!(outside.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
