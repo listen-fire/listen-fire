@@ -1910,7 +1910,7 @@ class AttioAPIClient implements AttioConfigurer {
       });
     } catch (error) {
       if (isPolicyRefusal(error)) throw error;
-      throw new Error(`Attio file download failed: ${named} — ${this.withoutSecrets(error instanceof Error ? error.message : String(error), [])}`, { cause: error });
+      throw new Error(`Attio file download failed: ${named} — ${this.withoutSecrets(error instanceof Error ? error.message : String(error), [])}`);
     }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');

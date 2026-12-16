@@ -406,6 +406,21 @@ describe('no secret in any text', () => {
     expect(text).toContain('Attio file download failed');
   });
 
+  it('a first request that fails with the token in its text and in its cause', async () => {
+    const failing = new AttioAPIClient(
+      { accessToken: TOKEN, baseUrl: vendor.attio },
+      {
+        fetch: async () => {
+          throw new Error(`connection reset for Bearer ${TOKEN}`, { cause: new Error(`inner ${TOKEN} ${vendor.attio}/v2/files/f-1/download?X-Signature=${SIGNATURE}`) });
+        },
+        retry: noWaiting,
+      },
+    );
+    const text = await failureOf(() => failing.downloadFile({ fileId: 'f-1' }));
+    for (const secret of forbidden()) expect(text).not.toContain(secret);
+    expect(text).toContain('Attio file download failed');
+  });
+
   it('a request the host refuses, whose text holds the whole link', async () => {
     const refusing = new AttioAPIClient(
       { accessToken: TOKEN, baseUrl: vendor.attio },
