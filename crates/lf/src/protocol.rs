@@ -195,8 +195,9 @@ pub struct Call<'a> {
 pub enum RpcError {
     /// `fetch` itself failed: nothing answered.
     Unreachable(String),
-    /// The call reached a module run in this process, which ended without its answer: it ran out its
-    /// time, its copy was stopped, or it trapped. A write may have been applied.
+    /// The call reached a module, which ended it without its answer: a module run in this process ran out
+    /// its time, was stopped or trapped; a module served as its own process was sent the request and did
+    /// not answer within the time limit. A write may have been applied.
     Unanswered(String),
     /// `RemoteTransportError`: a non-2xx answer.
     Transport { status: u16, method: String },
@@ -274,19 +275,21 @@ pub struct Answered {
 pub async fn post_rpc_carrying(call: Call<'_>, carried: Carried) -> Answered {
     let mut beside = Beside::default();
     let (method, base_url, limit) = (call.method.to_string(), call.base_url.to_string(), crate::module_hosts::call_timeout());
-    // A call that outlasts the limit fails as an unreachable one does: the
-    // run's own retry and failure path takes it from there.
-    let answer = tokio::time::timeout(limit, post(call, carried, &mut beside))
-        .await
-        .unwrap_or_else(|_| Err(not_answered_within(&base_url, &method, limit)));
+    // A call that outlasts the limit fails as an unreachable one does, and the run's own retry and failure
+    // path takes it from there. Once its request was sent, the module may have acted on it: `Unanswered`.
+    let answer = match tokio::time::timeout(limit, post(call, carried, &mut beside)).await {
+        Ok(answer) => answer,
+        Err(_) => Err(not_answered_within(&base_url, &method, limit, beside.sent)),
+    };
     Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
 }
 
-fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration) -> RpcError {
-    RpcError::Unreachable(format!(
+fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration, sent: bool) -> RpcError {
+    let message = format!(
         "Remote adapter at {base_url} did not answer \"{method}\" within {} (lf.yaml's `callTimeout` allows longer)",
         crate::module_hosts::seconds(limit)
-    ))
+    );
+    if sent { RpcError::Unanswered(message) } else { RpcError::Unreachable(message) }
 }
 
 /// A module run in this process, as its errors and its log lines name it.
@@ -359,6 +362,8 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
 struct Beside {
     update: Option<Js>,
     retry_after_ms: Option<u64>,
+    /// The request reached the connection to the module: a call that goes unanswered after it may have been acted on.
+    sent: bool,
 }
 
 /// The request envelope's headers: the content type, the calling team, the
@@ -400,7 +405,8 @@ async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<J
     if let Some(label) = call.kit_label {
         headers.push((KIT_CALL_HEADER.to_string(), label.to_string()));
     }
-    let answer = crate::module_transport::post(call.base_url, &headers, body.to_string().into_bytes()).await.map_err(|e| unreachable(&e))?;
+    let posting = crate::module_transport::Posting { base_url: call.base_url, headers: &headers, body: body.to_string().into_bytes(), sent: &mut beside.sent };
+    let answer = crate::module_transport::post_noting_sent(posting).await.map_err(|e| unreachable(&e))?;
     if !(200..300).contains(&answer.status) {
         return Err(RpcError::Transport { status: answer.status, method: call.method.to_string() });
     }
@@ -447,6 +453,15 @@ fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A served module's call past its limit is `Unanswered` once its request was sent, and `Unreachable`
+    /// before: a write that never reached the module is not marked.
+    #[test]
+    fn a_served_modules_timeout_is_unanswered_only_when_its_request_was_sent() {
+        let limit = std::time::Duration::from_secs(1);
+        assert!(matches!(not_answered_within("http://127.0.0.1:1/", "createRecord", limit, true), RpcError::Unanswered(_)));
+        assert!(matches!(not_answered_within("http://127.0.0.1:1/", "createRecord", limit, false), RpcError::Unreachable(_)));
+    }
 
     /// The cost limit where a module's answer reports what it spent: a line past the most one may be,
     /// negative, unlabelled or not a number is dropped; the others are spent.

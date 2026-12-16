@@ -105,15 +105,28 @@ pub struct Answer {
 
 /// POST `body` to the module at `base_url` with `headers`.
 pub async fn post(base_url: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<Answer, String> {
-    send(hyper::Method::POST, base_url, headers, body).await
+    send(hyper::Method::POST, base_url, headers, body, &mut false).await
+}
+
+/// A POST whose caller learns whether the request was sent: `sent` is set once the connection is made and
+/// the request is handed to it, so a caller that gives up waiting knows if the module may have got it.
+pub struct Posting<'a> {
+    pub base_url: &'a str,
+    pub headers: &'a [(String, String)],
+    pub body: Vec<u8>,
+    pub sent: &'a mut bool,
+}
+
+pub async fn post_noting_sent(Posting { base_url, headers, body, sent }: Posting<'_>) -> Result<Answer, String> {
+    send(hyper::Method::POST, base_url, headers, body, sent).await
 }
 
 /// GET `url` with `headers`.
 pub async fn get(url: &str, headers: &[(String, String)]) -> Result<Answer, String> {
-    send(hyper::Method::GET, url, headers, Vec::new()).await
+    send(hyper::Method::GET, url, headers, Vec::new(), &mut false).await
 }
 
-async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<Answer, String> {
+async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)], body: Vec<u8>, sent: &mut bool) -> Result<Answer, String> {
     let address = Address::parse(base_url)?;
     let mut request = Request::builder().method(method).uri(address.path()).header("host", address.authority());
     for (name, value) in headers {
@@ -121,42 +134,42 @@ async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)
     }
     let request = request.body(Full::new(Bytes::from(body))).map_err(|e| e.to_string())?;
     match &address {
-        Address::Unix { socket, .. } => unix_exchange(socket, request).await,
+        Address::Unix { socket, .. } => unix_exchange(socket, request, sent).await,
         Address::Tcp { tls, host, port, .. } => {
             let stream = tokio::net::TcpStream::connect((host.as_str(), *port)).await.map_err(|e| e.to_string())?;
             if *tls {
-                tls_exchange(host, stream, request).await
+                tls_exchange(host, stream, request, sent).await
             } else {
-                exchange(stream, request).await
+                exchange(stream, request, sent).await
             }
         }
     }
 }
 
 #[cfg(feature = "tls")]
-async fn tls_exchange(host: &str, stream: tokio::net::TcpStream, request: Request<Full<Bytes>>) -> Result<Answer, String> {
+async fn tls_exchange(host: &str, stream: tokio::net::TcpStream, request: Request<Full<Bytes>>, sent: &mut bool) -> Result<Answer, String> {
     let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
     let stream = crate::http_out::tls_connector().connect(name, stream).await.map_err(|e| e.to_string())?;
-    exchange(stream, request).await
+    exchange(stream, request, sent).await
 }
 
 #[cfg(not(feature = "tls"))]
-async fn tls_exchange(host: &str, _stream: tokio::net::TcpStream, _request: Request<Full<Bytes>>) -> Result<Answer, String> {
+async fn tls_exchange(host: &str, _stream: tokio::net::TcpStream, _request: Request<Full<Bytes>>, _sent: &mut bool) -> Result<Answer, String> {
     Err(format!("https://{host}: this listen-fire was built without the `tls` feature, so it reaches no module over HTTPS (install the full listen-fire)"))
 }
 
 #[cfg(unix)]
-async fn unix_exchange(path: &Path, request: Request<Full<Bytes>>) -> Result<Answer, String> {
+async fn unix_exchange(path: &Path, request: Request<Full<Bytes>>, sent: &mut bool) -> Result<Answer, String> {
     let stream = tokio::net::UnixStream::connect(path).await.map_err(|e| format!("{}: {e}", path.display()))?;
-    exchange(stream, request).await
+    exchange(stream, request, sent).await
 }
 
 #[cfg(not(unix))]
-async fn unix_exchange(path: &Path, _request: Request<Full<Bytes>>) -> Result<Answer, String> {
+async fn unix_exchange(path: &Path, _request: Request<Full<Bytes>>, _sent: &mut bool) -> Result<Answer, String> {
     Err(format!("unix:{}: this system has no Unix sockets; reach the module over loopback TCP", path.display()))
 }
 
-async fn exchange<S>(stream: S, request: Request<Full<Bytes>>) -> Result<Answer, String>
+async fn exchange<S>(stream: S, request: Request<Full<Bytes>>, sent: &mut bool) -> Result<Answer, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -164,6 +177,7 @@ where
     tokio::spawn(async move {
         let _ = connection.await;
     });
+    *sent = true;
     let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
     let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
