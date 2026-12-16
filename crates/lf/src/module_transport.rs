@@ -102,6 +102,8 @@ pub struct Answer {
     pub status: u16,
     pub body: Bytes,
     pub content_type: Option<String>,
+    /// The `Retry-After` header as the vendor wrote it.
+    pub retry_after: Option<String>,
 }
 
 /// Why a read did not come to an answer.
@@ -111,6 +113,12 @@ pub enum Failure {
     OverTheBound { declared: Option<u64> },
     /// The whole read (connect, headers and body) did not end within the time it was given.
     TimedOut,
+    /// No answer came: the connection could not be made, or ended before the answer's head arrived.
+    Unreached(String),
+    /// The connection ended before the whole body arrived.
+    Cut { declared: Option<u64>, arrived: u64 },
+    /// What answered was not HTTP.
+    Garbled(String),
     Other(String),
 }
 
@@ -125,7 +133,8 @@ impl From<Failure> for String {
         match failure {
             Failure::OverTheBound { .. } => "the answer is longer than the read may take".to_string(),
             Failure::TimedOut => "the answer did not end in the time the read may take".to_string(),
-            Failure::Other(message) => message,
+            Failure::Unreached(message) | Failure::Garbled(message) | Failure::Other(message) => message,
+            Failure::Cut { .. } => "the connection ended before the whole answer arrived".to_string(),
         }
     }
 }
@@ -164,6 +173,67 @@ pub async fn get_bounded(url: &str, headers: &[(String, String)], limits: Limits
     tokio::time::timeout(limits.within, read).await.unwrap_or(Err(Failure::TimedOut))
 }
 
+/// How a host's read of a vendor's link is sent again after a failure that may pass: the kit's own numbers
+/// (`packages/module-kit/retry_fetch.ts`: four tries in all, a first wait of up to 500 ms that doubles up to 8 s
+/// with full jitter, at most 20 s of waiting in all, a `Retry-After` of 1 to 120 s taken as asked).
+#[derive(Clone, Copy, Debug)]
+pub struct Retries {
+    pub attempts: u32,
+    pub first_wait: std::time::Duration,
+    pub longest_wait: std::time::Duration,
+    pub most_waiting: std::time::Duration,
+}
+
+impl Default for Retries {
+    fn default() -> Retries {
+        Retries { attempts: 4, first_wait: std::time::Duration::from_millis(500), longest_wait: std::time::Duration::from_secs(8), most_waiting: std::time::Duration::from_secs(20) }
+    }
+}
+
+/// A status a vendor may stop answering with after a moment: a 429 or a 5xx other than 501.
+fn passes(status: u16) -> bool {
+    status == 429 || (500..600).contains(&status) && status != 501
+}
+
+/// A `Retry-After` of seconds, held to 1 to 120 s as the kit holds it. A date is not read: the wait is then the doubling one.
+fn asked_wait(answer: &Answer) -> Option<std::time::Duration> {
+    let seconds: f64 = answer.retry_after.as_deref()?.trim().parse().ok().filter(|s: &f64| s.is_finite() && *s >= 0.0)?;
+    Some(std::time::Duration::from_secs_f64(seconds.clamp(1.0, 120.0)))
+}
+
+fn doubling_wait(retries: &Retries, failed: u32) -> std::time::Duration {
+    let ceiling = retries.first_wait.saturating_mul(1 << (failed - 1).min(16)).min(retries.longest_wait);
+    let fraction = crate::http_out::random_bytes(8).map_or(1.0, |bytes| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8])) as f64 / u64::MAX as f64);
+    ceiling.mul_f64(fraction)
+}
+
+/// `get_bounded`, sent again after a 429, a 5xx (not 501) or a connection that was never made or ended before
+/// the whole body arrived, all inside the one `limits.within` and the one `limits.bytes`: a try's bytes are
+/// dropped with the try, and the host's own cuts (over the bound, past the time) are never sent again. A wait
+/// that would reach the end of the time, or the most waiting, ends the retrying: the last answer or failure is
+/// the result.
+pub async fn get_retrying(url: &str, headers: &[(String, String)], limits: Limits, retries: Retries) -> Result<Answer, Failure> {
+    let started = tokio::time::Instant::now();
+    let mut waited = std::time::Duration::ZERO;
+    let mut attempt = 1;
+    loop {
+        let remaining = limits.within.saturating_sub(started.elapsed());
+        let result = get_bounded(url, headers, Limits { within: remaining, ..limits }).await;
+        let (wait, last) = match &result {
+            Ok(answer) if passes(answer.status) => (asked_wait(answer).unwrap_or_else(|| doubling_wait(&retries, attempt)), result),
+            Err(Failure::Unreached(_) | Failure::Cut { .. }) => (doubling_wait(&retries, attempt), result),
+            _ => return result,
+        };
+        let left = limits.within.saturating_sub(started.elapsed());
+        if attempt >= retries.attempts || wait >= left || waited + wait > retries.most_waiting {
+            return last;
+        }
+        tokio::time::sleep(wait).await;
+        waited += wait;
+        attempt += 1;
+    }
+}
+
 async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)], body: Vec<u8>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure> {
     let address = Address::parse(base_url)?;
     let mut request = Request::builder().method(method).uri(address.path()).header("host", address.authority());
@@ -174,7 +244,7 @@ async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)
     match &address {
         Address::Unix { socket, .. } => unix_exchange(socket, request, sent, bound).await,
         Address::Tcp { tls, host, port, .. } => {
-            let stream = tokio::net::TcpStream::connect((host.as_str(), *port)).await.map_err(|e| e.to_string())?;
+            let stream = tokio::net::TcpStream::connect((host.as_str(), *port)).await.map_err(|e| Failure::Unreached(e.to_string()))?;
             if *tls {
                 tls_exchange(host, stream, request, sent, bound).await
             } else {
@@ -187,7 +257,7 @@ async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)
 #[cfg(feature = "tls")]
 async fn tls_exchange(host: &str, stream: tokio::net::TcpStream, request: Request<Full<Bytes>>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure> {
     let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
-    let stream = crate::http_out::tls_connector().connect(name, stream).await.map_err(|e| e.to_string())?;
+    let stream = crate::http_out::tls_connector().connect(name, stream).await.map_err(|e| Failure::Unreached(e.to_string()))?;
     exchange(stream, request, sent, bound).await
 }
 
@@ -198,7 +268,7 @@ async fn tls_exchange(host: &str, _stream: tokio::net::TcpStream, _request: Requ
 
 #[cfg(unix)]
 async fn unix_exchange(path: &Path, request: Request<Full<Bytes>>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure> {
-    let stream = tokio::net::UnixStream::connect(path).await.map_err(|e| format!("{}: {e}", path.display()))?;
+    let stream = tokio::net::UnixStream::connect(path).await.map_err(|e| Failure::Unreached(format!("{}: {e}", path.display())))?;
     exchange(stream, request, sent, bound).await
 }
 
@@ -211,19 +281,20 @@ async fn exchange<S>(stream: S, request: Request<Full<Bytes>>, sent: &mut bool, 
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|e| e.to_string())?;
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|e| Failure::Unreached(e.to_string()))?;
     tokio::spawn(async move {
         let _ = connection.await;
     });
     *sent = true;
-    let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
+    let response = sender.send_request(request).await.map_err(|e| if e.is_parse() { Failure::Garbled(e.to_string()) } else { Failure::Unreached(e.to_string()) })?;
     let status = response.status().as_u16();
     let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
     let declared = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
     let mut incoming = response.into_body();
     let Some(bound) = bound else {
         let body = incoming.collect().await.map_err(|e| e.to_string())?.to_bytes();
-        return Ok(Answer { status, body, content_type });
+        return Ok(Answer { status, body, content_type, retry_after });
     };
     if declared.is_some_and(|declared| declared > bound) {
         return Err(Failure::OverTheBound { declared });
@@ -231,13 +302,14 @@ where
     // Frame by frame: a body that never ends is cut at the bound, and dropping it closes the connection.
     let mut held = Vec::new();
     while let Some(frame) = incoming.frame().await {
-        let Ok(data) = frame.map_err(|e| e.to_string())?.into_data() else { continue };
+        let frame = frame.map_err(|_| Failure::Cut { declared, arrived: held.len() as u64 })?;
+        let Ok(data) = frame.into_data() else { continue };
         if (held.len() + data.len()) as u64 > bound {
             return Err(Failure::OverTheBound { declared });
         }
         held.extend_from_slice(&data);
     }
-    Ok(Answer { status, body: Bytes::from(held), content_type })
+    Ok(Answer { status, body: Bytes::from(held), content_type, retry_after })
 }
 
 // ── Where a started module listens ──────────────────────────────────────────
@@ -439,6 +511,117 @@ mod tests {
             assert!(started.elapsed() < std::time::Duration::from_secs(3), "the read took {:?}", started.elapsed());
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             assert!(closed.get(), "the connection stayed open after the read gave up");
+        });
+    }
+
+    /// A fake vendor on loopback that answers connection after connection from `script`, one entry per
+    /// connection (the last again for every later one), and counts the requests it was asked. An entry that
+    /// is `None` closes the connection with no answer; `Some((text, then_close))` writes `text`.
+    async fn scripted(script: Vec<Option<&'static str>>) -> (String, std::rc::Rc<std::cell::Cell<usize>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/file", listener.local_addr().unwrap().port());
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let counted = asked.clone();
+        tokio::task::spawn_local(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                let at = counted.get().min(script.len() - 1);
+                counted.set(counted.get() + 1);
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                if let Some(text) = script[at] {
+                    let _ = stream.write_all(text.as_bytes()).await;
+                }
+                let _ = stream.shutdown().await;
+            }
+        });
+        (url, asked)
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n0123456789";
+    const STATUS_500: &str = "HTTP/1.1 500 Nope\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    const STATUS_404: &str = "HTTP/1.1 404 Gone\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+
+    fn quickly() -> Retries {
+        Retries { attempts: 4, first_wait: std::time::Duration::from_millis(5), longest_wait: std::time::Duration::from_millis(20), most_waiting: std::time::Duration::from_secs(5) }
+    }
+
+    fn within(millis: u64) -> Limits {
+        Limits { bytes: 1 << 20, within: std::time::Duration::from_millis(millis) }
+    }
+
+    async fn requests_for(script: Vec<Option<&'static str>>, limits: Limits) -> (Result<Answer, Failure>, usize) {
+        let (url, asked) = scripted(script).await;
+        let read = get_retrying(&url, &[], limits, quickly()).await;
+        (read, asked.get())
+    }
+
+    #[test]
+    fn a_read_is_sent_again_after_a_429_a_500_a_503_a_lost_connection_or_a_body_cut_short() {
+        on_one_thread(async {
+            let cut = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n012";
+            let too_many = "HTTP/1.1 429 Slow\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            let unavailable = "HTTP/1.1 503 Wait\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            for (what, script, asked) in [
+                ("a 429", vec![Some(too_many), Some(OK)], 2),
+                ("a 500 twice", vec![Some(STATUS_500), Some(STATUS_500), Some(OK)], 3),
+                ("a 503", vec![Some(unavailable), Some(OK)], 2),
+                ("a connection that answers nothing", vec![None, Some(OK)], 2),
+                ("a body cut short", vec![Some(cut), Some(OK)], 2),
+            ] {
+                let (read, seen) = requests_for(script, within(5000)).await;
+                let answer = read.unwrap_or_else(|failure| panic!("{what}: {failure:?}"));
+                assert_eq!((answer.status, &answer.body[..], seen), (200, &b"0123456789"[..], asked), "{what}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_read_is_not_sent_again_after_a_404_a_403_a_501_a_declared_length_over_the_bound_or_an_answer_that_is_not_http() {
+        on_one_thread(async {
+            let forbidden = "HTTP/1.1 403 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            let not_implemented = "HTTP/1.1 501 No\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            for (what, status, script) in [("a 404", 404, STATUS_404), ("a 403", 403, forbidden), ("a 501", 501, not_implemented)] {
+                let (read, seen) = requests_for(vec![Some(script), Some(OK)], within(5000)).await;
+                assert_eq!((read.unwrap().status, seen), (status, 1), "{what}");
+            }
+            let big = "HTTP/1.1 200 OK\r\ncontent-length: 5000000\r\nconnection: close\r\n\r\n";
+            let (read, seen) = requests_for(vec![Some(big), Some(OK)], within(5000)).await;
+            assert!(matches!(read, Err(Failure::OverTheBound { declared: Some(5_000_000) })) && seen == 1, "{read:?} {seen}");
+            let garbled = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+            let (read, seen) = requests_for(vec![Some(garbled), Some(OK)], within(5000)).await;
+            assert!(matches!(read, Err(Failure::Garbled(_))) && seen == 1, "{read:?} {seen}");
+        });
+    }
+
+    #[test]
+    fn a_vendor_that_answers_500_for_ever_ends_at_the_tries_or_at_the_time_whichever_comes_first() {
+        on_one_thread(async {
+            let (read, seen) = requests_for(vec![Some(STATUS_500)], within(5000)).await;
+            assert_eq!((read.unwrap().status, seen), (500, 4), "four tries in all");
+            let started = std::time::Instant::now();
+            let (url, asked) = scripted(vec![Some(STATUS_500)]).await;
+            let slow = Retries { attempts: 1000, first_wait: std::time::Duration::from_millis(40), longest_wait: std::time::Duration::from_millis(40), most_waiting: std::time::Duration::from_secs(60) };
+            let read = get_retrying(&url, &[], within(300), slow).await;
+            assert!(matches!(read, Ok(Answer { status: 500, .. })), "{read:?}");
+            assert!(started.elapsed() < std::time::Duration::from_millis(1500), "the read took {:?}", started.elapsed());
+            assert!(asked.get() >= 2, "{} requests", asked.get());
+        });
+    }
+
+    #[test]
+    fn a_retry_after_is_waited_and_one_past_the_time_is_not() {
+        on_one_thread(async {
+            let asks_a_second = "HTTP/1.1 429 Slow\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            let started = std::time::Instant::now();
+            let (read, seen) = requests_for(vec![Some(asks_a_second), Some(OK)], within(5000)).await;
+            assert_eq!((read.unwrap().status, seen), (200, 2));
+            assert!(started.elapsed() >= std::time::Duration::from_millis(1000), "the read did not wait as asked: {:?}", started.elapsed());
+            let asks_a_minute = "HTTP/1.1 429 Slow\r\nretry-after: 60\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            let started = std::time::Instant::now();
+            let (read, seen) = requests_for(vec![Some(asks_a_minute), Some(OK)], within(1000)).await;
+            assert_eq!((read.unwrap().status, seen), (429, 1), "the wait would pass the time, so the read ends with the 429");
+            assert!(started.elapsed() < std::time::Duration::from_millis(900), "{:?}", started.elapsed());
         });
     }
 }

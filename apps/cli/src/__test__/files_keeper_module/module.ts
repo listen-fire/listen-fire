@@ -3,8 +3,8 @@
 // - `ping:<base>` (an empty base is the connection's base address): sends the five byte body "hello" to `<base>/echo` and says what came back;
 // - `roundtrip:<base>`: downloads `<base>/big` as a stream into the store, uploads the stored file plain to
 //   `<base>/up` (the vendor may answer 429 once: the body is opened again), then as a multipart form to `<base>/form`;
-// - reading `Notes` gives one note whose `Attachment` lives at the vendor: the file carries the link the vendor named, where `fake.cjs` serves it
-//   for the host to fetch itself (a `fire` passes the file on);
+// - reading `Notes` gives one note whose `Attachment` lives at the vendor: the file carries a link to the vendor's `/served` at the address the
+//   module was given (the proxy, under `modules test`), for the host to fetch itself (a `fire` passes the file on);
 // - `push:<base>:<mib>`: streams `<mib>` MiB of zeros to `<base>/sink` with no length declared, and says the status or why it failed.
 
 import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, makeStablePosition, type GetRelatedInput, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
@@ -55,7 +55,10 @@ export const filesKeeperModule = defineFilesModule({
         if (!answer.ok) throw new Error(`the vendor answered ${answer.status}`);
         pages.push(await answer.json());
       }
-      const attachment = { __brand: 'FileRef', name: 'served.txt', contentType: 'text/plain', source: { ownerAdapterType: OWNER, handle: 'served' }, url: pages[0]?.link };
+      // Under `modules test` the vendor is the proxy, which injects trouble: the link is the vendor's path at the address the module was given, so the host's fetch of it meets the same trouble.
+      const named = pages[0]?.link;
+      const link = base === '' || named === undefined ? named : `${base}${new URL(named).pathname}`;
+      const attachment = { __brand: 'FileRef', name: 'served.txt', contentType: 'text/plain', source: { ownerAdapterType: OWNER, handle: 'served' }, url: link };
       return [{ position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: 'served', data: { Text: 'served', Attachment: attachment } }) }];
     },
     async createRecord(input: WriteInput) {

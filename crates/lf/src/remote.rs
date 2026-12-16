@@ -941,7 +941,7 @@ impl<'s> SegmentAdapters<'s> {
                 let why = format!("the vendor did not finish answering with the file \"{name}\" within {}", crate::module_hosts::seconds(within));
                 return Err(CallFailure::vendor_file(why));
             }
-            Err(module_transport::Failure::Other(message)) => return Err(CallFailure::adapter(message)),
+            Err(failed @ (module_transport::Failure::Unreached(_) | module_transport::Failure::Cut { .. } | module_transport::Failure::Garbled(_) | module_transport::Failure::Other(_))) => return Err(CallFailure::adapter(String::from(failed))),
         };
         let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
         Ok(Fetched::Bytes { bytes, content_type })
@@ -1183,9 +1183,11 @@ fn component_may_fetch(module: &module_component::ComponentModule, adapter_type:
 /// the body, read within `limits`, and its content type.
 async fn http_get(url: &str, limits: module_transport::Limits) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
     use module_transport::Failure;
-    let answer = module_transport::get_bounded(url, &[], limits).await.map_err(|failure| match failure {
+    let answer = module_transport::get_retrying(url, &[], limits, module_transport::Retries::default()).await.map_err(|failure| match failure {
         Failure::Other(message) => Failure::Other(format!("{url}: {message}")),
-        refused @ (Failure::OverTheBound { .. } | Failure::TimedOut) => refused,
+        Failure::Unreached(message) => Failure::Unreached(format!("{url}: {message}")),
+        Failure::Garbled(message) => Failure::Garbled(format!("{url}: {message}")),
+        refused @ (Failure::OverTheBound { .. } | Failure::TimedOut | Failure::Cut { .. }) => refused,
     })?;
     if !(200..300).contains(&answer.status) {
         return Err(format!("RemoteAdapter.resolveFileRef: fetch of resolved url failed (status {}).", answer.status).into());
