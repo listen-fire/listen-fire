@@ -496,6 +496,27 @@ impl Documents {
         Ok(writing.finish().map(|(descriptor, _)| descriptor)?)
     }
 
+    /// Takes back a document this store stored for the tenant: the file, its type file and its row, so
+    /// the tenant's total falls back. A files module has no delete yet, so a file in one is left and said.
+    pub fn remove(&self, tenant: &str, object_uri: &str) -> Result<(), StoreError> {
+        if self.module.is_some() {
+            return Err(StoreError::Failed(format!("the files module has no delete yet, so the file {object_uri} is left in it")));
+        }
+        let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(|| StoreError::Refused(format!("the file {object_uri} {NOT_STORED}")))?;
+        let path = self.root.join(key);
+        for gone in [type_file(&path), path.clone()] {
+            match std::fs::remove_file(&gone) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(StoreError::Failed(format!("{}: {e}", gone.display()))),
+            }
+        }
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::remove_dir(folder);
+        }
+        self.forget(tenant, key)
+    }
+
     /// `owns`: the handle names one of the tenant's stored documents.
     pub fn owns(&self, object_uri: &str, tenant: &str) -> bool {
         if let Some(module) = &self.module {

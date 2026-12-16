@@ -4,7 +4,8 @@
 //! tests pin its rows, and this one pins its own. Both are complete matches over `Method`, so a
 //! method added there fails to compile here until someone writes its row.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use module_component::futures::StreamExt;
 use module_component::futures::future::BoxFuture;
@@ -87,7 +88,7 @@ pub fn lending(files_for: FilesFor<'_>) -> FilesLending {
         CallOrigin::Command => return FilesLending::not_lent(method),
     };
     FilesLending::Lent(LentFiles {
-        store: Arc::new(RunFiles { documents: in_run.documents.clone(), run: in_run.id.to_owned() }),
+        store: Arc::new(RunFiles { documents: in_run.documents.clone(), run: in_run.id.to_owned(), stored: Arc::default() }),
         tenant: tenant.to_owned(),
         readable: file_values(params),
         in_flight: InFlight::host_wide(),
@@ -122,6 +123,9 @@ fn collect(value: &Value, found: &mut Vec<Value>) {
 struct RunFiles {
     documents: Arc<Documents>,
     run: String,
+    /// The stored file each part of this call's puts became, once the store finished it: what
+    /// `remove` takes back when the handle reports a finished put to the module as failed.
+    stored: Arc<Mutex<HashMap<String, String>>>,
 }
 
 /// A module's bytes, as the store's writer takes them.
@@ -144,12 +148,18 @@ fn said(error: StoreError) -> String {
 impl FileStore for RunFiles {
     fn put(&self, tenant: &str, putting: Putting) -> Result<Storing, String> {
         let (documents, run, tenant) = (self.documents.clone(), self.run.clone(), tenant.to_owned());
+        let part = uuid::Uuid::new_v4().to_string();
+        let (kept, name) = (self.stored.clone(), part.clone());
         let stored: BoxFuture<'static, Result<String, String>> = Box::pin(async move {
-            let Putting { name, content_type, size, body } = putting;
-            let put = PutStream { tenant: &tenant, name: &name, content_type: &content_type, size, run: Some(&run), chunks: Body(body) };
-            documents.put_stream(put).await.map(|descriptor| crate::json::Js::Obj(descriptor).to_json()).map_err(said)
+            let Putting { name: file, content_type, size, body } = putting;
+            let put = PutStream { tenant: &tenant, name: &file, content_type: &content_type, size, run: Some(&run), chunks: Body(body) };
+            let descriptor = documents.put_stream(put).await.map_err(said)?;
+            if let Some(uri) = descriptor.get("source").and_then(|source| source.get("objectUri")).and_then(crate::json::Js::as_str) {
+                kept.lock().unwrap_or_else(|p| p.into_inner()).insert(name, uri.to_owned());
+            }
+            Ok(crate::json::Js::Obj(descriptor).to_json())
         });
-        Ok(Storing { part: uuid::Uuid::new_v4().to_string(), stored })
+        Ok(Storing { part, stored })
     }
 
     fn open(&self, tenant: &str, file: &Value) -> BoxFuture<'static, Result<FileBytes, String>> {
@@ -167,10 +177,16 @@ impl FileStore for RunFiles {
         })
     }
 
-    /// The writer's own guard removes a half written file when its future ends or is dropped, and
-    /// the handle drops that future before it calls this, so nothing is left to remove.
-    fn remove(&self, _tenant: &str, _part: &str) -> Result<(), String> {
-        Ok(())
+    /// A part the store never finished has nothing here: the writer's own guard removes a half
+    /// written file when its future ends or is dropped, and the handle drops that future before it
+    /// calls this. A part the store did finish, which the handle then reported as failed, is taken
+    /// back whole: the file, its type file and its row.
+    fn remove(&self, tenant: &str, part: &str) -> Result<(), String> {
+        let finished = self.stored.lock().unwrap_or_else(|p| p.into_inner()).remove(part);
+        match finished {
+            Some(object_uri) => self.documents.remove(tenant, &object_uri).map_err(said),
+            None => Ok(()),
+        }
     }
 }
 
@@ -299,5 +315,38 @@ mod tests {
         let (from_a, from_b) = (store_through(in_a, "a.txt", b"from a"), store_through(in_b, "b.txt", b"from b"));
         assert!(a.owns(&from_a, "local") && !b.owns(&from_a, "local"), "a's file is in a's folder only");
         assert!(b.owns(&from_b, "local") && !a.owns(&from_b, "local"), "b's file is in b's folder only");
+    }
+
+    #[test]
+    fn a_put_the_handle_takes_back_leaves_no_file_no_row_and_the_total_it_had() {
+        let dir = folder("taken-back");
+        let database = dir.join("state.db");
+        let table = crate::stored_files::StoredFiles::open(&crate::backend::StoreSpec::Sqlite(database.clone())).unwrap();
+        let documents = Arc::new(Documents::new(&dir).with_rows(crate::documents::Rows::Table(table)));
+        let beside = crate::stored_files::StoredFiles::open(&crate::backend::StoreSpec::Sqlite(database)).unwrap();
+        let params = json!({});
+        let lending = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        let FilesLending::Lent(lent) = lending else { panic!("not lent") };
+        assert_eq!(beside.tenant_bytes("local").unwrap(), 0);
+        let body: module_component::FileBytes = Box::pin(module_component::futures::stream::iter(vec![Ok(b"kept".to_vec())]));
+        let storing = lent.store.put("local", module_component::Putting { name: "k.txt".to_owned(), content_type: "text/plain".to_owned(), size: Some(4), body }).unwrap();
+        let stored = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(storing.stored).unwrap();
+        let uri = serde_json::from_str::<serde_json::Value>(&stored).unwrap()["source"]["objectUri"].as_str().unwrap().to_owned();
+        assert!(documents.owns(&uri, "local"));
+        assert_eq!(beside.tenant_bytes("local").unwrap(), 4);
+        lent.store.remove("local", &storing.part).unwrap();
+        assert!(!documents.owns(&uri, "local"), "the file is gone");
+        assert_eq!(beside.tenant_bytes("local").unwrap(), 0, "its row is gone and the total is what it was");
+        let walked: Vec<_> = std::fs::read_dir(dir.join("files/movement-files/local")).map(|d| d.flatten().collect()).unwrap_or_default();
+        assert!(walked.is_empty(), "its folder is gone: {walked:?}");
+    }
+
+    #[test]
+    fn taking_back_a_part_that_never_finished_removes_nothing_and_says_nothing_went_wrong() {
+        let documents = Arc::new(Documents::new(&folder("never-finished")));
+        let params = json!({});
+        let lending = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        let FilesLending::Lent(lent) = lending else { panic!("not lent") };
+        assert_eq!(lent.store.remove("local", "a-part-nobody-stored"), Ok(()));
     }
 }

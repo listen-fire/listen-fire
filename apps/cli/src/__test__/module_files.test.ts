@@ -257,3 +257,10 @@ test('a later step of the same run reads a file a module stored, handed on as th
   assert.deepEqual(logged(ran.out, 'read'), ['ok:kept bytes'], ran.out);
   assert.equal(stored(project.dir).length, 1);
 });
+
+test('modules show --json says whether the module moves files, as the printed line does', async () => {
+  const project = await setUp();
+  const shown: unknown = JSON.parse(inProject(project, 'modules', 'show', 'filekeeper', '--json').out.split('\n')[0] ?? '');
+  assert.ok(typeof shown === 'object' && shown !== null && Reflect.get(shown, 'movesFiles') === true, JSON.stringify(shown));
+  assert.ok(inProject(project, 'modules', 'show', 'filekeeper').out.includes('moves files: yes'));
+});

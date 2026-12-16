@@ -941,6 +941,7 @@ impl Summary {
             "connectNeeds" => Js::strings(&self.needs),
             "protocolMinor" => self.protocol_minor.map_or(Js::Null, |m| Js::Num(m.into())),
             "keepsState" => Js::Bool(self.keeps_state),
+            "movesFiles" => Js::Bool(self.keeps_files),
         });
         Js::Obj(doc).to_json()
     }

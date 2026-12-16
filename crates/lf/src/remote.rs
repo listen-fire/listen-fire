@@ -1016,6 +1016,37 @@ mod tests {
         }
     }
 
+    /// Two walks find a call's files: this module's (which files a write sends, to rewrite each in
+    /// the wire's spelling) and the lending's (which files the module may read, over the rewritten
+    /// value). A file the first rewrites and the second misses would be one the module is sent and
+    /// cannot read back. They cannot be one walk today: the first reads the engine's own value (a
+    /// file there is a variant, and the rewrite keeps its order), the second the JSON the envelope
+    /// carries (a file there is any record shaped as one).
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn every_file_a_write_rewrites_is_in_the_set_the_call_may_read() {
+        let file = |name: &str| Hv::File { id: 0, descriptor: obj! { "name" => Js::str(name) } };
+        let list = |items: Vec<Hv>| Hv::List(items);
+        let record = |entries: Vec<(&str, Hv)>| Hv::Obj(entries.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+        let shapes = vec![
+            ("at the top", file("a")),
+            ("in a list", list(vec![Hv::Str("x".into()), file("a"), Hv::Null])),
+            ("two levels down in a record", record(vec![("outer", record(vec![("inner", file("a"))]))])),
+            ("two files", record(vec![("first", file("a")), ("second", file("b"))])),
+            ("the same file twice", record(vec![("one", file("a")), ("again", list(vec![file("a")]))])),
+            ("a list inside a record", record(vec![("Docs", list(vec![record(vec![("f", file("a"))]), file("b")])), ("n", Hv::Num(1.into()))])),
+            ("no file", record(vec![("plain", Hv::Str("lf-files:x".into()))])),
+        ];
+        for (shape, value) in shapes {
+            let mut rewritten = Vec::new();
+            collect_files(&value, &mut rewritten);
+            let wired: Vec<Js> = rewritten.iter().map(|descriptor| Js::Obj(obj! { "__brand" => Js::str("FileRef") }.into_iter().chain(descriptor.clone()).collect())).collect();
+            let sent = json_of_js(&rebuild_with_files(&value, &mut wired.clone().into_iter()));
+            let readable = crate::files_lending::file_values(&sent);
+            assert_eq!(readable, wired.iter().map(json_of_js).collect::<Vec<_>>(), "{shape}");
+        }
+    }
+
     #[test]
     fn a_failure_answers_as_an_adapter_call_error() {
         let ceiling = CallFailure::Ceiling("stop".into());
