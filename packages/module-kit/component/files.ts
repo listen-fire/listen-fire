@@ -81,6 +81,13 @@ function refused(error: unknown): Error {
   return new FilesRefusedError(error instanceof Error ? error.message : String(error));
 }
 
+/** Lets a source the host will never read go: a stream is cancelled, an iterator is returned. */
+async function release(source: FileBytes): Promise<void> {
+  if (source instanceof Uint8Array) return;
+  if (isAsyncIterable(source)) await source[Symbol.asyncIterator]().return?.(undefined);
+  else if (isReadableStream(source)) await source.cancel();
+}
+
 function declaredSize(size: number | undefined): bigint | undefined {
   if (size === undefined) return undefined;
   if (!Number.isSafeInteger(size) || size < 0) throw new TypeError(`a file's size is a whole number of bytes, not ${size}`);
@@ -94,7 +101,13 @@ function isStoredFile(value: unknown): value is FileRef {
 export function filesOverHandle(cx: CallCtx, imports: CallFilesImports): ModuleFileStreams {
   return {
     async put(source: FileBytes, input: PutFileInput): Promise<FileRef> {
-      const size = declaredSize(input.size);
+      let size: bigint | undefined;
+      try {
+        size = declaredSize(input.size);
+      } catch (error) {
+        await release(source).catch(() => undefined);
+        throw error;
+      }
       let sourceFailed: { error: unknown } | undefined;
       // The build tool lowers an async generator to the host's stream; a stream made by hand traps here.
       const body = (async function* () {

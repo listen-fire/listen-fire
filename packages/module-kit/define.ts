@@ -97,7 +97,10 @@ export interface ModuleFileStreams {
   put(source: FileBytes, input: PutFileInput): Promise<FileRef>;
   /** The file's bytes, in chunks. A file this call was given in its
    *  arguments, or one this call's `put` returned. Stopping early (a `break`,
-   *  a `return`) releases the stream; a call may hold only eight open. */
+   *  a `return`) releases the stream; a call may hold only eight open. When
+   *  the file value carries a `size`, a stream that ends at another count (cut
+   *  short, or running long) throws `FileCutShortError`; a file value with no
+   *  size is not checked. */
   read(file: FileRef): AsyncIterable<Uint8Array>;
 }
 

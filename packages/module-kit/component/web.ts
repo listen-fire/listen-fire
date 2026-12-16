@@ -533,7 +533,20 @@ export function componentFetch(imports: HttpImports) {
     );
 
     // An async generator is the one body the build tool lowers without trapping in a world with stream functions.
-    const contents = body?.open();
+    // What the author's own source throws reaches the author as it is, not as a failure of the request.
+    let sourceFailed: { error: unknown } | undefined;
+    const opened = body?.open();
+    const contents =
+      opened === undefined
+        ? undefined
+        : (async function* () {
+            try {
+              yield* opened;
+            } catch (error) {
+              sourceFailed = { error };
+              throw error;
+            }
+          })();
     const trailers = wit.Future.from<TrailersOutcome>({ tag: 'ok' }, wit.Future.RESULT_OPTION_OTHER_ERROR_CODE);
     let response: Response;
     try {
@@ -552,6 +565,7 @@ export function componentFetch(imports: HttpImports) {
       building(couldNotSet('path'), 'invalid-path', () => request.setPathWithQuery(pathWithQuery === '' ? '/' : pathWithQuery));
       response = await imports.send(request);
     } catch (error) {
+      if (sourceFailed !== undefined) throw sourceFailed.error;
       throw error instanceof FetchFailure ? error : failureOf(error, authority);
     } finally {
       // The host may have answered, or failed, before it read the body to its end: the author's source is released either way.

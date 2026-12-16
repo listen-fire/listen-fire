@@ -19,6 +19,7 @@ import {
   type HttpImports,
   type WaitFor,
 } from '../component/web';
+import { MultipartLengthError, multipartForm } from '../multipart';
 import { POLICY_REFUSAL_CODE } from '../retry_fetch';
 
 /** A deterministic stream of numbers in [0, 1). */
@@ -576,5 +577,11 @@ describe('fetch', () => {
     const { fetch } = host({ readBody: false, respond: async () => new FakeResponse(429, new FakeFields([]), []) });
     expect((await fetch('https://a.example/', { method: 'PUT', body: long() })).status).toBe(429);
     expect(released).toBe(1);
+  });
+
+  test('a multipart part of the wrong length reaches the author as MultipartLengthError, not wrapped', async () => {
+    const { fetch } = host({});
+    const form = multipartForm({ files: [{ name: 'file', filename: 'a.txt', contentType: 'text/plain', length: 9, source: utf8.encode('abcd') }] });
+    await expect(fetch('https://a.example/', { method: 'POST', body: form.body, headers: form.headers })).rejects.toBeInstanceOf(MultipartLengthError);
   });
 });

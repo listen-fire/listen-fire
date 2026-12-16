@@ -262,6 +262,14 @@ describe('a read the host cuts short', () => {
     expect(cut).toMatchObject({ message: 'the file "a.bin" ended after 5 of 12 bytes' });
   });
 
+  test('throws FileCutShortError when the stream runs past the size', async () => {
+    const fake = fakeHost();
+    fake.record.served = [bytes(5), bytes(9)];
+    const cut = await gather(filesOverHandle(HANDLE, fake.imports).read({ __brand: 'FileRef', name: 'a.bin', size: 12 })).catch((error: unknown) => error);
+    expect(cut).toBeInstanceOf(FileCutShortError);
+    expect(cut).toMatchObject({ message: 'the file "a.bin" ended after 14 of 12 bytes' });
+  });
+
   test('ends quietly when the count equals the size, and when no size is carried', async () => {
     const fake = fakeHost();
     fake.record.served = [bytes(5), bytes(7)];
@@ -451,5 +459,22 @@ describe('the shape of files a module is lent', () => {
     await expect(filesOnNode(plainModule).read({ __brand: 'FileRef' })).rejects.toThrow(
       'module @lf/streamer: ctx.files is not available when the module is served as a process (protocol 2 carries files by URL and keeps no module state)',
     );
+  });
+});
+
+describe('a bad size passed to put', () => {
+  test('releases the source like any other failure', async () => {
+    const fake = fakeHost();
+    const released = { iterable: 0, stream: 0 };
+    const iterable: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => ({
+        next: async () => ({ done: true, value: undefined }),
+        return: async () => (released.iterable += 1, { done: true, value: undefined }),
+      }),
+    };
+    const stream = new ReadableStream<Uint8Array>({ cancel: () => void (released.stream += 1) });
+    await expect(fake.files.put(iterable, { name: 'a', contentType: 'text/plain', size: -1 })).rejects.toThrow('a file\'s size is a whole number of bytes');
+    await expect(fake.files.put(stream, { name: 'a', contentType: 'text/plain', size: 1.5 })).rejects.toThrow('a file\'s size is a whole number of bytes');
+    expect(released).toEqual({ iterable: 1, stream: 1 });
   });
 });
