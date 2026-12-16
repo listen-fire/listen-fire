@@ -141,7 +141,7 @@ fn loading() -> Loading {
 }
 
 async fn call(module: &ComponentModule, envelope: &str, lending: Lending) -> Result<String, ComponentError> {
-    let calling = Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending };
+    let calling = Calling { tenant: "t", envelope: envelope.as_bytes(), header: None, lending, files: module_component::FilesLending::not_lent("records.list") };
     module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
 }
 

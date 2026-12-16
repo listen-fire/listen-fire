@@ -24,7 +24,8 @@
 //!
 //! A component that keeps module state exports `lf:module/scoped-adapter`
 //! instead, whose `handle` also takes the handle the host makes for that one
-//! call (`state`).
+//! call (`state`). A component that moves files takes the same handle, and
+//! reaches the call's files through `lf:module/call-files` (`files`).
 //!
 //! A module that fills one of the host's roles exports that role's contract,
 //! `lf:module/<role>@0.1.0`, whose `handle` takes one slot request and
@@ -70,6 +71,9 @@ pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
     WRITE_BYTES, Within, shown,
+};
+pub use files::{
+    BYTES_PER_CALL, CHUNK, FILE_BYTES, FILE_VALUE_BYTES, FILE_VALUE_DEPTH, FILES_PER_CALL, FileBytes, FileStore, FilesLending, IN_FLIGHT_BYTES, InFlight, LentFiles, Putting, STREAM_HOLDS, Storing,
 };
 pub use state::{
     BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, WAITING_PER_CALL,
@@ -497,6 +501,9 @@ pub struct Calling<'a> {
     pub header: Option<(HeaderName, HeaderValue)>,
     /// The module state the call's handle reaches, for a component that keeps state.
     pub lending: Lending,
+    /// The files the call's handle reaches, for a component that moves files. No default: every
+    /// caller says what it lends.
+    pub files: FilesLending,
 }
 
 /// What one call asks of the instance.
@@ -505,6 +512,7 @@ struct Asked {
     envelope: String,
     header: Option<(HeaderName, HeaderValue)>,
     lending: Lending,
+    files: FilesLending,
 }
 
 /// One call waiting for the instance.
@@ -727,7 +735,8 @@ impl ComponentModule {
     /// module's answer envelope. Must run inside a `LocalSet`. It lends no
     /// module state.
     pub async fn call(&self, tenant: &str, envelope: &[u8]) -> Result<Vec<u8>, ComponentError> {
-        self.call_with(Calling { tenant, envelope, header: None, lending: Lending::refusing("this call lends no module state") }).await
+        let files = FilesLending::Refused("this call is lent no files".to_owned());
+        self.call_with(Calling { tenant, envelope, header: None, lending: Lending::refusing("this call lends no module state"), files }).await
     }
 
     /// `call`, whose requests carry `calling.header` when it has one, and
@@ -737,12 +746,16 @@ impl ComponentModule {
             Contract::Adapter => {}
             Contract::Role { .. } => return Err(self.loaded_for_another()),
         }
-        let Calling { tenant, envelope, header, lending } = calling;
+        let Calling { tenant, envelope, header, lending, files } = calling;
         let lending = match &self.loaded.declared.state {
             Declaration::NotDeclared(why) => Lending { state: StateAccess::Refused(why.clone()), run: lending.run },
             Declaration::Declared => lending,
         };
-        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending }).await
+        let files = match &self.loaded.declared.files {
+            Declaration::NotDeclared(why) => FilesLending::Refused(why.clone()),
+            Declaration::Declared => files,
+        };
+        self.send(Asked { tenant: tenant.to_owned(), envelope: utf8(envelope)?, header, lending, files }).await
     }
 
     /// Calls the role's `handle` once with one slot request, on the module's
@@ -754,7 +767,8 @@ impl ComponentModule {
             Contract::Role { .. } => {}
         }
         let lending = Lending::refusing("a module that fills a role keeps no module state");
-        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending }).await
+        let files = FilesLending::Refused("a module that fills a role is lent no files".to_owned());
+        self.send(Asked { tenant: String::new(), envelope: utf8(envelope)?, header: None, lending, files }).await
     }
 
     fn loaded_for_another(&self) -> ComponentError {
@@ -945,7 +959,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 let mut next_id = 0u64;
                 let mut in_flight = FuturesUnordered::new();
                 let mut call = |job: Job| {
-                    let Job { asked: Asked { tenant, envelope, header, lending }, answer } = job;
+                    let Job { asked: Asked { tenant, envelope, header, lending, files }, answer } = job;
                     let id = next_id;
                     next_id += 1;
                     owed.borrow_mut().insert(id, answer);
@@ -962,7 +976,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     };
                     let opened = match entry {
                         Entry::Plain(_) | Entry::Role(_) => None,
-                        Entry::Scoped(_) => handles.open(lending),
+                        Entry::Scoped(_) => handles.open(lending, files),
                     };
                     let calls_in_flight = calls_in_flight.clone();
                     calls_in_flight.began(id);
@@ -977,7 +991,12 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             // which numbers its handles afresh.
                             (Entry::Scoped(_), None) => Ok(Err(wasmtime::format_err!("this instance has lent every handle number it has"))),
                         };
-                        drop(opened);
+                        // A call past its time limit closes its handle saying so: a `put` it was
+                        // waiting on is told the time was met.
+                        match (&called, opened) {
+                            (Err(_), Some(opened)) => opened.passed_its_time(deadline),
+                            (Ok(_), opened) | (Err(_), opened @ None) => drop(opened),
+                        }
                         calls_in_flight.ended(id);
                         let ended = lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id.to_string());
                         // A call that answered may leave a request of its own to end; one past its deadline may not.

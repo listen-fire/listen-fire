@@ -14,6 +14,7 @@ use tokio::sync::Semaphore;
 use wasmtime::component::{Accessor, Component, ComponentType, Lift, Linker, Lower, Resource, ResourceType};
 use wasmtime::Engine;
 
+use super::files::{CallFiles, Closing, FilesLending};
 use super::{ComponentError, Guest};
 
 /// The most writes (`set`, `delete`, `compare-and-set`, counted whether or
@@ -184,6 +185,7 @@ pub(crate) struct CallCtx;
 /// One call's handle, while the call runs.
 struct OpenCall {
     lending: Lending,
+    files: Arc<CallFiles>,
     writes: AtomicU32,
     reads: AtomicU32,
     in_flight: Arc<Semaphore>,
@@ -220,18 +222,23 @@ pub(crate) struct Handles {
 }
 
 impl Handles {
-    /// A new handle for a call lent `lending`; none once this instance has
-    /// given every number it has.
-    pub(crate) fn open(self: &Arc<Self>, lending: Lending) -> Option<Opened> {
+    /// A new handle for a call lent `lending` and `files`; none once this
+    /// instance has given every number it has.
+    pub(crate) fn open(self: &Arc<Self>, lending: Lending, files: FilesLending) -> Option<Opened> {
         let given = self.given.try_update(Ordering::Relaxed, Ordering::Relaxed, |given| given.checked_add(1)).ok()?;
         let rep = given + 1;
-        let open = OpenCall { lending, writes: AtomicU32::new(0), reads: AtomicU32::new(0), in_flight: Arc::new(Semaphore::new(IN_FLIGHT_PER_CALL)), waiting: Arc::new(AtomicUsize::new(0)) };
+        let open = OpenCall { lending, files: Arc::new(CallFiles::new(files)), writes: AtomicU32::new(0), reads: AtomicU32::new(0), in_flight: Arc::new(Semaphore::new(IN_FLIGHT_PER_CALL)), waiting: Arc::new(AtomicUsize::new(0)) };
         self.lock().insert(rep, Arc::new(open));
         Some(Opened { handles: self.clone(), rep })
     }
 
     fn find(&self, rep: u32) -> Option<Arc<OpenCall>> {
         self.lock().get(&rep).cloned()
+    }
+
+    /// The files part of the handle numbered `rep`, while its call runs.
+    pub(crate) fn files(&self, rep: u32) -> Option<Arc<CallFiles>> {
+        self.find(rep).map(|open| open.files.clone())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Arc<OpenCall>>> {
@@ -249,11 +256,23 @@ impl Opened {
     pub(crate) fn handle(&self) -> Resource<CallCtx> {
         Resource::new_own(self.rep)
     }
+
+    /// Closes the handle of a call that passed its time limit `limit`.
+    pub(crate) fn passed_its_time(self, limit: std::time::Duration) {
+        self.close(Closing::PassedItsTime(limit));
+    }
+
+    fn close(&self, closing: Closing) {
+        let open = self.handles.lock().remove(&self.rep);
+        if let Some(open) = open {
+            open.files.close(closing);
+        }
+    }
 }
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        self.handles.lock().remove(&self.rep);
+        self.close(Closing::Returned);
     }
 }
 
@@ -541,7 +560,8 @@ mod tests {
             let store = Arc::new(Gated::default());
             let handles = Arc::new(Handles::default());
             let lend = || Lending { state: StateAccess::ReadWrite(StatePlace { store: store.clone(), at: StateAt { state_id: "s".into(), module: "@lf/keeper".into() } }), run: None };
-            let (spinning, other) = (handles.open(lend()).unwrap(), handles.open(lend()).unwrap());
+            let none = || crate::FilesLending::not_lent("records.list");
+            let (spinning, other) = (handles.open(lend(), none()).unwrap(), handles.open(lend(), none()).unwrap());
             let read = |rep: u32| handles.clone().through(rep, Use::Read, |store, at| store.get(at, "k"));
             // Four reads take every turn the process has and wait in the store;
             // four more queue for a turn. Their module then computes without
