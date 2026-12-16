@@ -15,7 +15,7 @@ use wasmtime::component::{Accessor, Component, ComponentType, Lift, Linker, Lowe
 use wasmtime::Engine;
 
 use super::Logs;
-use super::files::{CallFiles, Closing, CutShort, FilesLending};
+use super::files::{CallFiles, Closing, Counted, FilesLending};
 use super::{ComponentError, Guest};
 
 /// The most writes (`set`, `delete`, `compare-and-set`, counted whether or
@@ -225,10 +225,10 @@ pub(crate) struct Handles {
 impl Handles {
     /// A new handle for a call lent `lending` and `files`; none once this
     /// instance has given every number it has.
-    pub(crate) fn open(self: &Arc<Self>, lending: Lending, files: FilesLending, logs: Arc<Mutex<Logs>>) -> Option<Opened> {
+    pub(crate) fn open(self: &Arc<Self>, lending: Lending, files: FilesLending, logs: Arc<Mutex<Logs>>, counted: Counted) -> Option<Opened> {
         let given = self.given.try_update(Ordering::Relaxed, Ordering::Relaxed, |given| given.checked_add(1)).ok()?;
         let rep = given + 1;
-        let open = OpenCall { lending, files: Arc::new(CallFiles::new(files, logs)), writes: AtomicU32::new(0), reads: AtomicU32::new(0), in_flight: Arc::new(Semaphore::new(IN_FLIGHT_PER_CALL)), waiting: Arc::new(AtomicUsize::new(0)) };
+        let open = OpenCall { lending, files: Arc::new(CallFiles::new(files, logs, counted)), writes: AtomicU32::new(0), reads: AtomicU32::new(0), in_flight: Arc::new(Semaphore::new(IN_FLIGHT_PER_CALL)), waiting: Arc::new(AtomicUsize::new(0)) };
         self.lock().insert(rep, Arc::new(open));
         Some(Opened { handles: self.clone(), rep })
     }
@@ -256,12 +256,6 @@ pub(crate) struct Opened {
 impl Opened {
     pub(crate) fn handle(&self) -> Resource<CallCtx> {
         Resource::new_own(self.rep)
-    }
-
-    /// The first read of this call the host ended before the file's end, if one was; asked before
-    /// the handle closes.
-    pub(crate) fn cut_short(&self) -> Option<CutShort> {
-        self.handles.find(self.rep).and_then(|open| open.files.cut_short())
     }
 
     /// Closes the handle of a call that passed its time limit `limit`.
@@ -480,6 +474,7 @@ pub(crate) fn link(linker: &mut Linker<Guest>) -> wasmtime::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::files::Counted;
     use std::future::Future;
     use std::sync::{Arc, Condvar, Mutex};
     use std::task::{Context, Poll, Waker};
@@ -568,7 +563,7 @@ mod tests {
             let handles = Arc::new(Handles::default());
             let lend = || Lending { state: StateAccess::ReadWrite(StatePlace { store: store.clone(), at: StateAt { state_id: "s".into(), module: "@lf/keeper".into() } }), run: None };
             let none = || crate::FilesLending::not_lent("records.list");
-            let (spinning, other) = (handles.open(lend(), none(), Arc::default()).unwrap(), handles.open(lend(), none(), Arc::default()).unwrap());
+            let (spinning, other) = (handles.open(lend(), none(), Arc::default(), Counted::default()).unwrap(), handles.open(lend(), none(), Arc::default(), Counted::default()).unwrap());
             let read = |rep: u32| handles.clone().through(rep, Use::Read, |store, at| store.get(at, "k"));
             // Four reads take every turn the process has and wait in the store;
             // four more queue for a turn. Their module then computes without

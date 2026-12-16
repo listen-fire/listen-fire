@@ -1392,6 +1392,8 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         models: module_component::AskingModels::Refused(module_component::MODELS_ONLY_TO_A_ROLE.to_owned()),
         memory_limit: module_component::MEMORY_LIMIT,
         declared: crate::capabilities::declared_per_call(module_name, &capabilities),
+        module: module_name.to_owned(),
+        sent_limit: module_component::BYTES_PER_CALL,
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),

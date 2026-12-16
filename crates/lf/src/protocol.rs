@@ -373,7 +373,7 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
 
 #[cfg(feature = "wasm")]
 fn cut_short_text(module: &str, cut: &module_component::CutShort) -> String {
-    format!("the file \"{}\" was cut short while \"{module}\" read it: {}", cut.file, cut.reason)
+    cut.said_for(&format!("\"{module}\""))
 }
 
 /// A call that answered a failure of its own after a read it made was cut short. The module's own

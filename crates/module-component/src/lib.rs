@@ -52,6 +52,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use http_body::Body as _;
 use futures::stream::FuturesUnordered;
 use tokio::sync::{mpsc, oneshot, watch};
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, TypedFunc};
@@ -63,6 +64,7 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 pub use http::{HeaderName, HeaderValue};
 
 mod files;
+use files::Counted;
 mod host_models;
 mod net;
 mod state;
@@ -288,6 +290,11 @@ pub struct Loading {
     /// What the module's package declares of state and files. No default: every loader says it, so
     /// the compiler finds a path that forgets to.
     pub declared: Declared,
+    /// The module's name, as a refusal of one of its requests says it.
+    pub module: String,
+    /// The most bytes one call may send to a vendor, counted with the bytes it moves as files
+    /// (`BYTES_PER_CALL`). Lowered by the tests.
+    pub sent_limit: u64,
 }
 
 /// Whether a module's package declares one capability the host lends per call. The component's
@@ -322,6 +329,8 @@ impl Loading {
             models: AskingModels::Refused(MODELS_ONLY_TO_A_ROLE.to_owned()),
             memory_limit: MEMORY_LIMIT,
             declared,
+            module: "this module".to_owned(),
+            sent_limit: BYTES_PER_CALL,
         }
     }
 }
@@ -347,6 +356,8 @@ struct Loaded {
     instances: Arc<Instances>,
     /// Set by `stop`: this module's instance ends at once and none starts after.
     stopping: Arc<Stopping>,
+    module: Arc<str>,
+    sent_limit: u64,
 }
 
 /// A stop asked of a module (by its host) or of one instance (the oldest of too many old ones): read by
@@ -552,6 +563,101 @@ impl LentCall {
     }
 }
 
+/// The calls in flight on an instance, by the number each was given.
+type Live = Arc<Mutex<HashMap<u64, LiveCall>>>;
+
+/// How a call in flight ended, for the requests it still has waiting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Open,
+    Returned,
+    PastDeadline,
+}
+
+/// One call in flight: what it has counted, and the signal that ends the requests it still has waiting.
+struct LiveCall {
+    counted: Counted,
+    ending: watch::Sender<Ending>,
+}
+
+/// What a request is counted against.
+enum Belongs {
+    /// Exactly one call is in flight, so the request is that call's, and ends with it.
+    To(Counted, watch::Receiver<Ending>),
+    /// No call is in flight.
+    NoCall,
+    /// More than one call is in flight and the host cannot tell which one made the request: its body
+    /// counts against every one of them, so no call can send more than its total by this way.
+    Every(Vec<Counted>),
+}
+
+/// The host is not told which call of an instance started a request, so a request is tied to a call only
+/// when one call is in flight.
+fn whose_request(live: &Live) -> Belongs {
+    let live = live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut calls = live.values();
+    match (calls.next(), calls.next()) {
+        (None, _) => Belongs::NoCall,
+        (Some(call), None) => Belongs::To(call.counted.clone(), call.ending.subscribe()),
+        (Some(_), Some(_)) => Belongs::Every(live.values().map(|call| call.counted.clone()).collect()),
+    }
+}
+
+fn no_live_call(host: &str, module: &str) -> String {
+    format!("a request to {host} was made by work that belongs to no call of \"{module}\"")
+}
+
+/// Counts the bytes of a request's body as they leave, against the call's total. A chunk that would pass
+/// `limit` is not passed on: the body fails, and the cut is recorded for the call.
+/// What a request's body says it will send, if it says.
+fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
+    headers.get(http::header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+}
+
+struct Counting {
+    body: wasmtime_wasi_http::WasiBody,
+    counted: Vec<Counted>,
+    limit: u64,
+    host: String,
+    cut: bool,
+}
+
+impl http_body::Body for Counting {
+    type Data = bytes::Bytes;
+    type Error = wasmtime_wasi_http::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        if self.cut {
+            return Poll::Ready(Some(Err(wasmtime_wasi_http::Error::InternalError(Some(files::bytes_a_call())))));
+        }
+        let framed = Pin::new(&mut self.body).poll_frame(cx);
+        let Poll::Ready(Some(Ok(frame))) = &framed else { return framed };
+        let Some(data) = frame.data_ref() else { return framed };
+        let n = data.len() as u64;
+        let limit = self.limit;
+        let passed: Vec<bool> = self.counted.iter().map(|call| call.sent.try_update(Ordering::Relaxed, Ordering::Relaxed, |moved| moved.checked_add(n).filter(|&moved| moved <= limit)).is_err()).collect();
+        if passed.contains(&true) {
+            self.cut = true;
+            for (call, over) in self.counted.iter().zip(passed) {
+                let cut = CutShort { file: self.host.clone(), reason: files::bytes_a_call(), kind: CutKind::UploadLimit };
+                if over {
+                    call.cut_short.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_or_insert(cut);
+                }
+            }
+            return Poll::Ready(Some(Err(wasmtime_wasi_http::Error::InternalError(Some(files::bytes_a_call())))));
+        }
+        framed
+    }
+
+    fn is_end_stream(&self) -> bool {
+        !self.cut && self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
 /// What a request refused for a call that has ended says.
 const CALL_ENDED: &str = "listen-fire refused this request: the call it was made for has ended";
 /// What a request cut when its call passed its deadline says.
@@ -622,7 +728,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -675,6 +781,8 @@ impl ComponentModule {
             tables: Mutex::default(),
             instances: Arc::default(),
             stopping: Arc::default(),
+            module: module.into(),
+            sent_limit,
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
@@ -723,6 +831,8 @@ impl ComponentModule {
             tables: Mutex::default(),
             instances: loaded.instances.clone(),
             stopping: Arc::default(),
+            module: loaded.module.clone(),
+            sent_limit: loaded.sent_limit,
         };
         Self { loaded: Rc::new(made), driver: RefCell::new(None) }
     }
@@ -942,6 +1052,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let (turns, stopped, lent) = (store.data().turns.clone(), store.data().stopped.clone(), store.data().hooks.lent.clone());
     let out_of_memory = store.data().memory.passed.clone();
     let ever_lent = store.data().hooks.ever_lent.clone();
+    let live = store.data().hooks.live.clone();
     let handles = store.data().handles.clone();
     let logs = loaded.logs.clone();
     let calls_in_flight = store.data().calls.clone();
@@ -987,6 +1098,10 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let owed = owed.clone();
                     let lent = lent.clone();
                     let ever_lent = ever_lent.clone();
+                    let counted = Counted::default();
+                    let ending = watch::channel(Ending::Open).0;
+                    let live = live.clone();
+                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall { counted: counted.clone(), ending: ending.clone() });
                     let envelope = match header {
                         Some(header) => {
                             ever_lent.store(true, Ordering::Relaxed);
@@ -997,7 +1112,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     };
                     let opened = match entry {
                         Entry::Plain(_) | Entry::Role(_) => None,
-                        Entry::Scoped(_) => handles.open(lending, files, logs.clone()),
+                        Entry::Scoped(_) => handles.open(lending, files, logs.clone(), counted.clone()),
                     };
                     let calls_in_flight = calls_in_flight.clone();
                     calls_in_flight.began(id);
@@ -1012,7 +1127,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             // which numbers its handles afresh.
                             (Entry::Scoped(_), None) => Ok(Err(wasmtime::format_err!("this instance has lent every handle number it has"))),
                         };
-                        let cut_short = opened.as_ref().and_then(|opened| opened.cut_short());
+                        let cut_short = counted.cut_short.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                         // A call past its time limit closes its handle saying so: a `put` it was
                         // waiting on is told the time was met.
                         match (&called, opened) {
@@ -1020,6 +1135,8 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             (Ok(_), opened) | (Err(_), opened @ None) => drop(opened),
                         }
                         calls_in_flight.ended(id);
+                        live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+                        ending.send_replace(if called.is_err() { Ending::PastDeadline } else { Ending::Returned });
                         let ended = lent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id.to_string());
                         // A call that answered may leave a request of its own to end; one past its deadline may not.
                         if let (Err(_), Some(ended)) = (&called, ended) {
@@ -1152,7 +1269,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
         http: WasiHttpCtx::new(),
-        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default() },
+        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default(), live: Live::default(), module: loaded.module.clone(), sent_limit: loaded.sent_limit },
         logs: loaded.logs.clone(),
         base_url_override: loaded.base_url_override.clone(),
         turns: Turns::now(),
@@ -1274,6 +1391,10 @@ struct Hooks {
     /// `lf-call` is the host's own header, so it never leaves, even naming an id
     /// that has since left `lent` (a call past its deadline keeps running).
     ever_lent: Arc<AtomicBool>,
+    /// Every call in flight on this instance, lent a header or not: what a request's body is counted against.
+    live: Live,
+    module: Arc<str>,
+    sent_limit: u64,
 }
 
 /// Whose a request is, by the `lf-call` header a call's `ctx.fetch` names its id in.
@@ -1343,11 +1464,36 @@ impl WasiHttpHooks for Hooks {
         if !self.reaches.allow(request.uri()) {
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
+        let host = request.uri().host().unwrap_or_default().to_owned();
+        let declared = declared_length(request.headers());
+        let carries_body = declared.map_or_else(|| !request.body().is_end_stream(), |n| n > 0);
+        // What is counted is the body's bytes. The address and the headers are not.
+        let (counted, ending) = match whose_request(&self.live) {
+            Belongs::NoCall => {
+                let refused = no_live_call(&host, &self.module);
+                return Box::new(async move { Err(wasmtime_wasi_http::Error::InternalError(Some(refused))) });
+            }
+            Belongs::Every(calls) => (calls, None),
+            Belongs::To(call, ending) => (vec![call], Some(ending)),
+        };
+        let left = counted.iter().map(|call| self.sent_limit.saturating_sub(call.sent.load(Ordering::Relaxed))).min().unwrap_or(0);
+        if declared.is_some_and(|declared| declared > left) {
+            // Nothing was sent, so this is a refusal and no cut: the call does not owe a "may have applied".
+            return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(files::bytes_a_call()))) });
+        }
+        if carries_body {
+            let limit = self.sent_limit;
+            request = request.map(|body| http_body_util::BodyExt::boxed_unsync(Counting { body, counted, limit, host, cut: false }));
+        }
         match swap_call_header(request.headers_mut(), &self.lent, &self.ever_lent) {
-            Whose::Unnamed => wasmtime_wasi_http::default_hooks().send_request(request, options, processed),
+            Whose::Unnamed => {
+                let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
+                Box::new(ending_with_its_call(sent, ending))
+            }
             Whose::Ended => Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
             Whose::InFlight(mut past_deadline) => {
                 let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
+                let sent = ending_with_its_call(sent, ending);
                 Box::new(async move {
                     tokio::select! {
                         sent = sent => sent,
@@ -1356,6 +1502,18 @@ impl WasiHttpHooks for Hooks {
                     }
                 })
             }
+        }
+    }
+}
+
+/// `sent`, cut when the call it belongs to ends: by its answer, or by passing its deadline.
+async fn ending_with_its_call(sent: Pin<Sent>, ending: Option<watch::Receiver<Ending>>) -> wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)> {
+    let Some(mut ending) = ending else { return sent.await };
+    tokio::select! {
+        sent = sent => sent,
+        Ok(ended) = ending.wait_for(|ending| *ending != Ending::Open) => {
+            let said = if *ended == Ending::PastDeadline { CALL_PAST_DEADLINE } else { CALL_ENDED };
+            Err(wasmtime_wasi_http::Error::InternalError(Some(said.to_owned())))
         }
     }
 }

@@ -763,7 +763,7 @@ pub(crate) fn component_failure(label: &str, error: module_component::ComponentE
     match error {
         ComponentError::TimedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
         ComponentError::ReadCutShort(cut) | ComponentError::FailedAfterReadCutShort { cut, .. } => {
-            let message = crate::installed::shown(&format!("the file \"{}\" was cut short while {label} read it: {}", cut.file, cut.reason));
+            let message = crate::installed::shown(&cut.said_for(label));
             SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp }
         }
         ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) => SlotError::transport(message),

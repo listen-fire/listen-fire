@@ -1268,8 +1268,11 @@ dependencies = [
 name = "listen-fire-module-component"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "futures",
  "http",
+ "http-body",
+ "http-body-util",
  "serde_json",
  "tokio",
  "tokio-rustls",

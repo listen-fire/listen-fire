@@ -706,3 +706,177 @@ fn a_put_of_empty_chunks_for_ever_ends_at_the_call_s_time_limit_and_leaves_nothi
         assert_eq!(ask(&module, "echo").await, "echo");
     });
 }
+
+// What a call sends to a vendor counts in the same total as the bytes it moves as files.
+
+/// A vendor on 127.0.0.1 that answers 200 once a request's body is whole, and says how many requests
+/// started and how many bytes of each arrived after its headers (a chunked body counts its framing).
+struct Vendor {
+    url: String,
+    started: Arc<AtomicU64>,
+    received: Arc<Mutex<Vec<u64>>>,
+}
+
+impl Vendor {
+    async fn start() -> Vendor {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/up", listener.local_addr().unwrap());
+        let (started, received) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let (counting, kept) = (started.clone(), received.clone());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                counting.fetch_add(1, Ordering::Relaxed);
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let (mut seen, mut buffer) = (Vec::new(), [0u8; 4096]);
+                    let mut at = None;
+                    loop {
+                        let n = socket.read(&mut buffer).await.unwrap_or(0);
+                        seen.extend_from_slice(&buffer[..n]);
+                        at = at.or_else(|| seen.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4));
+                        let Some(head_end) = at else {
+                            if n == 0 {
+                                return;
+                            }
+                            continue;
+                        };
+                        let head = String::from_utf8_lossy(&seen[..head_end]).to_lowercase();
+                        let declared = head.lines().find_map(|line| line.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()));
+                        let whole = match declared {
+                            Some(declared) => seen.len() >= head_end + declared,
+                            None if head.contains("chunked") => seen.ends_with(b"0\r\n\r\n"),
+                            None => true,
+                        };
+                        if whole || n == 0 {
+                            kept.lock().unwrap().push((seen.len() - head_end) as u64);
+                            if whole {
+                                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await;
+                            }
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        Vendor { url, started, received }
+    }
+
+    fn started(&self) -> u64 {
+        self.started.load(Ordering::Relaxed)
+    }
+
+    fn received(&self) -> Vec<u64> {
+        self.received.lock().unwrap().clone()
+    }
+}
+
+/// A module that reaches 127.0.0.1 and may send `most` bytes a call.
+fn sending_to_loopback(most: u64) -> ComponentModule {
+    let reaches = Reaches { declared: Vec::new(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new() };
+    filer(Loading { reaches, sent_limit: most, module: "@acme/filer".to_owned(), ..loading() })
+}
+
+const SIZE_TEXT: &str = "this call moved 1073741824 bytes of files, the most one call may";
+
+#[test]
+fn a_request_made_by_work_left_running_after_its_call_returned_is_refused_by_name() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let asked = json!({ "op": "late-send", "url": vendor.url, "lateMs": 50 }).to_string();
+        assert_eq!(ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap(), "started");
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        let result = ask(&module, "late-result").await;
+        assert!(result.starts_with("err:") && result.contains(r#"a request to 127.0.0.1 was made by work that belongs to no call of "@acme/filer""#), "{result}");
+        assert_eq!(vendor.started(), 0, "nothing reached the vendor");
+    });
+}
+
+#[test]
+fn an_upload_declaring_more_than_the_call_has_left_is_refused_before_anything_is_sent() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let asked = json!({ "op": "send", "url": vendor.url, "bytes": 10_001 }).to_string();
+        let answer = ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap();
+        assert!(answer.starts_with("err:") && answer.contains(SIZE_TEXT), "{answer}");
+        assert_eq!(vendor.started(), 0, "the vendor was not asked");
+    });
+}
+
+#[test]
+fn a_streamed_upload_is_cut_when_the_count_passes_and_the_call_cannot_answer_success() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let asked = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 100_000, "chunk": 1_000 }).to_string();
+        match ask_with(&module, &asked, FilesLending::not_lent("records.list")).await {
+            Err(ComponentError::ReadCutShort(cut)) => {
+                assert_eq!((cut.kind, cut.file.as_str(), cut.reason.as_str()), (module_component::CutKind::UploadLimit, "127.0.0.1", SIZE_TEXT));
+                assert!(cut.said_for("the module").starts_with("the body of a request to 127.0.0.1 was cut short while the module sent it"), "{cut}");
+            }
+            other => panic!("a cut upload must not answer success: {other:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let received = vendor.received();
+        assert!(received.iter().all(|&bytes| bytes < 10_000 + 1_000 + 500), "the vendor was sent less than the limit and one chunk: {received:?}");
+    });
+}
+
+#[test]
+fn what_a_call_reads_and_what_it_sends_share_one_budget() {
+    on_listen_fire_runtime(async {
+        let store = Disk::new();
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
+        let file = json!({ "synthetic": 6_000 });
+        let send = |bytes: u64| json!({ "op": "send", "file": file.to_string(), "url": vendor.url, "bytes": bytes }).to_string();
+        let over = ask_with(&module, &send(4_001), lent(&store, vec![file.clone()], &in_flight)).await.unwrap();
+        assert!(over.starts_with("err:") && over.contains(SIZE_TEXT), "{over}");
+        assert_eq!(vendor.started(), 0);
+        let within = ask_with(&module, &send(4_000), lent(&store, vec![file.clone()], &in_flight)).await.unwrap();
+        assert_eq!(within, "ok:status 200");
+        assert_eq!(vendor.received(), vec![4_000]);
+    });
+}
+
+#[test]
+fn a_small_body_is_counted_and_passes_and_a_call_lent_no_files_is_counted_too() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let not_lent = || FilesLending::not_lent("records.list");
+        let one = json!({ "op": "send", "url": vendor.url, "bytes": 100 }).to_string();
+        assert_eq!(ask_with(&module, &one, not_lent()).await.unwrap(), "ok:status 200");
+        assert_eq!(vendor.received(), vec![100]);
+        // Each call has its own total: three of 4,000 pass in three calls and the third of one call does not.
+        let three = json!({ "op": "send", "url": vendor.url, "bytes": 4_000, "times": 3 }).to_string();
+        let answer = ask_with(&module, &three, not_lent()).await.unwrap();
+        let parts: Vec<&str> = answer.split('|').collect();
+        assert_eq!(&parts[..2], ["ok:status 200", "ok:status 200"], "{answer}");
+        assert!(parts[2].starts_with("err:") && parts[2].contains(SIZE_TEXT), "{answer}");
+    });
+}
+
+#[test]
+fn two_calls_at_once_on_one_instance_cannot_be_told_apart_so_a_body_counts_against_both_and_the_cut_is_both_s() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let not_lent = || FilesLending::not_lent("records.list");
+        // Small bodies pass whichever call made them.
+        let small = json!({ "op": "send", "url": vendor.url, "bytes": 100, "waitMs": 200 }).to_string();
+        let (a, b) = futures::join!(ask_with(&module, &small, not_lent()), ask_with(&module, &small, not_lent()));
+        assert_eq!((a.unwrap(), b.unwrap()), ("ok:status 200".to_owned(), "ok:status 200".to_owned()));
+        // Each 6,000 byte body is charged to both calls, so the second of the pair is cut. The host cannot
+        // tell which call made it, so both calls are told a body of theirs was cut short.
+        let big = json!({ "op": "send", "url": vendor.url, "bytes": 6_000, "waitMs": 200 }).to_string();
+        let (a, b) = futures::join!(ask_with(&module, &big, not_lent()), ask_with(&module, &big, not_lent()));
+        for answered in [a, b] {
+            assert!(matches!(answered, Err(ComponentError::ReadCutShort(ref cut)) if cut.kind == module_component::CutKind::UploadLimit), "{answered:?}");
+        }
+    });
+}

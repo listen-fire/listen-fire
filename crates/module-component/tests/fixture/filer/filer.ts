@@ -20,10 +20,18 @@
 // - `answer`: answers the text `answer` as it is;
 // - `wait`: answers after `ms`;
 // - `get` `key`, `set` `key` `value`: the state functions the handle also has;
+// - `send`: after `waitMs`, POSTs `bytes` bytes to `url`, whole with its length declared (`mode`
+//   `declared`, the default) or as a stream of `chunk` bytes with no length declared (`streamed`);
+//   `get` instead GETs it; `times` sends it that many times, stopping at the first failure; `file` is
+//   read first. Answers `ok:status <code>` or `err:<the failure>`, joined by `|`;
+// - `late-send`: answers `started` at once, and `url` is fetched `lateMs` later, by work left running;
+//   `late-result` answers what it got;
 // - `echo`: answers at once, touching nothing.
 
 import { log } from 'lf:module/host@0.1.0';
 import { put, read } from 'lf:module/call-files@0.1.0';
+import { send as sendRequest } from 'wasi:http/client@0.3.0';
+import { Fields, Request } from 'wasi:http/types@0.3.0';
 import { installComponentGlobals } from '../../../../../packages/module-kit/component/globals';
 import type { CallCtx } from '../../../../../packages/module-kit/component/state';
 
@@ -49,6 +57,11 @@ type Asked = {
   files?: string[];
   emptyForever?: boolean;
   answer?: string;
+  url?: string;
+  mode?: 'declared' | 'streamed' | 'get';
+  waitMs?: number;
+  lateMs?: number;
+  times?: number;
 };
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -110,6 +123,56 @@ async function reading(cx: CallCtx, file: string): Promise<string> {
     return JSON.stringify({ bytes, chunks, largest });
   });
 }
+
+// The component's own `fetch` sends a whole body with its length declared; a body with no length
+// declared is built from the request interface itself.
+async function streamed(url: string, bytes: number, chunk: number): Promise<string> {
+  const wit = Reflect.get(globalThis, 'wit');
+  const parts = /^(https?):\/\/([^/?#]+)([^#]*)/i.exec(url);
+  if (parts === null) throw new Error(`not a URL: ${url}`);
+  const { readable, writable } = wit.Stream(wit.Stream.U8);
+  void (async () => {
+    try {
+      for (let at = 0; at < bytes; at += chunk) await writable.writeAll(new Uint8Array(Math.min(chunk, bytes - at)));
+    } catch {
+      // The host ended the request; `send` reports it.
+    } finally {
+      writable.drop();
+    }
+  })();
+  const trailers = wit.Future.from({ tag: 'ok' }, wit.Future.RESULT_OPTION_OTHER_ERROR_CODE);
+  const [request, transmitted] = Request.new(Fields.fromList([]), readable, trailers.readable, undefined);
+  transmitted.drop();
+  request.setMethod({ tag: 'post' });
+  request.setScheme({ tag: parts[1].toLowerCase() === 'https' ? 'HTTPS' : 'HTTP' });
+  request.setAuthority(parts[2]);
+  request.setPathWithQuery(parts[3] === '' ? '/' : parts[3]);
+  try {
+    const response = await sendRequest(request);
+    return `status ${response.getStatusCode()}`;
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : JSON.stringify(error));
+  }
+}
+
+async function sending(asked: Asked): Promise<string> {
+  if (asked.waitMs !== undefined) await sleep(asked.waitMs);
+  const url = asked.url ?? '';
+  const bytes = asked.bytes ?? 0;
+  const answers: string[] = [];
+  for (let i = 0; i < (asked.times ?? 1); i++) {
+    const answer = await attempt(async () => {
+      if (asked.mode === 'streamed') return streamed(url, bytes, asked.chunk ?? 1000);
+      const response = await fetch(url, asked.mode === 'get' ? {} : { method: 'POST', body: new Uint8Array(bytes) });
+      return `status ${response.status}`;
+    });
+    answers.push(answer);
+    if (answer.startsWith('err:')) break;
+  }
+  return answers.join('|');
+}
+
+let late = 'nothing yet';
 
 export const scopedAdapter = {
   async handle(cx: CallCtx, _tenant: string, envelope: string): Promise<string> {
@@ -180,6 +243,16 @@ export const scopedAdapter = {
         return attempt(async () => (await cx.get(asked.key ?? 'k')) ?? '(unset)');
       case 'set':
         return attempt(() => cx.set(asked.key ?? 'k', asked.value ?? 'null'));
+      case 'send':
+        if (asked.file !== undefined) await reading(cx, asked.file);
+        return sending(asked);
+      case 'late-send':
+        void sleep(asked.lateMs ?? 100).then(async () => {
+          late = await sending({ op: 'send', url: asked.url, mode: 'get' });
+        });
+        return 'started';
+      case 'late-result':
+        return late;
       case 'echo':
         return 'echo';
       default:

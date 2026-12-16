@@ -201,7 +201,7 @@ fn files_a_call() -> String {
     format!("this call stored {FILES_PER_CALL} files, the most one call may")
 }
 
-fn bytes_a_call() -> String {
+pub(crate) fn bytes_a_call() -> String {
     format!("this call moved {BYTES_PER_CALL} bytes of files, the most one call may")
 }
 
@@ -249,21 +249,34 @@ pub enum CutKind {
     CallLimit,
     /// The store gave a chunk over `CHUNK`.
     ChunkTooLarge,
+    /// A request's body, sent to a vendor, passed what the call's bytes had left. Part of it may have
+    /// reached the vendor.
+    UploadLimit,
 }
 
 /// A `read` the host ended before the file's end: to the module its stream looks like the end of the
 /// file, so the call is kept from answering success.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CutShort {
-    /// The file's name when its value has one, else its value.
+    /// The file's name when its value has one, else its value; for an upload, the host it went to.
     pub file: String,
     pub reason: String,
     pub kind: CutKind,
 }
 
+impl CutShort {
+    /// What was cut short, said for `who`, the one that was reading or sending ("the module", or a label).
+    pub fn said_for(&self, who: &str) -> String {
+        match self.kind {
+            CutKind::UploadLimit => format!("the body of a request to {} was cut short while {who} sent it: {}", self.file, self.reason),
+            CutKind::StoreFailed | CutKind::FileLimit | CutKind::CallLimit | CutKind::ChunkTooLarge => format!("the file \"{}\" was cut short while {who} read it: {}", self.file, self.reason),
+        }
+    }
+}
+
 impl std::fmt::Display for CutShort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the file \"{}\" was cut short while the module read it: {}", self.file, self.reason)
+        f.write_str(&self.said_for("the module"))
     }
 }
 
@@ -274,6 +287,15 @@ fn closed_text(closing: Closing, storing: Option<&str>) -> String {
         (Closing::PassedItsTime(limit), Some(name)) => past_the_time_limit(name, limit),
         (Closing::PassedItsTime(_), None) | (Closing::Returned | Closing::Open, _) => ENDED.to_owned(),
     }
+}
+
+/// What one call has moved and the first cut the host made, shared by the call's handle and the
+/// instance's record of the call, so the bytes the call sends to a vendor count in the one total the
+/// file functions count in.
+#[derive(Clone, Default)]
+pub(crate) struct Counted {
+    pub(crate) sent: Arc<AtomicU64>,
+    pub(crate) cut_short: Arc<Mutex<Option<CutShort>>>,
 }
 
 /// The files part of one call's handle.
@@ -361,14 +383,14 @@ pub(crate) struct PutAsked {
 }
 
 impl CallFiles {
-    pub(crate) fn new(lending: FilesLending, logs: Arc<Mutex<Logs>>) -> CallFiles {
+    pub(crate) fn new(lending: FilesLending, logs: Arc<Mutex<Logs>>, counted: Counted) -> CallFiles {
         CallFiles {
             lending,
             files: AtomicU32::new(0),
-            bytes: Arc::default(),
+            bytes: counted.sent,
             stored: Mutex::default(),
             open: Arc::default(),
-            cut_short: Arc::default(),
+            cut_short: counted.cut_short,
             logs,
             streams: Mutex::new(Some(Vec::new())),
             closing: watch::channel(Closing::Open).0,
@@ -417,11 +439,6 @@ impl CallFiles {
     fn open_stream(&self, lent: &LentFiles) -> Result<Lent, String> {
         self.open.try_update(Ordering::Relaxed, Ordering::Relaxed, |open| (open < STREAMS_PER_CALL).then_some(open + 1)).map_err(|_| streams_a_call())?;
         Ok(Lent { store: lent.store.clone(), tenant: lent.tenant.clone(), in_flight: lent.in_flight.clone(), slot: OpenStream(self.open.clone()) })
-    }
-
-    /// The first read the host cut short, if one was.
-    pub(crate) fn cut_short(&self) -> Option<CutShort> {
-        lock(&self.cut_short).clone()
     }
 
     /// A place among the open streams and a place among the call's files, the file counted only once the
@@ -939,6 +956,7 @@ pub(crate) fn link(linker: &mut Linker<Guest>) -> wasmtime::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use crate::files::Counted;
     use std::future::Future;
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Waker};
@@ -976,7 +994,7 @@ mod tests {
 
     fn lent_to(tenant: &str, store: &Arc<Never>, in_flight: &InFlight) -> CallFiles {
         let lent = LentFiles { store: store.clone(), tenant: tenant.to_owned(), readable: vec![serde_json::json!({ "id": "f-1" })], in_flight: in_flight.clone() };
-        CallFiles::new(FilesLending::Lent(lent), Arc::default())
+        CallFiles::new(FilesLending::Lent(lent), Arc::default(), Counted::default())
     }
 
     fn lent(store: &Arc<Never>, in_flight: &InFlight) -> CallFiles {
@@ -1071,7 +1089,7 @@ mod tests {
 
     #[test]
     fn a_call_lent_nothing_is_refused_before_it_is_counted() {
-        let call = CallFiles::new(FilesLending::not_lent("records.list"), Arc::default());
+        let call = CallFiles::new(FilesLending::not_lent("records.list"), Arc::default(), Counted::default());
         assert_eq!(call.admit_put(&asked()).err(), Some("files are not lent to a \"records.list\" call".to_owned()));
         assert_eq!(call.admit_read(r#"{"id":"f-1"}"#).err(), Some("files are not lent to a \"records.list\" call".to_owned()));
         assert_eq!(call.files.load(std::sync::atomic::Ordering::Relaxed), 0);
@@ -1138,7 +1156,7 @@ mod tests {
         on_runtime(async {
             let in_flight = InFlight::of(2 * STREAM_HOLDS);
             let lent = LentFiles { store: Arc::new(Finishing), tenant: "t".to_owned(), readable: Vec::new(), in_flight: in_flight.clone() };
-            let call = CallFiles::new(FilesLending::Lent(lent), Arc::default());
+            let call = CallFiles::new(FilesLending::Lent(lent), Arc::default(), Counted::default());
             let lent_files = call.admit_put(&asked()).unwrap();
             let budget = call.reserve(&lent_files, Some("a.bin")).await.unwrap();
             let (held, from_module) = call.start_put(lent_files, asked(), budget).unwrap();
@@ -1177,7 +1195,7 @@ mod tests {
 
     #[test]
     fn a_put_s_name_and_content_type_are_capped_and_refused_before_anything_is_counted() {
-        let call = CallFiles::new(FilesLending::Lent(LentFiles { store: Arc::new(Never::default()), tenant: "t".to_owned(), readable: Vec::new(), in_flight: InFlight::of(4 * STREAM_HOLDS) }), Arc::default());
+        let call = CallFiles::new(FilesLending::Lent(LentFiles { store: Arc::new(Never::default()), tenant: "t".to_owned(), readable: Vec::new(), in_flight: InFlight::of(4 * STREAM_HOLDS) }), Arc::default(), Counted::default());
         let with = |name: String, content_type: String| PutAsked { name, content_type, size: None };
         let plain = || "text/plain".to_owned();
         assert_eq!(call.admit_put(&with("a".repeat(FILE_NAME_BYTES + 1), plain())).err(), Some("a file's name is at most 1024 bytes; this one is 1025".to_owned()));
@@ -1194,7 +1212,7 @@ mod tests {
             let (store, in_flight) = (Arc::new(Never { unremovable: true, ..Never::default() }), InFlight::of(2 * STREAM_HOLDS));
             let logs: Arc<Mutex<Logs>> = Arc::default();
             let lent = LentFiles { store: store.clone(), tenant: "t".to_owned(), readable: Vec::new(), in_flight: in_flight.clone() };
-            let call = CallFiles::new(FilesLending::Lent(lent), logs.clone());
+            let call = CallFiles::new(FilesLending::Lent(lent), logs.clone(), Counted::default());
             let lent_files = call.admit_put(&asked()).unwrap();
             let budget = call.reserve(&lent_files, Some("a.bin")).await.unwrap();
             call.start_put(lent_files, asked(), budget).unwrap();
@@ -1207,7 +1225,7 @@ mod tests {
 
     fn reading(chunks: Vec<Result<Vec<u8>, String>>) -> HeldRead {
         let lent = LentFiles { store: Arc::new(Never::default()), tenant: "t".to_owned(), readable: Vec::new(), in_flight: InFlight::of(2 * STREAM_HOLDS) };
-        let call = CallFiles::new(FilesLending::Lent(lent), Arc::default());
+        let call = CallFiles::new(FilesLending::Lent(lent), Arc::default(), Counted::default());
         let slot = call.open_stream(call.lent().unwrap()).unwrap();
         let budget = on_runtime(async { InFlight::of(2 * STREAM_HOLDS).reserve("t").await.unwrap() });
         HeldRead { bytes: Box::pin(futures::stream::iter(chunks)), file: "a.bin".to_owned(), pending: None, sent: 0, _budget: budget, _open: slot.slot }
