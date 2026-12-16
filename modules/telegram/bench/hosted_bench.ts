@@ -55,6 +55,7 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const telegram: typeof import('../index') = require('../index');
   const kit: typeof import('module-kit') = require('module-kit');
+  const inProcess: typeof import('module-kit/in_process') = require('module-kit/in_process');
   const fake = await fakeTelegram();
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -69,15 +70,15 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
     }
     // As the platform's secrets family answers: the same fields until they change.
     const fields = { botToken, baseUrl: fake.url };
-    return kit.adapterInProcess(telegram.telegramModule, {
+    return telegram.telegramModule.create(inProcess.lentContext({
       tenant: 't',
       credential: { name: 'telegram', fields: async () => fields, update: async () => {} },
       log: quiet,
-      files: kit.refusingFiles('none'),
+      files: { put: async () => ({ __brand: 'FileRef' as const }), read: async function* (): AsyncGenerator<Uint8Array> {} },
       kv: kit.refusingKv('none'),
       credentialRef: 'cred',
-      validateResults: mode === 'validated',
-    }).adapter;
+      validateResults: false,
+    }));
   };
   // Boot: the code loaded and the first adapter constructed.
   adapterFor('boot');

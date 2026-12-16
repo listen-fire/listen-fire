@@ -7,7 +7,8 @@ import { LANGUAGE_VERSION, checkSourceInRust, type CatalogSnapshot } from 'movem
 import type { Arrival } from 'engine-contracts';
 import type { CredentialFields, ModuleCredential } from 'module-kit';
 
-import { adapterInProcess, noCredential, refusingFiles, refusingKv } from 'module-kit';
+import { noCredential, refusingKv } from 'module-kit';
+import { lentContext } from 'module-kit/in_process';
 import { instanceSchemaFromDescriptors, makeMetaPosition, makeStablePosition, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
 
 import { telegramModule } from '../index';
@@ -26,18 +27,18 @@ function load(input: { credential: ModuleCredential; baseUrlOverride?: string; c
     bodies.push(typeof init?.body === 'string' ? JSON.parse(init.body) : undefined);
     return new Response(JSON.stringify({ ok: true, result: { message_id: 9, chat: { id: 777 } } }), { status: 200 });
   };
-  const loaded = adapterInProcess(telegramModule, {
+  const adapter = telegramModule.create(lentContext({
     tenant: 'team-1',
     credential: input.credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: { put: async () => ({ __brand: 'FileRef' }), read: async function* () {} },
     kv: refusingKv('no kv'),
     ...(input.baseUrlOverride !== undefined ? { baseUrlOverride: input.baseUrlOverride } : {}),
     ...(input.credentialRef !== undefined ? { credentialRef: input.credentialRef } : {}),
     validateResults: true,
-  });
-  return { adapter: loaded.adapter, manifest: loaded.manifest, calls, bodies };
+  }));
+  return { adapter, calls, bodies };
 }
 
 /** The arrivals a delivery reports, and the events it does not. */
@@ -73,10 +74,9 @@ const reply = (adapter: ReturnType<typeof load>['adapter'], fields: Record<strin
 
 describe('@lf/telegram', () => {
   it('declares its credential and its inbound, verified by the secret token a team bot is registered with', () => {
-    const { manifest } = load({ credential: credential({ botToken: 'T' }) });
-    expect(manifest.adapterType).toBe('telegram');
-    expect(manifest.credentials?.[0]?.name).toBe('telegram');
-    expect(manifest.inbound).toEqual({ providerKey: 'telegram', scheme: 'telegram_secret_token', signatureHeaders: ['x-telegram-bot-api-secret-token'] });
+    expect(telegramModule.manifest.adapterType).toBe('telegram');
+    expect(telegramModule.credentials?.[0]?.name).toBe('telegram');
+    expect(telegramModule.inbound).toEqual({ providerKey: 'telegram', scheme: 'telegram_secret_token', signatureHeaders: ['x-telegram-bot-api-secret-token'] });
   });
 
   it('sends with the credential’s bot token at its base URL', async () => {
@@ -139,9 +139,9 @@ describe('@lf/telegram', () => {
   });
 
   it('declares no actor identity methods', () => {
-    const { manifest } = load({ credential: credential({ botToken: 'T' }) });
-    expect(manifest.methods).not.toContain('getActorCandidates');
-    expect(manifest.methods).not.toContain('extractActor');
+    const { adapter } = load({ credential: credential({ botToken: 'T' }) });
+    expect('getActorCandidates' in adapter).toBe(false);
+    expect('extractActor' in adapter).toBe(false);
   });
 
   it('an attachment’s file names the install the host gave', async () => {
@@ -177,10 +177,10 @@ describe('@lf/telegram', () => {
   });
 
   it('declares no event vocabulary of the 0.12 form, and states protocol 2.6', () => {
-    const { manifest } = load({ credential: credential({}) });
-    expect(manifest).not.toHaveProperty('subscribableEvents');
-    expect(manifest).not.toHaveProperty('defaultSubscribedEvents');
-    expect(manifest.methods).not.toContain('listEventTypes');
+    const { adapter } = load({ credential: credential({}) });
+    expect(telegramModule.manifest).not.toHaveProperty('subscribableEvents');
+    expect(telegramModule.manifest).not.toHaveProperty('defaultSubscribedEvents');
+    expect('listEventTypes' in adapter).toBe(false);
     expect(telegramModule.protocolMinor).toBe(6);
   });
 
@@ -270,7 +270,6 @@ listen to tg-[m:Messages WHERE m.\`${field}\` == "42"]-> fire got
   });
 
   it('a 0.12 listen with no settings becomes a listen on Messages, its parameter typed by the edge', () => {
-    const { manifest } = load({ credential: credential({}) });
-    expect(manifest.listenSettingsBecome).toEqual({ path: ['Messages'], aliases: ['m'], paramFrom: 'Message', keys: {} });
+    expect(telegramModule.manifest.listenSettingsBecome).toEqual({ path: ['Messages'], aliases: ['m'], paramFrom: 'Message', keys: {} });
   });
 });

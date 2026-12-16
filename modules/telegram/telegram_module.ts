@@ -10,9 +10,11 @@
 
 import { z } from 'zod';
 
-import { defineModule, type AdapterModuleDefinition, type ModuleContext } from 'module-kit/define';
+import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
-import { TelegramAdapter, type NodeFileHandover, type TelegramSources } from './adapter';
+import type { FileRef } from 'engine-contracts';
+
+import { TelegramAdapter, type TelegramSources } from './adapter';
 import { TELEGRAM_MANIFEST } from './manifest';
 import { TelegramClient } from './write';
 
@@ -23,13 +25,8 @@ const telegramCredential = z.object({
   baseUrl: z.string().url().optional(),
 });
 
-/** What only a Node process can do with file bytes. The component has none of it, and a download says so. */
-export interface NodeFileBytes {
-  handover: NodeFileHandover;
-}
-
-/** The adapter's sources over a module context; `node` is what a Node host adds for file bytes. */
-export function telegramSourcesWith(ctx: ModuleContext, node?: NodeFileBytes): TelegramSources {
+/** The adapter's sources over a module context. */
+export function telegramSourcesWith(ctx: ModuleContext<ModuleFileStreams>): TelegramSources {
   return {
     client: async () => {
       let fields: unknown;
@@ -51,14 +48,13 @@ export function telegramSourcesWith(ctx: ModuleContext, node?: NodeFileBytes): T
       `TelegramAdapter.${op}: no usable Telegram bot token for this install. ` +
       `Connect a Telegram credential holding the bot's token.`,
     ...(ctx.config.credentialRef !== undefined ? { credentialRef: ctx.config.credentialRef } : {}),
-    ...(node === undefined ? {} : { nodeHandover: node.handover }),
     log: ctx.log,
   };
 }
 
-/** `@lf/telegram`; `node` is what a Node host adds for file bytes. */
-export function defineTelegramModule(node?: NodeFileBytes): AdapterModuleDefinition {
-  return defineModule({
+/** `@lf/telegram`. */
+export function defineTelegramModule() {
+  return defineFilesModule({
     kind: 'adapter',
     name: '@lf/telegram',
     manifest: TELEGRAM_MANIFEST,
@@ -84,6 +80,10 @@ export function defineTelegramModule(node?: NodeFileBytes): AdapterModuleDefinit
     // Adapter protocol 2.6: a message arrives on the root `Messages` edge,
     // which names no record it hangs off (`key`).
     protocolMinor: 6,
-    create: (ctx) => new TelegramAdapter(telegramSourcesWith(ctx, node)),
+    create: (ctx) => {
+      const adapter = new TelegramAdapter(telegramSourcesWith(ctx));
+      // A download is answered with the response body, which the kit stores through the host.
+      return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
+    },
   });
 }

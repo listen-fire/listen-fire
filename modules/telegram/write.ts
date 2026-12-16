@@ -150,6 +150,17 @@ function tokenRemoved(error: unknown, botToken: string): unknown {
   return typeof code === 'string' ? Object.assign(replaced, { code }) : replaced;
 }
 
+/** In a component a response body is an async iterable of chunks with no reader, and in Node a web stream is one too. */
+function isChunks(body: unknown): body is AsyncIterable<Uint8Array> {
+  return typeof body === 'object' && body !== null && typeof Reflect.get(body, Symbol.asyncIterator) === 'function';
+}
+
+/** Lets an answer's body go unread; a body a component has may have no way to be cancelled. */
+async function discarded(body: unknown): Promise<void> {
+  const cancel: unknown = typeof body === 'object' && body !== null ? Reflect.get(body, 'cancel') : undefined;
+  if (typeof cancel === 'function') await Promise.resolve(Reflect.apply(cancel, body, [])).catch(() => undefined);
+}
+
 /** A 401 is Telegram refusing the bot token before it did anything; the text names the credential to reconnect. */
 function refusedToken(method: string, write: boolean): Error {
   const text = `Telegram ${method} failed: HTTP 401, Telegram refused the bot token: reconnect the @lf/telegram credential`;
@@ -192,11 +203,42 @@ export class TelegramClient {
   }
 
   /** The answer to a download of a resolved `file_path`, its body not read. A read: sent again after a 429, a 5xx or a lost answer. */
-  async downloadFile(filePath: string): Promise<Response> {
+  async downloadFile(filePath: string, called = 'file download'): Promise<Response> {
     try {
       return await this.fetch(this.fileUrl(filePath));
     } catch (error) {
-      throw this.named(error, 'file download');
+      throw this.named(error, called);
+    }
+  }
+
+  /**
+   * A file's bytes as the chunks Telegram sends, and the type it names. Nothing
+   * here holds the file. What fails says which file and the status, never the
+   * URL, which holds the bot token: a body that breaks off midway says what broke
+   * with the token taken out of every cause.
+   */
+  async download(file: { fileId: string; filePath: string }): Promise<{ body: AsyncIterable<Uint8Array>; contentType?: string }> {
+    const { fileId, filePath } = file;
+    const answer = await this.downloadFile(filePath, `download of file "${fileId}"`).catch((error: unknown) => {
+      // A connection that never came reaches here as the kit's own text, which says no file.
+      if (!(error instanceof Error) || error.name === 'AbortError' || error.message.includes(`"${fileId}"`)) throw error;
+      throw new Error(`Telegram download of file "${fileId}" failed: ${error.message}`, { cause: error });
+    });
+    if (!answer.ok) {
+      await discarded(answer.body);
+      throw new Error(`Telegram download of file "${fileId}" (${filePath}) failed (status ${answer.status})`);
+    }
+    const body: unknown = answer.body;
+    if (!isChunks(body)) throw new Error(`Telegram download of file "${fileId}" (${filePath}) came with no body`);
+    const contentType = answer.headers.get('content-type');
+    return { body: this.withoutTokenInFailure(body), ...(contentType === null ? {} : { contentType }) };
+  }
+
+  private async *withoutTokenInFailure(body: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+    try {
+      for await (const chunk of body) yield chunk;
+    } catch (error) {
+      throw tokenRemoved(error, this.botToken);
     }
   }
 
