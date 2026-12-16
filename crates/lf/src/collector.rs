@@ -435,27 +435,70 @@ mod pg {
         Not,
         /// The column's value is bytea, or a domain over bytea: read as bytea it is the raw bytes.
         Whole,
-        /// bytea inside an array or a record's field: its text form writes the bytes as hex.
+        /// bytea inside an array, a composite or a range: its text form writes the bytes as hex.
         Inside,
     }
 
-    /// What the type `oid` holds, following a domain to the type it is over.
-    fn holds_bytea(types: &std::collections::HashMap<u32, (String, u32, u32, String)>, oid: u32) -> Held {
-        const BYTEA: u32 = 17;
-        let mut at = oid;
-        while let Some((kind, base, _, _)) = types.get(&at) {
-            if kind != "d" {
-                break;
+    /// What a type is made of, for finding bytea in it.
+    enum Made {
+        /// A domain: the type it is over.
+        Over(u32),
+        /// An array's element, a composite's fields, a range's or multirange's subtype.
+        Of(Vec<u32>),
+    }
+
+    struct Types(std::collections::HashMap<u32, Made>);
+
+    impl Types {
+        /// Every domain, array, composite, range and multirange type of the database. Every other type is a
+        /// plain one: its text form is what it holds.
+        fn read(client: &Client) -> Result<Types, String> {
+            let mut made = std::collections::HashMap::new();
+            let kinds = block_on(client.query("select oid, typtype::text, typbasetype, typelem, typcategory::text from pg_type where typtype in ('d', 'c', 'r', 'm') or typcategory = 'A'", &[])).map_err(read_failed)?;
+            for kind in &kinds {
+                let (oid, typtype, base, element, category): (u32, String, u32, u32, String) = (kind.get(0), kind.get(1), kind.get(2), kind.get(3), kind.get(4));
+                if typtype == "d" {
+                    made.insert(oid, Made::Over(base));
+                } else if category == "A" && element != 0 {
+                    made.insert(oid, Made::Of(vec![element]));
+                }
             }
-            at = *base;
+            let fields = block_on(client.query("select t.oid, a.atttypid from pg_type t join pg_attribute a on a.attrelid = t.typrelid where t.typtype = 'c' and a.attnum > 0 and not a.attisdropped", &[])).map_err(read_failed)?;
+            for field in &fields {
+                let (oid, field_type): (u32, u32) = (field.get(0), field.get(1));
+                match made.entry(oid).or_insert_with(|| Made::Of(Vec::new())) {
+                    Made::Of(of) => of.push(field_type),
+                    Made::Over(_) => {}
+                }
+            }
+            let ranges = block_on(client.query("select rngtypid, rngmultitypid, rngsubtype from pg_range", &[])).map_err(read_failed)?;
+            for range in &ranges {
+                let (range_type, multirange_type, subtype): (u32, u32, u32) = (range.get(0), range.get(1), range.get(2));
+                made.insert(range_type, Made::Of(vec![subtype]));
+                made.insert(multirange_type, Made::Of(vec![subtype]));
+            }
+            Ok(Types(made))
         }
-        match types.get(&at) {
-            Some((_, _, element, category)) if category == "A" && *element != 0 => match holds_bytea(types, *element) {
-                Held::Not => Held::Not,
-                _ => Held::Inside,
-            },
-            _ if at == BYTEA => Held::Whole,
-            _ => Held::Not,
+
+        /// What the type `oid` holds, following a domain to the type it is over.
+        fn holds_bytea(&self, oid: u32) -> Held {
+            const BYTEA: u32 = 17;
+            // A type cannot contain itself in Postgres; the bound keeps a catalog this code misreads from looping.
+            const DEEPEST: usize = 32;
+            fn look(types: &Types, oid: u32, depth: usize) -> Held {
+                if oid == BYTEA {
+                    return Held::Whole;
+                }
+                match types.0.get(&oid) {
+                    _ if depth > DEEPEST => Held::Inside,
+                    None => Held::Not,
+                    Some(Made::Over(base)) => look(types, *base, depth + 1),
+                    Some(Made::Of(parts)) => {
+                        if parts.iter().any(|part| !matches!(look(types, *part, depth + 1), Held::Not)) { Held::Inside } else { Held::Not }
+                    }
+                }
+            }
+            look(self, oid, 0)
         }
     }
 
@@ -472,6 +515,9 @@ mod pg {
 
         /// Every base table of every schema but the catalogs, from the catalog itself, read as the role the
         /// host connects as: a column that role cannot read fails the scan, which keeps everything.
+        /// A column is read as written when its type is bytea or a domain over it (the raw bytes) or any type with no
+        /// bytea in it (its text form: text kinds, json, jsonb, numbers, uuid, dates, enums, a composite or array of
+        /// those). A column whose type holds bytea in an array, composite or range fails the scan by name.
         fn scan(&self, finder: &mut Finder) -> Result<(), String> {
             let columns = block_on(self.client.query(
                 "select n.nspname::text, c.relname::text, a.attname::text, a.atttypid::regtype::text, a.atttypid
@@ -482,15 +528,14 @@ mod pg {
                 &[],
             ))
             .map_err(read_failed)?;
-            let types = block_on(self.client.query("select oid, typtype::text, typbasetype, typelem, typcategory::text from pg_type where typtype = 'd' or typcategory = 'A'", &[])).map_err(read_failed)?;
-            let types: std::collections::HashMap<u32, (String, u32, u32, String)> = types.iter().map(|t| (t.get(0), (t.get(1), t.get(2), t.get(3), t.get(4)))).collect();
+            let types = Types::read(&self.client)?;
             let mut tables: Vec<((String, String), Vec<(String, bool)>)> = Vec::new();
             for column in &columns {
                 let (schema, table, name, kind, oid): (String, String, String, String, u32) = (column.get(0), column.get(1), column.get(2), column.get(3), column.get(4));
-                let raw = match holds_bytea(&types, oid) {
+                let raw = match types.holds_bytea(oid) {
                     Held::Not => false,
                     Held::Whole => true,
-                    Held::Inside => return Err(format!("the column {} of {}.{} has the type {kind}, which holds bytea in a form this collector cannot read as written: the collection stopped and nothing was changed", super::quoted(&name), super::quoted(&schema), super::quoted(&table))),
+                    Held::Inside => return Err(format!("the column {} of {}.{} has the type {kind}, which holds bytea in a form this collector cannot read as written: no collection will delete anything on this database until that column is changed or removed", super::quoted(&name), super::quoted(&schema), super::quoted(&table))),
                 };
                 match tables.last_mut() {
                     Some((at, found)) if *at == (schema.clone(), table.clone()) => found.push((name, raw)),
@@ -1366,6 +1411,40 @@ mod tests {
         let failed = collect(&collecting, &mut out).unwrap_err();
         assert!(failed.contains("\"w\"") && failed.contains(name.as_str()) && failed.contains("bytea[]"), "{failed}");
         assert!(stays(&env, &file));
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_composite_range_or_array_holding_bytea_fails_the_scan_by_name_and_a_composite_of_text_is_read_in_postgres() {
+        struct Schema<'a>(&'a Env, String);
+        impl Drop for Schema<'_> {
+            fn drop(&mut self) {
+                self.0.exec(&format!("drop schema if exists {} cascade", self.1));
+            }
+        }
+        let env = Env::postgres();
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        let schema = Schema(&env, format!("lf_collect_{}", uuid::Uuid::new_v4().simple()));
+        let name = &schema.1;
+        env.exec(&format!("create schema {name}; create type {name}.words as (a text, b int); create table {name}.plain (v {name}.words)"));
+        env.exec(&format!("insert into {name}.plain values (row({}, 1)::{name}.words)", lit(&file.file_id)));
+        assert_eq!(env.collect().deleted, 0, "a mention inside a composite of text fields keeps the file");
+        let fails = |table: &str, column_type: &str| {
+            env.exec(&format!("create table {name}.{table} (c {column_type})"));
+            let mut out = Vec::new();
+            let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
+            let failed = collect(&collecting, &mut out).unwrap_err();
+            assert!(failed.contains("\"c\"") && failed.contains(&format!("\"{table}\"")) && failed.contains("no collection will delete anything on this database until that column is changed or removed"), "{table}: {failed}");
+            assert!(stays(&env, &file), "{table}");
+            env.exec(&format!("drop table {name}.{table}"));
+        };
+        env.exec(&format!("create type {name}.blob as (raw bytea, note text); create type {name}.wrapped as (held {name}.blob); create type {name}.byte_range as range (subtype = bytea)"));
+        fails("composite", &format!("{name}.blob"));
+        fails("composite_in_composite", &format!("{name}.wrapped"));
+        fails("array_of_composite", &format!("{name}.blob[]"));
+        fails("range", &format!("{name}.byte_range"));
+        fails("multirange", &format!("{name}.byte_multirange"));
     }
 
     // ── A module's ids ──
