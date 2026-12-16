@@ -89,14 +89,42 @@ A files module (`files=@builtin/local` or an installed module) keeps the bytes. 
 
 A stored file nothing uses is deleted by a collection: `listen-fire files collect`, with `--dry-run` to list what it would do and write nothing. A dry run takes no lock and asks a files module nothing. The command ends non zero when a file could not be deleted.
 
+A delete never follows a link. If a folder between the store's root and the file is a link, or the file is, nothing is deleted, the row is kept, and the collection reports the row as failed, naming what it found where.
+
+A mention is the file's id appearing in any column.
+
+A segment is the part of a run between two waits. It lasts at most the segment limit (900 seconds unless `MOVEMENT_MAX_SEGMENT_SECONDS` sets another; see [run limits](run-limits.md)). It writes what it holds to the database when it parks or ends. Until then a file value it holds is in memory only. A segment can run past its limit by a few seconds, and a write to an external system still in flight is waited for to its end.
+
 A file is kept when any of these is true:
 
 - **It is younger than 24 hours.**
-- **Anything in the database mentions it.** Every table of the project's database is searched, in every column: text, JSON and binary. In SQLite that is every table but the store's own table of stored files and the tables that begin `sqlite_`. In Postgres it is every table of every schema but the catalogs and `lf.stored_file`. A file the host stored is searched for by its uuid. A file in a files module is searched for by the id the module chose, as written and as `listen-fire` writes JSON, and by the longest run of letters, digits, `-`, `_` and `.` in it, when that run is 16 characters or longer. An id with no such run is never deleted. A Postgres column of type bytea, or a domain over it, is read as bytes. A column whose type holds no bytea is read as the text Postgres writes for it: text, json, jsonb, numbers, uuid, dates, enums, and arrays and composites of those. A column whose type holds bytea inside an array, a composite or a range (an array of bytea, a composite with a bytea field, a range of bytea, and these nested) stops the collection, naming the column: no collection deletes anything on that database until that column is changed or removed.
+- **Anything in the database mentions it.** Every table of the project's database is searched, in every column: text, JSON and binary.
+  - In SQLite that is every table but the store's own table of stored files and the tables that begin `sqlite_`.
+  - In Postgres that is every table and every materialized view of every schema but the catalogs and `lf.stored_file`. A partition is read through the table it belongs to. A plain view is not read, since its rows come from tables that are. The scan needs Postgres 14 or newer.
+  - A file the host stored is searched for by its uuid.
+  - A file in a files module is searched for by the id the module chose, as written and as `listen-fire` writes JSON.
+  - It is also searched for by the longest run of letters, digits, `-`, `_` and `.` in that id, when the run is 16 characters or longer. An id with no such run is never deleted.
+  - A Postgres column of type bytea, or a domain over it, is read as bytes.
+  - Any other column is read as the text Postgres writes for it: text, json, jsonb, numbers, uuid, dates, enums, and arrays and composites of those.
 - **The run that stored it is not over.** A run that is running or parked keeps its files. A run whose status or id listen-fire cannot read keeps them. A file stored with no run, and one whose run record is gone, are judged by their mentions.
 - **A file stored while a program reads what it would act on** (a read walk) carries a run id of `read:` and a uuid. No record of such a read is kept, so such a file is deleted once it is 24 hours old and nothing mentions it.
 
-A collection marks a file it would delete and deletes it on a later collection once the wait has passed, if the file is still unused then. The wait is one hour, or twice the host's segment limit when that is longer (an hour with the default limit; see the gap below). A mark is cleared when the file is mentioned or its run is open again. A collection that fails partway sets and clears no mark and deletes nothing. A mark set in the future does not delete a file.
+A mention the scan cannot read does not keep a file. These are the cases:
+
+- The file's id written in another spelling inside text or JSON, such as base64 or hex.
+- A Postgres large object.
+- A row in a Postgres foreign table, and anything held outside the database.
+
+A collection stops and changes nothing when the scan cannot read the database in full. It says why, naming the table or column, and no collection deletes anything on that database until it is changed. It fails the same way every time until then. These stop it:
+
+- A Postgres table or column that the role the host connects as cannot read: no `select` on the table or on one of its columns, or no `usage` on its schema.
+- A Postgres table whose row level security would hide rows from that role. The scan turns `row_security` off for its own transaction, so Postgres refuses the read instead of returning fewer rows. The role can read the table when it owns it and the table does not force row level security.
+- A Postgres column whose type holds bytea inside an array, a composite or a range (an array of bytea, a composite with a bytea field, a range of bytea, and these nested).
+- A Postgres older than 14.
+
+A collection marks a file it would delete and deletes it on a later collection once the wait has passed, if the file is still unused then. A mark is cleared when the file is mentioned or its run is open again. A collection that fails partway sets and clears no mark and deletes nothing. A mark set in the future does not delete a file.
+
+The wait is the larger of one hour and twice the segment limit plus the call time limit (`callTimeout` in lf.yaml, 600 seconds unless set). With the defaults that is one hour. The database does not record when a segment began, so each process works the wait out from its own settings. Every process on one database must run with the same `MOVEMENT_MAX_SEGMENT_SECONDS` and the same `callTimeout`.
 
 - A copy made for a vendor to fetch by URL lives 24 hours, whatever mentions it, and is deleted from `exposed/` in the host's own folder even when a files module is connected.
 - A row a `put` left pending is deleted with its row after 24 hours.
@@ -104,7 +132,7 @@ A collection marks a file it would delete and deletes it on a later collection o
 - A collection never touches a file with no row, a file of another tenant, or anything outside the store's own folders. A row that names a place the store never writes deletes nothing.
 - A collection of a project whose run store is a module is refused: `the store module "{name}" keeps no table of stored files`.
 
-`listen-fire serve` and a worker's `drain` start a collection beside their sweep, after each pass, once an hour: the database records the last start, so of any number of processes on one database one collects. A one shot `run` or `resume`, and `drain` with `--until-idle` or `--max-seconds`, start none. A failure or a panic of that collection is said once on standard error and ends only its thread. Only one collector runs at a time on a database, by a lock; a process that finds the lock held does nothing and leaves the database's record of the last start as it was, so another process may start a collection at once. That process asks again an hour later.
+`listen-fire serve` and a worker's `drain` start a collection beside their sweep, after each pass, once an hour: the database records the last start, so of any number of processes on one database one collects. A one shot `run` or `resume`, and `drain` with `--until-idle` or `--max-seconds`, start none. A failure or a panic of that collection is said once on standard error and ends only its thread. Only one collector runs at a time on a database, by a lock; a process that finds the lock held does nothing and leaves the database's record of the last start as it was, so another process may start a collection at once. That process asks again an hour later. A process that finds the lock held three times in a row says so once on standard error.
 
 Three things to know:
 
@@ -112,7 +140,7 @@ Three things to know:
 - **The store grows as the database does,** until run records are deleted. A file whose run is over is kept for as long as anything in the database mentions it, for instance a run's saved input, which stays until the run record is deleted.
 - **The limits above are what bounds it.** A tenant's stored files are at most 10 GiB.
 
-One risk remains. A segment is the part of a run between two waits. It runs for at most 900 seconds unless the host sets `MOVEMENT_MAX_SEGMENT_SECONDS` ([run limits](run-limits.md)), and it can hold a file value only in memory: it writes what it holds to the database when it parks or ends, not as it goes. If nothing in the database names that file at the second of two collections, the file can be deleted while the segment still needs it. Only a segment that began after the first collection can be caught this way, since the wait is at least twice the segment limit. A run keeps the files it stored itself for as long as it is open. A file it only read, stored by another run, is not kept by it.
+One risk remains. A segment holds a file value only in memory until it parks or ends. If nothing in the database names that file at the second of two collections, the file can be deleted while the segment still needs it. Only a segment that began after the first collection can be caught this way, since the wait is at least twice the segment limit plus the call time limit. A run keeps the files it stored itself for as long as it is open. A file it only read, stored by another run, is not kept by it.
 
 A program that meets this sees its read fail naming the file: `no stored document {handle} in {folder}`, or in a module `the file store failed: no stored document {handle}`.
 

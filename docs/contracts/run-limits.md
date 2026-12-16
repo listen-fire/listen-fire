@@ -31,6 +31,8 @@ type SegmentLimits = {          // on the segment's input, beside maxCallDepth
 
 listen-fire and the TypeScript host read each engine limit from the environment, as they read the call depth: `MOVEMENT_MAX_STEPS`, `MOVEMENT_MAX_TEXT_BYTES`, `MOVEMENT_MAX_COLLECTION_ITEMS`, `MOVEMENT_MAX_RESULT_BYTES`. A value that is set but is not a positive whole number refuses the run; it is never read as no limit. On the TypeScript host a run's own `limits` override the environment's, one limit at a time.
 
+The wall clock per segment is also read by the collector of stored files, which waits at least twice that long, plus the call time limit, before it deletes a file it has marked. The database does not record when a segment began, so every process on one database must run with the same `MOVEMENT_MAX_SEGMENT_SECONDS` ([module files](module-files.md#cleaning-up)).
+
 ## Provider limits
 
 Separate from the bounds above: what keeps a host's calls to modules and models inside what the provider allows. These never fail a run. They make a call wait.
