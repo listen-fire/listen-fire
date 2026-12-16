@@ -275,17 +275,19 @@ fn fixture_files_of(value: Option<&Value>, folder: &Path) -> Result<Vec<FixtureF
     files
         .iter()
         .map(|(name, file)| {
-            let at = format!("lf.kit.files.{name}");
+            // A name or path is the author's text: escaped, so a newline in it cannot break the line.
+            let at = format!("lf.kit.files.{}", name.escape_debug());
             let file = file.as_object().ok_or_else(|| format!("{at} must be an object: {{ \"path\": \"<file>\", \"contentType\": \"<type>\" }}"))?;
             let given = required_text(file, "path", &at)?;
             let content_type = required_text(file, "contentType", &at)?;
+            let shown = given.escape_debug().to_string();
             let relative = Path::new(&given);
             if relative.is_absolute() || relative.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::Prefix(_))) {
-                return Err(format!("{at}.path is \"{given}\"; name a file inside the module's own folder, with no \"..\""));
+                return Err(format!("{at}.path is \"{shown}\"; name a file inside the module's own folder, with no \"..\""));
             }
             let path = folder.join(relative);
             if !path.is_file() {
-                return Err(format!("{at}.path is \"{given}\", which is no file in the module's folder"));
+                return Err(format!("{at}.path is \"{shown}\", which is no file in the module's folder"));
             }
             // A link is followed by `is_file` and by the read, so where it ends is what has to be inside.
             let leaves = match (path.canonicalize(), folder.canonicalize()) {
@@ -293,11 +295,11 @@ fn fixture_files_of(value: Option<&Value>, folder: &Path) -> Result<Vec<FixtureF
                 _ => true,
             };
             if leaves {
-                return Err(format!("{at}.path is \"{given}\", a link that leaves the module's folder"));
+                return Err(format!("{at}.path is \"{shown}\", a link that leaves the module's folder"));
             }
-            let size = std::fs::metadata(&path).map_err(|e| format!("{at}.path is \"{given}\": {e}"))?.len();
+            let size = std::fs::metadata(&path).map_err(|e| format!("{at}.path is \"{shown}\": {e}"))?.len();
             if size > module_component::FILE_BYTES {
-                return Err(format!("{at}.path is \"{given}\", {size} bytes, over the limit of {} bytes for one file", module_component::FILE_BYTES));
+                return Err(format!("{at}.path is \"{shown}\", {size} bytes, over the limit of {} bytes for one file", module_component::FILE_BYTES));
             }
             Ok(FixtureFile { name: name.clone(), path, content_type })
         })
@@ -481,6 +483,16 @@ mod tests {
         });
         let facts = facts_in("@lf/k", &dir).unwrap();
         assert_eq!(facts.files, vec![FixtureFile { name: "report".into(), path: dir.join("fixtures/report.txt"), content_type: "text/plain".into() }]);
+    }
+
+    #[test]
+    fn a_refusal_prints_a_fixture_name_and_path_with_its_control_characters_escaped() {
+        let refused = |files: &str| facts_in("@lf/k", &module_with_files(files, |_| ())).err().unwrap();
+        let said = refused(r#"{ "a\nb": { "path": "no\nfile.txt", "contentType": "text/plain" } }"#);
+        assert_eq!(said, r#"lf.kit.files.a\nb.path is "no\nfile.txt", which is no file in the module's folder"#);
+        let said = refused(r#"{ "a\nb": { "path": "../x\ny.txt", "contentType": "text/plain" } }"#);
+        assert!(said.starts_with(r#"lf.kit.files.a\nb.path is "../x\ny.txt"; name a file inside"#), "{said}");
+        assert!(!said.contains('\n'));
     }
 
     #[test]
