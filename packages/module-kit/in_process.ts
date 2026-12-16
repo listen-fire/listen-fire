@@ -18,7 +18,8 @@ import type {
   ModuleContext,
   ModuleCredential,
   ModuleSpend,
-  ModuleFiles,
+  HostedFiles,
+  LentFiles,
   ModuleIdentities,
   ModuleKv,
   ModuleLog,
@@ -38,7 +39,7 @@ import { refusingRecords } from './host_records';
 import { moduleManifest, type LoadedModule } from './manifest';
 
 /** What a host hands a module it loads in process. */
-export interface ModuleHost {
+export interface ModuleHost<Files extends LentFiles = HostedFiles> {
   tenant: string;
   credential: ModuleCredential;
   /** Where the module's spend is charged. Default: nowhere (a host that meters nothing). */
@@ -46,7 +47,7 @@ export interface ModuleHost {
   /** Default: the global fetch. */
   fetch?: typeof fetch;
   log: ModuleLog;
-  files: ModuleFiles;
+  files: Files;
   kv: ModuleKv;
   /** Default: refused by name (a host with no models to lend). */
   models?: ModuleModels;
@@ -81,7 +82,7 @@ export function inProcessValidationDefault(env: Readonly<Record<string, string |
   return env.NODE_ENV !== 'production';
 }
 
-export function moduleContext(host: ModuleHost): ModuleContext {
+export function moduleContext<Files extends LentFiles>(host: ModuleHost<Files>): ModuleContext<Files> {
   return {
     credential: host.credential,
     spend: host.spend ?? { charge: () => undefined },
@@ -250,7 +251,7 @@ export function noCredential(reason: string): ModuleCredential {
   return { name: '', fields: async () => refuse(), update: async (_fields: CredentialFields) => refuse() };
 }
 
-export function refusingFiles(reason: string): ModuleFiles {
+export function refusingFiles(reason: string): LentFiles {
   return {
     put: async () => {
       throw new Error(reason);

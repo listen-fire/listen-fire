@@ -182,7 +182,7 @@ function moduleHandler(options: Omit<ServeModuleOptions, 'port' | 'host' | 'sock
   return createModuleProtocolHandler({
     definition,
     log,
-    files: refusingFiles(unavailable('ctx.files')),
+    files: refusingFiles('files are served to a module built as a component in this release'),
     kvFor: stateDir !== undefined ? (tenant) => fileKv(stateDir, tenant) : () => noKv,
     models: options.models ?? refusingModels(`module ${definition.name}: ctx.models is lent by no host when the module is served by the serve-module command line`),
     browser:

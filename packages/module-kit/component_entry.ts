@@ -4,13 +4,14 @@
 // file installs the globals (`component/globals.ts`) and passes the host's
 // `log` import, so this file loads in plain Node too.
 
-import type { ModuleDefinition, ModuleLog } from './define';
+import type { AnyModuleDefinition, ModuleLog } from './define';
 import { answerEnvelope, type EnvelopeHost } from './answer_envelope';
 import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
-import { errorAnswer, malformedRequest } from './adapter_protocol';
+import { errorAnswer, malformedRequest, type StoredSource } from './adapter_protocol';
 import { fetchAs, takeHostPart } from './component/call';
 import { startDrawing } from './component/random';
+import { filesOverHandle, type CallFilesImports } from './component/files';
 import { kvOverHandle, type CallCtx } from './component/state';
 
 export type ComponentLogLevel = 'debug' | 'info' | 'warn' | 'error';
@@ -25,10 +26,18 @@ export interface ComponentAdapterOptions {
   /** What a call's `ctx.fetch` is: the component's global `fetch` when it is
    *  read, by default. */
   fetch?: typeof fetch;
+  /** The host's `call-files` import, for a module that declares `"files"`:
+   *  `import * as files from 'lf:module/call-files@0.1.0'`. A module that
+   *  declares it passes it to `componentScopedAdapter`, and only there. */
+  files?: CallFilesImports;
 }
 
 function notAvailable(call: string): string {
   return `\`${call}\` is not available to a WebAssembly module yet`;
+}
+
+async function storingWithoutFiles(): Promise<never> {
+  throw new Error('this component was built without the files import: declare "files" in lf.capabilities and pass `files` to componentScopedAdapter');
 }
 
 function refuse(call: string): never {
@@ -64,7 +73,7 @@ function lentDoors(options: ComponentAdapterOptions): EnvelopeHost {
  *  component, and the host then never sees its message, so a trap means a real
  *  crash only. A malformed envelope is answered as the protocol's error
  *  envelope, as a served module answers it. */
-async function answerCall(definition: ModuleDefinition, options: ComponentAdapterOptions, host: EnvelopeHost, call: { tenant: string; envelope: string }): Promise<string> {
+async function answerCall(definition: AnyModuleDefinition, options: ComponentAdapterOptions, host: EnvelopeHost, call: { tenant: string; envelope: string }): Promise<string> {
   startDrawing();
   let parsed: unknown;
   try {
@@ -90,7 +99,7 @@ async function answerCall(definition: ModuleDefinition, options: ComponentAdapte
  * answers through it. `handle` never throws (see `answerCall`).
  */
 export function componentAdapter(
-  definition: ModuleDefinition,
+  definition: AnyModuleDefinition,
   options: ComponentAdapterOptions,
 ): { handle(tenant: string, envelope: string): Promise<string> } {
   const host = lentDoors(options);
@@ -103,9 +112,17 @@ export function componentAdapter(
  * that handle's state.
  */
 export function componentScopedAdapter(
-  definition: ModuleDefinition,
+  definition: AnyModuleDefinition,
   options: ComponentAdapterOptions,
 ): { handle(cx: CallCtx, tenant: string, envelope: string): Promise<string> } {
   const host = lentDoors(options);
-  return { handle: (cx, tenant, envelope) => answerCall(definition, options, { ...host, kv: kvOverHandle(cx) }, { tenant, envelope }) };
+  return {
+    handle: (cx, tenant, envelope) => {
+      const imports = options.files;
+      if (imports === undefined) return answerCall(definition, options, { ...host, kv: kvOverHandle(cx), storeFile: storingWithoutFiles }, { tenant, envelope });
+      const files = filesOverHandle(cx, imports);
+      const storeFile = (file: StoredSource) => files.put(file.source, { name: file.name, contentType: file.contentType, ...(file.size !== undefined ? { size: file.size } : {}) });
+      return answerCall(definition, options, { ...host, files, kv: kvOverHandle(cx), storeFile }, { tenant, envelope });
+    },
+  };
 }

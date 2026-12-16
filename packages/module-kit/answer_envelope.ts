@@ -11,20 +11,20 @@
 import { METHODS, type MethodName, type RpcResponseShape, type WireCostLineShape } from 'engine-contracts';
 import type { BrowserSlot } from 'module-runtime/browser';
 
-import type { CredentialFields, ModuleCredential, ModuleDefinition, ModuleFiles, ModuleIdentities, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
+import type { CredentialFields, AnyModuleDefinition, ModuleCredential, LentFiles, ModuleIdentities, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
 import { limitedFetch } from './host_limits';
 import { moduleContext, noCredential } from './in_process';
 import { loadedModule, moduleManifest, type LoadedModule } from './manifest';
 import type { ServedFile } from './served_files';
-import { answerAdapterRequest, checkEnvelope, errorAnswer, errorEnvelope, type CheckedRequest, type ProtocolAnswer } from './adapter_protocol';
+import { answerAdapterRequest, checkEnvelope, errorAnswer, errorEnvelope, type CheckedRequest, type ProtocolAnswer, type StoredSource } from './adapter_protocol';
 
 /** What the transport lends the module for one call. */
 export interface EnvelopeHost {
   /** The module's `ctx.fetch` before the limits door wraps it. */
   fetch: typeof fetch;
   log: ModuleLog;
-  files: ModuleFiles;
+  files: LentFiles;
   kv: ModuleKv;
   identities?: ModuleIdentities;
   /** Given each call's spend, so a host door's cost is charged to the call. */
@@ -39,13 +39,16 @@ export interface EnvelopeHost {
   /** Hold a resolved file's bytes for one fetch, and say its URL. Absent: a
    *  file without a URL of its own is not served. */
   exposeFile?: (file: ServedFile) => string;
+  /** Store the bytes a module answers `resolveFileRef` with, and say the
+   *  stored file's value. Absent: such an answer is refused by name. */
+  storeFile?: (file: StoredSource) => Promise<unknown>;
 }
 
 /** The request's one credential as the module reads it; an update is
  *  collected for the answer. The name it carries is the declared alternative
  *  it fills. */
 function requestCredential(
-  definition: ModuleDefinition,
+  definition: AnyModuleDefinition,
   request: CheckedRequest,
   updates: Map<string, Record<string, string>>,
 ): ModuleCredential {
@@ -119,7 +122,7 @@ const MODULE_METHODS: ReadonlySet<MethodName> = new Set<MethodName>(['refreshCre
 
 /** One request that already passed `checkEnvelope`, answered by the module built for it. */
 export async function answerCheckedRequest(
-  definition: ModuleDefinition,
+  definition: AnyModuleDefinition,
   call: { tenant: string; request: CheckedRequest },
   host: EnvelopeHost,
 ): Promise<ProtocolAnswer> {
@@ -159,7 +162,7 @@ export async function answerCheckedRequest(
     return { status: 200, body: errorAnswer(request.method, err) };
   }
 
-  const { exposeFile } = host;
+  const { exposeFile, storeFile } = host;
   const answered =
     request.method === 'manifest'
       ? { status: 200, body: { ok: true as const, result: moduleManifest(loaded) } }
@@ -172,6 +175,7 @@ export async function answerCheckedRequest(
                 warn: (message) => host.log.warn(message),
                 manifest: () => moduleManifest(loaded),
                 ...(exposeFile !== undefined ? { exposeFile } : {}),
+                ...(storeFile !== undefined ? { storeFile } : {}),
               },
               request,
             )
@@ -187,7 +191,7 @@ export async function answerCheckedRequest(
 
 /** An envelope as it came off its transport (parsed JSON), checked and answered. */
 export async function answerEnvelope(
-  definition: ModuleDefinition,
+  definition: AnyModuleDefinition,
   call: { tenant: string; envelope: unknown },
   host: EnvelopeHost,
 ): Promise<ProtocolAnswer> {

@@ -85,3 +85,12 @@ declare module 'lf:module/host-models@0.1.0' {
   /** One `HostModelRequest` as JSON; the answer as JSON, without a cost (`HostDoorModelAnswer`). Throws the host's refusal or failure as text. */
   export function call(request: string): Promise<string>;
 }
+
+declare module 'lf:module/call-files@0.1.0' {
+  /** A component-model `stream<u8>`'s reading end, in chunks (componentize-qjs's own). */
+  export type FileStream = AsyncIterable<Uint8Array> & { drop?(): void };
+  /** Stores `body` and answers the stored file's value as JSON; throws the host's refusal as an `Error`. */
+  export function put(cx: object, name: string, contentType: string, size: bigint | undefined, body: AsyncIterable<Uint8Array>): Promise<string>;
+  /** `file` is a file value as JSON. Throws the host's refusal as an `Error`. */
+  export function read(cx: object, file: string): Promise<FileStream>;
+}

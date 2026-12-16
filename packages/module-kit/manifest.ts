@@ -17,7 +17,7 @@ import type { PluginSpec } from 'movement-lang';
 import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
 import { pluginProgramName, pluginSpecOf } from 'engine-contracts';
 
-import type { AdapterModuleDefinition, AdapterModuleMethods, ModuleContext, ModuleDefinition, PluginModuleDefinition, PluginModuleMethods } from './define';
+import type { AdapterModuleDefinition, AnyAdapterModuleMethods, AnyModuleDefinition, LentFiles, ModuleContext, ModuleDefinition, PluginModuleDefinition, PluginModuleMethods } from './define';
 
 import { moduleSlug } from './define';
 import { adapterProtocolMethods } from './adapter_protocol';
@@ -27,7 +27,7 @@ function moduleMethods(instance: object, names: readonly MethodName[]): MethodNa
   return names.filter((name) => typeof Reflect.get(instance, name) === 'function');
 }
 
-function adapterManifest(definition: AdapterModuleDefinition, instance: AdapterModuleMethods): unknown {
+function adapterManifest(definition: AdapterModuleDefinition, instance: AnyAdapterModuleMethods): unknown {
   const { manifest } = definition;
   const methods = [...adapterProtocolMethods(instance), ...moduleMethods(instance, ['poll', 'runPeriodic', 'refreshCredential'])];
   return {
@@ -91,11 +91,11 @@ function pluginManifest(definition: PluginModuleDefinition, instance: PluginModu
 
 /** A module with what its `create` returned, told apart by kind. */
 export type LoadedModule =
-  | { kind: 'adapter'; definition: AdapterModuleDefinition; instance: AdapterModuleMethods }
+  | { kind: 'adapter'; definition: AdapterModuleDefinition; instance: AnyAdapterModuleMethods }
   | { kind: 'plugin'; definition: PluginModuleDefinition; instance: PluginModuleMethods };
 
 /** Pair a definition with what its `create` built. */
-export function loadedModule(definition: ModuleDefinition, ctx: ModuleContext): LoadedModule {
+export function loadedModule(definition: AnyModuleDefinition, ctx: ModuleContext<LentFiles>): LoadedModule {
   return definition.kind === 'adapter'
     ? { kind: 'adapter', definition, instance: definition.create(ctx) }
     : { kind: 'plugin', definition, instance: definition.create(ctx) };

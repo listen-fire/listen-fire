@@ -12,7 +12,7 @@ import type { BrowserSlot } from 'module-runtime/browser';
 
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 
-import type { ModuleDefinition, ModuleFiles, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
+import type { ModuleDefinition, LentFiles, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
 import { answerCheckedRequest } from './answer_envelope';
 import { kitCallLabel, labelledFetch, underKitCall } from './kit_call';
@@ -28,7 +28,7 @@ export interface ModuleServerOptions {
   /** The module's `ctx.fetch` before the limits door wraps it, on a call
    *  that hands one. Default: the global fetch. */
   fetch?: typeof fetch;
-  files: ModuleFiles;
+  files: LentFiles;
   /** The kv of the tenant a request names. */
   kvFor: (tenant: string) => ModuleKv;
   /** The models the serving host lends; default: refused by name. Given

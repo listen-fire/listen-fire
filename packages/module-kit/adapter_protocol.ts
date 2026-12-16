@@ -36,7 +36,12 @@
 import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOCOL_VERSION, METHODS, PROTOCOL_VERSION, protocolMinorOf, RpcRequest, thrownMessage, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf } from 'engine-contracts';
 
 import type { z } from 'zod';
-import type { Adapter } from 'module-runtime/adapter';
+import type { Adapter as EngineAdapter } from 'module-runtime/adapter';
+import type { FileBytes, ResolvedFileSource } from './define';
+
+/** An adapter as the protocol serves it: the engine's, or a component's, whose
+ *  `resolveFileRef` answers a source of bytes instead of a Node stream. */
+type Adapter = Omit<EngineAdapter, 'resolveFileRef'>;
 import type { ServedFile } from './served_files';
 import { WriteMayHaveAppliedError, WriteNotAppliedError, WriteRefusedError } from './write_outcome';
 import type { MethodName, RpcErrorShape, RpcResponseShape, WireCredentialShape, WireHostLimitsDoorShape } from 'engine-contracts';
@@ -290,6 +295,9 @@ export async function answerAdapterRequest(
     warn: (message: string) => void;
     /** Hold a resolved file's bytes for one fetch; its URL. */
     exposeFile?: (file: ServedFile) => string;
+    /** Store a resolved file's bytes with the host, and answer its file value:
+     *  where a module answers `resolveFileRef` with a stream of its own. */
+    storeFile?: (file: StoredSource) => Promise<unknown>;
   },
   request: CheckedRequest,
 ): Promise<ProtocolAnswer> {
@@ -316,10 +324,27 @@ export async function answerAdapterRequest(
         body: { ok: true, result: { url: ref.url, ...(ref.contentType !== undefined ? { contentType: ref.contentType } : {}) } },
       };
     }
-    const { exposeFile } = opts;
+    const { exposeFile, storeFile } = opts;
+    if (storeFile !== undefined) {
+      try {
+        const resolved = await call({ ref });
+        if (!isFileSource(resolved)) throw new Error('resolveFileRef answered no stream');
+        const contentType = resolved.contentType ?? ref.contentType;
+        const stored = await storeFile({
+          source: resolved.source,
+          name: ref.name ?? 'file',
+          contentType: contentType ?? 'application/octet-stream',
+          ...(resolved.size !== undefined ? { size: resolved.size } : ref.size !== undefined ? { size: ref.size } : {}),
+        });
+        return { status: 200, body: { ok: true, result: { stored, ...(contentType !== undefined ? { contentType } : {}) } } };
+      } catch (err) {
+        return { status: 200, body: errorAnswer(method, err) };
+      }
+    }
     if (exposeFile !== undefined) {
       try {
         const resolved = await call({ ref });
+        if (isFileSource(resolved)) throw new Error(NODE_FILES_REFUSAL);
         if (!isResolvedFile(resolved)) throw new Error('resolveFileRef answered no stream');
         const contentType = resolved.contentType ?? ref.contentType;
         const url = exposeFile({ stream: resolved.stream, ...(contentType !== undefined ? { contentType } : {}) });
@@ -506,6 +531,23 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
     typeof value === 'object' &&
     typeof Reflect.get(value, Symbol.asyncIterator) === 'function'
   );
+}
+
+/** What a module that answers `resolveFileRef` with bytes of its own is stored as. */
+export interface StoredSource {
+  source: FileBytes;
+  name: string;
+  contentType: string;
+  size?: number;
+}
+
+/** What a module served as its own Node process is told when it answers `resolveFileRef` with a source. */
+const NODE_FILES_REFUSAL = 'files are served to a module built as a component in this release';
+
+function isFileSource(value: unknown): value is ResolvedFileSource {
+  if (value === null || typeof value !== 'object') return false;
+  const source: unknown = Reflect.get(value, 'source');
+  return source instanceof Uint8Array || (typeof source === 'object' && source !== null && (typeof Reflect.get(source, Symbol.asyncIterator) === 'function' || typeof Reflect.get(source, 'getReader') === 'function'));
 }
 
 /** An in-process `resolveFileRef` answer: a Node stream and its type. The

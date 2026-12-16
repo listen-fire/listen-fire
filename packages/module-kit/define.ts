@@ -61,9 +61,11 @@ export interface ModuleLog {
   error(message: string, meta?: Record<string, unknown>): void;
 }
 
-/** Files the host keeps for the module: bytes in, a file value out that a
- *  write or a record can carry, and the bytes of a file it was handed. */
-export interface ModuleFiles {
+/** Files the host keeps for the module, whole in memory: bytes in, a file
+ *  value out that a write or a record can carry, and the bytes of a file it
+ *  was handed. What a module that does not declare `"files"` has, from a host
+ *  that lends them; a module built as a component gets `ModuleFiles` instead. */
+export interface HostedFiles {
   put(input: { bytes: Uint8Array; name?: string; contentType?: string }): Promise<FileRef>;
   read(ref: FileRef): Promise<Uint8Array>;
   /** A short-lived URL a provider fetches the bytes from (an attachment the
@@ -71,6 +73,43 @@ export interface ModuleFiles {
    *  one (`url`); this is for a file the host holds. */
   expose(ref: FileRef): Promise<{ url: string }>;
 }
+
+/** Bytes a module hands the host or reads from it, in chunks of any size. */
+export type FileBytes = AsyncIterable<Uint8Array> | ReadableStream<Uint8Array> | Uint8Array;
+
+/** What a stored file is called, and what the host is told of it. */
+export interface PutFileInput {
+  name: string;
+  contentType: string;
+  /** The length in bytes, when the module knows it before the last chunk. */
+  size?: number;
+}
+
+/** Files a call moves through the host as streams (`lf.capabilities:
+ *  ["files"]`, a module built as a component). The host lends them only to a
+ *  call made inside a run, and refuses by its own text; the kit passes that
+ *  text on unchanged, in a `FilesRefusedError`. */
+export interface ModuleFiles {
+  /** Stores `source` and answers the host's file value, unchanged. */
+  put(source: FileBytes, input: PutFileInput): Promise<FileRef>;
+  /** The file's bytes, in chunks. A file this call was given in its
+   *  arguments, or one this call's `put` returned. Stopping early (a `break`,
+   *  a `return`) releases the stream; a call may hold only eight open. */
+  read(file: FileRef): AsyncIterable<Uint8Array>;
+}
+
+/** A module built as a component answers `resolveFileRef` with the bytes it
+ *  has; the kit stores them through `ctx.files.put` and answers the stored
+ *  file's value, so the module writes nothing more. */
+export interface ResolvedFileSource {
+  source: FileBytes;
+  contentType?: string;
+  /** The length in bytes, when the module knows it. */
+  size?: number;
+}
+
+/** The files a host may lend: the platform's whole-bytes form, or a stream. */
+export type LentFiles = HostedFiles | ModuleFiles;
 
 /** One model call. The host picks the provider for `model` (or its default),
  *  meters it and bills it to the run, exactly as for its own calls. */
@@ -190,7 +229,7 @@ export interface ModuleSpend {
   charge(line: WireCostLineShape): void;
 }
 
-export interface ModuleContext {
+export interface ModuleContext<Files extends LentFiles = LentFiles> {
   /** The one credential the connection names, under the declared alternative
    *  it fills (`credential.name`). Refuses when read if the request carried
    *  none. */
@@ -199,7 +238,7 @@ export interface ModuleContext {
   spend: ModuleSpend;
   fetch: typeof fetch;
   log: ModuleLog;
-  files: ModuleFiles;
+  files: Files;
   kv: ModuleKv;
   /** Refuses by name on a host that lends none. */
   models: ModuleModels;
@@ -263,6 +302,16 @@ export type AdapterModuleMethods = Adapter & {
   refreshCredential?(): Promise<{ fields: CredentialFields }>;
 };
 
+/** The methods of a module that declares `"files"`: as an adapter's, except that
+ *  `resolveFileRef` answers the bytes it has (`ResolvedFileSource`), not a Node
+ *  stream. The kit stores them through `ctx.files.put`. */
+export type FilesAdapterModuleMethods = Omit<AdapterModuleMethods, 'resolveFileRef'> & {
+  resolveFileRef?(input: { ref: FileRef }): Promise<ResolvedFileSource>;
+};
+
+/** What either kind of adapter module's `create` returns. */
+export type AnyAdapterModuleMethods = AdapterModuleMethods | FilesAdapterModuleMethods;
+
 export interface PluginInvocation {
   /** The registered name (`fetch-url`) or the program's spelling (`fetch_url`). */
   name: string;
@@ -299,7 +348,7 @@ interface Common {
   protocolMinor?: number;
 }
 
-export interface AdapterModuleDefinition extends Common {
+export interface AdapterModuleDefinition<Files extends LentFiles = HostedFiles> extends Common {
   kind: 'adapter';
   /** What the host's catalog, editor and checker read about the adapter. */
   manifest: AdapterManifest;
@@ -315,17 +364,22 @@ export interface AdapterModuleDefinition extends Common {
   poll?: { intervalSeconds: number };
   /** Housekeeping the host runs per install. */
   periodic?: ReadonlyArray<{ name: string; intervalSeconds: number }>;
-  create(ctx: ModuleContext): AdapterModuleMethods;
+  create(ctx: ModuleContext<Files>): Files extends ModuleFiles ? FilesAdapterModuleMethods : AdapterModuleMethods;
 }
 
-export interface PluginModuleDefinition extends Common {
+export interface PluginModuleDefinition<Files extends LentFiles = HostedFiles> extends Common {
   kind: 'plugin';
   /** Each plugin's declaration: its signature, and whether it may cost money. */
   plugins: readonly PluginDeclaration[];
-  create(ctx: ModuleContext): PluginModuleMethods;
+  create(ctx: ModuleContext<Files>): PluginModuleMethods;
 }
 
-export type ModuleDefinition = AdapterModuleDefinition | PluginModuleDefinition;
+export type ModuleDefinition<Files extends LentFiles = HostedFiles> = AdapterModuleDefinition<Files> | PluginModuleDefinition<Files>;
+
+/** A definition whose context carries either form of files: what the kit's own
+ *  loaders take, since each module's `create` names the form it is written
+ *  for and a method's parameter is accepted either way. */
+export type AnyModuleDefinition = ModuleDefinition<LentFiles>;
 
 /** The adapter type a module answers to: the package name after its scope,
  *  `@lf/google-drive` → `google_drive`. */
@@ -346,7 +400,7 @@ function bareName(name: string): string {
  * of declarations with methods is checked when the module is first loaded
  * (`moduleManifest`), since methods exist only once `create` has run.
  */
-export function defineModule<D extends ModuleDefinition>(definition: D): D {
+function checkedDefinition<D extends AnyModuleDefinition>(definition: D): D {
   // The bare name as spelled is accepted too: a built-in whose movement tag was
   // hyphenated before it was a module (`native-valuations`) keeps that tag,
   // which no slug can produce.
@@ -356,4 +410,17 @@ export function defineModule<D extends ModuleDefinition>(definition: D): D {
     );
   }
   return definition;
+}
+
+export function defineModule<D extends ModuleDefinition>(definition: D): D {
+  return checkedDefinition(definition);
+}
+
+/**
+ * As `defineModule`, for a module that declares `"files"` in its
+ * `lf.capabilities`: its `create` gets a context whose `files` is
+ * `ModuleFiles`, which a module that does not declare it never has.
+ */
+export function defineFilesModule<D extends ModuleDefinition<ModuleFiles>>(definition: D): D {
+  return checkedDefinition(definition);
 }
