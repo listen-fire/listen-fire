@@ -1473,7 +1473,11 @@ mod tests {
         let second = env.database.hold().err().expect("a second collector is refused");
         assert!(second.contains("another collector"), "{second}");
         drop(first);
-        assert!(env.database.hold().is_ok());
+        // A test beside this one may start a module process while the lock is held: until that child
+        // runs its program (or exits), it still holds the lock file's open description, so the lock
+        // is released a moment after the drop, never before it.
+        let released = (0..100).any(|_| env.database.hold().is_ok() || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+        assert!(released, "the lock was not released within two seconds of its holder dropping it");
     });
 
     both!(a_dry_run_takes_no_lock_and_writes_nothing_while_a_collection_holds_the_lock, |env| {
