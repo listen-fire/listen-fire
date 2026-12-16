@@ -552,9 +552,10 @@ export function componentFetch(imports: HttpImports) {
       building(couldNotSet('path'), 'invalid-path', () => request.setPathWithQuery(pathWithQuery === '' ? '/' : pathWithQuery));
       response = await imports.send(request);
     } catch (error) {
-      // The host may not have read the body to its end: the author's source is released here.
-      await contents?.return(undefined).catch(() => undefined);
       throw error instanceof FetchFailure ? error : failureOf(error, authority);
+    } finally {
+      // The host may have answered, or failed, before it read the body to its end: the author's source is released either way.
+      await contents?.return(undefined).catch(() => undefined);
     }
 
     const status = response.getStatusCode();

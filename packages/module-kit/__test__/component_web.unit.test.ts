@@ -282,6 +282,8 @@ describe('fetch', () => {
     refuseHeaders?: unknown;
     refuseAuthority?: unknown;
     failWrite?: boolean;
+    /** The host answers early, as it does with a 429, after the first piece of the body. */
+    readBody?: false;
   }) {
     const requests = new Map<Request, FakeRequest>();
     const processed: Array<Promise<unknown>> = [];
@@ -329,7 +331,8 @@ describe('fetch', () => {
         if (fake === undefined) throw new Error('not a request this host made');
         // The write is under way as the request goes: let it land.
         const received: Uint8Array[] = [];
-        if (fake.contents !== undefined) {
+        if (fake.contents !== undefined && options.readBody === false) await fake.contents[Symbol.asyncIterator]().next();
+        else if (fake.contents !== undefined) {
           for await (const chunk of fake.contents) {
             if (options.failWrite) throw wasiError({ tag: 'HTTP-request-body-size', val: 3 });
             received.push(chunk);
@@ -557,6 +560,21 @@ describe('fetch', () => {
     }
     const { fetch } = host({});
     await expect(fetch('https://a.example/', { method: 'PUT', body: failing() })).rejects.toThrow('the source broke');
+    expect(released).toBe(1);
+  });
+
+  test('a source the host did not read to its end is released when the request returns', async () => {
+    let released = 0;
+    async function* long(): AsyncGenerator<Uint8Array> {
+      try {
+        yield utf8.encode('a');
+        yield utf8.encode('b');
+      } finally {
+        released += 1;
+      }
+    }
+    const { fetch } = host({ readBody: false, respond: async () => new FakeResponse(429, new FakeFields([]), []) });
+    expect((await fetch('https://a.example/', { method: 'PUT', body: long() })).status).toBe(429);
     expect(released).toBe(1);
   });
 });
