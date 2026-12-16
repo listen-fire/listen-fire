@@ -2,7 +2,8 @@
 // thing and says what happened in its log:
 // - `ping:<base>` (an empty base is the connection's base address): sends the five byte body "hello" to `<base>/echo` and says what came back;
 // - `roundtrip:<base>`: downloads `<base>/big` as a stream into the store, uploads the stored file plain to
-//   `<base>/up` (the vendor may answer 429 once: the body is opened again), then as a multipart form to `<base>/form`.
+//   `<base>/up` (the vendor may answer 429 once: the body is opened again), then as a multipart form to `<base>/form`;
+// - `push:<base>:<mib>`: streams `<mib>` MiB of zeros to `<base>/sink` with no length declared, and says the status or why it failed.
 
 import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
 
@@ -68,6 +69,20 @@ export const filesKeeperModule = defineFilesModule({
             });
             const formed = await send(`${base}/form`, { method: 'POST', headers: form.headers, body: form.body });
             say(`form=${formed.status}`);
+            break;
+          }
+          case 'push': {
+            const split = named.lastIndexOf(':');
+            const target = named.slice(0, split);
+            const pieces = Number(named.slice(split + 1));
+            const piece = new Uint8Array(1024 * 1024);
+            const answer = await send(`${target}/sink`, {
+              method: 'POST',
+              body: async function* () {
+                for (let sent = 0; sent < pieces; sent += 1) yield piece;
+              },
+            });
+            say(`push${pieces}=${answer.status}`);
             break;
           }
           default:
