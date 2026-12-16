@@ -135,6 +135,50 @@ describe('a write is never sent again once it may have been applied', () => {
     });
   });
 
+  describe.each([
+    { status: 501, kind: WriteMayHaveAppliedError },
+    { status: 302, kind: WriteMayHaveAppliedError },
+    { status: 409, kind: WriteNotAppliedError },
+  ])('a write answered $status', ({ status, kind }) => {
+    it('says what it did to the vendor', async () => {
+      jest.useFakeTimers();
+      const { fetchImpl, urls } = scripted([() => new Response('no', { status })]);
+      const outcome = await settled(clientOver(fetchImpl).createFolder({ name: 'New', parentPath: '/Deals' }));
+      expect(urls).toHaveLength(1);
+      expect(outcome).toBeInstanceOf(kind);
+    });
+  });
+
+  it('a read answered 501 stays a plain read failure', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl } = scripted([() => new Response('no', { status: 501 })]);
+    const outcome = await settled(clientOver(fetchImpl).listFolder(''));
+    expect(outcome).not.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(outcome).not.toBeInstanceOf(WriteNotAppliedError);
+  });
+
+  describe.each([
+    { status: 500, kind: WriteMayHaveAppliedError },
+    { status: 400, kind: WriteNotAppliedError },
+  ])('a write answered $status whose body cannot be read', ({ status, kind }) => {
+    const brokenBody = (): Response => new Response(new ReadableStream({ start(controller) { controller.error(new Error('socket hang up')); } }), { status });
+
+    it('keeps the kind the status decided', async () => {
+      jest.useFakeTimers();
+      const { fetchImpl } = scripted([brokenBody]);
+      const outcome = await settled(clientOver(fetchImpl).createFolder({ name: 'New', parentPath: '/Deals' }));
+      expect(outcome).toBeInstanceOf(kind);
+    });
+  });
+
+  it('a write refused with a 400 whose body cannot be read says so in its message', async () => {
+    jest.useFakeTimers();
+    const body = new ReadableStream({ start(controller) { controller.error(new Error('socket hang up')); } });
+    const { fetchImpl } = scripted([() => new Response(body, { status: 400 })]);
+    const outcome = await settled(clientOver(fetchImpl).createFolder({ name: 'New', parentPath: '/Deals' }));
+    expect(messageOf(outcome)).toMatch(/could not be read/);
+  });
+
   it('a create folder answered 408 is sent once, and says it may have been applied', async () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([() => new Response('timed out', { status: 408 }), () => new Response(JSON.stringify({ metadata: { path_display: '/Deals/New' } }))]);

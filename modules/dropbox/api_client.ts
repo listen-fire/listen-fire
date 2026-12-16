@@ -39,13 +39,22 @@ export class DropboxApiError extends Error {
   }
 }
 
-/** What a failed answer becomes. A 401 becomes `CredentialRefusedError`: the host refreshes the credential and calls again, and a write is called again as well because Dropbox answered before it did anything. A 408 on a write means the request timed out after Dropbox may have acted, so it becomes `WriteMayHaveAppliedError`, as a lost answer does. Any other 4xx on a write is `WriteNotAppliedError`, since Dropbox refused it. */
+/** The text of a failed answer, for its message only. A body that cannot be read must not change the kind of the failure, which the status already decided. */
+async function bodyForMessage(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return '(the answer body could not be read)';
+  }
+}
+
+/** What a failed answer becomes. A 401 becomes `CredentialRefusedError`: the host refreshes the credential and calls again, and a write is called again as well because Dropbox answered before it did anything. A 408 on a write means the request timed out after Dropbox may have acted, so it becomes `WriteMayHaveAppliedError`, as a lost answer does. Any other 4xx on a write is `WriteNotAppliedError`, since Dropbox refused it. Any other failed answer to a write (a 501, a 302, a 5xx) is `WriteMayHaveAppliedError`: it is not a refusal, so nothing says Dropbox did not act. */
 function failedAnswer(message: string, options: { status: number; write: boolean }): Error {
   const { status, write } = options;
   if (status === 401) return new CredentialRefusedError(`${message}. Dropbox refused the access token: reconnect the @lf/dropbox credential.`);
   if (!write) return new DropboxApiError(message, status);
   if (status === 408) return new WriteMayHaveAppliedError(message, { status });
-  return status >= 400 && status < 500 ? new WriteNotAppliedError(message, { status }) : new Error(message);
+  return status >= 400 && status < 500 ? new WriteNotAppliedError(message, { status }) : new WriteMayHaveAppliedError(message, { status });
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -107,7 +116,7 @@ export class DropboxClient {
     });
 
     if (!response.ok) {
-      const text = await response.text();
+      const text = await bodyForMessage(response);
       const message = `Dropbox API error (${endpoint}): ${response.status} ${text}`;
       throw failedAnswer(message, { status: response.status, write: options.write });
     }
@@ -202,7 +211,7 @@ export class DropboxClient {
     });
 
     if (!response.ok) {
-      const text = await response.text();
+      const text = await bodyForMessage(response);
       throw failedAnswer(`Dropbox upload failed: ${response.status} ${text}`, { status: response.status, write: true });
     }
 
