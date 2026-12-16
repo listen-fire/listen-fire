@@ -23,7 +23,12 @@
 // - `send`: after `waitMs`, POSTs `bytes` bytes to `url`, whole with its length declared (`mode`
 //   `declared`, the default) or as a stream of `chunk` bytes with no length declared (`streamed`);
 //   `get` instead GETs it; `times` sends it that many times, stopping at the first failure; `file` is
-//   read first. Answers `ok:status <code>` or `err:<the failure>`, joined by `|`;
+//   read first. `names` writes the header `lf-call` on each request: `self` is the id this call was
+//   lent in its envelope, anything else is written as it is. `contentLength` writes that
+//   `content-length` on a streamed request. `holdMs` waits after the sending, before answering.
+//   Answers `ok:status <code>` or `err:<the failure>`, joined by `|`;
+//   `bg-send` starts the same sending without waiting for it, and answers `started` after `holdMs`
+//   (50 by default); `bg-result` answers what it got;
 // - `late-send`: answers `started` at once, and `url` is fetched `lateMs` later, by work left running;
 //   `late-result` answers what it got;
 // - `echo`: answers at once, touching nothing.
@@ -62,6 +67,10 @@ type Asked = {
   waitMs?: number;
   lateMs?: number;
   times?: number;
+  names?: string;
+  contentLength?: string;
+  holdMs?: number;
+  lfHost?: { call?: string };
 };
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -126,7 +135,7 @@ async function reading(cx: CallCtx, file: string): Promise<string> {
 
 // The component's own `fetch` sends a whole body with its length declared; a body with no length
 // declared is built from the request interface itself.
-async function streamed(url: string, bytes: number, chunk: number): Promise<string> {
+async function streamed(url: string, bytes: number, chunk: number, fields: [string, string][]): Promise<string> {
   const wit = Reflect.get(globalThis, 'wit');
   const parts = /^(https?):\/\/([^/?#]+)([^#]*)/i.exec(url);
   if (parts === null) throw new Error(`not a URL: ${url}`);
@@ -141,7 +150,7 @@ async function streamed(url: string, bytes: number, chunk: number): Promise<stri
     }
   })();
   const trailers = wit.Future.from({ tag: 'ok' }, wit.Future.RESULT_OPTION_OTHER_ERROR_CODE);
-  const [request, transmitted] = Request.new(Fields.fromList([]), readable, trailers.readable, undefined);
+  const [request, transmitted] = Request.new(Fields.fromList(fields.map(([name, value]) => [name, new TextEncoder().encode(value)] as [string, Uint8Array])), readable, trailers.readable, undefined);
   transmitted.drop();
   request.setMethod({ tag: 'post' });
   request.setScheme({ tag: parts[1].toLowerCase() === 'https' ? 'HTTPS' : 'HTTP' });
@@ -159,20 +168,26 @@ async function sending(asked: Asked): Promise<string> {
   if (asked.waitMs !== undefined) await sleep(asked.waitMs);
   const url = asked.url ?? '';
   const bytes = asked.bytes ?? 0;
+  const naming: Record<string, string> = {};
+  if (asked.names !== undefined) naming['lf-call'] = asked.names === 'self' ? (asked.lfHost?.call ?? '') : asked.names;
+  const fields = Object.entries(naming);
+  if (asked.contentLength !== undefined) fields.push(['content-length', asked.contentLength]);
   const answers: string[] = [];
   for (let i = 0; i < (asked.times ?? 1); i++) {
     const answer = await attempt(async () => {
-      if (asked.mode === 'streamed') return streamed(url, bytes, asked.chunk ?? 1000);
-      const response = await fetch(url, asked.mode === 'get' ? {} : { method: 'POST', body: new Uint8Array(bytes) });
+      if (asked.mode === 'streamed') return streamed(url, bytes, asked.chunk ?? 1000, fields);
+      const response = await fetch(url, asked.mode === 'get' ? { headers: naming } : { method: 'POST', headers: naming, body: new Uint8Array(bytes) });
       return `status ${response.status}`;
     });
     answers.push(answer);
     if (answer.startsWith('err:')) break;
   }
+  if (asked.holdMs !== undefined) await sleep(asked.holdMs);
   return answers.join('|');
 }
 
 let late = 'nothing yet';
+let background = 'nothing yet';
 
 export const scopedAdapter = {
   async handle(cx: CallCtx, _tenant: string, envelope: string): Promise<string> {
@@ -251,6 +266,14 @@ export const scopedAdapter = {
           late = await sending({ op: 'send', url: asked.url, mode: 'get' });
         });
         return 'started';
+      case 'bg-send':
+        void sending({ ...asked, holdMs: undefined }).then((answer) => {
+          background = answer;
+        });
+        await sleep(asked.holdMs ?? 50);
+        return 'started';
+      case 'bg-result':
+        return background;
       case 'late-result':
         return late;
       case 'echo':

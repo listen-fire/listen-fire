@@ -715,25 +715,39 @@ struct Vendor {
     url: String,
     started: Arc<AtomicU64>,
     received: Arc<Mutex<Vec<u64>>>,
+    /// How many connections the other side ended while the vendor was still reading.
+    closed: Arc<AtomicU64>,
 }
 
 impl Vendor {
     async fn start() -> Vendor {
+        Vendor::start_with(false).await
+    }
+
+    /// A vendor that reads a request and never answers it.
+    async fn start_silent() -> Vendor {
+        Vendor::start_with(true).await
+    }
+
+    async fn start_with(silent: bool) -> Vendor {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/up", listener.local_addr().unwrap());
-        let (started, received) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())));
-        let (counting, kept) = (started.clone(), received.clone());
+        let (started, received, closed) = (Arc::new(AtomicU64::new(0)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicU64::new(0)));
+        let (counting, kept, ending) = (started.clone(), received.clone(), closed.clone());
         tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else { return };
                 counting.fetch_add(1, Ordering::Relaxed);
-                let kept = kept.clone();
+                let (kept, ending) = (kept.clone(), ending.clone());
                 tokio::spawn(async move {
                     let (mut seen, mut buffer) = (Vec::new(), [0u8; 4096]);
-                    let mut at = None;
+                    let (mut at, mut recorded) = (None, false);
                     loop {
                         let n = socket.read(&mut buffer).await.unwrap_or(0);
+                        if n == 0 {
+                            ending.fetch_add(1, Ordering::Relaxed);
+                        }
                         seen.extend_from_slice(&buffer[..n]);
                         at = at.or_else(|| seen.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4));
                         let Some(head_end) = at else {
@@ -749,9 +763,18 @@ impl Vendor {
                             None if head.contains("chunked") => seen.ends_with(b"0\r\n\r\n"),
                             None => true,
                         };
+                        if silent && whole && n > 0 {
+                            if !recorded {
+                                kept.lock().unwrap().push((seen.len() - head_end) as u64);
+                                recorded = true;
+                            }
+                            continue;
+                        }
                         if whole || n == 0 {
-                            kept.lock().unwrap().push((seen.len() - head_end) as u64);
-                            if whole {
+                            if !recorded {
+                                kept.lock().unwrap().push((seen.len() - head_end) as u64);
+                            }
+                            if whole && !silent {
                                 let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await;
                             }
                             return;
@@ -760,7 +783,7 @@ impl Vendor {
                 });
             }
         });
-        Vendor { url, started, received }
+        Vendor { url, started, received, closed }
     }
 
     fn started(&self) -> u64 {
@@ -769,6 +792,21 @@ impl Vendor {
 
     fn received(&self) -> Vec<u64> {
         self.received.lock().unwrap().clone()
+    }
+
+    fn closed(&self) -> u64 {
+        self.closed.load(Ordering::Relaxed)
+    }
+
+    /// Waits until `closed` connections have ended, at most `within`.
+    async fn closing(&self, closed: u64, within: Duration) -> bool {
+        tokio::time::timeout(within, async {
+            while self.closed() < closed {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .is_ok()
     }
 }
 
@@ -878,5 +916,95 @@ fn two_calls_at_once_on_one_instance_cannot_be_told_apart_so_a_body_counts_again
         for answered in [a, b] {
             assert!(matches!(answered, Err(ComponentError::ReadCutShort(ref cut)) if cut.kind == module_component::CutKind::UploadLimit), "{answered:?}");
         }
+    });
+}
+
+// Whose a request is: the call its `lf-call` header names when that call is live on the instance.
+
+/// Like `ask_with`, but the call is lent a header, so its envelope carries the id its requests name.
+async fn ask_lent_an_id(module: &ComponentModule, envelope: &str) -> Result<String, ComponentError> {
+    let header = (module_component::HeaderName::from_static("x-test-call"), module_component::HeaderValue::from_static("kit"));
+    let calling = module_component::Calling { tenant: "t", envelope: envelope.as_bytes(), header: Some(header), lending: Lending::refusing("no state"), files: FilesLending::not_lent("records.list") };
+    module.call_with(calling).await.map(|answer| String::from_utf8(answer).unwrap())
+}
+
+#[test]
+fn two_calls_at_once_each_naming_itself_are_each_charged_only_their_own_bytes() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        // The first call streams past its limit and is cut; it stays live a while after. The second sends
+        // 6,000 meanwhile: charged to the first call too it would not fit, charged to its own it does.
+        let cut = json!({ "op": "send", "url": vendor.url, "names": "self", "mode": "streamed", "bytes": 100_000, "chunk": 1_000, "holdMs": 800 }).to_string();
+        let other = json!({ "op": "send", "url": vendor.url, "names": "self", "bytes": 6_000, "waitMs": 300 }).to_string();
+        let (first, second) = futures::join!(ask_lent_an_id(&module, &cut), ask_lent_an_id(&module, &other));
+        assert!(matches!(first, Err(ComponentError::ReadCutShort(ref cut)) if cut.kind == module_component::CutKind::UploadLimit), "{first:?}");
+        assert_eq!(second.unwrap(), "ok:status 200");
+    });
+}
+
+#[test]
+fn a_request_naming_another_live_call_is_charged_to_the_named_call() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        // Ids are given in the order the calls reach the instance: 0 for the first, 1 for the second.
+        let sender = json!({ "op": "send", "url": vendor.url, "names": "1", "mode": "streamed", "bytes": 100_000, "chunk": 1_000, "waitMs": 100 }).to_string();
+        let named = json!({ "op": "wait", "ms": 800 }).to_string();
+        let (sent, charged) = futures::join!(ask_lent_an_id(&module, &sender), ask_lent_an_id(&module, &named));
+        let sent = sent.unwrap();
+        assert!(sent.starts_with("err:"), "the sender's own request failed: {sent}");
+        assert!(matches!(charged, Err(ComponentError::ReadCutShort(ref cut)) if cut.kind == module_component::CutKind::UploadLimit), "the call named was charged and cut: {charged:?}");
+    });
+}
+
+#[test]
+fn an_unnamed_request_with_two_calls_live_ends_when_the_last_of_the_two_ends() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start_silent().await;
+        let module = sending_to_loopback(10_000);
+        let starts = json!({ "op": "bg-send", "url": vendor.url, "bytes": 100, "waitMs": 100, "holdMs": 100 }).to_string();
+        let stays = json!({ "op": "wait", "ms": 1_200 }).to_string();
+        let (starter, stayer) = (ask_with(&module, &starts, FilesLending::not_lent("records.list")), ask_with(&module, &stays, FilesLending::not_lent("records.list")));
+        let watching = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert_eq!((vendor.started(), vendor.closed()), (1, 0), "the starter has returned and the other call is live: the request goes on");
+            assert!(vendor.closing(1, Duration::from_secs(4)).await, "the request ended with the last of the two calls");
+        };
+        let (starter, stayer, ()) = futures::join!(starter, stayer, watching);
+        assert_eq!((starter.unwrap(), stayer.unwrap()), ("started".to_owned(), "waited".to_owned()));
+    });
+}
+
+#[test]
+fn a_request_in_flight_when_its_single_call_returns_is_ended() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start_silent().await;
+        let module = sending_to_loopback(10_000);
+        let asked = json!({ "op": "bg-send", "url": vendor.url, "bytes": 100, "holdMs": 100 }).to_string();
+        assert_eq!(ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap(), "started");
+        assert!(vendor.closing(1, Duration::from_secs(4)).await, "the vendor saw the connection close (started {})", vendor.started());
+    });
+}
+
+#[test]
+fn a_streamed_body_longer_than_its_declared_length_sends_no_more_than_it_declared_and_is_not_charged_for_the_rest() {
+    on_listen_fire_runtime(async {
+        let vendor = Vendor::start().await;
+        let module = sending_to_loopback(10_000);
+        let not_lent = || FilesLending::not_lent("records.list");
+        // Declared 0: the client sends the request with no body, so the vendor is sent nothing.
+        let zero = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 5_000, "chunk": 1_000, "contentLength": "0" }).to_string();
+        assert_eq!(ask_with(&module, &zero, not_lent()).await.unwrap(), "ok:status 200");
+        assert_eq!(vendor.received(), vec![0]);
+        // Declared 1,500 and 5,000 streamed: the client fails the request by name at the byte past 1,500.
+        let some = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 5_000, "chunk": 1_000, "contentLength": "1500" }).to_string();
+        let answer = ask_with(&module, &some, not_lent()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        println!("declared 1500, streamed 5000: {answer}, vendor received {:?}", vendor.received());
+        assert!(answer.starts_with("err:"), "{answer}");
+        assert!(vendor.received().iter().all(|&bytes| bytes <= 1_500), "{:?}", vendor.received());
+        let after = json!({ "op": "send", "url": vendor.url, "bytes": 9_000 }).to_string();
+        assert_eq!(ask_with(&module, &after, not_lent()).await.unwrap(), "ok:status 200", "the calls above were charged no more than they sent");
     });
 }

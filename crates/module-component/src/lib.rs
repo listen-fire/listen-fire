@@ -52,7 +52,6 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use http_body::Body as _;
 use futures::stream::FuturesUnordered;
 use tokio::sync::{mpsc, oneshot, watch};
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, TypedFunc};
@@ -74,11 +73,11 @@ pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
     WRITE_BYTES, Within, shown,
 };
-pub use futures;
 pub use files::{
     BYTES_PER_CALL, CHUNK, CONTENT_TYPE_BYTES, CutKind, CutShort, FILE_BYTES, FILE_NAME_BYTES, FILE_VALUE_BYTES, FILE_VALUE_DEPTH, FILES_PER_CALL, FileBytes, FileStore, FilesLending, IN_FLIGHT_BYTES,
     InFlight, LentFiles, Putting, STREAM_HOLDS, STREAMS_PER_CALL, Storing,
 };
+pub use futures;
 pub use state::{
     BLOCKING_AT_ONCE, CURSOR_BYTES, Capabilities, IN_FLIGHT_PER_CALL, KEY_BYTES, Lending, READS_PER_CALL, StateAccess, StateAt, StateEntry, StatePage, StatePlace, StateStore, WAITING_PER_CALL,
     Swap, VALUE_BYTES, WRITES_PER_CALL, adapter_export_of, capabilities_of, check_key, check_value_size,
@@ -580,40 +579,80 @@ struct LiveCall {
     ending: watch::Sender<Ending>,
 }
 
-/// What a request is counted against.
-enum Belongs {
-    /// Exactly one call is in flight, so the request is that call's, and ends with it.
-    To(Counted, watch::Receiver<Ending>),
-    /// No call is in flight.
-    NoCall,
-    /// More than one call is in flight and the host cannot tell which one made the request: its body
-    /// counts against every one of them, so no call can send more than its total by this way.
-    Every(Vec<Counted>),
+/// The calls a request is charged to, and the signals that end it. A request ends with the call it is
+/// charged to, or with the last of several.
+struct Charged {
+    counted: Vec<Counted>,
+    endings: Vec<watch::Receiver<Ending>>,
 }
 
-/// The host is not told which call of an instance started a request, so a request is tied to a call only
-/// when one call is in flight.
-fn whose_request(live: &Live) -> Belongs {
+/// What a request is counted against.
+enum Belongs {
+    /// No call is in flight.
+    NoCall,
+    Charged(Charged),
+}
+
+/// The call a request is charged to: the one its `lf-call` header names when that call is in flight on this
+/// instance, else the one call in flight, else (a missing header, or one naming no call in flight, with
+/// several in flight) every call in flight. A module that names a call of its own instance moves its bytes
+/// between its own calls' totals only, so the most it can send stays the sum of its calls' totals.
+fn whose_request(live: &Live, named: Option<u64>) -> Belongs {
     let live = live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut calls = live.values();
-    match (calls.next(), calls.next()) {
-        (None, _) => Belongs::NoCall,
-        (Some(call), None) => Belongs::To(call.counted.clone(), call.ending.subscribe()),
-        (Some(_), Some(_)) => Belongs::Every(live.values().map(|call| call.counted.clone()).collect()),
+    let charged = |calls: Vec<&LiveCall>| Charged { counted: calls.iter().map(|call| call.counted.clone()).collect(), endings: calls.iter().map(|call| call.ending.subscribe()).collect() };
+    if let Some(call) = named.and_then(|id| live.get(&id)) {
+        return Belongs::Charged(charged(vec![call]));
     }
+    match live.len() {
+        0 => Belongs::NoCall,
+        _ => Belongs::Charged(charged(live.values().collect())),
+    }
+}
+
+/// The call id a request names in its `lf-call` header, when it names one.
+fn named_call(headers: &http::HeaderMap) -> Option<u64> {
+    headers.get(CALL_HEADER)?.to_str().ok()?.parse().ok()
 }
 
 fn no_live_call(host: &str, module: &str) -> String {
     format!("a request to {host} was made by work that belongs to no call of \"{module}\"")
 }
 
-/// Counts the bytes of a request's body as they leave, against the call's total. A chunk that would pass
-/// `limit` is not passed on: the body fails, and the cut is recorded for the call.
-/// What a request's body says it will send, if it says.
-fn declared_length(headers: &http::HeaderMap) -> Option<u64> {
-    headers.get(http::header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+/// What a request's headers say its body's length is: none, one, or two that disagree.
+enum LengthHeaders {
+    None,
+    Length(u64),
+    Disagree,
 }
 
+fn declared_length(headers: &http::HeaderMap) -> LengthHeaders {
+    let mut lengths = headers.get_all(http::header::CONTENT_LENGTH).iter().filter_map(|value| value.to_str().ok()?.trim().parse::<u64>().ok());
+    match (lengths.next(), lengths.next()) {
+        (None, _) => LengthHeaders::None,
+        (Some(length), None) => LengthHeaders::Length(length),
+        (Some(first), Some(second)) if first == second && lengths.all(|length| length == first) => LengthHeaders::Length(first),
+        (Some(_), Some(_)) => LengthHeaders::Disagree,
+    }
+}
+
+const LENGTHS_DISAGREE: &str = "listen-fire refused this request: its headers declare two lengths for the body that disagree";
+
+/// Adds `n` bytes to each call's count when every one of them stays within `limit`, and says which calls
+/// it would have put over. A chunk that would put any call over is added to none.
+fn charge(counted: &[Counted], n: u64, limit: u64) -> Vec<bool> {
+    let added: Vec<bool> = counted.iter().map(|call| call.sent.try_update(Ordering::Relaxed, Ordering::Relaxed, |moved| moved.checked_add(n).filter(|&moved| moved <= limit)).is_ok()).collect();
+    if added.contains(&false) {
+        for (call, added) in counted.iter().zip(&added) {
+            if *added {
+                call.sent.fetch_sub(n, Ordering::Relaxed);
+            }
+        }
+    }
+    added.into_iter().map(|added| !added).collect()
+}
+
+/// Counts the bytes of a request's body as they leave, against the call's total. A chunk that would pass
+/// `limit` is not passed on: the body fails, and the cut is recorded for the call.
 struct Counting {
     body: wasmtime_wasi_http::WasiBody,
     counted: Vec<Counted>,
@@ -633,12 +672,10 @@ impl http_body::Body for Counting {
         let framed = Pin::new(&mut self.body).poll_frame(cx);
         let Poll::Ready(Some(Ok(frame))) = &framed else { return framed };
         let Some(data) = frame.data_ref() else { return framed };
-        let n = data.len() as u64;
-        let limit = self.limit;
-        let passed: Vec<bool> = self.counted.iter().map(|call| call.sent.try_update(Ordering::Relaxed, Ordering::Relaxed, |moved| moved.checked_add(n).filter(|&moved| moved <= limit)).is_err()).collect();
-        if passed.contains(&true) {
+        let over = charge(&self.counted, data.len() as u64, self.limit);
+        if over.contains(&true) {
             self.cut = true;
-            for (call, over) in self.counted.iter().zip(passed) {
+            for (call, over) in self.counted.iter().zip(over) {
                 let cut = CutShort { file: self.host.clone(), reason: files::bytes_a_call(), kind: CutKind::UploadLimit };
                 if over {
                     call.cut_short.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_or_insert(cut);
@@ -1465,63 +1502,89 @@ impl WasiHttpHooks for Hooks {
             return Box::new(async { Err(wasmtime_wasi_http::Error::HttpRequestDenied) });
         }
         let host = request.uri().host().unwrap_or_default().to_owned();
-        let declared = declared_length(request.headers());
-        let carries_body = declared.map_or_else(|| !request.body().is_end_stream(), |n| n > 0);
+        let declared = match declared_length(request.headers()) {
+            LengthHeaders::None => None,
+            LengthHeaders::Length(declared) => Some(declared),
+            LengthHeaders::Disagree => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(LENGTHS_DISAGREE.to_owned()))) }),
+        };
         // What is counted is the body's bytes. The address and the headers are not.
-        let (counted, ending) = match whose_request(&self.live) {
+        let Charged { counted, endings } = match whose_request(&self.live, named_call(request.headers())) {
             Belongs::NoCall => {
                 let refused = no_live_call(&host, &self.module);
                 return Box::new(async move { Err(wasmtime_wasi_http::Error::InternalError(Some(refused))) });
             }
-            Belongs::Every(calls) => (calls, None),
-            Belongs::To(call, ending) => (vec![call], Some(ending)),
+            Belongs::Charged(charged) => charged,
         };
         let left = counted.iter().map(|call| self.sent_limit.saturating_sub(call.sent.load(Ordering::Relaxed))).min().unwrap_or(0);
         if declared.is_some_and(|declared| declared > left) {
             // Nothing was sent, so this is a refusal and no cut: the call does not owe a "may have applied".
             return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(files::bytes_a_call()))) });
         }
-        if carries_body {
-            let limit = self.sent_limit;
-            request = request.map(|body| http_body_util::BodyExt::boxed_unsync(Counting { body, counted, limit, host, cut: false }));
-        }
+        // Every body is counted whatever length it declares: a declared length is the module's word.
+        let limit = self.sent_limit;
+        request = request.map(|body| http_body_util::BodyExt::boxed_unsync(Counting { body, counted, limit, host, cut: false }));
+        let mut ends = Ends { endings, past_deadline: None };
         match swap_call_header(request.headers_mut(), &self.lent, &self.ever_lent) {
-            Whose::Unnamed => {
-                let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
-                Box::new(ending_with_its_call(sent, ending))
+            Whose::Unnamed => {}
+            Whose::Ended => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
+            Whose::InFlight(past_deadline) => ends.past_deadline = Some(past_deadline),
+        }
+        let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
+        Box::new(ending_with_its_calls(sent, ends))
+    }
+}
+
+/// The signals that end a request: each call it is charged to returning or passing its deadline (the
+/// request ends with the last of several), and the deadline of the call whose lent header it went out with.
+#[derive(Clone)]
+struct Ends {
+    endings: Vec<watch::Receiver<Ending>>,
+    past_deadline: Option<watch::Receiver<bool>>,
+}
+
+impl Ends {
+    /// Resolves when the request is to end, with what it is then told. A sender gone without a word is an end.
+    async fn ended(&mut self) -> &'static str {
+        let calls = futures::future::join_all(self.endings.iter_mut().map(async |ending| ending.wait_for(|ending| *ending != Ending::Open).await.map_or(Ending::Returned, |ended| *ended)));
+        let deadline = async {
+            match self.past_deadline.as_mut() {
+                Some(past_deadline) => past_deadline.wait_for(|past| *past).await.is_ok(),
+                None => false,
             }
-            Whose::Ended => Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
-            Whose::InFlight(mut past_deadline) => {
-                let sent = Pin::from(wasmtime_wasi_http::default_hooks().send_request(request, options, processed));
-                let sent = ending_with_its_call(sent, ending);
-                Box::new(async move {
-                    tokio::select! {
-                        sent = sent => sent,
-                        // The call answered: its sender is gone, the wait fails, and the request goes on.
-                        Ok(_) = past_deadline.wait_for(|past| *past) => Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_PAST_DEADLINE.to_owned()))),
-                    }
-                })
-            }
+        };
+        tokio::select! {
+            ended = calls => if ended.contains(&Ending::PastDeadline) { CALL_PAST_DEADLINE } else { CALL_ENDED },
+            true = deadline => CALL_PAST_DEADLINE,
         }
     }
 }
 
-/// `sent`, cut when the call it belongs to ends: by its answer, or by passing its deadline.
-async fn ending_with_its_call(sent: Pin<Sent>, ending: Option<watch::Receiver<Ending>>) -> wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)> {
-    let Some(mut ending) = ending else { return sent.await };
-    tokio::select! {
-        sent = sent => sent,
-        Ok(ended) = ending.wait_for(|ending| *ending != Ending::Open) => {
-            let said = if *ended == Ending::PastDeadline { CALL_PAST_DEADLINE } else { CALL_ENDED };
-            Err(wasmtime_wasi_http::Error::InternalError(Some(said.to_owned())))
+/// `sent`, and the connection that carries its body and its answer, cut when the calls it belongs to end:
+/// the body stops, the connection is dropped and nothing is counted after.
+async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends) -> wasmtime_wasi_http::Result<(http::Response<WasiBody>, Io)> {
+    let mut for_io = ends.clone();
+    let (response, io) = tokio::select! {
+        sent = sent => sent?,
+        said = ends.ended() => return Err(wasmtime_wasi_http::Error::InternalError(Some(said.to_owned()))),
+    };
+    let io = Pin::from(io);
+    let io: Io = Box::new(async move {
+        tokio::select! {
+            done = io => done,
+            said = for_io.ended() => Err(wasmtime_wasi_http::Error::InternalError(Some(said.to_owned()))),
         }
-    }
+    });
+    Ok((response, io))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{LOG_LINE_BYTES, LOG_LINES, Lent, LentCall, Logs, Origin, Reaches, Whose, swap_call_header, with_host_part};
-    use std::sync::atomic::AtomicBool;
+    use super::{
+        Belongs, Counted, Ending, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
+        with_host_part,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::watch;
 
     fn headers(call: &str) -> http::HeaderMap {
         let mut headers = http::HeaderMap::new();
@@ -1660,5 +1723,71 @@ mod tests {
         assert!(allow("http://127.0.0.1:5123/airtable"));
         assert!(allow("https://127.0.0.1/airtable"));
         assert!(!allow("http://localhost:5123/airtable"));
+    }
+
+    #[test]
+    fn a_chunk_that_puts_any_call_over_is_charged_to_none() {
+        let (near, far) = (Counted::default(), Counted::default());
+        near.sent.store(900, Ordering::Relaxed);
+        let calls = [near.clone(), far.clone()];
+        assert_eq!(charge(&calls, 200, 1_000), vec![true, false], "only the call it would put over is named");
+        assert_eq!((near.sent.load(Ordering::Relaxed), far.sent.load(Ordering::Relaxed)), (900, 0));
+        assert_eq!(charge(&calls, 100, 1_000), vec![false, false]);
+        assert_eq!((near.sent.load(Ordering::Relaxed), far.sent.load(Ordering::Relaxed)), (1_000, 100));
+    }
+
+    fn live_calls(ids: &[u64]) -> (Live, Vec<Counted>) {
+        let live = Live::default();
+        let counted: Vec<Counted> = ids.iter().map(|_| Counted::default()).collect();
+        for (id, counted) in ids.iter().zip(&counted) {
+            live.lock().unwrap().insert(*id, LiveCall { counted: counted.clone(), ending: watch::channel(Ending::Open).0 });
+        }
+        (live, counted)
+    }
+
+    fn charged_to(belongs: Belongs) -> usize {
+        match belongs {
+            Belongs::NoCall => 0,
+            Belongs::Charged(charged) => charged.counted.len(),
+        }
+    }
+
+    #[test]
+    fn a_request_is_charged_to_the_live_call_it_names_else_to_the_one_live_call_else_to_every_live_call() {
+        let (live, counted) = live_calls(&[3, 4]);
+        assert_eq!(charged_to(whose_request(&live, Some(4))), 1);
+        match whose_request(&live, Some(4)) {
+            Belongs::Charged(charged) => assert!(std::sync::Arc::ptr_eq(&charged.counted[0].sent, &counted[1].sent), "the call it names, and no other"),
+            Belongs::NoCall => panic!("a call is live"),
+        }
+        assert_eq!(charged_to(whose_request(&live, Some(9))), 2, "an id no call has is no claim");
+        assert_eq!(charged_to(whose_request(&live, None)), 2);
+        let (one, _) = live_calls(&[5]);
+        assert_eq!(charged_to(whose_request(&one, None)), 1);
+        assert_eq!(charged_to(whose_request(&one, Some(9))), 1);
+        assert_eq!(charged_to(whose_request(&Live::default(), Some(3))), 0);
+    }
+
+    #[test]
+    fn the_call_a_request_names_is_the_number_in_its_lf_call_header() {
+        assert_eq!(named_call(&headers("12")), Some(12));
+        assert_eq!(named_call(&headers("twelve")), None);
+        assert_eq!(named_call(&http::HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn two_length_headers_that_disagree_are_a_refusal_and_two_that_agree_are_one_length() {
+        let lengths = |values: &[&str]| {
+            let mut headers = http::HeaderMap::new();
+            for value in values {
+                headers.append(http::header::CONTENT_LENGTH, value.parse().unwrap());
+            }
+            declared_length(&headers)
+        };
+        assert!(matches!(lengths(&[]), LengthHeaders::None));
+        assert!(matches!(lengths(&["0"]), LengthHeaders::Length(0)));
+        assert!(matches!(lengths(&["7", "7"]), LengthHeaders::Length(7)));
+        assert!(matches!(lengths(&["0", "7"]), LengthHeaders::Disagree));
+        assert!(matches!(lengths(&["7", "7", "8"]), LengthHeaders::Disagree));
     }
 }
