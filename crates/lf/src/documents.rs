@@ -810,17 +810,17 @@ impl Documents {
         }))
     }
 
-    /// The stored copy `find_from` found, opened. A copy whose file is confirmed gone (the open answers not found) leaves a
+    /// The length of the stored copy `find_from` found, with no body read. A copy whose file is confirmed gone (the stat answers not found) leaves a
     /// stale row: the row is forgotten and the answer is None, so the caller asks as if no copy were recorded. Any other fault keeps the row.
-    pub fn open_found_copy(&self, tenant: &str, object_uri: &str) -> Result<Option<FileChunks>, StoreError> {
-        match self.open_stream(tenant, object_uri) {
+    pub fn found_copy_size(&self, tenant: &str, object_uri: &str) -> Result<Option<u64>, StoreError> {
+        match self.size_of(tenant, object_uri) {
             Err(StoreError::Missing(_)) => {
                 if let Some(id) = self.row_id(object_uri) {
                     self.forget(tenant, id)?;
                 }
                 Ok(None)
             }
-            opened => opened.map(Some),
+            sized => sized.map(Some),
         }
     }
 
@@ -853,22 +853,8 @@ impl Documents {
             }
             return Ok(FileChunks::Held { bytes, at: 0 });
         }
-        let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(not_stored)?;
-        let path = self.root.join(key);
-        if let Some(folder) = path.parent() {
-            plain_folders(&self.root, folder, false)?;
-        }
-        // Only an answer of "not found" says the file is gone: a folder where the file should be, or a
-        // fault in reaching it, leaves the row for the operator and fails the read by what it was. The path's
-        // own kind is read before anything opens it, because opening a pipe waits for a writer for ever.
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => {}
-            Ok(_) => return Err(StoreError::Failed(format!("{} is not a file", path.display()))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", self.root.display())));
-            }
-            Err(e) => return Err(StoreError::Failed(format!("{}: {e} ({:?})", path.display(), e.kind()))),
-        }
+        let path = self.folder_path(tenant, object_uri)?;
+        plain_file(&path, object_uri, &self.root)?;
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -877,6 +863,32 @@ impl Documents {
             Err(e) => return Err(StoreError::Failed(format!("{}: {e} ({:?})", path.display(), e.kind()))),
         };
         Ok(FileChunks::Folder(file))
+    }
+
+    /// Where a stored document of `tenant` is in this store's folder, by the checks a read makes: the tenant's own
+    /// only, and no link on the way.
+    fn folder_path(&self, tenant: &str, object_uri: &str) -> Result<PathBuf, StoreError> {
+        let not_stored = || StoreError::Refused(format!("the file {object_uri} {NOT_STORED}"));
+        let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(not_stored)?;
+        let path = self.root.join(key);
+        if let Some(folder) = path.parent() {
+            plain_folders(&self.root, folder, false)?;
+        }
+        Ok(path)
+    }
+
+    /// A stored document's length in bytes, with no body read, after the checks `open_stream` makes. A folder is asked by
+    /// stat. A files module has no size or stat call (files-slot.md), so it is asked as `open_stream` asks it, which
+    /// answers whole and within `MODULE_FILE_BYTES`.
+    pub fn size_of(&self, tenant: &str, object_uri: &str) -> Result<u64, StoreError> {
+        if self.module.is_some() {
+            return match self.open_stream(tenant, object_uri)? {
+                FileChunks::Held { bytes, .. } => Ok(bytes.len() as u64),
+                FileChunks::Folder(_) => Err(StoreError::Failed(format!("the files module answered the file {object_uri} as a folder's file"))),
+            };
+        }
+        let path = self.folder_path(tenant, object_uri)?;
+        plain_file(&path, object_uri, &self.root).map(|meta| meta.len())
     }
 
     /// Expose files from the listener on `port` (`listen-fire serve`'s), which answers
@@ -928,6 +940,18 @@ impl Documents {
             async move { served(found) }
         }));
         Ok(port)
+    }
+}
+
+/// The metadata of the file at `path`, read before anything opens it (opening a pipe waits for a writer for ever). Only an
+/// answer of "not found" says the file is gone: a folder where the file should be, or a fault in reaching it, leaves the row
+/// for the operator and fails the read by what it was.
+fn plain_file(path: &Path, object_uri: &str, root: &Path) -> Result<std::fs::Metadata, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(meta),
+        Ok(_) => Err(StoreError::Failed(format!("{} is not a file", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(StoreError::Missing(format!("no stored document {object_uri} in {}", root.display()))),
+        Err(e) => Err(StoreError::Failed(format!("{}: {e} ({:?})", path.display(), e.kind()))),
     }
 }
 
@@ -1614,9 +1638,9 @@ mod tests {
         let stored = run(documents.put_stream(PutStream { tenant: "local", name: "a.txt", content_type: "text/plain", size: Some(3), run: Some("run-1"), chunks: Generated::of(3).0 })).unwrap();
         let uri = uri_of(&stored);
         documents.note_from("local", &uri, &vendor).unwrap();
-        assert!(matches!(documents.open_found_copy("local", &uri), Ok(Some(_))));
+        assert_eq!(documents.found_copy_size("local", &uri).unwrap(), Some(3));
         std::fs::remove_file(dir.join("files").join(key_of(&uri).unwrap())).unwrap();
-        assert!(matches!(documents.open_found_copy("local", &uri), Ok(None)));
+        assert_eq!(documents.found_copy_size("local", &uri).unwrap(), None);
         assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), None, "the stale row is forgotten");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1632,15 +1656,36 @@ mod tests {
         documents.note_from("local", &uri, &vendor).unwrap();
         let path = dir.join("files").join(key_of(&uri).unwrap());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let refused = documents.open_found_copy("local", &uri);
+        assert_eq!(documents.found_copy_size("local", &uri).unwrap(), Some(3), "the size is a stat: no read, so no permission to read is needed");
+        let refused = documents.open_stream("local", &uri);
         assert!(matches!(&refused, Err(StoreError::Failed(why)) if why.contains("PermissionDenied")), "{:?}", refused.err());
         assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), Some(uri.clone()), "the row stays");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
-        let in_its_place = documents.open_found_copy("local", &uri);
+        let in_its_place = documents.found_copy_size("local", &uri);
         assert!(matches!(&in_its_place, Err(StoreError::Failed(why)) if why.ends_with("is not a file")), "{:?}", in_its_place.err());
         assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), Some(uri), "the row stays");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_size_of_a_stored_file_is_a_stat_that_makes_the_checks_of_an_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let stored = put_of(&documents, "local", None, Generated::of(3 << 20).0).unwrap();
+        let uri = uri_of(&stored);
+        let path = dir.join("files").join(key_of(&uri).unwrap());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(documents.size_of("local", &uri).unwrap(), 3 << 20, "a stat reads no body, so a body that cannot be read does not stop it");
+        assert!(matches!(documents.open_stream("local", &uri), Err(StoreError::Failed(_))), "the body cannot be read");
+        assert!(matches!(documents.size_of("other", &uri), Err(StoreError::Refused(_))), "another tenant's file is refused as an open refuses it");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(documents.size_of("local", &uri), Err(StoreError::Missing(_))));
+        std::os::unix::fs::symlink(dir.join("elsewhere"), &path).unwrap();
+        assert!(matches!(documents.size_of("local", &uri), Err(StoreError::Failed(why)) if why.ends_with("is not a file")), "a link is not a file");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

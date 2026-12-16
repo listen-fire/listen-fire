@@ -110,7 +110,8 @@ struct FromOwner<'a> {
 
 /// A vendor file's bytes, and whether the host's store already held them when the owner answered.
 enum Fetched {
-    Held { object_uri: String, bytes: Vec<u8>, content_type: Option<String> },
+    /// A copy the store holds: its length is known and its body is not read.
+    Held { object_uri: String, size: u64, content_type: Option<String> },
     Bytes { bytes: Vec<u8>, content_type: Option<String> },
     /// The vendor's answer is longer than the room the caller gave: nothing past the room was read.
     PastTheRoom { declared: Option<u64> },
@@ -922,11 +923,11 @@ impl<'s> SegmentAdapters<'s> {
                 let fetched = self.fetch_from_owner(from).await.map_err(|e| e.message().to_string())?;
                 Ok(match fetched {
                     Fetched::PastTheRoom { declared } => return Err(FireUnfetched::PastTheRoom { declared }),
-                    Fetched::Held { object_uri, bytes, content_type } => {
+                    Fetched::Held { object_uri, size, content_type } => {
                         let mut held = obj! {
                             "__brand" => Js::str("FileRef"),
                             "name" => Js::Str(name),
-                            "size" => Js::Num((bytes.len() as u64).into()),
+                            "size" => Js::Num(size.into()),
                             "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::Str(object_uri) }),
                         };
                         if let Some(content_type) = content_type.or_else(|| file.get("contentType").and_then(Js::as_str).map(str::to_string)) {
@@ -970,7 +971,11 @@ impl<'s> SegmentAdapters<'s> {
                     return Err(CallFailure::adapter(format!("no one instance of '{adapter_type}' in this segment owns the file {handle}")));
                 };
                 match self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Counted, room: None }).await? {
-                    Fetched::Held { bytes, content_type, .. } | Fetched::Bytes { bytes, content_type } => Ok((bytes, content_type)),
+                    Fetched::Held { object_uri, content_type, .. } => {
+                        let CallOrigin::Run(in_run) = self.origin() else { return Err(CallFailure::adapter("a stored copy is read inside a run")) };
+                        Ok((read_stored(in_run.documents, ext.tenant, &object_uri).await?, content_type))
+                    }
+                    Fetched::Bytes { bytes, content_type } => Ok((bytes, content_type)),
                     Fetched::PastTheRoom { .. } => Err(CallFailure::adapter("a read with no room set was cut short")),
                 }
             }
@@ -1002,10 +1007,10 @@ impl<'s> SegmentAdapters<'s> {
         // is asked once a run, and another run asks again.
         if let CallOrigin::Run(in_run) = self.origin()
             && let Some(object_uri) = in_run.documents.find_from(ext.tenant, &came_from.finding(in_run.id)).map_err(|e| CallFailure::adapter(e.for_the_run("while finding a stored copy of a file")))?
-            && let Some(chunks) = in_run.documents.open_found_copy(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.for_the_run(&format!("while reading the file {object_uri}"))))?
+            && let Some(size) = in_run.documents.found_copy_size(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.for_the_run(&format!("while reading the file {object_uri}"))))?
         {
-            let bytes = crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.for_the_run(&format!("while reading the file {object_uri}"))))?;
-            return Ok(Fetched::Held { object_uri, bytes, content_type: file.get("contentType").and_then(Js::as_str).map(str::to_string) });
+            let size = within_one_file(size, &object_uri)?;
+            return Ok(Fetched::Held { object_uri, size, content_type: file.get("contentType").and_then(Js::as_str).map(str::to_string) });
         }
         let mut reference = file.clone();
         let source = reference.shift_remove("source");
@@ -1023,10 +1028,10 @@ impl<'s> SegmentAdapters<'s> {
             let Some(Owner::Document { object_uri }) = owner_of(stored.get("source")) else {
                 return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file that is not one of this host's")));
             };
-            let bytes = read_stored(in_run.documents, ext.tenant, &object_uri).await?;
+            let size = stored_size(in_run.documents, ext.tenant, &object_uri)?;
             in_run.documents.note_from(ext.tenant, &object_uri, &came_from).map_err(|e| CallFailure::adapter(e.for_the_run("while recording a stored copy of a file")))?;
             let content_type = resolved.get("contentType").or_else(|| stored.get("contentType")).and_then(Js::as_str).map(str::to_string);
-            return Ok(Fetched::Held { object_uri, bytes, content_type });
+            return Ok(Fetched::Held { object_uri, size, content_type });
         }
         let url = resolved.get("url").and_then(Js::as_str).unwrap_or_default().to_string();
         let bound = room.map_or(crate::documents::MAX_FILE_BYTES, |room| room.min(crate::documents::MAX_FILE_BYTES));
@@ -1266,6 +1271,19 @@ fn rebuild_with_files(value: &Hv, wired: &mut impl Iterator<Item = Js>) -> Js {
     }
 }
 
+/// The length of a stored copy, asked of the store with no body read, within one file's limit.
+fn stored_size(documents: &crate::documents::Documents, tenant: &str, object_uri: &str) -> Result<u64, CallFailure> {
+    let size = documents.size_of(tenant, object_uri).map_err(|e| CallFailure::adapter(e.for_the_run(&format!("while reading the file {object_uri}"))))?;
+    within_one_file(size, object_uri)
+}
+
+fn within_one_file(size: u64, object_uri: &str) -> Result<u64, CallFailure> {
+    match size > crate::documents::MAX_FILE_BYTES {
+        true => Err(CallFailure::adapter(crate::documents::over_the_limit(object_uri).message())),
+        false => Ok(size),
+    }
+}
+
 async fn read_stored(documents: &crate::documents::Documents, tenant: &str, object_uri: &str) -> Result<Vec<u8>, CallFailure> {
     let reading = format!("while reading the file {object_uri}");
     let chunks = documents.open_stream(tenant, object_uri).map_err(|e| CallFailure::adapter(e.for_the_run(&reading)))?;
@@ -1356,6 +1374,40 @@ mod tests {
         let text = failure.message().to_string();
         assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()), "{text}");
         assert!(text.contains("the operator's log has the detail"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn only_file_under(dir: &std::path::Path) -> std::path::PathBuf {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                return only_file_under(&path);
+            }
+            return path;
+        }
+        panic!("no file under {}", dir.display());
+    }
+
+    #[test]
+    fn a_stored_copys_size_is_asked_of_the_store_and_a_size_past_the_limit_is_refused_by_that_size() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lf-remote-size-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let documents = crate::documents::Documents::new(&dir);
+        let stored = documents.put("local", &vec![b'x'; 3 << 20], "a.bin", "application/octet-stream").unwrap();
+        let uri = stored.get("source").and_then(|source| source.get("objectUri")).and_then(Js::as_str).unwrap().to_string();
+        let path = only_file_under(&dir.join("files/movement-files/local"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert_eq!(stored_size(&documents, "local", &uri).unwrap(), 3 << 20, "no body was read: the body cannot be");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert!(runtime.block_on(read_stored(&documents, "local", &uri)).is_err(), "a read of the body fails on the same file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(crate::documents::MAX_FILE_BYTES + 1).unwrap();
+        let refused = stored_size(&documents, "local", &uri).unwrap_err();
+        assert!(refused.message().contains("is over the limit of 104857600 bytes"), "{}", refused.message());
+        file.set_len(crate::documents::MAX_FILE_BYTES).unwrap();
+        assert_eq!(stored_size(&documents, "local", &uri).unwrap(), crate::documents::MAX_FILE_BYTES, "a file of exactly the limit passes");
         let _ = std::fs::remove_dir_all(dir);
     }
 
