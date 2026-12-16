@@ -17,6 +17,8 @@ const NOTES = 'Notes';
 const NOTE = 'Note';
 const OWNER = 'kitfiles';
 
+const servedOnce = new Set<string>();
+
 export const VENDOR_BYTES = 300_000;
 export const PUT_CHUNK = 100_000;
 
@@ -79,7 +81,7 @@ export const kitFilesModule = defineFilesModule({
     // Three notes hold one file the module owns, so a walk over them reads one file three times.
     async getRelated(input: GetRelatedInput) {
       if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return [];
-      return ['h-1', 'h-1', 'h-1'].map((handle, at) => ({ position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: `r${at}`, data: { Text: handle, Attachment: ownedFile(handle) } }) }));
+      return ['h-1', 'h-1', 'h-1', 'once-1', 'once-2', 'gone'].map((handle, at) => ({ position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: `r${at}`, data: { Text: handle, Attachment: ownedFile(handle) } }) }));
     },
     async createRecord(input: WriteInput) {
       const text = String(input.fields.Text);
@@ -137,8 +139,15 @@ export const kitFilesModule = defineFilesModule({
     deleteRecord: async () => {
       throw new Error('kitfiles deletes nothing');
     },
+    // `gone` is never served and a `once-` file is served to the first ask only, as a vendor's expiring link is.
     async resolveFileRef({ ref }) {
-      ctx.log.info(`kitfiles resolveFileRef=${String(ref.source !== undefined && 'handle' in ref.source ? ref.source.handle : '')}`);
+      const asked = String(ref.source !== undefined && 'handle' in ref.source ? ref.source.handle : '');
+      ctx.log.info(`kitfiles resolveFileRef=${asked}`);
+      if (asked === 'gone') throw new Error(`the vendor answered 404 Not Found for ${asked}`);
+      if (asked.startsWith('once-')) {
+        if (servedOnce.has(asked)) throw new Error(`the vendor answered 410 Gone for ${asked}`);
+        servedOnce.add(asked);
+      }
       return { source: letters(VENDOR_BYTES, 70_000), contentType: 'text/plain', size: VENDOR_BYTES };
     },
   }),

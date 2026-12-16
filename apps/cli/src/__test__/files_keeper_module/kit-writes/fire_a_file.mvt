@@ -1,0 +1,11 @@
+far = connect `@lf/files-keeper` using kit_test
+
+function pass_it_on(f: <file>) {
+  write far-[:Notes]-> { Text: "ping:${File.read(f)}" }
+}
+
+function fire_a_file(run: <manual-[:Invocations]->>) {
+  fire pass_it_on(File.from("hello", "text"))
+}
+
+listen to manual-[:Invocations]-> fire fire_a_file

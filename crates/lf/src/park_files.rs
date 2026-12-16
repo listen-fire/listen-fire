@@ -11,8 +11,20 @@
 use serde_json::Value as Json;
 
 use crate::file_ref::descriptor_of;
-use crate::json::Js;
+use crate::json::{Js, Obj};
 use crate::wire::{Hv, Wire};
+
+/// What the walk makes a file value into: the wire's file table makes an engine handle; a fire's two passes
+/// make the descriptors it finds and the stored descriptors that take their place.
+pub trait MakesFiles {
+    fn file(&mut self, descriptor: Obj) -> Hv;
+}
+
+impl MakesFiles for Wire {
+    fn file(&mut self, descriptor: Obj) -> Hv {
+        Wire::file(self, descriptor)
+    }
+}
 
 fn member<'a>(value: &'a mut Hv, key: &str) -> Option<&'a mut Hv> {
     match value {
@@ -39,7 +51,7 @@ fn each_item(value: Option<&mut Hv>, mut walk: impl FnMut(&mut Hv)) {
 }
 
 /// A descriptor at a place that declares a file, made one.
-fn make_file(wire: &mut Wire, value: &mut Hv) {
+fn make_file(wire: &mut impl MakesFiles, value: &mut Hv) {
     if let Some(descriptor) = descriptor_of(&value.js()) {
         *value = wire.file(descriptor);
     }
@@ -64,6 +76,11 @@ pub fn fire_args_on_wire(wire: &mut Wire, args: &[Js]) -> Vec<Json> {
     args.iter().map(|arg| wire.write(arg)).collect()
 }
 
+/// The file values in a fired run's arguments, each handed to `files` and replaced by what it answers.
+pub fn fire_arg_files(files: &mut impl MakesFiles, args: &mut [Hv]) {
+    args.iter_mut().for_each(|arg| descriptor_files(files, arg));
+}
+
 /// `filesInBranchExports`: every object member of a row's exports is a
 /// binding descriptor.
 pub fn in_branch_exports(wire: &mut Wire, rows: &mut Hv) {
@@ -76,11 +93,11 @@ pub fn in_branch_exports(wire: &mut Wire, rows: &mut Hv) {
     });
 }
 
-fn bindings_files(wire: &mut Wire, bindings: Option<&mut Hv>) {
+fn bindings_files(wire: &mut impl MakesFiles, bindings: Option<&mut Hv>) {
     each_entry(bindings, |entry| descriptor_files(wire, entry));
 }
 
-fn scope_files(wire: &mut Wire, scope: &mut Hv) {
+fn scope_files(wire: &mut impl MakesFiles, scope: &mut Hv) {
     if !matches!(scope, Hv::Obj(_)) {
         return;
     }
@@ -90,7 +107,7 @@ fn scope_files(wire: &mut Wire, scope: &mut Hv) {
     }
 }
 
-fn scope_link_files(wire: &mut Wire, link: &mut Hv) {
+fn scope_link_files(wire: &mut impl MakesFiles, link: &mut Hv) {
     if kind(link).as_deref() == Some("scope") {
         bindings_files(wire, member(link, "bindings"));
         if let Some(parent) = member(link, "parent") {
@@ -99,13 +116,13 @@ fn scope_link_files(wire: &mut Wire, link: &mut Hv) {
     }
 }
 
-fn journal_event_files(wire: &mut Wire, event: &mut Hv) {
+fn journal_event_files(wire: &mut impl MakesFiles, event: &mut Hv) {
     if let Some(value @ Hv::Obj(_)) = member(event, "value") {
         descriptor_files(wire, value);
     }
 }
 
-fn frame_files(wire: &mut Wire, frame: &mut Hv) {
+fn frame_files(wire: &mut impl MakesFiles, frame: &mut Hv) {
     // A member frame's `op` is code; a run-time arm's `body` is code.
     if matches!(kind(frame).as_deref(), Some("call" | "member")) {
         each_item(member(frame, "scopeChain"), |scope| scope_files(wire, scope));
@@ -113,12 +130,12 @@ fn frame_files(wire: &mut Wire, frame: &mut Hv) {
     }
 }
 
-fn walk_files(wire: &mut Wire, walk: &mut Hv) {
+fn walk_files(wire: &mut impl MakesFiles, walk: &mut Hv) {
     // The walk's `head` and `mapping` are code.
     bindings_files(wire, member(walk, "captured"));
 }
 
-fn value_files(wire: &mut Wire, value: &mut Hv) {
+fn value_files(wire: &mut impl MakesFiles, value: &mut Hv) {
     match kind(value).as_deref() {
         Some("file") => {
             if let Some(file) = member(value, "file") {
@@ -136,18 +153,18 @@ fn value_files(wire: &mut Wire, value: &mut Hv) {
     }
 }
 
-fn file_fields_files(wire: &mut Wire, file_fields: Option<&mut Hv>) {
+fn file_fields_files(wire: &mut impl MakesFiles, file_fields: Option<&mut Hv>) {
     each_entry(file_fields, |entry| value_files(wire, entry));
 }
 
-fn emission_files(wire: &mut Wire, emission: &mut Hv) {
+fn emission_files(wire: &mut impl MakesFiles, emission: &mut Hv) {
     // `fields`, `provenance` and `origin` are data.
     file_fields_files(wire, member(emission, "fileFields"));
     each_item(member(emission, "resources"), |resource| resource_files(wire, resource));
     each_entry(member(emission, "children"), |list| each_item(Some(list), |child| emission_files(wire, child)));
 }
 
-fn descriptor_files(wire: &mut Wire, descriptor: &mut Hv) {
+fn descriptor_files(wire: &mut impl MakesFiles, descriptor: &mut Hv) {
     match kind(descriptor).as_deref() {
         // `handle` (the record written) and `graph` are data.
         Some("handle") => {
@@ -199,7 +216,7 @@ fn descriptor_files(wire: &mut Wire, descriptor: &mut Hv) {
     }
 }
 
-fn edge_files(wire: &mut Wire, edge: &mut Hv) {
+fn edge_files(wire: &mut impl MakesFiles, edge: &mut Hv) {
     match kind(edge).as_deref() {
         // `landing` / `landingShape` are the shape a later write mints from.
         Some("landed") => each_item(member(edge, "landings"), |l| descriptor_files(wire, l)),
@@ -213,7 +230,7 @@ fn edge_files(wire: &mut Wire, edge: &mut Hv) {
 }
 
 /// A parked resource with its `fileRef` slot (and `data.file`) a file.
-fn resource_files(wire: &mut Wire, resource: &mut Hv) {
+fn resource_files(wire: &mut impl MakesFiles, resource: &mut Hv) {
     let Some(descriptor) = resource.get("fileRef").and_then(|slot| descriptor_of(&slot.js())) else { return };
     let file = wire.file(descriptor);
     if let Some(slot) = member(resource, "fileRef") {

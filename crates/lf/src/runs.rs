@@ -2560,11 +2560,15 @@ struct Firing<'a> {
     facts: &'a RunFacts,
 }
 
-impl FireRuns for Firing<'_> {
-    /// Deduped, capped, judged against the declaring file's current text,
-    /// then started: the run is made with its `fired_run` row, and its first
-    /// stretch runs when a worker takes that row, never inside this one.
-    fn fire(&self, request: &FireRequest<'_>) -> Result<FireAnswer, String> {
+/// What judging a `fire` finds: it is answered without starting a run, or a run is to start.
+enum Judged<'a> {
+    Answered(FireAnswer),
+    Starts { firing: crate::store::RunRow, started: String, file: &'a MovementFile },
+}
+
+impl Firing<'_> {
+    /// Deduped, capped, judged against the declaring file's current text. Nothing is stored or started here.
+    fn judge<'a>(&self, request: &FireRequest<'_>, set: &'a FileSet) -> Result<Judged<'a>, String> {
         let store = &*self.session.store;
         let firing = store.run(self.run_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("no run {}", self.run_id))?;
         let started = fired_run_id(self.run_id, firing.attempt, request.key);
@@ -2575,7 +2579,7 @@ impl FireRuns for Firing<'_> {
             if run.status == "running" {
                 work.queue_if_absent(store)?;
             }
-            return Ok(FireAnswer::Started(started));
+            return Ok(Judged::Answered(FireAnswer::Started(started)));
         }
         // Only a store that cannot count refuses for good; a store that
         // failed to count this time fails the stretch, as its other reads do.
@@ -2585,19 +2589,44 @@ impl FireRuns for Firing<'_> {
             Err(other) => return Err(other.to_string()),
         };
         if let Some(message) = cap_refusal(open, self.session.project.fire_limit) {
-            return Ok(FireAnswer::Refused(FireRefused::Cap, message));
+            return Ok(Judged::Answered(FireAnswer::Refused(FireRefused::Cap, message)));
         }
         let name = request.file.unwrap_or(firing.file.as_str());
         let function = request.function;
-        let set = self.session.file_set();
         let Some(file) = set.files.iter().find(|f| f.name == name) else {
-            return Ok(FireAnswer::Refused(FireRefused::Missing, format!("{function} cannot be fired: its file {name} is no longer in the project")));
+            return Ok(Judged::Answered(FireAnswer::Refused(FireRefused::Missing, format!("{function} cannot be fired: its file {name} is no longer in the project"))));
         };
-        match fire_judged(&set, &FireTarget { source: &file.source, function, exported: request.imported }, request.args)? {
+        match fire_judged(set, &FireTarget { source: &file.source, function, exported: request.imported }, request.args)? {
             Ok(()) => {}
-            Err(FireRefusal::Missing(message)) => return Ok(FireAnswer::Refused(FireRefused::Missing, message)),
-            Err(FireRefusal::Misfit(message)) => return Ok(FireAnswer::Refused(FireRefused::Misfit, message)),
+            Err(FireRefusal::Missing(message)) => return Ok(Judged::Answered(FireAnswer::Refused(FireRefused::Missing, message))),
+            Err(FireRefusal::Misfit(message)) => return Ok(Judged::Answered(FireAnswer::Refused(FireRefused::Misfit, message))),
         }
+        Ok(Judged::Starts { firing, started, file })
+    }
+}
+
+impl FireRuns for Firing<'_> {
+    fn answered_without_starting(&self, request: &FireRequest<'_>) -> Result<Option<FireAnswer>, String> {
+        let set = self.session.file_set();
+        Ok(match self.judge(request, &set)? {
+            Judged::Answered(answer) => Some(answer),
+            Judged::Starts { .. } => None,
+        })
+    }
+
+    /// Judged again (another attempt of the same fire may have started the
+    /// run while its files were stored), then started: the run is made with
+    /// its `fired_run` row, and its first stretch runs when a worker takes
+    /// that row, never inside this one.
+    fn fire(&self, request: &FireRequest<'_>) -> Result<FireAnswer, String> {
+        let store = &*self.session.store;
+        let set = self.session.file_set();
+        let (firing, started, file) = match self.judge(request, &set)? {
+            Judged::Answered(answer) => return Ok(answer),
+            Judged::Starts { firing, started, file } => (firing, started, file),
+        };
+        let function = request.function;
+        let work = FiredRunWork { run: &started, fired_by: self.run_id };
         let fired_at = iso(0);
         let mark = store.arrival_mark().map_err(|e| e.to_string())?;
         let facts = RunFacts {

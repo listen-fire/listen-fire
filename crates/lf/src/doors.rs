@@ -2633,6 +2633,25 @@ pub(crate) mod tests {
         });
     }
 
+    /// A file that lives at a vendor whose module this segment never connected is no file a fire can store:
+    /// it fails by name, before any module is asked or anything stored.
+    #[test]
+    fn a_file_whose_module_is_not_connected_in_the_firing_segment_fails_the_fire_by_name() {
+        let project = FireProject::with(&[("go.mvt", &firing("  fire Decide(\"x\")\n"))], "");
+        in_local(async {
+            let session = project.session().await;
+            let set = session.file_set();
+            let secrets = session.secrets();
+            let externals = session.externals_in(&set, &secrets);
+            let origin = crate::credential_calls::CallOrigin::Run(crate::credential_calls::InRun { id: "run-1", documents: &session.documents, state: session.state_of() });
+            let adapters = crate::remote::SegmentAdapters::new("segment-1", &externals, origin);
+            let vendor = crate::obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("report.pdf"), "source" => Js::Obj(crate::obj! { "adapterType" => Js::str("kitfiles"), "handle" => Js::str("h-1") }) };
+            let args = [Js::Obj(crate::obj! { "kind" => Js::str("recordValue"), "value" => Js::Obj(crate::obj! { "kind" => Js::str("file"), "file" => Js::Obj(vendor) }) })];
+            let refused = crate::fire_files::stored_for_fire(&adapters, &args, crate::fire_files::Limits::default()).await;
+            assert_eq!(refused.err().as_deref(), Some("fire cannot pass the file \"report.pdf\": its module \"kitfiles\" is not connected here"));
+        });
+    }
+
     /// Review Focus 1: each record a walk lands on fires its own run, and a
     /// retry of the stretch starts none of them twice.
     #[test]

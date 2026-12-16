@@ -77,7 +77,19 @@ const SERVES: &[&str] = &[
     "ids.mint",
 ];
 
+/// A `fire`'s answer, in the order its files make necessary: an answer needing no run (a run the fire already
+/// started, a refusal) comes before anything is fetched or stored, so a fire that already ran stores nothing;
+/// otherwise `store` makes the arguments the fired run is to be handed, and only then is the run started.
+async fn fire_answered(fires: &dyn FireRuns, request: &FireRequest<'_>, store: impl AsyncFnOnce() -> Result<Vec<Js>, String>) -> Result<FireAnswer, String> {
+    if let Some(answer) = fires.answered_without_starting(request)? {
+        return Ok(answer);
+    }
+    let args = store().await?;
+    fires.fire(&FireRequest { args: &args, ..*request })
+}
+
 /// What a `fire` asks of the host (`runs.fire`, docs/contracts/host-families.md).
+#[derive(Clone, Copy)]
 pub struct FireRequest<'a> {
     /// The file that declares the function, as an import names it; None:
     /// the firing run's own file.
@@ -125,6 +137,11 @@ impl FireRefused {
 /// What starts the runs a segment's `fire`s ask for (crate::runs). A
 /// segment without one does not serve `runs.fire`.
 pub trait FireRuns {
+    /// The answer a `fire` has before any run is started or file stored: the
+    /// run an earlier attempt already started, or a refusal. None when a run
+    /// is to start. An error fails the firing run with it.
+    fn answered_without_starting(&self, request: &FireRequest<'_>) -> Result<Option<FireAnswer>, String>;
+
     /// The run `request` starts, or why none is started. An error fails the
     /// firing run with it.
     fn fire(&self, request: &FireRequest<'_>) -> Result<FireAnswer, String>;
@@ -416,6 +433,11 @@ impl Parked {
 }
 
 impl<'s> SegmentHost<'s> {
+    /// The run a file this host stores for the program is recorded under: a read with no run row stores for none.
+    fn stores_for_run(&self) -> Option<&str> {
+        self.keeps_trace.then_some(self.run_id.as_str())
+    }
+
     pub fn new(input: SegmentHostParts<'s>) -> SegmentHost<'s> {
         SegmentHost {
             segment_id: input.segment_id,
@@ -1486,7 +1508,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                 return Ok(Err(failure("File.from(…, \"pdf\") draws no PDF in listen-fire: import the `@lf/pdf` plugin and call pdf.render(text) (``import { `@lf/pdf` as pdf } from plugins``)")));
             }
             let bytes = content.as_bytes();
-            match host.documents.put(TEAM, bytes, name, content_type) {
+            match host.documents.put_bytes(crate::documents::PutBytes { tenant: TEAM, name, content_type, run: host.stores_for_run(), bytes }) {
                 Ok(descriptor) => {
                     let mut wire = host.wire.borrow_mut();
                     let file = wire.file(descriptor);
@@ -1554,7 +1576,8 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
             let fire_args = args.get("args").and_then(Json::as_array).ok_or_else(|| Fault(format!("{LABEL} args are a list")))?;
             let fire_args = fire_args.iter().map(|arg| read_wire(host, Some(arg)).map(|arg| arg.js())).collect::<Result<Vec<_>, _>>()?;
             let request = FireRequest { file, function: text(args, "function", LABEL)?, imported, args: &fire_args, key: text(args, "key", LABEL)? };
-            match fires.fire(&request) {
+            let answered = fire_answered(fires, &request, async || crate::fire_files::stored_for_fire(&host.adapters, &fire_args, crate::fire_files::Limits::default()).await).await;
+            match answered {
                 Ok(FireAnswer::Started(run)) => Ok(Some(json!({ "run": run }))),
                 Ok(FireAnswer::Refused(refused, message)) => Ok(Some(json!({ "refused": refused.word(), "message": message }))),
                 Err(message) => Err(failure(message)),
@@ -1718,7 +1741,7 @@ fn stored_plugin_files(host: &SegmentHost<'_>, files: Option<&Js>) -> Result<Vec
         let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| format!("`files.{field}`: its bytes are not base64 ({e})"))?;
         let name = file.get("name").and_then(Js::as_str).unwrap_or("plugin-file");
         let content_type = file.get("contentType").and_then(Js::as_str).unwrap_or("application/octet-stream");
-        made.push((field.clone(), host.documents.put(TEAM, &bytes, name, content_type)?));
+        made.push((field.clone(), host.documents.put_bytes(crate::documents::PutBytes { tenant: TEAM, name, content_type, run: host.stores_for_run(), bytes: &bytes })?));
     }
     Ok(made)
 }
@@ -2106,5 +2129,50 @@ mod tests {
         // its end, and the slow read was dropped when the grace ran out.
         assert_eq!(*settled.borrow(), vec![3, 1]);
         assert_eq!(stopping.elapsed(), std::time::Duration::from_secs(30));
+    }
+    /// A fire's order: a fire answered with no run to start stores nothing; otherwise the run is
+    /// started with the arguments the storing made, not the ones the program held.
+    struct Fires {
+        answer: Option<fn() -> FireAnswer>,
+        started_with: std::cell::RefCell<Option<Vec<Js>>>,
+    }
+
+    impl FireRuns for Fires {
+        fn answered_without_starting(&self, _: &FireRequest<'_>) -> Result<Option<FireAnswer>, String> {
+            Ok(self.answer.map(|answer| answer()))
+        }
+
+        fn fire(&self, request: &FireRequest<'_>) -> Result<FireAnswer, String> {
+            *self.started_with.borrow_mut() = Some(request.args.to_vec());
+            Ok(FireAnswer::Started("run-1".into()))
+        }
+    }
+
+    fn asked<'a>(args: &'a [Js]) -> FireRequest<'a> {
+        FireRequest { file: None, function: "consume", imported: false, args, key: "k" }
+    }
+
+    #[test]
+    fn a_fire_whose_run_exists_stores_nothing_and_a_new_one_is_started_with_what_was_stored() {
+        let held = [Js::str("vendor file")];
+        let stored = std::cell::Cell::new(0);
+        let storing = async || {
+            stored.set(stored.get() + 1);
+            Ok(vec![Js::str("stored file")])
+        };
+        let already = Fires { answer: Some(|| FireAnswer::Started("run-0".into())), started_with: Default::default() };
+        let answer = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&already, &asked(&held), storing)).unwrap();
+        assert!(matches!(answer, FireAnswer::Started(run) if run == "run-0"));
+        assert_eq!(stored.get(), 0, "nothing was stored for a fire that already ran");
+        assert!(already.started_with.borrow().is_none());
+
+        let fresh = Fires { answer: None, started_with: Default::default() };
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), storing)).unwrap();
+        assert_eq!(stored.get(), 1);
+        assert_eq!(fresh.started_with.borrow().as_deref(), Some(&[Js::str("stored file")][..]));
+
+        let failing = async || -> Result<Vec<Js>, String> { Err("fire cannot pass the file \"a.txt\": gone".into()) };
+        let refused = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), failing));
+        assert_eq!(refused.err().as_deref(), Some("fire cannot pass the file \"a.txt\": gone"));
     }
 }

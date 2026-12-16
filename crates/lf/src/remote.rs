@@ -90,6 +90,37 @@ pub(crate) const OPTIONAL_REMOTE_METHODS: &[&str] = &[
     "awaitKeys",
 ];
 
+/// Whether a call to a module counts against the run's ceiling on calls to modules.
+#[derive(Clone, Copy)]
+enum Counting {
+    Counted,
+    Free,
+}
+
+struct FromOwner<'a> {
+    file: &'a Obj,
+    owner: &'a Instance,
+    adapter_type: &'a str,
+    handle: &'a str,
+    counting: Counting,
+}
+
+/// A vendor file's bytes, and whether the host's store already held them when the owner answered.
+enum Fetched {
+    Held { object_uri: String, bytes: Vec<u8>, content_type: Option<String> },
+    Bytes { bytes: Vec<u8>, content_type: Option<String> },
+}
+
+/// What a fire's storing gets for one file.
+pub(crate) enum FireFetched {
+    /// A file the host held already: its descriptor, as it is.
+    Held(Obj),
+    /// A file the host holds now, because a copy of it was found for this run or its module stored it: the descriptor of that copy.
+    Copy(Obj),
+    /// The bytes of a file that lived at a vendor, for the host to store.
+    Bytes { name: String, bytes: Vec<u8>, content_type: Option<String> },
+}
+
 /// `RESOURCES_REFERENCE_FIELD_ID`.
 const RESOURCES_REFERENCE_FIELD_ID: &str = "_resources";
 
@@ -438,6 +469,11 @@ impl<'s> SegmentAdapters<'s> {
     /// segment's ceiling, its answer held to the method's schema.
     async fn rpc(&self, instance: &Instance, method: &str, params: Js) -> Result<Js, CallFailure> {
         self.count()?;
+        self.rpc_uncounted(instance, method, params).await
+    }
+
+    /// A call the host makes for its own purpose, which the run's ceiling on calls to modules does not count.
+    async fn rpc_uncounted(&self, instance: &Instance, method: &str, params: Js) -> Result<Js, CallFailure> {
         let ext = self.externals;
         let running = self.running(instance);
         let credential: Option<&Credential> = instance.credential.map(|i| &ext.credentials[i]);
@@ -732,6 +768,42 @@ impl<'s> SegmentAdapters<'s> {
         Ok(Js::Obj(out))
     }
 
+    /// A file in a fire's arguments, as the fired run is to be handed it: the descriptor of a file the host
+    /// holds, or the bytes of one that still lives at a vendor, fetched through its module's `resolveFileRef`.
+    /// The calls made here are the host's own: the run's ceiling on calls to modules does not count them.
+    /// An error is the reason, for a message that names the file.
+    pub(crate) async fn fetch_for_fire(&self, file: &Obj) -> Result<FireFetched, String> {
+        let name = file.get("name").and_then(Js::as_str).unwrap_or("file").to_string();
+        match owner_of(file.get("source")) {
+            Some(Owner::Document { .. }) => Ok(FireFetched::Held(file.clone())),
+            Some(Owner::Adapter { adapter_type, credential_id, handle }) => {
+                let owners = self.owners_of(&adapter_type, credential_id.as_deref());
+                let owner = match owners.as_slice() {
+                    [] => return Err(format!("its module \"{adapter_type}\" is not connected here")),
+                    [owner] => owner,
+                    _ => return Err(format!("more than one connection of its module \"{adapter_type}\" is connected here, so none owns it")),
+                };
+                let fetched = self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Free }).await.map_err(|e| e.message().to_string())?;
+                Ok(match fetched {
+                    Fetched::Held { object_uri, bytes, content_type } => {
+                        let mut held = obj! {
+                            "__brand" => Js::str("FileRef"),
+                            "name" => Js::Str(name),
+                            "size" => Js::Num((bytes.len() as u64).into()),
+                            "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::Str(object_uri) }),
+                        };
+                        if let Some(content_type) = content_type.or_else(|| file.get("contentType").and_then(Js::as_str).map(str::to_string)) {
+                            held.insert("contentType".into(), Js::Str(content_type));
+                        }
+                        FireFetched::Copy(held)
+                    }
+                    Fetched::Bytes { bytes, content_type } => FireFetched::Bytes { name, bytes, content_type },
+                })
+            }
+            None => Err("it has no owner to fetch it from".to_string()),
+        }
+    }
+
     /// `redeemFileRef`: a file's bytes from its owner — the document store,
     /// or the external that owns it, through its `resolveFileRef`. A write
     /// redeems a file to expose it; a read (`files.resolveFileText`) to read it.
@@ -745,60 +817,77 @@ impl<'s> SegmentAdapters<'s> {
                 Ok((bytes, file.get("contentType").and_then(Js::as_str).map(str::to_string)))
             }
             Some(Owner::Adapter { adapter_type, credential_id, handle }) => {
-                let owners: Vec<_> = self
-                    .instances
-                    .borrow()
-                    .iter()
-                    .filter(|i| i.resolved_type == adapter_type || (i.unit.is_none() && self.running(i).external.manifest.name == adapter_type))
-                    .filter(|i| credential_id.is_none() || i.resolved_credential == credential_id || Some(&i.credentials_id) == credential_id.as_ref())
-                    .cloned()
-                    .collect();
+                let owners = self.owners_of(&adapter_type, credential_id.as_deref());
                 let [owner] = owners.as_slice() else {
                     return Err(CallFailure::adapter(format!("no one instance of '{adapter_type}' in this segment owns the file {handle}")));
                 };
-                if !self.has(owner, "resolveFileRef") {
-                    return Err(CallFailure::adapter(format!("the '{adapter_type}' adapter does not implement resolveFileRef")));
+                match self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Counted }).await? {
+                    Fetched::Held { bytes, content_type, .. } | Fetched::Bytes { bytes, content_type } => Ok((bytes, content_type)),
                 }
-                let manifest = &self.running(owner).external.manifest;
-                let came_from = crate::stored_files::VendorHandle {
-                    owner: manifest.module_name().unwrap_or(&manifest.name).to_owned(),
-                    credential: Some(owner.credentials_id.clone()).filter(|id| !id.is_empty()),
-                    handle: handle.clone(),
-                };
-                // A file the owner already put in this run's store is read from there: the owner
-                // is asked once a run, and another run asks again.
-                if let CallOrigin::Run(in_run) = self.origin()
-                    && let Some(object_uri) = in_run.documents.find_from(ext.tenant, &came_from.finding(in_run.id)).map_err(|e| CallFailure::adapter(e.message()))?
-                {
-                    if let Some(chunks) = in_run.documents.open_found_copy(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.message()))? {
-                        let bytes = crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.message()))?;
-                        return Ok((bytes, file.get("contentType").and_then(Js::as_str).map(str::to_string)));
-                    }
-                }
-                let mut reference = file.clone();
-                let source = reference.shift_remove("source");
-                if let Some(on_wire) = wire_source(source.as_ref()) {
-                    reference.insert("source".into(), on_wire);
-                }
-                let resolved = self.rpc(owner, "resolveFileRef", Js::Obj(obj! { "ref" => Js::Obj(reference) })).await?;
-                // Outside a run a `stored` answer never gets here: the call's own record is empty, so the
-                // answer is refused as a file the call did not store before the host reads it.
-                if let (Some(stored), CallOrigin::Run(in_run)) = (resolved.get("stored"), self.origin()) {
-                    let Some(Owner::Document { object_uri }) = owner_of(stored.get("source")) else {
-                        return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file that is not one of this host's")));
-                    };
-                    let bytes = read_stored(in_run.documents, ext.tenant, &object_uri).await?;
-                    in_run.documents.note_from(ext.tenant, &object_uri, &came_from).map_err(|e| CallFailure::adapter(e.message()))?;
-                    let content_type = resolved.get("contentType").or_else(|| stored.get("contentType")).and_then(Js::as_str).map(str::to_string);
-                    return Ok((bytes, content_type));
-                }
-                let url = resolved.get("url").and_then(Js::as_str).unwrap_or_default().to_string();
-                let (bytes, fetched_type) = fetch_owned_file(&self.running(owner).reach, &adapter_type, &url).await.map_err(CallFailure::adapter)?;
-                let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
-                Ok((bytes, content_type))
             }
             None => Err(CallFailure::adapter("a file with no owner has no bytes to send")),
         }
+    }
+
+    /// The instances in this segment that could own a file of `adapter_type` (and `credential_id`, when the file names one).
+    fn owners_of(&self, adapter_type: &str, credential_id: Option<&str>) -> Vec<std::rc::Rc<Instance>> {
+        self.instances
+            .borrow()
+            .iter()
+            .filter(|i| i.resolved_type == adapter_type || (i.unit.is_none() && self.running(i).external.manifest.name == adapter_type))
+            .filter(|i| credential_id.is_none() || i.resolved_credential.as_deref() == credential_id || Some(i.credentials_id.as_str()) == credential_id)
+            .cloned()
+            .collect()
+    }
+
+    /// A vendor file's bytes from the instance that owns it: a copy this run already holds, the file the
+    /// owner's own put stored, or the bytes at the url the owner answered.
+    async fn fetch_from_owner(&self, from: FromOwner<'_>) -> Result<Fetched, CallFailure> {
+        let FromOwner { file, owner, adapter_type, handle, counting } = from;
+        let ext = self.externals;
+        if !self.has(owner, "resolveFileRef") {
+            return Err(CallFailure::adapter(format!("the '{adapter_type}' adapter does not implement resolveFileRef")));
+        }
+        let manifest = &self.running(owner).external.manifest;
+        let came_from = crate::stored_files::VendorHandle {
+            owner: manifest.module_name().unwrap_or(&manifest.name).to_owned(),
+            credential: Some(owner.credentials_id.clone()).filter(|id| !id.is_empty()),
+            handle: handle.to_owned(),
+        };
+        // A file the owner already put in this run's store is read from there: the owner
+        // is asked once a run, and another run asks again.
+        if let CallOrigin::Run(in_run) = self.origin()
+            && let Some(object_uri) = in_run.documents.find_from(ext.tenant, &came_from.finding(in_run.id)).map_err(|e| CallFailure::adapter(e.message()))?
+            && let Some(chunks) = in_run.documents.open_found_copy(ext.tenant, &object_uri).map_err(|e| CallFailure::adapter(e.message()))?
+        {
+            let bytes = crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.message()))?;
+            return Ok(Fetched::Held { object_uri, bytes, content_type: file.get("contentType").and_then(Js::as_str).map(str::to_string) });
+        }
+        let mut reference = file.clone();
+        let source = reference.shift_remove("source");
+        if let Some(on_wire) = wire_source(source.as_ref()) {
+            reference.insert("source".into(), on_wire);
+        }
+        let asked = Js::Obj(obj! { "ref" => Js::Obj(reference) });
+        let resolved = match counting {
+            Counting::Counted => self.rpc(owner, "resolveFileRef", asked).await?,
+            Counting::Free => self.rpc_uncounted(owner, "resolveFileRef", asked).await?,
+        };
+        // Outside a run a `stored` answer never gets here: the call's own record is empty, so the
+        // answer is refused as a file the call did not store before the host reads it.
+        if let (Some(stored), CallOrigin::Run(in_run)) = (resolved.get("stored"), self.origin()) {
+            let Some(Owner::Document { object_uri }) = owner_of(stored.get("source")) else {
+                return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file that is not one of this host's")));
+            };
+            let bytes = read_stored(in_run.documents, ext.tenant, &object_uri).await?;
+            in_run.documents.note_from(ext.tenant, &object_uri, &came_from).map_err(|e| CallFailure::adapter(e.message()))?;
+            let content_type = resolved.get("contentType").or_else(|| stored.get("contentType")).and_then(Js::as_str).map(str::to_string);
+            return Ok(Fetched::Held { object_uri, bytes, content_type });
+        }
+        let url = resolved.get("url").and_then(Js::as_str).unwrap_or_default().to_string();
+        let (bytes, fetched_type) = fetch_owned_file(&self.running(owner).reach, adapter_type, &url).await.map_err(CallFailure::adapter)?;
+        let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
+        Ok(Fetched::Bytes { bytes, content_type })
     }
 
     /// A rehearsed instance's write: captured, never made. None for a call

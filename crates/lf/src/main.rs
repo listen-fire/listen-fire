@@ -203,6 +203,7 @@ mod ocr;
 #[cfg(feature = "oauth")]
 mod oauth_signin;
 mod outgoing_auth;
+mod fire_files;
 mod park_files;
 #[cfg(feature = "pdf")]
 mod pdf_text;

@@ -48,6 +48,10 @@ test('files-keeper passes under modules test with files lent, and the command le
   assert.match(out, /clean run {19}pass\n/);
   assert.match(out, /no failures\./);
   assert.deepEqual(readdirSync(scratch), [], 'the command left a folder in the temporary directory');
+  // `fire_a_file` fires a run with a file argument; the clean run starts it with the others.
+  const report: { passes: Array<{ programs: Array<{ program: string; ok: boolean }> }> } = JSON.parse(readFileSync(join(dir, 'kit-report.json'), 'utf8'));
+  const clean = report.passes[0]?.programs ?? [];
+  assert.deepEqual(clean.filter((program) => program.program === 'fire_a_file').map((program) => program.ok), [true], JSON.stringify(clean));
 });
 
 test('lf.kit.files is refused by name like any fact the kit does not read, before any program runs', { timeout: 60_000 }, async () => {
