@@ -236,6 +236,7 @@ mod tests {
             connect_with: None,
             settings: vec![],
             state: vec![],
+            files: vec![],
             deliveries: Default::default(),
         }
     }
