@@ -38,7 +38,6 @@ import type {
   InvokeFieldFunctionInput,
   ParentLink,
   RelatedResult,
-  ResolveFileRefResult,
   UpdateInput,
   UpdateResult,
   WriteInput,
@@ -106,8 +105,7 @@ import {
   type SlackChannelRecord,
   type SlackUserRecord,
 } from './read_graph';
-import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
-import type { NodeFileHandover } from './node_stream';
+import { downloadSlackFile, type SlackDownload } from './file_bodies';
 import { SLACK_ADAPTER_TYPE } from './types';
 import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
 
@@ -129,8 +127,6 @@ export interface SlackSources extends SlackWriteHost {
    *  carries so the host redeems it on this same install. */
   credentialRef?: string;
   log: ModuleLog;
-  /** How a download is handed to the engine; only the Node entry has one. */
-  nodeHandover?: NodeFileHandover;
   /** The composition function's model: the composed mrkdwn for a brief. */
   compose(args: { instructions: string; data: unknown[] }): Promise<string>;
 }
@@ -2052,60 +2048,31 @@ export class SlackAdapter extends BaseAdapter {
 
   // ── 4c. Byte resolution (owner-side) ─────────────────────────────────────
   // Slack OWNS the FILE resources it emits (P4): the host redeems their
-  // handle here, on the instance the descriptor names. The handle is the raw Slack file id; Slack file
-  // bytes live behind an authenticated `url_private_download`, so we resolve
-  // the id to that URL via `files.info` and fetch it WITH the bot token
-  // (`SlackAPIClient.fetch` attaches the bearer) — the owner's own creds, as
-  // P4 requires. The host receives a Node stream.
+  // handle here, on the instance the descriptor names. The handle is the raw
+  // Slack file id; Slack file bytes live behind an authenticated
+  // `url_private_download`, so the id is resolved to that URL via `files.info`
+  // and fetched WITH the bot token — the owner's own creds, as P4 requires.
+  // The answer is the link's body and the size and type `files.info` states;
+  // the kit stores it through the host, so nothing here holds the file.
   //
   // owners serve bytes
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  /** The module's `resolveFileRef` (see `slack_module.ts`). A fresh round trip each call. */
+  async download(input: { ref: FileRef }): Promise<SlackDownload> {
     const handle = fileHandle(input.ref);
     if (!handle) {
       throw new Error(
         `${SLACK_ADAPTER_TYPE}.resolveFileRef: FileRef has no source handle to resolve.`,
       );
     }
-    // Waits for file bodies: a component has no Node stream to hand the engine.
-    const node = this.sources.nodeHandover;
-    if (node === undefined) throw new Error(`${SLACK_ADAPTER_TYPE}.resolveFileRef: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
-    return this.streamSlackFileBytes({ handle, node, fallbackContentType: input.ref.contentType });
-  }
-
-  /**
-   * The byte channel for a Slack file id, behind `resolveFileRef` — Slack file
-   * bytes live behind an authenticated `url_private_download`, resolved via
-   * `files.info` and fetched WITH the bot token (the sources' fetch, given the
-   * bearer). A fresh round trip each call.
-   */
-  private async streamSlackFileBytes(input: {
-    handle: string;
-    node: NodeFileHandover;
-    fallbackContentType?: string;
-  }): Promise<ResolveFileRefResult> {
-    const { handle, node, fallbackContentType } = input;
     const client = await this.getSlackApiClient();
     if (!client) throw new Error(this.sources.missingClient('streamSlackFileBytes'));
-    const info = await client.api.files.info({ file: handle });
-    const downloadUrl =
-      info.file?.url_private_download ?? info.file?.url_private ?? undefined;
-    if (!downloadUrl) {
-      throw new Error(
-        `${SLACK_ADAPTER_TYPE}.streamSlackFileBytes: Slack file "${handle}" has no ` +
-          `private download URL (missing files:read scope, or the file was deleted).`,
-      );
-    }
-    const res = await this.sources.fetch(downloadUrl, { headers: { Authorization: `Bearer ${client.api.token}` } });
-    if (!res.ok || !res.body) {
-      throw new Error(
-        `${SLACK_ADAPTER_TYPE}.streamSlackFileBytes: download of Slack file "${handle}" ` +
-          `failed (status ${res.status}).`,
-      );
-    }
-    return {
-      stream: node.stream(res.body),
-      contentType: res.headers.get('content-type') ?? fallbackContentType ?? undefined,
-    };
+    return downloadSlackFile({
+      client,
+      fetch: this.sources.fetch,
+      log: this.sources.log,
+      handle,
+      ...(input.ref.contentType !== undefined ? { fallbackContentType: input.ref.contentType } : {}),
+    });
   }
 
   // ── 5. Writes — target side (edge-anchored posts / replies) ───────────

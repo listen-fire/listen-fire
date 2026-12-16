@@ -13,7 +13,9 @@
 // way (verified against the Slack API docs, design resolution 6).
 
 import type { ModuleLog } from 'module-kit/define';
+import type { StreamingFetch } from 'module-kit/request_body';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
+import { postUpload, uploadAddress } from './file_bodies';
 import { SlackApiError, type SlackAPIClient } from './api_client';
 import type { FileRef, WriteResult } from 'movement-engine/public/adapter';
 
@@ -132,14 +134,15 @@ export function reservedBlockId(blockId: string): string {
  * trusts that a payload came through the checker.
  */
 /** What a write reaches beyond Slack: where it logs, the fetch an upload
- *  posts its bytes with, and the bytes of a `File` value it was handed (a file
- *  another system owns, redeemed by the host). */
+ *  posts its bytes with, and the stored files a write is handed (a file
+ *  another system owns, stored by the host before the write is sent). */
 export interface SlackWriteHost {
   log: ModuleLog;
-  fetch: typeof globalThis.fetch;
-  /** The bytes of a file value with a source or a URL; it throws when the
-   *  host cannot redeem it. */
-  readFile(ref: FileRef): Promise<{ body: Uint8Array; contentType?: string }>;
+  fetch: StreamingFetch;
+  files: {
+    /** The bytes of a stored file, opened again by each call. */
+    read(file: FileRef): AsyncIterable<Uint8Array>;
+  };
 }
 
 export async function createUnifiedMessage(input: {
@@ -173,6 +176,8 @@ export async function createUnifiedMessage(input: {
   if (fileValue && blocks !== undefined) {
     throw new Error(WRITE_UNION_CLASH);
   }
+  // A file with no length cannot be declared to Slack: refused before any request.
+  const upload = fileValue ? uploadOf(fileValue, host) : undefined;
   const reserved = blocks
     ?.map((block): unknown => (typeof block === 'object' && block !== null ? Reflect.get(block, 'block_id') : undefined))
     .find((id): id is string => typeof id === 'string' && id.startsWith(SLACK_TOPIC_BLOCK_PREFIX));
@@ -187,10 +192,10 @@ export async function createUnifiedMessage(input: {
   const finalText = text ? await finalizeMessageText({ client, channelId, text, log: host.log }) : undefined;
   const threadTs = anchor.kind === 'reply' ? anchor.threadTs : undefined;
 
-  if (fileValue) {
+  if (upload) {
     // A file share carries no interactive blocks (Slack's upload flow has no
     // blocks surface) — the writeUnion rules this combination out already.
-    return uploadFileMessage({ client, host, channelId, threadTs, fileValue, comment: finalText });
+    return uploadFileMessage({ client, host, channelId, threadTs, upload, comment: finalText });
   }
 
   // Blocks ride verbatim; `text` is the notification fallback Slack shows in
@@ -352,53 +357,41 @@ function enrichPostMessageError(err: unknown): Error {
  * message (design resolution 6). Slack returns no share-message ts
  * synchronously, so the file id is the write's externalId; `channelId`
  * (+ `threadTs`) still ride the handle data for downstream anchoring.
+ *
+ * Nothing is in the channel until the third call, so a failure of the first
+ * two was not applied, whatever Slack said; the third follows the write rule.
  */
 async function uploadFileMessage(input: {
   client: SlackClient;
   host: SlackWriteHost;
   channelId: string;
   threadTs: string | undefined;
-  fileValue: FileValue;
+  upload: FileUpload;
   comment: string | undefined;
 }): Promise<WriteResult> {
-  const { client, host, channelId, threadTs, fileValue, comment } = input;
-  const bytes = await fetchFileBytes(fileValue, host);
-  if (!bytes) {
-    throw new Error('SlackAdapter.createRecord: could not retrieve file bytes for the File value.');
-  }
-  const fileName = fileValue.name ?? 'file';
-  const uploadUrl = await client.api.files.getUploadURLExternal({
-    filename: fileName,
-    length: bytes.length,
+  const { client, host, channelId, threadTs, upload, comment } = input;
+  const { fileName } = upload;
+  const given = await client.api.files.getUploadURLExternal({ filename: fileName, length: upload.length }).catch((cause: unknown) => {
+    throw new WriteNotAppliedError(`SlackAdapter.createRecord: Slack did not give an upload address for "${fileName}" (${cause instanceof Error ? cause.message : String(cause)}); nothing was posted to the channel`, { cause });
   });
-  if (!uploadUrl.upload_url || !uploadUrl.file_id) {
-    throw new Error(
-      `SlackAdapter.createRecord: failed to get an upload URL (${uploadUrl.error ?? 'unknown'}).`,
-    );
+  if (!given.upload_url || !given.file_id) {
+    throw new WriteNotAppliedError(`SlackAdapter.createRecord: Slack did not give an upload address for "${fileName}" (${given.error ?? 'its answer named no address'}); nothing was posted to the channel`);
   }
-  const uploadResponse = await host.fetch(uploadUrl.upload_url, {
-    method: 'POST',
-    body: bytes.body,
-    headers: { Authorization: `Bearer ${client.api.token}`, 'Content-Type': bytes.contentType },
-  } as RequestInit);
-  if (!uploadResponse.ok) {
-    throw new Error(
-      `SlackAdapter.createRecord: upload POST failed (status ${uploadResponse.status}).`,
-    );
-  }
+  const address = uploadAddress(given.upload_url, { apiOrigin: client.api.origin, fileName });
+  await postUpload({ fetch: host.fetch, log: host.log, address, source: upload.source, length: upload.length, contentType: upload.contentType, fileName, token: client.api.token });
   await client.api.files.completeUploadExternal({
     channel_id: channelId,
     ...(threadTs !== undefined ? { thread_ts: threadTs } : {}),
     ...(comment !== undefined ? { initial_comment: comment } : {}),
-    files: [{ id: uploadUrl.file_id, title: fileName }],
+    files: [{ id: given.file_id, title: fileName }],
   });
   host.log.info(`[SlackAdapter.write] uploaded "${fileName}" to ${channelId}`);
   return {
     adapterType: SLACK_ADAPTER_TYPE,
-    externalId: uploadUrl.file_id,
+    externalId: given.file_id,
     data: {
       channelId,
-      fileId: uploadUrl.file_id,
+      fileId: given.file_id,
       ...(threadTs !== undefined ? { threadTs } : {}),
       name: comment ?? fileName,
     },
@@ -558,38 +551,30 @@ function asFileValue(raw: unknown): FileValue | null {
   return raw as FileValue;
 }
 
-interface FileBytes {
-  body: Uint8Array;
+/** A file to upload: its exact length, which Slack is told before the first byte, and a source that opens its bytes again for each attempt. */
+interface FileUpload {
+  fileName: string;
   length: number;
   contentType: string;
+  source: () => AsyncIterable<Uint8Array> | Uint8Array;
 }
 
-async function fetchFileBytes(fileValue: FileValue, host: SlackWriteHost): Promise<FileBytes | null> {
-  if (fileValue.source !== undefined || typeof fileValue.url === 'string') {
-    try {
-      const resolved = await host.readFile(fileValue);
-      const body = resolved.body;
-      return {
-        body,
-        length: body.length,
-        contentType:
-          resolved.contentType ?? fileValue.contentType ?? 'application/octet-stream',
-      };
-    } catch (err) {
-      host.log.warn('[SlackAdapter.write] file retrieval failed', {
-        name: fileValue.name,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
+function uploadOf(fileValue: FileValue, host: SlackWriteHost): FileUpload {
+  const fileName = fileValue.name ?? 'file';
   if (typeof fileValue.content === 'string') {
-    const body = new TextEncoder().encode(fileValue.content);
-    return {
-      body,
-      length: body.length,
-      contentType: fileValue.contentType ?? 'text/plain',
-    };
+    const bytes = new TextEncoder().encode(fileValue.content);
+    return { fileName, length: bytes.length, contentType: fileValue.contentType ?? 'text/plain', source: () => bytes };
   }
-  return null;
+  const { size } = fileValue;
+  if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+    throw new WriteNotAppliedError(
+      `SlackAdapter.createRecord: file value "${fileName}" carries no length, and Slack takes a file in one upload that declares its length. ` +
+        'A file made from a web address has no length and cannot be attached: pass a file that came from a module or was stored instead.',
+    );
+  }
+  if (fileValue.source === undefined) {
+    throw new WriteNotAppliedError(`SlackAdapter.createRecord: could not retrieve file bytes for the File value "${fileName}": it names no stored file.`);
+  }
+  return { fileName, length: size, contentType: fileValue.contentType ?? 'application/octet-stream', source: () => host.files.read(fileValue) };
 }
 

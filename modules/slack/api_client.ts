@@ -265,6 +265,8 @@ const sleepFor = (ms: number) => new Promise<void>((done) => setTimeout(done, ms
  *  method's parameters and answers Slack's reply or throws a `SlackApiError`. */
 export class SlackWebApi {
   readonly token: string;
+  /** The origin the API base URL names: where a private link or an upload address on the install's own server may be. Nothing when the base URL is not a web address. */
+  readonly origin: string | undefined;
   private readonly url: string;
   private readonly cache: CallCache;
   private readonly failureTtlMs: number;
@@ -279,6 +281,7 @@ export class SlackWebApi {
   constructor(options: { token: string; baseUrl: string; fetch: typeof fetch; cache: CallCache; failureTtlMs: number; bounds?: { timeoutMs: number; retries: number }; retry?: SlackClientOptions['retry']; log?: ModuleLog }) {
     this.token = options.token;
     this.url = options.baseUrl.endsWith('/') ? options.baseUrl : `${options.baseUrl}/`;
+    this.origin = URL.canParse(this.url) ? new URL(this.url).origin : undefined;
     this.cache = options.cache;
     this.failureTtlMs = options.failureTtlMs;
     if (options.bounds !== undefined) this.bounds = options.bounds;

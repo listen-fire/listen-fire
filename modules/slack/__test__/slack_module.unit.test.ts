@@ -1,18 +1,19 @@
 // The module over a host context: where a credential reaches Slack, what a
-// host without a model or without a credential gets, how a file value's
-// bytes are found and uploaded, and what the module declares about its
+// host without a model or without a credential gets, what the module declares about its
 // inbound. The whole surface's answers are held to the legacy adapter by
 // lf-platform's apps/api recorded parity (slack_parity.unit.test.ts).
 
 import type { AddressInfo } from 'node:net';
-import type { CredentialFields, ModuleCredential, ModuleFiles, ModuleLog } from 'module-kit';
+import type { CredentialFields, ModuleCredential, ModuleLog } from 'module-kit';
+import type { ModuleFileStreams } from 'module-kit/define';
 
 import { createServer, type Server } from 'node:http';
 
-import { adapterInProcess, noCredential, refusingFiles, refusingKv } from 'module-kit';
+import { noCredential, refusingKv } from 'module-kit';
 import { makeMetaPosition } from 'movement-engine/public/catalog';
 
 import { slackModule, slackModuleWith, type SlackHosted } from '../index';
+import { loadedSlack, refusingStreams } from './loaded';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
@@ -20,31 +21,8 @@ function credential(fields: CredentialFields): ModuleCredential {
   return { name: 'slack', fields: async () => fields, update: async () => {} };
 }
 
-interface Call {
-  url: string;
-  authorization: string | null;
-  contentType: string | null;
-  body: string;
-}
-
-/** A Slack Web API that answers every method well, and the upload URL and a
- *  file URL; every request kept. */
-function fakeSlack(): { fetch: typeof fetch; calls: Call[] } {
-  const calls: Call[] = [];
-  const fetch: typeof globalThis.fetch = async (input, init) => {
-    const url = String(input instanceof Request ? input.url : input);
-    const headers = new Headers(init?.headers);
-    const body = init?.body === undefined || init.body === null ? '' : Buffer.from(init.body as Uint8Array).toString('utf8');
-    calls.push({ url, authorization: headers.get('authorization'), contentType: headers.get('content-type'), body });
-    if (url.startsWith('https://files.example/')) return new Response('remote bytes', { status: 200, headers: { 'content-type': 'text/csv' } });
-    if (url.endsWith('/files.getUploadURLExternal')) {
-      return Response.json({ ok: true, upload_url: 'https://upload.example/F9', file_id: 'F9' });
-    }
-    if (url.endsWith('/conversations.info')) return Response.json({ ok: true, channel: { id: 'C1', is_member: true } });
-    return Response.json({ ok: true, ts: '1.2', channels: [], members: [] });
-  };
-  return { fetch, calls };
-}
+/** A write host that moves no file: the writes under test carry none. */
+const noFilesHost = { log: silent, fetch, files: { read: (): AsyncIterable<Uint8Array> => ({ [Symbol.asyncIterator]: () => { throw new Error('no files'); } }) } };
 
 /** The files `files.info` answers for: F1 shared in #deals and, in a thread,
  *  in a private channel; F0 in no conversation. */
@@ -104,15 +82,15 @@ function unnamedChannel(id: string) {
   return { recordId: id, recordType: 'Channel', fields: { id, name: null, Id: id, Name: null }, unknown: ['Name'] };
 }
 
-function load(input: { credential: ModuleCredential; hosted?: SlackHosted; files?: ModuleFiles; fetch?: typeof fetch; log?: ModuleLog; settings?: Record<string, string> }) {
+function load(input: { credential: ModuleCredential; hosted?: SlackHosted; files?: ModuleFileStreams; fetch?: typeof fetch; log?: ModuleLog; settings?: Record<string, string> }) {
   const definition = input.hosted === undefined ? slackModule : slackModuleWith(input.hosted);
-  return adapterInProcess(definition, {
+  return loadedSlack(definition, {
     tenant: 'team-1',
     credential: input.credential,
     ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
     ...(input.settings !== undefined ? { constructionArgs: input.settings } : {}),
     log: input.log ?? silent,
-    files: input.files ?? refusingFiles('no files'),
+    files: input.files ?? refusingStreams('no files'),
     kv: refusingKv('no kv'),
     validateResults: true,
   });
@@ -149,49 +127,6 @@ describe('@lf/slack', () => {
     });
     await expect(invoke(hosted.adapter)).resolves.toBe('*hi*');
     expect(asked).toEqual(['say hi\n\nData you can use:\n- x']);
-  });
-
-  it('a file value with a URL is fetched with the host’s fetch and uploaded with the bot token', async () => {
-    const slack = fakeSlack();
-    const { slackSourcesFrom } = await import('../index');
-    const { moduleContext } = await import('module-kit');
-    const { createUnifiedMessage } = await import('../write');
-    const ctx = moduleContext({ tenant: 't', credential: credential({}), fetch: slack.fetch, log: silent, files: refusingFiles('x'), kv: refusingKv('x'), validateResults: false });
-    // A stub Web API client: the module's own client posts through
-    // @slack/web-api's HTTP stack; only file bytes go through the host's fetch.
-    const client = {
-      api: {
-        token: 'xoxb-1',
-        conversations: { info: async () => ({ ok: true, channel: { is_member: true } }) },
-        files: {
-          getUploadURLExternal: async () => ({ ok: true, upload_url: 'https://upload.example/F9', file_id: 'F9' }),
-          completeUploadExternal: async () => ({ ok: true }),
-        },
-      },
-    } as never;
-    const result = await createUnifiedMessage({
-      client,
-      host: slackSourcesFrom(ctx),
-      anchor: { kind: 'post', channelId: 'C1' },
-      fields: { file: { __brand: 'FileRef', name: 'a.csv', url: 'https://files.example/a.csv' } },
-    });
-    expect(result.externalId).toBe('F9');
-    expect(slack.calls.map((c) => [c.url, c.authorization, c.contentType, c.body])).toEqual([
-      ['https://files.example/a.csv', null, null, ''],
-      ['https://upload.example/F9', 'Bearer xoxb-1', 'text/csv', 'remote bytes'],
-    ]);
-  });
-
-  it('without a URL, a file value’s bytes come from the host’s files', async () => {
-    const read = jest.fn(async () => new TextEncoder().encode('stored bytes'));
-    const files: ModuleFiles = { put: async () => ({ __brand: 'FileRef' }), expose: async () => Promise.reject(new Error('no')), read };
-    const { slackSourcesFrom } = await import('../index');
-    const { moduleContext } = await import('module-kit');
-    const ctx = moduleContext({ tenant: 't', credential: credential({}), log: silent, files, kv: refusingKv('x'), validateResults: false });
-    const sources = slackSourcesFrom(ctx);
-    const ref = { __brand: 'FileRef' as const, name: 'n', source: { adapterType: 'gmail', handle: 'h' } };
-    await expect(sources.readFile(ref)).resolves.toEqual({ body: Buffer.from('stored bytes') });
-    expect(read).toHaveBeenCalledWith(ref);
   });
 
   it('a top-level message is one Messages arrival keyed by its channel, carrying the channel by name', async () => {
@@ -469,10 +404,7 @@ describe('@lf/slack', () => {
   });
 
   it('Buttons post as an actions block whose values are the written Values', async () => {
-    const { slackSourcesFrom } = await import('../index');
-    const { moduleContext } = await import('module-kit');
     const { createUnifiedMessage } = await import('../write');
-    const ctx = moduleContext({ tenant: 't', credential: credential({}), log: silent, files: refusingFiles('x'), kv: refusingKv('x'), validateResults: false });
     const posted: Array<Record<string, unknown>> = [];
     const client = {
       api: {
@@ -482,7 +414,7 @@ describe('@lf/slack', () => {
       },
     } as never;
     const write = (fields: Record<string, unknown>) =>
-      createUnifiedMessage({ client, host: slackSourcesFrom(ctx), anchor: { kind: 'post', channelId: 'C1' }, fields });
+      createUnifiedMessage({ client, host: noFilesHost, anchor: { kind: 'post', channelId: 'C1' }, fields });
 
     const result = await write({ text: 'Pursue?', buttons: [{ Text: 'Pursue', Value: 'pursue' }, { Text: 'Pass', Value: 'pass' }] });
     // Named as the message is when its channel is listed and when it arrives.
@@ -507,10 +439,7 @@ describe('@lf/slack', () => {
   });
 
   it('a Topic is the id of the block the buttons sit in, read back from there; one without Buttons is refused by name', async () => {
-    const { slackSourcesFrom } = await import('../index');
-    const { moduleContext } = await import('module-kit');
     const { createUnifiedMessage, TOPIC_WITHOUT_BUTTONS, reservedBlockId } = await import('../write');
-    const ctx = moduleContext({ tenant: 't', credential: credential({}), log: silent, files: refusingFiles('x'), kv: refusingKv('x'), validateResults: false });
     const posted: Array<Record<string, unknown>> = [];
     const client = {
       api: {
@@ -520,7 +449,7 @@ describe('@lf/slack', () => {
       },
     } as never;
     const write = (fields: Record<string, unknown>) =>
-      createUnifiedMessage({ client, host: slackSourcesFrom(ctx), anchor: { kind: 'post', channelId: 'C1' }, fields });
+      createUnifiedMessage({ client, host: noFilesHost, anchor: { kind: 'post', channelId: 'C1' }, fields });
 
     const buttons = [{ Text: 'In', Value: 'in' }];
     const result = await write({ text: 'Lunch?', topic: 'lunch-poll', buttons });
@@ -562,10 +491,7 @@ describe('@lf/slack', () => {
   });
 
   it('a Buttons entry missing its Text or Value, or past Slack\'s limits, is refused naming it before anything posts', async () => {
-    const { slackSourcesFrom } = await import('../index');
-    const { moduleContext } = await import('module-kit');
     const { createUnifiedMessage } = await import('../write');
-    const ctx = moduleContext({ tenant: 't', credential: credential({}), log: silent, files: refusingFiles('x'), kv: refusingKv('x'), validateResults: false });
     const posted: Array<Record<string, unknown>> = [];
     const client = {
       api: {
@@ -575,7 +501,7 @@ describe('@lf/slack', () => {
       },
     } as never;
     const write = (fields: Record<string, unknown>) =>
-      createUnifiedMessage({ client, host: slackSourcesFrom(ctx), anchor: { kind: 'post', channelId: 'C1' }, fields });
+      createUnifiedMessage({ client, host: noFilesHost, anchor: { kind: 'post', channelId: 'C1' }, fields });
 
     await expect(write({ text: 'x', buttons: [{ Text: 'Pursue' }] })).rejects.toThrow('Buttons[0] has no Value: each button needs the value a press answers with.');
     await expect(write({ text: 'x', buttons: [{ Text: 'Pursue', Value: 'pursue' }, { Value: 'pass' }] })).rejects.toThrow('Buttons[1] has no Text: each button needs the label it shows.');

@@ -36,7 +36,7 @@ function brokenBody(): ReadableStream<Uint8Array> {
 
 function post(stub: ReturnType<typeof slack>, fields: Record<string, unknown>) {
   const client = createSlackClient({ token: `xoxb-outcome-${(tokens += 1)}`, fetch: stub.fetch, retry: { sleep: async () => {} } });
-  const host = { log: silent, fetch: stub.fetch, readFile: async () => ({ body: new Uint8Array() }) };
+  const host = { log: silent, fetch: stub.fetch, files: { read: (): AsyncIterable<Uint8Array> => ({ [Symbol.asyncIterator]: () => { throw new Error('no files'); } }) } };
   return createUnifiedMessage({ client, host, anchor: { kind: 'post', channelId: 'C1' }, fields }).then(
     () => undefined,
     (error: unknown) => error,

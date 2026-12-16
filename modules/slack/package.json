@@ -19,8 +19,13 @@
   "type": "commonjs",
   "lf": {
     "name": "@lf/slack",
+    "component": "dist/slack.wasm",
     "reaches": [
-      "slack.com"
+      "slack.com",
+      "files.slack.com"
+    ],
+    "capabilities": [
+      "files"
     ],
     "kit": {
       "fake": [

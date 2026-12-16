@@ -4,9 +4,10 @@
 // for it: one sequence of attempts is made, its failure is kept for a few
 // seconds, and the description comes without the hint.
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit/in_process';
+import { refusingKv } from 'module-kit/in_process';
 
 import { slackModule } from '../index';
+import { loadedSlack, refusingStreams } from './loaded';
 import { SLACK_CHANNEL_TYPE_ID } from '../read_graph';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -18,12 +19,12 @@ describe('the channel type\'s description when Slack is failing', () => {
       listed.push(String(input).split('/').pop() ?? '');
       return new Response('down', { status: 500 });
     };
-    const { adapter } = adapterInProcess(slackModule, {
+    const { adapter } = loadedSlack(slackModule, {
       tenant: 't',
       credential: { name: 'slack', fields: async () => ({ accessToken: 'xoxb-describe', baseUrl: 'http://slack.test/api/' }), update: async () => {} },
       fetch: hostFetch,
       log: silent,
-      files: refusingFiles('no files'),
+      files: refusingStreams('no files'),
       kv: refusingKv('no kv'),
       validateResults: false,
     });

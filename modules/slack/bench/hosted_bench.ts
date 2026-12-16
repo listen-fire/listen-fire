@@ -59,12 +59,12 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const slack: typeof import('../index') = require('../index');
   const kit: typeof import('module-kit') = require('module-kit');
+  const inProcess: typeof import('module-kit/in_process') = require('module-kit/in_process');
   const fake = await fakeSlack();
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
   const chat = async () => 'composed';
-  const readFile = async () => ({ body: Buffer.from('x') });
   // Built once, as the platform's Slack line builds its definition.
-  const definition = slack.slackModuleWith({ chat, readFile });
+  const definition = slack.slackModuleWith({ chat });
 
   const adapterFor = (accessToken: string) => {
     if (mode === 'legacy') {
@@ -75,21 +75,28 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
         credentialRef: 'cred',
         log: quiet,
         fetch,
-        readFile,
+        files: { read: async function* () {} },
         compose: (args) => slack.composeSlackMessage(chat, args),
       });
     }
     // As the platform's secrets family answers: the same fields until they change.
     const fields = { accessToken, baseUrl: fake.url };
-    return kit.adapterInProcess(definition, {
-      tenant: 't',
-      credential: { name: 'slack', fields: async () => fields, update: async () => {} },
-      log: quiet,
-      files: kit.refusingFiles('none'),
-      kv: kit.refusingKv('none'),
-      credentialRef: 'cred',
-      validateResults: mode === 'validated',
-    }).adapter;
+    return definition.create(
+      inProcess.lentContext({
+        tenant: 't',
+        credential: { name: 'slack', fields: async () => fields, update: async () => {} },
+        log: quiet,
+        files: {
+          put: async () => Promise.reject(new Error('none')),
+          read: async function* () {
+            throw new Error('none');
+          },
+        },
+        kv: kit.refusingKv('none'),
+        credentialRef: 'cred',
+        validateResults: mode === 'validated',
+      }),
+    );
   };
   // Boot: the code loaded and the first adapter constructed.
   adapterFor('boot');

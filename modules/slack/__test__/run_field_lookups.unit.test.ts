@@ -4,10 +4,11 @@
 // for a delivery, which must answer Slack within seconds.
 
 import type { CredentialFields, ModuleCredential } from 'module-kit/define';
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit/in_process';
+import { refusingKv } from 'module-kit/in_process';
 import { makeUnstablePosition } from 'movement-engine/public/catalog';
 
 import { slackModule } from '../index';
+import { loadedSlack, refusingStreams } from './loaded';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
@@ -36,12 +37,12 @@ function flaky(): { fetch: typeof fetch; asked: string[] } {
 }
 
 function load(hostFetch: typeof fetch) {
-  return adapterInProcess(slackModule, {
+  return loadedSlack(slackModule, {
     tenant: 'team-1',
     credential: credential({ accessToken: 'xoxb-run-fields', baseUrl: 'http://slack.test/api/' }),
     fetch: hostFetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: refusingStreams('no files'),
     kv: refusingKv('no kv'),
     validateResults: true,
   });

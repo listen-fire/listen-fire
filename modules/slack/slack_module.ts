@@ -1,25 +1,19 @@
-// `@lf/slack`: Slack as a module, with no Node in this file: `index.ts` gives
-// a Node host what only a Node process has for file bytes (`node_stream.ts`),
-// and `component.ts` gives none. The host hands it the install's credential
-// (a workspace bot token, the workspace id, optionally a base URL) and a
-// fetch; the module builds the Web API client from them per call, so a
-// credential edited between calls is read by the next one.
-// `ctx.config.baseUrlOverride` (the dev loop's fake) wins over the
-// credential's own base URL.
+// `@lf/slack`: Slack as a module, with no Node in this file. The host hands it
+// the install's credential (a workspace bot token, the workspace id,
+// optionally a base URL), a fetch, and its files as streams; the module builds
+// the Web API client from them per call, so a credential edited between calls
+// is read by the next one. `ctx.config.baseUrlOverride` (the dev loop's fake)
+// wins over the credential's own base URL.
 //
-// Two things a module cannot do alone come from the host when it has them:
-// the model the composition function (`SLACK_MESSAGE`) writes with, and the
-// bytes of a `File` value another system owns. The platform builds its own
-// definition with both (`slackModuleWith`); every other host runs
-// `slackModule`, whose files come by URL or through `ctx.files` and which has
-// no model.
+// One thing a module cannot do alone comes from the host when it has it: the
+// model the composition function (`SLACK_MESSAGE`) writes with. Every other
+// host runs `slackModule`, which has no model.
 
 import type { FileRef } from 'movement-engine/public/adapter';
 
-import { defineModule, type AdapterModuleDefinition, type ModuleContext } from 'module-kit/define';
+import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
 import { SlackAdapter, type SlackSources } from './adapter';
-import type { NodeFileBytes } from './node_stream';
 import { SLACK_LOOKUP_SETTING_DECLARATIONS, createSlackClient, lookupSettingsFrom, slackCredsParser, type SlackAPIClient } from './api_client';
 import { composeSlackMessage, type SlackComposeChat } from './compose';
 import { SLACK_MANIFEST } from './manifest';
@@ -28,29 +22,11 @@ import { SLACK_MANIFEST } from './manifest';
 export interface SlackHosted {
   /** The model the composition function writes with. */
   chat?: SlackComposeChat;
-  /** The bytes of a `File` value (the platform redeems any owner's). */
-  readFile?: (ref: FileRef, ctx: ModuleContext) => Promise<{ body: Uint8Array; contentType?: string }>;
 }
 
-export type { NodeFileBytes };
-
-/** A file's bytes with only the context: its URL through the host's fetch,
- *  else the host's files. */
-export async function readFileFromContext(ref: FileRef, ctx: ModuleContext): Promise<{ body: Uint8Array; contentType?: string }> {
-  if (typeof ref.url === 'string') {
-    const res = await ctx.fetch(ref.url);
-    if (!res.ok) throw new Error(`Slack: fetching the file at its URL failed (status ${res.status}).`);
-    const contentType = res.headers.get('content-type');
-    return { body: new Uint8Array(await res.arrayBuffer()), ...(contentType !== null ? { contentType } : {}) };
-  }
-  return { body: new Uint8Array(await ctx.files.read(ref)) };
-}
-
-/** The adapter's sources over a module context; `node` is what a Node host adds for file bytes. */
-export function slackSourcesWith(ctx: ModuleContext, options: { hosted?: SlackHosted; node?: NodeFileBytes } = {}): SlackSources {
-  const { hosted = {}, node } = options;
+/** The adapter's sources over a module context that lends file streams. */
+export function slackSourcesWith(ctx: ModuleContext<ModuleFileStreams>, hosted: SlackHosted = {}): SlackSources {
   const { chat } = hosted;
-  const readFile = hosted.readFile ?? node?.readFile ?? readFileFromContext;
   // The client for the fields last read: a host hands back the same fields
   // until the credential changes, so one parse serves until then.
   let last: { fields: unknown; client: SlackAPIClient | null } | undefined;
@@ -87,8 +63,7 @@ export function slackSourcesWith(ctx: ModuleContext, options: { hosted?: SlackHo
     ...(ctx.config.credentialRef !== undefined ? { credentialRef: ctx.config.credentialRef } : {}),
     log: ctx.log,
     fetch: ctx.fetch,
-    ...(node === undefined ? {} : { nodeHandover: node.handover }),
-    readFile: (ref) => readFile(ref, ctx),
+    files: { read: (file) => ctx.files.read(file) },
     compose: async (args) => {
       if (chat === undefined) {
         throw new Error(
@@ -101,9 +76,9 @@ export function slackSourcesWith(ctx: ModuleContext, options: { hosted?: SlackHo
   };
 }
 
-/** The module, over what `hosted` adds to each context; `node` is what a Node host adds for file bytes. */
-export function defineSlackModule(options: { hosted?: SlackHosted; node?: NodeFileBytes } = {}): AdapterModuleDefinition {
-  return defineModule({
+/** The module, over what `hosted` adds to each context. */
+export function defineSlackModule(hosted: SlackHosted = {}) {
+  return defineFilesModule({
     kind: 'adapter',
     name: '@lf/slack',
     manifest: SLACK_MANIFEST,
@@ -140,6 +115,10 @@ export function defineSlackModule(options: { hosted?: SlackHosted; node?: NodeFi
       intercepts: ['slack_url_verification'],
       redactFields: ['token'],
     },
-    create: (ctx) => new SlackAdapter(slackSourcesWith(ctx, options)),
+    create: (ctx) => {
+      const adapter = new SlackAdapter(slackSourcesWith(ctx, hosted));
+      // A download is answered with the response body, which the kit stores through the host.
+      return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
+    },
   });
 }
