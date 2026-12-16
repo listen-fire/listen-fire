@@ -26,6 +26,7 @@
 //!   listen-fire install [--frozen]               fetch what lf.lock pins; --frozen changes neither lf.lock nor .gitignore
 //!   listen-fire update [<module>] [--dry-run]    move a module to the newest version in its range
 //!   listen-fire remove <module>                  take a module out of lf-modules/ and lf.lock
+//!   listen-fire files collect [--dry-run]       delete stored files nothing can still use (src/collector.rs)
 //!   listen-fire credential add|update|delete|list   user credentials (src/credential_cmd.rs)
 //!   listen-fire completion <bash|zsh|fish>       the shell's tab completion
 //!   listen-fire --contract-store <state.db|postgres://…> [--team <uuid>]  the run host's backend served as a store module
@@ -87,6 +88,7 @@ mod contract_slots;
 mod contract_store;
 mod core;
 mod credential_calls;
+mod collector;
 mod credential_cmd;
 mod deliveries;
 mod doors;
@@ -844,6 +846,16 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             let doors_only = listener::doors_only(args.doors_only, std::env::var("LF_DOORS_ONLY").ok().as_deref())?;
             listener::run(project, listener::Serving { ephemeral: args.ephemeral, store: &store, port: args.port.as_deref(), doors_only }).await
         }
+        "files" => match args.rest.as_slice() {
+            [sub] if sub == "collect" => {
+                let project = load()?;
+                collector::command(&project, &store_of(&args, &project)?, args.dry_run, &mut out).await
+            }
+            _ => {
+                eprintln!("usage: listen-fire files collect [--dry-run]");
+                Ok(2)
+            }
+        },
         "call" => {
             eprintln!("{}", serve::CALL_RETIRED);
             Ok(2)

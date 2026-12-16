@@ -289,6 +289,10 @@ pub struct Session {
     _slot_holds: Vec<Hold>,
     /// When this session's drain last looked for lost runs.
     swept_at: Cell<Option<Instant>>,
+    /// Where the stored files table is, for the collector that runs beside the lost run sweep.
+    store_spec: StoreSpec,
+    /// When this session last collected stored files.
+    collected_at: Cell<Option<Instant>>,
     /// `LF_MOVEMENTS_REFRESH_MS`: how long the watch loop waits before it
     /// asks again a movements module that answered at once with nothing, or
     /// did not answer.
@@ -336,7 +340,7 @@ fn local_identity(configured: &(Option<String>, Option<String>), env: impl Fn(&s
     })
 }
 
-fn due_clock_offset() -> Result<i64, String> {
+pub(crate) fn due_clock_offset() -> Result<i64, String> {
     match std::env::var("LF_CLOCK_AHEAD_MS") {
         Err(_) => Ok(0),
         Ok(raw) if raw.is_empty() => Ok(0),
@@ -498,6 +502,8 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         pool: Default::default(),
         _slot_holds,
         swept_at: Default::default(),
+        store_spec: spec.clone(),
+        collected_at: Default::default(),
         watch_pause,
         refused: Default::default(),
         watch_failed: Default::default(),
@@ -2363,7 +2369,32 @@ impl Session {
         let retain_ms = i64::from(self.project.delivery_retain_days) * 86_400_000;
         self.store.sweep_deliveries(&iso(-retain_ms), WORK_ROWS_PER_DRAIN).map_err(|e| e.to_string())?;
         self.store.sweep_arrivals(WORK_ROWS_PER_DRAIN, None).map_err(|e| e.to_string())?;
+        self.collect_stored_files(log);
         Ok(())
+    }
+
+    /// The collector of stored files, beside the sweep but at most once per `BESIDE_THE_SWEEP_EVERY`: it searches
+    /// every table, which is not done every few seconds. A store module keeps no table, so it collects nothing.
+    /// A failure is said and never stops the drain.
+    fn collect_stored_files(&self, log: &mut impl Write) {
+        if matches!(self.store_spec, StoreSpec::Module { .. }) || self.collected_at.get().is_some_and(|at| at.elapsed() < crate::collector::BESIDE_THE_SWEEP_EVERY) {
+            return;
+        }
+        self.collected_at.set(Some(std::time::Instant::now()));
+        let tenant = self.store.tenant();
+        let collected = crate::collector::Database::open(&self.store_spec).and_then(|database| {
+            let collecting = crate::collector::Collecting { database: &database, documents: &self.documents, tenant, now_ms: self.now_ms(), dry_run: false, speak_only_of_work: true, between: None };
+            crate::collector::collect(&collecting, log)
+        });
+        match collected {
+            Ok(done) if done.failed > 0 => {
+                let _ = writeln!(log, "{}", crate::documents::operator_line(&format!("the collector of stored files left {} file(s) it could not delete", done.failed)));
+            }
+            Ok(_) => {}
+            Err(why) => {
+                let _ = writeln!(log, "{}", crate::documents::operator_line(&format!("the collector of stored files did not run: {why}")));
+            }
+        }
     }
 
     /// One work row's work, as a worker that claimed it runs it: the runs
