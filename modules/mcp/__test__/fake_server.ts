@@ -69,6 +69,8 @@ export interface FakeMcpOptions {
   header?: string;
   /** A URL answering 200 for a bearer it accepts (an OAuth provider's protected endpoint). */
   introspect?: string;
+  /** Answer each request as an event stream (the transport's other form) instead of one JSON body. */
+  stream?: true;
 }
 
 const TOOLS: Record<FakeKind, Tool[]> = {
@@ -212,7 +214,7 @@ export async function startFakeMcpServer(options: FakeMcpOptions): Promise<FakeM
         res.writeHead(fault.status ?? 500, { 'content-type': 'text/plain', ...(fault.retryAfter === undefined ? {} : { 'retry-after': fault.retryAfter }) });
         return void res.end(`fault ${fault.status ?? 500}`);
       }
-      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: options.stream !== true });
       const server = mcpServer(fake, options.kind);
       res.on('close', () => {
         void transport.close();

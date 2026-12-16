@@ -16,8 +16,7 @@
   "types": "index.ts",
   "type": "commonjs",
   "dependencies": {
-    "@listen-fire/module-kit": "workspace:^",
-    "@modelcontextprotocol/sdk": "1.32.1"
+    "@listen-fire/module-kit": "workspace:^"
   },
   "peerDependencies": {
     "@listen-fire/engine": ">=0.13.1 <1.0.0",
@@ -28,6 +27,7 @@
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
+    "@modelcontextprotocol/sdk": "1.32.1",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",

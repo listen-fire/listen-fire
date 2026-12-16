@@ -3,10 +3,9 @@
 // connections of this module reach two servers. Streamable HTTP only: a
 // connection never starts a local process.
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type CredentialFields, type RetryFetchOptions, type RetryNote } from 'module-kit';
 
+import { McpHttpClient, McpHttpError } from './mcp_http';
 import { isReadOnly, type McpCallResult, type McpTool } from './tools';
 
 export type { RetryNote };
@@ -66,8 +65,8 @@ function mayResend(failure: AttemptFailure, init: RequestInit | undefined, readO
 
 /** What a failed exchange with the server says, the server's own words kept. */
 function failure(address: ServerAddress, error: unknown): Error {
-  if (error instanceof StreamableHTTPError && (error.code === 401 || error.code === 403)) {
-    return new Error(`MCP server ${address.url} refused the credential (HTTP ${error.code}).`);
+  if (error instanceof McpHttpError && (error.status === 401 || error.status === 403)) {
+    return new Error(`MCP server ${address.url} refused the credential (HTTP ${error.status}).`);
   }
   const message = error instanceof Error ? error.message : String(error);
   return new Error(`MCP server ${address.url}: ${message}`, error instanceof RetriesExhaustedError ? { cause: error } : undefined);
@@ -95,6 +94,9 @@ export interface ConnectionOptions {
   retry?: Pick<RetryFetchOptions, 'attempts' | 'baseDelayMs' | 'maxDelayMs' | 'budgetMs' | 'sleep' | 'now' | 'random'>;
   /** Told before each retry's wait. */
   onRetry?: (note: RetryNote) => void;
+  /** The longest one request may take, and the most bytes it may be answered with; the defaults of `McpHttpClient`. */
+  timeoutMs?: number;
+  maxAnswerBytes?: number;
 }
 
 export class McpConnection {
@@ -106,18 +108,20 @@ export class McpConnection {
 
   /** `readOnlyCall`: the one tool call this session makes (if any) is a
    *  read-only tool's, so it may be sent again whatever failed. */
-  private async session<T>(work: (client: Client) => Promise<T>, readOnlyCall = false): Promise<T> {
-    const client = new Client({ name: 'listen-fire', version: '1' });
-    const transport = new StreamableHTTPClientTransport(new URL(this.address.url), {
-      requestInit: { headers: { [this.address.header.name]: this.address.header.value } },
+  private async session<T>(work: (client: McpHttpClient) => Promise<T>, readOnlyCall = false): Promise<T> {
+    const client = new McpHttpClient({
+      url: this.address.url,
+      headers: { [this.address.header.name]: this.address.header.value },
       fetch: retryingFetch(this.fetch, {
         ...this.options.retry,
         mayRetry: (failure, init) => mayResend(failure, init, readOnlyCall),
         ...(this.options.onRetry === undefined ? {} : { onRetry: this.options.onRetry }),
       }),
+      ...(this.options.timeoutMs === undefined ? {} : { timeoutMs: this.options.timeoutMs }),
+      ...(this.options.maxAnswerBytes === undefined ? {} : { maxAnswerBytes: this.options.maxAnswerBytes }),
     });
     try {
-      await client.connect(transport);
+      await client.connect();
       return await work(client);
     } catch (error) {
       throw failure(this.address, error);
@@ -132,7 +136,7 @@ export class McpConnection {
       const all: McpTool[] = [];
       let cursor: string | undefined;
       do {
-        const page = await client.listTools(cursor === undefined ? {} : { cursor });
+        const page = await client.listTools(cursor);
         all.push(...page.tools);
         cursor = page.nextCursor;
       } while (cursor !== undefined);
@@ -163,6 +167,6 @@ export class McpConnection {
   async call(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
     // A tool not listed (yet) is taken to change things.
     const tool = listed.get(keyOf(this.address))?.find((t) => t.name === name);
-    return this.session((client) => client.callTool({ name, arguments: args }) as Promise<McpCallResult>, tool !== undefined && isReadOnly(tool));
+    return this.session((client) => client.callTool(name, args), tool !== undefined && isReadOnly(tool));
   }
 }
