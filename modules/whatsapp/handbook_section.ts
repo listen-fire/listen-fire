@@ -39,7 +39,7 @@ write msg-[:Replies]-> {
 }
 \`\`\`
 
-\`Body\` is the message text and \`File\` the media to send (image, PDF, audio, video, routed by its content type). At least one of the two; set both and one message goes out with the \`Body\` captioning the file. Media arriving the other way is never on \`File\` — read it off \`msg-[:Attachments]->.File\`.
+\`Body\` is the message text and \`File\` the media to send (image, PDF, audio, video, routed by its content type). At least one of the two; set both and one message goes out with the \`Body\` captioning the file. Media arriving the other way is never on \`File\` — read it off \`msg-[:Attachments]->.File\`. A file you send needs a known length, which a file that came from another system or an earlier step already has; a file value with none is refused before anything is sent. Read what arrived with \`File.read(attachment.File)\` or send it on in a reply.
 
 ### reacting-and-showing-typing
 

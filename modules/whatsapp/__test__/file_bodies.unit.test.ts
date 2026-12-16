@@ -269,7 +269,7 @@ afterEach(async () => vendor.stop());
 describe('an inbound document', () => {
   it.each([
     ['a small file', 1_234],
-    ['a file of 16 MB, the most WhatsApp takes for a document', 16 * 1024 * 1024],
+    ['a file of 16 MiB', 16 * 1024 * 1024],
   ])('of %s is read from Meta by its id and stored by the host with the same bytes', async (_name, total) => {
     vendor.media.set('MEDIA-1', { size: total, total, mimeType: 'application/pdf' });
     const host = hostFiles();
