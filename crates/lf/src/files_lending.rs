@@ -4,7 +4,7 @@
 //! tests pin its rows, and this one pins its own. Both are complete matches over `Method`, so a
 //! method added there fails to compile here until someone writes its row.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use module_component::futures::StreamExt;
 use module_component::futures::future::BoxFuture;
@@ -73,25 +73,21 @@ pub struct FilesFor<'a> {
 }
 
 /// The call's lending: files stored and read for its tenant, a stored file owned by its run, and
-/// reading limited to the files in its own params and the ones it stores. A call made while an
+/// reading limited to the files in its own params and the ones it stores. The store is the one of
+/// the session the call's run belongs to, carried by the call's origin; a call made while an
 /// arrival is judged, by a command, or by a method the table does not name is lent nothing.
 pub fn lending(files_for: FilesFor<'_>) -> FilesLending {
-    lending_from(files_for, slot())
-}
-
-pub(crate) fn lending_from(files_for: FilesFor<'_>, installed: Option<Arc<Documents>>) -> FilesLending {
     let FilesFor { method, origin, tenant, params } = files_for;
     if files_use(Method::of(method)) == FilesUse::Nothing {
         return FilesLending::not_lent(method);
     }
-    let run = match origin {
-        CallOrigin::Run(run) => run,
+    let in_run = match origin {
+        CallOrigin::Run(in_run) => in_run,
         CallOrigin::Arrival => return FilesLending::Refused("files are not lent while an arrival is judged".to_owned()),
         CallOrigin::Command => return FilesLending::not_lent(method),
     };
-    let Some(documents) = installed else { return FilesLending::Refused("this command keeps no file store".to_owned()) };
     FilesLending::Lent(LentFiles {
-        store: Arc::new(RunFiles { documents, run: run.to_owned() }),
+        store: Arc::new(RunFiles { documents: in_run.documents.clone(), run: in_run.id.to_owned() }),
         tenant: tenant.to_owned(),
         readable: file_values(params),
         in_flight: InFlight::host_wide(),
@@ -114,23 +110,6 @@ fn collect(value: &Value, found: &mut Vec<Value>) {
         Value::Array(items) => items.iter().for_each(|item| collect(item, found)),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
-}
-
-static SLOT: RwLock<Option<Arc<Documents>>> = RwLock::new(None);
-
-/// The store the session opened, for the calls that lend files; none until one is installed.
-fn slot() -> Option<Arc<Documents>> {
-    SLOT.read().unwrap_or_else(|p| p.into_inner()).clone()
-}
-
-pub fn install(documents: Arc<Documents>) {
-    *SLOT.write().unwrap_or_else(|p| p.into_inner()) = Some(documents);
-}
-
-/// For a session that failed to open its store: the slot must not keep the one an earlier session
-/// in this process installed.
-pub fn uninstall() {
-    *SLOT.write().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// The local tool's store behind one call: the run a stored file belongs to is the call's own,
@@ -197,8 +176,8 @@ mod tests {
     use module_component::FilesLending;
     use serde_json::json;
 
-    use super::{FilesFor, FilesUse, files_use, lending_from};
-    use crate::credential_calls::CallOrigin;
+    use super::{FilesFor, FilesUse, files_use, lending};
+    use crate::credential_calls::{CallOrigin, InRun};
     use crate::documents::Documents;
     use crate::state_lending::{Method, StateUse, state_use};
 
@@ -235,13 +214,9 @@ mod tests {
         "poll",
     ];
 
-    fn documents() -> Option<Arc<Documents>> {
-        Some(Arc::new(Documents::new(&std::env::temp_dir().join("lf-files-lending-table"))))
-    }
-
     fn lent(method: &str, origin: CallOrigin<'_>) -> FilesLending {
         let params = json!({});
-        lending_from(FilesFor { method, origin, tenant: "local", params: &params }, documents())
+        lending(FilesFor { method, origin, tenant: "local", params: &params })
     }
 
     fn refusal(lending: &FilesLending) -> Option<&str> {
@@ -265,7 +240,7 @@ mod tests {
     fn each_method_and_origin_is_lent_what_the_table_says() {
         for wire in METHODS {
             let row = files_use(Method::of(wire));
-            let in_a_run = lent(wire, CallOrigin::Run("run-1"));
+            let in_a_run = lent(wire, CallOrigin::run_for_test("run-1"));
             let at_arrival = lent(wire, CallOrigin::Arrival);
             let by_command = lent(wire, CallOrigin::Command);
             let not_lent = format!("files are not lent to a \"{wire}\" call");
@@ -282,23 +257,42 @@ mod tests {
                 }
             }
         }
-        assert_eq!(refusal(&lent("somethingNew", CallOrigin::Run("run-1"))), Some("files are not lent to a \"somethingNew\" call"));
-    }
-
-    #[test]
-    fn a_call_is_lent_nothing_when_the_session_opened_no_store() {
-        let params = json!({});
-        let lending = lending_from(FilesFor { method: "createRecord", origin: CallOrigin::Run("run-1"), tenant: "local", params: &params }, None);
-        assert_eq!(refusal(&lending), Some("this command keeps no file store"));
+        assert_eq!(refusal(&lent("somethingNew", CallOrigin::run_for_test("run-1"))), Some("files are not lent to a \"somethingNew\" call"));
     }
 
     #[test]
     fn the_tenant_is_the_one_the_host_names_and_the_readable_files_are_those_in_the_params() {
         let file = json!({ "__brand": "FileRef", "name": "a.txt", "source": { "ownerAdapterType": "document-store", "handle": "lf-files:x" } });
         let params = json!({ "fields": { "Docs": [{ "inner": file.clone() }] }, "other": { "id": "lf-files:y" }, "url": "https://example.com/a" });
-        let lending = lending_from(FilesFor { method: "createRecord", origin: CallOrigin::Run("run-1"), tenant: "acme", params: &params }, documents());
+        let lending = lending(FilesFor { method: "createRecord", origin: CallOrigin::run_for_test("run-1"), tenant: "acme", params: &params });
         let FilesLending::Lent(lent) = lending else { panic!("not lent") };
         assert_eq!(lent.tenant, "acme");
         assert_eq!(lent.readable, vec![file]);
+    }
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("lf-files-lending-{name}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn store_through(lending: FilesLending, name: &str, bytes: &[u8]) -> String {
+        let FilesLending::Lent(lent) = lending else { panic!("not lent") };
+        let body: module_component::FileBytes = Box::pin(module_component::futures::stream::iter(vec![Ok(bytes.to_vec())]));
+        let storing = lent.store.put("local", module_component::Putting { name: name.to_owned(), content_type: "text/plain".to_owned(), size: Some(bytes.len() as u64), body }).unwrap();
+        let stored = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(storing.stored).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        value["source"]["objectUri"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn two_sessions_in_one_process_each_store_into_their_own_folder() {
+        let (a, b) = (Arc::new(Documents::new(&folder("a"))), Arc::new(Documents::new(&folder("b"))));
+        let params = json!({});
+        let in_a = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &a }), tenant: "local", params: &params });
+        let in_b = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-b", documents: &b }), tenant: "local", params: &params });
+        let (from_a, from_b) = (store_through(in_a, "a.txt", b"from a"), store_through(in_b, "b.txt", b"from b"));
+        assert!(a.owns(&from_a, "local") && !b.owns(&from_a, "local"), "a's file is in a's folder only");
+        assert!(b.owns(&from_b, "local") && !a.owns(&from_b, "local"), "b's file is in b's folder only");
     }
 }

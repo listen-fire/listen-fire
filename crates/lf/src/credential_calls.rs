@@ -104,14 +104,45 @@ pub struct Sending<'a> {
 /// outside, so a stranger must not be able to cause a write with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallOrigin<'a> {
-    /// Inside the run with this id.
-    Run(&'a str),
+    /// Inside a run of the session that holds the file store.
+    Run(InRun<'a>),
     /// While an inbound request, a replayed delivery or a poll's answer is
     /// judged, before any run exists.
     Arrival,
     /// By a command, outside any run and any arrival (`check`, `connect`, a
     /// read of a walk's positions).
     Command,
+}
+
+/// A run's calls: the run's id and the file store of the session the run belongs to. The store
+/// travels with the call from the session, so two sessions in one process never share one.
+#[derive(Clone, Copy)]
+pub struct InRun<'a> {
+    pub id: &'a str,
+    pub documents: &'a std::sync::Arc<crate::documents::Documents>,
+}
+
+impl std::fmt::Debug for InRun<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InRun").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for InRun<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && std::sync::Arc::ptr_eq(self.documents, other.documents)
+    }
+}
+
+impl Eq for InRun<'_> {}
+
+#[cfg(test)]
+impl CallOrigin<'static> {
+    /// A run whose session holds a store of its own in the temp folder; for tests of a table's rows.
+    pub fn run_for_test(id: &'static str) -> CallOrigin<'static> {
+        let documents: &'static std::sync::Arc<crate::documents::Documents> = Box::leak(Box::new(std::sync::Arc::new(crate::documents::Documents::new(&std::env::temp_dir().join("lf-call-origin-test")))));
+        CallOrigin::Run(InRun { id, documents })
+    }
 }
 
 /// The `settings` a call carries: the install's fields under the setting names

@@ -432,15 +432,11 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     // The files slot's module: files=@builtin/local (crate::core), or one reached over the wire.
     // A store module keeps no table of stored files, so it stores them and holds no tenant total. A
     // table that cannot be opened is an error: a store that cannot record a file does not store it.
-    #[cfg(feature = "wasm")]
-    crate::files_lending::uninstall();
     let stored_files = match spec {
         StoreSpec::Module { .. } => crate::documents::Rows::NoTable,
         _ => crate::documents::Rows::Table(crate::stored_files::StoredFiles::open(spec).map_err(|why| format!("the table of stored files cannot be opened: {why}"))?),
     };
     let documents = std::sync::Arc::new(Documents::with_module(&project.lf_dir, crate::remote_slots::files(&project, credentials)?).with_rows(stored_files));
-    #[cfg(feature = "wasm")]
-    crate::files_lending::install(documents.clone());
     // The slots' modules the role starts now, with the externals: a
     // worker's every one, a door's the ones a door calls.
     // Each one's manifest is read as it starts: one outside the protocol
@@ -1871,7 +1867,7 @@ impl Session {
             Entry::Settle { frame_address, .. } => Some(frame_address.clone()),
             _ => None,
         };
-        let mut adapters = SegmentAdapters::new(&segment_id, &externals, CallOrigin::Run(run_id));
+        let mut adapters = SegmentAdapters::new(&segment_id, &externals, CallOrigin::Run(crate::credential_calls::InRun { id: run_id, documents: &self.documents }));
         adapters.ledger = Some(crate::loop_breaker::Ledger {
             store: &*self.store,
             run_id: run_id.to_string(),

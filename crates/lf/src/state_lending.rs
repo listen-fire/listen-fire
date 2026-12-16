@@ -164,7 +164,7 @@ struct Installed {
 fn lending_from(lending_for: LendingFor<'_>, installed: Option<Installed>) -> Lending {
     let LendingFor { method, credential, module, origin } = lending_for;
     let run_id = match origin {
-        CallOrigin::Run(run_id) => Some(run_id),
+        CallOrigin::Run(in_run) => Some(in_run.id),
         CallOrigin::Arrival | CallOrigin::Command => None,
     };
     let run = run_id.map(str::to_string);
@@ -234,7 +234,7 @@ mod tests {
     }
 
     fn lent(method: &str, credential: Option<CarriedCredential<'_>>) -> Lending {
-        lent_from(method, credential, CallOrigin::Run("run-1"))
+        lent_from(method, credential, CallOrigin::run_for_test("run-1"))
     }
 
     fn lent_from(method: &str, credential: Option<CarriedCredential<'_>>, origin: CallOrigin<'_>) -> Lending {
@@ -347,7 +347,7 @@ mod tests {
     fn a_store_that_only_reads_lends_a_writing_method_reading_only() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
         let reading = Some(Installed { store: Arc::new(NoStore), reads_only: true });
-        let lent = lending_from(LendingFor { method: "createRecord", credential: Some(with_id), module: "@lf/google-drive", origin: CallOrigin::Run("run-1") }, reading);
+        let lent = lending_from(LendingFor { method: "createRecord", credential: Some(with_id), module: "@lf/google-drive", origin: CallOrigin::run_for_test("run-1") }, reading);
         let StateAccess::Read { place, writes_refused } = &lent.state else { panic!("not lent read only") };
         assert_eq!(writes_refused, "module state is read only in a \"createRecord\" call");
         assert_eq!(place.at.state_id, "3f1c2b8e-0000-4000-8000-000000000001");
@@ -367,7 +367,7 @@ mod tests {
         // The slot is the process's, and other tests install a store in it, so
         // this asks a method that is lent nothing either way.
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lending(LendingFor { method: "poll", credential: Some(with_id), module: "@lf/google-drive", origin: CallOrigin::Run("run-2") });
+        let lent = lending(LendingFor { method: "poll", credential: Some(with_id), module: "@lf/google-drive", origin: CallOrigin::run_for_test("run-2") });
         assert_eq!(refusal(&lent), "module state is not lent to a \"poll\" call");
         assert_eq!(lent.run.as_deref(), Some("run-2"));
     }
@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn a_plugin_inside_a_run_is_lent_read_and_write_under_the_run() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lent_from("invokePlugin", Some(with_id), CallOrigin::Run("run-7"));
+        let lent = lent_from("invokePlugin", Some(with_id), CallOrigin::run_for_test("run-7"));
         let StateAccess::ReadWrite(place) = &lent.state else { panic!("not lent read and write") };
         assert_eq!(place.at.state_id, "3f1c2b8e-0000-4000-8000-000000000001");
         assert_eq!(lent.run.as_deref(), Some("run-7"));
