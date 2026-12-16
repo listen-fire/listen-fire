@@ -102,19 +102,17 @@ A stored file nothing uses is deleted by a collection: `listen-fire files collec
 
 A delete never follows a link. If a folder between the store's root and the file is a link, or the file is, nothing is deleted, the row is kept, and the collection reports the row as failed, naming what it found where.
 
-A mention is the file's id appearing in any column.
+A mention is the file's id, or a part of it, appearing in any column. For an id a files module chose, the scan looks for the id as written, as the host writes it in JSON, and its longest run of letters, digits, `-`, `_` and `.` when that run is at least 16 characters long. An id with no such run is never deleted.
 
-A segment is the part of a run between two waits. It lasts at most the segment limit (900 seconds unless `MOVEMENT_MAX_SEGMENT_SECONDS` sets another; see [run limits](run-limits.md)). It writes what it holds to the database when it parks or ends. Until then a file value it holds is in memory only. A segment can run past its limit by a few seconds, and a write to an external system still in flight is waited for to its end.
+A segment is the part of a run between two waits. It lasts at most the segment limit (900 seconds unless `MOVEMENT_MAX_SEGMENT_SECONDS` sets another; see [run limits](run-limits.md)). It writes what it holds to the database when it parks or ends. Until then a file value it holds is in memory only. A segment can run past its limit. Reads and model calls still in flight get five seconds, then are dropped. A write to an external system still in flight is waited for, for as long as the call time limit allows.
 
 A file is kept when any of these is true:
 
 - **It is younger than 24 hours.**
-- **Anything in the database mentions it.** Every table of the project's database is searched, in every column: text, JSON and binary.
+- **Anything in the database mentions it.** The scan reads every table and materialized view in the database, in every column. One it cannot read in full stops the collection (below).
   - In SQLite that is every table but the store's own table of stored files and the tables that begin `sqlite_`.
-  - In Postgres that is every table and every materialized view of every schema but the catalogs and `lf.stored_file`. A partition is read through the table it belongs to. A plain view is not read, since its rows come from tables that are. The scan needs Postgres 14 or newer.
+  - In Postgres that is every table and every materialized view of every schema but the catalogs and `lf.stored_file`. A partition is read through the table it belongs to. A table made with table inheritance is read twice, once through its parent and once on its own, which changes nothing. A plain view is not read. A view over a foreign table, a function or a constant can show an id that no scanned table holds: that is not a mention. The scan needs Postgres 14 or newer.
   - A file the host stored is searched for by its uuid.
-  - A file in a files module is searched for by the id the module chose, as written and as `listen-fire` writes JSON.
-  - It is also searched for by the longest run of letters, digits, `-`, `_` and `.` in that id, when the run is 16 characters or longer. An id with no such run is never deleted.
   - A Postgres column of type bytea, or a domain over it, is read as bytes.
   - Any other column is read as the text Postgres writes for it: text, json, jsonb, numbers, uuid, dates, enums, and arrays and composites of those.
 - **The run that stored it is not over.** A run that is running or parked keeps its files. A run whose status or id listen-fire cannot read keeps them. A file stored with no run, and one whose run record is gone, are judged by their mentions.
@@ -129,8 +127,9 @@ A mention the scan cannot read does not keep a file. These are the cases:
 A collection stops and changes nothing when the scan cannot read the database in full. It says why, naming the table or column, and no collection deletes anything on that database until it is changed. It fails the same way every time until then. These stop it:
 
 - A Postgres table or column that the role the host connects as cannot read: no `select` on the table or on one of its columns, or no `usage` on its schema.
-- A Postgres table whose row level security would hide rows from that role. The scan turns `row_security` off for its own transaction, so Postgres refuses the read instead of returning fewer rows. The role can read the table when it owns it and the table does not force row level security.
+- A Postgres table whose row level security would hide rows from that role. The scan turns `row_security` off for its own transaction, so Postgres refuses the read instead of returning fewer rows. The role reads past such a policy when it owns the table and the table does not force row level security, when it is a superuser, or when it has `bypassrls`.
 - A Postgres column whose type holds bytea inside an array, a composite or a range (an array of bytea, a composite with a bytea field, a range of bytea, and these nested).
+- A Postgres materialized view that was never populated, which Postgres refuses to read.
 - A Postgres older than 14.
 
 A collection marks a file it would delete and deletes it on a later collection once the wait has passed, if the file is still unused then. A mark is cleared when the file is mentioned or its run is open again. A collection that fails partway sets and clears no mark and deletes nothing. A mark set in the future does not delete a file.
