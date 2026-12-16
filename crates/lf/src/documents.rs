@@ -201,6 +201,15 @@ pub struct PutStream<'a, C: Chunks> {
     pub chunks: C,
 }
 
+/// What `put_bytes` is given.
+pub struct PutBytes<'a> {
+    pub tenant: &'a str,
+    pub name: &'a str,
+    pub content_type: &'a str,
+    pub run: Option<&'a str>,
+    pub bytes: &'a [u8],
+}
+
 /// What `expose` is given.
 pub struct Expose<'a> {
     pub tenant: &'a str,
@@ -513,9 +522,15 @@ impl Documents {
         writing.finish().map(|(descriptor, _)| descriptor)
     }
 
-    /// `put`: store the bytes; the stored file's descriptor.
+    /// `put`: store the bytes, for no run; the stored file's descriptor.
     pub fn put(&self, tenant: &str, bytes: &[u8], name: &str, content_type: &str) -> Result<Obj, String> {
-        let mut writing = Writing::begin(self, Making { tenant, name, content_type, run: None, declared: Some(bytes.len() as u64), place: Place::Stored })?;
+        self.put_bytes(PutBytes { tenant, name, content_type, run: None, bytes })
+    }
+
+    /// `put` for a run: the row records the run it was stored for.
+    pub fn put_bytes(&self, put: PutBytes<'_>) -> Result<Obj, String> {
+        let PutBytes { tenant, name, content_type, run, bytes } = put;
+        let mut writing = Writing::begin(self, Making { tenant, name, content_type, run, declared: Some(bytes.len() as u64), place: Place::Stored })?;
         writing.append(bytes)?;
         Ok(writing.finish().map(|(descriptor, _)| descriptor)?)
     }
@@ -1343,6 +1358,18 @@ mod tests {
         assert_eq!(find("local", "run-1", &VendorHandle { credential: Some("home".into()), ..vendor("h-1") }), None);
         assert_eq!(find("local", "run-1", &VendorHandle { credential: None, ..vendor("h-1") }), None);
         assert!(documents.note_from("other", &uri, &vendor("h-3")).is_err(), "a tenant names the source of its own files only");
+    }
+
+    #[test]
+    fn a_put_for_a_run_records_the_run_and_a_put_for_none_records_none() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        documents.put_bytes(PutBytes { tenant: "local", name: "a.txt", content_type: "text/plain", run: Some("run-1"), bytes: b"abc" }).unwrap();
+        documents.put("local", b"def", "b.txt", "text/plain").unwrap();
+        let Rows::Table(rows) = &documents.rows else { panic!("no table") };
+        let mut runs: Vec<Option<String>> = rows.candidates("local", i64::MAX).unwrap().into_iter().map(|row| row.run).collect();
+        runs.sort();
+        assert_eq!(runs, [None, Some("run-1".to_string())]);
     }
 
     #[test]
