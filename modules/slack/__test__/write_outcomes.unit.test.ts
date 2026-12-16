@@ -7,7 +7,7 @@
 import { writeFailureUnder } from 'engine-contracts';
 
 import { createSlackClient } from '../api_client';
-import { createUnifiedMessage } from '../write';
+import { addReaction, createUnifiedMessage } from '../write';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 let tokens = 0;
@@ -22,6 +22,16 @@ function slack(answers: Record<string, (call: number) => Response>): { fetch: ty
     return answer === undefined ? Response.json({ ok: true }) : answer(asked.filter((other) => other === method).length);
   };
   return { fetch: hostFetch, asked };
+}
+
+/** A body that starts and then fails, as a connection that drops mid answer. */
+function brokenBody(): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"ok":'));
+      controller.error(new Error('socket hang up'));
+    },
+  });
 }
 
 function post(stub: ReturnType<typeof slack>, fields: Record<string, unknown>) {
@@ -63,5 +73,38 @@ describe('a post that fails', () => {
     const error = await post(stub, { text: 'hi' });
     expect(stub.asked.filter((method) => method === 'chat.postMessage')).toHaveLength(1);
     expect(writeFailureUnder(error)).toEqual({ code: 'write_may_have_applied' });
+  });
+  it('says it may have been applied when the connection drops while the body of a 200 answer is read, and sends it once', async () => {
+    const stub = slack({
+      'conversations.info': () => Response.json({ ok: true, channel: { is_member: true } }),
+      'chat.postMessage': () => new Response(brokenBody(), { status: 200 }),
+    });
+    const error = await post(stub, { text: 'hi' });
+    expect(stub.asked.filter((method) => method === 'chat.postMessage')).toHaveLength(1);
+    expect(writeFailureUnder(error)).toEqual({ code: 'write_may_have_applied' });
+  });
+
+  it('says it may have been applied when a 200 answer is JSON with neither ok nor an error code', async () => {
+    const stub = slack({
+      'conversations.info': () => Response.json({ ok: true, channel: { is_member: true } }),
+      'chat.postMessage': () => Response.json({ channel: 'C1' }),
+    });
+    const error = await post(stub, { text: 'hi' });
+    expect(stub.asked.filter((method) => method === 'chat.postMessage')).toHaveLength(1);
+    expect(writeFailureUnder(error)).toEqual({ code: 'write_may_have_applied' });
+  });
+
+  it('names a reaction when it could not join the channel', async () => {
+    const stub = slack({
+      'conversations.info': () => Response.json({ ok: true, channel: { is_member: false } }),
+      'conversations.join': () => new Response('down', { status: 500 }),
+    });
+    const client = createSlackClient({ token: 'xoxb-outcome-reaction', fetch: stub.fetch, retry: { sleep: async () => {} } });
+    const error = await addReaction({ client, log: silent, anchor: { channelId: 'C1', ts: '1.1' }, fields: { emoji: 'eyes' } }).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    expect(error).toMatchObject({ message: expect.stringContaining('reaction') });
+    expect(error).toMatchObject({ message: expect.not.stringContaining('createRecord') });
   });
 });

@@ -18,7 +18,8 @@ import type { FileRef } from 'movement-engine/public/adapter';
 
 import { defineModule, type AdapterModuleDefinition, type ModuleContext } from 'module-kit/define';
 
-import { SlackAdapter, type NodeFileHandover, type SlackSources } from './adapter';
+import { SlackAdapter, type SlackSources } from './adapter';
+import type { NodeFileBytes } from './node_stream';
 import { SLACK_LOOKUP_SETTING_DECLARATIONS, createSlackClient, lookupSettingsFrom, slackCredsParser, type SlackAPIClient } from './api_client';
 import { composeSlackMessage, type SlackComposeChat } from './compose';
 import { SLACK_MANIFEST } from './manifest';
@@ -31,12 +32,7 @@ export interface SlackHosted {
   readFile?: (ref: FileRef, ctx: ModuleContext) => Promise<{ body: Uint8Array; contentType?: string }>;
 }
 
-/** What only a Node process can do with file bytes. The component has none of it, and a download says so. */
-export interface NodeFileBytes {
-  handover: NodeFileHandover;
-  /** The bytes of a file value as a Node `Buffer`, the form a Node host has always been handed. */
-  readFile: (ref: FileRef, ctx: ModuleContext) => Promise<{ body: Buffer; contentType?: string }>;
-}
+export type { NodeFileBytes };
 
 /** A file's bytes with only the context: its URL through the host's fetch,
  *  else the host's files. */
@@ -111,8 +107,6 @@ export function defineSlackModule(options: { hosted?: SlackHosted; node?: NodeFi
     kind: 'adapter',
     name: '@lf/slack',
     manifest: SLACK_MANIFEST,
-    // Every request, a file's too, goes through ctx.fetch, so the host's limiter holds a 429 on every instance.
-    hostLimits: true,
     // How a delivery's lookups are bounded; an operator sets them at connect (`--setting`).
     settings: SLACK_LOOKUP_SETTING_DECLARATIONS,
     // Adapter protocol 2.6: a channel's messages, a message's reactions,

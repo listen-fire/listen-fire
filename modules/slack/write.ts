@@ -86,12 +86,12 @@ export function reactionAnchorFromParent(
   return parentMessageIdentity(parent);
 }
 
-async function ensureChannelMembership(client: SlackClient, channelId: string): Promise<void> {
+async function ensureChannelMembership({ client, channelId, unsent }: { client: SlackClient; channelId: string; unsent: string }): Promise<void> {
   const info = await client.api.conversations.info({ channel: channelId });
   if (!info.channel?.is_member) {
     // Joining is a write, but what is being written is the message that comes after it: a join that fails leaves that unsent.
     await client.api.conversations.join({ channel: channelId }).catch((cause: unknown) => {
-      throw new WriteNotAppliedError(`SlackAdapter.createRecord: could not join channel ${channelId}, so nothing was posted: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      throw new WriteNotAppliedError(`SlackAdapter: could not join channel ${channelId}, so ${unsent}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     });
   }
 }
@@ -180,7 +180,7 @@ export async function createUnifiedMessage(input: {
     throw new Error(reservedBlockId(reserved));
   }
   const channelId = anchor.channelId;
-  await ensureChannelMembership(client, channelId);
+  await ensureChannelMembership({ client, channelId, unsent: 'nothing was posted' });
   // Resolve @[Name] mention tokens against the channel roster + mrkdwn
   // safety net — the channel is known here. Blocks are NOT touched: verbatim
   // means verbatim, and mention/mrkdwn finalisation is a Message-text concern.
@@ -244,7 +244,7 @@ export async function addReaction(input: {
         'name — e.g. "thumbsup".',
     );
   }
-  await ensureChannelMembership(client, anchor.channelId);
+  await ensureChannelMembership({ client, channelId: anchor.channelId, unsent: 'no reaction was added' });
   try {
     await client.api.reactions.add({
       channel: anchor.channelId,

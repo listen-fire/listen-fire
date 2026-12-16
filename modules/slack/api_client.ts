@@ -108,8 +108,8 @@ export class SlackApiError extends Error {
   static rateLimited(retryAfter: number, outcome?: WriteOutcome): SlackApiError {
     return new SlackApiError('slack_webapi_rate_limited_error', `A rate-limit has been reached, you may retry this request in ${retryAfter} seconds`, { retryAfter, ...(outcome !== undefined ? { writeOutcome: outcome } : {}) });
   }
-  static request(what: string, cause?: unknown): SlackApiError {
-    return new SlackApiError('slack_webapi_request_error', `A request error occurred: ${what}`, { cause });
+  static request(what: string, cause?: unknown, outcome?: WriteOutcome): SlackApiError {
+    return new SlackApiError('slack_webapi_request_error', `A request error occurred: ${what}`, { cause, ...(outcome !== undefined ? { writeOutcome: outcome } : {}) });
   }
   /** A rate limit the ordinary client will not wait out: names the method and the wait Slack asked for. */
   static rateLimitNotWaited(why: string, retryAfter: number, outcome?: WriteOutcome): SlackApiError {
@@ -485,7 +485,13 @@ export class SlackWebApi {
       const failed = (forWrite: boolean) => SlackApiError.http(status, forWrite ? outcomeOfStatus(status) : undefined, status === 401);
       throw status === 401 ? refusedToken(failed) : failed(write);
     }
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      // Slack answered 200, so a write was acted on; a body that could not be read says nothing of how.
+      throw SlackApiError.request(error instanceof Error ? error.message : String(error), error, write ? 'may_have_applied' : undefined);
+    }
     const { data, readable } = parseAnswer(text);
     if (data.ok !== true) {
       const code = data.error ?? '';
@@ -502,9 +508,9 @@ function outcomeOfStatus(status: number): WriteOutcome {
   return status >= 400 && status < 500 && status !== 408 ? 'not_applied' : 'may_have_applied';
 }
 
-/** What an `ok: false` answer says of a write. An answer that is not JSON, or an error code Slack documents as possibly after some of the work, may have been applied; any other code is Slack refusing. */
+/** What an `ok: false` answer says of a write. An answer that is not JSON, one with no error code at all, or an error code Slack documents as possibly after some of the work, may have been applied; any other code is Slack refusing. */
 function outcomeOfRefusal({ code, readable }: { code: string; readable: boolean }): WriteOutcome {
-  return !readable || MAY_HAVE_APPLIED_CODES.has(code) ? 'may_have_applied' : 'not_applied';
+  return !readable || code === '' || MAY_HAVE_APPLIED_CODES.has(code) ? 'may_have_applied' : 'not_applied';
 }
 
 /** Slack's answer: JSON, or text that is not JSON and is then the error. */

@@ -25,7 +25,6 @@
 // `writeResource` stays undefined because Slack's outbound API doesn't model
 // "attach facts + per-property evidence to an existing message".
 
-import type { Readable } from 'node:stream';
 
 import type {
   Adapter,
@@ -108,13 +107,9 @@ import {
   type SlackUserRecord,
 } from './read_graph';
 import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
+import type { NodeFileHandover } from './node_stream';
 import { SLACK_ADAPTER_TYPE } from './types';
 import { relatedWithFields, uniformWalk, type HeldValue } from 'module-kit/adapter/hop';
-
-/** What only a Node process can do with a download: hand the engine a Node stream. The component has none of it. */
-export interface NodeFileHandover {
-  stream(body: ReadableStream<Uint8Array>): Readable;
-}
 
 /**
  * What the adapter reaches Slack and the host through. The host decides
