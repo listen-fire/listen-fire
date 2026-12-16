@@ -1956,9 +1956,10 @@ async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -
         },
         Some(Owner::Adapter { .. }) => match host.adapters.redeem(file).await {
             Ok((bytes, _)) => Ok(bytes),
-            // Too long, or not answered in time: reading on as if the file were empty would hide it.
+            // A file with an owner whose bytes cannot be had is a broken file, not an empty one: reading on with
+            // no text would hide it. (A file in the project's own store, above, still reads as unreadable.)
             Err(failure) if failure.is_vendor_file_refused() => return Err(failure.message().to_string()),
-            Err(failure) => Err(failure.message().to_string()),
+            Err(failure) => return Err(format!("the file \"{}\" could not be read: {}", name.unwrap_or("a stored file"), failure.message())),
         },
         None => Err("a file with no owner has no bytes".into()),
     };
@@ -2390,5 +2391,40 @@ mod tests {
             assert_eq!(WriteOutcome::of_failed("createRecord", &failed), Some(WriteOutcome::NotApplied));
             assert!(!sent.get(), "the write was not sent");
         });
+    }
+
+    /// A file whose owner is a module no instance of which is in the segment has no bytes to have: the read fails, naming the file.
+    #[test]
+    fn a_read_of_a_file_whose_owner_is_not_in_the_segment_fails_naming_the_file() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let failed = tokio::task::LocalSet::new().block_on(&runtime, async {
+            let session = project.session().await;
+            let (set, secrets) = (session.file_set(), session.secrets());
+            let externals = session.externals_in(&set, &secrets);
+            let host = SegmentHost::new(SegmentHostParts {
+                segment_id: "seg-1".into(),
+                run_id: "run-7".into(),
+                fence: None,
+                store: &*session.store,
+                adapters: SegmentAdapters::new("seg-1", &externals, crate::credential_calls::CallOrigin::Arrival),
+                documents: &session.documents,
+                resumed_leaf: None,
+                resumed_state: None,
+                settling_race: None,
+                keeps_trace: true,
+                fires: None,
+            });
+            let file = obj! {
+                "__brand" => Js::str("FileRef"),
+                "name" => Js::str("a.txt"),
+                "contentType" => Js::str("text/plain"),
+                "source" => Js::Obj(obj! { "adapterType" => Js::str("crm"), "handle" => Js::str("h1") }),
+            };
+            file_text(&host, &file, None).await
+        });
+        let said = failed.expect_err("the file's owner is not here, so the read must fail, not give no text");
+        assert!(said.starts_with("the file \"a.txt\" could not be read: ") && said.contains("no one instance of 'crm'"), "{said}");
     }
 }

@@ -316,7 +316,9 @@ test('a stored answer naming a file another call stored, or one nothing stored, 
     const ran = runs(project, 'guess', `${before}${walk(handle!, `${READ_OWNED}\n${SEND_OWNED}`)}`);
     assert.notEqual(ran.code, 0, `${label}: ${ran.out}`);
     assert.ok(ran.out.includes(refusedAnswer('filekeeper')), `${label}: ${ran.out}`);
-    assert.deepEqual(logged(ran.out, 'show'), ['unread'], `${label}: ${ran.out}`);
+    // The read itself fails, naming the file, where it was given no text and the run went on to the send.
+    assert.match(ran.out, /the file "[^"]+" could not be read: /, `${label}: ${ran.out}`);
+    assert.deepEqual(logged(ran.out, 'show'), [], `${label}: ${ran.out}`);
   }
 });
 

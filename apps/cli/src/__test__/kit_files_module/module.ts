@@ -5,7 +5,7 @@
 // - `read`: reads the file the write carries, and says its length and checksum;
 // - `early:<n>`: starts n reads of the written file and stops each after its first chunk;
 // - `collect:<limit>`: collects the written file under that limit.
-// `resolveFileRef` answers a stream (`VENDOR_BYTES` letters) and says which handle it was asked for.
+// `resolveFileRef` answers a stream (`VENDOR_BYTES` letters) and says which handle it was asked for; `gone` throws, `short-` ends before its stated size, `huge-` states a size over the store's limit.
 
 import type { FileRef } from 'engine-contracts';
 import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, makeStablePosition, type GetRelatedInput, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
@@ -84,7 +84,7 @@ export const kitFilesModule = defineFilesModule({
     async getRelated(input: GetRelatedInput) {
       if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return [];
       const base = String((await ctx.credential.fields()).token ?? '');
-      return ['h-1', 'h-1', 'h-1', 'once-1', 'once-2', 'gone', 'link-a', 'link-a', 'link-big', 'link-endless', 'link-stall', 'link-drip', 'link-missing', 'link-drop', 'link-garbled'].map((handle, at) => ({
+      return ['h-1', 'h-1', 'h-1', 'once-1', 'once-2', 'gone', 'link-a', 'link-a', 'link-big', 'link-endless', 'link-stall', 'link-drip', 'link-missing', 'link-drop', 'link-garbled', 'short-1', 'huge-1'].map((handle, at) => ({
         position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: `r${at}`, data: { Text: handle, Attachment: ownedFile(handle, base) } }),
       }));
     },
@@ -148,6 +148,9 @@ export const kitFilesModule = defineFilesModule({
     async resolveFileRef({ ref }) {
       const asked = String(ref.source !== undefined && 'handle' in ref.source ? ref.source.handle : '');
       ctx.log.info(`kitfiles resolveFileRef=${asked}`);
+      // `short-` states 5000 bytes and ends after 1000; `huge-` states more than the store holds of one file.
+      if (asked.startsWith('short-')) return { source: letters(1000, 1000), contentType: 'text/plain', size: 5000 };
+      if (asked.startsWith('huge-')) return { source: letters(1000, 1000), contentType: 'text/plain', size: 200_000_000 };
       if (asked === 'gone') throw new Error(`the vendor answered 404 Not Found for ${asked}`);
       if (asked.startsWith('once-')) {
         if (servedOnce.has(asked)) throw new Error(`the vendor answered 410 Gone for ${asked}`);

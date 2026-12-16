@@ -456,3 +456,18 @@ for (const [handle, said] of [
     }
   });
 }
+
+// A file with an owner whose bytes the host cannot get fails the run naming the file, whatever stopped it.
+for (const [handle, said] of [
+  ['gone', /the file "gone\.txt" could not be read: .*the vendor answered 404 Not Found for gone/],
+  ['short-1', /the file "short-1\.txt" could not be read: /],
+  ['huge-1', /the file "huge-1\.txt" could not be read: .*is over the limit of 104857600 bytes/],
+] as const) {
+  test(`an ordinary read of ${handle} fails the run naming the file, where it read as no text`, async () => {
+    const project = await setUp();
+    const ran = await firesAsync(project, 'broken', PLAIN_READ(handle));
+    assert.notEqual(ran.code, 0, ran.out);
+    assert.match(ran.out, said);
+    assert.deepEqual(logged(ran.out, 'show'), []);
+  });
+}
