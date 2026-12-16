@@ -1218,9 +1218,10 @@ fn owned_resources(instance: &Instance, adapter_type: &str, related: Js) -> Js {
     )
 }
 
-/// A file a write sends with no link (one that names an owner), which a module that reads stored files is handed as a stored file.
+/// A file a write sends that names an owner, which a module that reads stored files is handed as a stored file whether or not it
+/// also carries a link: only a file with no owner (made from a web address) goes as its link.
 fn is_stored_for_a_write(file: &Obj) -> bool {
-    !matches!(file.get("url"), Some(Js::Str(_))) && file.get("source").is_some()
+    file.get("source").is_some()
 }
 
 /// A stored file as the wire carries it: the descriptor's metadata and the store as its owner, with no link.
@@ -1409,6 +1410,25 @@ mod tests {
         file.set_len(crate::documents::MAX_FILE_BYTES).unwrap();
         assert_eq!(stored_size(&documents, "local", &uri).unwrap(), crate::documents::MAX_FILE_BYTES, "a file of exactly the limit passes");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn file_made(url: Option<&str>, source: Option<&str>) -> Obj {
+        let mut file = obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("a.pdf") };
+        if let Some(url) = url {
+            file.insert("url".into(), Js::str(url));
+        }
+        if let Some(handle) = source {
+            file.insert("source".into(), Js::Obj(obj! { "ownerAdapterType" => Js::str("mailgun"), "handle" => Js::str(handle) }));
+        }
+        file
+    }
+
+    #[test]
+    fn a_file_with_an_owner_is_stored_for_a_write_whether_or_not_it_carries_a_link() {
+        assert!(is_stored_for_a_write(&file_made(None, Some("h"))), "an owner only");
+        assert!(is_stored_for_a_write(&file_made(Some("https://host.example/a"), Some("h"))), "an owner and a link");
+        assert!(!is_stored_for_a_write(&file_made(Some("https://host.example/a"), None)), "a link only goes as its link");
+        assert!(!is_stored_for_a_write(&file_made(None, None)), "neither goes as its metadata");
     }
 
     #[test]
