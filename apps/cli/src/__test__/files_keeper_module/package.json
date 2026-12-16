@@ -1,0 +1,16 @@
+{
+  "name": "@lf/files-keeper",
+  "version": "0.0.0",
+  "private": true,
+  "lf": {
+    "name": "@lf/files-keeper",
+    "component": "fileskeeper.wasm",
+    "reaches": [],
+    "capabilities": ["files"],
+    "kit": {
+      "fake": ["node", "fake.cjs"],
+      "credential": { "answers": ["test-token"] },
+      "writes": "kit-writes"
+    }
+  }
+}
