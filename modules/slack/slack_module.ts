@@ -111,6 +111,8 @@ export function defineSlackModule(options: { hosted?: SlackHosted; node?: NodeFi
     kind: 'adapter',
     name: '@lf/slack',
     manifest: SLACK_MANIFEST,
+    // Every request, a file's too, goes through ctx.fetch, so the host's limiter holds a 429 on every instance.
+    hostLimits: true,
     // How a delivery's lookups are bounded; an operator sets them at connect (`--setting`).
     settings: SLACK_LOOKUP_SETTING_DECLARATIONS,
     // Adapter protocol 2.6: a channel's messages, a message's reactions,
