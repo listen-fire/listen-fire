@@ -14,7 +14,7 @@ import { after, test } from 'node:test';
 import { stringify } from 'yaml';
 import { z } from 'zod';
 
-import { lfCommand, project, served } from './example';
+import { externalPort, lfCommand, project, served, type Served } from './example';
 import { lf, ok } from './interactive';
 import { roleModulesProject, type RoleModule, type RoleModuleProject } from './role_module';
 
@@ -112,7 +112,9 @@ function deliver(port: number, id: string, limitMs: number): Promise<string> {
 
 test('a judge that never returns holds no webhook, and the run waiting on it keeps its lease after its sender gives up', async () => {
   const at = await judgedProject();
-  const serving = await served(at.dir, [], at.env);
+  // Its runs wait on the judge for ten minutes, so the stop waits for them one second, not 25.
+  const serving = await served(at.dir, [], { ...at.env, LF_SERVE_STOP_WAIT_MS: '1000' });
+  let stopped = false;
   try {
     const sent = Date.now();
     assert.equal(await deliver(serving.port, 'c-100', 3_000), 'gave up (TimeoutError)', 'the first run waits on the judge');
@@ -139,11 +141,30 @@ test('a judge that never returns holds no webhook, and the run waiting on it kee
     console.log(`the first run 70 s after its webhook: ${JSON.stringify(later)}`);
     assert.equal(later?.status, 'running', later?.outcome ?? '');
     assert.ok(later.lease_until !== null && Date.parse(later.lease_until) > Date.now(), `its lease ends ${later.lease_until}`);
+
+    await stoppedWithItsExternal(serving, at.dir);
+    stopped = true;
   } finally {
-    // A stop waits at most 25 s for the runs in flight, and these wait on the judge for ten minutes.
-    await Promise.race([serving.stop(), pause(15_000).then(() => serving.kill())]);
+    if (!stopped) await serving.kill();
   }
 });
+
+/** Stops `serve` with SIGTERM, which must exit by itself within 15 s, and then the example's external it
+ *  started answers no more. (A SIGKILL leaves listen-fire no turn to stop it, and the orphan holds the
+ *  test's pipes open, so the file never ends.) */
+async function stoppedWithItsExternal(serving: Served, dir: string): Promise<number> {
+  const port = externalPort(dir);
+  const asked = Date.now();
+  const exited = await Promise.race([serving.stop().then(() => true), pause(15_000).then(() => false)]);
+  const stoppedAfter = Date.now() - asked;
+  assert.ok(exited, `serve had not exited 15 s after SIGTERM:\n${serving.lines.join('\n')}`);
+  const answered = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2_000) }).then(
+    () => 'answered',
+    (error: unknown) => `no answer (${String(error instanceof Error ? (error.cause ?? error) : error)})`,
+  );
+  assert.match(answered, /ECONNREFUSED/, `the external on port ${port} after serve exited: ${answered}`);
+  return stoppedAfter;
+}
 
 /** A signed company event at the example's `/hooks` door, its company named `name`: the status it was answered. */
 function deliverCompany(port: number, id: string, name: string): Promise<number> {
@@ -255,9 +276,7 @@ test('a stop waits for the webhook runs in flight, and each of their writes is m
   try {
     const senders = ['c-1', 'c-2', 'c-3'].map((id) => deliverCompany(serving.port, id, `slow:3000:${id}`));
     assert.equal((await runningRuns(dir, 3)).length, 3, 'the three runs started');
-    const asked = Date.now();
-    await serving.stop();
-    const stoppedAfter = Date.now() - asked;
+    const stoppedAfter = await stoppedWithItsExternal(serving, dir);
     console.log(`serve exited ${stoppedAfter} ms after SIGTERM`);
     assert.deepEqual(await Promise.all(senders), [202, 202, 202]);
     assert.equal(serving.lines.filter((line) => line.includes('keeper slow write=')).length, 3, serving.lines.join('\n'));
@@ -279,9 +298,7 @@ test('a stop exits at its wait with one line for each webhook run still in fligh
     const sender = deliverCompany(serving.port, 'c-1', 'slow:20000').then(String, (error: unknown) => `no answer (${String(error)})`);
     const [run] = await runningRuns(dir, 1);
     assert.ok(run !== undefined, 'the run started');
-    const asked = Date.now();
-    await Promise.race([serving.stop(), pause(15_000).then(() => serving.kill())]);
-    const stoppedAfter = Date.now() - asked;
+    const stoppedAfter = await stoppedWithItsExternal(serving, dir);
     console.log(`serve exited ${stoppedAfter} ms after SIGTERM; the sender: ${await sender}`);
     assert.ok(stoppedAfter >= 1_000 && stoppedAfter < 6_000, `exited ${stoppedAfter} ms after the stop`);
     assert.deepEqual(
