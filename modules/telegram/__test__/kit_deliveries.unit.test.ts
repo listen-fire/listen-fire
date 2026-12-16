@@ -39,10 +39,10 @@ describe('the deliveries the module test kit starts its write programs from', ()
       expect(deliveries.webhookSecret).toMatch(/^[A-Za-z0-9_-]{1,256}$/);
     });
 
-    it(`${program}: the body is one update with one text message, and its text is its own`, () => {
-      const update = z.object({ update_id: z.number(), message: z.object({ message_id: z.number(), chat: z.object({ id: z.number() }), text: z.string() }) }).parse(JSON.parse(readFileSync(join(root, delivery.body), 'utf8')));
+    it(`${program}: the body is one update with one message, and its text (or the caption of its file) is its own`, () => {
+      const update = z.object({ update_id: z.number(), message: z.object({ message_id: z.number(), chat: z.object({ id: z.number() }), text: z.string().optional(), caption: z.string().optional() }) }).parse(JSON.parse(readFileSync(join(root, delivery.body), 'utf8')));
       const listen = readFileSync(join(root, packageJson.lf.kit.writes, `${program}.mvt`), 'utf8');
-      expect(listen).toContain(`m.Text == "${update.message.text}"`);
+      expect(listen).toContain(`m.Text == "${update.message.text ?? update.message.caption}"`);
     });
   }
 

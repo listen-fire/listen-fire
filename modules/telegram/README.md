@@ -1,0 +1,21 @@
+# @lf/telegram
+
+Telegram as a module: the messages a bot receives, the replies and direct messages it sends, and the files that come on
+a message. `listen-fire connect @lf/telegram` takes the bot's token from @BotFather.
+
+## Files
+
+The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a
+file's bytes as a stream.
+
+- **Read a file.** A message's `Attachments` hold the documents, photos, voice notes and audio files it carries. A program
+  reads one's text with `File.read(attachment.File)`, or passes the file on to another system. Telegram's answer is
+  stored by listen-fire as it arrives, in pieces, and the module never holds the whole file. Telegram lets a bot
+  download a file of up to 20 MB.
+- **The size.** The module gives listen-fire the size Telegram states for the file. A download that ends at another
+  length fails to store, and listen-fire says the file's name and both lengths.
+- **The bot token.** Telegram's file address holds the bot token, so no error, log line or answer the module makes says
+  the address. A failed download says which file and the status.
+- **Sending a file.** A Telegram send carries no file, so nothing here sends one. Put a link in the `Text`.
+- **Served by Node.** A Telegram module served as a Node process cannot read a file's bytes in this release; built as a
+  component it can.

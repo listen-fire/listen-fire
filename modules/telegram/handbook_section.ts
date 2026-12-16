@@ -24,7 +24,7 @@ A Telegram message is written along an edge: \`-[:Messages]->\` off the connecti
 write tg-[:Messages]-> { \`Chat Id\`: "42", Text: "The nightly run finished clean." }
 \`\`\`
 
-\`Text\` is the message, and it is required — a send carries no file, so anything you would have attached goes in the words or in a link inside them. (Media coming the other way is ordinary: read it off \`msg-[:Attachments]->.File\`.)
+\`Text\` is the message, and it is required — a send carries no file, so anything you would have attached goes in the words or in a link inside them. (Media coming the other way is ordinary: read it off \`msg-[:Attachments]->.File\`, with \`File.read\` for its text or by passing the file on. Telegram lets a bot download a file of up to 20 MB.)
 
 The write above sends into chat 42. A private chat's id is the person's Telegram user id, and Telegram delivers to it only once that person has started the bot, so the first message to a person has to come from them. A message that arrived shows the id in its \`Chat Id\`.
 
