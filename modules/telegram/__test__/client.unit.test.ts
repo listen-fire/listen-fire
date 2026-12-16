@@ -147,6 +147,26 @@ describe.each(writes)('$method, a write', ({ method, call }) => {
   });
 });
 
+/** A 200 whose body starts and then fails, as a connection that drops while the answer is read. */
+const droppedMidBody = (): Response =>
+  new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"ok":'));
+        controller.error(new Error('socket hang up'));
+      },
+    }),
+  );
+
+describe.each(writes)('$method, a write whose 200 answer drops while its body is read', ({ call }) => {
+  it('may have been applied, and is sent once', async () => {
+    const { fetchImpl, urls } = scripted([droppedMidBody]);
+    const outcome = asError(await call(clientOver(fetchImpl)).catch((error: unknown) => error));
+    expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(urls).toHaveLength(1);
+  });
+});
+
 describe('a write answered with success and no usable result', () => {
   it('may have been applied', async () => {
     const { fetchImpl } = scripted([() => new Response(JSON.stringify({ ok: true }))]);
@@ -291,6 +311,41 @@ describe('the token', () => {
     await pending;
     expect(lines.length).toBeGreaterThan(0);
     for (const line of lines) expect(line).not.toContain(TOKEN);
+  });
+
+  it('keeps an abort an abort, with no token in it', async () => {
+    const aborting = async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      throw Object.assign(new Error(`request to ${String(input)} aborted`), { name: 'AbortError' });
+    };
+    const outcome = asError(await clientOver(aborting).sendMessage({ chat_id: '42', text: 'hi' }).catch((error: unknown) => error));
+    expect(outcome.name).toBe('AbortError');
+    expectNoToken(outcome);
+  });
+
+  it('is kept out of the vendor\'s own description of a refusal', async () => {
+    const { fetchImpl } = scripted([failed(400, `Bad Request: cannot reach ${BASE}/bot${TOKEN}/sendMessage`)]);
+    const outcome = asError(await clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' }).catch((error: unknown) => error));
+    expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+    expect(outcome.message).toContain('<bot-token>');
+    expectNoToken(outcome);
+  });
+
+  it('is kept out of an error a file download throws that quotes the URL', async () => {
+    const quoting = async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      throw new Error(`connect to ${String(input)} refused`);
+    };
+    const outcome = asError(await clientOver(quoting).downloadFile('documents/F.bin').catch((error: unknown) => error));
+    expect(outcome.message).toContain('<bot-token>');
+    expectNoToken(outcome);
+  });
+
+  it('is kept out of an error that quotes it URL encoded', async () => {
+    const quoting = async (): Promise<Response> => {
+      throw new Error(`connect to ${BASE}/bot${encodeURIComponent(TOKEN)}/sendMessage refused`);
+    };
+    const outcome = asError(await clientOver(quoting).sendMessage({ chat_id: '42', text: 'hi' }).catch((error: unknown) => error));
+    expect(outcome.message).toContain('<bot-token>');
+    expectNoToken(outcome);
   });
 
   it('is still in the URL the request goes to', async () => {

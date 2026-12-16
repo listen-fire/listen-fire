@@ -3,7 +3,7 @@
 
 import type { ModuleContext } from 'module-kit/define';
 
-import { TelegramAdapter as ComponentSafeAdapter, type TelegramSources } from './adapter';
+import { TelegramAdapter as BaseTelegramAdapter, type TelegramSources } from './adapter';
 import { nodeFileBytes } from './node_stream';
 import { defineTelegramModule, telegramSourcesWith } from './telegram_module';
 
@@ -13,7 +13,7 @@ import { defineTelegramModule, telegramSourcesWith } from './telegram_module';
 // entry (`component.ts`) builds the other.
 
 /** The adapter; a download is handed to the engine as a Node stream unless the caller passes its own handover. */
-export class TelegramAdapter extends ComponentSafeAdapter {
+export class TelegramAdapter extends BaseTelegramAdapter {
   constructor(sources: TelegramSources) {
     super({ ...sources, nodeHandover: sources.nodeHandover ?? nodeFileBytes.handover });
   }

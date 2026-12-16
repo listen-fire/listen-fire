@@ -144,6 +144,8 @@ function tokenRemoved(error: unknown, botToken: string): unknown {
   if (error instanceof WriteNotAppliedError) return new WriteNotAppliedError(message, { ...kept, ...(error.status === undefined ? {} : { status: error.status }) });
   if (error instanceof RetriesExhaustedError) return new RetriesExhaustedError(message, { ...error.details, cause });
   const replaced = new Error(message, kept);
+  // The kit tells an abort from a failure by the error's name. Any other class the host's fetch throws has been wrapped by the kit's retry before it gets here.
+  replaced.name = error.name;
   const code: unknown = Reflect.get(error, 'code');
   return typeof code === 'string' ? Object.assign(replaced, { code }) : replaced;
 }
@@ -233,7 +235,7 @@ export class TelegramClient {
       const failure = envelope.success ? envelope.data : undefined;
       const text =
         `Telegram ${method} failed (status ${res.status}, code ` +
-        `${failure?.error_code ?? 'n/a'}): ${failure?.description ?? 'unknown error'}`;
+        `${failure?.error_code ?? 'n/a'}): ${withoutToken(failure?.description ?? 'unknown error', this.botToken)}`;
       if (!write) throw new Error(text);
       // Telegram refuses with a 4xx before it acts; a success status that carries no `ok` is not an answer to rely on.
       if (res.ok) throw new WriteMayHaveAppliedError(text);
