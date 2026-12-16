@@ -49,7 +49,7 @@ write company-[:Files]-> { File: source.File }
 
 - **A name that is taken.** Attio keeps one file name per record. When the name is taken the module lists the record's
   files and sends the whole file again under the lowest free `name (1).ext`.
-- **A file with no length** is refused before anything is written.
+- **A file with no length** is refused before anything is written. A file a program made from a web address has no length, so it cannot be attached: pass a file that came from a module or was stored.
 - **A download that is cut short** fails the step, and no file is stored. The text names the file and says how many
   bytes arrived of how many the link declared.
 - **A file is at most 100 MiB**, which is listen-fire's limit for one file.

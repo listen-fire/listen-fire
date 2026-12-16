@@ -3015,7 +3015,7 @@ export class AttioAdapter extends BaseAdapter {
     // remaining fields, then upload each file against the new record id.
     const { recordFields, fileRefs } = partitionFileFields(input.fields);
     // Before anything is sent: a file that cannot be declared would fail after the record was written.
-    for (const ref of fileRefs) fileUploadOf(ref, this.host);
+    for (const ref of fileRefs) fileUploadOf({ ref, host: this.host, operation: 'createRecord' });
     // Record→record relationships (e.g. Person → Company): wire every edge
     // the record was authored under — one for an ordinary linked write, N
     // for a tuple-path multi-parent create. References living on the CHILD
@@ -3044,6 +3044,7 @@ export class AttioAdapter extends BaseAdapter {
         objectSlug: objectId,
         recordId: record.id.record_id,
         fileRefs,
+        operation: 'createRecord',
       });
     });
     const data = flattenAttioRecordValues(record.values as Record<string, unknown>);
@@ -3069,13 +3070,14 @@ export class AttioAdapter extends BaseAdapter {
     objectSlug: string;
     recordId: string;
     fileRefs: FileRef[];
+    operation: FileWriteOperation;
     /** Told after each upload Attio took. */
     uploaded?: () => void;
   }): Promise<void> {
     if (input.fileRefs.length === 0) return;
     const client = await this.getApiClient();
     for (const ref of input.fileRefs) {
-      const upload = fileUploadOf(ref, this.host);
+      const upload = fileUploadOf({ ref, host: this.host, operation: input.operation });
       await client.uploadFile({
         ...upload,
         objectSlug: input.objectSlug,
@@ -3169,7 +3171,7 @@ export class AttioAdapter extends BaseAdapter {
           `(an attachment's \`File\` read, or FILE(...)) — got ${typeof value}.`,
       );
     }
-    const upload = fileUploadOf(value, this.host);
+    const upload = fileUploadOf({ ref: value, host: this.host, operation: 'createRecord' });
     const client = await this.getApiClient();
     const uploaded = await client.uploadFile({
       ...upload,
@@ -3455,7 +3457,7 @@ export class AttioAdapter extends BaseAdapter {
     // matter; we patch the scalar fields first, then attach the files.
     const { recordFields, fileRefs } = partitionFileFields(input.fields);
     // Before anything is sent: a file that cannot be declared would fail after the record was written.
-    for (const ref of fileRefs) fileUploadOf(ref, this.host);
+    for (const ref of fileRefs) fileUploadOf({ ref, host: this.host, operation: 'updateRecord' });
     // Wire the parent relationship the same way createRecord does — a matched
     // (vs newly-created) child still needs its edge(s) to the parent(s) set.
     // A linked write carries one parent, a tuple write N; both ride
@@ -3522,6 +3524,7 @@ export class AttioAdapter extends BaseAdapter {
         objectSlug: objectId,
         recordId: input.externalId,
         fileRefs,
+        operation: 'updateRecord',
         uploaded: wrote,
       });
     };
@@ -4607,16 +4610,22 @@ function partitionFileFields(fields: Record<string, unknown>): {
  * before anything is sent. A file the host could not read fails the write, as
  * an unreadable file should, rather than being dropped.
  */
-function fileUploadOf(ref: FileRef, host: Pick<AttioHost, 'files'>): { file: AttioUploadFile; fileName: string } {
+function fileUploadOf({ ref, host, operation }: { ref: FileRef; host: Pick<AttioHost, 'files'>; operation: FileWriteOperation }): { file: AttioUploadFile; fileName: string } {
   const { size } = ref;
   if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
-    throw new WriteNotAppliedError(`AttioAdapter.createRecord: file value "${ref.name ?? 'unnamed'}" carries no length, and Attio takes a file in one request that declares its length.`);
+    throw new WriteNotAppliedError(
+      `AttioAdapter.${operation}: file value "${ref.name ?? 'unnamed'}" carries no length, and Attio takes a file in one request that declares its length. ` +
+        `A file made from a web address has no length and cannot be attached: pass a file that came from a module or was stored instead.`,
+    );
   }
   return {
     file: { source: () => host.files.read(ref), length: size, contentType: ref.contentType ?? 'application/octet-stream' },
     fileName: ref.name ?? 'attachment',
   };
 }
+
+/** Which write a file value came with, for the text a refusal carries. */
+type FileWriteOperation = 'createRecord' | 'updateRecord';
 
 /** What the adapter is built over: the client for the install's credential,
  *  and the host's tenant, files and fetch. */

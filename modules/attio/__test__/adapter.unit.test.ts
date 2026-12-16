@@ -1275,8 +1275,24 @@ describe('AttioAdapter file-on-write', () => {
       .createRecord({ recordType: 'Companies', fields: { logo: fileValue({ __brand: 'FileRef', name: 'x.png' }) }, mutationContext: writeMutationContext })
       .catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(WriteNotAppliedError);
-    expect(error).toHaveProperty('message', expect.stringContaining('file value "x.png" carries no length'));
+    expect(error).toHaveProperty('message', expect.stringContaining('AttioAdapter.createRecord: file value "x.png" carries no length'));
+    expect(error).toHaveProperty('message', expect.stringContaining('A file made from a web address'));
+    expect(error).toHaveProperty('message', expect.stringContaining('came from a module or was stored'));
     expect(createCalls).toHaveLength(0);
+    expect(uploadCalls).toHaveLength(0);
+  });
+
+  it('updateRecord: a file with no length is refused before the record is patched, naming updateRecord', async () => {
+    const uploadCalls: UploadCall[] = [];
+    const updateCalls: RecordWriteCall[] = [];
+    const adapter = makeAdapter({ teamId: 'team-fow-9', uploadCalls, updateCalls });
+    const error = await adapter
+      .updateRecord({ recordType: 'Companies', externalId: 'rec-existing', fields: { stage: 'Won', logo: fileValue({ __brand: 'FileRef', name: 'x.png' }) }, mutationContext: writeMutationContext })
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(WriteNotAppliedError);
+    expect(error).toHaveProperty('message', expect.stringContaining('AttioAdapter.updateRecord: file value "x.png" carries no length'));
+    expect(error).toHaveProperty('message', expect.stringContaining('A file made from a web address'));
+    expect(updateCalls).toHaveLength(0);
     expect(uploadCalls).toHaveLength(0);
   });
 
