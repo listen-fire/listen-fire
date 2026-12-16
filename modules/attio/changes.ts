@@ -12,12 +12,12 @@
 // stamped it with). A redelivery names the same change and runs nothing; the
 // next change to the same attribute is another one.
 
-import { createHash } from 'node:crypto';
-
 import { z } from 'zod';
 
 import type { Arrival, AwaitLanding } from 'engine-contracts';
 import type { SchemaEntryPoint, SchemaFieldDescriptor, SchemaTypeDescriptor, SchemaReferenceDescriptor } from 'movement-engine/public/catalog';
+
+import { sha256, toHex, utf8 } from 'module-kit/hashing';
 
 import { extractAttioValue, type AttioAttribute } from './attributes';
 
@@ -260,5 +260,5 @@ function latestActiveFrom(values: unknown): string | undefined {
 
 /** 16 hex digits of the sha256 of a value's JSON. */
 function digest(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+  return toHex(sha256(utf8(JSON.stringify(value)))).slice(0, 16);
 }
