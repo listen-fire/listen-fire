@@ -12,9 +12,8 @@
 // number a message arrived on, which media handles are its own, a fetch for
 // their bytes, and the bytes of a file a write hands it.
 
-import { Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
 
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type {
   Adapter,
   EdgesFromResult,
@@ -33,16 +32,17 @@ import type {
   SourcePosition,
 } from 'movement-engine/public/catalog';
 import type { Arrival } from 'engine-contracts';
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import type { WhatsappCloudClient } from './client';
 
-import { fileHandle, isFileValue, ownedFileSource, singleParentLink } from 'movement-engine/public/adapter';
+import { fileHandle, isFileValue, ownedFileSource, singleParentLink } from 'engine-contracts/adapter';
 import { describeError } from 'movement-engine/public/errors';
 import { naturalName } from 'module-kit/adapter/name_resolution';
-import { FileOutsideTeamError } from 'movement-engine/public/files';
 import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { BaseAdapter } from 'module-kit/adapter/base';
+import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
 import { readProfileName, readString, whatsappInboundArrivals } from './inbound';
 import { WHATSAPP_MANIFEST } from './manifest';
 import { normalizeWhatsappPhone, whatsappE164 } from './phone';
@@ -67,6 +67,12 @@ import {
 /** What a write sends through: the Meta Cloud API, from one number. */
 export type WhatsappSender = Pick<WhatsappCloudClient, 'sendTypingOn' | 'sendReaction' | 'sendTextMessage' | 'sendInteractive' | 'sendMediaMessage'>;
 
+/** What only a Node host can do to hand a download to the engine: turn its web stream into the Node stream the engine redeems a file through, and refuse a handle by the engine's own named error (which loads engine code that needs Node). A component has neither. */
+export interface NodeFileHandover {
+  stream(body: ReadableStream<Uint8Array>): Readable;
+  refuseHandle(named: string): Error;
+}
+
 export interface WhatsappSources {
   /** The sender for the number a message arrived on (Meta's
    *  `phone_number_id`); the primary number's when absent or unknown. */
@@ -82,6 +88,7 @@ export interface WhatsappSources {
    *  token. Absent where media ids are never handles (the platform's Meta
    *  door exposes each download at a URL instead). */
   metaMedia?(mediaId: string): Promise<Response>;
+  nodeHandover?: NodeFileHandover;
   log: ModuleLog;
 }
 
@@ -550,35 +557,38 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
         `${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: FileRef has no source handle to resolve.`,
       );
     }
+    // Waits for file bodies: a component has no Node stream to hand the engine.
+    const node = this.sources.nodeHandover;
+    if (node === undefined) throw new Error(`${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
     const mediaId = metaMediaId(handle);
     if (mediaId !== null) {
-      if (this.sources.metaMedia === undefined) throw new FileOutsideTeamError('handle', WHATSAPP_ADAPTER_TYPE);
-      return this.streamed(handle, await this.sources.metaMedia(mediaId));
+      if (this.sources.metaMedia === undefined) throw node.refuseHandle(WHATSAPP_ADAPTER_TYPE);
+      return this.streamed(handle, await this.sources.metaMedia(mediaId), node);
     }
     // Only a handle this adapter issued is fetched: refused by name otherwise.
     const issued = await this.sources.issued(handle);
-    if (issued !== true) throw new FileOutsideTeamError('handle', issued);
-    return this.fetchMedia(handle);
+    if (issued !== true) throw node.refuseHandle(issued);
+    return this.fetchMedia(handle, node);
   }
 
-  private async fetchMedia(url: string): Promise<ResolveFileRefResult> {
+  private async fetchMedia(url: string, node: NodeFileHandover): Promise<ResolveFileRefResult> {
     let res: Response;
     try {
       res = await this.sources.fetch(url);
     } catch (err) {
       throw new Error(`${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: fetch of "${url}" failed — ${describeError(err)}`);
     }
-    return this.streamed(url, res);
+    return this.streamed(url, res, node);
   }
 
-  private streamed(url: string, res: Response): ResolveFileRefResult {
+  private streamed(url: string, res: Response, node: NodeFileHandover): ResolveFileRefResult {
     if (!res.ok || !res.body) {
       throw new Error(`${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: fetch of "${url}" failed (status ${res.status}).`);
     }
     const lengthHeader = res.headers.get('content-length');
     const size = lengthHeader ? Number(lengthHeader) : undefined;
     return {
-      stream: Readable.fromWeb(res.body as unknown as WebReadableStream),
+      stream: node.stream(res.body),
       contentType: res.headers.get('content-type') ?? undefined,
       size: size != null && Number.isFinite(size) ? size : undefined,
     };
@@ -664,7 +674,7 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
   private async typingAction(parent: ParentLink): Promise<WriteResult> {
     const shown = await (await this.apiFor(parent)).sendTypingOn(parent.externalId);
     if (!shown) {
-      throw new Error(`WhatsApp did not accept the typing indicator for ${parent.externalId}.`);
+      throw new WriteNotAppliedError(`WhatsApp did not accept the typing indicator for ${parent.externalId}.`);
     }
     return {
       adapterType: WHATSAPP_ADAPTER_TYPE,
@@ -684,7 +694,7 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
     const to = this.deriveTo(parent);
     const accepted = await (await this.apiFor(parent)).sendReaction(to, parent.externalId, emoji);
     if (!accepted) {
-      throw new Error(
+      throw new WriteNotAppliedError(
         `WhatsApp did not accept the reaction to ${parent.externalId} — the message may be ` +
           'too old to react to, or the number may not have messaged the team number recently.',
       );
@@ -713,6 +723,7 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
         replyToMessageId: parent.externalId,
       });
     } else if (isFileValue(fileValue)) {
+      // Waits for file bodies: the bytes are read whole into memory here and uploaded from them.
       const bytes = await this.sources.readFile(fileValue);
       sentId = await (await this.apiFor(parent)).sendMediaMessage(
         to,
@@ -734,7 +745,9 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
         sentId = await api.sendTextMessage(to, bodyValue, {
           replyToMessageId: parent.externalId,
         });
-      } catch {
+      } catch (error: unknown) {
+        // What the client says about whether Meta may have acted is the answer, not a refusal.
+        if (error instanceof WriteMayHaveAppliedError || error instanceof WriteNotAppliedError) throw error;
         sentId = null;
       }
     } else {
@@ -745,7 +758,7 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
       );
     }
     if (sentId === null) {
-      throw new Error(
+      throw new WriteNotAppliedError(
         `WhatsApp did not accept the message to ${to} — free-form sends only reach people ` +
           "who messaged the team number within the last 24 hours (Meta's customer-service " +
           'window). Outside it WhatsApp requires an approved template, which movements ' +

@@ -7,7 +7,12 @@
 // legacy pipeline's replies) build on this client too (lf-platform's apps/api
 // services/whatsapp/metaApi.ts).
 
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
+import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
+import packageJson from './package.json';
 
 export const META_GRAPH_BASE_URL = 'https://graph.facebook.com/v19.0';
 
@@ -31,6 +36,49 @@ function described(error: unknown): Record<string, unknown> {
   return { error: error instanceof Error ? error.message : String(error) };
 }
 
+/**
+ * The fetch every Meta and Twilio call goes through. A read (describing or
+ * fetching a media item) is sent again after a 429, a 5xx or a lost answer. A
+ * send is a POST that Meta may have acted on, so it is sent again only after a
+ * 429 or a connection that was never made; any other failure ends it as "may
+ * have been applied".
+ */
+export function retryingMetaFetch(fetchImpl: typeof fetch, log: ModuleLog): typeof fetch {
+  return retryingFetch(fetchImpl, {
+    declared: declaredRequests(packageJson),
+    onRetry: (note) => log.warn(`[whatsapp] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`),
+  });
+}
+
+/** What the kit said about a send, under the client's own name for the call; any other error is not the kit's to tell. */
+function withOutcomeKept(what: string, error: unknown): WriteMayHaveAppliedError | WriteNotAppliedError | undefined {
+  if (error instanceof WriteMayHaveAppliedError) return new WriteMayHaveAppliedError(`${what} — ${error.message}`, { cause: error, ...(error.status === undefined ? {} : { status: error.status }) });
+  if (error instanceof WriteNotAppliedError) return new WriteNotAppliedError(`${what} — ${error.message}`, { cause: error, ...(error.status === undefined ? {} : { status: error.status }) });
+  return undefined;
+}
+
+/** A 408 means Meta timed out the request after it may have acted. */
+function requireNotTimedOut(response: Response, what: string): void {
+  if (response.status === 408) {
+    throw new WriteMayHaveAppliedError(`${what}: HTTP 408 (the request timed out); the write may have been applied, so it was not sent again`, { status: 408 });
+  }
+}
+
+/** Meta answered a send with success and no message id: it may have sent it. */
+function sentIdOrThrow(answer: unknown, what: string): string {
+  const id = sentMessageId(answer);
+  if (id === null) throw new WriteMayHaveAppliedError(`${what}: Meta answered without a message id; the write may have been applied`);
+  return id;
+}
+
+/** The file part of a media upload and the form fields beside it. The body is built by the Node entry (`node_stream.ts`): a component has no `FormData`. */
+export interface MediaUpload {
+  fields: Record<string, string>;
+  file: { bytes: Uint8Array; filename: string; mimeType: string };
+}
+
+export type UploadBody = (upload: MediaUpload) => BodyInit;
+
 /** Meta's media category for a MIME type; anything else is a document. */
 function mediaKind(mimeType: string): 'image' | 'video' | 'audio' | 'document' {
   if (mimeType.startsWith('image/')) return 'image';
@@ -44,7 +92,7 @@ export class WhatsappCloudClient {
 
   constructor(
     private readonly creds: WhatsappNumberCreds,
-    private readonly options: { graphBaseUrl: string; fetch: typeof fetch; log: ModuleLog },
+    private readonly options: { graphBaseUrl: string; fetch: typeof fetch; log: ModuleLog; uploadBody?: UploadBody },
   ) {
     this.messagesUrl = `${options.graphBaseUrl}/${creds.phoneNumberId}/messages`;
   }
@@ -72,6 +120,7 @@ export class WhatsappCloudClient {
         status: 'read',
         typing_indicator: { type: 'text' },
       });
+      requireNotTimedOut(response, 'Meta typing indicator');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API Error:', { error: errorData });
@@ -80,6 +129,8 @@ export class WhatsappCloudClient {
       return true;
     } catch (error: unknown) {
       this.options.log.error('Failed to send typing on via Meta WhatsApp API:', described(error));
+      const outcome = withOutcomeKept('Failed to send typing on', error);
+      if (outcome !== undefined) throw outcome;
       return false;
     }
   }
@@ -92,6 +143,7 @@ export class WhatsappCloudClient {
         type: 'reaction',
         reaction: { message_id: waMessageId, emoji },
       });
+      requireNotTimedOut(response, 'Meta reaction');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API reaction error:', { error: errorData });
@@ -100,6 +152,8 @@ export class WhatsappCloudClient {
       return true;
     } catch (error: unknown) {
       this.options.log.error('Failed to send reaction via Meta WhatsApp API:', described(error));
+      const outcome = withOutcomeKept('Failed to send reaction', error);
+      if (outcome !== undefined) throw outcome;
       return false;
     }
   }
@@ -116,18 +170,18 @@ export class WhatsappCloudClient {
         // referenced message.
         ...(options.replyToMessageId !== undefined ? { context: { message_id: options.replyToMessageId } } : {}),
       });
+      requireNotTimedOut(response, 'Meta message send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API Error:', { status: response.status, statusText: response.statusText, error: errorData });
         throw new Error(`HTTP ${response.status}: ${response.statusText}`);
       }
-      const messageId = sentMessageId(await response.json());
-      if (messageId === null) throw new Error('Failed to send message - invalid response');
+      const messageId = sentIdOrThrow(await response.json().catch(() => undefined), 'Meta message send');
       this.options.log.info('Message sent successfully via Meta WhatsApp API:', { messageId, to: formatWhatsappRecipient(to) });
       return messageId;
     } catch (error: unknown) {
       this.options.log.error('Failed to send message via Meta WhatsApp API:', described(error));
-      throw new Error('Failed to send message');
+      throw withOutcomeKept('Failed to send message', error) ?? new Error('Failed to send message');
     }
   }
 
@@ -145,16 +199,17 @@ export class WhatsappCloudClient {
         interactive,
         ...(options.replyToMessageId !== undefined ? { context: { message_id: options.replyToMessageId } } : {}),
       });
+      requireNotTimedOut(response, 'Meta interactive send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API interactive-send error:', { error: errorData });
         return null;
       }
-      const messageId = sentMessageId(await response.json());
-      if (messageId === null) this.options.log.error('Invalid response from Meta WhatsApp API');
-      return messageId;
+      return sentIdOrThrow(await response.json().catch(() => undefined), 'Meta interactive send');
     } catch (error: unknown) {
       this.options.log.error('Failed to send interactive message via Meta WhatsApp API:', described(error));
+      const outcome = withOutcomeKept('Failed to send interactive message', error);
+      if (outcome !== undefined) throw outcome;
       return null;
     }
   }
@@ -184,14 +239,17 @@ export class WhatsappCloudClient {
         },
         ...(options.replyToMessageId !== undefined ? { context: { message_id: options.replyToMessageId } } : {}),
       });
+      requireNotTimedOut(response, 'Meta media send');
       if (!response.ok) {
         const errorData: unknown = await response.json().catch(() => ({}));
         this.options.log.error('Meta WhatsApp API media-send error:', { error: errorData });
         return null;
       }
-      return sentMessageId(await response.json());
+      return sentIdOrThrow(await response.json().catch(() => undefined), 'Meta media send');
     } catch (error: unknown) {
       this.options.log.error('Failed to send media message via Meta WhatsApp API:', described(error));
+      const outcome = withOutcomeKept('Failed to send media message', error);
+      if (outcome !== undefined) throw outcome;
       return null;
     }
   }
@@ -202,18 +260,21 @@ export class WhatsappCloudClient {
     // A document is uploaded under its own MIME type, the rest under their
     // category.
     const kind = mediaKind(mimeType);
-    const form = new FormData();
-    form.append('messaging_product', 'whatsapp');
-    form.append('type', kind === 'document' ? mimeType : kind);
-    form.append('file', new Blob([buffer], { type: mimeType }), filename);
+    const { uploadBody } = this.options;
+    if (uploadBody === undefined) throw new Error(NO_FILE_BYTES_IN_A_COMPONENT);
+    const body = uploadBody({
+      fields: { messaging_product: 'whatsapp', type: kind === 'document' ? mimeType : kind },
+      file: { bytes: buffer, filename, mimeType },
+    });
     this.options.log.info('Uploading media:', { filename, mimeType, uploadUrl, bufferSize: buffer.length });
     let answer: unknown;
     try {
       const response = await this.options.fetch(uploadUrl, {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.creds.accessToken}` },
-        body: form,
+        body,
       });
+      requireNotTimedOut(response, 'Meta media upload');
       answer = await response.json().catch(() => ({}));
       if (response.status !== 200) {
         this.options.log.error('WhatsApp API upload error response:', { status: response.status, statusText: response.statusText, data: answer });
@@ -221,7 +282,7 @@ export class WhatsappCloudClient {
       }
     } catch (error: unknown) {
       this.options.log.error('WhatsApp API upload error:', described(error));
-      throw new Error('Failed to upload media to WhatsApp');
+      throw withOutcomeKept('Failed to upload media to WhatsApp', error) ?? new Error('Failed to upload media to WhatsApp');
     }
     const id = isRecord(answer) && typeof answer.id === 'string' && answer.id !== '' ? answer.id : null;
     if (id === null) {
@@ -261,6 +322,8 @@ export interface WhatsappNumbersConfig {
   graphBaseUrl: string;
   fetch: typeof fetch;
   log: ModuleLog;
+  /** Builds the multipart body of a media upload; absent where nothing can (a component). */
+  uploadBody?: UploadBody;
 }
 
 /**
@@ -270,7 +333,12 @@ export interface WhatsappNumbersConfig {
  * client is never made up for an unconfigured number).
  */
 export function whatsappNumbers(config: WhatsappNumbersConfig): (phoneNumberId?: string) => WhatsappCloudClient {
-  const options = { graphBaseUrl: config.graphBaseUrl, fetch: config.fetch, log: config.log };
+  const options = {
+    graphBaseUrl: config.graphBaseUrl,
+    fetch: retryingMetaFetch(config.fetch, config.log),
+    log: config.log,
+    ...(config.uploadBody === undefined ? {} : { uploadBody: config.uploadBody }),
+  };
   const primary = new WhatsappCloudClient({ accessToken: config.accessToken, phoneNumberId: config.phoneNumberId }, options);
   const byId = new Map<string, WhatsappCloudClient>([[primary.numberId, primary]]);
   const movementsId = config.movementsPhoneNumberId?.trim();
@@ -293,13 +361,19 @@ export function whatsappNumbers(config: WhatsappNumbersConfig): (phoneNumberId?:
  * which is fetched with the same token. The answer is the bytes' response.
  */
 export async function downloadMetaMedia(
-  config: { graphBaseUrl: string; accessToken: string; fetch: typeof fetch },
+  config: { graphBaseUrl: string; accessToken: string; fetch: typeof fetch; log: ModuleLog },
   mediaId: string,
 ): Promise<Response> {
   const auth = { Authorization: `Bearer ${config.accessToken}` };
-  const described = await config.fetch(`${config.graphBaseUrl}/${encodeURIComponent(mediaId)}`, { headers: auth });
+  const fetchImpl = retryingMetaFetch(config.fetch, config.log);
+  let described: Response;
+  try {
+    described = await fetchImpl(`${config.graphBaseUrl}/${encodeURIComponent(mediaId)}`, { headers: auth });
+  } catch (error: unknown) {
+    throw new Error(`whatsapp: Meta media ${mediaId} could not be described — ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
   if (!described.ok) throw new Error(`whatsapp: Meta media ${mediaId} could not be described (status ${described.status}).`);
   const { url } = (await described.json()) as { url?: unknown };
   if (typeof url !== 'string' || url === '') throw new Error(`whatsapp: Meta media ${mediaId} has no download URL.`);
-  return config.fetch(url, { headers: auth });
+  return fetchImpl(url, { headers: auth });
 }

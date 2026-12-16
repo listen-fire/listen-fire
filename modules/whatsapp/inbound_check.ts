@@ -12,7 +12,7 @@
 // host reads media by id (`mediaById`), each attachment's handle becomes
 // `meta-media:<id>`, which the adapter downloads with the install's own token.
 
-import { accepted, hmacSha256Hex, inboundRequest, refused, reply, sameText } from 'module-kit';
+import { accepted, hmacSha256Hex, inboundRequest, refused, reply, sameText } from 'module-kit/inbound';
 
 import type { Arrival } from 'engine-contracts';
 import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';

@@ -1,0 +1,55 @@
+// What a write along a message's edges says about whether it was applied: a
+// refusal by Meta is "not applied", a failure that may have reached Meta is
+// "may have applied" and is not sent again.
+
+import type { CredentialFields, ModuleCredential } from 'module-kit/define';
+
+import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit/in_process';
+
+import { whatsappModule } from '../index';
+
+const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+const OWN: CredentialFields = { accessToken: 'TOKEN', phoneNumberId: 'PN-1' };
+const credential: ModuleCredential = { name: 'whatsapp', fields: async () => OWN, update: async () => {} };
+
+function loadAnswering(answer: () => Response) {
+  const urls: string[] = [];
+  const fetch: typeof globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return answer();
+  };
+  const loaded = adapterInProcess(whatsappModule, { tenant: 'team-1', credential, fetch, log: silent, files: refusingFiles('no files'), kv: refusingKv('no kv'), validateResults: true });
+  return { adapter: loaded.adapter, urls };
+}
+
+const mutationContext = { source: {}, occurredAt: '2026-10-19T00:00:00.000Z' };
+const along = (edgeName: string, fields: Record<string, unknown>, recordType: string) =>
+  ({ mutationContext, recordType, fields, parentLinks: [{ recordType: 'Message', externalId: 'wamid.IN', edgeName, data: { from: '447700900001' } }] }) as never;
+
+const writes = {
+  reply: along('Replies', { Body: 'hi' }, 'Message'),
+  reaction: along('Reactions', { Emoji: '👍' }, 'Reaction'),
+  typing: along('Typing', {}, 'Typing'),
+};
+
+describe('a write Meta refuses is not applied', () => {
+  for (const [name, write] of Object.entries(writes)) {
+    it(`${name}: a 400 says so and is sent once`, async () => {
+      const { adapter, urls } = loadAnswering(() => new Response('{"error":{"message":"outside the window"}}', { status: 400 }));
+      await expect(adapter.createRecord(write)).rejects.toMatchObject({ writeOutcome: 'not_applied' });
+      expect(urls).toHaveLength(1);
+    });
+  }
+});
+
+describe('a write that may have reached Meta is reported as may have applied, and sent once', () => {
+  for (const [name, write] of Object.entries(writes)) {
+    for (const code of [408, 500]) {
+      it(`${name}: a ${code}`, async () => {
+        const { adapter, urls } = loadAnswering(() => new Response('', { status: code }));
+        await expect(adapter.createRecord(write)).rejects.toMatchObject({ writeOutcome: 'may_have_applied' });
+        expect(urls).toHaveLength(1);
+      });
+    }
+  }
+});
