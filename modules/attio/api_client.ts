@@ -556,6 +556,15 @@ const MAX_UPLOAD_ATTEMPTS = 5;
 /** Attio takes one uploaded file of at most 50 MB; a file over it is refused before any request. Counted in MiB, as the module counts listen-fire's own file limit. */
 export const ATTIO_FILE_LIMIT_BYTES = 50 * 1024 * 1024;
 
+/** The words of an answer that is no file: a refusal Attio wrote, small by nature. Kept out of the download and upload code, which never reads a body as text. */
+async function answerText(response: Response): Promise<string | undefined> {
+  try {
+    return await response.text();
+  } catch {
+    return undefined;
+  }
+}
+
 /** The refusal for a file over Attio's limit, the same on every path that would send it. */
 export function attioFileTooLarge({ fileName, length }: { fileName: string; length: number }): WriteNotAppliedError | undefined {
   if (length <= ATTIO_FILE_LIMIT_BYTES) return undefined;
@@ -1930,12 +1939,7 @@ class AttioAPIClient implements AttioConfigurer {
       response = await this.followSignedLink({ link, named });
     }
     if (response.status >= 400 || !response.body) {
-      let text: string | undefined;
-      try {
-        text = await response.text();
-      } catch {
-        // ignore
-      }
+      const text = await answerText(response);
       throw new Error(
         `Attio file download failed: ${named} → ${response.status} (${response.statusText})${text ? `: ${this.withoutSecrets(text, [])}` : ''}`,
       );

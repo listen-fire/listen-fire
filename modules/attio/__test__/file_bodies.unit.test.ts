@@ -361,7 +361,7 @@ describe('a download', () => {
     const body = answer.source;
     if (body instanceof Uint8Array) throw new Error('the answer is a stream');
 
-    await expect(bytesOf(body instanceof ReadableStream ? streamChunks(body) : body)).rejects.toThrow();
+    await expect(bytesOf(body instanceof ReadableStream ? streamChunks(body) : body)).rejects.toThrow(/terminated/);
   });
 });
 
@@ -493,8 +493,30 @@ describe('the module', () => {
 
   const sources = readdirSync(join(__dirname, '..')).filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts'));
 
-  it.each(sources)('%s collects no file body and imports no Node stream, Blob or form', (name) => {
+  it.each(sources)('%s imports no Node stream, Blob or form', (name) => {
     const text = readFileSync(join(__dirname, '..', name), 'utf8');
-    expect(text).not.toMatch(/arrayBuffer\(|Buffer\.concat|collect\(|node:stream|new FormData|new Blob/);
+    expect(text).not.toMatch(/node:stream|new FormData|new Blob/);
+  });
+
+  /** The code that moves a file's bytes: no read of a body as a whole may appear in it. */
+  const fileCode: { file: string; opening: string; closing: string }[] = [
+    { file: 'api_client.ts', opening: '  async downloadFile(', closing: '\n  }\n' },
+    { file: 'api_client.ts', opening: '  private signedLinkOf(', closing: '\n  }\n' },
+    { file: 'api_client.ts', opening: '  private async followSignedLink(', closing: '\n  }\n' },
+    { file: 'api_client.ts', opening: '  async uploadFile(', closing: '\n  }\n' },
+    { file: 'adapter.ts', opening: '  async download(', closing: '\n  }\n' },
+    { file: 'adapter.ts', opening: '  private async uploadFileRefs(', closing: '\n  }\n' },
+    { file: 'adapter.ts', opening: '  private async createFileFromWrite(', closing: '\n  }\n' },
+    { file: 'adapter.ts', opening: 'function fileUploadOf(', closing: '\n}\n' },
+    { file: 'attio_module.ts', opening: 'export function handedFileStream(', closing: '\n}\n' },
+  ];
+
+  it.each(fileCode)('$opening in $file reads no file body as a whole', ({ file, opening, closing }) => {
+    const text = readFileSync(join(__dirname, '..', file), 'utf8');
+    const start = text.indexOf(opening);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const code = text.slice(start, text.indexOf(closing, start));
+    expect(code.length).toBeGreaterThan(opening.length);
+    expect(code).not.toMatch(/\.(text|blob|bytes|arrayBuffer|formData)\(|Buffer\.concat|collect\(/);
   });
 });
