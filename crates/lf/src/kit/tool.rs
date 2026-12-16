@@ -465,8 +465,14 @@ fn delivered_run(program: &str, fired: &Js) -> Result<String, String> {
 
 /// `run <function> --json` (with `--record values` but in live mode), then `runs show <runId> --json`.
 pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun> {
+    // A test starts from the store the project was set up with and from no files, as it starts from a fresh fake.
+    let store = tool.store_copy()?;
+    tool.fresh_files()?;
+    let store_path = store.path.display().to_string();
     let started = Instant::now();
-    let ran = tool.run(&run_arguments(function, tool.withholding), &[], RUN_LIMIT).await?;
+    let mut args = run_arguments(function, tool.withholding);
+    args.extend(["--store", &store_path]);
+    let ran = tool.run(&args, &[], RUN_LIMIT).await?;
     let took = started.elapsed();
     let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run {function} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
     if let Some(error) = document.get("error").and_then(Js::as_str) {
@@ -474,7 +480,7 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun
         return Err(NoRun::BeforeStart { said: format!("listen-fire run {function}: {error}"), error, took });
     }
     let run_id = document.get("runs").and_then(Js::as_array).and_then(|runs| runs.first()).and_then(|run| run.get("runId")).and_then(Js::as_str).ok_or_else(|| format!("listen-fire run {function} started no run:\n{}", tool.said(&ran)))?.to_string();
-    read_back(tool, &ReadBack { function, run_id: &run_id, took, store: None }).await
+    read_back(tool, &ReadBack { function, run_id: &run_id, took, store: Some(&store_path) }).await
 }
 
 /// A program a delivery starts, and the delivery the module declares for it.
@@ -505,6 +511,20 @@ impl Tool {
         self.dir.join(".lf").join("state.db")
     }
 
+    /// Where the host keeps the bytes of the files a run stores: the project's own folder, which goes with the project.
+    fn files_folder(&self) -> PathBuf {
+        self.dir.join(".lf").join("files")
+    }
+
+    /// No file from an earlier test is left for the next to read (the store copy carries no rows for them either).
+    fn fresh_files(&self) -> Result<(), NoRun> {
+        match std::fs::remove_dir_all(self.files_folder()) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(NoRun::Kit(format!("cannot empty {}: {e}", self.files_folder().display()))),
+        }
+    }
+
     /// A copy of the project's store, or a new store where the project has none yet.
     fn store_copy(&self) -> Result<StoreCopy, NoRun> {
         let copy = StoreCopy { path: self.dir.join(".lf").join(format!("delivery-{}.db", uuid::Uuid::new_v4())) };
@@ -523,6 +543,7 @@ impl Tool {
 pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResult, NoRun> {
     let DeliveryRun { program, external, delivery } = *run;
     let store = tool.store_copy()?;
+    tool.fresh_files()?;
     let (body, store_path) = (delivery.body.display().to_string(), store.path.display().to_string());
     let mut args: Vec<String> = ["run", "--webhook", external, "--body", &body, "--store", &store_path, "--json"].map(str::to_string).to_vec();
     if !tool.withholding {
@@ -669,6 +690,31 @@ mod tests {
         let store = crate::module_state::ModuleStateStore::open(&crate::backend::StoreSpec::Sqlite(tool.dir().join(".lf").join("state.db"))).unwrap();
         let at = StateAt { state_id: "9b1f0c2e-0000-4000-8000-000000000001".into(), module: "@acme/keeps".into() };
         assert_eq!(store.get(&at, "granted/a").unwrap().as_deref(), Some(r#"{"name":"A"}"#));
+        assert_eq!(store.get(&at, "count").unwrap().as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn a_test_starts_with_the_seeded_state_and_no_files_of_an_earlier_test() {
+        use module_component::{StateAt, StateStore};
+        let facts = crate::kit::facts::facts_of(crate::kit::facts::Declared {
+            module: "@acme/keeps",
+            folder: std::path::Path::new("/work/keeps"),
+            package: &serde_json::json!({ "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] }, "state": { "count": 3 } } } }),
+        })
+        .unwrap();
+        let tool = Tool::in_temp_project(&facts).unwrap_or_else(|_| panic!("no project"));
+        std::fs::create_dir_all(tool.dir().join(".lf")).unwrap();
+        std::fs::write(tool.secrets_file(), format!("{CREDENTIAL}:\n  external: keeps\n  lf_state_id: 9b1f0c2e-0000-4000-8000-000000000001\n")).unwrap();
+        seed_state(&tool, &facts).unwrap_or_else(|_| panic!("seeding failed"));
+        std::fs::create_dir_all(tool.files_folder().join("local")).unwrap();
+        std::fs::write(tool.files_folder().join("local").join("left.bin"), "from an earlier test").unwrap();
+
+        tool.fresh_files().unwrap_or_else(|_| panic!("files not emptied"));
+        assert!(!tool.files_folder().exists());
+        tool.fresh_files().unwrap_or_else(|_| panic!("emptying nothing failed"));
+        let copy = tool.store_copy().unwrap_or_else(|_| panic!("no copy"));
+        let store = crate::module_state::ModuleStateStore::open(&crate::backend::StoreSpec::Sqlite(copy.path.clone())).unwrap();
+        let at = StateAt { state_id: "9b1f0c2e-0000-4000-8000-000000000001".into(), module: "@acme/keeps".into() };
         assert_eq!(store.get(&at, "count").unwrap().as_deref(), Some("3"));
     }
 
