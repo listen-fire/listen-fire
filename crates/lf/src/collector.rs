@@ -37,11 +37,18 @@ pub const GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 /// A long running host starts a collection at most this often per database.
 pub const BESIDE_THE_SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// How long a row stays condemned before a collection may delete it. A value held only in a running call's
-/// memory lives at most the call's time limit (`module_hosts::DEFAULT_CALL_TIMEOUT` unless `lf.yaml` sets another), so a file that two scans an hour apart both find
-/// unmentioned has no holder left from before the first scan. What remains is a mention made and removed
-/// between the two scans while a call still holds the value at the second.
-pub const CONDEMNED_FOR_MS: i64 = 60 * 60 * 1000;
+/// The least a row stays condemned before a collection may delete it. A segment (one running stretch of a run)
+/// holds a file value only in memory until it parks or ends, and runs for at most the host's segment limit
+/// (`segment::DEFAULT_WALL_CLOCK_SECONDS` unless `MOVEMENT_MAX_SEGMENT_SECONDS` sets another). A file that two
+/// scans a whole segment apart both find unmentioned has no such holder left from before the first scan. What
+/// remains is a mention made and removed between the two scans while a segment still holds the value at the
+/// second. `condemned_for_ms` lengthens the wait to twice the limit when that is more than this.
+pub const CONDEMNED_AT_LEAST_MS: i64 = 60 * 60 * 1000;
+
+/// How long a row stays condemned on a host whose segments may run for `segment_limit`.
+fn condemned_for_ms(segment_limit: Duration) -> i64 {
+    CONDEMNED_AT_LEAST_MS.max(i64::try_from(segment_limit.as_millis()).unwrap_or(i64::MAX).saturating_mul(2))
+}
 
 /// No search term is shorter than this: a shorter id could occur by chance in unrelated text, so a file whose
 /// id offers no term this long is never collected.
@@ -636,6 +643,9 @@ pub struct Collecting<'a> {
     pub dry_run: bool,
     /// A host that collects every hour says nothing when there was nothing to say.
     pub speak_only_of_work: bool,
+    /// How long one segment of a run may take on this host (`segment::segment_wall_clock`): the wait between
+    /// marking a file and deleting it follows it.
+    pub segment_limit: Duration,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -687,8 +697,9 @@ pub fn collect(collecting: &Collecting<'_>, out: &mut dyn Write) -> Result<Colle
 
 /// `collect`, with the one collector's lock already taken by the caller (none for a dry run).
 fn collect_holding(collecting: &Collecting<'_>, out: &mut dyn Write, _one_collector: Option<Holding>) -> Result<Collected, String> {
-    let Collecting { database, documents, tenant, now_ms, dry_run, speak_only_of_work } = collecting;
+    let Collecting { database, documents, tenant, now_ms, dry_run, speak_only_of_work, segment_limit } = collecting;
     let (tenant, now_ms, dry_run) = (*tenant, *now_ms, *dry_run);
+    let condemned_for = condemned_for_ms(*segment_limit);
     let judged = judge(database, tenant, now_ms)?;
 
     let mut done = Collected::default();
@@ -730,7 +741,7 @@ fn collect_holding(collecting: &Collecting<'_>, out: &mut dyn Write, _one_collec
                 }
                 match (needs_mark, j.row.condemned_at) {
                     (false, _) => delete_now.push(j),
-                    (true, Some(at)) if now_ms.saturating_sub(at) >= CONDEMNED_FOR_MS => delete_now.push(j),
+                    (true, Some(at)) if now_ms.saturating_sub(at) >= condemned_for => delete_now.push(j),
                     (true, Some(at)) => waiting.push((j, at)),
                     (true, None) => to_mark.push(j),
                 }
@@ -749,10 +760,10 @@ fn collect_holding(collecting: &Collecting<'_>, out: &mut dyn Write, _one_collec
             done.bytes += j.row.file.size;
         }
         for (j, at) in &waiting {
-            said(out, &format!("condemned {} (tenant {tenant}, {} bytes): {}; deletable after {} (in {} minute(s))", j.row.file.file_id, j.row.file.size, why_of(j).says(), at + CONDEMNED_FOR_MS, minutes_until(at + CONDEMNED_FOR_MS, now_ms)))?;
+            said(out, &format!("condemned {} (tenant {tenant}, {} bytes): {}; deletable after {} (in {} minute(s))", j.row.file.file_id, j.row.file.size, why_of(j).says(), at + condemned_for, minutes_until(at + condemned_for, now_ms)))?;
         }
         for j in &to_mark {
-            said(out, &format!("would be condemned {} (tenant {tenant}, {} bytes): {}; deletable by a collection an hour after the first", j.row.file.file_id, j.row.file.size, why_of(j).says()))?;
+            said(out, &format!("would be condemned {} (tenant {tenant}, {} bytes): {}; deletable by a collection {} minute(s) after the first", j.row.file.file_id, j.row.file.size, why_of(j).says(), condemned_for / 60_000))?;
         }
     } else {
         let ids = |of: &[&Judged]| of.iter().map(|j| j.row.file.file_id.clone()).collect::<Vec<_>>();
@@ -819,7 +830,7 @@ pub async fn command(project: &crate::project::Project, spec: &StoreSpec, dry_ru
     if dry_run && module_named {
         said(out, &format!("a dry run asks the files module \"{}\" nothing: the files it holds are listed as if it offered files.delete", project.core.files.name))?;
     }
-    let done = collect(&Collecting { database: &database, documents: &documents, tenant, now_ms: crate::limiter::now_ms(), dry_run, speak_only_of_work: false }, out)?;
+    let done = collect(&Collecting { database: &database, documents: &documents, tenant, now_ms: crate::limiter::now_ms(), dry_run, speak_only_of_work: false, segment_limit: crate::segment::segment_wall_clock()? }, out)?;
     Ok(if done.failed > 0 { 1 } else { 0 })
 }
 
@@ -829,6 +840,7 @@ pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, t
     contained(
         move || {
             let database = Database::open(&spec)?;
+            let segment_limit = crate::segment::segment_wall_clock()?;
             // The lock comes before the claim: a collector that holds the lock must not use up this hour's claim.
             let held = match database.hold() {
                 Ok(held) => held,
@@ -839,7 +851,7 @@ pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, t
                 return Ok(());
             }
             let mut lines = Vec::new();
-            let collected = collect_holding(&Collecting { database: &database, documents: &documents, tenant: &tenant, now_ms, dry_run: false, speak_only_of_work: true }, &mut lines, Some(held));
+            let collected = collect_holding(&Collecting { database: &database, documents: &documents, tenant: &tenant, now_ms, dry_run: false, speak_only_of_work: true, segment_limit }, &mut lines, Some(held));
             for line in String::from_utf8_lossy(&lines).lines() {
                 eprintln!("listen-fire: {line}");
             }
@@ -872,6 +884,7 @@ mod tests {
     const NOW: i64 = 4_000_000_000_000;
     const HOUR: i64 = 60 * 60 * 1000;
     const MINUTE: i64 = 60 * 1000;
+    const DEFAULT_SEGMENT_LIMIT: Duration = Duration::from_secs(crate::segment::DEFAULT_WALL_CLOCK_SECONDS);
 
     enum Sql {
         Sqlite(PathBuf),
@@ -1080,7 +1093,7 @@ mod tests {
 
     fn collect_in(env: &Env, documents: &Documents, now_ms: i64, dry_run: bool) -> (Collected, String) {
         let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents, tenant: &env.tenant, now_ms, dry_run, speak_only_of_work: false };
+        let collecting = Collecting { database: &env.database, documents, tenant: &env.tenant, now_ms, dry_run, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
         let done = collect(&collecting, &mut out).unwrap();
         (done, String::from_utf8(out).unwrap())
     }
@@ -1276,11 +1289,36 @@ mod tests {
         env.exec("create table aa_mentions_c (v text); create table zz_broken (a text); insert into zz_broken values ('x'); alter table zz_broken add column b generated always as (abs(-9223372036854775808)) virtual");
         env.mention("aa_mentions_c", &kept.file_id);
         let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW, dry_run: false, speak_only_of_work: false };
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
         assert!(collect(&collecting, &mut out).is_err());
         assert!(stays(&env, &unmarked) && stays(&env, &marked) && stays(&env, &kept));
         assert_eq!((env.mark_of(&unmarked), env.mark_of(&marked), env.mark_of(&kept)), (None, Some(NOW - 2 * HOUR), Some(NOW - 2 * HOUR)));
     }
+
+    fn collect_with_segment_limit(env: &Env, now_ms: i64, segment_limit: Duration) -> Collected {
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms, dry_run: false, speak_only_of_work: false, segment_limit };
+        collect(&collecting, &mut Vec::new()).unwrap()
+    }
+
+    both!(the_wait_between_marking_and_deleting_is_the_larger_of_an_hour_and_twice_the_segment_limit, |env| {
+        let two_hours = Duration::from_secs(2 * 60 * 60);
+        let ninety_minutes = env.stored("a.txt", 30 * HOUR, None);
+        let over_four_hours = env.stored("b.txt", 30 * HOUR, None);
+        env.set_mark(&ninety_minutes, NOW - 90 * MINUTE);
+        env.set_mark(&over_four_hours, NOW - 4 * HOUR - MINUTE);
+        let done = collect_with_segment_limit(env, NOW, two_hours);
+        assert_eq!(done.deleted, 1);
+        assert!(stays(env, &ninety_minutes), "a segment may run two hours, so a mark of ninety minutes is too young");
+        assert!(goes(env, &over_four_hours));
+
+        let under_an_hour = env.stored("c.txt", 30 * HOUR, None);
+        let over_an_hour = env.stored("d.txt", 30 * HOUR, None);
+        env.set_mark(&under_an_hour, NOW - 59 * MINUTE);
+        env.set_mark(&over_an_hour, NOW - 61 * MINUTE);
+        collect_with_segment_limit(env, NOW, DEFAULT_SEGMENT_LIMIT);
+        assert!(stays(env, &under_an_hour) && goes(env, &over_an_hour), "with the default limit of fifteen minutes the hour holds");
+        assert!(goes(env, &ninety_minutes), "the same mark of ninety minutes is old enough under the default limit");
+    });
 
     both!(a_mark_set_in_the_future_does_not_delete_the_file, |env| {
         let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
@@ -1324,7 +1362,7 @@ mod tests {
         assert!(stays(&env, &file));
         env.exec(&format!("create table {name}.u (w bytea[])"));
         let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false };
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
         let failed = collect(&collecting, &mut out).unwrap_err();
         assert!(failed.contains("\"w\"") && failed.contains(name.as_str()) && failed.contains("bytea[]"), "{failed}");
         assert!(stays(&env, &file));

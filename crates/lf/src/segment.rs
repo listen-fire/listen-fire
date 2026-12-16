@@ -1198,12 +1198,12 @@ fn segment_limits() -> Result<Json, String> {
 }
 
 const WALL_CLOCK_ENV_VAR: &str = "MOVEMENT_MAX_SEGMENT_SECONDS";
-const DEFAULT_WALL_CLOCK_SECONDS: u64 = 900;
+pub(crate) const DEFAULT_WALL_CLOCK_SECONDS: u64 = 900;
 
 /// How long one segment may take, waits on its host included. The engine
 /// reads no clock, so this host keeps it; between two host requests the
 /// engine's step budget bounds the work.
-fn segment_wall_clock() -> Result<std::time::Duration, String> {
+pub(crate) fn segment_wall_clock() -> Result<std::time::Duration, String> {
     let seconds = positive_whole(WALL_CLOCK_ENV_VAR, "how many seconds one segment may take", DEFAULT_WALL_CLOCK_SECONDS)?;
     Ok(std::time::Duration::from_secs(seconds.unwrap_or(DEFAULT_WALL_CLOCK_SECONDS)))
 }
