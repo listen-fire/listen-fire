@@ -199,17 +199,32 @@ test('a kept delivery the host replays is taken without its signature, and runs 
   } finally {
     await serving.stop();
   }
-  const listed = JSON.parse(lf(dir, 'deliveries', '--json').out) as { deliveries: Array<{ id: string }> };
-  assert.equal(listed.deliveries.length, 1);
-  const id = listed.deliveries[0]!.id;
+  const kept = listOf(lf(dir, 'deliveries', '--json').out, 'deliveries');
+  assert.equal(kept.length, 1);
+  const id = textMember(kept[0], 'id');
   const same = lf(dir, 'listens', 'replay', 'whatsapp:heard', '--delivery', id);
   assert.equal(same.code, 0, same.out);
   assert.match(same.out, /whatsapp:heard: nothing replayed \(--force runs it again\)/);
   const forced = lf(dir, 'listens', 'replay', 'whatsapp:heard', '--delivery', id, '--force');
   assert.equal(forced.code, 0, forced.out);
-  const runs = (JSON.parse(lf(dir, 'runs', '--json').out) as { runs: unknown[] }).runs;
-  assert.equal(runs.length, 2);
+  assert.equal(listOf(lf(dir, 'runs', '--json').out, 'runs').length, 2);
 });
+
+/** The array under `key` in a command's JSON answer. */
+function listOf(out: string, key: string): unknown[] {
+  const answer: unknown = JSON.parse(out);
+  assert.ok(typeof answer === 'object' && answer !== null && !Array.isArray(answer), out);
+  const list: unknown = Reflect.get(answer, key);
+  assert.ok(Array.isArray(list), out);
+  return list;
+}
+
+function textMember(record: unknown, key: string): string {
+  assert.ok(typeof record === 'object' && record !== null, JSON.stringify(record));
+  const value: unknown = Reflect.get(record, key);
+  assert.equal(typeof value, 'string', JSON.stringify(record));
+  return String(value);
+}
 
 interface FakeMeta {
   url: string;
@@ -261,7 +276,10 @@ test('a listen replies to a message, reacts to it and shows typing, each sent on
     const serving = await served(dir);
     try {
       const url = (await serving.waitFor(/^whatsapp wa: /)).replace(/^whatsapp wa: /, '');
-      assert.equal((await deliver(url, [text('wamid.W1', 'hello')])).status, 202);
+      // Each program listens for the text of its own delivery (the module test kit's deliveries), one message each.
+      for (const { id, name } of [{ id: 'wamid.W1', name: 'reply' }, { id: 'wamid.W2', name: 'react' }, { id: 'wamid.W3', name: 'typing' }]) {
+        assert.equal((await deliver(url, [text(id, `kit ${name}`)])).status, 202);
+      }
       await until(() => ['reply', 'react', 'typing'].every((name) => serving.lines.some((l) => new RegExp(`^run \\S+ ${name}:${name} completed$`).test(l))), serving.lines);
     } finally {
       await serving.stop();
@@ -270,8 +288,8 @@ test('a listen replies to a message, reacts to it and shows typing, each sent on
     assert.equal(sent.length, 3, JSON.stringify(sent));
     const bodies = sent.map((row) => JSON.stringify(row));
     assert.ok(bodies.some((b) => b.includes('"type":"text"') && b.includes('Made by the kit') && b.includes('"to":"+447700900001"') && b.includes('"message_id":"wamid.W1"')), bodies.join('\n'));
-    assert.ok(bodies.some((b) => b.includes('"type":"reaction"') && b.includes('"emoji":"👍"') && b.includes('"message_id":"wamid.W1"')), bodies.join('\n'));
-    assert.ok(bodies.some((b) => b.includes('"status":"read"') && b.includes('"typing_indicator"')), bodies.join('\n'));
+    assert.ok(bodies.some((b) => b.includes('"type":"reaction"') && b.includes('"emoji":"👍"') && b.includes('"message_id":"wamid.W2"')), bodies.join('\n'));
+    assert.ok(bodies.some((b) => b.includes('"status":"read"') && b.includes('"typing_indicator"') && b.includes('"message_id":"wamid.W3"')), bodies.join('\n'));
     assert.ok(sent.every((row) => row.phoneNumberId === 'PN-1'), bodies.join('\n'));
   } finally {
     await fake.stop();
