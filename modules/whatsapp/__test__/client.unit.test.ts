@@ -203,3 +203,25 @@ describe('where a component cannot move file bytes', () => {
     expect(urls).toHaveLength(0);
   });
 });
+
+describe('a send whose 200 answer drops while its body is read', () => {
+  /** A 200 whose body starts and then fails, as a connection that drops while the answer is read. */
+  const droppedMidBody = (): Response =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"messages":'));
+          controller.error(new Error('socket hang up'));
+        },
+      }),
+    );
+
+  it.each([
+    { name: 'a text message', call: (f: typeof fetch) => senderOver(f).sendTextMessage('+447700900001', 'hi') },
+    { name: 'an interactive message', call: (f: typeof fetch) => senderOver(f).sendInteractive('+447700900001', { type: 'button' }) },
+  ])('$name may have been applied, and is sent once', async ({ call }) => {
+    const { fetchImpl, urls } = scripted([droppedMidBody]);
+    await expect(call(fetchImpl)).rejects.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(urls).toHaveLength(1);
+  });
+});
