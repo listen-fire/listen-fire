@@ -529,8 +529,11 @@ mod pg {
             Ok(run_state_of(rows.first().map(|row| row.get::<_, String>(0)).as_deref()))
         }
 
-        /// Every base table of every schema but the catalogs, from the catalog itself, read as the role the
-        /// host connects as: a column that role cannot read fails the scan, which keeps everything.
+        /// Every table and materialized view of every schema but the catalogs, from the catalog itself whatever
+        /// the role may read, so that one it cannot read fails the scan by name instead of being left out. A plain
+        /// view is not listed: its rows come from tables that are read. A partition is not listed: its rows are
+        /// read once, through the partitioned table it belongs to. Read as the role the host connects as: a
+        /// column that role cannot read fails the scan, which keeps everything.
         /// A column is read as written when its type is bytea or a domain over it (the raw bytes) or any type with no
         /// bytea in it (its text form: text kinds, json, jsonb, numbers, uuid, dates, enums, a composite or array of
         /// those). A column whose type holds bytea in an array, composite or range fails the scan by name.
@@ -538,7 +541,7 @@ mod pg {
             let columns = block_on(self.client.query(
                 "select n.nspname::text, c.relname::text, a.attname::text, a.atttypid::regtype::text, a.atttypid
                  from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
-                 where c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
+                 where c.relkind in ('r', 'p', 'm') and not c.relispartition and a.attnum > 0 and not a.attisdropped
                    and n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and not (n.nspname = 'lf' and c.relname = 'stored_file')
                  order by 1, 2, a.attnum",
                 &[],
@@ -1459,6 +1462,25 @@ mod tests {
         a_link_in_the_path_is_never_followed(1, "the uuid folder is a link");
         a_link_in_the_path_is_never_followed(2, "the tenant folder is a link");
         a_link_in_the_path_is_never_followed(0, "the file is a link");
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_mention_in_a_materialized_view_or_a_partition_keeps_the_file_in_postgres() {
+        let env = Env::postgres();
+        let run = finished_run(&env);
+        let schema = format!("lf_collect_{}", uuid::Uuid::new_v4().simple());
+        env.exec(&format!("create schema {schema}"));
+        let in_view = env.stored("a.txt", 30 * HOUR, Some(&run));
+        env.exec(&format!("create materialized view {schema}.mv as select {}::text as t", lit(&in_view.file_id)));
+        let in_partition = env.stored("b.txt", 30 * HOUR, Some(&run));
+        env.exec(&format!("create table {schema}.p (v text) partition by list (v); create table {schema}.p1 partition of {schema}.p for values in ({0}, 'other'); insert into {schema}.p values ({0})", lit(&in_partition.file_id)));
+        let unmentioned = env.stored("c.txt", 30 * HOUR, Some(&run));
+        let done = env.collect();
+        assert_eq!(done.deleted, 1, "only the file nothing mentions goes");
+        assert!(stays(&env, &in_view) && stays(&env, &in_partition) && goes(&env, &unmentioned));
+        env.exec(&format!("drop schema {schema} cascade"));
     }
 
     #[test]
