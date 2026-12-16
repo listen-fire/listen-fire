@@ -461,6 +461,32 @@ mod tests {
         assert!(!record.holds(&value), "a put taken back is no stored file");
     }
 
+    /// Everything but the tenant matches: the call's own record says it stored the file, its path exists and the
+    /// run is the right one. Only the tenant that asks to read it differs.
+    #[test]
+    fn a_file_the_call_stored_and_that_exists_is_refused_to_another_tenant_alone() {
+        let documents = Arc::new(Documents::new(&folder("another-tenant")));
+        let params = json!({});
+        let (lending, record) = super::lending_recorded(FilesFor { method: "resolveFileRef", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents, state: Default::default() }), tenant: "team-b", params: &params });
+        let FilesLending::Lent(lent) = lending else { panic!("not lent") };
+        let body: module_component::FileBytes = Box::pin(module_component::futures::stream::iter(vec![Ok(b"abc".to_vec())]));
+        let storing = lent.store.put("team-a", module_component::Putting { name: "k.txt".to_owned(), content_type: "text/plain".to_owned(), size: Some(3), body }).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(storing.stored).unwrap()).unwrap();
+        assert!(record.holds(&file), "the call's own record says it stored the file");
+        let uri = file["source"]["objectUri"].as_str().unwrap().to_owned();
+        assert!(documents.owns(&uri, "team-a"), "the file exists");
+        let open = |tenant: &str, file: &serde_json::Value| tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(lent.store.open(tenant, file));
+        assert!(open("team-a", &file).is_ok(), "its own tenant reads it");
+        let refused = open("team-b", &file).err().expect("another tenant's read is refused");
+        assert!(!documents.owns(&uri, "team-b"));
+        // The same words for a file that was never stored in that tenant's folder, apart from the address typed.
+        let mut never = file.clone();
+        let never_uri = uri.replace(uri.rsplit('/').nth(1).unwrap(), "0b7f0000-0000-4000-8000-0000000000aa");
+        never["source"]["objectUri"] = json!(never_uri);
+        let for_never = open("team-b", &never).err().expect("a file never stored is refused");
+        assert_eq!(refused.replace(&uri, "<address>"), for_never.replace(&never_uri, "<address>"));
+    }
+
     #[test]
     fn taking_back_a_part_that_never_finished_removes_nothing_and_says_nothing_went_wrong() {
         let documents = Arc::new(Documents::new(&folder("never-finished")));

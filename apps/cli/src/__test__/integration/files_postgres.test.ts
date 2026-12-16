@@ -170,6 +170,10 @@ test('team A stores a file through a component, reads it in a later step, passes
     }
     assert.ok(logged(guessed.out, 'filekeeper', 'read')[0]?.includes(NOT_STORED), guessed.out);
     assert.deepEqual(fileRows(b.team), [], 'a refused read left a row of team B');
+    // B is told the same of A's real file as of a file A never stored, apart from the address B typed: no answer says which exists.
+    const withoutAddress = (out: string) => logged(out, 'filekeeper', 'read')[0]?.replace(/lf-files:\S+/g, '<address>');
+    assert.equal(withoutAddress(guessed.out), withoutAddress(absent.out));
+    assert.ok(withoutAddress(guessed.out)?.includes('<address>'), guessed.out);
 
     // B's module answers resolveFileRef with { stored } naming A's file.
     const planted = JSON.stringify(`plant:${JSON.stringify(file)}`);
