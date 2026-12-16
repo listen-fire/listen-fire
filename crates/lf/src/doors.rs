@@ -1100,7 +1100,7 @@ pub async fn receive_webhook(session: &Session, webhook: Webhook<'_>) -> Result<
     }
     let code = answer.body.get("error").and_then(Js::as_str).unwrap_or("unreadable");
     Err(if code == "signature_invalid" {
-        format!("signature did not verify for external \"{external}\"")
+        format!("signature did not verify for external \"{external}\" ({})", answer.status)
     } else if let Some(message) = answer.body.get("message").and_then(Js::as_str) {
         format!("delivery refused: {message} ({})", answer.status)
     } else {

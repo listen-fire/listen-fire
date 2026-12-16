@@ -36,8 +36,21 @@ pub struct Coverage {
     pub collections: Count,
     pub links: Count,
     pub writes: Count,
-    pub second_page: bool,
+    pub second_page: SecondPage,
     pub failures: Vec<String>,
+}
+
+/// Whether some list needed a second page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SecondPage {
+    Seen,
+    NotSeen,
+    /// The module has no collection a program can read, so it has no list to page.
+    NoReadableCollection,
+}
+
+impl SecondPage {
+    pub const NO_READABLE_COLLECTION: &'static str = "the module has no collection a program can read, so it has no list to page";
 }
 
 pub struct Count {
@@ -99,8 +112,14 @@ impl Coverage {
             }
         }
 
-        let second_page = std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads));
-        if !second_page {
+        let second_page = if plan.collections.is_empty() {
+            SecondPage::NoReadableCollection
+        } else if std::iter::once(&clean.reads).chain(&clean.writes).any(|run| paged(&run.exchanges, &clean.only_reads)) {
+            SecondPage::Seen
+        } else {
+            SecondPage::NotSeen
+        };
+        if second_page == SecondPage::NotSeen {
             failures.push("no list needed a second page: seed more records than one page holds, or have the fake give small pages".into());
         }
 
@@ -247,7 +266,25 @@ mod tests {
         assert_eq!((coverage.collections.done, coverage.collections.of), (2, 2));
         assert_eq!((coverage.links.done, coverage.links.of), (1, 2));
         assert_eq!((coverage.writes.done, coverage.writes.of), (1, 1));
-        assert!(coverage.second_page);
+        assert_eq!(coverage.second_page, SecondPage::Seen);
+    }
+
+    const ONLY_DELIVERED: &str = r#"{"schema":{"source":"module"},
+        "collections":[{"name":"Notes","target":"Note","readable":false,"listenable":true}],
+        "records":[
+          {"name":"Note","fields":[{"name":"Text","type":"text"}],"edges":[{"name":"Replies","target":"Reply","readable":false}]},
+          {"name":"Reply","fields":[{"name":"Text","type":"text"}],"edges":[]}],
+        "writes":[{"along":"a Note's Replies","target":"Reply","fields":[]}]}"#;
+
+    #[test]
+    fn a_module_with_no_readable_collection_has_no_list_to_page_and_is_not_failed_for_it() {
+        let plan = read_plan_of_module(&Js::parse(ONLY_DELIVERED.as_bytes()).unwrap()).unwrap();
+        let reply = RunResult { write_records: vec![Js::parse(br#"{"recordType":"Reply","action":"create","committed":true}"#).unwrap()], ..run_returning("null") };
+        let run = CleanRun { nested: None, reads: program("kit_reads", run_returning("{}"), vec![]), writes: vec![program("reply", reply, vec![exchange("POST", "/v1/replies", "", passed(201))])], writes_folder: "kit-writes".into(), only_reads: vec![] };
+        let coverage = Coverage::of(&plan, &run);
+        assert_eq!(coverage.failures, Vec::<String>::new());
+        assert_eq!(coverage.second_page, SecondPage::NoReadableCollection);
+        assert_eq!((coverage.writes.done, coverage.writes.of), (1, 1));
     }
 
     const OWNER_EMPTY: &str = r#"{"Things":{"records":1,"first":[{"Name":"Drill","Owner":[]}]},"People":{"records":1,"first":[{"Name":"Ada"}]}}"#;
@@ -340,7 +377,7 @@ mod tests {
     fn requests_of_two_runs_are_not_one_runs_pages() {
         let reads = vec![exchange("GET", "/v1/things", "", passed(200))];
         let write = program("create_thing", created_thing().result.unwrap(), vec![exchange("GET", "/v1/things", "cursor=2", passed(200))]);
-        assert!(!Coverage::of(&plan(), &clean(ALL_READ, reads, vec![write])).second_page);
+        assert_eq!(Coverage::of(&plan(), &clean(ALL_READ, reads, vec![write])).second_page, SecondPage::NotSeen);
     }
 
     #[test]

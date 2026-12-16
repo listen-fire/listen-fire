@@ -2221,7 +2221,7 @@ from `apps/cli`.
    ```
 
    Without the header, or with a wrong one, it refuses
-   (`signature did not verify for external "acme_crm"`) and runs nothing.
+   (`signature did not verify for external "acme_crm" (401)`) and runs nothing.
    `listen-fire run --event events/company_created.json` routes one event, as your
    server's `preprocessInbound` would have shaped it, to the listens it
    matches. `listen-fire runs` and `listen-fire runs show <run-id>` show what each run saw.
@@ -2368,6 +2368,7 @@ The kit refuses a key it does not know, and says which.
   - A `waitSeconds` with no `{seconds}` anywhere slows one request of each program: the first read of the kit's read program, and the first write of each of your write programs.
 - `connectWith`: text written after `using kit_test` in the programs the kit writes, for a module that needs more at connect time, such as `{ base: "Pipeline Tracker" }`.
 - `settings`: setting values the kit gives `listen-fire connect`. A `--setting name=value` on the command line adds to these.
+- `deliveries`: the write programs a delivery starts, for a module whose writes answer a record only the vendor delivers ([A program a delivery starts](#a-program-a-delivery-starts)).
 
 ### Write programs
 
@@ -2395,9 +2396,53 @@ The program must pass `listen-fire check`. Do not name a program `kit_reads` or 
 - It returns the count and those first three records, never every record. A trouble pass compares that with the clean run.
 - A file a program made from text it wrote inline is stored under a new key on each run. A pass compares two such files by name, content type and size. A pass that wrote different text of the same length under the same name is not noticed. Every other file value is compared exactly.
 
-The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read (`the read program failed, so nothing it would have read is counted: <error>`).
+The kit fails by name when a collection read nothing, a link landed nothing, a link is more than three steps from every collection (so no program follows it), no program created a kind of record the module can make, or no list was long enough to need a second page. A module with no collection a program can read has no list to page, so the kit skips that last check for it, and the report says so in a line of its own: `second page  not applicable: the module has no collection a program can read, so it has no list to page`. Seed your fake so it does. A fake need not hold hundreds of records for this. It can answer fewer records than the module asked for, with the vendor's mark for the next page, as a vendor with a page limit of its own does. A second page is a second request to the same path with a different query. For a request an `onlyReads` pattern matches, such as a search sent as POST, a different body counts too. When the read program itself fails, the kit says so, with its error, and counts none of what it would have read (`the read program failed, so nothing it would have read is counted: <error>`).
 
-A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not exercise listening.
+A record type that only a listen reaches is left out of the links. Examples are a change a webhook delivers, such as Airtable's `Change`. The module's description marks what leads to it as a collection or a link a program can listen to but cannot read. The kit does not read such a record. A write program can still answer one, when a delivery starts it.
+
+### A program a delivery starts
+
+Some writes hang off a record only the vendor delivers. A WhatsApp reply is written along a received message's `Replies` edge, and nothing can list messages. No program run by hand can make such a write. So a write program may be started by a delivery instead: the request the vendor would send, which you write down once. This is `kit-writes/reply.mvt` of the kit's inbox test module:
+
+```
+inbox = connect `@lf/kit-inbox` using kit_test
+
+function reply(n: <inbox-[:Notes]->>) {
+  write n-[:Replies]-> { Text: "Made by the kit" }
+}
+
+listen to inbox-[n:Notes WHERE n.Text == "reply to me"]-> fire reply
+```
+
+Declare its delivery under `lf.kit.deliveries`:
+
+```json
+"deliveries": {
+  "webhookSecret": "kit-inbox-secret",
+  "programs": {
+    "reply": {
+      "body": "kit-deliveries/reply.json",
+      "headers": {
+        "content-type": "application/json",
+        "x-kit-signature": "sha256=6c4b20f067e362dda28b559f06acd2dc69694302c945d60d6896663b2aef3d4f"
+      }
+    }
+  }
+}
+```
+
+- `programs` names each program a delivery starts, by its file name in the `writes` folder.
+- `body` is a file in the module's folder. The kit sends its bytes as they are.
+- `headers` are sent with it. Each value is text.
+- `webhookSecret` is the secret the kit's project connects the module with (`listen-fire connect --webhook-secret`). Compute the signature header over the body with it, and commit the header beside the body. The kit does not sign.
+
+The kit sends the delivery as `listen-fire run --webhook <connection> --body <file> --header <name>:<value>` does, through the door the vendor's webhook reaches. The module's own check of the delivery runs, and so does its turning of the body into records. A delivery the module refuses fails its program, with what the host said: `the delivery for 'reply' was not taken: signature did not verify for external "kit_inbox" (401)`.
+
+The run the delivery starts is judged as a program run by hand is, in the clean run and in every pass. The report names the programs a delivery started: `started by a delivery  reply`. In `kit-report.json`, each program says `"startedBy": "delivery"` or `"startedBy": "hand"`.
+
+A delivery runs every listen on its edge, and the kit's project holds all of the module's write programs. So a declared delivery must start exactly the one program it is declared for. When it starts none, or another one too, that program fails by name: `the delivery for 'reply' also started 'shout': make each program's listen match only its own delivery`. Narrow each listen with a `WHERE`, as `reply` does above.
+
+A host keeps each delivery it took, and takes a second copy as a duplicate that runs nothing. Each pass sends the same delivery again. So each delivery run gets a copy of the project's run store as it was just before that run, and the copy is removed after it. Every run of a program starts from the same store, as every run starts on a fresh fake.
 
 ### The passes
 
@@ -2483,7 +2528,7 @@ Without the fault, every line says `pass` and the last line reads `no failures.`
 - A write sent twice with a different random id in its body each time. The kit sees two different writes.
 - Whether a module waits between tries when the vendor names no wait. The kit checks the wait only when the vendor asks for one.
 - Messages in the passes that break the vendor's answers. Only the clean run's messages are checked against the vendor's description.
-- Listens, polls and webhooks. The kit does not exercise them.
+- Listens, polls and webhooks, beyond the delivery that starts a program. The kit checks no delivery for its own sake, and a vendor resending a delivery is not one of its passes.
 - Updates and deletes. The kit exercises one only when a write program does it.
 - Coverage counts only the kinds of record a program created. It does not count updates or deletes.
 - Two files made from inline text, with the same name, content type and size but different text. The kit compares them as equal.

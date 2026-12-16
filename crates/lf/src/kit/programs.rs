@@ -17,6 +17,7 @@ use std::path::Path;
 
 use crate::json::Js;
 
+use super::facts::{DeclaredDelivery, Deliveries};
 use super::tool::CREDENTIAL;
 
 pub const READ_FUNCTION: &str = "kit_reads";
@@ -472,6 +473,25 @@ fn value_of(fields: &[String], r: &str, links: &[(&str, String)]) -> String {
     if members.is_empty() { "true".to_string() } else { format!("{{ {} }}", members.join(", ")) }
 }
 
+/// How the kit starts a program's run.
+#[derive(Debug, PartialEq)]
+pub enum Start<'a> {
+    /// `listen-fire run <function>`: a listen on manual fires it.
+    Manual,
+    /// `listen-fire run --webhook <external>`: the delivery the module declares for it, taken as production takes one.
+    Delivery { external: &'a str, delivery: &'a DeclaredDelivery },
+}
+
+/// A program the module declares a delivery for is started by that delivery; every other program by hand.
+/// `external` is the module's connection as the catalog names it, which `run --webhook` addresses; the kit has none for a module it does not test as an adapter.
+pub fn start_of<'a>(program: &str, deliveries: &'a Deliveries, external: Option<&'a str>) -> Result<Start<'a>, String> {
+    match (deliveries.of(program), external) {
+        (None, _) => Ok(Start::Manual),
+        (Some(delivery), Some(external)) => Ok(Start::Delivery { external, delivery }),
+        (Some(_), None) => Err(format!("lf.kit.deliveries names {program}, and the kit tests this module by its functions, which no delivery starts")),
+    }
+}
+
 /// Each `<name>.mvt` in `folder`, in name order; its function is `<name>`. No folder is no programs.
 pub fn write_programs(folder: &Path) -> Result<Vec<WriteProgram>, String> {
     let entries = match std::fs::read_dir(folder) {
@@ -743,6 +763,17 @@ mod tests {
     fn a_module_whose_types_were_not_read_says_why() {
         let error = read_plan_of_module(&show(r#"{"schema":{"source":"unread","why":"it did not start"}}"#)).err().unwrap();
         assert!(error.contains("unread") && error.contains("it did not start"), "{error}");
+    }
+
+    #[test]
+    fn a_program_with_a_declared_delivery_is_started_by_it_and_one_without_by_hand() {
+        let reply = DeclaredDelivery { program: "reply".into(), body: "/m/kit-deliveries/reply.json".into(), headers: vec![] };
+        let deliveries = Deliveries { webhook_secret: Some("s".into()), programs: vec![reply] };
+        assert_eq!(start_of("reply", &deliveries, Some("kit_inbox")), Ok(Start::Delivery { external: "kit_inbox", delivery: &deliveries.programs[0] }));
+        assert_eq!(start_of("create_thing", &deliveries, Some("kit_inbox")), Ok(Start::Manual));
+        assert_eq!(start_of(READ_FUNCTION, &deliveries, Some("kit_inbox")), Ok(Start::Manual));
+        assert_eq!(start_of("create_thing", &deliveries, None), Ok(Start::Manual));
+        assert_eq!(start_of("reply", &deliveries, None), Err("lf.kit.deliveries names reply, and the kit tests this module by its functions, which no delivery starts".to_string()));
     }
 
     #[test]

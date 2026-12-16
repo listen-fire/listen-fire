@@ -3,7 +3,7 @@
 use crate::json::Js;
 use crate::obj;
 
-use super::coverage::{Count, Coverage, FunctionCoverage};
+use super::coverage::{Count, Coverage, FunctionCoverage, SecondPage};
 use super::passes::{Pass, TROUBLE_PASSES};
 
 pub struct Report {
@@ -15,6 +15,8 @@ pub struct Report {
     /// `None` when there was nothing to check the messages against.
     pub messages: Option<Messages>,
     pub passes: Vec<PassReport>,
+    /// The programs a delivery started, in every pass, rather than a run by hand.
+    pub delivered: Vec<String>,
 }
 
 /// What vouches for the fake.
@@ -196,6 +198,9 @@ impl Report {
             Covered::Functions(c) => format!("{} of {} functions", c.functions.done, c.functions.of),
         };
         out.push_str(&line("covered", &covered));
+        if let Covered::Adapter(Coverage { second_page: SecondPage::NoReadableCollection, .. }) = &self.coverage {
+            out.push_str(&line("second page", &format!("not applicable: {}", SecondPage::NO_READABLE_COLLECTION)));
+        }
         for failure in self.coverage.failures() {
             out.push_str(&format!("  FAIL  {failure}\n"));
         }
@@ -229,6 +234,9 @@ impl Report {
                     out.push_str(&format!("  could not check {what} ({n} {})\n", if n == 1 { "place" } else { "places" }));
                 }
             }
+        }
+        if !self.delivered.is_empty() {
+            out.push_str(&line("started by a delivery", &self.delivered.join(", ")));
         }
         for pass in &self.passes {
             out.push_str(&line(pass.pass.label(), &pass.summary()));
@@ -270,6 +278,7 @@ impl Report {
                     .map(|p| {
                         Js::Obj(obj! {
                             "program" => Js::str(&p.program),
+                            "startedBy" => Js::str(if self.delivered.contains(&p.program) { "delivery" } else { "hand" }),
                             "runId" => text_or_null(p.run_id.as_ref()),
                             "ok" => if p.skipped || p.troubled_nothing { Js::Null } else { Js::Bool(p.failures.is_empty()) },
                             "failures" => Js::strings(&p.failures),
@@ -297,13 +306,23 @@ impl Report {
                 RestsOn::NoVendor => Js::Obj(obj! { "source" => Js::str("none") }),
             },
             "coverage" => match c {
-                Covered::Adapter(c) => Js::Obj(obj! {
-                    "collections" => count(&c.collections),
-                    "links" => count(&c.links),
-                    "writes" => count(&c.writes),
-                    "secondPage" => Js::Bool(c.second_page),
-                    "failures" => Js::strings(&c.failures),
-                }),
+                Covered::Adapter(c) => {
+                    let mut coverage = obj! {
+                        "collections" => count(&c.collections),
+                        "links" => count(&c.links),
+                        "writes" => count(&c.writes),
+                        "secondPage" => match c.second_page {
+                            SecondPage::Seen => Js::Bool(true),
+                            SecondPage::NotSeen => Js::Bool(false),
+                            SecondPage::NoReadableCollection => Js::Null,
+                        },
+                        "failures" => Js::strings(&c.failures),
+                    };
+                    if c.second_page == SecondPage::NoReadableCollection {
+                        coverage.insert("secondPageNotApplicable".into(), Js::str(SecondPage::NO_READABLE_COLLECTION));
+                    }
+                    Js::Obj(coverage)
+                }
                 Covered::Functions(c) => Js::Obj(obj! { "functions" => count(&c.functions), "failures" => Js::strings(&c.failures) }),
             },
             "messages" => self.messages.as_ref().map_or(Js::Null, |m| {
@@ -339,7 +358,8 @@ mod tests {
                 could_not_check: vec![Unchecked { what: "pattern".into(), at: "#/components/schemas/A".into() }, Unchecked { what: "pattern".into(), at: "#/components/schemas/B".into() }],
                 error: None,
             }),
-            coverage: Covered::Adapter(Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: false, failures: coverage_failures }),
+            coverage: Covered::Adapter(Coverage { collections: Count { done: 2, of: 2 }, links: Count { done: 1, of: 1 }, writes: Count { done: 1, of: 1 }, second_page: SecondPage::NotSeen, failures: coverage_failures }),
+            delivered: vec![],
             passes: vec![PassReport {
                 pass: Pass::Clean,
                 programs: vec![
@@ -481,7 +501,7 @@ mod tests {
         let coverage = json.get("coverage").unwrap();
         assert_eq!(coverage.to_json(), r#"{"collections":{"done":2,"of":2},"links":{"done":1,"of":1},"writes":{"done":1,"of":1},"secondPage":false,"failures":["x"]}"#);
         let program = &json.get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap()[1];
-        assert_eq!(program.to_json(), r#"{"program":"create_thing","runId":"r2","ok":true,"failures":[],"note":null}"#);
+        assert_eq!(program.to_json(), r#"{"program":"create_thing","startedBy":"hand","runId":"r2","ok":true,"failures":[],"note":null}"#);
     }
 
     #[test]
@@ -567,6 +587,30 @@ mod tests {
         let json = report.to_json();
         assert_eq!(json.get("coverage").unwrap().to_json(), r#"{"functions":{"done":1,"of":2},"failures":["nothing called the function count: add a program that calls it to kit-calls"]}"#);
         assert_eq!(json.get("notApplicable").and_then(|n| n.get("passes")).and_then(Js::as_array).map(<[Js]>::len), Some(TROUBLE_PASSES.len()));
+    }
+
+    #[test]
+    fn a_module_with_no_readable_collection_says_in_words_that_no_list_was_paged() {
+        assert!(!report(vec![], vec![]).to_text().contains("second page"));
+        let mut report = report(vec![], vec![]);
+        report.coverage = Covered::Adapter(Coverage { collections: Count { done: 0, of: 0 }, links: Count { done: 0, of: 0 }, writes: Count { done: 1, of: 1 }, second_page: SecondPage::NoReadableCollection, failures: vec![] });
+        let text = report.to_text();
+        assert!(text.contains("covered                     0 of 0 collections, 0 of 0 links, 1 of 1 creates\nsecond page                 not applicable: the module has no collection a program can read, so it has no list to page\n"), "{text}");
+        let coverage = report.to_json().get("coverage").unwrap().to_json();
+        assert_eq!(coverage, r#"{"collections":{"done":0,"of":0},"links":{"done":0,"of":0},"writes":{"done":1,"of":1},"secondPage":null,"failures":[],"secondPageNotApplicable":"the module has no collection a program can read, so it has no list to page"}"#);
+    }
+
+    #[test]
+    fn the_programs_a_delivery_started_are_named_in_the_table_and_in_the_json() {
+        let mut report = report(vec![], vec![]);
+        report.delivered = vec!["create_thing".into()];
+        let text = report.to_text();
+        assert!(text.contains("\nstarted by a delivery       create_thing\nclean run "), "{text}");
+        let programs = report.to_json().get("passes").and_then(Js::as_array).unwrap()[0].get("programs").and_then(Js::as_array).unwrap().to_vec();
+        assert_eq!(programs[1].get("startedBy"), Some(&Js::str("delivery")));
+        assert_eq!(programs[0].get("startedBy"), Some(&Js::str("hand")));
+        report.delivered = vec![];
+        assert!(!report.to_text().contains("started by a delivery"));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
 use super::compare::{NoRun, RunResult};
-use super::facts::{CredentialFacts, Facts};
+use super::facts::{CredentialFacts, DeclaredDelivery, Facts};
 use super::Stop;
 use crate::http_out::{send, Outgoing};
 use crate::json::Js;
@@ -239,6 +239,9 @@ pub async fn set_up(tool: &Tool, setup: &Setup<'_>) -> Result<(), Stop> {
     for (name, value) in &settings_of(facts, setup.settings) {
         connect.extend(["--setting".into(), format!("{name}={value}")]);
     }
+    if let Some(secret) = &facts.deliveries.webhook_secret {
+        connect.extend(["--webhook-secret".into(), secret.clone()]);
+    }
     let proxy = origin_of(&setup.base_url)?;
     if let Some(oauth) = &facts.oauth {
         connect.extend([
@@ -434,6 +437,32 @@ fn run_arguments(function: &str, live: bool) -> Vec<&str> {
     if live { vec!["run", function, "--json"] } else { vec!["run", function, "--record", "values", "--json"] }
 }
 
+/// The run a delivery started for `program`, from what `run --webhook --json` printed: a delivery must start exactly that one program.
+fn delivered_run(program: &str, fired: &Js) -> Result<String, String> {
+    let started: Vec<(&str, &str)> = fired
+        .get("runs")
+        .and_then(Js::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|run| Some((run.get("runId")?.as_str()?, run.get("movement")?.as_str()?)))
+        .collect();
+    let own: Vec<&str> = started.iter().filter(|(_, movement)| *movement == program).map(|(id, _)| *id).collect();
+    let mut others: Vec<String> = started.iter().filter(|(_, movement)| *movement != program).map(|(_, movement)| format!("'{movement}'")).collect();
+    others.sort();
+    others.dedup();
+    let narrow = "make each program's listen match only its own delivery";
+    match (own.as_slice(), others.as_slice()) {
+        ([id], []) => Ok(id.to_string()),
+        ([], []) => {
+            let said = fired.get("redelivered").and_then(Js::as_array).unwrap_or_default().iter().filter_map(Js::as_str).collect::<Vec<_>>().join("; ");
+            Err(if said.is_empty() { format!("the delivery for '{program}' started nothing") } else { format!("the delivery for '{program}' started nothing ({said})") })
+        }
+        ([], others) => Err(format!("the delivery for '{program}' started {} and not '{program}': {narrow}", others.join(", "))),
+        ([_, ..], []) => Err(format!("the delivery for '{program}' started it {} times: declare a delivery that carries one record for it", own.len())),
+        ([_, ..], others) => Err(format!("the delivery for '{program}' also started {}: {narrow}", others.join(", "))),
+    }
+}
+
 /// `run <function> --json` (with `--record values` but in live mode), then `runs show <runId> --json`.
 pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun> {
     let started = Instant::now();
@@ -445,8 +474,89 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun
         return Err(NoRun::BeforeStart { said: format!("listen-fire run {function}: {error}"), error, took });
     }
     let run_id = document.get("runs").and_then(Js::as_array).and_then(|runs| runs.first()).and_then(|run| run.get("runId")).and_then(Js::as_str).ok_or_else(|| format!("listen-fire run {function} started no run:\n{}", tool.said(&ran)))?.to_string();
+    read_back(tool, &ReadBack { function, run_id: &run_id, took, store: None }).await
+}
 
-    let shown = tool.run(&["runs", "show", &run_id, "--json"], &[], SET_UP_LIMIT).await?;
+/// A program a delivery starts, and the delivery the module declares for it.
+pub struct DeliveryRun<'a> {
+    pub program: &'a str,
+    /// The module's connection as `run --webhook` addresses it.
+    pub external: &'a str,
+    pub delivery: &'a DeclaredDelivery,
+}
+
+/// The project's run store as it was just before a delivery run, removed when dropped.
+/// A host takes a second copy of a delivery it kept as a duplicate that runs nothing, so each delivery run gets a store that has not seen it, as each run gets a fresh fake.
+struct StoreCopy {
+    path: PathBuf,
+}
+
+impl Drop for StoreCopy {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
+        }
+    }
+}
+
+impl Tool {
+    /// The store every command of the project uses unless told another (store=@builtin/sqlite's default).
+    fn store(&self) -> PathBuf {
+        self.dir.join(".lf").join("state.db")
+    }
+
+    /// A copy of the project's store, or a new store where the project has none yet.
+    fn store_copy(&self) -> Result<StoreCopy, NoRun> {
+        let copy = StoreCopy { path: self.dir.join(".lf").join(format!("delivery-{}.db", uuid::Uuid::new_v4())) };
+        let from = self.store();
+        if from.exists() {
+            let kit = |e: rusqlite::Error| NoRun::Kit(format!("cannot copy the project's store {} for a delivery run: {e}", from.display()));
+            let store = rusqlite::Connection::open_with_flags(&from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(kit)?;
+            store.execute("VACUUM INTO ?1", [copy.path.display().to_string()]).map_err(kit)?;
+        }
+        Ok(copy)
+    }
+}
+
+/// `run --webhook <external> --body <file> --header <name>:<value>… --store <a copy of the project's store> --json`, then that program's run read back from the same store.
+/// A delivery the host refuses, or one that starts any other program than its own, is that program's failure.
+pub async fn run_delivery(tool: &Tool, run: &DeliveryRun<'_>) -> Result<RunResult, NoRun> {
+    let DeliveryRun { program, external, delivery } = *run;
+    let store = tool.store_copy()?;
+    let (body, store_path) = (delivery.body.display().to_string(), store.path.display().to_string());
+    let mut args: Vec<String> = ["run", "--webhook", external, "--body", &body, "--store", &store_path, "--json"].map(str::to_string).to_vec();
+    if !tool.withholding {
+        args.extend(["--record".to_string(), "values".to_string()]);
+    }
+    for (name, value) in &delivery.headers {
+        args.extend(["--header".to_string(), format!("{name}:{value}")]);
+    }
+    let started = Instant::now();
+    let ran = tool.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), &[], RUN_LIMIT).await?;
+    let took = started.elapsed();
+    let document = Js::parse(ran.out.trim().as_bytes()).map_err(|e| format!("listen-fire run --webhook {external}, the delivery for '{program}', printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&ran)))?;
+    if let Some(error) = document.get("error").and_then(Js::as_str) {
+        return Err(NoRun::Unreadable(format!("the delivery for '{program}' was not taken: {}", tool.detail(error))));
+    }
+    let run_id = delivered_run(program, &document)?;
+    read_back(tool, &ReadBack { function: program, run_id: &run_id, took, store: Some(&store_path) }).await
+}
+
+/// A run to read back with `runs show`, from the store it ran in when that is not the project's own.
+struct ReadBack<'a> {
+    function: &'a str,
+    run_id: &'a str,
+    took: Duration,
+    store: Option<&'a str>,
+}
+
+async fn read_back(tool: &Tool, back: &ReadBack<'_>) -> Result<RunResult, NoRun> {
+    let ReadBack { function, run_id, took, store } = *back;
+    let mut args = vec!["runs", "show", run_id, "--json"];
+    if let Some(store) = store {
+        args.extend(["--store", store]);
+    }
+    let shown = tool.run(&args, &[], SET_UP_LIMIT).await?;
     let document = Js::parse(shown.out.trim().as_bytes()).map_err(|e| format!("listen-fire runs show {run_id} printed no JSON ({}):\n{}", tool.detail(&e), tool.said(&shown)))?;
     let run = document.get("run").ok_or_else(|| format!("listen-fire runs show {run_id}: {}", tool.said(&shown)))?;
     let text = |key: &str| run.get(key).and_then(Js::as_str).map(str::to_string);
@@ -456,7 +566,7 @@ pub async fn run_program(tool: &Tool, function: &str) -> Result<RunResult, NoRun
         None => Js::Null,
     };
     Ok(RunResult {
-        run_id,
+        run_id: run_id.to_string(),
         status: text("status").ok_or_else(|| format!("listen-fire runs show for {function} has no status"))?,
         returned,
         write_records: run.get("writeRecords").and_then(Js::as_array).map(<[Js]>::to_vec).unwrap_or_default(),
@@ -500,6 +610,32 @@ mod tests {
     fn a_live_program_run_records_no_values() {
         assert_eq!(run_arguments("kit_reads", true), vec!["run", "kit_reads", "--json"]);
         assert_eq!(run_arguments("kit_reads", false), vec!["run", "kit_reads", "--record", "values", "--json"]);
+    }
+
+    fn fired(runs: &[(&str, &str)], redelivered: &[&str]) -> Js {
+        let runs = runs.iter().map(|(id, movement)| Js::Obj(crate::obj! { "runId" => Js::str(*id), "movement" => Js::str(*movement) })).collect();
+        Js::Obj(crate::obj! { "ok" => Js::Bool(true), "runs" => Js::Arr(runs), "redelivered" => Js::strings(redelivered.iter().map(|line| line.to_string()).collect::<Vec<_>>()) })
+    }
+
+    #[test]
+    fn a_delivery_that_starts_its_own_program_alone_is_that_programs_run() {
+        assert_eq!(delivered_run("reply", &fired(&[("r1", "reply")], &[])), Ok("r1".to_string()));
+    }
+
+    #[test]
+    fn a_delivery_that_starts_nothing_is_a_named_failure_with_what_the_host_said() {
+        assert_eq!(delivered_run("reply", &fired(&[], &[])), Err("the delivery for 'reply' started nothing".to_string()));
+        assert_eq!(delivered_run("reply", &fired(&[], &["a duplicate of delivery d1: it ran nothing"])), Err("the delivery for 'reply' started nothing (a duplicate of delivery d1: it ran nothing)".to_string()));
+    }
+
+    #[test]
+    fn a_delivery_that_also_starts_another_program_is_a_named_failure() {
+        let both = fired(&[("r1", "reply"), ("r2", "react")], &[]);
+        assert_eq!(delivered_run("reply", &both), Err("the delivery for 'reply' also started 'react': make each program's listen match only its own delivery".to_string()));
+        let other = fired(&[("r2", "react")], &[]);
+        assert_eq!(delivered_run("reply", &other), Err("the delivery for 'reply' started 'react' and not 'reply': make each program's listen match only its own delivery".to_string()));
+        let twice = fired(&[("r1", "reply"), ("r2", "reply")], &[]);
+        assert_eq!(delivered_run("reply", &twice), Err("the delivery for 'reply' started it 2 times: declare a delivery that carries one record for it".to_string()));
     }
 
     #[test]

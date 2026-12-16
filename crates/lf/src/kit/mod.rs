@@ -72,6 +72,8 @@ struct Bench<'a> {
     facts: &'a Facts,
     proxy: &'a Proxy,
     tool: &'a Tool,
+    /// The module's connection as the catalog names it, which a declared delivery is sent to; none where the kit tests the module by its functions.
+    external: Option<&'a str>,
 }
 
 impl Bench<'_> {
@@ -80,6 +82,7 @@ impl Bench<'_> {
     /// A sign in that fails is the kit's own error, not the module's behaviour, so it stops the kit instead of becoming a run.
     async fn run(&self, program: &str, trouble: Option<Trouble>) -> Result<ProgramRun, Stop> {
         let ran = |result, exchanges| ProgramRun { program: program.to_string(), result, exchanges };
+        let start = programs::start_of(program, &self.facts.deliveries, self.external).map_err(Stop::Module)?;
         let fake = match start_fake(self.facts, FAKE_STARTS_WITHIN).await {
             Ok(fake) => fake,
             Err(why) => return Ok(ran(Err(why.into()), Vec::new())),
@@ -99,7 +102,10 @@ impl Bench<'_> {
         }
         let side = if programs::is_read_program(program) { proxy::Side::Reads } else { proxy::Side::Writes };
         self.proxy.trouble_program(trouble, side);
-        let result = tool::run_program(self.tool, program).await;
+        let result = match start {
+            programs::Start::Manual => tool::run_program(self.tool, program).await,
+            programs::Start::Delivery { external, delivery } => tool::run_delivery(self.tool, &tool::DeliveryRun { program, external, delivery }).await,
+        };
         let exchanges = self.proxy.take();
         fake.stop().await;
         if let Err(NoRun::Kit(why)) = result {
@@ -154,7 +160,13 @@ fn program_report(facts: &Facts, judging: Judging<'_>) -> ProgramReport {
 
 async fn read_plan(tool: &Tool, connect: &ConnectLine<'_>) -> Result<ReadPlan, Stop> {
     let show = modules_show(tool, connect.module).await?;
-    read_plan_of(tool, connect, &show).await
+    Ok(read_plan_of(tool, connect, &show).await?.plan)
+}
+
+/// The read plan, and the module's connection as the catalog names it.
+struct Planned {
+    plan: ReadPlan,
+    adapter: String,
 }
 
 /// `modules show <module> --json`, read.
@@ -171,7 +183,7 @@ async fn catalog_json(tool: &Tool) -> Result<(Js, String), Stop> {
     Ok((snapshot, said))
 }
 
-async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Result<ReadPlan, Stop> {
+async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Result<Planned, Stop> {
     let module = connect.module;
     let from_account = show.get("schema").and_then(|s| s.get("source")).and_then(Js::as_str) == Some("account");
     let described = if from_account { None } else { Some(programs::read_plan_of_module(show)?) };
@@ -183,10 +195,11 @@ async fn read_plan_of(tool: &Tool, connect: &ConnectLine<'_>, show: &Js) -> Resu
     let (snapshot, said) = catalog_json(tool).await?;
     let Some(Js::Obj(adapters)) = snapshot.get("adapters") else { return Err(format!("listen-fire catalog: {}", tool.detail(&said)).into()) };
     let adapter = adapters.iter().find(|(_, entry)| entry.get("package").and_then(Js::as_str) == Some(module)).map(|(name, _)| name.clone()).ok_or_else(|| format!("the catalog has no connection of {module}"))?;
-    Ok(match described {
+    let plan = match described {
         Some(plan) => ReadPlan { refusals: programs::refusals_of_catalog(&snapshot, &adapter)?, ..plan },
         None => programs::read_plan_of_catalog(&snapshot, &adapter)?,
-    })
+    };
+    Ok(Planned { plan, adapter })
 }
 
 struct InPlace<'a> {
@@ -310,17 +323,17 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
         let fake_path = fake.path.clone();
         fake.stop().await;
         proxy.take();
-        let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool };
+        let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool, external: None };
         let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
         return functions::tested_with_vendor(&vendor, options).await;
     }
-    let plan = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show).await?;
+    let Planned { plan, adapter } = read_plan_of(&tool, &ConnectLine { module, with: facts.connect_with.as_deref() }, &show).await?;
     let functions = programs_in_place(&tool, &InPlace { facts: &facts, plan: &plan, connect_with: facts.connect_with.as_deref(), only_reads: false }).await?;
     let fake_path = fake.path.clone();
     fake.stop().await;
     proxy.take();
 
-    let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool };
+    let bench = Bench { facts: &facts, proxy: &proxy, tool: &tool, external: Some(&adapter) };
     let mut runs = Vec::new();
     for function in &functions {
         runs.push(bench.run(function, None).await?);
@@ -342,7 +355,8 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
 
     let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
     let (rests_on, messages) = vouched(&vendor, &with_second_read).await;
-    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes }, options)
+    let delivered = facts.deliveries.programs.iter().map(|delivery| delivery.program.clone()).collect();
+    reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes, delivered }, options)
 }
 
 /// The second read program, written and run only when the first left a link landing nothing: the links only records one level down have.
@@ -479,7 +493,7 @@ async fn fake_answers(module: &str, facts: &Facts) -> Result<shapes::FakeAnswers
     let fake_path = fake.path.clone();
     fake.stop().await;
     proxy.take();
-    let run = Bench { facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await?;
+    let run = Bench { facts, proxy: &proxy, tool: &tool, external: None }.run(programs::READ_FUNCTION, None).await?;
     if let Err(no_run) = &run.result {
         return Err(Stop::Module(format!("the read program failed against the fake, so nothing was sent to the real system: {}", no_run.why())));
     }
@@ -802,7 +816,7 @@ mod tests {
                 std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
                 let tool = Tool::at(Place { exe, dir: project }, &facts);
 
-                let run = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await.unwrap();
+                let run = Bench { facts: &facts, proxy: &proxy, tool: &tool, external: None }.run(programs::READ_FUNCTION, Some(Trouble::NotSignedIn)).await.unwrap();
                 assert_eq!(run.result.err().as_ref().map(NoRun::why), Some("listen-fire run kit_reads: the run stopped"));
                 let commands: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(|line| line.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
                 assert_eq!(commands, vec!["credential delete kit_test", "credential add --module", "run kit_reads --record"]);
@@ -847,7 +861,7 @@ mod tests {
                 std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
                 let tool = Tool::at(Place { exe, dir: project }, &facts);
 
-                let Some(Stop::Module(said)) = Bench { facts: &facts, proxy: &proxy, tool: &tool }.run(programs::READ_FUNCTION, None).await.err() else { panic!("a sign in that fails stops the kit, as the module's failure") };
+                let Some(Stop::Module(said)) = Bench { facts: &facts, proxy: &proxy, tool: &tool, external: None }.run(programs::READ_FUNCTION, None).await.err() else { panic!("a sign in that fails stops the kit, as the module's failure") };
                 assert!(said.starts_with("the kit could not sign in again on a fresh fake: "), "{said}");
                 assert!(said.contains("the token exchange was refused"), "{said}");
                 assert!(!said.contains("FAIL") && !said.contains("kit_reads"), "{said}");

@@ -26,6 +26,29 @@ pub struct Facts {
     pub settings: Vec<(String, String)>,
     /// Module state the test credential's state already holds when the tests start; keys in sorted order (the parser keeps no insertion order).
     pub state: Vec<(String, Value)>,
+    /// `lf.kit.deliveries`: the write programs a delivery starts, and the secret the kit's install is connected with.
+    pub deliveries: Deliveries,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Deliveries {
+    /// What the kit's project connects the module with (`connect --webhook-secret`): the secret a declared signature is computed with.
+    pub webhook_secret: Option<String>,
+    pub programs: Vec<DeclaredDelivery>,
+}
+
+impl Deliveries {
+    pub fn of(&self, program: &str) -> Option<&DeclaredDelivery> {
+        self.programs.iter().find(|delivery| delivery.program == program)
+    }
+}
+
+/// A delivery as the vendor would send it, which starts one write program: its body, sent byte for byte, and its headers.
+#[derive(Debug, PartialEq)]
+pub struct DeclaredDelivery {
+    pub program: String,
+    pub body: PathBuf,
+    pub headers: Vec<(String, String)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -91,7 +114,7 @@ fn inside_the_module(key: &str, folder: String) -> Result<String, String> {
     Ok(folder)
 }
 
-const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state"];
+const KIT_KEYS: &[&str] = &["fake", "credential", "oauth", "writes", "calls", "description", "repeatHeader", "onlyReads", "slowDown", "connectWith", "settings", "state", "deliveries"];
 
 /// Why a module with no fake cannot be tested as an adapter.
 pub const FAKE_REQUIRED: &str = "lf.kit.fake is required: the command line that starts the module's fake vendor server";
@@ -205,6 +228,9 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         Some(_) => return Err("lf.kit.state must be an object of keys and their JSON values".into()),
     };
 
+    let writes = folder.join(inside_the_module("writes", text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?);
+    let deliveries = deliveries_of(kit.get("deliveries"), &Places { folder, writes: &writes })?;
+
     Ok(Facts {
         module: module.to_string(),
         folder: folder.to_path_buf(),
@@ -212,7 +238,7 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         fake,
         credential,
         oauth,
-        writes: folder.join(inside_the_module("writes", text_of(kit.get("writes"), "lf.kit.writes")?.unwrap_or_else(|| "kit-writes".into()))?),
+        writes,
         calls: folder.join(inside_the_module("calls", text_of(kit.get("calls"), "lf.kit.calls")?.unwrap_or_else(|| "kit-calls".into()))?),
         description,
         repeat_header: text_of(kit.get("repeatHeader"), "lf.kit.repeatHeader")?,
@@ -221,7 +247,53 @@ pub fn facts_of(declared: Declared<'_>) -> Result<Facts, String> {
         connect_with: text_of(kit.get("connectWith"), "lf.kit.connectWith")?,
         settings,
         state,
+        deliveries,
     })
+}
+
+/// The module's folder and its write programs' folder, which a declared delivery's files are read from.
+struct Places<'a> {
+    folder: &'a Path,
+    writes: &'a Path,
+}
+
+/// `lf.kit.deliveries`: `{ "webhookSecret": "...", "programs": { "<program>": { "body": "<file>", "headers": { "<name>": "<value>" } } } }`.
+fn deliveries_of(value: Option<&Value>, places: &Places<'_>) -> Result<Deliveries, String> {
+    let Some(deliveries) = object(value, "lf.kit.deliveries")? else { return Ok(Deliveries::default()) };
+    let programs = object(deliveries.get("programs"), "lf.kit.deliveries.programs")?.ok_or("lf.kit.deliveries.programs is required: { \"<program>\": { \"body\": \"<file>\", \"headers\": { \"<name>\": \"<value>\" } } }")?;
+    let programs = programs.iter().map(|(program, delivery)| delivery_of(program, delivery, places)).collect::<Result<Vec<_>, String>>()?;
+    // Without it `connect` makes a random secret, which no committed signature could match.
+    let webhook_secret = text_of(deliveries.get("webhookSecret"), "lf.kit.deliveries.webhookSecret")?
+        .ok_or("lf.kit.deliveries.webhookSecret is required: the secret the kit connects the module with, which each declared signature is computed with")?;
+    Ok(Deliveries { webhook_secret: Some(webhook_secret), programs })
+}
+
+fn delivery_of(program: &str, value: &Value, places: &Places<'_>) -> Result<DeclaredDelivery, String> {
+    let at = format!("lf.kit.deliveries.programs.{program}");
+    let delivery = value.as_object().ok_or_else(|| format!("{at} must be an object"))?;
+    if !places.writes.join(format!("{program}.mvt")).is_file() {
+        return Err(format!("{at} names no program: there is no {program}.mvt in {}", places.writes.display()));
+    }
+    let body = inside_the_module(&format!("deliveries.programs.{program}.body"), required_text(delivery, "body", &at)?)?;
+    let path = places.folder.join(&body);
+    if !path.is_file() {
+        return Err(format!("{at}.body is \"{body}\", which is no file in the module's folder"));
+    }
+    let headers = match delivery.get("headers") {
+        None => Vec::new(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .map(|(name, value)| {
+                let value = value.as_str().ok_or_else(|| format!("{at}.headers.{name} must be text"))?;
+                if hyper::header::HeaderName::from_bytes(name.as_bytes()).is_err() || hyper::header::HeaderValue::from_str(value).is_err() {
+                    return Err(format!("{at}.headers has \"{name}\", which is not a valid HTTP header"));
+                }
+                Ok((name.clone(), value.to_string()))
+            })
+            .collect::<Result<_, String>>()?,
+        Some(_) => return Err(format!("{at}.headers must be an object")),
+    };
+    Ok(DeclaredDelivery { program: program.to_string(), body: path, headers })
 }
 
 fn text_of(value: Option<&Value>, at: &str) -> Result<Option<String>, String> {
@@ -412,6 +484,63 @@ mod tests {
             let dir = folder_with(&FULL.replace(r#""waitSeconds": 30"#, &format!(r#""waitSeconds": {wait}"#)));
             assert!(facts_in("@lf/kit-fixture", &dir).is_ok(), "the wait {wait} was refused");
         }
+    }
+
+    /// A module folder with `kit-writes/reply.mvt`, `kit-deliveries/reply.json`, and `deliveries` as its `lf.kit.deliveries`.
+    fn delivering(deliveries: &str) -> Folder {
+        let dir = folder_with(&format!(r#"{{ "name": "@lf/x", "lf": {{ "kit": {{ "fake": ["true"], "credential": {{ "answers": [] }}, "deliveries": {deliveries} }} }} }}"#));
+        std::fs::create_dir_all(dir.join("kit-writes")).unwrap();
+        std::fs::write(dir.join("kit-writes/reply.mvt"), "// reply\n").unwrap();
+        std::fs::create_dir_all(dir.join("kit-deliveries")).unwrap();
+        std::fs::write(dir.join("kit-deliveries/reply.json"), "{}").unwrap();
+        dir
+    }
+
+    const REPLY: &str = r#"{ "webhookSecret": "kit-secret", "programs": { "reply": { "body": "kit-deliveries/reply.json", "headers": { "x-signature": "sha256=ab" } } } }"#;
+
+    #[test]
+    fn a_declared_delivery_is_read_with_its_body_file_and_headers() {
+        let dir = delivering(REPLY);
+        let facts = facts_in("@lf/x", &dir).unwrap();
+        assert_eq!(
+            facts.deliveries,
+            Deliveries {
+                webhook_secret: Some("kit-secret".into()),
+                programs: vec![DeclaredDelivery { program: "reply".into(), body: dir.join("kit-deliveries/reply.json"), headers: vec![("x-signature".into(), "sha256=ab".into())] }],
+            }
+        );
+        assert!(facts.deliveries.of("reply").is_some() && facts.deliveries.of("react").is_none());
+        let none = folder_with(r#"{ "name": "@lf/x", "lf": { "kit": { "fake": ["true"], "credential": { "answers": [] } } } }"#);
+        assert_eq!(facts_in("@lf/x", &none).unwrap().deliveries, Deliveries::default());
+    }
+
+    #[test]
+    fn a_delivery_for_a_program_that_does_not_exist_is_refused_by_name() {
+        let dir = delivering(&REPLY.replace(r#""reply": {"#, r#""rely": {"#));
+        let error = facts_in("@lf/x", &dir).err().unwrap();
+        assert_eq!(error, format!("lf.kit.deliveries.programs.rely names no program: there is no rely.mvt in {}", dir.join("kit-writes").display()));
+    }
+
+    #[test]
+    fn a_delivery_whose_body_file_is_missing_is_refused_by_name() {
+        let dir = delivering(&REPLY.replace("kit-deliveries/reply.json", "kit-deliveries/missing.json"));
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply.body is \"kit-deliveries/missing.json\", which is no file in the module's folder");
+        let dir = delivering(&REPLY.replace("kit-deliveries/reply.json", "../reply.json"));
+        assert!(facts_in("@lf/x", &dir).err().unwrap().starts_with("lf.kit.deliveries.programs.reply.body is \"../reply.json\""));
+    }
+
+    #[test]
+    fn a_delivery_header_that_is_not_text_is_refused_by_name() {
+        let dir = delivering(&REPLY.replace(r#""sha256=ab""#, "7"));
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply.headers.x-signature must be text");
+        let dir = delivering(&REPLY.replace(r#""x-signature""#, r#""x signature""#));
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.programs.reply.headers has \"x signature\", which is not a valid HTTP header");
+    }
+
+    #[test]
+    fn a_delivery_without_the_secret_its_signature_is_computed_with_is_refused_by_name() {
+        let dir = delivering(&REPLY.replace(r#""webhookSecret": "kit-secret", "#, ""));
+        assert_eq!(facts_in("@lf/x", &dir).err().unwrap(), "lf.kit.deliveries.webhookSecret is required: the secret the kit connects the module with, which each declared signature is computed with");
     }
 
     #[test]
