@@ -56,6 +56,11 @@ export function tokenHosts(graphBaseUrl: string): string[] {
   return [...packageJson.lf.reaches.filter((host) => host !== TWILIO_MEDIA_HOST), ...own];
 }
 
+/** A 401 is Meta refusing the access token; the text names the credential to reconnect. */
+function refusedToken(named: string): Error {
+  return new Error(`whatsapp: ${named} could not be read: HTTP 401, Meta refused the access token: reconnect the @lf/whatsapp credential`);
+}
+
 export interface MetaMediaConfig {
   graphBaseUrl: string;
   accessToken: string;
@@ -82,6 +87,10 @@ export async function downloadMetaMedia(config: MetaMediaConfig, mediaId: string
   } catch (error: unknown) {
     if (isPolicyRefusal(error)) throw maskedError(error, mask);
     throw new Error(`whatsapp: ${named} could not be described — ${mask(error instanceof Error ? error.message : String(error))}`, { cause: maskedError(error, mask) });
+  }
+  if (described.status === 401) {
+    await discarded(described.body);
+    throw refusedToken(named);
   }
   if (!described.ok) {
     await discarded(described.body);
@@ -110,6 +119,10 @@ export async function downloadMetaMedia(config: MetaMediaConfig, mediaId: string
   if (response.status >= 300 && response.status < 400) {
     await discarded(response.body);
     throw failed(`${link.host} answered ${response.status}, a redirect this module does not follow (it would carry the access token)`);
+  }
+  if (response.status === 401) {
+    await discarded(response.body);
+    throw refusedToken(named);
   }
   if (!response.ok) {
     await discarded(response.body);

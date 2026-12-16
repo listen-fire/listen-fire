@@ -1,0 +1,11 @@
+wa = connect `@lf/whatsapp` using kit_test
+
+function read_document(m: <wa-[:Messages]->>) {
+  source = only(m-[:Attachments]->)
+  if (source == null) { fail("no attachment") }
+  text = File.read(source.File)
+  if (text == null) { fail("the document could not be read through kit_test, the connection to @lf/whatsapp") }
+  write m-[:Replies]-> { Body: "Read ${text}" }
+}
+
+listen to wa-[m:Messages WHERE m.Body == "kit read"]-> fire read_document

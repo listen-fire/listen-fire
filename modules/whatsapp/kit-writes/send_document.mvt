@@ -1,0 +1,9 @@
+wa = connect `@lf/whatsapp` using kit_test
+
+function send_document(m: <wa-[:Messages]->>) {
+  source = only(m-[:Attachments]->)
+  if (source == null) { fail("no attachment") }
+  write m-[:Replies]-> { Body: "The document back", File: source.File }
+}
+
+listen to wa-[m:Messages WHERE m.Body == "kit send"]-> fire send_document

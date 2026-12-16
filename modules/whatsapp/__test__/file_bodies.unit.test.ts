@@ -491,6 +491,24 @@ describe('a download that fails never says the token or the link', () => {
     expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
   });
 
+  it.each([
+    ['the lookup', true],
+    ['the link', false],
+  ])('after a 401 from %s says Meta refused the access token and names the credential to reconnect, and is asked once', async (_name, onLookup) => {
+    const urls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      urls.push(String(input));
+      if (onLookup || urls.length > 1) return new Response('{}', { status: 401 });
+      return new Response(JSON.stringify({ url: LINK, file_size: 600 }));
+    };
+    const host = hostFiles();
+    const logged = logging();
+    const outcome = await downloadedAndStored(moduleOver({ base: 'http://graph.test/v19.0', files: host.files, logged, fetchImpl }), host, 'MEDIA-1');
+    expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('Meta refused the access token: reconnect the @lf/whatsapp credential');
+    expect(urls).toHaveLength(onLookup ? 1 : 2);
+    expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
+  });
+
   it('after a 500 that stays after the retries, names the media and the host and no link', async () => {
     jest.useFakeTimers();
     const { fetchImpl, linkRequests } = scriptedMeta(() => new Response('oops', { status: 500 }));

@@ -37,14 +37,15 @@ describe('the deliveries the module test kit starts its write programs from', ()
       expect(delivery.headers['x-hub-signature-256']).toBe(signature);
     });
 
-    it(`${program}: the body is one inbound text message, and its text is its own`, () => {
+    it(`${program}: the body is one inbound message, and its text (a document's caption) is its own`, () => {
       const body = z
-        .object({ entry: z.array(z.object({ changes: z.array(z.object({ value: z.object({ messages: z.array(z.object({ text: z.object({ body: z.string() }) })) }) })) })) })
+        .object({ entry: z.array(z.object({ changes: z.array(z.object({ value: z.object({ messages: z.array(z.object({ text: z.object({ body: z.string() }).optional(), document: z.object({ caption: z.string() }).optional() })) }) })) })) })
         .parse(JSON.parse(readFileSync(join(root, delivery.body), 'utf8')));
       const messages = body.entry.flatMap((entry) => entry.changes).flatMap((change) => change.value.messages);
       expect(messages).toHaveLength(1);
       const listen = readFileSync(join(root, packageJson.lf.kit.writes, `${program}.mvt`), 'utf8');
-      expect(listen).toContain(`m.Body == "${messages[0]?.text.body}"`);
+      const own = messages[0]?.text?.body ?? messages[0]?.document?.caption;
+      expect(listen).toContain(`m.Body == "${own}"`);
     });
   }
 });
