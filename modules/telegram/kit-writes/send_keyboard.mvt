@@ -1,0 +1,11 @@
+tg = connect `@lf/telegram` using kit_test
+
+function send_keyboard(run: <manual-[:Invocations]->>) {
+  write tg-[:Messages]-> {
+    `Chat Id`: "42",
+    Text: "Made by the kit, with a button",
+    `Reply Markup`: { inline_keyboard: [[{ text: "Open the report", url: "https://example.com/report" }]] }
+  }
+}
+
+listen to manual-[:Invocations]-> fire send_keyboard

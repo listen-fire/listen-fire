@@ -1,0 +1,7 @@
+tg = connect `@lf/telegram` using kit_test
+
+function reply(m: <tg-[:Messages]->>) {
+  write m-[:Replies]-> { Text: "Made by the kit" }
+}
+
+listen to tg-[m:Messages WHERE m.Text == "kit reply"]-> fire reply
