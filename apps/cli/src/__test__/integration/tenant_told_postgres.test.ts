@@ -59,7 +59,7 @@ function noted(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire noted
 `,
   );
-  const env = options.postgres ? { LF_MODULES_DIR: modules, LF_SECRET__STORE_POSTGRES__MODULE: 'store=@builtin/postgres', LF_SECRET__STORE_POSTGRES__URL: POSTGRES_URL } : { LF_MODULES_DIR: modules };
+  const env: Record<string, string> = options.postgres ? { LF_MODULES_DIR: modules, LF_SECRET__STORE_POSTGRES__MODULE: 'store=@builtin/postgres', LF_SECRET__STORE_POSTGRES__URL: POSTGRES_URL } : { LF_MODULES_DIR: modules };
   return { dir, env };
 }
 
