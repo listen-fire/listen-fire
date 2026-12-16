@@ -1,5 +1,5 @@
-//! `listen-fire files collect` through the binary: a project's own store, a file the store holds, and the
-//! injected clock (`LF_CLOCK_AHEAD_MS`, the tool's way to move time on in a test: nothing sleeps).
+//! `listen-fire files collect` through the binary: a project's own store and a file the store holds. The
+//! tool keeps the machine's own time: a clock value in its environment does not age a file.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -32,7 +32,7 @@ impl Drop for Project {
 }
 
 #[test]
-fn a_file_nothing_uses_is_listed_by_a_dry_run_only_once_it_is_a_day_old_and_then_collected() {
+fn a_clock_value_in_the_environment_does_not_age_a_young_file() {
     let project = Project::new();
     // A run opens the project's store, which makes the table of stored files.
     let (code, out) = project.lf(&["run", "hello"], None);
@@ -46,22 +46,13 @@ fn a_file_nothing_uses_is_listed_by_a_dry_run_only_once_it_is_a_day_old_and_then
     db.execute("insert into stored_file (team_id, file_id, stored_at, run, size, kind) values ('local', ?1, ?2, null, 5, 'stored')", rusqlite::params![key, now_ms]).unwrap();
     drop(db);
 
-    let (code, out) = project.lf(&["files", "collect", "--dry-run"], None);
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("would delete 0 stored file(s)"), "{out}");
-
-    let day_and_an_hour = 25 * 60 * 60 * 1000;
-    let (code, out) = project.lf(&["files", "collect", "--dry-run"], Some(day_and_an_hour));
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("would delete") && out.contains(&key) && out.contains("no run is recorded"), "{out}");
-    assert!(path.exists(), "a dry run deletes nothing");
-
-    let (code, out) = project.lf(&["files", "collect"], Some(day_and_an_hour));
-    assert_eq!(code, 0, "{out}");
-    assert!(out.contains("deleted 1 stored file(s)"), "{out}");
-    assert!(!path.exists());
-    let (_, out) = project.lf(&["files", "collect"], Some(day_and_an_hour));
-    assert!(out.contains("deleted 0 stored file(s)"), "a second collection finds nothing: {out}");
+    let a_hundred_days = 100 * 24 * 60 * 60 * 1000;
+    for args in [&["files", "collect", "--dry-run"][..], &["files", "collect"][..]] {
+        let (code, out) = project.lf(args, Some(a_hundred_days));
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("0 kept, 0 condemned, 0 failed") && !out.contains(&key), "{out}");
+    }
+    assert!(path.exists());
 }
 
 #[test]
