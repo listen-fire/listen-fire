@@ -426,6 +426,13 @@ mod pg {
         format!("the collector's read of the database failed: {}", failed(e))
     }
 
+    /// The scan reads multirange types from `pg_range.rngmultitypid`, which Postgres has from 14.
+    const SCANS_FROM: i32 = 140_000;
+
+    pub(super) fn needs_newer_postgres(server_version_num: i32) -> Option<String> {
+        (server_version_num < SCANS_FROM).then(|| format!("the collector's scan needs Postgres 14 or newer and this database is {}.{}: no collection will delete anything on this database until it is upgraded", server_version_num / 10_000, server_version_num % 10_000))
+    }
+
     /// A read of one table that failed, named: whatever the cause, a table the scan cannot read in full means no
     /// collection may delete anything.
     fn table_read_failed(schema: &str, table: &str, e: tokio_postgres::Error) -> String {
@@ -543,6 +550,10 @@ mod pg {
         /// bytea in it (its text form: text kinds, json, jsonb, numbers, uuid, dates, enums, a composite or array of
         /// those). A column whose type holds bytea in an array, composite or range fails the scan by name.
         fn scan(&self, finder: &mut Finder) -> Result<(), String> {
+            let version = block_on(self.client.query_one("select current_setting('server_version_num')::int4", &[])).map_err(read_failed)?;
+            if let Some(refused) = needs_newer_postgres(version.get(0)) {
+                return Err(refused);
+            }
             let columns = block_on(self.client.query(
                 "select n.nspname::text, c.relname::text, a.attname::text, a.atttypid::regtype::text, a.atttypid
                  from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
@@ -2008,6 +2019,15 @@ mod tests {
         let said: Vec<Option<String>> = (0..5).map(|_| lock_found_held(&streak)).collect();
         assert_eq!(said.iter().map(Option::is_some).collect::<Vec<_>>(), [false, false, true, false, false]);
         assert!(said[2].as_deref().unwrap().contains("another collector holds the lock"));
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn a_postgres_older_than_fourteen_fails_the_scan_by_name() {
+        let refused = pg::needs_newer_postgres(130_012).unwrap();
+        assert!(refused.contains("Postgres 14 or newer") && refused.contains("13.12") && refused.contains("no collection will delete anything"), "{refused}");
+        assert_eq!(pg::needs_newer_postgres(140_000), None);
+        assert_eq!(pg::needs_newer_postgres(160_004), None);
     }
 
     #[test]
