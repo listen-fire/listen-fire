@@ -30,6 +30,7 @@ type StoredFile = {
 - **A file's own limit** is 104857600 bytes (100 MB) wherever it is kept; the 16 MiB above is the smaller limit that applies through a module.
 - **A refusal**: `files.open` of a document never stored is refused (any code).
 - **`files.delete` is optional**, offered by listing it in the manifest's `methods`. `listen-fire files collect` deletes a file a module holds only through it, passing the objectUri the module named at `files.put` and the tenant of the file's row. A delete of an object that is not there answers with the code `not_found` (or succeeds): either counts as done. Any other failure leaves the file's row, and the collector goes on to the next file. A module that does not list `files.delete` has nothing deleted from it, and no row for a file it holds is deleted.
+- **A module that moves a file's bytes as a stream** is a different thing from a files module: [module-files.md](module-files.md) says which calls it is lent, the limits, and when `listen-fire files collect` deletes a stored file through `files.delete`.
 - Shapes: `packages/engine-contracts/slots/files.ts`.
 
 ## Conformance
