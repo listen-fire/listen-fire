@@ -48,6 +48,14 @@ function failedAnswer(message: string, options: { status: number; write: boolean
   return status >= 400 && status < 500 ? new WriteNotAppliedError(message, { status }) : new Error(message);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function stringOrUndefined(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
 export class DropboxClient {
   private readonly fetchImpl: typeof fetch;
   private accessToken: string;
@@ -104,7 +112,17 @@ export class DropboxClient {
       throw failedAnswer(message, { status: response.status, write: options.write });
     }
 
-    return response.json();
+    return this.answerOf(response, { what: `rpc(${endpoint})`, write: options.write });
+  }
+
+  /** The JSON of an answer Dropbox gave with a success status. For a write Dropbox has acted by then, so a body that cannot be read says nothing of how: it may have been applied, and is not sent again. */
+  private async answerOf(response: Response, options: { what: string; write: boolean }): Promise<unknown> {
+    try {
+      return await response.json();
+    } catch (error) {
+      if (!options.write) throw error;
+      throw new WriteMayHaveAppliedError(`Dropbox ${options.what} answered, but its answer could not be read (${describeError(error)}); the write may have been applied`, { cause: error });
+    }
   }
 
   async listFolder(
@@ -155,11 +173,10 @@ export class DropboxClient {
 
   async createFolder({ name, parentPath }: { name: string; parentPath: string }): Promise<{ path: string }> {
     const fullPath = `${parentPath}/${name}`;
-    const data = await this.rpc('files/create_folder_v2', { path: fullPath }, { write: true }) as {
-      metadata: { path_display: string };
-    };
-
-    return { path: data.metadata.path_display };
+    const data = await this.rpc('files/create_folder_v2', { path: fullPath }, { write: true });
+    const path = isRecord(data) && isRecord(data.metadata) ? stringOrUndefined(data.metadata.path_display) : undefined;
+    if (path === undefined) throw new WriteMayHaveAppliedError('Dropbox rpc(files/create_folder_v2) answered with no path for the folder; the write may have been applied');
+    return { path };
   }
 
   async uploadBytes({ name, parentPath, bytes }: {
@@ -189,9 +206,10 @@ export class DropboxClient {
       throw failedAnswer(`Dropbox upload failed: ${response.status} ${text}`, { status: response.status, write: true });
     }
 
-    const data = await response.json() as { path_display: string };
-
-    return { path: data.path_display };
+    const data = await this.answerOf(response, { what: 'upload', write: true });
+    const path = isRecord(data) ? stringOrUndefined(data.path_display) : undefined;
+    if (path === undefined) throw new WriteMayHaveAppliedError('Dropbox upload answered with no path for the file; the write may have been applied');
+    return { path };
   }
 
   async createTextFile({ name, content, parentPath }: {

@@ -113,6 +113,28 @@ describe('a write is never sent again once it may have been applied', () => {
     expect(messageOf(outcome)).toMatch(/^Dropbox rpc\(files\/create_folder_v2\) failed — POST \/2\/files\/create_folder_v2: HTTP 500/);
   });
 
+  describe.each([
+    { name: 'a 200 whose body drops while it is read', answer: () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"meta')); controller.error(new Error('socket hang up')); } })) },
+    { name: 'a 200 whose body is not JSON', answer: () => new Response('<html>') },
+    { name: 'a 200 whose body names no path', answer: () => new Response('{}') },
+  ])('$name', ({ answer }) => {
+    it('on a create folder is sent once, and says it may have been applied', async () => {
+      jest.useFakeTimers();
+      const { fetchImpl, urls } = scripted([answer]);
+      const outcome = await settled(clientOver(fetchImpl).createFolder({ name: 'New', parentPath: '/Deals' }));
+      expect(urls).toHaveLength(1);
+      expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
+    });
+
+    it('on an upload is sent once, and says it may have been applied', async () => {
+      jest.useFakeTimers();
+      const { fetchImpl, urls } = scripted([answer]);
+      const outcome = await settled(clientOver(fetchImpl).uploadBytes({ name: 'a.txt', parentPath: '/Deals', bytes: new Uint8Array([1]) }));
+      expect(urls).toHaveLength(1);
+      expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
+    });
+  });
+
   it('a create folder answered 408 is sent once, and says it may have been applied', async () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([() => new Response('timed out', { status: 408 }), () => new Response(JSON.stringify({ metadata: { path_display: '/Deals/New' } }))]);

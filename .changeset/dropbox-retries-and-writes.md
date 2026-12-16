@@ -6,4 +6,6 @@ Dropbox now sends a read again when it fails. A listing or a download that gets 
 
 A write is never sent again once Dropbox may have applied it. A create folder or an upload that gets a 5xx, or whose answer is lost, is sent once, and the error says "the write may have been applied, so it was not sent again". A write that Dropbox refused with a 429 is sent again, because Dropbox did nothing. A write refused with any other 4xx (a conflict, a bad path) says it was not applied, in the words it always used. A 401 asks listen-fire to refresh the credential and call again, and the error names the `@lf/dropbox` credential.
 
+A create folder or an upload that Dropbox answered with a success status, but whose answer cannot be read (the connection dropped, or the body is not JSON or names no path), is now reported as "may have been applied" and is not sent again. Before, it was a plain error, which the engine treats as retryable.
+
 The module no longer uses `Buffer` or a Node stream except to hand a downloaded file to the engine, so it is ready to be built as a WebAssembly component once files can move without Node. It stays a Node served module for now. The client's `uploadFile` method, which nothing called, is removed; `uploadBytes` and `createTextFile` stay.
