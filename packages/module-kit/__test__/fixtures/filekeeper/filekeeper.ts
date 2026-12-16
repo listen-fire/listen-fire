@@ -83,6 +83,8 @@ export const filekeeperModule = defineModule({
         fields: [
           { fieldId: 'text', displayName: 'Text', kind: 'string', required: true, writable: true },
           { fieldId: 'attachment', displayName: 'Attachment', kind: 'file', required: false, writable: true },
+          // Plain data, so a program can put any value in it, a file shaped one included.
+          { fieldId: 'extra', displayName: 'Extra', kind: 'json', required: false, writable: true },
         ],
       };
     },
@@ -93,7 +95,7 @@ export const filekeeperModule = defineModule({
     },
     async createRecord(input: WriteInput) {
       const text = String(input.fields.Text);
-      const attachment: unknown = input.fields.Attachment;
+      const attachment: unknown = input.fields.Attachment ?? input.fields.Extra;
       const colon = text.indexOf(':');
       const [op, argument] = colon < 0 ? [text, ''] : [text.slice(0, colon), text.slice(colon + 1)];
       switch (op) {
@@ -108,9 +110,12 @@ export const filekeeperModule = defineModule({
         case 'guess':
           ctx.log.info(`filekeeper guess=${await readAll(argument)}`);
           break;
-        case 'put':
-          ctx.log.info(`filekeeper put=${await stored('made.txt', argument)}`);
-          break;
+        case 'put': {
+          const answer = await stored('made.txt', argument);
+          ctx.log.info(`filekeeper put=${answer}`);
+          // The file the put gave is answered as the record's extra, so a later step can hand it on.
+          return { adapterType: 'filekeeper', externalId: text, recordType: NOTE, data: answer.startsWith('ok:') ? { text, Extra: JSON.parse(answer.slice('ok:'.length)) } : { text } };
+        }
         default:
       }
       return { adapterType: 'filekeeper', externalId: text, recordType: NOTE, data: { text } };

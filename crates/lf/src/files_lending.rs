@@ -97,6 +97,11 @@ pub fn lending(files_for: FilesFor<'_>) -> FilesLending {
 /// The file values in a call's params, each as the module receives it: the walk is over the same
 /// value the envelope serialises, so the handle's whole value comparison finds what the module
 /// sends back. A file anywhere in a list or a record counts; a file's id alone is not a file value.
+///
+/// Why by shape and not by run: the language takes a value shaped as a file for a file wherever it is
+/// (a write sent one has its bytes read the same way), and a file one run kept on a record is sent on
+/// by a later run. So what bounds a read is the tenant, which the store checks on every open, not the
+/// run that stored the file; a test through `listen-fire run` pins this as a decision.
 pub fn file_values(params: &Value) -> Vec<Value> {
     let mut found = Vec::new();
     collect(params, &mut found);

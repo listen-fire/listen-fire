@@ -200,3 +200,60 @@ test('a module whose package does not declare files is refused by name, and noth
   assert.ok(ran.out.includes('declares capabilities [] in its package, but its component imports [files]'), ran.out);
   assert.deepEqual(stored(project.dir), []);
 });
+
+/** The file value the module's put answered, as the log carries it. */
+function putAnswer(out: string): { __brand: string; source: { objectUri: string } } & Record<string, unknown> {
+  const [answer] = logged(out, 'put');
+  assert.ok(answer?.startsWith('ok:{'), out);
+  return JSON.parse(answer.slice('ok:'.length));
+}
+
+function literal(file: Record<string, unknown>): string {
+  return JSON.stringify(file).replace(/"([A-Za-z_]+)":/g, '$1: ');
+}
+
+test('a file value typed into program data that names a file this tenant stored in another run is readable', async () => {
+  const project = await setUp();
+  const first = runs(project, 'made', '  write far-[:Notes]-> { Text: "put:kept bytes" }');
+  assert.equal(first.code, 0, first.out);
+  const file = putAnswer(first.out);
+  const second = runs(project, 'again', `  write far-[:Notes]-> { Text: "read", Extra: ${literal(file)} }`);
+  assert.equal(second.code, 0, second.out);
+  assert.deepEqual(logged(second.out, 'read'), ['ok:kept bytes'], second.out);
+});
+
+// The tenant bounds a read; the run does not. A file shaped value among a call's arguments is readable
+// when it names a stored file of the call's tenant, whichever run stored it. These pin what is refused.
+const NOT_STORED = 'is not a stored document of this project';
+const SECRET = 'THE OTHER TENANT\'S BYTES';
+
+test('a file shaped value outside the tenant\'s folder, or naming no stored file, is refused and no byte is read', async () => {
+  const project = await setUp();
+  const other = join(project.dir, '.lf/files/movement-files/other/0b7f0000-0000-4000-8000-000000000000');
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, 'secret.txt'), SECRET);
+  const named = (objectUri: string) => ({ __brand: 'FileRef', name: 'x.txt', contentType: 'text/plain', size: 1, source: { store: 'document', objectUri } });
+  const refusals: Array<[string, Record<string, unknown>, string]> = [
+    ['another tenant\'s folder', named('lf-files:movement-files/other/0b7f0000-0000-4000-8000-000000000000/secret.txt'), NOT_STORED],
+    ['a path that climbs out with ..', named('lf-files:movement-files/local/../other/0b7f0000-0000-4000-8000-000000000000/secret.txt'), NOT_STORED],
+    ['an absolute path', named('lf-files:/etc/hosts'), NOT_STORED],
+    ['another scheme', named('file:///etc/hosts'), NOT_STORED],
+    ['a file an adapter holds', { ...named('x'), source: { adapterType: 'someone', handle: 'h-1' } }, 'is held by "someone", not by this host\'s file store'],
+    ['a file that does not exist', named('lf-files:movement-files/local/0b7f0000-0000-4000-8000-000000000001/gone.txt'), 'no stored document lf-files:movement-files/local/0b7f0000-0000-4000-8000-000000000001/gone.txt'],
+  ];
+  for (const [label, file, text] of refusals) {
+    const ran = runs(project, 'guess', `  write far-[:Notes]-> { Text: "read", Extra: ${literal(file)} }`);
+    assert.equal(ran.code, 0, `${label}: ${ran.out}`);
+    const [answer] = logged(ran.out, 'read');
+    assert.ok(answer?.startsWith('err:') && answer.includes(text), `${label}: ${answer ?? ran.out}`);
+    assert.ok(!ran.out.includes(SECRET), `${label}: the other tenant's bytes were read`);
+  }
+});
+
+test('a later step of the same run reads a file a module stored, handed on as the module answered it', async () => {
+  const project = await setUp();
+  const ran = runs(project, 'chain', '  made = write far-[:Notes]-> { Text: "put:kept bytes" }\n  write far-[:Notes]-> { Text: "read", Extra: made.Extra }');
+  assert.equal(ran.code, 0, ran.out);
+  assert.deepEqual(logged(ran.out, 'read'), ['ok:kept bytes'], ran.out);
+  assert.equal(stored(project.dir).length, 1);
+});
