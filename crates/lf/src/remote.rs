@@ -167,6 +167,8 @@ pub struct Externals<'s> {
     pub tenant: &'s str,
 }
 
+const VENDOR_FILE_REFUSED: &str = "VendorFileRefused";
+
 /// A call's failure, as the engine is answered with it (`AdapterCallError`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallFailure {
@@ -183,6 +185,17 @@ pub enum CallFailure {
 impl CallFailure {
     fn adapter(message: impl Into<String>) -> CallFailure {
         CallFailure::Adapter { message: message.into(), name: None, status: None, code: None, refusal: None, unanswered: false }
+    }
+
+    /// A vendor file the host could not take whole (too long, or not answered in time): a failure of the read
+    /// itself, where a vendor that is merely not answering leaves the read to go on without the file.
+    fn vendor_file(message: impl Into<String>) -> CallFailure {
+        CallFailure::Adapter { message: message.into(), name: Some(VENDOR_FILE_REFUSED.into()), status: None, code: None, refusal: None, unanswered: false }
+    }
+
+    /// The read must fail, not go on without the file's contents.
+    pub fn is_vendor_file_refused(&self) -> bool {
+        self.name() == Some(VENDOR_FILE_REFUSED)
     }
 
     pub fn message(&self) -> &str {
@@ -914,13 +927,19 @@ impl<'s> SegmentAdapters<'s> {
         let url = resolved.get("url").and_then(Js::as_str).unwrap_or_default().to_string();
         let bound = room.map_or(crate::documents::MAX_FILE_BYTES, |room| room.min(crate::documents::MAX_FILE_BYTES));
         let name = file.get("name").and_then(Js::as_str).unwrap_or(handle);
-        let (bytes, fetched_type) = match fetch_owned_file(&self.running(owner).reach, adapter_type, Reading { url: &url, bound }).await {
+        let within = crate::module_hosts::call_timeout();
+        let reading = Reading { url: &url, limits: module_transport::Limits { bytes: bound, within } };
+        let (bytes, fetched_type) = match fetch_owned_file(&self.running(owner).reach, adapter_type, reading).await {
             Ok(fetched) => fetched,
             Err(module_transport::Failure::OverTheBound { declared }) => {
                 return match room {
                     Some(room) if room < crate::documents::MAX_FILE_BYTES => Ok(Fetched::PastTheRoom { declared }),
-                    _ => Err(CallFailure::adapter(crate::documents::over_the_limit(name).message())),
+                    _ => Err(CallFailure::vendor_file(crate::documents::over_the_limit(name).message())),
                 };
+            }
+            Err(module_transport::Failure::TimedOut) => {
+                let why = format!("the vendor did not finish answering with the file \"{name}\" within {}", crate::module_hosts::seconds(within));
+                return Err(CallFailure::vendor_file(why));
             }
             Err(module_transport::Failure::Other(message)) => return Err(CallFailure::adapter(message)),
         };
@@ -1117,7 +1136,7 @@ async fn read_stored(documents: &crate::documents::Documents, tenant: &str, obje
 /// fetched it: a URL is no way around the hosts it may reach.
 #[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
 async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_>) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
-    let Reading { url, bound } = reading;
+    let Reading { url, limits } = reading;
     if url.is_empty() {
         return Err(format!("the file module \"{adapter_type}\" answered resolveFileRef with no url").into());
     }
@@ -1125,14 +1144,14 @@ async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_
     if let Reach::Component(module) = reach {
         component_may_fetch(module, adapter_type, url)?;
     }
-    http_get(url, bound).await
+    http_get(url, limits).await
 }
 
-/// What a file's URL is read for: the answer's body is taken to at most `bound` bytes.
+/// What a file's URL is read for: the whole read ends within `limits.within` and takes at most `limits.bytes` of body.
 #[derive(Clone, Copy)]
 struct Reading<'a> {
     url: &'a str,
-    bound: u64,
+    limits: module_transport::Limits,
 }
 
 /// Refused, as `wasi:http` refuses the component itself, unless `url` is an
@@ -1161,12 +1180,12 @@ fn component_may_fetch(module: &module_component::ComponentModule, adapter_type:
 }
 
 /// A plain `GET` (over HTTP, HTTPS, or a module's socket: `http+unix://…`):
-/// the body, read to at most `bound` bytes, and its content type.
-async fn http_get(url: &str, bound: u64) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
+/// the body, read within `limits`, and its content type.
+async fn http_get(url: &str, limits: module_transport::Limits) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
     use module_transport::Failure;
-    let answer = module_transport::get_bounded(url, &[], bound).await.map_err(|failure| match failure {
+    let answer = module_transport::get_bounded(url, &[], limits).await.map_err(|failure| match failure {
         Failure::Other(message) => Failure::Other(format!("{url}: {message}")),
-        over => over,
+        refused @ (Failure::OverTheBound { .. } | Failure::TimedOut) => refused,
     })?;
     if !(200..300).contains(&answer.status) {
         return Err(format!("RemoteAdapter.resolveFileRef: fetch of resolved url failed (status {}).", answer.status).into());
@@ -1296,7 +1315,7 @@ mod tests {
     /// (crates/module-component/tests/fixture/hello, built with module-kit's tools).
     #[cfg(feature = "wasm")]
     fn reading(url: &str) -> Reading<'_> {
-        Reading { url, bound: crate::documents::MAX_FILE_BYTES }
+        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) } }
     }
 
     fn hello(user: &[&str]) -> Reach {
@@ -1370,7 +1389,7 @@ mod tests {
                 Box::pin(async move { listener.accept().await.unwrap().0 })
             });
             // The same read an ordinary file read makes: its answer declares 2 bytes, and the bound is 1.
-            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), bound: 1 }).await;
+            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), limits: module_transport::Limits { bytes: 1, within: std::time::Duration::from_secs(30) } }).await;
             assert!(matches!(over, Err(module_transport::Failure::OverTheBound { declared: Some(2) })), "{over:?}");
         });
     }

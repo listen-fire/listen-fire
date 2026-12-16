@@ -84,7 +84,7 @@ export const kitFilesModule = defineFilesModule({
     async getRelated(input: GetRelatedInput) {
       if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return [];
       const base = String((await ctx.credential.fields()).token ?? '');
-      return ['h-1', 'h-1', 'h-1', 'once-1', 'once-2', 'gone', 'link-a', 'link-a', 'link-big', 'link-endless'].map((handle, at) => ({
+      return ['h-1', 'h-1', 'h-1', 'once-1', 'once-2', 'gone', 'link-a', 'link-a', 'link-big', 'link-endless', 'link-stall', 'link-drip', 'link-missing'].map((handle, at) => ({
         position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: `r${at}`, data: { Text: handle, Attachment: ownedFile(handle, base) } }),
       }));
     },

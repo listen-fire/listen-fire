@@ -1930,7 +1930,12 @@ async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -
             Ok(chunks) => crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(String::from),
             Err(refused) => Err(refused.into()),
         },
-        Some(Owner::Adapter { .. }) => host.adapters.redeem(file).await.map(|(bytes, _)| bytes).map_err(|failure| failure.message().to_string()),
+        Some(Owner::Adapter { .. }) => match host.adapters.redeem(file).await {
+            Ok((bytes, _)) => Ok(bytes),
+            // Too long, or not answered in time: reading on as if the file were empty would hide it.
+            Err(failure) if failure.is_vendor_file_refused() => return Err(failure.message().to_string()),
+            Err(failure) => Err(failure.message().to_string()),
+        },
         None => Err("a file with no owner has no bytes".into()),
     };
     let bytes = match bytes {

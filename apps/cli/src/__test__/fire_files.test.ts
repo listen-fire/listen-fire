@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
@@ -53,6 +53,8 @@ interface Project {
 /** What a project's module is told: the vendor it is connected to (which makes that host one it may reach), and the credential answer (a `link-` file is served under it). */
 interface Setup {
   vendor?: string;
+  /** lf.yaml's `callTimeout`, in seconds: also the time one vendor read may take. */
+  callTimeout?: number;
 }
 
 async function setUp(setup: Setup = {}): Promise<Project> {
@@ -64,6 +66,7 @@ async function setUp(setup: Setup = {}): Promise<Project> {
   writeFileSync(join(modules, 'kitfiles', 'package.json'), JSON.stringify(MANIFEST));
   assert.equal(lfSync(root, 'init', 'proj').code, 0);
   const dir = join(root, 'proj');
+  if (setup.callTimeout !== undefined) appendFileSync(join(dir, 'lf.yaml'), `\ncallTimeout: ${setup.callTimeout}\n`);
   mkdirSync(join(dir, 'externals', 'kitfiles'), { recursive: true });
   writeFileSync(join(dir, 'externals', 'kitfiles', 'lf-external.yaml'), 'name: kitfiles\ncomponent: "@lf/kitfiles"\n');
   mkdirSync(join(dir, 'externals', 'esc'), { recursive: true });
@@ -254,12 +257,16 @@ interface Vendor {
   asked: string[];
   /** Bytes `link-endless` managed to send. */
   sent: () => number;
+  /** The links whose connection the host closed while the vendor was still holding it (`link-stall`, `link-drip`). */
+  droppedByHost: string[];
   stop(): Promise<void>;
 }
 
 async function vendor(): Promise<Vendor> {
   const asked: string[] = [];
+  const droppedByHost: string[] = [];
   let endlessSent = 0;
+  let stopping = false;
   const sockets = new Set<import('node:net').Socket>();
   const server: Server = createServer((request, response) => {
     const path = (request.url ?? '').slice(1);
@@ -268,6 +275,14 @@ async function vendor(): Promise<Vendor> {
       response.writeHead(200, { 'content-type': 'text/plain' }).end(lettered(VENDOR_BYTES));
     } else if (path === 'link-big') {
       response.writeHead(200, { 'content-length': '5000000000' }).flushHeaders();
+    } else if (path === 'link-stall' || path === 'link-drip') {
+      // Headers, then silence (or one byte every 100 ms) until the host hangs up or the test's own stop closes the socket.
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '104857600' }).flushHeaders();
+      const drip = path === 'link-drip' ? setInterval(() => response.write('x'), 100) : undefined;
+      request.socket.on('close', () => {
+        clearInterval(drip);
+        if (!stopping) droppedByHost.push(path);
+      });
     } else if (path === 'link-endless') {
       response.writeHead(200, { 'content-type': 'text/plain' }).flushHeaders();
       const piece = Buffer.alloc(65536, 65);
@@ -292,8 +307,10 @@ async function vendor(): Promise<Vendor> {
     base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     asked,
     sent: () => endlessSent,
+    droppedByHost,
     stop: () =>
       new Promise((done) => {
+        stopping = true;
         for (const socket of sockets) socket.destroy();
         server.close(() => done());
       }),
@@ -363,13 +380,60 @@ test('a link whose body never ends is cut at the file limit: the fire fails by n
   }
 });
 
-test('a read of the same endless link by an ordinary run reads nothing and stops at the same limit', async () => {
+const PLAIN_READ = (handle: string) => `  far-[n:Notes WHERE n.Text == "${handle}"]-> {\n    write far-[:Notes]-> { Text: "show:\${File.read(n.Attachment)}" }\n  }`;
+
+test('an ordinary read of a link whose body never ends fails the run naming the file, and stops at the file limit', async () => {
   const fake = await vendor();
   try {
     const project = await setUp({ vendor: fake.base });
-    const ran = await firesAsync(project, 'plain', '  far-[n:Notes WHERE n.Text == "link-endless"]-> {\n    write far-[:Notes]-> { Text: "show:${File.read(n.Attachment)}" }\n  }');
-    assert.deepEqual(logged(ran.out, 'show'), ['=0:0'], `the program was handed none of the endless body: ${ran.out}`);
+    const ran = await firesAsync(project, 'plain', PLAIN_READ('link-endless'));
+    assert.notEqual(ran.code, 0, ran.out);
+    assert.match(ran.out, /the file "link-endless\.txt" is over the limit of 104857600 bytes/);
+    assert.deepEqual(logged(ran.out, 'show'), [], 'the program was handed no text for the file');
     assert.ok(fake.sent() < HARD_LIMIT, `the vendor sent ${fake.sent()} bytes`);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('an ordinary read of a link the vendor stalls on fails the run naming the file, and drops the connection', async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base, callTimeout: 2 });
+    const ran = await firesAsync(project, 'stalled', PLAIN_READ('link-stall'));
+    assert.notEqual(ran.code, 0, ran.out);
+    assert.match(ran.out, /the vendor did not finish answering with the file "link-stall\.txt" within 2s/);
+    assert.deepEqual(logged(ran.out, 'show'), []);
+    assert.deepEqual(fake.droppedByHost, ['link-stall']);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a fire of a link the vendor stalls on, or drips, fails by name and fires nothing', async () => {
+  for (const handle of ['link-stall', 'link-drip']) {
+    const fake = await vendor();
+    try {
+      const project = await setUp({ vendor: fake.base, callTimeout: 2 });
+      const fired = await firesAsync(project, 'slow', LINK(handle));
+      assert.notEqual(fired.code, 0, fired.out);
+      assert.match(fired.out, new RegExp(`fire cannot pass the file "${handle}\\.txt": the vendor did not finish answering with the file "${handle}\\.txt" within 2s`));
+      assert.equal(dbRows(project.dir, 'select count(*) as n from run')[0]?.n, 1, 'nothing was fired');
+      assert.deepEqual(stored(project.dir), []);
+      assert.deepEqual(fake.droppedByHost, [handle]);
+    } finally {
+      await fake.stop();
+    }
+  }
+});
+
+test('an ordinary read of a link the vendor answers 404 still goes on with no text (as before the time and size limits)', async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base });
+    const ran = await firesAsync(project, 'missing', PLAIN_READ('link-missing'));
+    assert.equal(ran.code, 0, ran.out);
+    assert.deepEqual(logged(ran.out, 'show'), ['=0:0']);
   } finally {
     await fake.stop();
   }

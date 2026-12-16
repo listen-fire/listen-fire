@@ -109,6 +109,8 @@ pub struct Answer {
 pub enum Failure {
     /// The body is longer than the read was allowed to take: it declared a longer length, or went past it.
     OverTheBound { declared: Option<u64> },
+    /// The whole read (connect, headers and body) did not end within the time it was given.
+    TimedOut,
     Other(String),
 }
 
@@ -122,6 +124,7 @@ impl From<Failure> for String {
     fn from(failure: Failure) -> String {
         match failure {
             Failure::OverTheBound { .. } => "the answer is longer than the read may take".to_string(),
+            Failure::TimedOut => "the answer did not end in the time the read may take".to_string(),
             Failure::Other(message) => message,
         }
     }
@@ -150,10 +153,20 @@ pub async fn get(url: &str, headers: &[(String, String)]) -> Result<Answer, Stri
     Ok(send(hyper::Method::GET, url, headers, Vec::new(), &mut false, None).await?)
 }
 
-/// GET `url`, reading at most `bound` bytes of the body: a declared length over it is refused before the body
-/// is read, and a body that goes past it is cut there and the connection dropped.
-pub async fn get_bounded(url: &str, headers: &[(String, String)], bound: u64) -> Result<Answer, Failure> {
-    send(hyper::Method::GET, url, headers, Vec::new(), &mut false, Some(bound)).await
+/// What one bounded read may take: at most `bytes` of body, ended within `within` from the start.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub bytes: u64,
+    pub within: std::time::Duration,
+}
+
+/// GET `url`, reading at most `limits.bytes` of the body: a declared length over it is refused before the body
+/// is read, and a body that goes past it is cut there and the connection dropped. The whole read, connecting
+/// included, is dropped (and its connection with it) when it has not ended within `limits.within`.
+pub async fn get_bounded(url: &str, headers: &[(String, String)], limits: Limits) -> Result<Answer, Failure> {
+    let mut sent = false;
+    let read = send(hyper::Method::GET, url, headers, Vec::new(), &mut sent, Some(limits.bytes));
+    tokio::time::timeout(limits.within, read).await.unwrap_or(Err(Failure::TimedOut))
 }
 
 async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)], body: Vec<u8>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure> {
@@ -328,6 +341,44 @@ mod tests {
         (url, sent)
     }
 
+    fn limits(bytes: u64) -> Limits {
+        Limits { bytes, within: std::time::Duration::from_secs(30) }
+    }
+
+    /// A vendor that sends `head` and then holds the connection: one byte every `drip` (none: silence), until the
+    /// host closes it or the test's own hard limit of five seconds passes. The flag says the host closed it.
+    async fn holding_vendor(head: &'static str, drip: Option<std::time::Duration>) -> (String, std::rc::Rc<std::cell::Cell<bool>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/file", listener.local_addr().unwrap().port());
+        let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let noted = closed.clone();
+        tokio::task::spawn_local(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 4096]).await;
+            if stream.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            let hard_stop = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while tokio::time::Instant::now() < hard_stop {
+                if let Some(drip) = drip {
+                    tokio::time::sleep(drip).await;
+                    if stream.write_all(b"x").await.is_err() {
+                        noted.set(true);
+                        return;
+                    }
+                } else {
+                    let mut buffer = [0u8; 16];
+                    if let Ok(Ok(0) | Err(_)) = tokio::time::timeout(std::time::Duration::from_millis(50), stream.read(&mut buffer)).await {
+                        noted.set(true);
+                        return;
+                    }
+                }
+            }
+        });
+        (url, closed)
+    }
+
     fn on_one_thread<F: std::future::Future>(future: F) -> F::Output {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, future)
@@ -337,7 +388,7 @@ mod tests {
     fn a_bounded_read_refuses_a_declared_length_over_the_bound_before_reading_any_body() {
         on_one_thread(async {
             let (url, sent) = vendor("HTTP/1.1 200 OK\r\ncontent-length: 5000000000\r\n\r\n", vec![b'x'; 65536], 256 << 20).await;
-            let refused = get_bounded(&url, &[], 1000).await;
+            let refused = get_bounded(&url, &[], limits(1000)).await;
             assert!(matches!(refused, Err(Failure::OverTheBound { declared: Some(5_000_000_000) })), "{refused:?}");
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             assert!(sent.get() < (128 << 20), "the host went on reading a body it had refused: {} bytes went out", sent.get());
@@ -353,7 +404,7 @@ mod tests {
             piece.extend(vec![b'x'; 65536]);
             piece.extend(b"\r\n");
             let (url, sent) = vendor("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n", piece, hard_limit).await;
-            let cut = get_bounded(&url, &[], 1 << 20).await;
+            let cut = get_bounded(&url, &[], limits(1 << 20)).await;
             assert!(matches!(cut, Err(Failure::OverTheBound { declared: None })), "{cut:?}");
             // Time for the fake to notice the closed connection: a host that went on reading would have drained it to its hard limit.
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -365,8 +416,34 @@ mod tests {
     fn a_bounded_read_under_the_bound_returns_the_whole_body() {
         on_one_thread(async {
             let (url, _) = vendor("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi", Vec::new(), 0).await;
-            let answer = get_bounded(&url, &[], 2).await.unwrap();
+            let answer = get_bounded(&url, &[], limits(2)).await.unwrap();
             assert_eq!(&answer.body[..], b"hi");
+        });
+    }
+
+    #[test]
+    fn a_bounded_read_of_a_vendor_that_sends_headers_and_goes_silent_ends_at_its_time_and_drops_the_connection() {
+        on_one_thread(async {
+            let (url, closed) = holding_vendor("HTTP/1.1 200 OK\r\ncontent-length: 104857600\r\n\r\n", None).await;
+            let started = std::time::Instant::now();
+            let read = get_bounded(&url, &[], Limits { bytes: 1 << 30, within: std::time::Duration::from_millis(300) }).await;
+            assert!(matches!(read, Err(Failure::TimedOut)), "{read:?}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(3), "the read took {:?}", started.elapsed());
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(closed.get(), "the connection stayed open after the read gave up");
+        });
+    }
+
+    #[test]
+    fn a_bounded_read_of_a_vendor_that_drips_a_byte_at_a_time_ends_at_its_time() {
+        on_one_thread(async {
+            let (url, closed) = holding_vendor("HTTP/1.1 200 OK\r\ncontent-length: 104857600\r\n\r\n", Some(std::time::Duration::from_millis(20))).await;
+            let started = std::time::Instant::now();
+            let read = get_bounded(&url, &[], Limits { bytes: 1 << 30, within: std::time::Duration::from_millis(300) }).await;
+            assert!(matches!(read, Err(Failure::TimedOut)), "{read:?}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(3), "the read took {:?}", started.elapsed());
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(closed.get(), "the connection stayed open after the read gave up");
         });
     }
 }
