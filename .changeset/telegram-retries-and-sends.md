@@ -1,0 +1,11 @@
+---
+"@listen-fire/telegram": patch
+---
+
+Telegram now sends a read again when it fails. Looking up a file at Telegram (the first step of a download) and fetching the file's bytes are tried up to four times after a 429, a 5xx other than 501 or a lost connection. Telegram says how long to wait in the answer's body (`parameters.retry_after`), so that is what is waited, and a `Retry-After` header wins when there is one: at least 1 second, at most 120, otherwise a short, growing wait. All the waiting on one request adds up to at most 20 seconds, and a wait that does not fit in what is left fails the call at once. Before, a lookup that failed once failed the file. When the tries are spent, the error reads "Telegram getFile failed: HTTP 500 after 4 attempts (waited 3.2s)".
+
+A send is never sent again once Telegram may have acted on it. A message, a reply, an answer to a button press, a keyboard edit or a webhook change that gets a 5xx or a 408, or whose answer is lost, is sent once, and the error says "the write may have been applied, so it was not sent again". A send Telegram refuses with a 429, or that never reached Telegram, is tried again, after the wait Telegram asked for. A send Telegram refuses with another 4xx (a chat that does not exist, a malformed keyboard) keeps its words, "Telegram sendMessage failed (status 400, code 400): Bad Request: chat not found". What changes for you: a send Telegram refuses with a 4xx is now reported as "not applied" (`write_not_applied`) and the engine does not send it again; before it was a plain error (`adapter_error`), which the engine treats as retryable. A 429 used to fail the send at once; it now waits and tries again, and fails at once, as "not applied", when Telegram asks for more waiting than the 20 seconds allowed. A 401 says Telegram refused the bot token and names the `@lf/telegram` credential to reconnect.
+
+Telegram's addresses hold the bot token, and the retry errors name the request. The token is now left out of every error the client throws and every retry line it logs, whatever the host's fetch quotes.
+
+The module no longer uses a Node stream except to hand a download to the engine, so it is ready to be built as a WebAssembly component once file bytes can move without Node. It stays a Node served module for now.
