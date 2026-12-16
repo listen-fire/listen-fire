@@ -46,7 +46,7 @@ async function fakeChannels(): Promise<Fake> {
   const url = await new Promise<string>((found, failed) => {
     if (child.stdout === null) return failed(new Error('fake-channels has no stdout'));
     createInterface({ input: child.stdout }).on('line', (line) => {
-      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
+      const port = /running on http:\/\/127\.0\.0\.1:(\d+)/.exec(line)?.[1];
       if (port !== undefined) found(`http://127.0.0.1:${port}`);
     });
     void exited.then(() => failed(new Error('fake-channels exited before listening')));

@@ -56,7 +56,7 @@ async function seed(address) {
 // The kit shows what a fake prints; the seeding of every other fake service is left out. Errors still show.
 const log = console.log;
 console.log = (...args) => {
-  const port = /running on http:\/\/localhost:(\d+)/.exec(String(args[0]))?.[1];
+  const port = /running on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(args[0]))?.[1];
   if (port === undefined) return;
   const address = `http://127.0.0.1:${port}/airtable`;
   seed(address).then(

@@ -49,7 +49,7 @@ export async function startFakes(options: { slackPort?: number } = {}): Promise<
   const exited = new Promise<void>((done) => channels.once('exit', () => done()));
   const channelsUrl = await new Promise<string>((found, failed) => {
     createInterface({ input: channels.stdout }).on('line', (line) => {
-      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
+      const port = /running on http:\/\/127\.0\.0\.1:(\d+)/.exec(line)?.[1];
       if (port !== undefined) found(`http://127.0.0.1:${port}`);
     });
     void exited.then(() => failed(new Error('the fake Slack exited before listening')));

@@ -37,7 +37,7 @@ beforeAll(async () => {
   fake = spawn(process.execPath, [FAKE], { cwd: mkdtempSync(join(tmpdir(), 'gmail-pinned-')), env: { ...process.env, FAKE_CHANNELS_PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
   base = await new Promise<string>((found) => {
     createInterface({ input: fake.stdout! }).on('line', (line) => {
-      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
+      const port = /running on http:\/\/127\.0\.0\.1:(\d+)/.exec(line)?.[1];
       if (port !== undefined) found(`http://127.0.0.1:${port}`);
     });
   });

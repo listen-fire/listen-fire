@@ -34,7 +34,7 @@ export async function fakeChannels(): Promise<Fake> {
   const exited = new Promise<void>((done) => child.once('exit', () => done()));
   const url = await new Promise<string>((found, failed) => {
     createInterface({ input: child.stdout! }).on('line', (line) => {
-      const port = /running on http:\/\/localhost:(\d+)/.exec(line)?.[1];
+      const port = /running on http:\/\/127\.0\.0\.1:(\d+)/.exec(line)?.[1];
       if (port !== undefined) found(`http://127.0.0.1:${port}`);
     });
     void exited.then(() => failed(new Error('fake-channels exited before listening')));

@@ -23,6 +23,8 @@ import { openAiRoutes } from './routes/openai';
 import { geminiRoutes } from './routes/gemini';
 
 const PORT = Number(process.env.FAKE_CHANNELS_PORT || 5556);
+// Listening on every address (the default) lets this server share a port with another server bound to 127.0.0.1 alone, and that one answers a client that dials 127.0.0.1.
+const LOOPBACK = '127.0.0.1';
 
 const store = new EntityStore();
 console.log('Seeding default data...');
@@ -63,10 +65,10 @@ app.use('/admin', adminRoutes(store));
 app.use('/openai/v1', openAiRoutes());
 app.use('/gemini', geminiRoutes());
 
-const server = app.listen(PORT, () => {
+const server = app.listen(PORT, LOOPBACK, () => {
   // FAKE_CHANNELS_PORT=0 picks a free port: the line names the one taken.
   const address = server.address();
   const port = address !== null && typeof address === 'object' ? address.port : PORT;
-  console.log(`Fake channel server running on http://localhost:${port}`);
+  console.log(`Fake channel server running on http://${LOOPBACK}:${port}`);
   console.log('Routes: /affinity, /attio, /slack, /sheets, /airtable, /granola, /evertrace, /dealroom, /email, /resend, /whatsapp, /telegram, /webhook, /gdrive, /gmail, /dropbox, /oauth, /admin, /openai/v1, /gemini');
 });
