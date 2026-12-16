@@ -601,8 +601,17 @@ impl Documents {
         }
         let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(not_stored)?;
         let path = self.root.join(key);
-        // Only an open that answers "not found" says the file is gone: a folder where the file should be, or a
-        // fault in reaching it, leaves the row for the operator and fails the read by what it was.
+        // Only an answer of "not found" says the file is gone: a folder where the file should be, or a
+        // fault in reaching it, leaves the row for the operator and fails the read by what it was. The path's
+        // own kind is read before anything opens it, because opening a pipe waits for a writer for ever.
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => return Err(StoreError::Failed(format!("{} is not a file", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", self.root.display())));
+            }
+            Err(e) => return Err(StoreError::Failed(format!("{}: {e} ({:?})", path.display(), e.kind()))),
+        }
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -610,9 +619,6 @@ impl Documents {
             }
             Err(e) => return Err(StoreError::Failed(format!("{}: {e} ({:?})", path.display(), e.kind()))),
         };
-        if !file.metadata().is_ok_and(|meta| meta.is_file()) {
-            return Err(StoreError::Failed(format!("{} is not a file", path.display())));
-        }
         Ok(FileChunks::Folder(file))
     }
 
@@ -1279,6 +1285,26 @@ mod tests {
         let in_its_place = documents.open_found_copy("local", &uri);
         assert!(matches!(&in_its_place, Err(StoreError::Failed(why)) if why.ends_with("is not a file")), "{:?}", in_its_place.err());
         assert_eq!(documents.find_from("local", &vendor.finding("run-1")).unwrap(), Some(uri), "the row stays");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_pipe_at_a_stored_files_path_is_never_opened() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let stored = run(documents.put_stream(PutStream { tenant: "local", name: "a.txt", content_type: "text/plain", size: Some(3), run: Some("run-1"), chunks: Generated::of(3).0 })).unwrap();
+        let uri = uri_of(&stored);
+        let path = dir.join("files").join(key_of(&uri).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        // An open of a pipe with no writer never returns, so the read runs on a thread the test gives up on.
+        let (answer, answered) = std::sync::mpsc::channel();
+        let (asked, key) = (documents, uri.clone());
+        std::thread::spawn(move || {
+            let _ = answer.send(asked.open_stream("local", &key).map(|_| ()));
+        });
+        let refused = answered.recv_timeout(std::time::Duration::from_secs(10)).expect("the read of a pipe did not return");
+        assert!(matches!(&refused, Err(StoreError::Failed(why)) if why.ends_with("is not a file")), "{refused:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
