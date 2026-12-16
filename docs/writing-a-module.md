@@ -364,9 +364,9 @@ await ctx.fetch(`${base}/upload`, { method: 'POST', body: () => ctx.files.read(s
 ```
 
 - `put` takes bytes or a stream and answers the file value. `read` gives a file's bytes in chunks. Neither holds the whole file in memory.
-- A body that is a function is opened again for each send, so a retry sends the whole file again. A stream read once cannot be sent again.
+- A body that is a function is opened again for each send, so a retry sends the whole file again. A stream read once cannot be sent again. `ctx.fetch` takes a function or a stream as a body in a module defined with `defineFilesModule`; a module defined with `defineModule` has the standard `fetch`, which fails such a body by name before anything is sent.
 - A call may hold eight streams open at once. Stopping a `read` early releases its stream.
-- `listen-fire modules test` lends files to a module that declares them. Each test starts with an empty store in a folder the command makes and removes, and with the state `lf.kit.state` gives, so a test never sees a file or a state value an earlier test left.
+- `listen-fire modules test` lends files to a module that declares them. Each program starts from a copy of the store that holds the state `lf.kit.state` gives, and from an empty files folder, in a folder the command makes and removes. A program never sees a file or a state value an earlier program left.
 - `lf.kit.files` names files inside your module's folder for the tests to store: `"files": { "report": { "path": "fixtures/report.pdf", "contentType": "application/pdf" } }`. A file that is missing, outside the folder, or larger than one file may be (100 MiB) stops the command before any program runs, and the message names the key. A program cannot name a fixture file yet.
 
 ## Publish it
