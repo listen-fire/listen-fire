@@ -31,7 +31,7 @@
 
 import { namedWaitOrLeastMs, vendorWaitMs } from 'module-runtime/vendor_wait';
 
-import { canBeSentAgain } from './request_body';
+import { canBeSentAgain, type StreamingFetch, type StreamingRequestInit } from './request_body';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from './write_outcome';
 
 export type AttemptFailure = { kind: 'status'; status: number; retryAfterMs?: number } | { kind: 'network'; error: unknown };
@@ -89,7 +89,7 @@ export interface RetryFetchOptions {
    *  write only where that cannot apply it twice. A refusal returns the failed
    *  response (or rethrows the network error) as it is. Given, it replaces the
    *  default entirely. */
-  mayRetry?: (failure: AttemptFailure, init: RequestInit | undefined) => boolean;
+  mayRetry?: (failure: AttemptFailure, init: StreamingRequestInit | undefined) => boolean;
   /** The module's declared requests (`declaredRequests` of its package.json),
    *  which the default rule reads. */
   declared?: DeclaredRequests;
@@ -251,7 +251,7 @@ async function firstCharacters(reader: ReadableStreamDefaultReader<Uint8Array>):
   return text;
 }
 
-function describeRequest(input: Parameters<typeof fetch>[0], init: RequestInit | undefined, declared: DeclaredRequests): { method: string; path: string; read: boolean; repeatable: boolean } {
+function describeRequest(input: Parameters<typeof fetch>[0], init: StreamingRequestInit | undefined, declared: DeclaredRequests): { method: string; path: string; read: boolean; repeatable: boolean } {
   // Duck-typed like `networkErrorCode`: a Request or URL from a test sandbox's realm is not `instanceof` ours.
   const url = typeof input === 'string' ? input : 'url' in input ? input.url : input.href;
   const method = (init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')).toUpperCase();
@@ -302,7 +302,7 @@ async function statedWaitMs(response: Response, read: RetryFetchOptions['askedWa
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
 
-export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOptions = {}): typeof fetch {
+export function retryingFetch(fetchImpl: StreamingFetch, options: RetryFetchOptions = {}): StreamingFetch {
   const attempts = options.attempts ?? 4;
   const base = options.baseDelayMs ?? 500;
   const cap = options.maxDelayMs ?? 8000;

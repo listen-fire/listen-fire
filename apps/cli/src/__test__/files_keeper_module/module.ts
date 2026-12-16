@@ -8,7 +8,6 @@
 import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
 
 import { multipartForm } from '../../../../../packages/module-kit/multipart';
-import { streamingFetch } from '../../../../../packages/module-kit/request_body';
 import { retryingFetch } from '../../../../../packages/module-kit/retry_fetch';
 import { defineFilesModule } from '../../../../../packages/module-kit/define';
 
@@ -43,7 +42,7 @@ export const filesKeeperModule = defineFilesModule({
       // `modules test` names no address in a program: the vendor is the connection's base address.
       const base = named !== '' ? named : (ctx.config.baseUrlOverride ?? '');
       const say = (what: string) => ctx.log.info(`fileskeeper ${what}`);
-      const send = streamingFetch(retryingFetch(ctx.fetch));
+      const send = retryingFetch(ctx.fetch);
       try {
         switch (op) {
           case 'ping': {

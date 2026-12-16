@@ -4,7 +4,7 @@
 import { fetchAs, CALL_HEADER } from '../component/call';
 import { MultipartLengthError, multipartForm } from '../multipart';
 import { RetriesExhaustedError, retryingFetch } from '../retry_fetch';
-import { canBeSentAgain, streamingFetch } from '../request_body';
+import { canBeSentAgain } from '../request_body';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
 
 const URL_ = 'https://api.example.com/upload';
@@ -45,7 +45,7 @@ const quick = { sleep: async () => undefined, random: () => 0, now: () => 0 };
 describe('a body a retry can send again', () => {
   test('a function that opens a source is opened again, and the whole body goes out each time', async () => {
     const { impl, seen } = vendor([429, 200]);
-    const send = streamingFetch(retryingFetch(impl, quick));
+    const send = retryingFetch(impl, quick);
     const response = await send(URL_, { method: 'POST', body: () => once('ab', 'cd') });
     expect(response.status).toBe(200);
     expect(seen.map((attempt) => attempt.body)).toEqual(['abcd', 'abcd']);
@@ -61,7 +61,7 @@ describe('a body a retry can send again', () => {
 describe('a body read once is not sent again, by name', () => {
   test('a write the vendor refused (429) throws WriteNotAppliedError saying the body could not be sent again', async () => {
     const { impl, seen } = vendor([429, 200]);
-    const failure = await streamingFetch(retryingFetch(impl, quick))(URL_, { method: 'POST', body: once('abcd') }).catch((error: unknown) => error);
+    const failure = await retryingFetch(impl, quick)(URL_, { method: 'POST', body: once('abcd') }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(WriteNotAppliedError);
     expect(String(Reflect.get(Object(failure), 'message'))).toContain('the request body can be read only once, so it could not be sent again');
     expect(seen).toHaveLength(1);
@@ -69,14 +69,14 @@ describe('a body read once is not sent again, by name', () => {
 
   test('a write that may have reached the vendor (500) is still the existing may-have-applied error', async () => {
     const { impl } = vendor([500]);
-    const failure = await streamingFetch(retryingFetch(impl, quick))(URL_, { method: 'POST', body: once('abcd') }).catch((error: unknown) => error);
+    const failure = await retryingFetch(impl, quick)(URL_, { method: 'POST', body: once('abcd') }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(WriteMayHaveAppliedError);
     expect(String(Reflect.get(Object(failure), 'message'))).toContain('the write may have been applied, so it was not sent again');
   });
 
   test('a read with a body read once throws RetriesExhaustedError saying the same', async () => {
     const { impl, seen } = vendor([503, 200]);
-    const failure = await streamingFetch(retryingFetch(impl, { ...quick, declared: { onlyReads: [{ method: 'POST', path: '/upload' }] } }))(URL_, { method: 'POST', body: once('q') }).catch((error: unknown) => error);
+    const failure = await retryingFetch(impl, { ...quick, declared: { onlyReads: [{ method: 'POST', path: '/upload' }] } })(URL_, { method: 'POST', body: once('q') }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(RetriesExhaustedError);
     expect(String(Reflect.get(Object(failure), 'message'))).toContain('could not be sent again');
     expect(seen).toHaveLength(1);
@@ -91,7 +91,7 @@ describe('a body read once is not sent again, by name', () => {
 describe('every request names its call', () => {
   test('each attempt of a retried request carries the call, and a body function still opens each time', async () => {
     const { impl, seen } = vendor([429, 429, 200]);
-    const send = streamingFetch(retryingFetch(fetchAs('7', impl), quick));
+    const send = retryingFetch(fetchAs('7', impl), quick);
     await send(URL_, { method: 'POST', body: () => once('z'), headers: { [CALL_HEADER]: 'someone-else' } });
     expect(seen).toEqual([
       { body: 'z', call: '7' },
@@ -169,7 +169,7 @@ describe('a multipart form', () => {
   test('sent through a retry, the whole form goes out again on a 429', async () => {
     const { impl, seen } = vendor([429, 200]);
     const form = multipartForm({ files: [file('payload')] });
-    await streamingFetch(retryingFetch(impl, quick))(URL_, { method: 'POST', body: form.body, headers: form.headers });
+    await retryingFetch(impl, quick)(URL_, { method: 'POST', body: form.body, headers: form.headers });
     expect(seen).toHaveLength(2);
     expect(seen[0].body).toBe(seen[1].body);
     expect(enc.encode(seen[1].body).length).toBe(form.contentLength);

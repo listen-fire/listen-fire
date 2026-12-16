@@ -11,17 +11,11 @@ export interface StreamingRequestInit extends Omit<RequestInit, 'body'> {
   body?: RequestInit['body'] | RequestBodySource;
 }
 
-export type StreamingFetch = (input: Parameters<typeof fetch>[0], init?: StreamingRequestInit) => Promise<Response>;
-
-/**
- * `fetch` typed to take the bodies above. A component's `fetch` takes them; a
- * `fetch` that does not (the standard's, in Node) fails on them as it would on
- * any body it cannot send.
- */
-export function streamingFetch(fetchImpl: typeof globalThis.fetch): StreamingFetch {
-  // The standard's types do not know these bodies; the component's `fetch` does.
-  return (input, init) => Reflect.apply(fetchImpl, undefined, [input, init]);
-}
+// Written as a method's type so the standard `fetch` is lent as it is: a host that lends it fails a body it cannot send as it
+// would on any other, and a component's `fetch` takes them.
+export type StreamingFetch = {
+  send(input: Parameters<typeof fetch>[0], init?: StreamingRequestInit): Promise<Response>;
+}['send'];
 
 /** Whether a body can be sent a second time: bytes, text, a function that opens a source. A source read once cannot. */
 export function canBeSentAgain(body: unknown): boolean {

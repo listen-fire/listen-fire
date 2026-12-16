@@ -3,7 +3,7 @@
 // connections of this module reach two servers. Streamable HTTP only: a
 // connection never starts a local process.
 
-import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type CredentialFields, type RetryFetchOptions, type RetryNote } from 'module-kit';
+import { RetriesExhaustedError, networkErrorCode, retryingFetch, type AttemptFailure, type CredentialFields, type RetryFetchOptions, type RetryNote, type StreamingRequestInit } from 'module-kit';
 
 import { McpHttpClient, McpHttpError } from './mcp_http';
 import { isReadOnly, type McpCallResult, type McpTool } from './tools';
@@ -48,7 +48,7 @@ export const MAX_TOOLS = 10_000;
  *  or a closed socket may come after the server acted. */
 const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
 
-function isToolCall(init: RequestInit | undefined): boolean {
+function isToolCall(init: StreamingRequestInit | undefined): boolean {
   if (typeof init?.body !== 'string') return false;
   try {
     const message: unknown = JSON.parse(init.body);
@@ -62,7 +62,7 @@ function isToolCall(init: RequestInit | undefined): boolean {
  *  read-only tool's call can be, whatever failed; a call to a tool that
  *  changes things only when the server clearly did not act on it: it asked
  *  for the wait (429, 503 with a Retry-After) or was never reached. */
-function mayResend(failure: AttemptFailure, init: RequestInit | undefined, readOnlyCall: boolean): boolean {
+function mayResend(failure: AttemptFailure, init: StreamingRequestInit | undefined, readOnlyCall: boolean): boolean {
   if (readOnlyCall || !isToolCall(init)) return true;
   if (failure.kind === 'network') return NEVER_SENT.has(networkErrorCode(failure.error) ?? '');
   return failure.status === 429 || (failure.status === 503 && failure.retryAfterMs !== undefined);

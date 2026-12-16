@@ -21,6 +21,8 @@ import type {
   WirePluginResultShape,
 } from 'engine-contracts';
 import type { ZodType } from 'zod';
+
+import type { StreamingFetch } from './request_body';
 import type { AdapterManifest, Arrival } from 'engine-contracts';
 export type {
   EdgeSubscription,
@@ -237,7 +239,8 @@ export interface ModuleContext<Files extends LentFiles = ModuleFiles> {
   credential: ModuleCredential;
   /** Default: the charge is dropped by a host that meters nothing. */
   spend: ModuleSpend;
-  fetch: typeof fetch;
+  /** In a component it takes a source of bytes, or a function that opens one, as a body. */
+  fetch: StreamingFetch;
   log: ModuleLog;
   files: Files;
   kv: ModuleKv;

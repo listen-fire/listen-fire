@@ -583,7 +583,7 @@ class AttioAPIClient implements AttioConfigurer {
 
   constructor(creds: z.infer<typeof attioCredsParser>, options: AttioClientOptions = {}) {
     this.declared = options.retry?.declared ?? declaredRequests(packageJson);
-    this.transportFetch = retryingFetch(options.fetch ?? ((input, init) => fetch(input, init)), { ...options.retry, declared: this.declared });
+    this.transportFetch = retryingFetch(options.fetch ?? ((input, init?: RequestInit) => fetch(input, init)), { ...options.retry, declared: this.declared });
     this.prepareUpload = options.prepareUpload;
     this.accessToken = creds.accessToken;
     this.baseUrl = creds.baseUrl ?? 'https://api.attio.com';
