@@ -10,6 +10,7 @@ import {
 } from './attributes';
 import { reportAttioFieldRejected } from './field_rejections';
 import { RetriesExhaustedError, declaredRequests, isRead, retryingFetch, type DeclaredRequests, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { NO_FILE_BYTES_IN_A_COMPONENT, type AttioPrepareUpload, type AttioUploadSource } from './file_bytes';
 
@@ -669,6 +670,8 @@ class AttioAPIClient implements AttioConfigurer {
               responseBody: text,
               requestBody: currentBody,
             });
+            // The host refreshes the credential and calls again, a write too: Attio answered before it did anything.
+            if (response.status === 401) throw new CredentialRefusedError(`Attio Error: 401 (${response.statusText}): ${text}. Attio refused the access token: reconnect the @lf/attio credential.`);
             throw failedAnswer(`Attio Error: ${response.status} (${response.statusText}): ${text}`, { status: response.status, write });
           }
 

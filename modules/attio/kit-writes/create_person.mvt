@@ -1,0 +1,7 @@
+crm = connect `@lf/attio` using kit_test
+
+function create_person(run: <manual-[:Invocations]->>) {
+  write crm-[:People]-> { Name: "Kit Person" }
+}
+
+listen to manual-[:Invocations]-> fire create_person

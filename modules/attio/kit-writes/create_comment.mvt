@@ -1,0 +1,8 @@
+crm = connect `@lf/attio` using kit_test
+
+function create_comment(run: <manual-[:Invocations]->>) {
+  company = write crm-[:Companies]-> { Name: "Commented by the kit" }
+  write company-[:Comments]-> { Content: "A comment from the kit", `Author (email)`: "test@example.com" }
+}
+
+listen to manual-[:Invocations]-> fire create_comment

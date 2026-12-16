@@ -1,0 +1,8 @@
+crm = connect `@lf/attio` using kit_test
+
+function create_note(run: <manual-[:Invocations]->>) {
+  company = write crm-[:Companies]-> { Name: "Noted by the kit" }
+  write company-[:Notes]-> { Title: "Made by the kit", Content: "A note from the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_note

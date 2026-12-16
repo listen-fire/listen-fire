@@ -1,0 +1,8 @@
+crm = connect `@lf/attio` using kit_test
+
+function create_task(run: <manual-[:Invocations]->>) {
+  company = write crm-[:Companies]-> { Name: "Tasked by the kit" }
+  write company-[:Tasks]-> { Content: "A task from the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_task

@@ -19,6 +19,23 @@
       "api.attio.com"
     ],
     "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "",
+          ""
+        ],
+        "declared": "attio"
+      },
+      "oauth": {
+        "authorizePath": "/oauth/authorize",
+        "tokenPath": "/oauth/token",
+        "clientId": "lf-attio-app",
+        "clientSecret": "lf-attio-secret"
+      },
       "onlyReads": [
         {
           "method": "POST",
@@ -32,7 +49,8 @@
           "method": "POST",
           "path": "/v2/objects/records/search"
         }
-      ]
+      ],
+      "writes": "kit-writes"
     }
   },
   "main": "index.ts",
@@ -51,6 +69,7 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/fake-channels": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",

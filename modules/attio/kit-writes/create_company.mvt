@@ -1,0 +1,7 @@
+crm = connect `@lf/attio` using kit_test
+
+function create_company(run: <manual-[:Invocations]->>) {
+  write crm-[:Companies]-> { Name: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_company

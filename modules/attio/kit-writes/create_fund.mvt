@@ -1,0 +1,7 @@
+crm = connect `@lf/attio` using kit_test
+
+function create_fund(run: <manual-[:Invocations]->>) {
+  write crm-[:Funds]-> { Name: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_fund

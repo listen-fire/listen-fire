@@ -1,0 +1,8 @@
+crm = connect `@lf/attio` using kit_test
+
+function create_list_entry(run: <manual-[:Invocations]->>) {
+  company = write crm-[:Companies]-> { Name: "Listed by the kit" }
+  write company-[:Lists]-> { listName: "VC Deal Flow", Stage: "Sourced" }
+}
+
+listen to manual-[:Invocations]-> fire create_list_entry
