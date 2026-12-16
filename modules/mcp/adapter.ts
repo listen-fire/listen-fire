@@ -14,7 +14,6 @@ import type {
   WriteResult,
 } from 'engine-contracts';
 import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'engine-contracts';
-import { randomUUID } from 'node:crypto';
 import { BaseAdapter } from 'module-kit/adapter/base';
 
 import type { McpConnection } from './client';
@@ -84,6 +83,6 @@ export class McpAdapter extends BaseAdapter {
     const tool = await connection.tool(input.recordType);
     const args = Object.fromEntries(Object.entries(input.fields ?? {}).filter(([, value]) => value !== undefined && value !== null));
     const data = resultFieldsOf(tool, await connection.call(tool.name, args));
-    return { adapterType: MCP_ADAPTER_TYPE, externalId: `${tool.name}:${randomUUID()}`, recordType: tool.name, data };
+    return { adapterType: MCP_ADAPTER_TYPE, externalId: `${tool.name}:${crypto.randomUUID()}`, recordType: tool.name, data };
   }
 }
