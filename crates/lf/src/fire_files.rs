@@ -169,6 +169,7 @@ pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>
 /// that lives at a vendor is fetched through its module and stored in `into`'s run. One file named twice is stored once.
 pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>, files: &[Obj], storing: Storing<'_>, passing: Passing) -> Result<Vec<Obj>, Stop> {
     let Storing { limits, still_held, stopped } = storing;
+    refuse_too_many_before_any_fetch(files, limits, passing)?;
     let mut tally = Tally::new();
     // One file named twice in the arguments is stored once.
     let mut stored_already: HashMap<String, Obj> = HashMap::new();
@@ -226,6 +227,23 @@ pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>,
         stored.push(made);
     }
     Ok(stored)
+}
+
+/// More files to fetch than `limits.files` are refused by the first one past the limit, before any is fetched. A file the host
+/// holds already is not fetched, and a vendor file named twice is fetched once, so neither counts.
+fn refuse_too_many_before_any_fetch(files: &[Obj], limits: Limits, passing: Passing) -> Result<(), String> {
+    let mut to_fetch: HashSet<String> = HashSet::new();
+    for descriptor in files {
+        if matches!(owner_of(descriptor.get("source")), Some(Owner::Document { .. })) {
+            continue;
+        }
+        let named = descriptor.get("source").unwrap_or(&Js::Null).to_json();
+        if to_fetch.insert(named) && to_fetch.len() > limits.files {
+            let name = descriptor.get("name").and_then(Js::as_str).unwrap_or("file");
+            return Err(refused(passing, name, files_text(passing, limits)));
+        }
+    }
+    Ok(())
 }
 
 fn uri_of(descriptor: &Obj) -> Option<String> {
@@ -446,6 +464,20 @@ mod tests {
         let handles: Vec<&str> = handles.iter().map(String::as_str).collect();
         let refused = written_with(&vendor, &documents, &handles, Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| false });
         assert_eq!(refused.err(), Some(Stop::Failed("this write cannot send the file \"f200.txt\": a write sends at most 200 files that are stored for it".into())));
+        assert!(vendor.asked.borrow().is_empty(), "the vendor was asked for {} files before the refusal", vendor.asked.borrow().len());
+        assert!(documents.find_from(TENANT, &came_from("f0").finding(RUN)).unwrap().is_none(), "nothing was stored");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_named_twice_counts_once_toward_the_limit_on_files() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let mut handles: Vec<String> = (0..200).map(|n| format!("f{n}")).collect();
+        handles.push("f0".into());
+        let handles: Vec<&str> = handles.iter().map(String::as_str).collect();
+        let stored = written_with(&vendor, &documents, &handles, Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| false }).unwrap();
+        assert_eq!((stored.len(), vendor.asked.borrow().len()), (201, 200));
         let _ = std::fs::remove_dir_all(dir);
     }
 
