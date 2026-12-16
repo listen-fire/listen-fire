@@ -46,8 +46,10 @@ function isFileRef(value: unknown): value is FileRef {
   return typeof value === 'object' && value !== null && Reflect.get(value, '__brand') === 'FileRef';
 }
 
-function ownedFile(handle: string): Record<string, unknown> {
-  return { __brand: 'FileRef', name: `${handle}.txt`, contentType: 'text/plain', source: { ownerAdapterType: OWNER, handle } };
+/** A `link-` file carries the URL it is served at, under the base the credential's token names: the module answers `resolveFileRef` with that URL, and the host fetches it. */
+function ownedFile(handle: string, base: string): Record<string, unknown> {
+  const link = handle.startsWith('link-') ? { url: `${base}/${handle}` } : {};
+  return { __brand: 'FileRef', name: `${handle}.txt`, contentType: 'text/plain', source: { ownerAdapterType: OWNER, handle }, ...link };
 }
 
 export const kitFilesModule = defineFilesModule({
@@ -81,7 +83,10 @@ export const kitFilesModule = defineFilesModule({
     // Three notes hold one file the module owns, so a walk over them reads one file three times.
     async getRelated(input: GetRelatedInput) {
       if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return [];
-      return ['h-1', 'h-1', 'h-1', 'once-1', 'once-2', 'gone'].map((handle, at) => ({ position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: `r${at}`, data: { Text: handle, Attachment: ownedFile(handle) } }) }));
+      const base = String((await ctx.credential.fields()).token ?? '');
+      return ['h-1', 'h-1', 'h-1', 'once-1', 'once-2', 'gone', 'link-a', 'link-a', 'link-big', 'link-endless'].map((handle, at) => ({
+        position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: `r${at}`, data: { Text: handle, Attachment: ownedFile(handle, base) } }),
+      }));
     },
     async createRecord(input: WriteInput) {
       const text = String(input.fields.Text);

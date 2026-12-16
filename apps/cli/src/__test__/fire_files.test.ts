@@ -5,7 +5,9 @@
 // never serves `gone`) and the real file store.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -48,7 +50,12 @@ interface Project {
   env: Record<string, string>;
 }
 
-async function setUp(): Promise<Project> {
+/** What a project's module is told: the vendor it is connected to (which makes that host one it may reach), and the credential answer (a `link-` file is served under it). */
+interface Setup {
+  vendor?: string;
+}
+
+async function setUp(setup: Setup = {}): Promise<Project> {
   const root = mkdtempSync(join(tmpdir(), 'lf-kit-files-'));
   roots.push(root);
   const modules = join(root, 'modules');
@@ -81,7 +88,8 @@ async function setUp(): Promise<Project> {
   mkdirSync(join(dir, '.lf'), { recursive: true });
   writeFileSync(join(dir, '.lf/secrets.yaml'), '', { mode: 0o600 });
   const env = { LF_MODULES_DIR: modules };
-  await ok(lf(dir, ['credential', 'add', '--module', 'kitfiles', 'k1'], { answers: ['secret-token'], env }));
+  if (setup.vendor !== undefined) await ok(lf(dir, ['connect', 'kitfiles', '--yes', '--base-url', setup.vendor], { env }));
+  await ok(lf(dir, ['credential', 'add', '--module', 'kitfiles', 'k1'], { answers: [setup.vendor ?? 'secret-token'], env }));
   return { dir, env };
 }
 
@@ -127,7 +135,7 @@ function dbRows(dir: string, sql: string): Array<Record<string, unknown>> {
 const SHOWN = `=${VENDOR_BYTES}:${checksum(lettered(VENDOR_BYTES))}`;
 
 /** `consume` shows the text of the file it was fired with, through the module. */
-function fires(project: Project, fn: string, body: string, ...flags: string[]): { code: number; out: string; run: string } {
+function writeProgram(project: Project, fn: string, body: string): void {
   const text = `import { \`@lf/kitfiles\` as kitfiles } from adapters
 import { \`@acme/esc\` as esc } from plugins
 import { k1 } from credentials
@@ -152,7 +160,29 @@ ${body}
 listen to manual-[:Invocations]-> fire ${fn}
 `;
   writeFileSync(join(project.dir, 'movements', `${fn}.mvt`), text);
+}
+
+function fires(project: Project, fn: string, body: string, ...flags: string[]): { code: number; out: string; run: string } {
+  writeProgram(project, fn, body);
   const ran = inProject(project, 'run', fn, ...flags);
+  return { ...ran, run: /^run (\S+) /m.exec(ran.out)?.[1] ?? '' };
+}
+
+/** `inProject`, without blocking this process: a fake vendor in it must answer the host while the command runs. */
+function inProjectAsync(project: Project, ...args: string[]): Promise<{ code: number; out: string }> {
+  const [command, argv] = lfCommand(args);
+  return new Promise((done) => {
+    const child = spawn(command, argv, { cwd: project.dir, env: { ...process.env, ...project.env, NODE_NO_WARNINGS: '1' } });
+    let out = '';
+    child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString()));
+    child.on('close', (code) => done({ code: code ?? -1, out }));
+  });
+}
+
+async function firesAsync(project: Project, fn: string, body: string, ...flags: string[]): Promise<{ code: number; out: string; run: string }> {
+  writeProgram(project, fn, body);
+  const ran = await inProjectAsync(project, 'run', fn, ...flags);
   return { ...ran, run: /^run (\S+) /m.exec(ran.out)?.[1] ?? '' };
 }
 
@@ -214,4 +244,133 @@ test('a file the program made records the run it was made in', async () => {
   const fired = fires(project, 'made', '  f = esc.make("report.txt")\n  g = File.from("hello", "text")\n  await sleep(1s)');
   assert.equal(fired.code, 0, fired.out);
   assert.deepEqual(dbRows(project.dir, "select run from stored_file").map((row) => row.run), [fired.run, fired.run]);
+});
+
+const HARD_LIMIT = 400 * 1024 * 1024;
+
+/** A vendor on loopback serving `link-` files: `link-a` (the lettered file), `link-big` (declares 5 GB, sends none), and `link-endless` (no length, pieces until the host drops it or the test's hard limit). */
+interface Vendor {
+  base: string;
+  asked: string[];
+  /** Bytes `link-endless` managed to send. */
+  sent: () => number;
+  stop(): Promise<void>;
+}
+
+async function vendor(): Promise<Vendor> {
+  const asked: string[] = [];
+  let endlessSent = 0;
+  const sockets = new Set<import('node:net').Socket>();
+  const server: Server = createServer((request, response) => {
+    const path = (request.url ?? '').slice(1);
+    asked.push(path);
+    if (path === 'link-a') {
+      response.writeHead(200, { 'content-type': 'text/plain' }).end(lettered(VENDOR_BYTES));
+    } else if (path === 'link-big') {
+      response.writeHead(200, { 'content-length': '5000000000' }).flushHeaders();
+    } else if (path === 'link-endless') {
+      response.writeHead(200, { 'content-type': 'text/plain' }).flushHeaders();
+      const piece = Buffer.alloc(65536, 65);
+      const pump = (): void => {
+        while (endlessSent < HARD_LIMIT && !response.destroyed) {
+          endlessSent += piece.length;
+          if (!response.write(piece)) return void response.once('drain', pump);
+        }
+        response.destroy();
+      };
+      pump();
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  return {
+    base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    asked,
+    sent: () => endlessSent,
+    stop: () =>
+      new Promise((done) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => done());
+      }),
+  };
+}
+
+const LINK = (handle: string) => `  far-[n:Notes WHERE n.Text == "${handle}"]-> {\n    fire consume(n.Attachment)\n  }`;
+
+test('a file the module answers as a link is fetched at the fire and stored, and the fired runs read it after the vendor has stopped', async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base });
+    const fired = await firesAsync(project, 'linked', LINK('link-a'));
+    assert.equal(fired.code, 0, fired.out);
+    await fake.stop();
+    const drained = inProject(project, 'drain', '--until-idle');
+    assert.equal(drained.code, 0, drained.out);
+    assert.deepEqual(logged(fired.out + drained.out, 'show'), [SHOWN, SHOWN], 'the two notes hold the one file');
+    assert.deepEqual(dbRows(project.dir, "select run, from_handle from stored_file where kind = 'stored'").map((row) => [row.run, row.from_handle]), [[fired.run, 'link-a']]);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('the same vendor file fired twice in one run is fetched from the vendor once and stored once', async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base });
+    const fired = await firesAsync(project, 'twice', LINK('link-a'));
+    assert.equal(fired.code, 0, fired.out);
+    const drained = inProject(project, 'drain', '--until-idle');
+    assert.equal(drained.code, 0, drained.out);
+    assert.deepEqual(fake.asked, ['link-a'], 'the vendor was asked for the link once, for two fires');
+    assert.equal(dbRows(project.dir, "select count(*) as n from stored_file where kind = 'stored'")[0]?.n, 1);
+    assert.equal(dbRows(project.dir, 'select count(*) as n from run')[0]?.n, 3, 'the firing run and the two it fired');
+    assert.deepEqual(logged(fired.out + drained.out, 'show'), [SHOWN, SHOWN]);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a link that declares more than a file may hold is refused by name before its body is read, and nothing is fired', async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base });
+    const fired = await firesAsync(project, 'big', LINK('link-big'));
+    assert.notEqual(fired.code, 0, fired.out);
+    assert.match(fired.out, /fire cannot pass the file "link-big\.txt": the file "link-big\.txt" is over the limit of 104857600 bytes/);
+    assert.equal(dbRows(project.dir, 'select count(*) as n from run')[0]?.n, 1);
+    assert.deepEqual(stored(project.dir), []);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a link whose body never ends is cut at the file limit: the fire fails by name, the host stops reading, nothing is stored', async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base });
+    const fired = await firesAsync(project, 'endless', LINK('link-endless'));
+    assert.notEqual(fired.code, 0, fired.out);
+    assert.match(fired.out, /fire cannot pass the file "link-endless\.txt": the file "link-endless\.txt" is over the limit of 104857600 bytes/);
+    assert.ok(fake.sent() < HARD_LIMIT, `the vendor sent ${fake.sent()} bytes: the host read to the vendor's own stop`);
+    assert.deepEqual(stored(project.dir), []);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a read of the same endless link by an ordinary run reads nothing and stops at the same limit', async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base });
+    const ran = await firesAsync(project, 'plain', '  far-[n:Notes WHERE n.Text == "link-endless"]-> {\n    write far-[:Notes]-> { Text: "show:${File.read(n.Attachment)}" }\n  }');
+    assert.deepEqual(logged(ran.out, 'show'), ['=0:0'], `the program was handed none of the endless body: ${ran.out}`);
+    assert.ok(fake.sent() < HARD_LIMIT, `the vendor sent ${fake.sent()} bytes`);
+  } finally {
+    await fake.stop();
+  }
 });
