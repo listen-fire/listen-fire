@@ -57,8 +57,19 @@ impl MakesFiles for Swap {
     }
 }
 
-fn refused(name: &str, why: impl std::fmt::Display) -> String {
-    format!("fire cannot pass the file \"{name}\": {why}")
+/// What the files are stored for, which words a refusal.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Passing {
+    Fire,
+    /// A write to a module that reads stored files.
+    Write,
+}
+
+fn refused(passing: Passing, name: &str, why: impl std::fmt::Display) -> String {
+    match passing {
+        Passing::Fire => format!("fire cannot pass the file \"{name}\": {why}"),
+        Passing::Write => format!("this write cannot send the file \"{name}\": {why}"),
+    }
 }
 
 /// What a fire's storing has done so far.
@@ -141,16 +152,28 @@ fn files_in(args: &[Js]) -> (Vec<Obj>, Vec<Hv>) {
 }
 
 pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>, args: &[Js], storing: Storing<'_>) -> Result<Vec<Js>, Stop> {
-    let Storing { limits, still_held, stopped } = storing;
     let (files, mut walked) = files_in(args);
     if files.is_empty() {
         return Ok(args.to_vec());
     }
+    let stored = store_each(fetcher, into, &files, storing, Passing::Fire).await?;
+    let mut swap = Swap { stored: stored.into_iter(), ran_out: false };
+    fire_arg_files(&mut swap, &mut walked);
+    if swap.ran_out || swap.stored.next().is_some() {
+        return Err("fire found a different set of files the second time it walked its arguments".to_string().into());
+    }
+    Ok(walked.iter().map(Hv::js).collect())
+}
+
+/// Each of `files`, in order, replaced by the descriptor of a file the host holds: a file it held is as it was, one
+/// that lives at a vendor is fetched through its module and stored in `into`'s run. One file named twice is stored once.
+pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>, files: &[Obj], storing: Storing<'_>, passing: Passing) -> Result<Vec<Obj>, Stop> {
+    let Storing { limits, still_held, stopped } = storing;
     let mut tally = Tally::new();
     // One file named twice in the arguments is stored once.
     let mut stored_already: HashMap<String, Obj> = HashMap::new();
     let mut stored = Vec::with_capacity(files.len());
-    for descriptor in &files {
+    for descriptor in files {
         if !still_held() {
             return Err(Stop::LeaseLost);
         }
@@ -176,38 +199,33 @@ pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>
                     Some(Js::Num(n)) => n.as_u64().unwrap_or_default(),
                     _ => 0,
                 };
-                counted(&mut tally, Counted { name, uri: uri_of(&copy), size }, limits)?;
+                counted(&mut tally, Counted { name, uri: uri_of(&copy), size }, Counting { limits, passing })?;
                 copy
             }
             Ok(FireFetched::Bytes { name, bytes, content_type, came_from }) => {
                 let content_type = content_type.unwrap_or_else(|| "application/octet-stream".into());
-                let put = put_in_pieces(&into, &name, &content_type, &bytes).await.map_err(|e| refused(&name, format!("it could not be stored ({e})")))?;
+                let put = put_in_pieces(&into, &name, &content_type, &bytes).await.map_err(|e| refused(passing, &name, format!("it could not be stored ({e})")))?;
                 let uri = uri_of(&put);
                 // Recorded where it came from, so the next fire of this vendor file in this run finds this copy.
                 if let Some(uri) = &uri {
-                    into.documents.note_from(into.tenant, uri, &came_from).map_err(|e| refused(&name, format!("its copy could not be recorded ({})", e.for_the_run("while recording its copy"))))?;
+                    into.documents.note_from(into.tenant, uri, &came_from).map_err(|e| refused(passing, &name, format!("its copy could not be recorded ({})", e.for_the_run("while recording its copy"))))?;
                 }
-                counted(&mut tally, Counted { name: &name, uri, size: bytes.len() as u64 }, limits)?;
+                counted(&mut tally, Counted { name: &name, uri, size: bytes.len() as u64 }, Counting { limits, passing })?;
                 put
             }
-            Err(FireUnfetched::Why(why)) => return Err(refused(name, why).into()),
+            Err(FireUnfetched::Why(why)) => return Err(refused(passing, name, why).into()),
             Err(FireUnfetched::PastTheRoom { declared }) => {
                 let would = match declared {
                     Some(declared) => tally.bytes.saturating_add(declared).to_string(),
                     None => format!("more than {}", limits.bytes),
                 };
-                return Err(refused(name, bytes_text(limits, &would)).into());
+                return Err(refused(passing, name, bytes_text(passing, limits, &would)).into());
             }
         };
         stored_already.insert(key, made.clone());
         stored.push(made);
     }
-    let mut swap = Swap { stored: stored.into_iter(), ran_out: false };
-    fire_arg_files(&mut swap, &mut walked);
-    if swap.ran_out || swap.stored.next().is_some() {
-        return Err("fire found a different set of files the second time it walked its arguments".to_string().into());
-    }
-    Ok(walked.iter().map(Hv::js).collect())
+    Ok(stored)
 }
 
 fn uri_of(descriptor: &Obj) -> Option<String> {
@@ -244,12 +262,25 @@ async fn put_in_pieces(into: &StoreIn<'_>, name: &str, content_type: &str, bytes
     into.documents.put_stream(put).await.map_err(|e| e.for_the_run(&format!("while storing the file \"{name}\"")))
 }
 
-fn files_text(limits: Limits) -> String {
-    format!("a fire passes at most {} files that are stored for it", limits.files)
+fn files_text(passing: Passing, limits: Limits) -> String {
+    match passing {
+        Passing::Fire => format!("a fire passes at most {} files that are stored for it", limits.files),
+        Passing::Write => format!("a write sends at most {} files that are stored for it", limits.files),
+    }
 }
 
-fn bytes_text(limits: Limits, would_hold: &str) -> String {
-    format!("a fire passes at most {} bytes of files that are stored for it, and with this one it would pass {would_hold}", limits.bytes)
+fn bytes_text(passing: Passing, limits: Limits, would_hold: &str) -> String {
+    match passing {
+        Passing::Fire => format!("a fire passes at most {} bytes of files that are stored for it, and with this one it would pass {would_hold}", limits.bytes),
+        Passing::Write => format!("a write sends at most {} bytes of files that are stored for it, and with this one it would send {would_hold}", limits.bytes),
+    }
+}
+
+/// The limits a file is counted against, and the words of the refusal.
+#[derive(Clone, Copy)]
+struct Counting {
+    limits: Limits,
+    passing: Passing,
 }
 
 /// One stored file, to be counted against a fire's limits.
@@ -259,17 +290,18 @@ struct Counted<'a> {
     size: u64,
 }
 
-fn counted(tally: &mut Tally, file: Counted<'_>, limits: Limits) -> Result<(), String> {
+fn counted(tally: &mut Tally, file: Counted<'_>, counting: Counting) -> Result<(), String> {
     let Counted { name, uri, size } = file;
+    let Counting { limits, passing } = counting;
     if uri.as_ref().is_some_and(|uri| tally.counted.contains(uri)) {
         return Ok(());
     }
     if tally.files + 1 > limits.files {
-        return Err(refused(name, files_text(limits)));
+        return Err(refused(passing, name, files_text(passing, limits)));
     }
     let would_hold = tally.bytes.saturating_add(size);
     if would_hold > limits.bytes {
-        return Err(refused(name, bytes_text(limits, &would_hold.to_string())));
+        return Err(refused(passing, name, bytes_text(passing, limits, &would_hold.to_string())));
     }
     tally.files += 1;
     tally.bytes = would_hold;
@@ -394,6 +426,72 @@ mod tests {
         let full = documents.put(TENANT, b"abc", "a.txt", "text/plain").unwrap_err();
         assert!(full.contains("the operator's log has the detail"), "{full}");
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "something was written at the link's target");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn written_with(vendor: &Vendor, documents: &Documents, handles: &[&str], storing: Storing<'_>) -> Result<Vec<Obj>, Stop> {
+        let into = StoreIn { documents, run: RUN, tenant: TENANT };
+        let files: Vec<Obj> = handles.iter().map(|handle| match vendor_file(handle) {
+            Js::Obj(descriptor) => descriptor,
+            _ => unreachable!(),
+        }).collect();
+        on_one_thread(store_each(vendor, into, &files, storing, Passing::Write))
+    }
+
+    #[test]
+    fn a_write_with_a_201st_file_is_refused_in_its_own_words_before_it_is_sent() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let handles: Vec<String> = (0..201).map(|n| format!("f{n}")).collect();
+        let handles: Vec<&str> = handles.iter().map(String::as_str).collect();
+        let refused = written_with(&vendor, &documents, &handles, Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| false });
+        assert_eq!(refused.err(), Some(Stop::Failed("this write cannot send the file \"f200.txt\": a write sends at most 200 files that are stored for it".into())));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_write_whose_files_pass_the_byte_limit_is_refused_by_the_file_that_passes_it() {
+        let (documents, dir) = store();
+        let refused = written_with(&Vendor::of(6), &documents, &["a", "b"], Storing { limits: Limits { files: 200, bytes: 10 }, still_held: &|| true, stopped: &|| false });
+        assert_eq!(refused.err(), Some(Stop::Failed("this write cannot send the file \"b.txt\": a write sends at most 10 bytes of files that are stored for it, and with this one it would send 12".into())));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_write_whose_file_cannot_be_stored_names_the_file_and_no_host_path() {
+        let (documents, dir) = store();
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let tenant_folder = dir.join("files/movement-files").join(TENANT);
+        std::fs::create_dir_all(tenant_folder.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &tenant_folder).unwrap();
+        let refused = written_with(&Vendor::of(3), &documents, &["a"], Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| false });
+        let Some(Stop::Failed(text)) = refused.err() else { panic!("a link where the tenant's folder belongs is refused") };
+        assert!(text.starts_with("this write cannot send the file \"a.txt\": "), "{text}");
+        assert!(!text.contains(dir.file_name().unwrap().to_str().unwrap()) && !text.contains("http"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_write_whose_segment_stopped_fetches_nothing_and_stores_nothing() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let refused = written_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| true });
+        assert_eq!(refused.err(), Some(Stop::SegmentStopped));
+        assert!(vendor.asked.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_write_stores_a_file_once_for_the_run_and_a_second_write_finds_the_copy() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let storing = || Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| false };
+        let first = written_with(&vendor, &documents, &["a", "a"], storing()).unwrap();
+        assert_eq!(first[0], first[1], "one file named twice is stored once");
+        assert_eq!(vendor.asked.borrow().len(), 1);
+        let uri = uri_of(&first[0]).expect("a stored copy");
+        assert!(documents.find_from(TENANT, &came_from("a").finding(RUN)).unwrap().is_some_and(|found| found == uri), "recorded with its run and where it came from");
         let _ = std::fs::remove_dir_all(dir);
     }
 

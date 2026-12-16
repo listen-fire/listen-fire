@@ -612,11 +612,11 @@ impl<'s> SegmentAdapters<'s> {
             }
             "iterateRelatedPage" => self.related_page(&instance, &plain, args).await?,
             "createRecord" => {
-                let input = self.to_wire_write_input(&plain, args).await?;
+                let input = self.to_wire_write_input_to(Some(&instance), &plain, args).await?;
                 self.rpc(&instance, method, input).await?
             }
             "updateRecord" => {
-                let input = self.to_wire_write_input(&plain, args).await?;
+                let input = self.to_wire_write_input_to(Some(&instance), &plain, args).await?;
                 let result = self.rpc(&instance, method, input).await?;
                 with_association(result, &plain)
             }
@@ -747,11 +747,21 @@ impl<'s> SegmentAdapters<'s> {
 
     /// `toWireWriteInput`: the parent set as a list, every file (in a field
     /// or a resource) exposed at a fetchable URL.
-    pub(crate) async fn to_wire_write_input(&self, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
-        self.exposed_write_input(plain, args).await.map_err(CallFailure::before_the_write_was_sent)
+    ///
+    /// To a module that reads stored files (`to`), a file that lives at a vendor is fetched and stored by the host
+    /// first, as a `fire` stores its files, and goes as a stored file: no link on the host's listener.
+    async fn to_wire_write_input_to(&self, to: Option<&Instance>, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
+        self.exposed_write_input(to, plain, args).await.map_err(CallFailure::before_the_write_was_sent)
     }
 
-    async fn exposed_write_input(&self, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
+    /// `to_wire_write_input_to` a module that is handed links, as one served by Node is.
+    #[cfg(test)]
+    pub(crate) async fn to_wire_write_input(&self, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
+        self.to_wire_write_input_to(None, plain, args).await
+    }
+
+    async fn exposed_write_input(&self, to: Option<&Instance>, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
+        let mut wired = self.wired_files_of_write(to, args).await?.into_iter();
         let mut out = match plain {
             Js::Obj(map) => map.clone(),
             _ => Obj::new(),
@@ -759,7 +769,7 @@ impl<'s> SegmentAdapters<'s> {
         if let Some(Hv::Obj(fields)) = args.get("fields") {
             let mut exposed = Obj::new();
             for (name, value) in fields {
-                exposed.insert(name.clone(), self.expose_files(value).await?);
+                exposed.insert(name.clone(), rebuild_with_files(value, &mut wired));
             }
             out.insert("fields".into(), Js::Obj(exposed));
         }
@@ -785,7 +795,7 @@ impl<'s> SegmentAdapters<'s> {
         if let Some(Hv::List(resources)) = args.get("resources") {
             let mut written = Vec::new();
             for resource in resources {
-                let exposed = self.expose_files(resource).await?;
+                let exposed = rebuild_with_files(resource, &mut wired);
                 written.push(wire_resource_shaped(&Hv::of_js(&exposed)));
             }
             out.insert("resources".into(), Js::Arr(written));
@@ -793,17 +803,70 @@ impl<'s> SegmentAdapters<'s> {
         Ok(Js::Obj(out))
     }
 
-    /// `exposeWriteFileRefs`: every file in a written value as the wire's
-    /// spelling, its bytes at a URL.
-    async fn expose_files(&self, value: &Hv) -> Result<Js, CallFailure> {
+    /// `exposeWriteFileRefs`: every file in a written value (the fields, then the resources, in the order the
+    /// write is rebuilt in) as the wire's spelling: its bytes at a URL, or, for a module that reads stored
+    /// files, a stored file.
+    async fn wired_files_of_write(&self, to: Option<&Instance>, args: &Hv) -> Result<Vec<Js>, CallFailure> {
         let mut files = Vec::new();
-        collect_files(value, &mut files);
-        let mut wired = Vec::with_capacity(files.len());
-        for descriptor in files {
-            wired.push(self.file_to_wire(&descriptor).await?);
+        if let Some(Hv::Obj(fields)) = args.get("fields") {
+            for (_, value) in fields {
+                collect_files(value, &mut files);
+            }
         }
-        let mut wired = wired.into_iter();
-        Ok(rebuild_with_files(value, &mut wired))
+        if let Some(Hv::List(resources)) = args.get("resources") {
+            for resource in resources {
+                collect_files(resource, &mut files);
+            }
+        }
+        match to.filter(|to| self.reads_stored_files(to)) {
+            Some(_) => self.stored_for_write(&files).await,
+            None => {
+                let mut wired = Vec::with_capacity(files.len());
+                for descriptor in files {
+                    wired.push(self.file_to_wire(&descriptor).await?);
+                }
+                Ok(wired)
+            }
+        }
+    }
+
+    /// Whether the write goes to a module the host lends files: a component that declares them, called inside a run.
+    fn reads_stored_files(&self, to: &Instance) -> bool {
+        #[cfg(feature = "wasm")]
+        if let (Reach::Component(module), CallOrigin::Run(_)) = (&self.running(to).reach, self.origin()) {
+            return module.keeps_files();
+        }
+        let _ = to;
+        false
+    }
+
+    /// `files` as a module that reads stored files is sent them. A file that lives at a vendor is stored first,
+    /// by the route a `fire` uses, within the limits of one call. A write runs under its segment's lease, as the
+    /// write itself is sent with no check of it, so no check is made before each file; the fetches end with the
+    /// segment's reads, and count against the run's calls to modules as the fetch of a write's file always did.
+    async fn stored_for_write(&self, files: &[Obj]) -> Result<Vec<Js>, CallFailure> {
+        let CallOrigin::Run(in_run) = self.origin() else { return Err(CallFailure::adapter("a write stores its files inside a run")) };
+        let to_store: Vec<Obj> = files.iter().filter(|file| is_stored_for_a_write(file)).cloned().collect();
+        let stopped = || self.reads_end_at.get().is_some_and(|at| tokio::time::Instant::now() >= at);
+        let storing = crate::fire_files::Storing { limits: crate::fire_files::Limits::default(), still_held: &|| true, stopped: &stopped };
+        let into = crate::fire_files::StoreIn { documents: in_run.documents, run: in_run.id, tenant: self.externals.tenant };
+        let stored = self.read_until_the_segment_stops(async {
+            crate::fire_files::store_each(&ForAWrite(self), into, &to_store, storing, crate::fire_files::Passing::Write).await.map_err(|stop| match stop {
+                crate::fire_files::Stop::Failed(message) => CallFailure::VendorFile(message),
+                crate::fire_files::Stop::LeaseLost => CallFailure::adapter("the segment's lease was lost while the files this write holds were being stored, so the write was not sent"),
+                crate::fire_files::Stop::SegmentStopped => CallFailure::adapter("the segment was stopped at its wall clock while the files this write holds were being fetched, so the write was not sent"),
+            })
+        })
+        .await?;
+        let mut stored = stored.into_iter();
+        let mut wired = Vec::with_capacity(files.len());
+        for file in files {
+            wired.push(match is_stored_for_a_write(file) {
+                true => stored_to_wire(file, stored.next().as_ref()),
+                false => self.file_to_wire(file).await?,
+            });
+        }
+        Ok(wired)
     }
 
     /// `fileRefToWire`: the descriptor's metadata, its owner in the wire's
@@ -840,6 +903,11 @@ impl<'s> SegmentAdapters<'s> {
     /// The calls made here are the host's own: the run's ceiling on calls to modules does not count them.
     /// An error is the reason, for a message that names the file.
     pub(crate) async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
+        self.fetch_to_store(file, room, Counting::Free).await
+    }
+
+    /// `fetch_for_fire`, for a caller that says whether the call to the owner counts against the run's ceiling.
+    async fn fetch_to_store(&self, file: &Obj, room: u64, counting: Counting) -> Result<FireFetched, FireUnfetched> {
         let name = file.get("name").and_then(Js::as_str).unwrap_or("file").to_string();
         match owner_of(file.get("source")) {
             Some(Owner::Document { .. }) => Ok(FireFetched::Held(file.clone())),
@@ -850,7 +918,7 @@ impl<'s> SegmentAdapters<'s> {
                     [owner] => owner,
                     _ => return Err(format!("more than one connection of its module \"{adapter_type}\" is connected here, so none owns it").into()),
                 };
-                let from = FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Free, room: Some(room) };
+                let from = FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting, room: Some(room) };
                 let fetched = self.fetch_from_owner(from).await.map_err(|e| e.message().to_string())?;
                 Ok(match fetched {
                     Fetched::PastTheRoom { declared } => return Err(FireUnfetched::PastTheRoom { declared }),
@@ -1143,6 +1211,35 @@ fn owned_resources(instance: &Instance, adapter_type: &str, related: Js) -> Js {
             })
             .collect(),
     )
+}
+
+/// A file a write sends with no link (one that names an owner), which a module that reads stored files is handed as a stored file.
+fn is_stored_for_a_write(file: &Obj) -> bool {
+    !matches!(file.get("url"), Some(Js::Str(_))) && file.get("source").is_some()
+}
+
+/// A stored file as the wire carries it: the descriptor's metadata and the store as its owner, with no link.
+fn stored_to_wire(file: &Obj, stored: Option<&Obj>) -> Js {
+    let held = stored.unwrap_or(file);
+    let mut out = obj! { "__brand" => Js::str("FileRef") };
+    for key in ["name", "contentType", "size"] {
+        if let Some(v) = held.get(key).or_else(|| file.get(key)) {
+            out.insert(key.into(), v.clone());
+        }
+    }
+    if let Some(source) = wire_source(held.get("source")) {
+        out.insert("source".into(), source);
+    }
+    Js::Obj(out)
+}
+
+/// Fetches a write's files for the store, each call counted against the run's ceiling as the fetch of a write's file always was.
+struct ForAWrite<'a, 's>(&'a SegmentAdapters<'s>);
+
+impl crate::fire_files::FetchesForFire for ForAWrite<'_, '_> {
+    async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
+        self.0.fetch_to_store(file, room, Counting::Counted).await
+    }
 }
 
 fn collect_files(value: &Hv, out: &mut Vec<Obj>) {

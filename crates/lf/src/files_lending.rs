@@ -375,6 +375,24 @@ mod tests {
         assert!(b.owns(&from_b, "local") && !a.owns(&from_b, "local"), "b's file is in b's folder only");
     }
 
+    /// A file the host stored for a write (it is in the write's params in the wire's spelling) is read by the tenant that owns it, and by no other.
+    #[test]
+    fn a_file_the_host_stored_for_a_write_is_read_by_its_tenant_and_not_by_another() {
+        let documents = Arc::new(Documents::new(&folder("write-tenant")));
+        let put = documents.put("acme", b"for the vendor", "a.txt", "text/plain").unwrap();
+        let object_uri = put.get("source").and_then(|source| source.get("objectUri")).and_then(crate::json::Js::as_str).unwrap().to_owned();
+        let value = json!({ "__brand": "FileRef", "name": "a.txt", "source": { "ownerAdapterType": "document-store", "handle": object_uri } });
+        let params = json!({ "fields": { "File": value } });
+        let reading = |tenant: &str| {
+            let FilesLending::Lent(lent) = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents, state: Default::default() }), tenant, params: &params }) else { panic!("not lent") };
+            let opening = lent.store.open(tenant, &value);
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(opening).map(|_| ())
+        };
+        assert!(reading("acme").is_ok(), "the tenant that owns it reads it");
+        let refused = reading("rival").unwrap_err();
+        assert!(refused.contains("is not a stored document of this project"), "{refused}");
+    }
+
     #[test]
     fn a_put_the_handle_takes_back_leaves_no_file_no_row_and_the_total_it_had() {
         let dir = folder("taken-back");
