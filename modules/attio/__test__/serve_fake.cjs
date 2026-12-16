@@ -174,8 +174,10 @@ for (const [object, id] of parents) {
       id: { workspace_id: 'test', file_id: `file-of-${id}` },
       file_type: 'file',
       name: `${id}.txt`,
-      content_type: null,
+      content_type: 'text/plain',
       content_size: 12,
+      // `Seeded file` and a line break: 12 bytes, as content_size says.
+      body_base64: Buffer.from('Seeded file\n').toString('base64'),
       object,
       record_id: id,
       created_at: AT,

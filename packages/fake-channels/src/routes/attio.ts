@@ -516,7 +516,7 @@ export function attioRoutes(store: EntityStore): Router {
     if (!bound) return res.status(400).json({ error: 'missing multipart boundary' });
     const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(String(req.body ?? ''));
     const text = raw.toString('latin1');
-    const fields: Record<string, { filename?: string; body: string }> = {};
+    const fields: Record<string, { filename?: string; body: string; contentType?: string }> = {};
     for (const part of text.split(`--${bound}`)) {
       const trimmed = part.replace(/^\r\n/, '');
       const headerEnd = trimmed.indexOf('\r\n\r\n');
@@ -525,8 +525,9 @@ export function attioRoutes(store: EntityStore): Router {
       const name = /name="([^"]+)"/.exec(headers)?.[1];
       if (!name) continue;
       const filename = /filename="([^"]*)"/.exec(headers)?.[1];
+      const partType = /^content-type:\s*(.+)$/im.exec(headers)?.[1]?.trim();
       const body = trimmed.slice(headerEnd + 4).replace(/\r\n$/, '');
-      fields[name] = { filename, body };
+      fields[name] = { filename, body, contentType: partType };
     }
     if (!fields.file) return res.status(400).json({ error: 'missing file part' });
     if (!fields.object || !fields.record_id) {
@@ -556,14 +557,37 @@ export function attioRoutes(store: EntityStore): Router {
       id: { workspace_id: 'test', file_id: id },
       file_type: 'file',
       name,
-      content_type: null,
+      content_type: fields.file.contentType ?? null,
       content_size: Buffer.byteLength(fields.file.body, 'latin1'),
       object: objectSlug,
       record_id: recordId,
       created_at: new Date().toISOString(),
     };
-    store.create(SVC, 'file', fileData, id);
+    // The bytes are kept beside the row, so a download answers what was uploaded.
+    store.create(SVC, 'file', { ...fileData, body_base64: Buffer.from(fields.file.body, 'latin1').toString('base64') }, id);
     res.json({ data: fileData });
+  });
+
+  // Download — GET /v2/files/{id}/download answers a 302 to a signed link on a
+  // host of its own, as Attio does; the fake's signed link is a route on the
+  // same server, which refuses a request that carries Authorization (the
+  // token is Attio's, not the link host's).
+  r.get('/v2/files/:fileId/download', (req, res) => {
+    const found = store.get(SVC, 'file', req.params.fileId);
+    const held = (found?.data as Record<string, unknown> | undefined)?.body_base64;
+    if (!found || typeof held !== 'string') {
+      return res.status(404).json({ status_code: 404, type: 'invalid_request_error', code: 'not_found', message: 'File not found' });
+    }
+    res.redirect(302, `${req.protocol}://${req.get('host')}${req.baseUrl}/v2/signed/${req.params.fileId}?X-Signature=fake-signature`);
+  });
+
+  r.get('/v2/signed/:fileId', (req, res) => {
+    if (req.headers.authorization !== undefined) return res.status(403).send('the signed link takes no Authorization');
+    const found = store.get(SVC, 'file', req.params.fileId);
+    const data = found?.data as Record<string, unknown> | undefined;
+    const held = data?.body_base64;
+    if (typeof held !== 'string' || req.query['X-Signature'] !== 'fake-signature') return res.status(404).send('no such link');
+    res.type(typeof data?.content_type === 'string' ? data.content_type : 'application/octet-stream').send(Buffer.from(held, 'base64'));
   });
 
   // Files — GET /v2/files REQUIRES object + record_id (mirrors the real API,
