@@ -4,7 +4,7 @@
 // file installs the globals (`component/globals.ts`) and passes the host's
 // `log` import, so this file loads in plain Node too.
 
-import type { AnyModuleDefinition, ModuleLog } from './define';
+import { declaresFileStreams, type AnyModuleDefinition, type ModuleLog } from './define';
 import { answerEnvelope, type EnvelopeHost } from './answer_envelope';
 import { refusingRecords } from './host_records';
 import { refusingFiles, refusingIdentities, refusingKv, refusingModels } from './in_process';
@@ -36,8 +36,14 @@ function notAvailable(call: string): string {
   return `\`${call}\` is not available to a WebAssembly module yet`;
 }
 
+const WITHOUT_FILE_STREAMS = 'this module is defined without file streams: define it with defineFilesModule';
+
 async function storingWithoutFiles(): Promise<never> {
   throw new Error('this component was built without the files import: declare "files" in lf.capabilities and pass `files` to componentScopedAdapter');
+}
+
+async function refusingStore(): Promise<never> {
+  throw new Error(WITHOUT_FILE_STREAMS);
 }
 
 function refuse(call: string): never {
@@ -54,11 +60,11 @@ function loggingTo(log: ComponentAdapterOptions['log']): ModuleLog {
 
 /** What a component lends a call besides the handle: every door but `kv`,
  *  which a component without a handle refuses. */
-function lentDoors(options: ComponentAdapterOptions): EnvelopeHost {
+function lentDoors(definition: AnyModuleDefinition, options: ComponentAdapterOptions): EnvelopeHost {
   return {
     fetch: (input, init) => (options.fetch ?? fetch)(input, init),
     log: loggingTo(options.log),
-    files: refusingFiles(notAvailable('files')),
+    files: refusingFiles(declaresFileStreams(definition) ? notAvailable('files') : WITHOUT_FILE_STREAMS),
     kv: refusingKv(notAvailable('kv')),
     identities: refusingIdentities(notAvailable('identities')),
     pluginAnswers: { invalidatePluginAnswers: async () => refuse('host.invalidatePluginAnswers') },
@@ -102,7 +108,7 @@ export function componentAdapter(
   definition: AnyModuleDefinition,
   options: ComponentAdapterOptions,
 ): { handle(tenant: string, envelope: string): Promise<string> } {
-  const host = lentDoors(options);
+  const host = lentDoors(definition, options);
   return { handle: (tenant, envelope) => answerCall(definition, options, host, { tenant, envelope }) };
 }
 
@@ -115,10 +121,11 @@ export function componentScopedAdapter(
   definition: AnyModuleDefinition,
   options: ComponentAdapterOptions,
 ): { handle(cx: CallCtx, tenant: string, envelope: string): Promise<string> } {
-  const host = lentDoors(options);
+  const host = lentDoors(definition, options);
   return {
     handle: (cx, tenant, envelope) => {
       const imports = options.files;
+      if (!declaresFileStreams(definition)) return answerCall(definition, options, { ...host, kv: kvOverHandle(cx), storeFile: refusingStore }, { tenant, envelope });
       if (imports === undefined) return answerCall(definition, options, { ...host, kv: kvOverHandle(cx), storeFile: storingWithoutFiles }, { tenant, envelope });
       const files = filesOverHandle(cx, imports);
       const storeFile = (file: StoredSource) => files.put(file.source, { name: file.name, contentType: file.contentType, ...(file.size !== undefined ? { size: file.size } : {}) });

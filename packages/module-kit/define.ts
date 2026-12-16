@@ -63,8 +63,9 @@ export interface ModuleLog {
 
 /** Files the host keeps for the module, whole in memory: bytes in, a file
  *  value out that a write or a record can carry, and the bytes of a file it
- *  was handed. What a module that does not declare `"files"` has, from a host
- *  that lends them; a module built as a component gets `ModuleFileStreams` instead. */
+ *  was handed. What a module defined with `defineModule` has, from a host that
+ *  lends them; a module defined with `defineFilesModule` gets `ModuleFileStreams` instead.
+ *  @deprecated it leaves when the last module is converted to `defineFilesModule`. */
 export interface ModuleFiles {
   put(input: { bytes: Uint8Array; name?: string; contentType?: string }): Promise<FileRef>;
   read(ref: FileRef): Promise<Uint8Array>;
@@ -422,5 +423,15 @@ export function defineModule<D extends ModuleDefinition>(definition: D): D {
  * `ModuleFileStreams`, which a module that does not declare it never has.
  */
 export function defineFilesModule<D extends ModuleDefinition<ModuleFileStreams>>(definition: D): D {
-  return checkedDefinition(definition);
+  const checked = checkedDefinition(definition);
+  fileStreamDefinitions.add(checked);
+  return checked;
+}
+
+// A definition's type says which shape of files it was written against; a host needs to know it at run time.
+const fileStreamDefinitions = new WeakSet<object>();
+
+/** Whether `definition` was made by `defineFilesModule`: only such a module is lent `ModuleFileStreams`. */
+export function declaresFileStreams(definition: AnyModuleDefinition): boolean {
+  return fileStreamDefinitions.has(definition);
 }

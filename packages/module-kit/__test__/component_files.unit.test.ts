@@ -8,7 +8,8 @@ import type { FileRef } from 'engine-contracts';
 import { componentScopedAdapter } from '../component_entry';
 import { collect, FileCutShortError, FileTooLargeError, FilesRefusedError, filesOverHandle, type CallFilesImports } from '../component/files';
 import type { CallCtx } from '../component/state';
-import { defineFilesModule } from '../define';
+import { defineFilesModule, defineModule, type AnyModuleDefinition } from '../define';
+import { filesOnNode } from '../serve';
 
 const HANDLE: CallCtx = {
   get: async () => undefined,
@@ -388,5 +389,67 @@ describe('resolveFileRef', () => {
     const adapter = componentScopedAdapter(definition, { log: () => undefined });
     const answer = JSON.parse(await adapter.handle(HANDLE, 'local', envelope));
     expect(answer).toMatchObject({ ok: false, error: { message: expect.stringContaining('built without the files import') } });
+  });
+});
+
+describe('the shape of files a module is lent', () => {
+  const manifest = { adapterType: 'streamer', displayName: 'Streamer', supportedTriggers: [], methods: ['resolveFileRef'] };
+  const usesFiles = (ctx: { files: unknown }) => ({
+    ...FAKE_ADAPTER_FOR_SHAPES,
+    async describe() {
+      const files = ctx.files;
+      if (typeof files !== 'object' || files === null) return null;
+      const put: unknown = Reflect.get(files, 'put');
+      if (typeof put !== 'function') return null;
+      await Reflect.apply(put, files, [new Uint8Array([1]), { name: 'a', contentType: 'text/plain' }]);
+      return null;
+    },
+  });
+  const FAKE_ADAPTER_FOR_SHAPES = {
+    adapterType: 'streamer',
+    supportedTriggers: [],
+    runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+    listEntryPoints: async () => [],
+    getFieldValue: async () => null,
+    resolveEntity: async () => ({ candidates: [] }),
+    getRelated: async () => [],
+    createRecord: async () => {
+      throw new Error('read-only');
+    },
+    updateRecord: async () => {
+      throw new Error('read-only');
+    },
+    deleteRecord: async () => {
+      throw new Error('read-only');
+    },
+  };
+  const filesModule = defineFilesModule({ kind: 'adapter', name: '@lf/streamer', manifest, credentials: [], create: usesFiles });
+  const plainModule = defineModule({ kind: 'adapter', name: '@lf/streamer', manifest, credentials: [], create: usesFiles });
+  const call = JSON.stringify({ protocolVersion: PROTOCOL_VERSION, cacheScopeId: 's', method: 'describe', params: { typeId: 't' } });
+
+  async function inComponent(definition: AnyModuleDefinition) {
+    const fake = fakeHost();
+    const answer = JSON.parse(await componentScopedAdapter(definition, { log: () => undefined, files: fake.imports }).handle(HANDLE, 'local', call));
+    return { answer, puts: fake.record.puts.length };
+  }
+
+  test('a defineFilesModule module in a component is lent the streams', async () => {
+    expect((await inComponent(filesModule)).puts).toBe(1);
+  });
+
+  test('a defineModule module in a component is refused by name and never gets the streams', async () => {
+    const seen = await inComponent(plainModule);
+    expect(seen.puts).toBe(0);
+    expect(JSON.stringify(seen.answer)).toContain('this module is defined without file streams: define it with defineFilesModule');
+  });
+
+  test('a defineFilesModule module served by Node is told files are served to a component', async () => {
+    await expect(filesOnNode(filesModule).put({ bytes: new Uint8Array() })).rejects.toThrow('files are served to a module built as a component in this release');
+  });
+
+  test('a defineModule module served by Node keeps its earlier text', async () => {
+    await expect(filesOnNode(plainModule).read({ __brand: 'FileRef' })).rejects.toThrow(
+      'module @lf/streamer: ctx.files is not available when the module is served as a process (protocol 2 carries files by URL and keeps no module state)',
+    );
   });
 });

@@ -11,7 +11,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { resolve as resolvePath } from 'node:path';
 
-import { moduleSlug, type ModuleDefinition, type ModuleLog, type ModuleModels, type ModuleOcr, type ModulePluginAnswers, type ModuleRecords, type ModuleSpend } from './define';
+import { declaresFileStreams, moduleSlug, type AnyModuleDefinition, type ModuleDefinition, type ModuleFiles, type ModuleLog, type ModuleModels, type ModuleOcr, type ModulePluginAnswers, type ModuleRecords, type ModuleSpend } from './define';
 import { hostModels } from './host_models';
 import { hostOcr } from './host_ocr';
 import { hostPluginAnswers } from './host_plugins';
@@ -174,15 +174,23 @@ function routeOf(req: IncomingMessage, routes: ReadonlyMap<string, Route>): Rout
   return route;
 }
 
+function unavailableOnNode(module: string, what: string): string {
+  return `module ${module}: ${what} is not available when the module is served as a process (protocol 2 carries files by URL and keeps no module state)`;
+}
+
+/** What a module served as a Node process has as `ctx.files`: a refusal naming what that module can do instead. */
+export function filesOnNode(definition: AnyModuleDefinition): ModuleFiles {
+  return refusingFiles(declaresFileStreams(definition) ? 'files are served to a module built as a component in this release' : unavailableOnNode(definition.name, 'ctx.files'));
+}
+
 function moduleHandler(options: Omit<ServeModuleOptions, 'port' | 'host' | 'socket'>, log: ModuleLog, publicUrl: string): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const { definition, token, stateDir } = options;
-  const unavailable = (what: string) =>
-    `module ${definition.name}: ${what} is not available when the module is served as a process (protocol 2 carries files by URL and keeps no module state)`;
+  const unavailable = (what: string) => unavailableOnNode(definition.name, what);
   const noKv = refusingKv(`${unavailable('ctx.kv')}; set MODULE_STATE_DIR to keep it in files`);
   return createModuleProtocolHandler({
     definition,
     log,
-    files: refusingFiles('files are served to a module built as a component in this release'),
+    files: filesOnNode(definition),
     kvFor: stateDir !== undefined ? (tenant) => fileKv(stateDir, tenant) : () => noKv,
     models: options.models ?? refusingModels(`module ${definition.name}: ctx.models is lent by no host when the module is served by the serve-module command line`),
     browser:
