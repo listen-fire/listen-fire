@@ -124,11 +124,18 @@ test('a component entry reads the base URL its host lends on each call', async (
   expect(seen).toEqual([undefined, 'http://127.0.0.1:5123/airtable']);
 });
 
-test('a host part that names the call and no base URL leaves the host import to say, and a base URL in it wins', async () => {
+test('a host part that names the call is the host\'s whole word on the base URL: the import is not asked', async () => {
   const seen: Array<string | undefined> = [];
   const reading = defineModule({ ...definition, create: (ctx) => ({ ...definition.create(ctx), listEntryPoints: async () => (seen.push(ctx.config.baseUrlOverride), []) }) });
-  const component = componentAdapter(reading, { log: () => undefined, baseUrlOverride: () => 'http://127.0.0.1:1/import' });
+  const asked = vi_never();
+  const component = componentAdapter(reading, { log: () => undefined, baseUrlOverride: () => asked() });
   await component.handle('t', JSON.stringify({ lfHost: { call: '0' }, ...envelope('listEntryPoints') }));
   await component.handle('t', JSON.stringify({ lfHost: { call: '1', baseUrlOverride: 'http://127.0.0.1:2/part' }, ...envelope('listEntryPoints') }));
-  expect(seen).toEqual(['http://127.0.0.1:1/import', 'http://127.0.0.1:2/part']);
+  expect(seen).toEqual([undefined, 'http://127.0.0.1:2/part']);
 });
+
+function vi_never(): () => never {
+  return () => {
+    throw new Error('the host import was asked');
+  };
+}
