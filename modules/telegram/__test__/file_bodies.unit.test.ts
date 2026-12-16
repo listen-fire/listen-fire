@@ -341,3 +341,63 @@ describe('the module collects no file body', () => {
     expect(text).not.toMatch(/arrayBuffer\(|Buffer\.concat|collect\(|node:stream|\bReadable\b(?!Stream)/);
   });
 });
+
+/**
+ * A file with no size anywhere (getFile states none, the file value carries none): the module answers with no size and
+ * the kit checks no length, so only the transport can tell a cut body. These record what happens to each way a body
+ * can end short, over a real connection on loopback.
+ */
+describe('a download with no stated size', () => {
+  type Ending = 'cut with a stated length' | 'cut while chunked' | 'chunked and ended cleanly';
+
+  async function downloadedFrom(ending: Ending): Promise<{ stored: number[]; error?: unknown; answerSize?: number }> {
+    const sent = Uint8Array.from({ length: 300 }, () => 7);
+    const server = createServer((request, response) => {
+      if (request.method === 'POST') {
+        request.resume();
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: { file_id: 'F1', file_unique_id: 'U', file_path: 'documents/file_1.pdf' } }));
+        return;
+      }
+      if (ending === 'cut with a stated length') response.writeHead(200, { 'content-length': '600' });
+      else response.writeHead(200);
+      response.write(sent, () => {
+        if (ending === 'chunked and ended cleanly') response.end();
+        else setTimeout(() => request.socket.destroy(), 20);
+      });
+    });
+    await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('the stand-in did not listen on a port');
+    const host = hostFiles();
+    try {
+      const adapter = moduleOver({ base: `http://127.0.0.1:${address.port}`, files: host.files, logged: logging() });
+      const answer = await adapter.resolveFileRef?.({ ref: attachment('F1') });
+      if (answer === undefined) throw new Error('the module answers resolveFileRef');
+      await host.files.put(answer.source, { name: 'report.pdf', contentType: 'application/pdf', ...(answer.size === undefined ? {} : { size: answer.size }) });
+      return { stored: [...host.stored.values()].map((chunks) => chunks.reduce((sum, chunk) => sum + chunk.length, 0)), ...(answer.size === undefined ? {} : { answerSize: answer.size }) };
+    } catch (error) {
+      return { stored: [...host.stored.values()].map((chunks) => chunks.reduce((sum, chunk) => sum + chunk.length, 0)), error };
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((closed) => server.close(() => closed()));
+    }
+  }
+
+  it('answers with no size', async () => {
+    const outcome = await downloadedFrom('chunked and ended cleanly');
+    expect(outcome.answerSize).toBeUndefined();
+  });
+
+  it.each<[Ending]>([['cut with a stated length'], ['cut while chunked']])('is caught by the transport when the body is %s', async (ending) => {
+    const outcome = await downloadedFrom(ending);
+    expect(outcome.error).toBeDefined();
+    expect(outcome.stored).toEqual([]);
+  });
+
+  // Nothing counts the bytes when no size is known, so a body the sender ends cleanly at any length is taken as the whole file.
+  it('stores a body that ends cleanly short, as if it were whole', async () => {
+    const outcome = await downloadedFrom('chunked and ended cleanly');
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.stored).toEqual([300]);
+  });
+});
