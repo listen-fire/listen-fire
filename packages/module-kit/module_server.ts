@@ -16,6 +16,7 @@ import type { ModuleDefinition, LentFiles, ModuleKv, ModuleLog, ModuleModels, Mo
 
 import { answerCheckedRequest } from './answer_envelope';
 import { kitCallLabel, labelledFetch, underKitCall } from './kit_call';
+import { fetchWithoutStreamedBodies } from './request_body';
 import { runScopes, type RunScopes } from './run_scopes';
 import { servedFiles, type ServedFile, type ServedFiles } from './served_files';
 import { UNAUTHORIZED, readProtocolRequest, sendAnswer, type CheckedRequest, type ProtocolAnswer } from './server';
@@ -71,7 +72,7 @@ async function answer(
   const { publicUrl } = options;
   const tenant = headerValue(req.headers, ADAPTER_TEAM_HEADER) ?? '';
   const label = kitCallLabel(req.headers);
-  const ownFetch = options.fetch ?? fetch;
+  const ownFetch = options.fetch ?? fetchWithoutStreamedBodies(fetch);
   return answerCheckedRequest(
     options.definition,
     { tenant, request },

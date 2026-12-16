@@ -22,3 +22,20 @@ export function canBeSentAgain(body: unknown): boolean {
   if (typeof body !== 'object' || body === null) return true;
   return typeof Reflect.get(body, Symbol.asyncIterator) !== 'function' && typeof Reflect.get(body, 'getReader') !== 'function';
 }
+
+export const STREAMED_BODY_REFUSED = "this module's fetch cannot send a streamed body: define the module with defineFilesModule and build it as a component";
+
+/** A function that opens a source, or a source read once: what only a component's fetch takes. A stream the standard fetch takes is not one. */
+function isStreamedBody(body: unknown): boolean {
+  if (typeof body === 'function') return true;
+  if (typeof body !== 'object' || body === null) return false;
+  return typeof Reflect.get(body, Symbol.asyncIterator) === 'function' && typeof Reflect.get(body, 'getReader') !== 'function';
+}
+
+/** The standard fetch, for a module that is not built as a component: a body it cannot send fails by name, before anything is sent, rather than as the platform would fail on it. */
+export function fetchWithoutStreamedBodies(fetchImpl: typeof fetch): typeof fetch {
+  return (input, init) => {
+    if (isStreamedBody(init?.body)) return Promise.reject(new Error(STREAMED_BODY_REFUSED));
+    return fetchImpl(input, init);
+  };
+}

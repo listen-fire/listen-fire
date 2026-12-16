@@ -242,8 +242,9 @@ export interface ModuleContext<Files extends LentFiles = ModuleFiles> {
   credential: ModuleCredential;
   /** Default: the charge is dropped by a host that meters nothing. */
   spend: ModuleSpend;
-  /** In a component it takes a source of bytes, or a function that opens one, as a body. */
-  fetch: StreamingFetch;
+  /** The standard fetch; for a module defined with `defineFilesModule` (built as a component) it also takes a source of bytes,
+   *  or a function that opens one, as a body. */
+  fetch: Files extends ModuleFileStreams ? StreamingFetch : typeof fetch;
   log: ModuleLog;
   files: Files;
   kv: ModuleKv;

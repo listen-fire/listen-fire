@@ -35,6 +35,7 @@ import type {
 } from './define';
 
 import { keepingNoAnswers } from './host_plugins';
+import { fetchWithoutStreamedBodies } from './request_body';
 import { refusingRecords } from './host_records';
 import { moduleManifest, type LoadedModule } from './manifest';
 
@@ -91,7 +92,7 @@ export function lentContext<Files extends LentFiles>(host: ModuleHost<Files>): M
   return {
     credential: host.credential,
     spend: host.spend ?? { charge: () => undefined },
-    fetch: host.fetch ?? fetch,
+    fetch: host.fetch ?? fetchWithoutStreamedBodies(fetch),
     log: host.log,
     files: host.files,
     kv: host.kv,
