@@ -1034,22 +1034,22 @@ fn a_streamed_request_with_two_length_headers_that_disagree_is_refused_and_nothi
         let module = sending_to_loopback(10_000);
         let asked = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 100, "chunk": 50, "contentLength": "100", "contentLengths": ["900"] }).to_string();
         let answer = ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap();
-        println!("two lengths: {answer}; the vendor saw {:?}", vendor.heads());
         assert!(answer.starts_with("err:"), "{answer}");
         assert_eq!(vendor.started(), 0, "nothing reached the vendor");
+        assert!(vendor.heads().is_empty(), "{:?}", vendor.heads());
     });
 }
 
 #[test]
-fn a_module_that_writes_transfer_encoding_itself_has_it_refused_or_sent_and_counted() {
+fn a_module_that_writes_transfer_encoding_itself_has_it_refused_before_the_host_sees_it() {
     on_listen_fire_runtime(async {
         let vendor = Vendor::start().await;
         let module = sending_to_loopback(10_000);
         let asked = json!({ "op": "send", "url": vendor.url, "mode": "streamed", "bytes": 100, "chunk": 50, "transferEncoding": "chunked" }).to_string();
         let answer = ask_with(&module, &asked, FilesLending::not_lent("records.list")).await.unwrap();
-        println!("transfer-encoding: {answer}; the vendor saw {:?} and {:?}", vendor.heads(), vendor.received());
         assert!(answer.starts_with("err:"), "{answer}");
         assert_eq!(vendor.started(), 0, "nothing reached the vendor");
+        assert!(vendor.heads().is_empty(), "{:?}", vendor.heads());
     });
 }
 

@@ -644,7 +644,9 @@ fn declared_length(headers: &http::HeaderMap) -> LengthHeaders {
 const LENGTHS_DISAGREE: &str = "listen-fire refused this request: its headers declare two lengths for the body that disagree";
 
 /// Held while a chunk is checked against every call's count and then added to each, so no other request
-/// sees a count that holds a chunk some other call's count then refused.
+/// sees a count that holds a chunk some other call's count then refused. It is one lock for the process
+/// because a chunk may be charged to calls that other chunks are charged to in other combinations, so no
+/// lock per call set could cover two overlapping sets; the hold is one comparison per chunk.
 static CHARGING: Mutex<()> = Mutex::new(());
 
 /// Adds `n` bytes to each call's count when every one of them stays within `limit`, and says which calls
