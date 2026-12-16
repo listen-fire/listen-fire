@@ -1195,9 +1195,13 @@ pub(crate) mod tests {
         let socket = std::env::temp_dir().join(format!("lf-models-{}.sock", uuid::Uuid::new_v4()));
         let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = calls.clone();
+        let socket_served = socket.clone();
         let methods: &[&str] = if prices.is_some() { &["models.call", "models.prices"] } else { &["models.call"] };
         let manifest = crate::slot_server::manifest("acme_llm", "models", methods);
-        tokio::task::spawn_local(crate::slot_server::serve_async(Listen::Unix(socket.clone()), manifest, move |method: String, params: Js, _settings: Js| {
+        let not_served = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let served = not_served.clone();
+        tokio::task::spawn_local(async move {
+            let ended = crate::slot_server::serve_async(Listen::Unix(socket_served), manifest, move |method: String, params: Js, _settings: Js| {
             let answered = match (method.as_str(), &prices) {
                 ("models.call", _) => {
                     recorded.lock().unwrap().push(params);
@@ -1208,8 +1212,21 @@ pub(crate) mod tests {
                 (other, _) => Err(Refusal::unknown(other)),
             };
             async move { answered }
-        }));
+        })
+            .await;
+            if let Err(why) = ended {
+                *served.borrow_mut() = Some(why);
+            }
+        });
+        // A Unix socket's path is limited (104 bytes on macOS): a long TMPDIR fails the bind, so say so rather than wait.
+        let waiting_since = std::time::Instant::now();
         while !socket.exists() {
+            if let Some(why) = not_served.borrow().as_ref() {
+                panic!("the models module could not listen on {} ({} bytes): {why}", socket.display(), socket.as_os_str().len());
+            }
+            if waiting_since.elapsed() > std::time::Duration::from_secs(5) {
+                panic!("the models module did not listen on {} ({} bytes) within 5 seconds", socket.display(), socket.as_os_str().len());
+            }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let process = crate::core::ProcessModule { dir: std::env::temp_dir(), command: Vec::new(), env: Default::default(), url: Some(format!("unix:{}", socket.display())), auth_field: None };

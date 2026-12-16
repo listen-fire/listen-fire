@@ -575,7 +575,7 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
 fn keeps_state(reach: &crate::externals::Reach) -> bool {
     match reach {
         #[cfg(feature = "wasm")]
-        crate::externals::Reach::Component(module) => module.capabilities().state,
+        crate::externals::Reach::Component(module) => module.keeps_state(),
         crate::externals::Reach::Url(_) | crate::externals::Reach::Process(_) => false,
     }
 }

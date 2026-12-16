@@ -24,6 +24,9 @@ pub enum FileKind {
 }
 
 impl FileKind {
+    /// Every kind; `all_kinds_are_listed` fails when a variant is missing here.
+    const ALL: [FileKind; 2] = [FileKind::Stored, FileKind::VendorCopy];
+
     fn name(self) -> &'static str {
         match self {
             FileKind::Stored => "stored",
@@ -32,7 +35,7 @@ impl FileKind {
     }
 
     fn named(name: &str) -> Result<FileKind, String> {
-        [FileKind::Stored, FileKind::VendorCopy]
+        FileKind::ALL
             .into_iter()
             .find(|kind| kind.name() == name)
             .ok_or_else(|| format!("the stored files table holds a kind \"{name}\", which this listen-fire does not know"))
@@ -409,24 +412,35 @@ mod tests {
     }
 
     #[test]
+    fn all_kinds_are_listed() {
+        let covered = |kind: FileKind| match kind {
+            FileKind::Stored | FileKind::VendorCopy => FileKind::ALL.contains(&kind),
+        };
+        assert!(covered(FileKind::Stored) && covered(FileKind::VendorCopy));
+    }
+
+    #[test]
     fn the_table_keeps_stored_files_in_sqlite() {
         let files = StoredFiles::open(&temp_spec()).unwrap();
         cases(&files, "local", "other");
     }
 
-    #[test]
-    fn a_kind_is_one_of_two_and_a_handle_has_both_halves_or_neither() {
-        let StoreSpec::Sqlite(path) = temp_spec() else { unreachable!() };
-        let files = StoredFiles::open(&StoreSpec::Sqlite(path.clone())).unwrap();
-        let db = Connection::open(&path).unwrap();
-        let refused = |kind: &str, owner: Option<&str>, handle: Option<&str>| {
-            db.execute("insert into stored_file (team_id, file_id, stored_at, size, from_owner, from_handle, kind) values ('t', 'x', 1, 1, ?1, ?2, ?3)", rusqlite::params![owner, handle, kind]).is_err()
-        };
+    /// What the table's own checks refuse, whatever the store: `refused` says whether it refused a row with this kind, owner and handle.
+    fn kind_and_handle_checks(refused: &dyn Fn(&str, Option<&str>, Option<&str>) -> bool) {
         assert!(refused("neither", None, None));
         assert!(refused("stored", Some("@acme/vendor"), None));
         assert!(refused("stored", None, Some("v-1")));
         assert!(!refused("vendor_copy", Some("@acme/vendor"), Some("v-1")));
-        drop(files);
+    }
+
+    #[test]
+    fn a_kind_is_one_of_two_and_a_handle_has_both_halves_or_neither() {
+        let StoreSpec::Sqlite(path) = temp_spec() else { unreachable!() };
+        let _opened = StoredFiles::open(&StoreSpec::Sqlite(path.clone())).unwrap();
+        let db = Connection::open(&path).unwrap();
+        kind_and_handle_checks(&|kind, owner, handle| {
+            db.execute("insert into stored_file (team_id, file_id, stored_at, size, from_owner, from_handle, kind) values ('t', 'x', 1, 1, ?1, ?2, ?3)", rusqlite::params![owner, handle, kind]).is_err()
+        });
     }
 
     #[test]
@@ -448,6 +462,29 @@ mod tests {
         for tenant in &tenants {
             crate::pg_store::block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid", &[tenant])).unwrap();
         }
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_kind_is_one_of_two_and_a_handle_has_both_halves_or_neither_in_postgres() {
+        let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
+        crate::pg_store::PgStore::migrate(&url).map_err(|e| e.to_string()).unwrap();
+        let tenant = uuid::Uuid::new_v4().to_string();
+        let client = crate::pg_store::connect_client(&url).map_err(|e| e.to_string()).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            kind_and_handle_checks(&|kind, owner, handle| {
+                crate::pg_store::block_on(client.execute(
+                    "insert into lf.stored_file (team_id, file_id, stored_at, size, from_owner, from_handle, kind) values ($1::text::uuid, 'x', 1, 1, $2::text, $3::text, $4::text)",
+                    &[&tenant, &owner, &handle, &kind],
+                ))
+                .is_err()
+            })
+        }));
+        crate::pg_store::block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid", &[&tenant])).unwrap();
         if let Err(failure) = result {
             std::panic::resume_unwind(failure);
         }
