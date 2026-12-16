@@ -236,6 +236,8 @@ mod slot_client;
 mod slot_server;
 mod sources;
 #[cfg(feature = "wasm")]
+mod files_lending;
+#[cfg(feature = "wasm")]
 mod state_lending;
 mod store;
 mod store_module;

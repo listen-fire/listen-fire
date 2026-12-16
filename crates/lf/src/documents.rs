@@ -7,7 +7,7 @@
 //! listener of its own that lives as long as the process. The local
 //! stand-in for the hosted API's short-lived blob route.
 
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,7 @@ pub struct Documents {
     root: PathBuf,
     /// The port exposed files are fetched from: `listen-fire serve`'s, or this
     /// store's own listener's once something was exposed.
-    serving: OnceCell<u16>,
+    serving: OnceLock<u16>,
     /// The files slot's module when it is not listen-fire's folder: documents are
     /// put, owned and opened through it (docs/contracts/files-slot.md);
     /// exposing a file for an external still copies it here.
@@ -413,7 +413,7 @@ fn type_file(path: &Path) -> PathBuf {
 
 impl Documents {
     pub fn new(lf_dir: &Path) -> Documents {
-        Documents { root: lf_dir.join("files"), serving: OnceCell::new(), module: None, rows: Rows::NoTable, tenant_limit: TENANT_BYTES }
+        Documents { root: lf_dir.join("files"), serving: OnceLock::new(), module: None, rows: Rows::NoTable, tenant_limit: TENANT_BYTES }
     }
 
     pub fn with_module(lf_dir: &Path, module: Option<crate::slot_client::SlotClient>) -> Documents {

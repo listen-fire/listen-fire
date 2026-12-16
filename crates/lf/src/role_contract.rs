@@ -189,6 +189,13 @@ fn offers_agree(declaring: Declaring<'_>, exports: Option<&[String]>) -> Result<
             message: format!("{written} declares the capability connect, which listen-fire lends only to a module that fills a role."),
         });
     }
+    // A call a role makes has no run, so files are lent it never: the declaration could only mislead.
+    if role.is_some() && declared.contains(&crate::capabilities::Capability::Files) {
+        return Err(Refusal {
+            code: "MODULE_CAPABILITY_NOT_LENT",
+            message: format!("{written} declares the capability files, which listen-fire lends only to an adapter or a plugin: a call a role makes belongs to no run."),
+        });
+    }
     if declared.contains(&crate::capabilities::Capability::Models) {
         if let Some(why) = models_not_lent(role) {
             return Err(Refusal { code: "MODULE_CAPABILITY_NOT_LENT", message: format!("{written} declares the capability models, {why}.") });
@@ -251,6 +258,19 @@ mod tests {
             declaring("@acme/asker", None),
             Err("@acme/asker declares the capability models, which listen-fire lends only to a module that fills the judge role. (MODULE_CAPABILITY_NOT_LENT)".to_owned())
         );
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_module_that_fills_a_role_may_not_declare_the_capability_files() {
+        let declaring = |written, role| offers_agree(Declaring { written, role, declared: &[crate::capabilities::Capability::Files] }, None).map_err(|refusal| refusal.to_string());
+        assert_eq!(declaring("@acme/filer", None), Ok(()));
+        for (written, role) in [("limiter=@acme/filer", Slot::Limiter), ("models=@acme/filer", Slot::Models), ("judge=@acme/filer", Slot::Judge), ("files=@acme/filer", Slot::Files)] {
+            assert_eq!(
+                declaring(written, Some(role)),
+                Err(format!("{written} declares the capability files, which listen-fire lends only to an adapter or a plugin: a call a role makes belongs to no run. (MODULE_CAPABILITY_NOT_LENT)")),
+            );
+        }
     }
 
     #[test]

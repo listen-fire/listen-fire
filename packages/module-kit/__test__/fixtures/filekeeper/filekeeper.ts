@@ -1,0 +1,129 @@
+// A module that moves files, for the tests of file bodies in listen-fire: each write does one thing
+// with the call's handle, and says what the host answered in its log, so a test reads what each
+// kind of call was lent.
+
+import { put, read } from 'lf:module/call-files@0.1.0';
+
+import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
+
+import type { CallCtx } from '../../../component/state';
+import { defineModule } from '../../../define';
+
+const NOTES = 'Notes';
+const NOTE = 'Note';
+
+let cx: CallCtx | undefined;
+let lastFile: string | undefined;
+
+export function lend(handle: CallCtx): void {
+  cx = handle;
+}
+
+function handle(): CallCtx {
+  if (cx === undefined) throw new Error('no call handle');
+  return cx;
+}
+
+function said(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function* bytesOf(text: string) {
+  yield new TextEncoder().encode(text);
+}
+
+async function stored(name: string, text: string): Promise<string> {
+  try {
+    return `ok:${await put(handle(), name, 'text/plain', BigInt(new TextEncoder().encode(text).length), bytesOf(text))}`;
+  } catch (error) {
+    return `err:${said(error)}`;
+  }
+}
+
+async function readAll(file: string): Promise<string> {
+  try {
+    const parts: Uint8Array[] = [];
+    for await (const chunk of await read(handle(), file)) parts.push(chunk);
+    const bytes = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      bytes.set(part, at);
+      at += part.length;
+    }
+    return `ok:${new TextDecoder().decode(bytes)}`;
+  } catch (error) {
+    return `err:${said(error)}`;
+  }
+}
+
+export const filekeeperModule = defineModule({
+  kind: 'adapter',
+  name: '@lf/filekeeper',
+  manifest: { adapterType: 'filekeeper', displayName: 'Filekeeper', supportedTriggers: [], methods: ['listEntryPoints', 'describe', 'createRecord', 'checkInbound'] },
+  credentials: [{ name: 'token', kind: 'static', fields: [{ name: 'token' }] }],
+  protocolMinor: 6,
+  inbound: { providerKey: 'filekeeper', scheme: 'module', secretIssuedBy: 'provider' },
+  create: (ctx) => ({
+    adapterType: 'filekeeper',
+    supportedTriggers: [],
+    runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+    async listEntryPoints() {
+      ctx.log.info(`filekeeper listEntryPoints put=${await stored('catalog.txt', 'x')}`);
+      return [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: false, writable: true, listenable: false, identity: 'Text' }];
+    },
+    async describe(typeId: string): Promise<SchemaTypeDescriptor | null> {
+      if (typeId === META_RECORD_TYPE) {
+        return { typeId, displayName: 'Filekeeper', fields: [], references: [{ fieldId: NOTES, name: NOTES, targetTypeId: NOTE, cardinality: 'many', direction: 'outgoing' }] };
+      }
+      if (typeId !== NOTE) return null;
+      return {
+        typeId,
+        displayName: NOTE,
+        references: [],
+        fields: [
+          { fieldId: 'text', displayName: 'Text', kind: 'string', required: true, writable: true },
+          { fieldId: 'attachment', displayName: 'Attachment', kind: 'file', required: false, writable: true },
+        ],
+      };
+    },
+    resolveEntity: async () => ({ candidates: [] }),
+    getFieldValue: async () => null,
+    async getRelated() {
+      return [];
+    },
+    async createRecord(input: WriteInput) {
+      const text = String(input.fields.Text);
+      const attachment: unknown = input.fields.Attachment;
+      const colon = text.indexOf(':');
+      const [op, argument] = colon < 0 ? [text, ''] : [text.slice(0, colon), text.slice(colon + 1)];
+      switch (op) {
+        case 'read': {
+          lastFile = JSON.stringify(attachment);
+          ctx.log.info(`filekeeper read=${await readAll(lastFile)}`);
+          break;
+        }
+        case 'reread':
+          ctx.log.info(`filekeeper reread=${await readAll(lastFile ?? '{}')}`);
+          break;
+        case 'guess':
+          ctx.log.info(`filekeeper guess=${await readAll(argument)}`);
+          break;
+        case 'put':
+          ctx.log.info(`filekeeper put=${await stored('made.txt', argument)}`);
+          break;
+        default:
+      }
+      return { adapterType: 'filekeeper', externalId: text, recordType: NOTE, data: { text } };
+    },
+    updateRecord: async () => {
+      throw new Error('filekeeper updates nothing');
+    },
+    deleteRecord: async () => {
+      throw new Error('filekeeper deletes nothing');
+    },
+    async checkInbound() {
+      ctx.log.info(`filekeeper checkInbound put=${await stored('arrival.txt', 'x')}`);
+      return { outcome: 'accepted' as const, events: [] };
+    },
+  }),
+});

@@ -325,6 +325,8 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
             module: target.external.manifest.module_name().unwrap_or(name),
             origin: sending.origin,
         })),
+        #[cfg(feature = "wasm")]
+        files: Some(crate::files_lending::lending(crate::files_lending::FilesFor { method: sending.method, origin: sending.origin, tenant: sending.tenant, params: &sending.params })),
     };
     // The platform in front of a served module checks its outgoing auth; a
     // component has nothing in front of it.

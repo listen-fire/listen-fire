@@ -72,6 +72,7 @@ pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
     WRITE_BYTES, Within, shown,
 };
+pub use futures;
 pub use files::{
     BYTES_PER_CALL, CHUNK, CONTENT_TYPE_BYTES, CutKind, CutShort, FILE_BYTES, FILE_NAME_BYTES, FILE_VALUE_BYTES, FILE_VALUE_DEPTH, FILES_PER_CALL, FileBytes, FileStore, FilesLending, IN_FLIGHT_BYTES,
     InFlight, LentFiles, Putting, STREAM_HOLDS, STREAMS_PER_CALL, Storing,
@@ -789,6 +790,15 @@ impl ComponentModule {
         match answered.await {
             Ok(answer) => answer.map(String::into_bytes),
             Err(_) => Err(ComponentError::Crashed("the instance stopped before it answered".to_owned())),
+        }
+    }
+
+    /// Whether calls of this module are lent files: its component imports them and its package
+    /// declared `files` (`Loading::declared`).
+    pub fn keeps_files(&self) -> bool {
+        match self.loaded.declared.files {
+            Declaration::Declared => self.loaded.capabilities.files,
+            Declaration::NotDeclared(_) => false,
         }
     }
 

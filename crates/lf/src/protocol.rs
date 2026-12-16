@@ -142,6 +142,9 @@ pub struct Carried {
     /// never part of the envelope.
     #[cfg(feature = "wasm")]
     pub state: Option<module_component::Lending>,
+    /// What a component's handle lends of files for this call (crate::files_lending); never part of the envelope.
+    #[cfg(feature = "wasm")]
+    pub files: Option<module_component::FilesLending>,
 }
 
 tokio::task_local! {
@@ -309,10 +312,9 @@ pub struct Module<'a> {
 pub async fn call_component_carrying(component: &module_component::ComponentModule, module: Module<'_>, call: Call<'_>, mut carried: Carried) -> Answered {
     let mut beside = Beside::default();
     let lending = carried.state.take().unwrap_or_else(|| module_component::Lending::refusing("this call lends no module state"));
+    let files = carried.files.take().unwrap_or_else(|| module_component::FilesLending::not_lent(call.method));
     let body = request_body(&call, carried).to_string();
     let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
-    // Which calls are lent files is not decided yet: every call is lent none.
-    let files = module_component::FilesLending::not_lent(call.method);
     let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending, files };
     let answer = match component.call_with(calling).await {
         Ok(bytes) => read_answer(&call, &bytes, &mut beside),
@@ -464,6 +466,20 @@ fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The handle compares a module's file value whole against the readable set, so the set holds each
+    /// file as the envelope carries it: taken out of the serialised envelope, the value is in the set.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_file_value_taken_out_of_the_envelope_the_module_receives_is_in_the_readable_set() {
+        let file = json!({ "__brand": "FileRef", "name": "a.txt", "contentType": "text/plain", "size": 3, "source": { "ownerAdapterType": "document-store", "handle": "lf-files:movement-files/local/x/a.txt" }, "url": "http://127.0.0.1:1/files/x" });
+        let params = json!({ "fields": { "Docs": [{ "deeper": { "file": file } }] }, "parentLinks": [] });
+        let call = Call { base_url: "x", bearer: None, team_id: "local", method: "createRecord", cache_scope_id: "s", params: params.clone(), auth: None, kit_label: None };
+        let envelope = request_body(&call, Carried::default()).to_string();
+        let received: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+        let taken_out = received["params"]["fields"]["Docs"][0]["deeper"]["file"].clone();
+        assert_eq!(crate::files_lending::file_values(&params), vec![taken_out]);
+    }
 
     /// A served module's call past its limit is `Unanswered` once its request was sent, and `Unreachable`
     /// before: a write that never reached the module is not marked.

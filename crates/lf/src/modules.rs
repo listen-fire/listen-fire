@@ -256,6 +256,8 @@ struct Summary {
     protocol_minor: Option<u64>,
     /// Whether the module keeps state per credential (its component imports the handle).
     keeps_state: bool,
+    /// Whether the module moves files through a call's handle (its package declares `files`).
+    keeps_files: bool,
 }
 
 /// A module that fills a role, as the lock holds it. One whose role this release runs is started
@@ -509,6 +511,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
         needs: needs_of(running),
         protocol_minor: Some(module_wire::envelope::protocol_minor_of(answer)),
         keeps_state: keeps_state(&running.reach),
+        keeps_files: keeps_files(&running.reach),
     };
     if summary.kind == "plugin" {
         return Ok(summary);
@@ -569,6 +572,7 @@ fn core_summary(reference: &str, module: &crate::core::CoreModule) -> Summary {
         needs,
         protocol_minor: None,
         keeps_state: false,
+        keeps_files: false,
     }
 }
 
@@ -576,6 +580,14 @@ fn keeps_state(reach: &crate::externals::Reach) -> bool {
     match reach {
         #[cfg(feature = "wasm")]
         crate::externals::Reach::Component(module) => module.keeps_state(),
+        crate::externals::Reach::Url(_) | crate::externals::Reach::Process(_) => false,
+    }
+}
+
+fn keeps_files(reach: &crate::externals::Reach) -> bool {
+    match reach {
+        #[cfg(feature = "wasm")]
+        crate::externals::Reach::Component(module) => module.keeps_files(),
         crate::externals::Reach::Url(_) | crate::externals::Reach::Process(_) => false,
     }
 }
@@ -854,11 +866,14 @@ impl Summary {
             line(format!("listens: {how}"));
         }
 
-        if self.keeps_state || !self.credentials.is_empty() || !self.settings.is_empty() {
+        if self.keeps_state || self.keeps_files || !self.credentials.is_empty() || !self.settings.is_empty() {
             line(String::new());
         }
         if self.keeps_state {
             line("keeps state: yes, per credential, in this project's database (listen-fire modules state list)".into());
+        }
+        if self.keeps_files {
+            line("moves files: yes, inside a run, as bytes through the call's handle, stored in this project's file store".into());
         }
         for credential in &self.credentials {
             line(format!("credential: {credential}"));
