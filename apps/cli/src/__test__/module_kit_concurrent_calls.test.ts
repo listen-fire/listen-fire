@@ -2,7 +2,8 @@
 // `listen-fire run` against a fake vendor on loopback. Each call streams a body to the vendor; the total a call
 // may send is 1 GiB. The host charges a request to the call that sent it, so 600 MiB from each of two calls is
 // two calls within their totals (charged to both it would be 1.2 GiB each), and one call streaming 1100 MiB is
-// cut while the other, sending 100 MiB, is not. The vendor must receive no `lf-call` header.
+// cut while the other, sending 100 MiB, is not. The vendor must receive no `lf-call` header. Both send over a gigabyte,
+// so they run only with LF_LARGE_FILES=1.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -17,6 +18,8 @@ import { lf, ok } from './interactive';
 
 const FIXTURE = resolve(__dirname, 'files_keeper_module');
 const MIB = 1024 * 1024;
+// The total a call may send is 1 GiB, so these tests send that much through loopback: only on request.
+const LARGE = process.env.LF_LARGE_FILES === '1' ? false : 'sends over a gigabyte through loopback; set LF_LARGE_FILES=1';
 const manifestFor = (vendor: string) => ({ name: '@lf/files-keeper', version: '0.0.0', lf: { component: 'fileskeeper.wasm', reaches: [new URL(vendor).host], capabilities: ['files'] } });
 
 const roots: string[] = [];
@@ -133,7 +136,7 @@ function logged(out: string): string[] {
   });
 }
 
-test('two calls at once on one instance are each charged only their own bytes: 600 MiB from each is within each call\'s 1 GiB', async () => {
+test('two calls at once on one instance are each charged only their own bytes: 600 MiB from each is within each call\'s 1 GiB', { skip: LARGE }, async () => {
   const seen: Seen = { sinks: [], names: new Set() };
   const vendor = await startVendor(seen);
   const ran = await runsTwoAtOnce(await setUp(vendor), vendor, [600, 600]);
@@ -143,7 +146,7 @@ test('two calls at once on one instance are each charged only their own bytes: 6
   assert.ok(!seen.names.has('lf-call'), `the vendor received lf-call: ${[...seen.names].join(',')}`);
 });
 
-test('a call past its own total is cut while the call beside it is not', async () => {
+test('a call past its own total is cut while the call beside it is not', { skip: LARGE }, async () => {
   const seen: Seen = { sinks: [], names: new Set() };
   const vendor = await startVendor(seen);
   const ran = await runsTwoAtOnce(await setUp(vendor), vendor, [1100, 100]);
