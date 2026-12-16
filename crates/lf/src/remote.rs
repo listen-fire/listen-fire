@@ -20,6 +20,7 @@ use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::externals::{Reach, RunningExternal};
 use crate::file_ref::{Owner, descriptor_of, owned_file_source, owner_of, wire_position, wire_resource_record, wire_resource_shaped, wire_source};
 use crate::json::{Js, Obj};
+use crate::module_transport;
 use crate::obj;
 use crate::project::Project;
 use crate::protocol::{RpcError, refusal_kind};
@@ -103,12 +104,16 @@ struct FromOwner<'a> {
     adapter_type: &'a str,
     handle: &'a str,
     counting: Counting,
+    /// The most bytes of the file the caller can take, when that is less than a file's own limit.
+    room: Option<u64>,
 }
 
 /// A vendor file's bytes, and whether the host's store already held them when the owner answered.
 enum Fetched {
     Held { object_uri: String, bytes: Vec<u8>, content_type: Option<String> },
     Bytes { bytes: Vec<u8>, content_type: Option<String> },
+    /// The vendor's answer is longer than the room the caller gave: nothing past the room was read.
+    PastTheRoom { declared: Option<u64> },
 }
 
 /// What a fire's storing gets for one file.
@@ -118,7 +123,21 @@ pub(crate) enum FireFetched {
     /// A file the host holds now, because a copy of it was found for this run or its module stored it: the descriptor of that copy.
     Copy(Obj),
     /// The bytes of a file that lived at a vendor, for the host to store.
-    Bytes { name: String, bytes: Vec<u8>, content_type: Option<String> },
+    Bytes { name: String, bytes: Vec<u8>, content_type: Option<String>, came_from: crate::stored_files::VendorHandle },
+}
+
+/// Why a fire's fetch of one file came to nothing.
+pub(crate) enum FireUnfetched {
+    /// The reason, for a message that names the file.
+    Why(String),
+    /// More bytes than the fire has room for: the length the vendor declared, when it declared one.
+    PastTheRoom { declared: Option<u64> },
+}
+
+impl From<String> for FireUnfetched {
+    fn from(why: String) -> FireUnfetched {
+        FireUnfetched::Why(why)
+    }
 }
 
 /// `RESOURCES_REFERENCE_FIELD_ID`.
@@ -772,19 +791,21 @@ impl<'s> SegmentAdapters<'s> {
     /// holds, or the bytes of one that still lives at a vendor, fetched through its module's `resolveFileRef`.
     /// The calls made here are the host's own: the run's ceiling on calls to modules does not count them.
     /// An error is the reason, for a message that names the file.
-    pub(crate) async fn fetch_for_fire(&self, file: &Obj) -> Result<FireFetched, String> {
+    pub(crate) async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
         let name = file.get("name").and_then(Js::as_str).unwrap_or("file").to_string();
         match owner_of(file.get("source")) {
             Some(Owner::Document { .. }) => Ok(FireFetched::Held(file.clone())),
             Some(Owner::Adapter { adapter_type, credential_id, handle }) => {
                 let owners = self.owners_of(&adapter_type, credential_id.as_deref());
                 let owner = match owners.as_slice() {
-                    [] => return Err(format!("its module \"{adapter_type}\" is not connected here")),
+                    [] => return Err(format!("its module \"{adapter_type}\" is not connected here").into()),
                     [owner] => owner,
-                    _ => return Err(format!("more than one connection of its module \"{adapter_type}\" is connected here, so none owns it")),
+                    _ => return Err(format!("more than one connection of its module \"{adapter_type}\" is connected here, so none owns it").into()),
                 };
-                let fetched = self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Free }).await.map_err(|e| e.message().to_string())?;
+                let from = FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Free, room: Some(room) };
+                let fetched = self.fetch_from_owner(from).await.map_err(|e| e.message().to_string())?;
                 Ok(match fetched {
+                    Fetched::PastTheRoom { declared } => return Err(FireUnfetched::PastTheRoom { declared }),
                     Fetched::Held { object_uri, bytes, content_type } => {
                         let mut held = obj! {
                             "__brand" => Js::str("FileRef"),
@@ -797,10 +818,20 @@ impl<'s> SegmentAdapters<'s> {
                         }
                         FireFetched::Copy(held)
                     }
-                    Fetched::Bytes { bytes, content_type } => FireFetched::Bytes { name, bytes, content_type },
+                    Fetched::Bytes { bytes, content_type } => FireFetched::Bytes { name, bytes, content_type, came_from: self.came_from(owner, &handle) },
                 })
             }
-            None => Err("it has no owner to fetch it from".to_string()),
+            None => Err("it has no owner to fetch it from".to_string().into()),
+        }
+    }
+
+    /// Which vendor file a stored copy is of, for the store's record of where a copy came from.
+    fn came_from(&self, owner: &Instance, handle: &str) -> crate::stored_files::VendorHandle {
+        let manifest = &self.running(owner).external.manifest;
+        crate::stored_files::VendorHandle {
+            owner: manifest.module_name().unwrap_or(&manifest.name).to_owned(),
+            credential: Some(owner.credentials_id.clone()).filter(|id| !id.is_empty()),
+            handle: handle.to_owned(),
         }
     }
 
@@ -821,8 +852,9 @@ impl<'s> SegmentAdapters<'s> {
                 let [owner] = owners.as_slice() else {
                     return Err(CallFailure::adapter(format!("no one instance of '{adapter_type}' in this segment owns the file {handle}")));
                 };
-                match self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Counted }).await? {
+                match self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Counted, room: None }).await? {
                     Fetched::Held { bytes, content_type, .. } | Fetched::Bytes { bytes, content_type } => Ok((bytes, content_type)),
+                    Fetched::PastTheRoom { .. } => Err(CallFailure::adapter("a read with no room set was cut short")),
                 }
             }
             None => Err(CallFailure::adapter("a file with no owner has no bytes to send")),
@@ -843,17 +875,12 @@ impl<'s> SegmentAdapters<'s> {
     /// A vendor file's bytes from the instance that owns it: a copy this run already holds, the file the
     /// owner's own put stored, or the bytes at the url the owner answered.
     async fn fetch_from_owner(&self, from: FromOwner<'_>) -> Result<Fetched, CallFailure> {
-        let FromOwner { file, owner, adapter_type, handle, counting } = from;
+        let FromOwner { file, owner, adapter_type, handle, counting, room } = from;
         let ext = self.externals;
         if !self.has(owner, "resolveFileRef") {
             return Err(CallFailure::adapter(format!("the '{adapter_type}' adapter does not implement resolveFileRef")));
         }
-        let manifest = &self.running(owner).external.manifest;
-        let came_from = crate::stored_files::VendorHandle {
-            owner: manifest.module_name().unwrap_or(&manifest.name).to_owned(),
-            credential: Some(owner.credentials_id.clone()).filter(|id| !id.is_empty()),
-            handle: handle.to_owned(),
-        };
+        let came_from = self.came_from(owner, handle);
         // A file the owner already put in this run's store is read from there: the owner
         // is asked once a run, and another run asks again.
         if let CallOrigin::Run(in_run) = self.origin()
@@ -885,7 +912,18 @@ impl<'s> SegmentAdapters<'s> {
             return Ok(Fetched::Held { object_uri, bytes, content_type });
         }
         let url = resolved.get("url").and_then(Js::as_str).unwrap_or_default().to_string();
-        let (bytes, fetched_type) = fetch_owned_file(&self.running(owner).reach, adapter_type, &url).await.map_err(CallFailure::adapter)?;
+        let bound = room.map_or(crate::documents::MAX_FILE_BYTES, |room| room.min(crate::documents::MAX_FILE_BYTES));
+        let name = file.get("name").and_then(Js::as_str).unwrap_or(handle);
+        let (bytes, fetched_type) = match fetch_owned_file(&self.running(owner).reach, adapter_type, Reading { url: &url, bound }).await {
+            Ok(fetched) => fetched,
+            Err(module_transport::Failure::OverTheBound { declared }) => {
+                return match room {
+                    Some(room) if room < crate::documents::MAX_FILE_BYTES => Ok(Fetched::PastTheRoom { declared }),
+                    _ => Err(CallFailure::adapter(crate::documents::over_the_limit(name).message())),
+                };
+            }
+            Err(module_transport::Failure::Other(message)) => return Err(CallFailure::adapter(message)),
+        };
         let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
         Ok(Fetched::Bytes { bytes, content_type })
     }
@@ -1078,15 +1116,23 @@ async fn read_stored(documents: &crate::documents::Documents, tenant: &str, obje
 /// A component's URL is fetched only as the component itself could have
 /// fetched it: a URL is no way around the hosts it may reach.
 #[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
-async fn fetch_owned_file(reach: &Reach, adapter_type: &str, url: &str) -> Result<(Vec<u8>, Option<String>), String> {
+async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_>) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
+    let Reading { url, bound } = reading;
     if url.is_empty() {
-        return Err(format!("the file module \"{adapter_type}\" answered resolveFileRef with no url"));
+        return Err(format!("the file module \"{adapter_type}\" answered resolveFileRef with no url").into());
     }
     #[cfg(feature = "wasm")]
     if let Reach::Component(module) = reach {
         component_may_fetch(module, adapter_type, url)?;
     }
-    http_get(url).await
+    http_get(url, bound).await
+}
+
+/// What a file's URL is read for: the answer's body is taken to at most `bound` bytes.
+#[derive(Clone, Copy)]
+struct Reading<'a> {
+    url: &'a str,
+    bound: u64,
 }
 
 /// Refused, as `wasi:http` refuses the component itself, unless `url` is an
@@ -1115,11 +1161,15 @@ fn component_may_fetch(module: &module_component::ComponentModule, adapter_type:
 }
 
 /// A plain `GET` (over HTTP, HTTPS, or a module's socket: `http+unix://…`):
-/// the body and its content type.
-async fn http_get(url: &str) -> Result<(Vec<u8>, Option<String>), String> {
-    let answer = crate::module_transport::get(url, &[]).await.map_err(|e| format!("{url}: {e}"))?;
+/// the body, read to at most `bound` bytes, and its content type.
+async fn http_get(url: &str, bound: u64) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
+    use module_transport::Failure;
+    let answer = module_transport::get_bounded(url, &[], bound).await.map_err(|failure| match failure {
+        Failure::Other(message) => Failure::Other(format!("{url}: {message}")),
+        over => over,
+    })?;
     if !(200..300).contains(&answer.status) {
-        return Err(format!("RemoteAdapter.resolveFileRef: fetch of resolved url failed (status {}).", answer.status));
+        return Err(format!("RemoteAdapter.resolveFileRef: fetch of resolved url failed (status {}).", answer.status).into());
     }
     Ok((answer.body.to_vec(), answer.content_type))
 }
@@ -1245,6 +1295,10 @@ mod tests {
     /// The hello fixture as a component reaching api.airtable.com and `user`
     /// (crates/module-component/tests/fixture/hello, built with module-kit's tools).
     #[cfg(feature = "wasm")]
+    fn reading(url: &str) -> Reading<'_> {
+        Reading { url, bound: crate::documents::MAX_FILE_BYTES }
+    }
+
     fn hello(user: &[&str]) -> Reach {
         static BUILT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
         let wasm = BUILT.get_or_init(|| {
@@ -1294,14 +1348,30 @@ mod tests {
                 Box::pin(async move { listener.accept().await.unwrap().0 })
             });
             let url = format!("http://127.0.0.1:{port}/file");
-            let refused = fetch_owned_file(&hello(&[]), "hello", &url).await.unwrap_err();
+            let refused: String = fetch_owned_file(&hello(&[]), "hello", reading(&url)).await.unwrap_err().into();
             assert_eq!(refused, "the file module \"hello\" answered: this module may not reach 127.0.0.1: the host refused the request");
             assert_eq!(accepted.get(), 0);
             // The user's own host is the component's to reach, so its file is fetched.
-            assert_eq!(fetch_owned_file(&hello(&["127.0.0.1"]), "hello", &url).await.unwrap().0, b"hi");
+            assert_eq!(fetch_owned_file(&hello(&["127.0.0.1"]), "hello", reading(&url)).await.unwrap().0, b"hi");
             assert_eq!(accepted.get(), 1);
             // A served module's file is fetched as before.
-            assert_eq!(fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", &url).await.unwrap().0, b"hi");
+            assert_eq!(fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", reading(&url)).await.unwrap().0, b"hi");
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_file_over_the_bound_is_refused_whoever_asks_for_it() {
+        on_one_thread(async {
+            let listener = std::rc::Rc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+            let port = listener.local_addr().unwrap().port();
+            answering(move || {
+                let listener = listener.clone();
+                Box::pin(async move { listener.accept().await.unwrap().0 })
+            });
+            // The same read an ordinary file read makes: its answer declares 2 bytes, and the bound is 1.
+            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), bound: 1 }).await;
+            assert!(matches!(over, Err(module_transport::Failure::OverTheBound { declared: Some(2) })), "{over:?}");
         });
     }
 
@@ -1309,9 +1379,9 @@ mod tests {
     #[test]
     fn a_file_answered_with_no_url_is_refused_by_name() {
         on_one_thread(async {
-            let refused = fetch_owned_file(&hello(&["127.0.0.1"]), "hello", "").await.unwrap_err();
+            let refused: String = fetch_owned_file(&hello(&["127.0.0.1"]), "hello", reading("")).await.unwrap_err().into();
             assert_eq!(refused, "the file module \"hello\" answered resolveFileRef with no url");
-            let served = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", "").await.unwrap_err();
+            let served: String = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", reading("")).await.unwrap_err().into();
             assert_eq!(served, "the file module \"hello\" answered resolveFileRef with no url");
         });
     }
@@ -1330,7 +1400,7 @@ mod tests {
                 Box::pin(async move { listener.accept().await.unwrap().0 })
             });
             let url = format!("http+unix://{}/file", crate::http_out::encode_uri_component(&socket.display().to_string()));
-            let refused = fetch_owned_file(&hello(&["127.0.0.1", "localhost"]), "hello", &url).await.unwrap_err();
+            let refused: String = fetch_owned_file(&hello(&["127.0.0.1", "localhost"]), "hello", reading(&url)).await.unwrap_err().into();
             assert_eq!(refused, "the file module \"hello\" answered: this module may not reach anything over http+unix: the host refused the request");
             assert_eq!(accepted.get(), 0);
             let _ = std::fs::remove_dir_all(&dir);

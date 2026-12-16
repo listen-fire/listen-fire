@@ -119,7 +119,7 @@ impl From<String> for StoreError {
     }
 }
 
-fn over_the_limit(name: &str) -> StoreError {
+pub(crate) fn over_the_limit(name: &str) -> StoreError {
     StoreError::TooLarge(format!("the file \"{name}\" is over the limit of {MAX_FILE_BYTES} bytes"))
 }
 

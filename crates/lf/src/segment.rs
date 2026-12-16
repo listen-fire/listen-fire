@@ -80,12 +80,16 @@ const SERVES: &[&str] = &[
 /// A `fire`'s answer, in the order its files make necessary: an answer needing no run (a run the fire already
 /// started, a refusal) comes before anything is fetched or stored, so a fire that already ran stores nothing;
 /// otherwise `store` makes the arguments the fired run is to be handed, and only then is the run started.
-async fn fire_answered(fires: &dyn FireRuns, request: &FireRequest<'_>, store: impl AsyncFnOnce() -> Result<Vec<Js>, String>) -> Result<FireAnswer, String> {
+async fn fire_answered(fires: &dyn FireRuns, request: &FireRequest<'_>, store: impl AsyncFnOnce() -> Result<Vec<Js>, crate::fire_files::Stop>, still_held: &dyn Fn() -> bool) -> Result<FireAnswer, crate::fire_files::Stop> {
     if let Some(answer) = fires.answered_without_starting(request)? {
         return Ok(answer);
     }
     let args = store().await?;
-    fires.fire(&FireRequest { args: &args, ..*request })
+    // Storing can take minutes: a stretch whose lease went meanwhile starts nothing.
+    if !still_held() {
+        return Err(crate::fire_files::Stop::LeaseLost);
+    }
+    Ok(fires.fire(&FireRequest { args: &args, ..*request })?)
 }
 
 /// What a `fire` asks of the host (`runs.fire`, docs/contracts/host-families.md).
@@ -1576,11 +1580,15 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
             let fire_args = args.get("args").and_then(Json::as_array).ok_or_else(|| Fault(format!("{LABEL} args are a list")))?;
             let fire_args = fire_args.iter().map(|arg| read_wire(host, Some(arg)).map(|arg| arg.js())).collect::<Result<Vec<_>, _>>()?;
             let request = FireRequest { file, function: text(args, "function", LABEL)?, imported, args: &fire_args, key: text(args, "key", LABEL)? };
-            let answered = fire_answered(fires, &request, async || crate::fire_files::stored_for_fire(&host.adapters, &fire_args, crate::fire_files::Limits::default()).await).await;
+            // A segment with no fence holds no lease to lose. A failed renewal is not a lost lease, as in `renew_forever`.
+            let still_held = || fence.is_none_or(|fence| host.store.renew_lease(run_id, fence, crate::run_host::RUN_LEASE_TTL_MS).unwrap_or(true));
+            let storing = || crate::fire_files::Storing { limits: crate::fire_files::Limits::default(), still_held: &still_held };
+            let answered = fire_answered(fires, &request, async || crate::fire_files::stored_for_fire(&host.adapters, &fire_args, storing()).await, &still_held).await;
             match answered {
                 Ok(FireAnswer::Started(run)) => Ok(Some(json!({ "run": run }))),
                 Ok(FireAnswer::Refused(refused, message)) => Ok(Some(json!({ "refused": refused.word(), "message": message }))),
-                Err(message) => Err(failure(message)),
+                Err(crate::fire_files::Stop::Failed(message)) => Err(failure(message)),
+                Err(crate::fire_files::Stop::LeaseLost) => Err(store_failure(StoreError::LeaseLost { run_id: run_id.to_string() })),
             }
         }
         // Families listen-fire does not serve yet: the run fails naming them.
@@ -1979,6 +1987,7 @@ fn is_text_type(content_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fire_files::Stop;
 
     /// The engine asks the judge with its values on the wire; a judge module
     /// reads plain data, and the engine reads the answer as plain JSON.
@@ -2161,18 +2170,24 @@ mod tests {
             Ok(vec![Js::str("stored file")])
         };
         let already = Fires { answer: Some(|| FireAnswer::Started("run-0".into())), started_with: Default::default() };
-        let answer = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&already, &asked(&held), storing)).unwrap();
+        let answer = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&already, &asked(&held), storing, &|| true)).unwrap();
         assert!(matches!(answer, FireAnswer::Started(run) if run == "run-0"));
         assert_eq!(stored.get(), 0, "nothing was stored for a fire that already ran");
         assert!(already.started_with.borrow().is_none());
 
         let fresh = Fires { answer: None, started_with: Default::default() };
-        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), storing)).unwrap();
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), storing, &|| true)).unwrap();
         assert_eq!(stored.get(), 1);
         assert_eq!(fresh.started_with.borrow().as_deref(), Some(&[Js::str("stored file")][..]));
 
-        let failing = async || -> Result<Vec<Js>, String> { Err("fire cannot pass the file \"a.txt\": gone".into()) };
-        let refused = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), failing));
-        assert_eq!(refused.err().as_deref(), Some("fire cannot pass the file \"a.txt\": gone"));
+        let failing = async || -> Result<Vec<Js>, Stop> { Err("fire cannot pass the file \"a.txt\": gone".to_string().into()) };
+        let refused = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), failing, &|| true));
+        assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"a.txt\": gone".into())));
+
+        // A lease lost while the files were stored: nothing is started.
+        let lapsed = Fires { answer: None, started_with: Default::default() };
+        let lost = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&lapsed, &asked(&held), storing, &|| false));
+        assert_eq!(lost.err(), Some(Stop::LeaseLost));
+        assert!(lapsed.started_with.borrow().is_none(), "a stretch that lost its lease fires nothing");
     }
 }

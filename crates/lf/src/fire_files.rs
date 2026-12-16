@@ -3,12 +3,13 @@
 //! handed files this host holds, never a file that still lives at a vendor. The walk is the one a park
 //! uses (`park_files`); the files are fetched and stored in the firing run, one `fire` statement at a time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::documents::PutBytes;
+use crate::documents::{Chunks, Documents, PutStream};
+use crate::file_ref::{Owner, owner_of};
 use crate::json::{Js, Obj};
 use crate::park_files::{MakesFiles, fire_arg_files};
-use crate::remote::{FireFetched, SegmentAdapters};
+use crate::remote::{FireFetched, FireUnfetched, SegmentAdapters};
 use crate::credential_calls::CallOrigin;
 use crate::wire::Hv;
 
@@ -64,48 +65,126 @@ fn refused(name: &str, why: impl std::fmt::Display) -> String {
 struct Tally {
     files: usize,
     bytes: u64,
+    /// Each stored file counted once, whichever spelling of the vendor file named it.
+    counted: HashSet<String>,
+}
+
+impl Tally {
+    fn new() -> Tally {
+        Tally { files: 0, bytes: 0, counted: HashSet::new() }
+    }
+}
+
+/// Why a fire's storing stopped.
+#[derive(Debug, PartialEq)]
+pub enum Stop {
+    /// The fire fails with this message, for the author.
+    Failed(String),
+    /// The firing stretch's lease is another worker's now: nothing more is fetched, stored or fired.
+    LeaseLost,
+}
+
+impl From<String> for Stop {
+    fn from(message: String) -> Stop {
+        Stop::Failed(message)
+    }
+}
+
+/// What a fire's storing is run under.
+pub struct Storing<'a> {
+    pub limits: Limits,
+    /// Whether the firing stretch still holds its lease; asked before each file's fetch.
+    pub still_held: &'a dyn Fn() -> bool,
+}
+
+/// How one file that still lives at a vendor is fetched, which `SegmentAdapters` does through its module.
+pub(crate) trait FetchesForFire {
+    /// The file, or why it came to nothing, taking at most `room` bytes of it.
+    async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched>;
+}
+
+impl FetchesForFire for SegmentAdapters<'_> {
+    async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
+        SegmentAdapters::fetch_for_fire(self, file, room).await
+    }
 }
 
 /// `args` (a fired run's arguments, as a run keeps them) with each file that lives at a vendor stored and
 /// replaced by the descriptor of its stored copy; a file the host holds is passed as it is. Any failure fails
 /// the whole fire: the files stored before it are left to the collector.
-pub async fn stored_for_fire(adapters: &SegmentAdapters<'_>, args: &[Js], limits: Limits) -> Result<Vec<Js>, String> {
+pub async fn stored_for_fire(adapters: &SegmentAdapters<'_>, args: &[Js], storing: Storing<'_>) -> Result<Vec<Js>, Stop> {
+    let CallOrigin::Run(in_run) = adapters.origin() else {
+        return match files_in(args).0.is_empty() {
+            true => Ok(args.to_vec()),
+            false => Err("fire stores its file arguments inside the run that fires".to_string().into()),
+        };
+    };
+    store_files(adapters, StoreIn { documents: in_run.documents, run: in_run.id, tenant: adapters.externals().tenant }, args, storing).await
+}
+
+/// Where a fire's files are stored: the firing run's own store.
+pub struct StoreIn<'a> {
+    pub documents: &'a Documents,
+    pub run: &'a str,
+    pub tenant: &'a str,
+}
+
+fn files_in(args: &[Js]) -> (Vec<Obj>, Vec<Hv>) {
     let mut walked: Vec<Hv> = args.iter().map(Hv::of_js).collect();
     let mut found = Found(Vec::new());
     fire_arg_files(&mut found, &mut walked);
-    if found.0.is_empty() {
+    (found.0, walked)
+}
+
+pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>, args: &[Js], storing: Storing<'_>) -> Result<Vec<Js>, Stop> {
+    let Storing { limits, still_held } = storing;
+    let (files, mut walked) = files_in(args);
+    if files.is_empty() {
         return Ok(args.to_vec());
     }
-    let CallOrigin::Run(in_run) = adapters.origin() else {
-        return Err("fire stores its file arguments inside the run that fires".into());
-    };
-    let tenant = adapters.externals().tenant;
-    let mut tally = Tally { files: 0, bytes: 0 };
+    let mut tally = Tally::new();
     // One file named twice in the arguments is stored once.
     let mut stored_already: HashMap<String, Obj> = HashMap::new();
-    let mut stored = Vec::with_capacity(found.0.len());
-    for descriptor in &found.0 {
+    let mut stored = Vec::with_capacity(files.len());
+    for descriptor in &files {
+        if !still_held() {
+            return Err(Stop::LeaseLost);
+        }
         let key = Js::Obj(descriptor.clone()).to_json();
         if let Some(stored_before) = stored_already.get(&key) {
             stored.push(stored_before.clone());
             continue;
         }
         let name = descriptor.get("name").and_then(Js::as_str).unwrap_or("file");
-        let made = match adapters.fetch_for_fire(descriptor).await.map_err(|why| refused(name, why))? {
-            FireFetched::Held(held) => held,
-            FireFetched::Copy(copy) => {
+        let room = limits.bytes.saturating_sub(tally.bytes);
+        let made = match fetcher.fetch_for_fire(descriptor, room).await {
+            Ok(FireFetched::Held(held)) => held,
+            Ok(FireFetched::Copy(copy)) => {
                 let size = match copy.get("size") {
                     Some(Js::Num(n)) => n.as_u64().unwrap_or_default(),
                     _ => 0,
                 };
-                counted(&mut tally, name, size, limits)?;
+                counted(&mut tally, Counted { name, uri: uri_of(&copy), size }, limits)?;
                 copy
             }
-            FireFetched::Bytes { name, bytes, content_type } => {
-                counted(&mut tally, &name, bytes.len() as u64, limits)?;
+            Ok(FireFetched::Bytes { name, bytes, content_type, came_from }) => {
                 let content_type = content_type.unwrap_or_else(|| "application/octet-stream".into());
-                let put = PutBytes { tenant, name: &name, content_type: &content_type, run: Some(in_run.id), bytes: &bytes };
-                in_run.documents.put_bytes(put).map_err(|e| refused(&name, format!("it could not be stored ({e})")))?
+                let put = put_in_pieces(&into, &name, &content_type, &bytes).await.map_err(|e| refused(&name, format!("it could not be stored ({e})")))?;
+                let uri = uri_of(&put);
+                // Recorded where it came from, so the next fire of this vendor file in this run finds this copy.
+                if let Some(uri) = &uri {
+                    into.documents.note_from(into.tenant, uri, &came_from).map_err(|e| refused(&name, format!("its copy could not be recorded ({e})")))?;
+                }
+                counted(&mut tally, Counted { name: &name, uri, size: bytes.len() as u64 }, limits)?;
+                put
+            }
+            Err(FireUnfetched::Why(why)) => return Err(refused(name, why).into()),
+            Err(FireUnfetched::PastTheRoom { declared }) => {
+                let would = match declared {
+                    Some(declared) => tally.bytes.saturating_add(declared).to_string(),
+                    None => format!("more than {}", limits.bytes),
+                };
+                return Err(refused(name, bytes_text(limits, &would)).into());
             }
         };
         stored_already.insert(key, made.clone());
@@ -114,21 +193,75 @@ pub async fn stored_for_fire(adapters: &SegmentAdapters<'_>, args: &[Js], limits
     let mut swap = Swap { stored: stored.into_iter(), ran_out: false };
     fire_arg_files(&mut swap, &mut walked);
     if swap.ran_out || swap.stored.next().is_some() {
-        return Err("fire found a different set of files the second time it walked its arguments".into());
+        return Err("fire found a different set of files the second time it walked its arguments".to_string().into());
     }
     Ok(walked.iter().map(Hv::js).collect())
 }
 
-fn counted(tally: &mut Tally, name: &str, size: u64, limits: Limits) -> Result<(), String> {
+fn uri_of(descriptor: &Obj) -> Option<String> {
+    match owner_of(descriptor.get("source")) {
+        Some(Owner::Document { object_uri }) => Some(object_uri),
+        _ => None,
+    }
+}
+
+/// The bytes written to the store a piece at a time, the runtime let in between, so the lease's renewal
+/// runs while a large file is written.
+const PIECE_BYTES: usize = 1 << 20;
+
+struct Pieces<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Chunks for Pieces<'_> {
+    async fn next(&mut self) -> Option<Result<Vec<u8>, String>> {
+        if self.at >= self.bytes.len() {
+            return None;
+        }
+        tokio::task::yield_now().await;
+        let end = (self.at + PIECE_BYTES).min(self.bytes.len());
+        let piece = self.bytes[self.at..end].to_vec();
+        self.at = end;
+        Some(Ok(piece))
+    }
+}
+
+async fn put_in_pieces(into: &StoreIn<'_>, name: &str, content_type: &str, bytes: &[u8]) -> Result<Obj, String> {
+    let put = PutStream { tenant: into.tenant, name, content_type, size: Some(bytes.len() as u64), run: Some(into.run), chunks: Pieces { bytes, at: 0 } };
+    into.documents.put_stream(put).await.map_err(|e| e.message().to_string())
+}
+
+fn files_text(limits: Limits) -> String {
+    format!("a fire passes at most {} files that are stored for it", limits.files)
+}
+
+fn bytes_text(limits: Limits, would_hold: &str) -> String {
+    format!("a fire passes at most {} bytes of files that are stored for it, and with this one it would pass {would_hold}", limits.bytes)
+}
+
+/// One stored file, to be counted against a fire's limits.
+struct Counted<'a> {
+    name: &'a str,
+    uri: Option<String>,
+    size: u64,
+}
+
+fn counted(tally: &mut Tally, file: Counted<'_>, limits: Limits) -> Result<(), String> {
+    let Counted { name, uri, size } = file;
+    if uri.as_ref().is_some_and(|uri| tally.counted.contains(uri)) {
+        return Ok(());
+    }
     if tally.files + 1 > limits.files {
-        return Err(refused(name, format!("a fire passes at most {} files that are stored for it", limits.files)));
+        return Err(refused(name, files_text(limits)));
     }
     let would_hold = tally.bytes.saturating_add(size);
     if would_hold > limits.bytes {
-        return Err(refused(name, format!("a fire passes at most {} bytes of files that are stored for it, and with this one it would pass {would_hold}", limits.bytes)));
+        return Err(refused(name, bytes_text(limits, &would_hold.to_string())));
     }
     tally.files += 1;
     tally.bytes = would_hold;
+    tally.counted.extend(uri);
     Ok(())
 }
 
@@ -165,18 +298,184 @@ mod tests {
         assert_eq!(after[1], args[1], "the data beside them is as it was");
     }
 
+    use crate::backend::StoreSpec;
+    use crate::documents::Rows;
+    use crate::stored_files::{StoredFiles, VendorHandle};
+    use std::cell::{Cell, RefCell};
+
+    const TENANT: &str = "local";
+    const RUN: &str = "run-1";
+
+    fn store() -> (Documents, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lf-fire-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        (Documents::new(&dir).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap())), dir)
+    }
+
+    fn handle_of(file: &Obj) -> String {
+        match owner_of(file.get("source")) {
+            Some(Owner::Adapter { handle, .. }) => handle,
+            _ => String::new(),
+        }
+    }
+
+    fn came_from(handle: &str) -> VendorHandle {
+        VendorHandle { owner: "vendor".into(), credential: None, handle: handle.into() }
+    }
+
+    /// A module that serves each handle as `size` letters, asked in order, and says what it was asked. Like the
+    /// host's own fetch it gives no more than the room it is given.
+    struct Vendor {
+        size: usize,
+        asked: RefCell<Vec<String>>,
+        /// Called with the number of files asked so far, after the asking.
+        after_ask: Box<dyn Fn(usize)>,
+    }
+
+    impl Vendor {
+        fn of(size: usize) -> Vendor {
+            Vendor { size, asked: RefCell::new(Vec::new()), after_ask: Box::new(|_| {}) }
+        }
+    }
+
+    impl FetchesForFire for Vendor {
+        async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
+            let handle = handle_of(file);
+            self.asked.borrow_mut().push(handle.clone());
+            (self.after_ask)(self.asked.borrow().len());
+            if self.size as u64 > room {
+                return Err(FireUnfetched::PastTheRoom { declared: Some(self.size as u64) });
+            }
+            Ok(FireFetched::Bytes { name: format!("{handle}.txt"), bytes: vec![b'A'; self.size], content_type: None, came_from: came_from(&handle) })
+        }
+    }
+
+    fn vendor_files(handles: &[&str]) -> Vec<Js> {
+        let files: Vec<Js> = handles.iter().map(|handle| vendor_file(handle)).collect();
+        vec![arg_holding(&files)]
+    }
+
+    fn on_one_thread<F: std::future::Future>(future: F) -> F::Output {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, future)
+    }
+
+    fn stored_with(vendor: &Vendor, documents: &Documents, handles: &[&str], storing: Storing<'_>) -> Result<Vec<Js>, Stop> {
+        let into = StoreIn { documents, run: RUN, tenant: TENANT };
+        on_one_thread(store_files(vendor, into, &vendor_files(handles), storing))
+    }
+
     #[test]
-    fn a_file_over_the_files_bound_or_the_bytes_bound_is_refused_by_name_and_counts_nothing() {
-        let limits = Limits { files: 2, bytes: 10 };
-        let mut tally = Tally { files: 0, bytes: 0 };
-        counted(&mut tally, "a.txt", 4, limits).unwrap();
-        counted(&mut tally, "b.txt", 6, limits).unwrap();
-        let third = counted(&mut tally, "c.txt", 0, limits).unwrap_err();
-        assert_eq!(third, "fire cannot pass the file \"c.txt\": a fire passes at most 2 files that are stored for it");
-        let mut tally = Tally { files: 0, bytes: 5 };
-        let over = counted(&mut tally, "d.txt", 6, limits).unwrap_err();
-        assert_eq!(over, "fire cannot pass the file \"d.txt\": a fire passes at most 10 bytes of files that are stored for it, and with this one it would pass 11");
-        assert_eq!((tally.files, tally.bytes), (0, 5));
-        assert_eq!(Limits::default(), Limits { files: 200, bytes: 1_073_741_824 });
+    fn the_201st_file_is_refused_by_name_and_the_ones_before_it_are_left_stored() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let handles: Vec<String> = (0..201).map(|n| format!("f{n}")).collect();
+        let handles: Vec<&str> = handles.iter().map(String::as_str).collect();
+        let refused = stored_with(&vendor, &documents, &handles, Storing { limits: Limits { files: 200, bytes: BYTES }, still_held: &|| true });
+        assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"f200.txt\": a fire passes at most 200 files that are stored for it".into())));
+        assert_eq!(vendor.asked.borrow().len(), 201, "the 201st was fetched (at most the room left) and then refused");
+        assert_eq!(documents.find_from(TENANT, &came_from("f199").finding(RUN)).unwrap().is_some(), true);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_byte_total_passed_by_the_second_file_refuses_it_by_name_and_leaves_the_first_stored() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(6);
+        let refused = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits { files: 200, bytes: 10 }, still_held: &|| true });
+        assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"b.txt\": a fire passes at most 10 bytes of files that are stored for it, and with this one it would pass 12".into())));
+        assert!(documents.find_from(TENANT, &came_from("a").finding(RUN)).unwrap().is_some(), "the first file is left stored");
+        assert!(documents.find_from(TENANT, &came_from("b").finding(RUN)).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_lease_lost_between_two_files_asks_for_no_more_and_stops_by_name() {
+        let (documents, dir) = store();
+        let held = std::rc::Rc::new(Cell::new(true));
+        let mut vendor = Vendor::of(3);
+        // The first ask ends the lease: the worker lost it while it was fetching.
+        vendor.after_ask = Box::new({
+            let held = held.clone();
+            move |_| held.set(false)
+        });
+        let stopped = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits::default(), still_held: &|| held.get() });
+        assert_eq!(stopped.err(), Some(Stop::LeaseLost));
+        assert_eq!(*vendor.asked.borrow(), ["a"], "the second file was not asked for");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_stored_for_a_fire_is_recorded_as_the_copy_of_its_vendor_file_in_that_run() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(5);
+        let args = stored_with(&vendor, &documents, &["a"], Storing { limits: Limits::default(), still_held: &|| true }).unwrap();
+        let stored = args[0].to_json();
+        let found = documents.find_from(TENANT, &came_from("a").finding(RUN)).unwrap().expect("the copy is found again in the same run");
+        assert!(stored.contains(&found), "{stored} names {found}");
+        assert!(documents.find_from(TENANT, &came_from("a").finding("run-2")).unwrap().is_none(), "another run finds none");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_vendor_file_under_two_spellings_is_counted_once_when_the_second_is_found_as_the_first_copy() {
+        let (documents, dir) = store();
+        // A vendor that, like the host's fetch, answers the copy it already stored for this run.
+        struct Reusing<'a>(Vendor, &'a Documents);
+        impl FetchesForFire for Reusing<'_> {
+            async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
+                let handle = handle_of(file);
+                if let Some(object_uri) = self.1.find_from(TENANT, &came_from(&handle).finding(RUN)).unwrap() {
+                    let copy = obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("a.txt"), "size" => Js::Num(5u64.into()), "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::Str(object_uri) }) };
+                    self.0.asked.borrow_mut().push(format!("reused {handle}"));
+                    return Ok(FireFetched::Copy(copy));
+                }
+                self.0.fetch_for_fire(file, room).await
+            }
+        }
+        let twice = Js::Obj(obj! { "kind" => Js::str("tuple"), "slots" => Js::Arr(vec![
+            Js::Obj(obj! { "kind" => Js::str("recordValue"), "value" => Js::Obj(obj! { "kind" => Js::str("file"), "file" => vendor_file("a") }) }),
+            Js::Obj(obj! { "kind" => Js::str("recordValue"), "value" => Js::Obj(obj! { "kind" => Js::str("file"), "file" => {
+                let Js::Obj(mut other) = vendor_file("a") else { unreachable!() };
+                other.insert("contentType".into(), Js::str("text/plain"));
+                Js::Obj(other)
+            } }) }),
+        ]) });
+        let vendor = Reusing(Vendor::of(5), &documents);
+        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
+        let one_file_only = Storing { limits: Limits { files: 1, bytes: 5 }, still_held: &|| true };
+        let args = on_one_thread(store_files(&vendor, into, &[twice], one_file_only)).unwrap();
+        assert_eq!(*vendor.0.asked.borrow(), ["a", "reused a"], "the module is asked once");
+        let text = args[0].to_json();
+        assert_eq!(text.matches("objectUri").count(), 2);
+        let uris: HashSet<&str> = text.split("\"objectUri\":\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        assert_eq!(uris.len(), 1, "both spellings are handed the one stored file: {text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_large_file_is_written_while_the_runtime_still_runs_its_other_tasks() {
+        let (documents, dir) = store();
+        let bytes = vec![b'Z'; 24 << 20];
+        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
+        let ticks = on_one_thread(async {
+            let running = std::rc::Rc::new(Cell::new(true));
+            let ticking = {
+                let running = running.clone();
+                tokio::task::spawn_local(async move {
+                    let mut ticks = 0;
+                    while running.get() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                        ticks += 1;
+                    }
+                    ticks
+                })
+            };
+            put_in_pieces(&into, "big.txt", "text/plain", &bytes).await.unwrap();
+            running.set(false);
+            ticking.await.unwrap()
+        });
+        assert!(ticks > 0, "no other task ran while the file was written");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

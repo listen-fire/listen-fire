@@ -97,15 +97,39 @@ impl Address {
 }
 
 /// An HTTP answer, whatever its status.
+#[derive(Debug)]
 pub struct Answer {
     pub status: u16,
     pub body: Bytes,
     pub content_type: Option<String>,
 }
 
+/// Why a read did not come to an answer.
+#[derive(Debug)]
+pub enum Failure {
+    /// The body is longer than the read was allowed to take: it declared a longer length, or went past it.
+    OverTheBound { declared: Option<u64> },
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure::Other(message)
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> String {
+        match failure {
+            Failure::OverTheBound { .. } => "the answer is longer than the read may take".to_string(),
+            Failure::Other(message) => message,
+        }
+    }
+}
+
 /// POST `body` to the module at `base_url` with `headers`.
 pub async fn post(base_url: &str, headers: &[(String, String)], body: Vec<u8>) -> Result<Answer, String> {
-    send(hyper::Method::POST, base_url, headers, body, &mut false).await
+    Ok(send(hyper::Method::POST, base_url, headers, body, &mut false, None).await?)
 }
 
 /// A POST whose caller learns whether the request was sent: `sent` is set once the connection is made and
@@ -118,15 +142,21 @@ pub struct Posting<'a> {
 }
 
 pub async fn post_noting_sent(Posting { base_url, headers, body, sent }: Posting<'_>) -> Result<Answer, String> {
-    send(hyper::Method::POST, base_url, headers, body, sent).await
+    Ok(send(hyper::Method::POST, base_url, headers, body, sent, None).await?)
 }
 
 /// GET `url` with `headers`.
 pub async fn get(url: &str, headers: &[(String, String)]) -> Result<Answer, String> {
-    send(hyper::Method::GET, url, headers, Vec::new(), &mut false).await
+    Ok(send(hyper::Method::GET, url, headers, Vec::new(), &mut false, None).await?)
 }
 
-async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)], body: Vec<u8>, sent: &mut bool) -> Result<Answer, String> {
+/// GET `url`, reading at most `bound` bytes of the body: a declared length over it is refused before the body
+/// is read, and a body that goes past it is cut there and the connection dropped.
+pub async fn get_bounded(url: &str, headers: &[(String, String)], bound: u64) -> Result<Answer, Failure> {
+    send(hyper::Method::GET, url, headers, Vec::new(), &mut false, Some(bound)).await
+}
+
+async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)], body: Vec<u8>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure> {
     let address = Address::parse(base_url)?;
     let mut request = Request::builder().method(method).uri(address.path()).header("host", address.authority());
     for (name, value) in headers {
@@ -134,42 +164,42 @@ async fn send(method: hyper::Method, base_url: &str, headers: &[(String, String)
     }
     let request = request.body(Full::new(Bytes::from(body))).map_err(|e| e.to_string())?;
     match &address {
-        Address::Unix { socket, .. } => unix_exchange(socket, request, sent).await,
+        Address::Unix { socket, .. } => unix_exchange(socket, request, sent, bound).await,
         Address::Tcp { tls, host, port, .. } => {
             let stream = tokio::net::TcpStream::connect((host.as_str(), *port)).await.map_err(|e| e.to_string())?;
             if *tls {
-                tls_exchange(host, stream, request, sent).await
+                tls_exchange(host, stream, request, sent, bound).await
             } else {
-                exchange(stream, request, sent).await
+                exchange(stream, request, sent, bound).await
             }
         }
     }
 }
 
 #[cfg(feature = "tls")]
-async fn tls_exchange(host: &str, stream: tokio::net::TcpStream, request: Request<Full<Bytes>>, sent: &mut bool) -> Result<Answer, String> {
+async fn tls_exchange(host: &str, stream: tokio::net::TcpStream, request: Request<Full<Bytes>>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure> {
     let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
     let stream = crate::http_out::tls_connector().connect(name, stream).await.map_err(|e| e.to_string())?;
-    exchange(stream, request, sent).await
+    exchange(stream, request, sent, bound).await
 }
 
 #[cfg(not(feature = "tls"))]
-async fn tls_exchange(host: &str, _stream: tokio::net::TcpStream, _request: Request<Full<Bytes>>, _sent: &mut bool) -> Result<Answer, String> {
-    Err(format!("https://{host}: this listen-fire was built without the `tls` feature, so it reaches no module over HTTPS (install the full listen-fire)"))
+async fn tls_exchange(host: &str, _stream: tokio::net::TcpStream, _request: Request<Full<Bytes>>, _sent: &mut bool, _bound: Option<u64>) -> Result<Answer, Failure> {
+    Err(Failure::Other(format!("https://{host}: this listen-fire was built without the `tls` feature, so it reaches no module over HTTPS (install the full listen-fire)")))
 }
 
 #[cfg(unix)]
-async fn unix_exchange(path: &Path, request: Request<Full<Bytes>>, sent: &mut bool) -> Result<Answer, String> {
+async fn unix_exchange(path: &Path, request: Request<Full<Bytes>>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure> {
     let stream = tokio::net::UnixStream::connect(path).await.map_err(|e| format!("{}: {e}", path.display()))?;
-    exchange(stream, request, sent).await
+    exchange(stream, request, sent, bound).await
 }
 
 #[cfg(not(unix))]
-async fn unix_exchange(path: &Path, _request: Request<Full<Bytes>>, _sent: &mut bool) -> Result<Answer, String> {
-    Err(format!("unix:{}: this system has no Unix sockets; reach the module over loopback TCP", path.display()))
+async fn unix_exchange(path: &Path, _request: Request<Full<Bytes>>, _sent: &mut bool, _bound: Option<u64>) -> Result<Answer, Failure> {
+    Err(Failure::Other(format!("unix:{}: this system has no Unix sockets; reach the module over loopback TCP", path.display())))
 }
 
-async fn exchange<S>(stream: S, request: Request<Full<Bytes>>, sent: &mut bool) -> Result<Answer, String>
+async fn exchange<S>(stream: S, request: Request<Full<Bytes>>, sent: &mut bool, bound: Option<u64>) -> Result<Answer, Failure>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -181,8 +211,25 @@ where
     let response = sender.send_request(request).await.map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
     let content_type = response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let body = response.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
-    Ok(Answer { status, body, content_type })
+    let declared = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+    let mut incoming = response.into_body();
+    let Some(bound) = bound else {
+        let body = incoming.collect().await.map_err(|e| e.to_string())?.to_bytes();
+        return Ok(Answer { status, body, content_type });
+    };
+    if declared.is_some_and(|declared| declared > bound) {
+        return Err(Failure::OverTheBound { declared });
+    }
+    // Frame by frame: a body that never ends is cut at the bound, and dropping it closes the connection.
+    let mut held = Vec::new();
+    while let Some(frame) = incoming.frame().await {
+        let Ok(data) = frame.map_err(|e| e.to_string())?.into_data() else { continue };
+        if (held.len() + data.len()) as u64 > bound {
+            return Err(Failure::OverTheBound { declared });
+        }
+        held.extend_from_slice(&data);
+    }
+    Ok(Answer { status, body: Bytes::from(held), content_type })
 }
 
 // ── Where a started module listens ──────────────────────────────────────────
@@ -255,5 +302,71 @@ mod tests {
         assert_eq!(listening_address("listening 5123").as_deref(), Some("http://127.0.0.1:5123/"));
         assert_eq!(listening_address("listening 5123 (acme)").as_deref(), Some("http://127.0.0.1:5123/"));
         assert_eq!(listening_address("ready"), None);
+    }
+
+    /// A fake vendor on loopback: it answers every request with `head`, then writes `piece` over and over until
+    /// the connection breaks or `hard_limit` bytes are out (the test's own stop, for a host that never stops reading).
+    async fn vendor(head: &'static str, piece: Vec<u8>, hard_limit: usize) -> (String, std::rc::Rc<std::cell::Cell<usize>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}/file", listener.local_addr().unwrap().port());
+        let sent = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let counted = sent.clone();
+        tokio::task::spawn_local(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 4096]).await;
+            if stream.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            while !piece.is_empty() && counted.get() < hard_limit {
+                if stream.write_all(&piece).await.is_err() {
+                    break;
+                }
+                counted.set(counted.get() + piece.len());
+            }
+        });
+        (url, sent)
+    }
+
+    fn on_one_thread<F: std::future::Future>(future: F) -> F::Output {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, future)
+    }
+
+    #[test]
+    fn a_bounded_read_refuses_a_declared_length_over_the_bound_before_reading_any_body() {
+        on_one_thread(async {
+            let (url, sent) = vendor("HTTP/1.1 200 OK\r\ncontent-length: 5000000000\r\n\r\n", vec![b'x'; 65536], 256 << 20).await;
+            let refused = get_bounded(&url, &[], 1000).await;
+            assert!(matches!(refused, Err(Failure::OverTheBound { declared: Some(5_000_000_000) })), "{refused:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(sent.get() < (128 << 20), "the host went on reading a body it had refused: {} bytes went out", sent.get());
+        });
+    }
+
+    #[test]
+    fn a_bounded_read_of_a_body_that_never_ends_is_cut_at_the_bound_and_the_connection_dropped() {
+        on_one_thread(async {
+            let hard_limit = 128 << 20;
+            // Chunked, so no length is declared: each piece carries its own size line.
+            let mut piece = b"10000\r\n".to_vec();
+            piece.extend(vec![b'x'; 65536]);
+            piece.extend(b"\r\n");
+            let (url, sent) = vendor("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n", piece, hard_limit).await;
+            let cut = get_bounded(&url, &[], 1 << 20).await;
+            assert!(matches!(cut, Err(Failure::OverTheBound { declared: None })), "{cut:?}");
+            // Time for the fake to notice the closed connection: a host that went on reading would have drained it to its hard limit.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(sent.get() < hard_limit / 2, "the host went on reading: {} of {hard_limit} bytes went out", sent.get());
+        });
+    }
+
+    #[test]
+    fn a_bounded_read_under_the_bound_returns_the_whole_body() {
+        on_one_thread(async {
+            let (url, _) = vendor("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi", Vec::new(), 0).await;
+            let answer = get_bounded(&url, &[], 2).await.unwrap();
+            assert_eq!(&answer.body[..], b"hi");
+        });
     }
 }
