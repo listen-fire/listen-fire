@@ -283,6 +283,13 @@ async function vendor(): Promise<Vendor> {
         clearInterval(drip);
         if (!stopping) droppedByHost.push(path);
       });
+    } else if (path === 'link-drop') {
+      // Declares 100 bytes, sends 10, and hangs up.
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-length': '100' }).flushHeaders();
+      response.write('0123456789', () => request.socket.destroy());
+    } else if (path === 'link-garbled') {
+      // Bytes that are no HTTP head, then a hang up.
+      request.socket.end('x'.repeat(1000));
     } else if (path === 'link-endless') {
       response.writeHead(200, { 'content-type': 'text/plain' }).flushHeaders();
       const piece = Buffer.alloc(65536, 65);
@@ -427,14 +434,25 @@ test('a fire of a link the vendor stalls on, or drips, fails by name and fires n
   }
 });
 
-test('an ordinary read of a link the vendor answers 404 still goes on with no text (as before the time and size limits)', async () => {
-  const fake = await vendor();
-  try {
-    const project = await setUp({ vendor: fake.base });
-    const ran = await firesAsync(project, 'missing', PLAIN_READ('link-missing'));
-    assert.equal(ran.code, 0, ran.out);
-    assert.deepEqual(logged(ran.out, 'show'), ['=0:0']);
-  } finally {
-    await fake.stop();
-  }
-});
+// A read of a file whose vendor copy cannot be taken whole fails the run naming the file; it no longer reads as an empty text.
+for (const [handle, said] of [
+  ['link-missing', /the vendor answered 404 for the file "link-missing\.txt"/],
+  ['link-drop', /the vendor closed the connection before the whole file "link-drop\.txt" arrived \(10 of 100 bytes\)/],
+  ['link-garbled', /the vendor's answer with the file "link-garbled\.txt" was not HTTP/],
+] as const) {
+  test(`an ordinary read of ${handle} fails the run naming the file, and the failure carries no link`, async () => {
+    const fake = await vendor();
+    try {
+      const project = await setUp({ vendor: fake.base });
+      const ran = await firesAsync(project, 'broken', PLAIN_READ(handle));
+      assert.notEqual(ran.code, 0, ran.out);
+      assert.match(ran.out, said);
+      assert.deepEqual(logged(ran.out, 'show'), []);
+      assert.ok(!ran.out.includes(fake.base), `the link is in the failure:\n${ran.out}`);
+      const shown = inProject(project, 'runs', 'show', ran.run, '--json').out;
+      assert.ok(!shown.includes(fake.base), 'the link is in the run record');
+    } finally {
+      await fake.stop();
+    }
+  });
+}

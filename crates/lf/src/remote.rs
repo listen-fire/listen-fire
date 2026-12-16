@@ -167,6 +167,7 @@ pub struct Externals<'s> {
     pub tenant: &'s str,
 }
 
+/// The name the engine's answer gives a vendor file the host could not take whole.
 const VENDOR_FILE_REFUSED: &str = "VendorFileRefused";
 
 /// A call's failure, as the engine is answered with it (`AdapterCallError`).
@@ -174,6 +175,10 @@ const VENDOR_FILE_REFUSED: &str = "VendorFileRefused";
 pub enum CallFailure {
     /// The segment made as many calls as one may.
     Ceiling(String),
+    /// A vendor's file the host could not take whole (a status that is not a 2xx, a connection that failed
+    /// or ended early, an answer too long or not finished in time): a failure of the read itself, where a
+    /// module's own failure leaves the read to go on without the file.
+    VendorFile(String),
     /// What the adapter (or the call to it) failed with: its message, its
     /// own name, the HTTP status it carries, and the module's error code
     /// (which says whether a failed write was applied), and the `refusal` it
@@ -187,27 +192,21 @@ impl CallFailure {
         CallFailure::Adapter { message: message.into(), name: None, status: None, code: None, refusal: None, unanswered: false }
     }
 
-    /// A vendor file the host could not take whole (too long, or not answered in time): a failure of the read
-    /// itself, where a vendor that is merely not answering leaves the read to go on without the file.
-    fn vendor_file(message: impl Into<String>) -> CallFailure {
-        CallFailure::Adapter { message: message.into(), name: Some(VENDOR_FILE_REFUSED.into()), status: None, code: None, refusal: None, unanswered: false }
-    }
-
     /// The read must fail, not go on without the file's contents.
     pub fn is_vendor_file_refused(&self) -> bool {
-        self.name() == Some(VENDOR_FILE_REFUSED)
+        matches!(self, CallFailure::VendorFile(_))
     }
 
     pub fn message(&self) -> &str {
         match self {
-            CallFailure::Ceiling(message) | CallFailure::Adapter { message, .. } => message,
+            CallFailure::Ceiling(message) | CallFailure::VendorFile(message) | CallFailure::Adapter { message, .. } => message,
         }
     }
 
     /// The module's error code, for a call the module itself answered failed.
     pub fn code(&self) -> Option<&str> {
         match self {
-            CallFailure::Ceiling(_) => None,
+            CallFailure::Ceiling(_) | CallFailure::VendorFile(_) => None,
             CallFailure::Adapter { code, .. } => code.as_deref(),
         }
     }
@@ -215,7 +214,7 @@ impl CallFailure {
     /// The call reached the module and ended without its answer.
     pub fn unanswered(&self) -> bool {
         match self {
-            CallFailure::Ceiling(_) => false,
+            CallFailure::Ceiling(_) | CallFailure::VendorFile(_) => false,
             CallFailure::Adapter { unanswered, .. } => *unanswered,
         }
     }
@@ -223,7 +222,7 @@ impl CallFailure {
     /// The kind of the refusal the module sent with its failure, if it did.
     pub fn refusal_kind(&self) -> Option<&str> {
         match self {
-            CallFailure::Ceiling(_) => None,
+            CallFailure::Ceiling(_) | CallFailure::VendorFile(_) => None,
             CallFailure::Adapter { refusal, .. } => refusal.as_ref()?.get("kind")?.as_str(),
         }
     }
@@ -232,6 +231,7 @@ impl CallFailure {
     pub fn name(&self) -> Option<&str> {
         match self {
             CallFailure::Ceiling(_) => Some("AdapterCallCeilingExceeded"),
+            CallFailure::VendorFile(_) => Some(VENDOR_FILE_REFUSED),
             CallFailure::Adapter { name, .. } => name.as_deref(),
         }
     }
@@ -240,6 +240,7 @@ impl CallFailure {
     pub fn answer(&self) -> Js {
         match self {
             CallFailure::Ceiling(message) => Js::Obj(obj! { "kind" => Js::str("call_ceiling"), "message" => Js::str(message) }),
+            CallFailure::VendorFile(message) => Js::Obj(obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message), "name" => Js::str(VENDOR_FILE_REFUSED) }),
             CallFailure::Adapter { message, name, status, code, refusal, unanswered: _ } => {
                 let mut out = obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message) };
                 if let Some(name) = name {
@@ -934,14 +935,21 @@ impl<'s> SegmentAdapters<'s> {
             Err(module_transport::Failure::OverTheBound { declared }) => {
                 return match room {
                     Some(room) if room < crate::documents::MAX_FILE_BYTES => Ok(Fetched::PastTheRoom { declared }),
-                    _ => Err(CallFailure::vendor_file(crate::documents::over_the_limit(name).message())),
+                    _ => Err(CallFailure::VendorFile(crate::documents::over_the_limit(name).message().to_string())),
                 };
             }
             Err(module_transport::Failure::TimedOut) => {
                 let why = format!("the vendor did not finish answering with the file \"{name}\" within {}", crate::module_hosts::seconds(within));
-                return Err(CallFailure::vendor_file(why));
+                return Err(CallFailure::VendorFile(why));
             }
-            Err(failed @ (module_transport::Failure::Unreached(_) | module_transport::Failure::Cut { .. } | module_transport::Failure::Garbled(_) | module_transport::Failure::Other(_))) => return Err(CallFailure::adapter(String::from(failed))),
+            Err(module_transport::Failure::Status(status)) => return Err(CallFailure::VendorFile(format!("the vendor answered {status} for the file \"{name}\""))),
+            Err(module_transport::Failure::Unreached(why)) => return Err(CallFailure::VendorFile(format!("the vendor could not be reached for the file \"{name}\": {why}"))),
+            Err(module_transport::Failure::Cut { declared, arrived }) => {
+                let of = declared.map_or(String::new(), |declared| format!(" of {declared}"));
+                return Err(CallFailure::VendorFile(format!("the vendor closed the connection before the whole file \"{name}\" arrived ({arrived}{of} bytes)")));
+            }
+            Err(module_transport::Failure::Garbled(_)) => return Err(CallFailure::VendorFile(format!("the vendor's answer with the file \"{name}\" was not HTTP"))),
+            Err(module_transport::Failure::Other(message)) => return Err(CallFailure::VendorFile(message)),
         };
         let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
         Ok(Fetched::Bytes { bytes, content_type })
@@ -1183,14 +1191,14 @@ fn component_may_fetch(module: &module_component::ComponentModule, adapter_type:
 /// the body, read within `limits`, and its content type.
 async fn http_get(url: &str, limits: module_transport::Limits) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
     use module_transport::Failure;
+    // A link can hold the vendor's signed token: the address parser names the address it refused, so the link is taken out of what is said.
     let answer = module_transport::get_retrying(url, &[], limits, module_transport::Retries::default()).await.map_err(|failure| match failure {
-        Failure::Other(message) => Failure::Other(format!("{url}: {message}")),
-        Failure::Unreached(message) => Failure::Unreached(format!("{url}: {message}")),
-        Failure::Garbled(message) => Failure::Garbled(format!("{url}: {message}")),
-        refused @ (Failure::OverTheBound { .. } | Failure::TimedOut | Failure::Cut { .. }) => refused,
+        Failure::Other(message) => Failure::Other(message.replace(url, "the link")),
+        Failure::Unreached(message) => Failure::Unreached(message.replace(url, "the link")),
+        other => other,
     })?;
     if !(200..300).contains(&answer.status) {
-        return Err(format!("RemoteAdapter.resolveFileRef: fetch of resolved url failed (status {}).", answer.status).into());
+        return Err(Failure::Status(answer.status));
     }
     Ok((Vec::from(answer.body), answer.content_type))
 }
@@ -1237,6 +1245,25 @@ mod tests {
             let readable = crate::files_lending::file_values(&sent);
             assert_eq!(readable, wired.iter().map(json_of_js).collect::<Vec<_>>(), "{shape}");
         }
+    }
+
+    #[test]
+    fn only_the_hosts_own_vendor_file_failure_ends_a_read_and_a_module_error_of_the_same_name_does_not() {
+        let own = CallFailure::VendorFile("the vendor answered 404 for the file \"a.txt\"".into());
+        let lookalike = CallFailure::Adapter { message: "x".into(), name: Some(VENDOR_FILE_REFUSED.into()), status: None, code: None, refusal: None, unanswered: false };
+        assert!(own.is_vendor_file_refused());
+        assert!(!lookalike.is_vendor_file_refused());
+        assert_eq!(own.answer().to_json(), r#"{"kind":"adapter_error","message":"the vendor answered 404 for the file \"a.txt\"","name":"VendorFileRefused"}"#);
+    }
+
+    #[test]
+    fn a_link_the_host_cannot_use_is_not_in_what_is_said_of_it() {
+        on_one_thread(async {
+            let limits = module_transport::Limits { bytes: 10, within: std::time::Duration::from_secs(2) };
+            let refused = http_get("ftp://vendor.example/a?sig=SIGNED-TOKEN", limits).await.unwrap_err();
+            let said = String::from(refused);
+            assert!(said.contains("the link") && !said.contains("SIGNED-TOKEN") && !said.contains("vendor.example"), "{said}");
+        });
     }
 
     #[test]

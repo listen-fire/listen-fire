@@ -119,6 +119,8 @@ pub enum Failure {
     Cut { declared: Option<u64>, arrived: u64 },
     /// What answered was not HTTP.
     Garbled(String),
+    /// The answer's status is not a 2xx (the status it ended with, after any sending again).
+    Status(u16),
     Other(String),
 }
 
@@ -135,6 +137,7 @@ impl From<Failure> for String {
             Failure::TimedOut => "the answer did not end in the time the read may take".to_string(),
             Failure::Unreached(message) | Failure::Garbled(message) | Failure::Other(message) => message,
             Failure::Cut { .. } => "the connection ended before the whole answer arrived".to_string(),
+            Failure::Status(status) => format!("the answer's status is {status}"),
         }
     }
 }
