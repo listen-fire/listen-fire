@@ -24,6 +24,9 @@ Every call goes through the host's fetch. Calls a run makes (everything except a
 - A call waits at most 3 times. A longer `Retry-After`, or a fourth rate limit, fails the call at once, and the error names the method and the wait.
 - A read that failed with a server error or a lost connection is tried up to 4 times in all, waiting at most 20 seconds in all. A status such as 403 fails at once.
 - A write is sent again only after a rate limit or when the connection was never made. A write that failed any other way says it may have been applied.
+- A write Slack refuses with an error code says it was not applied. A write answered with a 408, or with `internal_error`, `fatal_error`, `service_unavailable` or `request_timeout`, or with an answer that is not JSON, says it may have been applied.
+- A bot token Slack refuses (a 401, or `invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive`) is not sent again by any call for 30 seconds, and the error names the `@lf/slack` credential.
+- The channel names a channel type's description offers are asked in one sequence of attempts; if that fails, the failure is kept for 5 seconds and the description comes without the names.
 - One call's worst case is 3 waits of 120 seconds plus those 20 seconds, under the 600 seconds a host gives one module call by default (`callTimeout` in `lf.yaml`). A call that reads many pages of history can still pass that limit.
 
 A delivery's lookups never wait on a rate limit: they fail at once.

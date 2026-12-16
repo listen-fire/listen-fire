@@ -66,8 +66,13 @@ function slackFile(id: string, data: Record<string, unknown>, base: string): Rec
 
 /** A new message's `ts` as Slack writes one: seconds since the epoch, a
  *  point and six digits (here milliseconds then three random ones, so two
- *  posts in one millisecond do not collide), which reads as the instant. */
-function slackTs(): string {
+ *  posts in one millisecond do not collide), which reads as the instant.
+ *  With `FAKE_SLACK_TS_BASE` set to a whole number of seconds, the nth message
+ *  made is instead `base + n` seconds, so two runs of one program on a fresh
+ *  fake write the same ids. */
+function slackTs(store: EntityStore): string {
+  const base = Number(process.env.FAKE_SLACK_TS_BASE);
+  if (Number.isInteger(base) && base > 0) return `${base + Number(store.nextId(SVC, 'ts_counter'))}.000100`;
   const ms = Date.now();
   return `${Math.floor(ms / 1000)}.${String(ms % 1000).padStart(3, '0')}${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}`;
 }
@@ -332,7 +337,7 @@ export function slackRoutes(store: EntityStore): Router {
       });
       return;
     }
-    const ts = slackTs();
+    const ts = slackTs(store);
     store.create(
       SVC,
       'message',
@@ -476,7 +481,7 @@ export function slackRoutes(store: EntityStore): Router {
     // message (with `initial_comment` as its text) into the channel/thread.
     // Materialise it so the e2e can observe the caption on channel history.
     if (req.body.channel_id) {
-      const ts = slackTs();
+      const ts = slackTs(store);
       store.create(
         SVC,
         'message',

@@ -1,0 +1,9 @@
+slack = connect `@lf/slack` using kit_test
+
+function post_message(run: <manual-[:Invocations]->>) {
+  general = only(slack-[c:Channels WHERE c.Name == "general"]->)
+  if (general == null) { fail("no channel general") }
+  write general-[:Messages]-> { Message: "Posted by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire post_message

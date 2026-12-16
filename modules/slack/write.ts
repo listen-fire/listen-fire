@@ -13,6 +13,7 @@
 // way (verified against the Slack API docs, design resolution 6).
 
 import type { ModuleLog } from 'module-kit/define';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 import { SlackApiError, type SlackAPIClient } from './api_client';
 import type { FileRef, WriteResult } from 'movement-engine/public/adapter';
 
@@ -88,7 +89,10 @@ export function reactionAnchorFromParent(
 async function ensureChannelMembership(client: SlackClient, channelId: string): Promise<void> {
   const info = await client.api.conversations.info({ channel: channelId });
   if (!info.channel?.is_member) {
-    await client.api.conversations.join({ channel: channelId });
+    // Joining is a write, but what is being written is the message that comes after it: a join that fails leaves that unsent.
+    await client.api.conversations.join({ channel: channelId }).catch((cause: unknown) => {
+      throw new WriteNotAppliedError(`SlackAdapter.createRecord: could not join channel ${channelId}, so nothing was posted: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    });
   }
 }
 
@@ -337,6 +341,7 @@ function enrichPostMessageError(err: unknown): Error {
   }
   return new Error(
     `SlackAdapter.createRecord: Slack rejected the post${data?.error ? ` (${data.error})` : ''} — ${messages.join('; ')}`,
+    { cause: err },
   );
 }
 

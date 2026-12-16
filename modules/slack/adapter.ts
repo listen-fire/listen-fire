@@ -51,7 +51,7 @@ import type { ModuleLog } from 'module-kit/define';
 import type { SlackAPIClient } from './api_client';
 import type { SlackWriteHost } from './write';
 
-import { fileHandle, ownedFileSource, singleParentLink } from 'movement-engine/public/adapter';
+import { fileHandle, ownedFileSource, singleParentLink } from 'engine-contracts/adapter';
 import { META_RECORD_TYPE, makeStablePosition, makeUnstablePosition, positionData, positionRecordId } from 'movement-engine/public/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
@@ -182,6 +182,9 @@ const MAX_CONVERSATION_PAGES = 50;
 
 /** A field's value, held on the position or still to ask Slack for. */
 type FieldReading = { value: unknown } | { ask: () => Promise<unknown> };
+
+/** Which of the connection's two clients a lookup goes through: the bounded one a delivery's arrival is built with, or the ordinary one a run reads a field with, which asks again after a failure and waits out a rate limit. */
+type LookupClient = 'lookups' | 'api';
 
 /** The shape of `conversations.list` this adapter depends on — the channels
  *  page plus the cursor that drives pagination (`response_metadata.next_cursor`). */
@@ -1172,9 +1175,9 @@ export class SlackAdapter extends BaseAdapter {
         case 'reactor':
           return { value: reaction.user ?? null };
         case SLACK_MESSAGE_FIELDS.userEmail:
-          return { ask: async () => (reaction.user === undefined ? null : ((await this.userEmail(reaction.user))?.email ?? null)) };
+          return { ask: async () => (reaction.user === undefined ? null : ((await this.userEmail(reaction.user, 'api'))?.email ?? null)) };
         case SLACK_MESSAGE_FIELDS.sentByThisApp:
-          return { ask: async () => this.sentByThisApp(reaction) };
+          return { ask: async () => this.sentByThisApp(reaction, 'api') };
         default:
           return { value: null };
       }
@@ -1196,7 +1199,7 @@ export class SlackAdapter extends BaseAdapter {
           return { value: isoInstantFromSlackTs(press.at ?? undefined) };
         case SLACK_INTERACTION_FIELDS.pressedByEmail: {
           const userId = press.user?.id;
-          return { ask: async () => (userId === undefined ? null : ((await this.userEmail(userId))?.email ?? null)) };
+          return { ask: async () => (userId === undefined ? null : ((await this.userEmail(userId, 'api'))?.email ?? null)) };
         }
         default:
           return { value: null };
@@ -1236,15 +1239,15 @@ export class SlackAdapter extends BaseAdapter {
       case SLACK_MESSAGE_FIELDS.topic:
         return { value: slackTopicOfBlocks(data.blocks) };
       case SLACK_MESSAGE_FIELDS.mentionsApp:
-        return { ask: async () => slackMentionsApp(data, await this.botUserId()) };
+        return { ask: async () => slackMentionsApp(data, await this.botUserId('api')) };
       case SLACK_MESSAGE_FIELDS.text:
         return { value: data.text ?? null };
       case SLACK_MESSAGE_FIELDS.user:
         return { value: data.user ?? null };
       case SLACK_MESSAGE_FIELDS.userEmail:
-        return { ask: async () => (data.user === undefined ? null : ((await this.userEmail(data.user))?.email ?? null)) };
+        return { ask: async () => (data.user === undefined ? null : ((await this.userEmail(data.user, 'api'))?.email ?? null)) };
       case SLACK_MESSAGE_FIELDS.sentByThisApp:
-        return { ask: async () => this.sentByThisApp(data) };
+        return { ask: async () => this.sentByThisApp(data, 'api') };
       case SLACK_MESSAGE_FIELDS.channel:
         return { value: data.channel ?? null };
       case SLACK_MESSAGE_FIELDS.timestamp:
@@ -1557,22 +1560,22 @@ export class SlackAdapter extends BaseAdapter {
    * (`<@U…>` in its text). Read with `auth.test` through the bounded lookup
    * client, which caches it; null when it cannot be read.
    */
-  private async botUserId(): Promise<string | null> {
-    const who = await this.lookup('the app\'s bot user (auth.test, Mentions App)', (client) => client.lookups.auth.test());
+  private async botUserId(via: LookupClient = 'lookups'): Promise<string | null> {
+    const who = await this.lookup('the app\'s bot user (auth.test, Mentions App)', (client) => client[via].auth.test());
     return typeof who?.user_id === 'string' ? who.user_id : null;
   }
 
   /** The app's bot id, from the same cached `auth.test`: what a `bot_message`
    *  names in place of a user. */
-  private async botId(): Promise<string | null> {
-    const who = await this.lookup('the app\'s bot (auth.test, Sent By This App)', (client) => client.lookups.auth.test());
+  private async botId(via: LookupClient = 'lookups'): Promise<string | null> {
+    const who = await this.lookup('the app\'s bot (auth.test, Sent By This App)', (client) => client[via].auth.test());
     return typeof who?.bot_id === 'string' ? who.bot_id : null;
   }
 
   /** Whether the app itself sent a message or reaction: false when Slack does
    *  not say who the app is. */
-  private async sentByThisApp(sender: { user?: string; bot_id?: string }): Promise<boolean> {
-    return slackSentByThisApp(sender, { botUserId: await this.botUserId(), botId: await this.botId() });
+  private async sentByThisApp(sender: { user?: string; bot_id?: string }, via: LookupClient = 'lookups'): Promise<boolean> {
+    return slackSentByThisApp(sender, { botUserId: await this.botUserId(via), botId: await this.botId(via) });
   }
 
   /**
@@ -1584,8 +1587,8 @@ export class SlackAdapter extends BaseAdapter {
    * failed, which a filter reading the address must not take for "no
    * address".
    */
-  private async userEmail(userId: string): Promise<{ email: string | null } | null> {
-    const info = await this.lookup(`member ${userId}'s address (users.info, User Email)`, (client) => client.lookups.users.info({ user: userId }));
+  private async userEmail(userId: string, via: LookupClient = 'lookups'): Promise<{ email: string | null } | null> {
+    const info = await this.lookup(`member ${userId}'s address (users.info, User Email)`, (client) => client[via].users.info({ user: userId }));
     if (info === null) return null;
     const email = info.user?.profile?.email;
     const normalised = typeof email === 'string' ? email.trim().toLowerCase() : '';
@@ -1990,7 +1993,8 @@ export class SlackAdapter extends BaseAdapter {
     try {
       const client = await this.getSlackApiClient();
       if (!client) return descriptor;
-      const listed = await this.listConversationsResilient(client);
+      // A hint on a description the engine asks for often: a failing Slack is asked once, not once per description.
+      const listed = await client.api.withFailureKept({ what: 'the channels offered as the Name field\'s values', ms: 5000 }, () => this.listConversationsResilient(client));
       const names = listed.channels
         .map((ch) => (ch as { name?: unknown }).name)
         .filter((n): n is string => typeof n === 'string' && n.length > 0)

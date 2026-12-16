@@ -250,6 +250,14 @@ class RateLimitStop extends Error {
   }
 }
 
+/** Tokens Slack refused, by base URL and token, and until when each is not sent again. Kept as long as the loaded copy lives. */
+const REFUSED_TOKEN_MS = 30_000;
+/** `again` makes the error a call of a kind would get: a write's says it was not applied. */
+const refusedTokens = new Map<string, { until: number; again: (write: boolean) => SlackApiError }>();
+
+/** Failures kept for a while, by base URL, token and what was asked, and until when. */
+const keptFailures = new Map<string, { until: number; error: unknown }>();
+
 const sleepFor = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
 /** One client's calls. The methods are Slack's own names, nested as its
@@ -266,6 +274,7 @@ export class SlackWebApi {
   private readonly bounds?: { timeoutMs: number; retries: number };
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
+  private readonly refusedKey: string;
 
   constructor(options: { token: string; baseUrl: string; fetch: typeof fetch; cache: CallCache; failureTtlMs: number; bounds?: { timeoutMs: number; retries: number }; retry?: SlackClientOptions['retry']; log?: ModuleLog }) {
     this.token = options.token;
@@ -275,6 +284,7 @@ export class SlackWebApi {
     if (options.bounds !== undefined) this.bounds = options.bounds;
     this.sleep = options.retry?.sleep ?? sleepFor;
     this.now = options.retry?.now ?? Date.now;
+    this.refusedKey = `${this.url}|${this.token}`;
     this.hostFetch = options.fetch;
     this.retry = options.retry;
     this.log = options.log;
@@ -368,6 +378,21 @@ export class SlackWebApi {
     return entry.answer;
   }
 
+  /** `ask`, unless it failed within the last `ms` for this token: then that failure is thrown again, without asking. For what is asked beside a read (a hint on a description), so a Slack that is failing is not asked once per description. */
+  async withFailureKept<T>(options: { what: string; ms: number }, ask: () => Promise<T>): Promise<T> {
+    const key = `${this.url}|${this.token}|${options.what}`;
+    const kept = keptFailures.get(key);
+    if (kept !== undefined && kept.until > this.now()) throw kept.error;
+    try {
+      return await ask();
+    } catch (error) {
+      const now = this.now();
+      for (const [other, failure] of keptFailures) if (failure.until <= now) keptFailures.delete(other);
+      keptFailures.set(key, { until: now + options.ms, error });
+      throw error;
+    }
+  }
+
   /** How many calls the cache holds, settled or in flight. */
   cacheSize(): number {
     return this.cache.size;
@@ -411,6 +436,8 @@ export class SlackWebApi {
 
   private async attempt(method: string, params: SlackParams, signal?: AbortSignal): Promise<SlackAnswer> {
     const url = `${this.url}${method}`;
+    const refused = refusedTokens.get(this.refusedKey);
+    if (refused !== undefined && refused.until > this.now()) throw refused.again(!this.reads(method));
     let response: Response;
     try {
       response = await this.fetchFor(method)(url, {
@@ -438,6 +465,12 @@ export class SlackWebApi {
       throw SlackApiError.request(error instanceof Error ? error.message : String(error), error);
     }
     const write = !this.reads(method);
+    const refusedToken = (again: (write: boolean) => SlackApiError): SlackApiError => {
+      const now = this.now();
+      for (const [other, entry] of refusedTokens) if (entry.until <= now) refusedTokens.delete(other);
+      refusedTokens.set(this.refusedKey, { until: now + REFUSED_TOKEN_MS, again });
+      return again(write);
+    };
     if (response.status === 429) {
       const header = response.headers.get('retry-after');
       await response.body?.cancel().catch(() => undefined);
@@ -448,13 +481,17 @@ export class SlackWebApi {
     }
     if (response.status !== 200) {
       await response.body?.cancel().catch(() => undefined);
-      throw SlackApiError.http(response.status, write ? outcomeOfStatus(response.status) : undefined, response.status === 401);
+      const status = response.status;
+      const failed = (forWrite: boolean) => SlackApiError.http(status, forWrite ? outcomeOfStatus(status) : undefined, status === 401);
+      throw status === 401 ? refusedToken(failed) : failed(write);
     }
     const text = await response.text();
     const { data, readable } = parseAnswer(text);
     if (data.ok !== true) {
       const code = data.error ?? '';
-      throw SlackApiError.platform(data, write ? outcomeOfRefusal({ code, readable }) : undefined, CREDENTIAL_CODES.has(code));
+      const credential = CREDENTIAL_CODES.has(code);
+      const failed = (forWrite: boolean) => SlackApiError.platform(data, forWrite ? outcomeOfRefusal({ code, readable }) : undefined, credential);
+      throw credential ? refusedToken(failed) : failed(write);
     }
     return data;
   }

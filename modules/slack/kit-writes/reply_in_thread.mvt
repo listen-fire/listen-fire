@@ -1,0 +1,11 @@
+slack = connect `@lf/slack` using kit_test
+
+function reply_in_thread(run: <manual-[:Invocations]->>) {
+  general = only(slack-[c:Channels WHERE c.Name == "general"]->)
+  if (general == null) { fail("no channel general") }
+  root = only(general-[m:Messages WHERE m.Message == "A thread starts here"]->)
+  if (root == null) { fail("no thread root in general") }
+  write root-[:Replies]-> { Message: "Replied by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire reply_in_thread
