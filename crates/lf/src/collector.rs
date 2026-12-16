@@ -514,7 +514,7 @@ pub fn collect(collecting: &Collecting<'_>, out: &mut dyn Write) -> Result<Colle
         done.deleted += 1;
         done.bytes += row.size;
     }
-    for partial in documents.partial_writes(tenant, now_ms - GRACE_MS + 1) {
+    for partial in documents.partial_writes(now_ms - GRACE_MS + 1) {
         if *dry_run {
             said(out, &format!("would remove the partial write {}", partial.display()))?;
         } else if let Err(e) = documents.remove_partial(&partial) {
@@ -945,25 +945,49 @@ mod tests {
         spec_documents.put(&env.tenant, b"123456", "b.txt", "text/plain").unwrap();
     });
 
-    both!(partial_write_names_a_day_old_go_and_nothing_else_in_the_folder, |env| {
-        let folder = env.dir.join("files/movement-files").join(&env.tenant).join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir_all(&folder).unwrap();
-        let partial = folder.join(format!(".partial-{}", uuid::Uuid::new_v4()));
-        let near = folder.join(".partial-not-a-uuid");
-        let ordinary = folder.join("report.txt");
-        for path in [&partial, &near, &ordinary] {
+    both!(only_plain_files_a_day_old_in_the_writing_folder_are_partial_writes, |env| {
+        let writing = env.dir.join("files/.writing");
+        std::fs::create_dir_all(&writing).unwrap();
+        let partial = writing.join(uuid::Uuid::new_v4().to_string());
+        let folder_in_it = writing.join("a-folder");
+        std::fs::create_dir_all(&folder_in_it).unwrap();
+        let inside_the_folder = folder_in_it.join(uuid::Uuid::new_v4().to_string());
+        #[cfg(unix)]
+        let link = {
+            let link = writing.join(uuid::Uuid::new_v4().to_string());
+            std::os::unix::fs::symlink(env.dir.join("state.db"), &link).unwrap();
+            link
+        };
+        // What an earlier build of this branch wrote beside the stored files is not looked at.
+        let tenant_folder = env.dir.join("files/movement-files").join(&env.tenant).join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&tenant_folder).unwrap();
+        let old_style = tenant_folder.join(format!(".partial-{}", uuid::Uuid::new_v4()));
+        for path in [&partial, &inside_the_folder, &old_style] {
             std::fs::write(path, b"x").unwrap();
         }
-        let elsewhere = env.dir.join("files/movement-files/someone-else/z");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        let theirs = elsewhere.join(format!(".partial-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&theirs, b"x").unwrap();
         let real_now = crate::limiter::now_ms();
         let (done, _) = env.collect_at(real_now, false);
         assert_eq!(done.partial_writes, 0, "not yet a day old");
         let (done, out) = env.collect_at(real_now + 25 * HOUR, false);
         assert_eq!(done.partial_writes, 1, "{out}");
-        assert!(!partial.exists() && near.exists() && ordinary.exists() && theirs.exists());
+        assert!(!partial.exists() && inside_the_folder.exists() && old_style.exists());
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(&link).is_ok() && env.dir.join("state.db").exists());
+    });
+
+    both!(a_stored_file_a_user_named_like_a_partial_write_is_never_swept_as_one, |env| {
+        let run = env.run_id();
+        env.set_run(&run, "completed");
+        let name = format!(".partial-{}", uuid::Uuid::new_v4());
+        let mentioned = env.stored(&name, 25 * HOUR, Some(&run));
+        let unmentioned = env.stored(&name, 25 * HOUR, Some(&run));
+        let table = env.add_table(false);
+        env.mention(&table, &mentioned.file_id);
+        let (done, out) = env.collect_at(NOW, false);
+        assert_eq!(done.partial_writes, 0, "{out}");
+        assert!(env.exists(&mentioned) && env.has_row(&mentioned));
+        // The unmentioned one follows the ordinary rule, and that rule alone removes it.
+        assert!(!env.exists(&unmentioned) && !env.has_row(&unmentioned), "{out}");
     });
 
     #[test]

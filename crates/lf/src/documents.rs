@@ -73,9 +73,10 @@ pub const TENANT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// How much of a file is read at once.
 pub const CHUNK_BYTES: usize = 65_536;
 
-/// What a file is written under until it is whole: a name beside its final one, so the
-/// rename never crosses a filesystem and a failed put leaves nothing in a folder of its own.
-const PARTIAL: &str = ".partial-";
+/// The folder, directly in the store's root, a file is written in until it is whole. Every stored file's key
+/// begins `movement-files/` or `exposed/`, so no tenant's folder and no stored file can be this folder or lie in it,
+/// whatever a user names a file; it is on the root's own file system, so the rename into place stays atomic.
+const WRITING: &str = ".writing";
 const NOT_STORED: &str = "is not a stored document of this project";
 
 /// A refusal is the store holding its limits or its tenant lines: a caller
@@ -239,16 +240,19 @@ struct Part {
 }
 
 impl Part {
-    fn create(beside: &Path, own_folder: bool) -> Result<Part, StoreError> {
-        Part::create_with(beside, own_folder, |path| std::fs::File::create(path))
+    /// `root` is the store's root and `destination` the path the file will be renamed to.
+    fn create(root: &Path, destination: &Path, own_folder: bool) -> Result<Part, StoreError> {
+        Part::create_with(root, destination, own_folder, |path| std::fs::File::create(path))
     }
 
     /// `make` creates the file at the path given; split out so a failing create can be tried.
-    fn create_with(beside: &Path, own_folder: bool, make: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<Part, StoreError> {
-        let folder = beside.parent().ok_or_else(|| StoreError::Failed(format!("{}: no folder", beside.display())))?;
-        std::fs::create_dir_all(folder).map_err(|e| StoreError::Failed(format!("{}: {e}", folder.display())))?;
+    fn create_with(root: &Path, destination: &Path, own_folder: bool, make: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<Part, StoreError> {
+        let folder = root.join(WRITING);
+        std::fs::create_dir_all(&folder).map_err(|e| StoreError::Failed(format!("{}: {e}", folder.display())))?;
+        let own = destination.parent().ok_or_else(|| StoreError::Failed(format!("{}: no folder", destination.display())))?;
+        std::fs::create_dir_all(own).map_err(|e| StoreError::Failed(format!("{}: {e}", own.display())))?;
         // Armed before the file is made, so a create that fails takes the folder away again.
-        let mut part = Part { path: folder.join(format!("{PARTIAL}{}", uuid::Uuid::new_v4())), file: None, own_folder: own_folder.then(|| folder.to_path_buf()) };
+        let mut part = Part { path: folder.join(uuid::Uuid::new_v4().to_string()), file: None, own_folder: own_folder.then(|| own.to_path_buf()) };
         part.file = Some(make(&part.path).map_err(|e| StoreError::Failed(format!("{}: {e}", part.path.display())))?);
         Ok(part)
     }
@@ -303,7 +307,7 @@ impl<'a> Writing<'a> {
         }
         let destination = match module {
             Some(_) => Destination::Module(Vec::new()),
-            None => Destination::Folder(Part::create(&store.root.join(&key), matches!(making.place, Place::Stored))?),
+            None => Destination::Folder(Part::create(&store.root, &store.root.join(&key), matches!(making.place, Place::Stored))?),
         };
         Ok(Writing { store, making, key, destination, written: 0 })
     }
@@ -586,46 +590,32 @@ impl Documents {
         shaped.then_some(key).ok_or_else(|| StoreError::Failed(format!("the row \"{key}\" names a place this store never writes, so nothing is deleted for it")))
     }
 
-    /// The names under the tenant's folder and the copies' folder that this store gives a file while it is
-    /// written (`.partial-<uuid>`), last changed before `before` (milliseconds since the Unix epoch). Nothing
-    /// else is listed, whatever it is called, and nothing that is not a plain file.
-    pub fn partial_writes(&self, tenant: &str, before: i64) -> Vec<PathBuf> {
-        let mut found = Vec::new();
-        let mut look = |folder: &Path| {
-            let Ok(entries) = std::fs::read_dir(folder) else { return };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(PARTIAL)) else { continue };
-                let old = entry.metadata().ok().filter(|m| m.is_file() && !m.file_type().is_symlink()).and_then(|m| m.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|at| (at.as_millis() as i64) < before);
-                if uuid::Uuid::parse_str(rest).is_ok() && old {
-                    found.push(entry.path());
-                }
-            }
-        };
-        look(&self.root.join(EXPOSED));
-        let mine = self.root.join(TEAM_FOLDER).join(tenant);
-        if let Ok(folders) = std::fs::read_dir(&mine) {
-            for folder in folders.flatten() {
-                if folder.file_type().is_ok_and(|t| t.is_dir()) {
-                    look(&folder.path());
-                }
-            }
+    /// The plain files in the folder partial writes are made in, last changed before `before` (milliseconds since
+    /// the Unix epoch). Only that folder is looked in; a link, a folder or anything elsewhere is never listed.
+    pub fn partial_writes(&self, before: i64) -> Vec<PathBuf> {
+        let folder = self.root.join(WRITING);
+        if !std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) {
+            return Vec::new();
         }
-        found
+        let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
+        entries
+            .flatten()
+            .filter(|entry| {
+                entry.file_type().is_ok_and(|t| t.is_file())
+                    && entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|at| (at.as_millis() as i64) < before)
+            })
+            .map(|entry| entry.path())
+            .collect()
     }
 
-    /// Removes one name `partial_writes` listed, checking again that it is a plain file named like a partial write.
+    /// Removes one file `partial_writes` listed, checking again that it is a plain file directly in that folder.
     pub fn remove_partial(&self, path: &Path) -> std::io::Result<()> {
-        let named_so = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(PARTIAL)).is_some_and(|rest| uuid::Uuid::parse_str(rest).is_ok());
+        let there = path.parent() == Some(self.root.join(WRITING).as_path());
         let plain = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
-        if !(named_so && plain && path.starts_with(&self.root)) {
+        if !(there && plain) {
             return Err(std::io::Error::other(format!("{} is not a partial write of this store", path.display())));
         }
-        std::fs::remove_file(path)?;
-        if let Some(folder) = path.parent().filter(|folder| !folder.ends_with(EXPOSED)) {
-            let _ = std::fs::remove_dir(folder);
-        }
-        Ok(())
+        std::fs::remove_file(path)
     }
 
     /// The id a file's row is under: the key in this store's folder, or the handle a files module named.
@@ -1434,9 +1424,9 @@ mod tests {
         assert_eq!(super::served(None).status, 404);
     }
 
-    /// The path of the one `.partial-` file under `dir`, found while a put holds it open.
+    /// The path of the one file in the writing folder under `dir`, found while a put holds it open.
     fn the_part_under(dir: &Path) -> PathBuf {
-        let parts: Vec<_> = files_under(dir).into_iter().filter(|path| path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(PARTIAL))).collect();
+        let parts: Vec<_> = files_under(dir).into_iter().filter(|path| path.parent().is_some_and(|p| p.ends_with(WRITING))).collect();
         assert_eq!(parts.len(), 1, "{parts:?}");
         parts[0].clone()
     }
@@ -1459,6 +1449,24 @@ mod tests {
     }
 
     #[test]
+    fn a_put_writes_in_the_writing_folder_of_the_root_and_leaves_it_empty() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let files = dir.join("files");
+        let seen: Rc<std::cell::RefCell<Option<PathBuf>>> = Default::default();
+        let (mut stream, _) = Generated::of(10);
+        stream.end = End::Then(Box::new({
+            let (files, seen) = (files.clone(), seen.clone());
+            move || *seen.borrow_mut() = Some(the_part_under(&files))
+        }));
+        put_of(&documents, "local", None, stream).unwrap();
+        let part = seen.borrow().clone().expect("the end of the stream ran");
+        assert_eq!(part.parent().unwrap(), files.join(WRITING));
+        assert!(files_under(&files.join(WRITING)).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_rename_that_fails_leaves_no_temporary_file_and_no_row() {
         let dir = temp_dir();
         let documents = with_table(&dir);
@@ -1467,7 +1475,10 @@ mod tests {
         stream.end = End::Then(Box::new({
             let files = files.clone();
             // A folder that is not empty where the file is to go: the rename onto it fails.
-            move || std::fs::create_dir_all(the_part_under(&files).parent().unwrap().join("big.bin/in_the_way")).unwrap()
+            move || {
+                let own = std::fs::read_dir(files.join("movement-files/local")).unwrap().next().unwrap().unwrap().path();
+                std::fs::create_dir_all(own.join("big.bin/in_the_way")).unwrap()
+            }
         }));
         let failed = put_of(&documents, "local", None, stream).unwrap_err();
         assert!(matches!(failed, StoreError::Failed(_)), "{failed}");
@@ -1521,7 +1532,8 @@ mod tests {
     fn a_file_that_cannot_be_created_leaves_no_folder_of_its_own() {
         let dir = temp_dir();
         let beside = dir.join("movement-files/local/0a0a/x.pdf");
-        let failed = Part::create_with(&beside, true, |_| Err(std::io::Error::other("no space"))).err().unwrap();
+        std::fs::create_dir_all(dir.join("movement-files/local")).unwrap();
+        let failed = Part::create_with(&dir, &beside, true, |_| Err(std::io::Error::other("no space"))).err().unwrap();
         assert!(matches!(failed, StoreError::Failed(ref m) if m.contains("no space")), "{failed}");
         assert!(!dir.join("movement-files/local/0a0a").exists());
         assert!(dir.join("movement-files/local").exists());
