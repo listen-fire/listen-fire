@@ -75,5 +75,6 @@ test('a plugin file named ../../escaped.txt is stored inside its own folder, and
   // Nothing was written anywhere else in the project, nor next to it.
   assert.deepEqual(filesUnder(dir).filter((file) => file.includes('escaped.txt') && !file.startsWith('.lf/files/movement-files/local/')), []);
   assert.deepEqual(readdirSync(join(dir, '.lf/files/movement-files')), ['local']);
-  assert.deepEqual(readdirSync(join(dir, '.lf/files')).sort(), ['exposed', 'movement-files']);
+  assert.deepEqual(readdirSync(join(dir, '.lf/files')).sort(), ['.writing', 'exposed', 'movement-files']);
+  assert.deepEqual(readdirSync(join(dir, '.lf/files/.writing')), [], 'nothing is left in the folder partial writes are made in');
 });
