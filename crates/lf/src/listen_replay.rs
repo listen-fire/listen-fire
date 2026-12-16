@@ -30,7 +30,6 @@ use std::collections::HashMap;
 use std::io::Write;
 
 use crate::arrivals::{ArrivalIn, arrival_receipt_key};
-use crate::check::LOCAL_TENANT;
 use crate::doors::{EventSink, LfDoors, SessionReader, fire_arrivals_work, queued_by, subscription_of};
 use crate::externals::Unanswered;
 use crate::inbound::{Captured, Page};
@@ -310,7 +309,7 @@ async fn fire_replay(session: &Session, doors: &LfDoors<'_, SessionReader<'_>>, 
     // Its arrivals were logged with the delivery it replays; its waits are
     // opened from now, under the arrivals' team and module.
     let at = iso(0);
-    let log = DeliveryArrivals { team_id: LOCAL_TENANT, adapter_type: adapter, arrivals: &[], at: &at, resend_window_ms: doors.resend_window_ms(adapter) };
+    let log = DeliveryArrivals { team_id: session.store.tenant(), adapter_type: adapter, arrivals: &[], at: &at, resend_window_ms: doors.resend_window_ms(adapter) };
     let logged = (!waits.is_empty()).then_some(&log);
     if logged.is_none() {
         let mark = session.store.arrival_mark().map_err(|e| e.to_string())?;

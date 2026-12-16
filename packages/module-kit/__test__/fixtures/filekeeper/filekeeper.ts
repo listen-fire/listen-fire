@@ -155,6 +155,10 @@ export const filekeeperModule = defineModule({
         case 'show':
           ctx.log.info(`filekeeper show=${argument}`);
           break;
+        // Names a file value as the one `foreign` answers, though this call stored nothing: how a test makes a module answer another tenant's file.
+        case 'plant':
+          lastPut = JSON.parse(argument);
+          break;
         case 'put': {
           const answer = await stored('made.txt', argument);
           ctx.log.info(`filekeeper put=${answer}`);

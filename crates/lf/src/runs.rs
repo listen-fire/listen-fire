@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use indexmap::IndexMap;
 
 use crate::catalog::{ConnectionSchemas, catalog_of};
-use crate::check::{LOCAL_TENANT, check_parsed, describe_external, missing_line};
+use crate::check::{check_parsed, describe_external, missing_line};
 use crate::documents::Documents;
 use crate::credential_calls::CallOrigin;
 use crate::externals::{External, ModuleCall, Reach, RunningExternal, needed_externals, rpc_reaching, scan_externals, start_externals};
@@ -325,7 +325,7 @@ impl AnswersHost for Session {
     async fn answer(&self, questions: &[PluginQuestion]) -> Result<PluginAnswers, Refused> {
         let (set, secrets) = (self.file_set(), self.secrets());
         // A session asks its host functions only while it judges an arrival.
-        HostFunctions { running: &set.running, credentials: secrets.credentials(), tenant: LOCAL_TENANT, origin: CallOrigin::Arrival }.answer(questions).await
+        HostFunctions { running: &set.running, credentials: secrets.credentials(), tenant: self.store.tenant(), origin: CallOrigin::Arrival }.answer(questions).await
     }
 }
 
@@ -448,7 +448,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     // range listen-fire speaks fails the open by name, before any work is claimed.
     let slots: Vec<crate::slot_client::SlotProcess> = crate::slot_client::slot_processes().into_iter().filter(|slot| role.starts_slot(&slot.kind)).collect();
     let slot_processes: Vec<ModuleProcess> = slots.iter().map(|slot| slot.process.clone()).collect();
-    let (started, kept, running) = tokio::join!(start_and_check(&slots), check_kept(role), start_externals(&project, &externals, credentials, LOCAL_TENANT));
+    let (started, kept, running) = tokio::join!(start_and_check(&slots), check_kept(role), start_externals(&project, &externals, credentials, store.tenant()));
     // A slot's module that does not answer is said first: an external's start that called through it failed for it.
     started?;
     kept?;
@@ -1039,7 +1039,7 @@ impl Session {
     }
 
     pub fn externals_in<'a>(&'a self, set: &'a FileSet, secrets: &'a Secrets) -> Externals<'a> {
-        Externals { project: &self.project, running: &set.running, credentials: secrets.credentials(), documents: &self.documents, tenant: LOCAL_TENANT }
+        Externals { project: &self.project, running: &set.running, credentials: secrets.credentials(), documents: &self.documents, tenant: self.store.tenant() }
     }
 
     fn due_by(&self) -> String {
@@ -1574,7 +1574,7 @@ impl Session {
                     params["cursor"] = crate::wire::json_of_js(cursor);
                 }
                 // A poll fetches arrivals; its answer is judged before any run exists.
-                let call = ModuleCall { credentials, credential, tenant: LOCAL_TENANT, method: "poll", params, settings: key.position_settings(), origin: CallOrigin::Arrival };
+                let call = ModuleCall { credentials, credential, tenant: self.store.tenant(), method: "poll", params, settings: key.position_settings(), origin: CallOrigin::Arrival };
                 let raw = rpc_reaching(running, call).await?;
                 (wire_results::check("poll", &key.adapter, &raw)?, credential, running.manifest_answer.clone())
             }
@@ -1628,7 +1628,7 @@ impl Session {
             let (arrivals, shared) = (&arrivals, &shared);
             let (logged, at) = (crate::arrivals::logged(&arrivals), iso(0));
             let resend_window_ms = crate::externals::resend_window_ms(&self.project, &key.adapter, &resend_manifest);
-            let log = crate::waits::DeliveryArrivals { team_id: LOCAL_TENANT, adapter_type: &key.adapter, arrivals: &logged, at: &at, resend_window_ms };
+            let log = crate::waits::DeliveryArrivals { team_id: self.store.tenant(), adapter_type: &key.adapter, arrivals: &logged, at: &at, resend_window_ms };
             let came_for = Delivered { credential: key.credential.as_deref(), ..Delivered::default() };
             let doors = crate::doors::LfDoors {
                 listens: shared.fires.iter().map(|i| set.listens[*i].clone()).collect(),
@@ -3129,7 +3129,7 @@ impl Session {
     async fn start_external(&self, external: &External, imported: &crate::secrets::Imported) -> Result<(Rc<RunningExternal>, Option<ConnectionSchemas>), String> {
         let secrets = self.secrets();
         let credentials = secrets.credentials();
-        let one = start_externals(&self.project, std::slice::from_ref(external), credentials, LOCAL_TENANT).await?.into_iter().next().ok_or("it did not answer its manifest")?;
+        let one = start_externals(&self.project, std::slice::from_ref(external), credentials, self.store.tenant()).await?.into_iter().next().ok_or("it did not answer its manifest")?;
         let schema = match one.is_plugin() {
             true => None,
             false => Some(describe_external(&one, &crate::check::Describing { credentials, state: self.state_of() }, imported, ConnectionSchemas::new()).await?),

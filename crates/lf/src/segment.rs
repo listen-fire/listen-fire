@@ -32,10 +32,6 @@ use crate::waits::{Noted, OpenWait};
 use crate::wire::{Hv, Wire, js_of_json, json_of_js};
 use module_wire::envelope::{CREDENTIAL_REFUSED_CODE, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE};
 
-/// The one tenant a local project's files are (`LOCAL_TENANT`); its run
-/// state's tenant is its store's (`RunHostStore::tenant`).
-pub const TEAM: &str = "local";
-
 /// The host methods this host serves, by path: the engine asks an optional
 /// one only of a host that lists it. A cost-cap pause record (`commitLimitPause`) is not served: a run
 /// that meets the cap is parked all the same, as a suspended run (`commitSuspension`).
@@ -1522,7 +1518,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                 return Ok(Err(failure("File.from(…, \"pdf\") draws no PDF in listen-fire: import the `@lf/pdf` plugin and call pdf.render(text) (``import { `@lf/pdf` as pdf } from plugins``)")));
             }
             let bytes = content.as_bytes();
-            match host.documents.put_bytes(crate::documents::PutBytes { tenant: TEAM, name, content_type, run: host.stores_for_run(), bytes }) {
+            match host.documents.put_bytes(crate::documents::PutBytes { tenant: host.store.tenant(), name, content_type, run: host.stores_for_run(), bytes }) {
                 Ok(descriptor) => {
                     let mut wire = host.wire.borrow_mut();
                     let file = wire.file(descriptor);
@@ -1754,7 +1750,7 @@ fn stored_plugin_files(host: &SegmentHost<'_>, files: Option<&Js>) -> Result<Vec
         let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| format!("`files.{field}`: its bytes are not base64 ({e})"))?;
         let name = file.get("name").and_then(Js::as_str).unwrap_or("plugin-file");
         let content_type = file.get("contentType").and_then(Js::as_str).unwrap_or("application/octet-stream");
-        made.push((field.clone(), host.documents.put_bytes(crate::documents::PutBytes { tenant: TEAM, name, content_type, run: host.stores_for_run(), bytes: &bytes })?));
+        made.push((field.clone(), host.documents.put_bytes(crate::documents::PutBytes { tenant: host.store.tenant(), name, content_type, run: host.stores_for_run(), bytes: &bytes })?));
     }
     Ok(made)
 }
@@ -1931,7 +1927,7 @@ async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -
         return Ok(unreadable("unsupported_type", Some(format!("listen-fire reads text files, PDFs and images, not {named}"))));
     }
     let bytes = match owner_of(file.get("source")) {
-        Some(Owner::Document { object_uri }) => match host.documents.open_stream(TEAM, &object_uri) {
+        Some(Owner::Document { object_uri }) => match host.documents.open_stream(host.store.tenant(), &object_uri) {
             Ok(chunks) => crate::documents::collect(chunks, &object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(String::from),
             Err(refused) => Err(refused.into()),
         },

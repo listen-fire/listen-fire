@@ -29,7 +29,6 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::check::LOCAL_TENANT;
 use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::externals::{RunningExternal, Unanswered};
 use crate::inbound::{
@@ -464,7 +463,7 @@ impl<R: Reader> InboundStore for LfDoors<'_, R> {
         let secret = own.or_else(|| install_of(&self.installs, &credential.external).and_then(|install| install.fields.get(&setup.secret_field)).cloned());
         Ok(Some(Subscription {
             id: id.to_string(),
-            team_id: LOCAL_TENANT.into(),
+            team_id: self.store.tenant().into(),
             provider_key: setup.provider_key(),
             secret: secret.unwrap_or_default(),
             checkpoint: self.store.inbound_checkpoint(id).map_err(|e| e.to_string())?,
@@ -640,7 +639,7 @@ impl<R: Reader> PushStore for LfDoors<'_, R> {
         }
         Ok(match matches.as_slice() {
             [] => PushAuth::Unauthorized,
-            [install] => PushAuth::Authenticated(PushCaller { team_id: LOCAL_TENANT.into(), adapter_type: adapter_type.to_string(), subscription_id: install.to_string() }),
+            [install] => PushAuth::Authenticated(PushCaller { team_id: self.store.tenant().into(), adapter_type: adapter_type.to_string(), subscription_id: install.to_string() }),
             _ => PushAuth::Ambiguous,
         })
     }
@@ -720,7 +719,7 @@ impl SessionReader<'_> {
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
         };
-        let sending = Sending { tenant: LOCAL_TENANT, method, cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label(method), origin: CallOrigin::Arrival };
+        let sending = Sending { tenant: self.session.store.tenant(), method, cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label(method), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(install), sending).await.map_err(Unanswered::of)?;
         module_wire::results::check(method, external, &raw).map_err(Unanswered::Refused)
     }
@@ -793,7 +792,7 @@ impl Reader for SessionReader<'_> {
             limits: &running.limits,
             inbound_url: running.inbound_url.as_deref(),
         };
-        let sending = Sending { tenant: LOCAL_TENANT, method: "checkInbound", cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label("checkInbound"), origin: CallOrigin::Arrival };
+        let sending = Sending { tenant: self.session.store.tenant(), method: "checkInbound", cache_scope_id: "<none>", params, settings: None, kit_label: crate::protocol::kit_call_label("checkInbound"), origin: CallOrigin::Arrival };
         let raw = send(&target, credentials, carried, signer_of(credentials, external, carried).or(Some(install)), sending).await.map_err(Unanswered::of)?;
         module_wire::results::check("checkInbound", external, &raw).map_err(Unanswered::Refused)
     }
@@ -1115,6 +1114,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::backend::StoreSpec;
+    use crate::check::LOCAL_TENANT;
     use crate::store::DeliveryQuery;
     use crate::waits::NewArrival;
 
