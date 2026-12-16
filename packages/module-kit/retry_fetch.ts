@@ -17,6 +17,9 @@
 // whose retries are spent says "not applied" only if no attempt could have
 // reached the vendor. A caller's own `mayRetry` replaces the standard entirely.
 //
+// A request the host cut or ended (`endedByHost`) is never sent again: a read
+// fails once with the host's text, a write may have been applied.
+//
 // An error carrying `POLICY_REFUSAL_CODE` is a refusal, not a network error,
 // and is thrown at once. So is an error named `AbortError`: an aborted request
 // ends the retries.
@@ -133,6 +136,21 @@ export const POLICY_REFUSAL_CODE = 'LF_POLICY_REFUSAL';
 /** Whether `error`, or a cause under it, is a host's refusal by policy. */
 export function isPolicyRefusal(error: unknown): boolean {
   return networkErrorCode(error) === POLICY_REFUSAL_CODE;
+}
+
+// The host owns these texts (crates/module-component) and sets no code on them: they reach the module as the detail of an
+// internal error, so they are matched as they are said.
+const HOST_CUT_TEXTS = [
+  'listen-fire refused this request:',
+  'listen-fire stopped this request:',
+  'this call moved ',
+  'was made by work that belongs to no call of',
+] as const;
+
+/** Whether the host itself ended or refused the request (the call is over, past its deadline or past its total, or the work belongs to no call). The same request sent again meets the same host. */
+export function endedByHost(error: unknown): boolean {
+  const message: unknown = typeof error === 'object' && error !== null ? Reflect.get(error, 'message') : undefined;
+  return typeof message === 'string' && HOST_CUT_TEXTS.some((text) => message.includes(text));
 }
 
 /** The module's declared facts, from its package.json's `lf.kit`; {} when it declares none. */
@@ -313,6 +331,10 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
       } catch (error) {
         if (typeof error === 'object' && error !== null && Reflect.get(error, 'name') === 'AbortError') throw error;
         if (isPolicyRefusal(error)) throw error;
+        if (endedByHost(error)) {
+          if (request.read) throw error;
+          throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: network error (${describeNetwork(error)}); the write may have been applied, so it was not sent again`, { cause: error });
+        }
         thrown = error;
         failure = { kind: 'network', error };
       }

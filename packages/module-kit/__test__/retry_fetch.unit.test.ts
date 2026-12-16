@@ -6,7 +6,7 @@
 
 import { POLICY_REFUSAL_CODE, RetriesExhaustedError, declaredRequests, isRead, neverConnected, retryingFetch, networkErrorCode } from '../retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from '../write_outcome';
-import { ComponentHeaders, ComponentResponse } from '../component/web';
+import { ComponentHeaders, ComponentResponse, FetchFailure } from '../component/web';
 
 const URL_ = 'https://api.example.com/x';
 
@@ -469,5 +469,37 @@ describe('a wait the vendor states in the answer, read by the module', () => {
     const c = clock();
     await retryingFetch(script([{ status: 503, body: '{"retryAfter":4}' }, { status: 500, body: '{"retryAfter":9}' }, { status: 200 }]).impl, { ...c, baseDelayMs: 100, askedWaitSeconds: statedInBody })(URL_);
     expect(c.waits).toEqual([4000, 200]);
+  });
+});
+
+describe('a request the host cut or ended', () => {
+  // The texts the host says (crates/module-component), which reach the module as an internal error's detail.
+  const hostSaid = [
+    'listen-fire refused this request: the call it was made for has ended',
+    'listen-fire stopped this request: the call it was made for passed its deadline',
+    'this call moved 1073741824 bytes of files, the most one call may',
+    'a request to api.example.com was made by work that belongs to no call of "m"',
+  ];
+
+  test.each(hostSaid)('a read cut by the host fails once with the host\'s text: %s', async (said) => {
+    const failure = new FetchFailure(`the request to api.example.com failed: internal-error (${said})`, 'internal-error');
+    const { impl, sent } = script([{ error: failure }, { status: 200 }]);
+    await expect(retryingFetch(impl, clock())(URL_)).rejects.toBe(failure);
+    expect(sent).toHaveLength(1);
+  });
+
+  test.each(hostSaid)('a write cut by the host may have been applied and is not sent again, even with a repeat header: %s', async (said) => {
+    const failure = new FetchFailure(`the request to api.example.com failed: internal-error (${said})`, 'internal-error');
+    const { impl, sent } = script([{ error: failure }, { status: 200 }]);
+    const error = await retryingFetch(impl, { ...clock(), declared: { repeatHeader: 'idempotency-key' } })(URL_, { method: 'POST', headers: { 'idempotency-key': 'k' } }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(sent).toHaveLength(1);
+  });
+
+  test('a lost answer that is not the host\'s own text is still sent again for a read', async () => {
+    const lost = new FetchFailure('the request to api.example.com failed: connection-terminated', 'connection-terminated');
+    const { impl, sent } = script([{ error: lost }, { status: 200 }]);
+    expect((await retryingFetch(impl, clock())(URL_)).status).toBe(200);
+    expect(sent).toHaveLength(2);
   });
 });
