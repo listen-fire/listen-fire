@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::compare::{NoRun, RunResult};
 use super::facts::RequestPattern;
-use super::programs::{ReadPlan, RecordRead};
+use super::programs::{NestedRead, ReadPlan, RecordRead};
 use super::proxy::Exchange;
 use crate::json::Js;
 
@@ -16,8 +16,15 @@ pub struct ProgramRun {
     pub exchanges: Vec<Exchange>,
 }
 
+/// The second read program, run only because the first left links landing nothing, and what it read.
+pub struct NestedRun {
+    pub read: NestedRead,
+    pub run: ProgramRun,
+}
+
 pub struct CleanRun {
     pub reads: ProgramRun,
+    pub nested: Option<NestedRun>,
     pub writes: Vec<ProgramRun>,
     /// Where the author keeps write programs, as a failure names it.
     pub writes_folder: String,
@@ -52,12 +59,19 @@ impl Coverage {
                     } else {
                         failures.push(format!("collection {} read nothing: seed the fake with some", collection.name));
                     }
-                    links.walk(&collection.record, read.and_then(|read| read.get("first")).and_then(Js::as_array).unwrap_or_default());
+                    links.walk(&collection.record, first_of(run, &collection.name));
                 }
             }
             // Advice to seed the fake would send the author the wrong way: the run says what went wrong.
             Ok(run) => failures.push(read_program_failed(run.error.as_deref().unwrap_or("no error was given"))),
             Err(no_run) => failures.push(read_program_failed(no_run.why())),
+        }
+        if let Some(nested) = &clean.nested {
+            match &nested.run.result {
+                Ok(run) if run.status == "completed" => nested.read.collections.iter().for_each(|collection| links.walk(&collection.record, first_of(run, &collection.name))),
+                Ok(run) => failures.push(second_read_failed(run.error.as_deref().unwrap_or("no error was given"))),
+                Err(no_run) => failures.push(second_read_failed(no_run.why())),
+            }
         }
         for (type_name, link) in &links.followed {
             if !links.landed.contains(&(type_name.clone(), link.clone())) {
@@ -129,6 +143,25 @@ fn read_program_failed(why: &str) -> String {
     format!("the read program failed, so nothing it would have read is counted: {why}")
 }
 
+fn second_read_failed(why: &str) -> String {
+    format!("the second read program failed, so the links it would have read are not counted: {why}")
+}
+
+fn first_of<'a>(run: &'a RunResult, collection: &str) -> &'a [Js] {
+    run.returned.get(collection).and_then(|read| read.get("first")).and_then(Js::as_array).unwrap_or_default()
+}
+
+/// The links the first read followed and found no value for, as (record type, link name): what the second read is for.
+pub fn unlanded(plan: &ReadPlan, reads: &ProgramRun) -> BTreeSet<(String, String)> {
+    let mut links = Links::default();
+    if let Ok(run) = &reads.result {
+        if run.status == "completed" {
+            plan.collections.iter().for_each(|collection| links.walk(&collection.record, first_of(run, &collection.name)));
+        }
+    }
+    links.followed.difference(&links.landed).cloned().collect()
+}
+
 /// Each link as (record type, link name).
 #[derive(Default)]
 struct Links {
@@ -168,7 +201,7 @@ mod tests {
     use crate::kit::compare::tests::run_returning;
     use crate::kit::compare::NoRun;
     use crate::kit::passes::tests::{exchange, passed};
-    use crate::kit::programs::read_plan_of_module;
+    use crate::kit::programs::{read_plan_of_module, CollectionRead, LinkRead, NestedRead};
 
     const THINGS: &str = r#"{"schema":{"source":"module"},
         "collections":[{"name":"Things","target":"Thing","readable":true},{"name":"People","target":"Person","readable":true}],
@@ -198,7 +231,7 @@ mod tests {
     }
 
     fn clean(returned: &str, reads: Vec<Exchange>, writes: Vec<ProgramRun>) -> CleanRun {
-        CleanRun { reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![] }
+        CleanRun { nested: None, reads: program("kit_reads", run_returning(returned), reads), writes, writes_folder: "kit-writes".into(), only_reads: vec![] }
     }
 
     fn failures(clean: &CleanRun) -> Vec<String> {
@@ -215,6 +248,39 @@ mod tests {
         assert_eq!((coverage.links.done, coverage.links.of), (1, 2));
         assert_eq!((coverage.writes.done, coverage.writes.of), (1, 1));
         assert!(coverage.second_page);
+    }
+
+    const OWNER_EMPTY: &str = r#"{"Things":{"records":1,"first":[{"Name":"Drill","Owner":[]}]},"People":{"records":1,"first":[{"Name":"Ada"}]}}"#;
+
+    fn second_read(returned: &str) -> NestedRun {
+        let record = RecordRead { type_name: "Thing".into(), fields: vec![], links: vec![LinkRead { name: "Owner".into(), target: "Person".into(), expanded: None }] };
+        NestedRun { read: NestedRead { collections: vec![CollectionRead { name: "Things".into(), record }], reads: vec![("Thing".into(), "Owner".into())] }, run: program("kit_reads_nested", run_returning(returned), vec![]) }
+    }
+
+    #[test]
+    fn the_links_the_first_read_found_no_value_for_are_named() {
+        let first = program("kit_reads", run_returning(OWNER_EMPTY), vec![]);
+        assert_eq!(unlanded(&plan(), &first).into_iter().collect::<Vec<_>>(), vec![("Thing".to_string(), "Owner".to_string())]);
+        assert!(unlanded(&plan(), &program("kit_reads", run_returning(ALL_READ), vec![])).is_empty());
+    }
+
+    #[test]
+    fn a_link_the_second_read_found_a_value_for_has_landed() {
+        let mut run = clean(OWNER_EMPTY, paging(), vec![created_thing()]);
+        run.nested = Some(second_read(r#"{"Things":{"records":1,"first":[{"Owner":[true]}]}}"#));
+        let coverage = Coverage::of(&plan(), &run);
+        assert_eq!(coverage.failures, vec![UNREACHED_TAG.to_string()]);
+        assert_eq!(coverage.links.done, 1);
+    }
+
+    #[test]
+    fn a_link_neither_read_found_a_value_for_still_fails_and_a_failed_second_read_says_so() {
+        let mut run = clean(OWNER_EMPTY, paging(), vec![created_thing()]);
+        run.nested = Some(second_read(r#"{"Things":{"records":1,"first":[{"Owner":[]}]}}"#));
+        assert!(Coverage::of(&plan(), &run).failures.contains(&"link Owner of Thing landed nothing: seed the fake so it does".to_string()));
+        let stopped = RunResult { status: "failed".into(), error: Some("Remote adapter call ceiling reached".into()), ..run_returning("null") };
+        run.nested.as_mut().unwrap().run.result = Ok(stopped);
+        assert!(Coverage::of(&plan(), &run).failures.contains(&"the second read program failed, so the links it would have read are not counted: Remote adapter call ceiling reached".to_string()));
     }
 
     #[test]
@@ -239,9 +305,9 @@ mod tests {
     #[test]
     fn a_read_program_that_failed_is_reported_as_that_and_not_as_collections_that_read_nothing() {
         let stopped = RunResult { status: "failed".into(), error: Some("Remote adapter call ceiling reached".into()), ..run_returning("null") };
-        let failures = Coverage::of(&plan(), &CleanRun { reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] }).failures;
+        let failures = Coverage::of(&plan(), &CleanRun { nested: None, reads: program("kit_reads", stopped, paging()), writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] }).failures;
         assert_eq!(failures, vec!["the read program failed, so nothing it would have read is counted: Remote adapter call ceiling reached".to_string(), UNREACHED_TAG.to_string()]);
-        let unread = CleanRun { reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] };
+        let unread = CleanRun { nested: None, reads: ProgramRun { program: "kit_reads".into(), result: Err(NoRun::Unreadable("listen-fire run kit_reads printed no JSON".into())), exchanges: vec![] }, writes: vec![created_thing()], writes_folder: "kit-writes".into(), only_reads: vec![] };
         assert_eq!(Coverage::of(&plan(), &unread).failures[0], "the read program failed, so nothing it would have read is counted: listen-fire run kit_reads printed no JSON");
     }
 

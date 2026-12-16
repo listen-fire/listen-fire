@@ -20,7 +20,7 @@ pub mod tool;
 use std::time::Duration;
 
 use compare::NoRun;
-use coverage::{CleanRun, Coverage, ProgramRun};
+use coverage::{CleanRun, Coverage, NestedRun, ProgramRun};
 use fake::start_fake;
 use facts::Facts;
 use programs::{ConnectLine, ReadPlan};
@@ -97,7 +97,7 @@ impl Bench<'_> {
                 });
             }
         }
-        let side = if program == programs::READ_FUNCTION { proxy::Side::Reads } else { proxy::Side::Writes };
+        let side = if programs::is_read_program(program) { proxy::Side::Reads } else { proxy::Side::Writes };
         self.proxy.trouble_program(trouble, side);
         let result = tool::run_program(self.tool, program).await;
         let exchanges = self.proxy.take();
@@ -327,14 +327,36 @@ async fn tested(module: &str, facts: Facts, options: &KitOptions) -> Result<i32,
     }
     let mut runs = runs.into_iter();
     let reads = runs.next().ok_or("the read program did not run")?;
-    let clean = CleanRun { reads, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
+    let nested = second_read(&bench, &facts, &plan, &reads).await?;
+    let clean = CleanRun { reads, nested, writes: runs.collect(), writes_folder: facts.writes.display().to_string(), only_reads: facts.only_reads.clone() };
     let every_program: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(&clean.writes).collect();
-    let mut passes = vec![clean_pass(&facts, &every_program, &plan.refusals)];
+    let with_second_read: Vec<&ProgramRun> = std::iter::once(&clean.reads).chain(clean.nested.iter().map(|nested| &nested.run)).chain(&clean.writes).collect();
+    let mut clean_judged = clean_pass(&facts, &with_second_read, &plan.refusals);
+    if let Some(nested) = &clean.nested {
+        for program in clean_judged.programs.iter_mut().filter(|program| program.program == programs::NESTED_READ_FUNCTION) {
+            program.note = Some(nested.read.describe());
+        }
+    }
+    let mut passes = vec![clean_judged];
     passes.extend(trouble_passes(&bench, &every_program, &plan.refusals).await?);
 
     let vendor = Vendor { bench: &bench, fake_path: &fake_path, sign_in: &exempt, recorded: recorded.as_ref() };
-    let (rests_on, messages) = vouched(&vendor, &every_program).await;
+    let (rests_on, messages) = vouched(&vendor, &with_second_read).await;
     reported(Report { module: module.to_string(), written_to: report_path(&facts), rests_on, coverage: Covered::Adapter(Coverage::of(&plan, &clean)), messages, passes }, options)
+}
+
+/// The second read program, written and run only when the first left a link landing nothing: the links only records one level down have.
+async fn second_read(bench: &Bench<'_>, facts: &Facts, plan: &ReadPlan, reads: &ProgramRun) -> Result<Option<NestedRun>, Stop> {
+    let Some(read) = programs::nested_read(plan, &coverage::unlanded(plan, reads)) else { return Ok(None) };
+    let source = programs::nested_read_program(&read, &ConnectLine { module: &facts.module, with: facts.connect_with.as_deref() });
+    let path = bench.tool.dir().join("movements").join(format!("{}.mvt", programs::NESTED_READ_FUNCTION));
+    std::fs::write(&path, source).map_err(|e| Stop::Kit(format!("cannot write {}: {e}", path.display())))?;
+    let checked = bench.tool.run(&["check"], &[], Duration::from_secs(120)).await?;
+    if checked.code != 0 {
+        return Err(Stop::Kit(format!("the second read program does not check:\n{}", bench.tool.detail(&format!("{}{}", checked.out, checked.err)))));
+    }
+    let run = bench.run(programs::NESTED_READ_FUNCTION, None).await?;
+    Ok(Some(NestedRun { read, run }))
 }
 
 /// The clean pass: each program's clean run, judged alone.

@@ -6,8 +6,7 @@
 //! but reads fields and follows links only of the first few records of each
 //! list: a field read off a record can be a call to the module, and reading
 //! every field and link of every record would pass the engine's limit on
-//! module calls in a run. A link to a type read in full elsewhere is followed
-//! once more, so the links of a record only a link reaches are read too. It returns, for each collection, how many records it
+//! module calls in a run. It returns, for each collection, how many records it
 //! read and those first few records, with their fields and links. That stays
 //! small, so the run's 64 KiB cut on a returned value never reaches it. A run
 //! that read a different number of records, or other values in the first few,
@@ -21,12 +20,15 @@ use crate::json::Js;
 use super::tool::CREDENTIAL;
 
 pub const READ_FUNCTION: &str = "kit_reads";
+pub const NESTED_READ_FUNCTION: &str = "kit_reads_nested";
+
+/// Both programs the kit writes to read: the first, and the second one that is run only for links the first left landing nothing.
+pub fn is_read_program(function: &str) -> bool {
+    function == READ_FUNCTION || function == NESTED_READ_FUNCTION
+}
 
 /// How many links the read program follows away from a collection's record.
 const MOST_HOPS: usize = 3;
-
-/// How many links the read program follows from a record it reaches through a link to a type it reads in full elsewhere: the links of such a record are read once, so a link only nested records have (a root entry has no parent) is still read.
-const REREAD_LINKS_DEEP: usize = 1;
 
 /// How many records of each list the read program follows links from.
 pub const LINKS_FOLLOWED_FROM: usize = 3;
@@ -48,15 +50,18 @@ pub struct CollectionRead {
     pub record: RecordRead,
 }
 
+#[derive(Clone)]
 pub struct RecordRead {
     pub type_name: String,
     pub fields: Vec<String>,
     pub links: Vec<LinkRead>,
 }
 
+#[derive(Clone)]
 pub struct LinkRead {
     pub name: String,
-    /// Where the target type is read in full elsewhere in the plan, only its fields and its links, once (`REREAD_LINKS_DEEP`).
+    pub target: String,
+    /// `None` where the target type is read in full elsewhere in the plan.
     pub expanded: Option<RecordRead>,
 }
 
@@ -293,14 +298,7 @@ fn record_read(shapes: &Shapes, reached: &HashMap<&str, (Expander, usize)>, type
             .iter()
             .map(|(link, target)| {
                 let expands_here = reached.get(target.as_str()).is_some_and(|(by, _)| matches!(by, Expander::Link { from, link: via } if from == type_name && via == link));
-                let expanded = if expands_here {
-                    Some(record_read(shapes, reached, target, hops + 1))
-                } else if reached.contains_key(target.as_str()) {
-                    Some(reread(shapes, target, REREAD_LINKS_DEEP))
-                } else {
-                    None
-                };
-                LinkRead { name: link.clone(), expanded }
+                LinkRead { name: link.clone(), target: target.clone(), expanded: expands_here.then(|| record_read(shapes, reached, target, hops + 1)) }
             })
             .collect()
     };
@@ -309,12 +307,83 @@ fn record_read(shapes: &Shapes, reached: &HashMap<&str, (Expander, usize)>, type
     RecordRead { type_name: type_name.to_string(), fields, links }
 }
 
-/// A type already read in full elsewhere, read again where a link reaches it: its fields, and its links `depth` deep, each landing on records read only as present.
-fn reread(shapes: &Shapes, type_name: &str, depth: usize) -> RecordRead {
-    let Some(shape) = shapes.types.get(type_name) else { return RecordRead { type_name: type_name.to_string(), fields: vec![], links: vec![] } };
-    let links: Vec<LinkRead> = shape.edges.iter().map(|(link, target)| LinkRead { name: link.clone(), expanded: (depth > 1).then(|| reread(shapes, target, depth - 1)) }).collect();
-    let fields = shape.fields.iter().filter(|field| !links.iter().any(|l| &l.name == *field)).cloned().collect();
-    RecordRead { type_name: type_name.to_string(), fields, links }
+/// The second, small read program: for each link of a record type that landed nothing in the first run, that link alone, on the few records of that type a link from another walked type reaches (a link only nested records have: a root entry has no parent).
+pub struct NestedRead {
+    pub collections: Vec<CollectionRead>,
+    /// The links it reads, as (record type, link).
+    pub reads: Vec<(String, String)>,
+}
+
+impl NestedRead {
+    pub fn describe(&self) -> String {
+        let links: Vec<String> = self.reads.iter().map(|(type_name, link)| format!("{link} of {type_name}")).collect();
+        format!("second read, for links that only nested records have: {}", links.join(", "))
+    }
+}
+
+/// A link of `from` the second read goes through to reach records of `target`, and the links of `target` it reads there.
+struct Via {
+    from: String,
+    link: String,
+    target: String,
+    wanted: Vec<LinkRead>,
+}
+
+/// `unlanded` is every (record type, link) the first run followed and found no value for. A type no other walked link reaches gets no second read for its links.
+pub fn nested_read(plan: &ReadPlan, unlanded: &std::collections::BTreeSet<(String, String)>) -> Option<NestedRead> {
+    fn nodes<'a>(record: &'a RecordRead, out: &mut Vec<&'a RecordRead>) {
+        out.push(record);
+        for expanded in record.links.iter().filter_map(|link| link.expanded.as_ref()) {
+            nodes(expanded, out);
+        }
+    }
+    let mut walked = Vec::new();
+    for collection in &plan.collections {
+        nodes(&collection.record, &mut walked);
+    }
+    let mut vias = Vec::new();
+    let types: std::collections::BTreeSet<&String> = unlanded.iter().map(|(type_name, _)| type_name).collect();
+    for target in types {
+        let wanted: Vec<LinkRead> = unlanded
+            .iter()
+            .filter(|(type_name, _)| type_name == target)
+            .filter_map(|(_, link)| walked.iter().filter(|node| &node.type_name == target).flat_map(|node| &node.links).find(|l| &l.name == link))
+            .map(|link| LinkRead { expanded: None, ..link.clone() })
+            .collect();
+        let reached_through = walked.iter().find_map(|node| node.links.iter().find(|link| &link.target == target && !unlanded.contains(&(node.type_name.clone(), link.name.clone()))).map(|link| (node.type_name.clone(), link.name.clone())));
+        if let (Some((from, link)), false) = (reached_through, wanted.is_empty()) {
+            vias.push(Via { from, link, target: target.clone(), wanted });
+        }
+    }
+    let collections: Vec<CollectionRead> = plan.collections.iter().filter_map(|c| narrowed(&c.record, &vias).map(|record| CollectionRead { name: c.name.clone(), record })).collect();
+    let reads: Vec<(String, String)> = vias.iter().flat_map(|via| via.wanted.iter().map(|link| (via.target.clone(), link.name.clone()))).collect();
+    (!collections.is_empty()).then_some(NestedRead { collections, reads })
+}
+
+/// `record` cut down to the links that lead to a `Via`, with no fields; where a link is a via, the records it lands on read only the wanted links.
+fn narrowed(record: &RecordRead, vias: &[Via]) -> Option<RecordRead> {
+    let links: Vec<LinkRead> = record
+        .links
+        .iter()
+        .filter_map(|link| {
+            let via = vias.iter().find(|via| via.from == record.type_name && via.link == link.name);
+            let deeper = link.expanded.as_ref().and_then(|expanded| narrowed(expanded, vias));
+            let expanded = match via {
+                Some(via) => {
+                    let mut landed = deeper.unwrap_or_else(|| RecordRead { type_name: via.target.clone(), fields: vec![], links: vec![] });
+                    for wanted in &via.wanted {
+                        if !landed.links.iter().any(|l| l.name == wanted.name) {
+                            landed.links.push(wanted.clone());
+                        }
+                    }
+                    landed
+                }
+                None => deeper?,
+            };
+            Some(LinkRead { expanded: Some(expanded), ..link.clone() })
+        })
+        .collect();
+    (!links.is_empty()).then(|| RecordRead { type_name: record.type_name.clone(), fields: vec![], links })
 }
 
 /// A name as a program writes it: backticked unless it is a plain word the language leaves free.
@@ -325,17 +394,25 @@ fn name(text: &str) -> String {
     if plain { text.to_string() } else { format!("`{text}`") }
 }
 
+pub fn nested_read_program(nested: &NestedRead, connect: &ConnectLine<'_>) -> String {
+    program_of(&nested.collections, NESTED_READ_FUNCTION, connect)
+}
+
 pub fn read_program(plan: &ReadPlan, connect: &ConnectLine<'_>) -> String {
+    program_of(&plan.collections, READ_FUNCTION, connect)
+}
+
+fn program_of(collections: &[CollectionRead], function: &str, connect: &ConnectLine<'_>) -> String {
     let with = connect.with.map(|with| format!(" {with}")).unwrap_or_default();
-    let mut writer = Writer { out: format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {READ_FUNCTION}(run: <manual-[:Invocations]->>) {{\n", connect.module), named: 0, depth: 1 };
+    let mut writer = Writer { out: format!("c = connect `{}` using {CREDENTIAL}{with}\n\nfunction {function}(run: <manual-[:Invocations]->>) {{\n", connect.module), named: 0, depth: 1 };
     let mut returned = Vec::new();
-    for collection in &plan.collections {
+    for collection in collections {
         let records = writer.walked_to_records("c", &collection.name);
         let first = writer.followed(&records, Some(&collection.record));
         returned.push(format!("{}: {{ records: count({records}), first: {first} }}", name(&collection.name)));
     }
     let mut out = writer.out;
-    out.push_str(&format!("  return {{ {} }}\n}}\n\nlisten to manual-[:Invocations]-> fire {READ_FUNCTION}\n", returned.join(", ")));
+    out.push_str(&format!("  return {{ {} }}\n}}\n\nlisten to manual-[:Invocations]-> fire {function}\n", returned.join(", ")));
     out
 }
 
@@ -406,7 +483,7 @@ pub fn write_programs(folder: &Path) -> Result<Vec<WriteProgram>, String> {
     for entry in entries {
         let path = entry.map_err(|e| format!("cannot read {}: {e}", folder.display()))?.path();
         let Some(function) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".mvt")) else { continue };
-        if function == READ_FUNCTION {
+        if is_read_program(function) {
             return Err(format!("{} is named as the kit's own read program; rename it", path.display()));
         }
         let source = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -447,9 +524,7 @@ mod tests {
         assert_eq!(organization.expanded.as_ref().map(|r| r.fields.clone()), Some(vec!["Name".to_string()]));
         let person = person.expanded.as_ref().expect("Person read under Deal");
         assert_eq!(person.links[0].name, "Organization");
-        let organization_again = person.links[0].expanded.as_ref().expect("a record reached through a link has its own links read once");
-        assert_eq!(organization_again.fields, vec!["Name".to_string()]);
-        assert!(organization_again.links.is_empty());
+        assert!(person.links[0].expanded.is_none(), "Organization is read in full under Deal, not again under Person");
         assert_eq!(plan.writable, vec!["Deal".to_string()]);
         let unfollowed: Vec<String> = plan.unfollowed.iter().map(|u| format!("{} {}: {}", u.type_name, u.link, u.why)).collect();
         assert_eq!(unfollowed, vec!["Note Deal: no collection reaches Note".to_string()]);
@@ -465,15 +540,51 @@ mod tests {
             {"name":"Parent","target":"Folder","readable":true}]}],
         "writes":[]}"#;
 
+    fn unlanded(links: &[(&str, &str)]) -> std::collections::BTreeSet<(String, String)> {
+        links.iter().map(|(type_name, link)| (type_name.to_string(), link.to_string())).collect()
+    }
+
     #[test]
-    fn the_links_of_a_record_reached_through_a_link_are_read_once_and_no_deeper() {
+    fn the_first_read_does_not_reread_a_type_it_reads_elsewhere() {
         let plan = read_plan_of_module(&show(FOLDERS)).unwrap();
         let folder = &plan.collections[1].record;
         let files = folder.links.iter().find(|l| l.name == "Files").unwrap();
-        let nested_file = files.expanded.as_ref().expect("the File a Folder holds is read for its own links");
-        let [parent] = &nested_file.links[..] else { panic!("File has one link") };
-        assert_eq!(parent.name, "Parent");
-        assert!(parent.expanded.is_none(), "one level only: the Folder a nested File names is not read again");
+        assert!(files.expanded.is_none(), "File is read in full under its own collection");
+    }
+
+    #[test]
+    fn the_second_read_reaches_records_one_level_down_and_reads_only_the_link_that_landed_nothing() {
+        let plan = read_plan_of_module(&show(FOLDERS)).unwrap();
+        let nested = nested_read(&plan, &unlanded(&[("File", "Parent")])).expect("Folder has a link to File");
+        assert_eq!(nested.reads, vec![("File".to_string(), "Parent".to_string())]);
+        assert_eq!(nested.describe(), "second read, for links that only nested records have: Parent of File");
+        let [folders] = &nested.collections[..] else { panic!("only the collection that reaches File is read") };
+        assert_eq!(folders.name, "Folders");
+        assert!(folders.record.fields.is_empty());
+        let [files] = &folders.record.links[..] else { panic!("only the link to File is followed") };
+        assert_eq!(files.name, "Files");
+        let file = files.expanded.as_ref().unwrap();
+        assert!(file.fields.is_empty());
+        let [parent] = &file.links[..] else { panic!("only Parent of File is read") };
+        assert_eq!((parent.name.as_str(), parent.expanded.is_none()), ("Parent", true));
+        let program = nested_read_program(&nested, &ConnectLine { module: "@lf/files", with: None });
+        assert!(program.contains(&format!("function {NESTED_READ_FUNCTION}(")), "{program}");
+        assert!(program.contains("c-[r2:Folders]->") && program.contains(":Files]->"), "{program}");
+        assert!(program.contains(":Parent]->") && !program.contains("Name"), "{program}");
+        assert!(program.contains("count(k") && program.contains("< 3"), "at most 3 records are followed: {program}");
+        assert!(program.contains(&format!("fire {NESTED_READ_FUNCTION}")), "{program}");
+    }
+
+    #[test]
+    fn a_graph_where_every_link_landed_has_no_second_read() {
+        let plan = read_plan_of_module(&show(FOLDERS)).unwrap();
+        assert!(nested_read(&plan, &unlanded(&[])).is_none());
+    }
+
+    #[test]
+    fn a_type_no_walked_type_links_to_has_no_second_read() {
+        let plan = read_plan_of_module(&show(DEALS)).unwrap();
+        assert!(nested_read(&plan, &unlanded(&[("Deal", "Person")])).is_none(), "only Note links to Deal, and no collection reaches Note");
     }
 
     #[test]
@@ -506,7 +617,7 @@ mod tests {
       }
       k17 = reduce(Number.sort(l15, (r19) => 0), (k20, r19) => count(k20) < 3 ? [...k20, r19] : k20, [])
       v18 = map(k17, (r21) => {
-        return { Name: r21.Name }
+        return true
       })
       return { `Full Name`: r14.`Full Name`, Organization: v18 }
     })
