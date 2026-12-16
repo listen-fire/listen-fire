@@ -17,5 +17,13 @@ An upload sends the file as one multipart part whose length is known before the 
 - `AttioHost` takes `files` that can only `read` and no longer takes `fetch` or `node`.
 - `defineAttioModule` takes no argument, and `attioClientFrom` takes a module context that lends file streams and no second argument.
 - `NO_FILE_BYTES_IN_A_COMPONENT`, `AttioNodeFileBytes`, `AttioPrepareUpload`, `AttioUploadSource` and `nodeFileBytes` are gone, with `file_bytes.ts` and `node_stream.ts`.
+- `AttioClientOptions.fetch` is now the module kit's streaming fetch type, which takes a body as a function that opens a stream, where it took the platform's `fetch`.
 - A file a program made from a web address has no length, so it can no longer be attached to a record: it is refused before the record is written, as not applied. Pass a file that came from a module or was stored.
 - A module served by Node cannot read or create a file from a file argument in this release. The first use fails with `files are served to a module built as a component in this release`.
+
+### New
+
+- `AttioAdapter.download` and `AttioAPIClient.downloadFile`, which answer a file as a stream.
+- `AttioUploadFile`, the type of the file `AttioAPIClient.uploadFile` takes.
+- `handedFileStream`, which opens a file a write carries as a stream, again for each attempt.
+- `ATTIO_FILE_LIMIT_BYTES` and `attioFileTooLarge`, Attio's 50 MB limit for one file to attach, and the refusal for a file over it.
