@@ -13,6 +13,7 @@ Bytes ride the envelope as base64: no streaming. A file through a files module i
 | `files.put` | `{ tenant, name, contentType, bytes }` | the stored file's descriptor |
 | `files.owns` | `{ objectUri, tenant }` | boolean: the tenant stored it |
 | `files.open` | `{ objectUri }` | `{ bytes }` |
+| `files.delete` | `{ objectUri, tenant }` | nothing: the file is gone |
 
 ```ts
 type StoredFile = {
@@ -28,6 +29,7 @@ type StoredFile = {
 - **A host reads only what a tenant owns**: it asks `files.owns` before `files.open`.
 - **A file's own limit** is 104857600 bytes (100 MB) wherever it is kept; the 16 MiB above is the smaller limit that applies through a module.
 - **A refusal**: `files.open` of a document never stored is refused (any code).
+- **`files.delete` is optional**, offered by listing it in the manifest's `methods`. `listen-fire files collect` deletes a file a module holds only through it, passing the objectUri the module named at `files.put` and the tenant of the file's row. A delete of an object that is not there answers with the code `not_found` (or succeeds): either counts as done. Any other failure leaves the file's row, and the collector goes on to the next file. A module that does not list `files.delete` has nothing deleted from it, and no row for a file it holds is deleted.
 - Shapes: `packages/engine-contracts/slots/files.ts`.
 
 ## Conformance
@@ -37,4 +39,5 @@ type StoredFile = {
 ## Changes
 
 - **2026-10-19** (within adapter protocol 2): the files slot's methods, and modules filling it over the transport.
+- **2026-12-16** (within adapter protocol 2): `files.delete`, optional, for the collector of stored files.
 - **2026-12-16** (within adapter protocol 2): a file through a files module is at most 16777216 bytes, refused by the host before the module is called.

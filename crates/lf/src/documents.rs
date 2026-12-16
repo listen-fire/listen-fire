@@ -21,6 +21,12 @@ use crate::json::{Js, Obj};
 use crate::obj;
 use crate::stored_files::{FileKind, FindFrom, PENDING_PREFIX, Recorded, StoredFile, StoredFiles, VendorHandle};
 
+/// One line for the operator's stderr. A store failure's text can carry what a module chose (a file
+/// name, an object URI), so it is printed escaped: a newline in it stays inside the line.
+pub(crate) fn operator_line(text: &str) -> String {
+    format!("listen-fire: {}", text.escape_debug())
+}
+
 const HANDLE_PREFIX: &str = "lf-files:";
 const EXPOSED: &str = "exposed";
 
@@ -400,12 +406,12 @@ impl Documents {
     }
 
     #[cfg(test)]
-    fn with_tenant_limit(self, tenant_limit: u64) -> Documents {
+    pub(crate) fn with_tenant_limit(self, tenant_limit: u64) -> Documents {
         Documents { tenant_limit, ..self }
     }
 
     #[cfg(test)]
-    fn write(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn write(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
         let path = self.root.join(key);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -525,6 +531,101 @@ impl Documents {
             let _ = std::fs::remove_dir(folder);
         }
         self.forget(tenant, key)
+    }
+
+    /// Whether the files module offers `method`, read from its manifest; none when the store is the folder.
+    pub fn module_offers(&self, method: &str) -> Option<Result<bool, String>> {
+        let module = self.module.as_ref()?;
+        Some(match module.call("manifest", obj! {}) {
+            Ok(manifest) => Ok(matches!(manifest.get("methods"), Some(Js::Arr(listed)) if listed.iter().any(|m| m.as_str() == Some(method)))),
+            Err(e) => Err(module.text("manifest", e)),
+        })
+    }
+
+    /// The name of the files module, when there is one.
+    pub fn module_label(&self) -> Option<&str> {
+        self.module.as_ref().map(|module| module.module_name())
+    }
+
+    /// Takes a stored file out of the store, and nothing else: not its row. A file already gone is taken
+    /// as done. A row whose id is not a place this store makes is refused, so a row cannot name a path to delete.
+    /// The tenant is the row's.
+    pub fn delete_object(&self, tenant: &str, row: &StoredFile) -> Result<(), StoreError> {
+        if let Some(module) = &self.module {
+            return match module.call("files.delete", obj! { "objectUri" => Js::str(&row.file_id), "tenant" => Js::str(tenant) }) {
+                Ok(_) => Ok(()),
+                Err(e) if e.code == "not_found" => Ok(()),
+                Err(e) => Err(StoreError::Failed(module.text("files.delete", e))),
+            };
+        }
+        let path = self.root.join(self.folder_key_of(tenant, row)?);
+        for gone in [type_file(&path), path.clone()] {
+            match std::fs::remove_file(&gone) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(StoreError::Failed(format!("{}: {e}", gone.display()))),
+            }
+        }
+        if let Some(folder) = path.parent() {
+            // Only an empty folder goes: a folder that holds anything else stays.
+            let _ = std::fs::remove_dir(folder);
+        }
+        Ok(())
+    }
+
+    /// The key a row names in this store's folder, when it is exactly the shape this store writes: the
+    /// tenant's `movement-files/<tenant>/<uuid>/<name>` for a stored file, `exposed/<uuid>` for a copy.
+    fn folder_key_of<'a>(&self, tenant: &str, row: &'a StoredFile) -> Result<&'a str, StoreError> {
+        let key = row.file_id.as_str();
+        let parts: Vec<&str> = key.split('/').collect();
+        let plain = |s: &str| !s.is_empty() && s != "." && s != ".." && !s.contains('\\') && !s.contains('\0');
+        let shaped = match row.kind {
+            FileKind::Stored => matches!(parts.as_slice(), [TEAM_FOLDER, owner, id, name] if *owner == tenant && uuid::Uuid::parse_str(id).is_ok() && plain(name)),
+            FileKind::VendorCopy => matches!(parts.as_slice(), [EXPOSED, id] if uuid::Uuid::parse_str(id).is_ok()),
+        };
+        shaped.then_some(key).ok_or_else(|| StoreError::Failed(format!("the row \"{key}\" names a place this store never writes, so nothing is deleted for it")))
+    }
+
+    /// The names under the tenant's folder and the copies' folder that this store gives a file while it is
+    /// written (`.partial-<uuid>`), last changed before `before` (milliseconds since the Unix epoch). Nothing
+    /// else is listed, whatever it is called, and nothing that is not a plain file.
+    pub fn partial_writes(&self, tenant: &str, before: i64) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut look = |folder: &Path| {
+            let Ok(entries) = std::fs::read_dir(folder) else { return };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(PARTIAL)) else { continue };
+                let old = entry.metadata().ok().filter(|m| m.is_file() && !m.file_type().is_symlink()).and_then(|m| m.modified().ok()).and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).is_some_and(|at| (at.as_millis() as i64) < before);
+                if uuid::Uuid::parse_str(rest).is_ok() && old {
+                    found.push(entry.path());
+                }
+            }
+        };
+        look(&self.root.join(EXPOSED));
+        let mine = self.root.join(TEAM_FOLDER).join(tenant);
+        if let Ok(folders) = std::fs::read_dir(&mine) {
+            for folder in folders.flatten() {
+                if folder.file_type().is_ok_and(|t| t.is_dir()) {
+                    look(&folder.path());
+                }
+            }
+        }
+        found
+    }
+
+    /// Removes one name `partial_writes` listed, checking again that it is a plain file named like a partial write.
+    pub fn remove_partial(&self, path: &Path) -> std::io::Result<()> {
+        let named_so = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix(PARTIAL)).is_some_and(|rest| uuid::Uuid::parse_str(rest).is_ok());
+        let plain = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+        if !(named_so && plain && path.starts_with(&self.root)) {
+            return Err(std::io::Error::other(format!("{} is not a partial write of this store", path.display())));
+        }
+        std::fs::remove_file(path)?;
+        if let Some(folder) = path.parent().filter(|folder| !folder.ends_with(EXPOSED)) {
+            let _ = std::fs::remove_dir(folder);
+        }
+        Ok(())
     }
 
     /// The id a file's row is under: the key in this store's folder, or the handle a files module named.

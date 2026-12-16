@@ -188,11 +188,7 @@ fn said(error: StoreError, doing: Doing<'_>) -> String {
     }
 }
 
-/// One line for the operator's stderr. A store failure's text can carry what a module chose (a file
-/// name, an object URI), so it is printed escaped: a newline in it stays inside the line.
-fn operator_line(text: &str) -> String {
-    format!("listen-fire: {}", text.escape_debug())
-}
+use crate::documents::operator_line;
 
 impl Doing<'_> {
     fn said(self) -> &'static str {

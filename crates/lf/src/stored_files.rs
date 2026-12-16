@@ -211,13 +211,13 @@ create table if not exists stored_file (
 create index if not exists stored_file_from on stored_file (team_id, run, from_owner, from_handle);
 create index if not exists stored_file_at on stored_file (team_id, stored_at);";
 
-const COLUMNS: &str = "file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind";
+pub(crate) const COLUMNS: &str = "file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind";
 
 fn sqlite_failed(error: rusqlite::Error) -> String {
     format!("the stored files table failed: {error}")
 }
 
-fn sqlite_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredFile, String>> {
+pub(crate) fn sqlite_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredFile, String>> {
     let (owner, handle, credential): (Option<String>, Option<String>, Option<String>) = (row.get(4)?, row.get(5)?, row.get(6)?);
     let size: i64 = row.get(3)?;
     let kind: String = row.get(7)?;
@@ -314,7 +314,7 @@ fn sqlite_set_from(db: &Connection, tenant: &str, file_id: &str, from: &VendorHa
 // ── Postgres ───────────────────────────────────────────────────────────
 
 #[cfg(feature = "postgres")]
-mod pg {
+pub(crate) mod pg {
     use tokio_postgres::types::ToSql;
     use tokio_postgres::{Client, Row};
 
@@ -323,7 +323,7 @@ mod pg {
 
     type Params<'a> = [&'a (dyn ToSql + Sync)];
 
-    const COLUMNS: &str = "file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind";
+    pub(crate) const COLUMNS: &str = "file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind";
 
     pub(super) fn connect(url: &str) -> Result<Client, String> {
         let client = crate::pg_store::connect_client(url).map_err(|e| e.to_string())?;
@@ -338,7 +338,7 @@ mod pg {
         block_on(client.query(sql, params)).map_err(|e| failed(e).to_string())
     }
 
-    fn file_of(row: &Row) -> Result<StoredFile, String> {
+    pub(crate) fn file_of(row: &Row) -> Result<StoredFile, String> {
         built(Built {
             file_id: row.get(0),
             stored_at: row.get(1),
@@ -401,7 +401,7 @@ mod pg {
         rows.first().map(file_of).transpose()
     }
 
-    pub(super) fn tenant_bytes(client: &Client, tenant: &str) -> Result<u64, String> {
+    pub(crate) fn tenant_bytes(client: &Client, tenant: &str) -> Result<u64, String> {
         let rows = query(client, "select coalesce(sum(size), 0)::int8 from lf.stored_file where team_id = $1::text::uuid", &[&tenant])?;
         let total: i64 = rows.first().map_or(0, |row| row.get(0));
         u64::try_from(total).map_err(|_| format!("the stored files table adds up to {total} bytes"))

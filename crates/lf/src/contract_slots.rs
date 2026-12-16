@@ -14,7 +14,7 @@ use crate::obj;
 use crate::slot_server::{Listen, Refusal};
 
 pub const JUDGE_METHODS: &[&str] = &["judge.arbitrate"];
-pub const FILES_METHODS: &[&str] = &["files.put", "files.owns", "files.open"];
+pub const FILES_METHODS: &[&str] = &["files.put", "files.owns", "files.open", "files.delete"];
 
 pub async fn serve_judge(listen: Listen) -> Result<(), String> {
     let manifest = crate::slot_server::manifest(crate::core::JUDGE, "judge", JUDGE_METHODS);
@@ -51,6 +51,10 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     documents.put(text("tenant")?, &bytes, text("name")?, text("contentType")?).map(Js::from).map_err(Refusal::failed)
                 }
                 "files.owns" => Ok(Js::Bool(documents.owns(text("objectUri")?, text("tenant")?))),
+                "files.delete" => documents.remove(text("tenant")?, text("objectUri")?).map(|()| Js::Null).map_err(|error| match error {
+                    StoreError::Refused(message) | StoreError::Missing(message) => Refusal::new("not_found", message),
+                    StoreError::TooLarge(message) | StoreError::Failed(message) => Refusal::failed(message),
+                }),
                 "files.open" => {
                     // files.open names no tenant: the handle's own is the one the host already checked `owns` for.
                     let object_uri = text("objectUri")?;
