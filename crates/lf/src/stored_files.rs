@@ -1,0 +1,455 @@
+//! The table of files this installation stored: one row per file, in the project's database, the
+//! same in SQLite (`.lf/state.db`) and Postgres (`lf`, migration 21). A row says whose file it is
+//! (tenant and run), how big it is, when it was stored, and the vendor handle it came from when it
+//! came from one, so the same vendor file seen twice in one run is stored once, a tenant's total
+//! can be held to a limit, and a collector can find the files old enough to delete.
+//!
+//! Every function names the tenant and every statement filters by it: a file id that belongs to
+//! another tenant is not found, counted, listed or forgotten. Every statement takes its values as
+//! bound parameters.
+
+use std::sync::Mutex;
+
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::backend::StoreSpec;
+
+/// What a stored file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// A file a module or a run put in the store.
+    Stored,
+    /// A copy made so a vendor that fetches by URL can fetch it.
+    VendorCopy,
+}
+
+impl FileKind {
+    fn name(self) -> &'static str {
+        match self {
+            FileKind::Stored => "stored",
+            FileKind::VendorCopy => "vendor_copy",
+        }
+    }
+
+    fn named(name: &str) -> Result<FileKind, String> {
+        [FileKind::Stored, FileKind::VendorCopy]
+            .into_iter()
+            .find(|kind| kind.name() == name)
+            .ok_or_else(|| format!("the stored files table holds a kind \"{name}\", which this listen-fire does not know"))
+    }
+}
+
+/// The vendor's handle a file was fetched or received by, and whose it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VendorHandle {
+    pub owner: String,
+    pub credential: Option<String>,
+    pub handle: String,
+}
+
+/// One row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredFile {
+    pub file_id: String,
+    /// Milliseconds since the Unix epoch.
+    pub stored_at: i64,
+    pub run: Option<String>,
+    pub size: u64,
+    pub from: Option<VendorHandle>,
+    pub kind: FileKind,
+}
+
+/// The file a run already stored for a vendor handle.
+pub struct FindFrom<'a> {
+    pub run: &'a str,
+    pub owner: &'a str,
+    pub credential: Option<&'a str>,
+    pub handle: &'a str,
+}
+
+/// The stored files table in one database.
+pub struct StoredFiles {
+    backend: Backend,
+}
+
+enum Backend {
+    Sqlite(Mutex<Connection>),
+    #[cfg(feature = "postgres")]
+    Postgres(Mutex<tokio_postgres::Client>),
+}
+
+impl StoredFiles {
+    pub fn open(spec: &StoreSpec) -> Result<StoredFiles, String> {
+        let backend = match spec {
+            StoreSpec::Sqlite(path) => {
+                let db = Connection::open(path).map_err(sqlite_failed)?;
+                db.execute_batch("pragma journal_mode = wal; pragma busy_timeout = 5000;").map_err(sqlite_failed)?;
+                db.execute_batch(SQLITE_SCHEMA).map_err(sqlite_failed)?;
+                Backend::Sqlite(Mutex::new(db))
+            }
+            #[cfg(feature = "postgres")]
+            StoreSpec::Postgres { url, .. } => Backend::Postgres(Mutex::new(pg::connect(url)?)),
+            #[cfg(not(feature = "postgres"))]
+            StoreSpec::Postgres { .. } => return Err("this listen-fire was built without the `postgres` feature, so it cannot keep stored files in Postgres".into()),
+            StoreSpec::Module { name, .. } => return Err(format!("the store module \"{name}\" keeps no table of stored files")),
+        };
+        Ok(StoredFiles { backend })
+    }
+
+    /// Writes the row; a file id already stored for the tenant is an error.
+    pub fn record(&self, tenant: &str, file: &StoredFile) -> Result<(), String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_record(&lock(db), tenant, file),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::record(&lock(client), tenant, file),
+        }
+    }
+
+    /// The file `find.run` stored for that vendor handle, if it did. A file of another run, or of
+    /// another tenant, is not found.
+    pub fn find_from(&self, tenant: &str, find: &FindFrom<'_>) -> Result<Option<StoredFile>, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_find_from(&lock(db), tenant, find),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::find_from(&lock(client), tenant, find),
+        }
+    }
+
+    /// The bytes of every file the tenant has stored.
+    pub fn tenant_bytes(&self, tenant: &str) -> Result<u64, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_tenant_bytes(&lock(db), tenant),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::tenant_bytes(&lock(client), tenant),
+        }
+    }
+
+    /// The tenant's files stored before `older_than` (milliseconds since the Unix epoch), oldest first.
+    pub fn candidates(&self, tenant: &str, older_than: i64) -> Result<Vec<StoredFile>, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_candidates(&lock(db), tenant, older_than),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::candidates(&lock(client), tenant, older_than),
+        }
+    }
+
+    /// Removes the tenant's row for `file_id`; whether there was one. Forgetting a file twice is not an error.
+    pub fn forget(&self, tenant: &str, file_id: &str) -> Result<bool, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_forget(&lock(db), tenant, file_id),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::forget(&lock(client), tenant, file_id),
+        }
+    }
+}
+
+fn lock<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn too_big(size: u64) -> String {
+    format!("a stored file of {size} bytes is more than the table can hold")
+}
+
+// ── SQLite ─────────────────────────────────────────────────────────────
+
+/// A SQLite state file has one tenant, but every statement still names it.
+const SQLITE_SCHEMA: &str = "
+create table if not exists stored_file (
+  team_id text not null, file_id text not null, stored_at integer not null, run text,
+  size integer not null,
+  from_owner text, from_handle text, from_credential text,
+  kind text not null check (kind in ('stored', 'vendor_copy')),
+  check ((from_owner is null) = (from_handle is null)),
+  primary key (team_id, file_id)
+);
+create index if not exists stored_file_from on stored_file (team_id, run, from_owner, from_handle);
+create index if not exists stored_file_at on stored_file (team_id, stored_at);";
+
+const COLUMNS: &str = "file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind";
+
+fn sqlite_failed(error: rusqlite::Error) -> String {
+    format!("the stored files table failed: {error}")
+}
+
+fn sqlite_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredFile, String>> {
+    let (owner, handle, credential): (Option<String>, Option<String>, Option<String>) = (row.get(4)?, row.get(5)?, row.get(6)?);
+    let size: i64 = row.get(3)?;
+    let kind: String = row.get(7)?;
+    Ok(built(Built { file_id: row.get(0)?, stored_at: row.get(1)?, run: row.get(2)?, size, owner, handle, credential, kind }))
+}
+
+/// The columns of a row as read, before they are checked against what a row may hold.
+struct Built {
+    file_id: String,
+    stored_at: i64,
+    run: Option<String>,
+    size: i64,
+    owner: Option<String>,
+    handle: Option<String>,
+    credential: Option<String>,
+    kind: String,
+}
+
+fn built(read: Built) -> Result<StoredFile, String> {
+    let Built { file_id, stored_at, run, size, owner, handle, credential, kind } = read;
+    let from = match (owner, handle) {
+        (Some(owner), Some(handle)) => Some(VendorHandle { owner, credential, handle }),
+        _ => None,
+    };
+    let size = u64::try_from(size).map_err(|_| format!("the stored files table holds a size of {size} bytes for \"{file_id}\""))?;
+    Ok(StoredFile { file_id, stored_at, run, size, from, kind: FileKind::named(&kind)? })
+}
+
+fn sqlite_record(db: &Connection, tenant: &str, file: &StoredFile) -> Result<(), String> {
+    let size = i64::try_from(file.size).map_err(|_| too_big(file.size))?;
+    let (owner, handle, credential) = match &file.from {
+        Some(from) => (Some(from.owner.as_str()), Some(from.handle.as_str()), from.credential.as_deref()),
+        None => (None, None, None),
+    };
+    db.execute(
+        "insert into stored_file (team_id, file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![tenant, file.file_id, file.stored_at, file.run, size, owner, handle, credential, file.kind.name()],
+    )
+    .map(|_| ())
+    .map_err(sqlite_failed)
+}
+
+fn sqlite_find_from(db: &Connection, tenant: &str, find: &FindFrom<'_>) -> Result<Option<StoredFile>, String> {
+    let found = db
+        .query_row(
+            &format!(
+                "select {COLUMNS} from stored_file where team_id = ?1 and run = ?2 and from_owner = ?3 and from_credential is ?4 and from_handle = ?5 order by stored_at desc, file_id limit 1"
+            ),
+            rusqlite::params![tenant, find.run, find.owner, find.credential, find.handle],
+            sqlite_row,
+        )
+        .optional()
+        .map_err(sqlite_failed)?;
+    found.transpose()
+}
+
+fn sqlite_tenant_bytes(db: &Connection, tenant: &str) -> Result<u64, String> {
+    let total: i64 = db.query_row("select coalesce(sum(size), 0) from stored_file where team_id = ?1", rusqlite::params![tenant], |row| row.get(0)).map_err(sqlite_failed)?;
+    u64::try_from(total).map_err(|_| format!("the stored files table adds up to {total} bytes"))
+}
+
+fn sqlite_candidates(db: &Connection, tenant: &str, older_than: i64) -> Result<Vec<StoredFile>, String> {
+    let mut statement = db.prepare(&format!("select {COLUMNS} from stored_file where team_id = ?1 and stored_at < ?2 order by stored_at, file_id")).map_err(sqlite_failed)?;
+    let rows = statement.query_map(rusqlite::params![tenant, older_than], sqlite_row).map_err(sqlite_failed)?;
+    rows.map(|row| row.map_err(sqlite_failed)?).collect()
+}
+
+fn sqlite_forget(db: &Connection, tenant: &str, file_id: &str) -> Result<bool, String> {
+    db.execute("delete from stored_file where team_id = ?1 and file_id = ?2", rusqlite::params![tenant, file_id]).map(|removed| removed > 0).map_err(sqlite_failed)
+}
+
+// ── Postgres ───────────────────────────────────────────────────────────
+
+#[cfg(feature = "postgres")]
+mod pg {
+    use tokio_postgres::types::ToSql;
+    use tokio_postgres::{Client, Row};
+
+    use super::{Built, FindFrom, StoredFile, built, too_big};
+    use crate::pg_store::{block_on, failed};
+
+    type Params<'a> = [&'a (dyn ToSql + Sync)];
+
+    const COLUMNS: &str = "file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind";
+
+    pub(super) fn connect(url: &str) -> Result<Client, String> {
+        let client = crate::pg_store::connect_client(url).map_err(|e| e.to_string())?;
+        let present = block_on(client.query_one("select to_regclass('lf.stored_file')::text", &[])).map_err(|e| failed(e).to_string())?;
+        match present.get::<_, Option<String>>(0) {
+            Some(_) => Ok(client),
+            None => Err("this database's lf schema has no stored files table: set the store up with `listen-fire connect store=@builtin/postgres` (it creates and migrates the schema)".into()),
+        }
+    }
+
+    fn query(client: &Client, sql: &str, params: &Params<'_>) -> Result<Vec<Row>, String> {
+        block_on(client.query(sql, params)).map_err(|e| failed(e).to_string())
+    }
+
+    fn file_of(row: &Row) -> Result<StoredFile, String> {
+        built(Built {
+            file_id: row.get(0),
+            stored_at: row.get(1),
+            run: row.get(2),
+            size: row.get(3),
+            owner: row.get(4),
+            handle: row.get(5),
+            credential: row.get(6),
+            kind: row.get(7),
+        })
+    }
+
+    pub(super) fn record(client: &Client, tenant: &str, file: &StoredFile) -> Result<(), String> {
+        let size = i64::try_from(file.size).map_err(|_| too_big(file.size))?;
+        let (owner, handle, credential) = match &file.from {
+            Some(from) => (Some(from.owner.as_str()), Some(from.handle.as_str()), from.credential.as_deref()),
+            None => (None, None, None),
+        };
+        block_on(client.execute(
+            "insert into lf.stored_file (team_id, file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind)
+             values ($1::text::uuid, $2::text, $3::int8, $4::text, $5::int8, $6::text, $7::text, $8::text, $9::text)",
+            &[&tenant, &file.file_id, &file.stored_at, &file.run, &size, &owner, &handle, &credential, &file.kind.name()],
+        ))
+        .map(|_| ())
+        .map_err(|e| failed(e).to_string())
+    }
+
+    pub(super) fn find_from(client: &Client, tenant: &str, find: &FindFrom<'_>) -> Result<Option<StoredFile>, String> {
+        let rows = query(
+            client,
+            &format!(
+                "select {COLUMNS} from lf.stored_file where team_id = $1::text::uuid and run = $2::text and from_owner = $3::text and from_credential is not distinct from $4::text and from_handle = $5::text
+                 order by stored_at desc, file_id limit 1"
+            ),
+            &[&tenant, &find.run, &find.owner, &find.credential, &find.handle],
+        )?;
+        rows.first().map(file_of).transpose()
+    }
+
+    pub(super) fn tenant_bytes(client: &Client, tenant: &str) -> Result<u64, String> {
+        let rows = query(client, "select coalesce(sum(size), 0)::int8 from lf.stored_file where team_id = $1::text::uuid", &[&tenant])?;
+        let total: i64 = rows.first().map_or(0, |row| row.get(0));
+        u64::try_from(total).map_err(|_| format!("the stored files table adds up to {total} bytes"))
+    }
+
+    pub(super) fn candidates(client: &Client, tenant: &str, older_than: i64) -> Result<Vec<StoredFile>, String> {
+        let rows = query(
+            client,
+            &format!("select {COLUMNS} from lf.stored_file where team_id = $1::text::uuid and stored_at < $2::int8 order by stored_at, file_id"),
+            &[&tenant, &older_than],
+        )?;
+        rows.iter().map(file_of).collect()
+    }
+
+    pub(super) fn forget(client: &Client, tenant: &str, file_id: &str) -> Result<bool, String> {
+        block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid and file_id = $2::text", &[&tenant, &file_id]))
+            .map(|removed| removed > 0)
+            .map_err(|e| failed(e).to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_spec() -> StoreSpec {
+        let dir = std::env::temp_dir().join(format!("lf-stored-files-{}", crate::store::uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        StoreSpec::Sqlite(dir.join("state.db"))
+    }
+
+    fn vendor(owner: &str, credential: Option<&str>, handle: &str) -> Option<VendorHandle> {
+        Some(VendorHandle { owner: owner.into(), credential: credential.map(str::to_owned), handle: handle.into() })
+    }
+
+    fn file(file_id: &str, stored_at: i64, size: u64) -> StoredFile {
+        StoredFile { file_id: file_id.into(), stored_at, run: Some("run-1".into()), size, from: None, kind: FileKind::Stored }
+    }
+
+    fn find<'a>(run: &'a str, handle: &'a str) -> FindFrom<'a> {
+        FindFrom { run, owner: "@acme/vendor", credential: Some("work"), handle }
+    }
+
+    /// The cases both databases must answer alike; `one` and `two` are different tenants.
+    fn cases(files: &StoredFiles, one: &str, two: &str) {
+        let from_vendor = StoredFile { from: vendor("@acme/vendor", Some("work"), "v-9"), kind: FileKind::VendorCopy, ..file("f-1", 1_000, 40) };
+        files.record(one, &from_vendor).unwrap();
+
+        // A row is found by its vendor handle within its run, and by that alone.
+        assert_eq!(files.find_from(one, &find("run-1", "v-9")).unwrap(), Some(from_vendor.clone()));
+        assert_eq!(files.find_from(one, &find("run-2", "v-9")).unwrap(), None);
+        assert_eq!(files.find_from(two, &find("run-1", "v-9")).unwrap(), None);
+        assert_eq!(files.find_from(one, &find("run-1", "v-10")).unwrap(), None);
+        assert_eq!(files.find_from(one, &FindFrom { owner: "@acme/other", ..find("run-1", "v-9") }).unwrap(), None);
+        assert_eq!(files.find_from(one, &FindFrom { credential: Some("home"), ..find("run-1", "v-9") }).unwrap(), None);
+        assert_eq!(files.find_from(one, &FindFrom { credential: None, ..find("run-1", "v-9") }).unwrap(), None);
+
+        // A handle with no credential is found by no credential.
+        let bare = StoredFile { from: vendor("@acme/vendor", None, "v-bare"), ..file("f-2", 2_000, 10) };
+        files.record(one, &bare).unwrap();
+        assert_eq!(files.find_from(one, &FindFrom { credential: None, ..find("run-1", "v-bare") }).unwrap(), Some(bare));
+        assert_eq!(files.find_from(one, &find("run-1", "v-bare")).unwrap(), None);
+
+        // A file that came from no vendor, and one with no run.
+        files.record(one, &StoredFile { run: None, ..file("f-3", 3_000, 5) }).unwrap();
+        files.record(two, &file("f-4", 500, 1_000)).unwrap();
+        // The same file id in another tenant is another file.
+        files.record(two, &file("f-1", 4_000, 7)).unwrap();
+
+        // The sum is one tenant's.
+        assert_eq!(files.tenant_bytes(one).unwrap(), 55);
+        assert_eq!(files.tenant_bytes(two).unwrap(), 1_007);
+
+        // Candidates are older than the time asked, oldest first, and the tenant's own.
+        let ids = |older_than, tenant| files.candidates(tenant, older_than).unwrap().into_iter().map(|file| file.file_id).collect::<Vec<_>>();
+        assert_eq!(ids(1_000, one), Vec::<String>::new());
+        assert_eq!(ids(1_001, one), ["f-1"]);
+        assert_eq!(ids(3_000, one), ["f-1", "f-2"]);
+        assert_eq!(ids(10_000, one), ["f-1", "f-2", "f-3"]);
+        assert_eq!(ids(10_000, two), ["f-4", "f-1"]);
+
+        // Forgetting removes one row; the second forget is not an error, and another tenant's cannot.
+        assert!(!files.forget(two, "f-3").unwrap());
+        assert_eq!(files.tenant_bytes(one).unwrap(), 55);
+        assert!(files.forget(one, "f-1").unwrap());
+        assert!(!files.forget(one, "f-1").unwrap());
+        assert_eq!(ids(10_000, one), ["f-2", "f-3"]);
+        assert_eq!(files.find_from(one, &find("run-1", "v-9")).unwrap(), None);
+        assert_eq!(ids(10_000, two), ["f-4", "f-1"]);
+        assert_eq!(files.tenant_bytes(one).unwrap(), 15);
+
+        // A file id already stored for the tenant is not written over.
+        assert!(files.record(one, &file("f-2", 9_000, 1)).is_err());
+        assert_eq!(files.tenant_bytes(one).unwrap(), 15);
+    }
+
+    #[test]
+    fn the_table_keeps_stored_files_in_sqlite() {
+        let files = StoredFiles::open(&temp_spec()).unwrap();
+        cases(&files, "local", "other");
+    }
+
+    #[test]
+    fn a_kind_is_one_of_two_and_a_handle_has_both_halves_or_neither() {
+        let StoreSpec::Sqlite(path) = temp_spec() else { unreachable!() };
+        let files = StoredFiles::open(&StoreSpec::Sqlite(path.clone())).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let refused = |kind: &str, owner: Option<&str>, handle: Option<&str>| {
+            db.execute("insert into stored_file (team_id, file_id, stored_at, size, from_owner, from_handle, kind) values ('t', 'x', 1, 1, ?1, ?2, ?3)", rusqlite::params![owner, handle, kind]).is_err()
+        };
+        assert!(refused("neither", None, None));
+        assert!(refused("stored", Some("@acme/vendor"), None));
+        assert!(refused("stored", None, Some("v-1")));
+        assert!(!refused("vendor_copy", Some("@acme/vendor"), Some("v-1")));
+        drop(files);
+    }
+
+    #[test]
+    fn a_size_past_what_the_table_holds_is_refused_by_name() {
+        let files = StoredFiles::open(&temp_spec()).unwrap();
+        assert_eq!(files.record("local", &file("big", 1, u64::MAX)).unwrap_err(), "a stored file of 18446744073709551615 bytes is more than the table can hold");
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn the_table_keeps_stored_files_in_postgres() {
+        let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
+        crate::pg_store::PgStore::migrate(&url).map_err(|e| e.to_string()).unwrap();
+        let tenants = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
+        let files = StoredFiles::open(&StoreSpec::Postgres { url: url.clone(), tenant: tenants[0].clone() }).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases(&files, &tenants[0], &tenants[1])));
+        let client = crate::pg_store::connect_client(&url).map_err(|e| e.to_string()).unwrap();
+        for tenant in &tenants {
+            crate::pg_store::block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid", &[tenant])).unwrap();
+        }
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
+}

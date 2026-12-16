@@ -239,6 +239,7 @@ mod sources;
 mod state_lending;
 mod store;
 mod store_module;
+mod stored_files;
 mod store_wire;
 mod subscriptions;
 mod units;

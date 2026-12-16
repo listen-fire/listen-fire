@@ -1644,7 +1644,8 @@ mod tests {
         assert_eq!(manifest(json!([])), Runs::Component { reaches: vec![], capabilities: vec![] });
         let without = ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component"})).unwrap();
         assert_eq!(without.runs, Runs::Component { reaches: vec![], capabilities: vec![] });
-        assert!(ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["files"]})).is_err());
+        assert!(ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["tools"]})).is_err());
+        assert_eq!(manifest(json!(["files"])), Runs::Component { reaches: vec![], capabilities: vec![Capability::Files] });
     }
 
     #[test]
