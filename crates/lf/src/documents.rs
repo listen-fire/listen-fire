@@ -1231,6 +1231,65 @@ mod tests {
         }
     }
 
+    /// A store with one stored file for `tenant`, and a folder beside it that holds a file a link can lead to.
+    #[cfg(unix)]
+    fn stored_beside_a_target() -> (PathBuf, Documents, String, PathBuf) {
+        let dir = temp_dir();
+        let documents = Documents::new(&dir);
+        let object_uri = documents.put("local", b"bytes", "a.txt", "text/plain").unwrap().get("source").and_then(|source| source.get("objectUri")).and_then(Js::as_str).unwrap().to_string();
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("a.txt"), b"theirs").unwrap();
+        (dir, documents, object_uri, target)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_at_the_type_file_is_refused_and_leaves_the_file_and_the_target() {
+        let (dir, documents, object_uri, target) = stored_beside_a_target();
+        let path = dir.join("files").join(key_of(&object_uri).unwrap());
+        std::os::unix::fs::symlink(target.join("a.txt"), type_file(&path)).unwrap();
+        let error = documents.remove("local", &object_uri).unwrap_err();
+        assert!(error.message().contains("link"), "{}", error.message());
+        assert!(path.exists() && target.join("a.txt").exists(), "nothing was deleted");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_follows_no_link_at_any_folder_of_the_key() {
+        for levels_up in 1..=3 {
+            let (dir, documents, object_uri, target) = stored_beside_a_target();
+            let path = dir.join("files").join(key_of(&object_uri).unwrap());
+            let swapped = path.ancestors().nth(levels_up).unwrap().to_path_buf();
+            let moved = dir.join("moved");
+            std::fs::rename(&swapped, &moved).unwrap();
+            std::os::unix::fs::symlink(&target, &swapped).unwrap();
+            let error = documents.remove("local", &object_uri).unwrap_err();
+            assert!(error.message().contains("link"), "{levels_up} up: {}", error.message());
+            assert!(target.join("a.txt").exists(), "{levels_up} up: the file the link leads to was deleted");
+            assert!(moved.exists(), "{levels_up} up: the moved folder is untouched");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_partial_refuses_a_writing_folder_that_is_a_link() {
+        let dir = temp_dir();
+        let documents = Documents::new(&dir);
+        let target = dir.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let theirs = target.join("part");
+        std::fs::write(&theirs, b"theirs").unwrap();
+        std::fs::create_dir_all(dir.join("files")).unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("files").join(WRITING)).unwrap();
+        let error = documents.remove_partial(&dir.join("files").join(WRITING).join("part")).unwrap_err();
+        assert!(error.to_string().contains("not a partial write"), "{error}");
+        assert!(theirs.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     fn temp_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lf-docs-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -1528,6 +1528,26 @@ mod tests {
         env.exec(&format!("drop schema {schema} cascade"));
     }
 
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_materialized_view_never_populated_stops_the_scan_by_name_and_deletes_nothing() {
+        let env = Env::postgres();
+        let run = finished_run(&env);
+        let schema = format!("lf_collect_{}", uuid::Uuid::new_v4().simple());
+        env.exec(&format!("create schema {schema}"));
+        let unmarked = env.stored("a.txt", 30 * HOUR, Some(&run));
+        let marked = env.stored("b.txt", 30 * HOUR, Some(&run));
+        env.set_mark(&marked, NOW - 2 * HOUR);
+        env.exec(&format!("create materialized view {schema}.never_filled as select 'x'::text as t with no data"));
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT, call_limit: DEFAULT_CALL_LIMIT };
+        let failed = collect(&collecting, &mut Vec::new()).unwrap_err();
+        assert!(failed.contains("never_filled"), "the scan names the view: {failed}");
+        assert!(stays(&env, &unmarked) && stays(&env, &marked));
+        assert_eq!((env.mark_of(&unmarked), env.mark_of(&marked)), (None, Some(NOW - 2 * HOUR)), "no mark set, none cleared");
+        env.exec(&format!("drop schema {schema} cascade"));
+    }
+
     #[test]
     fn a_table_named_like_the_sqlite_prefix_but_not_it_is_searched() {
         let env = Env::sqlite();
