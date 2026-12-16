@@ -449,6 +449,11 @@ impl Target {
 }
 
 impl SlotClient {
+    /// The module's bare name, for a text that quotes it.
+    pub fn module_name(&self) -> &str {
+        &self.reached.standing.name
+    }
+
     /// Reach `module` (its url, or a process started from its command),
     /// under its install's `fields` (its settings, its secret, its outgoing auth).
     pub fn start(kind: &str, name: &str, process: &ProcessModule, fields: &BTreeMap<String, String>) -> Result<SlotClient, String> {

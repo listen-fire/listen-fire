@@ -62,6 +62,10 @@ pub struct StoredFile {
     pub kind: FileKind,
 }
 
+/// The id a row is under between the table accepting a file's size and a files module naming the
+/// file: the row has this id, the size, the run and the time, and no file behind it yet.
+pub const PENDING_PREFIX: &str = "lf-pending:";
+
 /// What recording a row came to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recorded {
@@ -116,6 +120,16 @@ impl StoredFiles {
             Backend::Sqlite(db) => sqlite_record(&lock(db), tenant, file, limit),
             #[cfg(feature = "postgres")]
             Backend::Postgres(client) => pg::record(&lock(client), tenant, file, limit),
+        }
+    }
+
+    /// Gives a row the id it is known by from now on, once a files module has named the file. False when
+    /// the tenant has no row under `from`.
+    pub fn complete(&self, tenant: &str, from: &str, to: &str) -> Result<bool, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_complete(&lock(db), tenant, from, to),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::complete(&lock(client), tenant, from, to),
         }
     }
 
@@ -267,6 +281,10 @@ fn sqlite_forget(db: &Connection, tenant: &str, file_id: &str) -> Result<bool, S
     db.execute("delete from stored_file where team_id = ?1 and file_id = ?2", rusqlite::params![tenant, file_id]).map(|removed| removed > 0).map_err(sqlite_failed)
 }
 
+fn sqlite_complete(db: &Connection, tenant: &str, from: &str, to: &str) -> Result<bool, String> {
+    db.execute("update stored_file set file_id = ?3 where team_id = ?1 and file_id = ?2", rusqlite::params![tenant, from, to]).map(|changed| changed > 0).map_err(sqlite_failed)
+}
+
 // ── Postgres ───────────────────────────────────────────────────────────
 
 #[cfg(feature = "postgres")]
@@ -320,7 +338,9 @@ mod pg {
             None => (None, None, None),
         };
         let step = |sql: &str| block_on(client.batch_execute(sql)).map_err(|e| failed(e).to_string());
-        step("begin")?;
+        // Stated, not the server's default: under a snapshot isolation the sum would be read from before the lock was granted.
+        // Stated, not the server's default: under a snapshot isolation the sum would be read from before the lock was granted.
+        step("begin isolation level read committed")?;
         let recorded = (|| {
             block_on(client.execute("select pg_advisory_xact_lock(hashtextextended('lf.stored_file:' || $1::text, 0))", &[&tenant])).map_err(|e| failed(e).to_string())?;
             let written = block_on(client.execute(
@@ -369,6 +389,12 @@ mod pg {
             &[&tenant, &older_than],
         )?;
         rows.iter().map(file_of).collect()
+    }
+
+    pub(super) fn complete(client: &Client, tenant: &str, from: &str, to: &str) -> Result<bool, String> {
+        block_on(client.execute("update lf.stored_file set file_id = $3::text where team_id = $1::text::uuid and file_id = $2::text", &[&tenant, &from, &to]))
+            .map(|changed| changed > 0)
+            .map_err(|e| failed(e).to_string())
     }
 
     pub(super) fn forget(client: &Client, tenant: &str, file_id: &str) -> Result<bool, String> {
@@ -451,6 +477,15 @@ mod tests {
         assert_eq!(ids(10_000, one), ["f-2", "f-3"]);
         assert_eq!(files.find_from(one, &find("run-1", "v-9")).unwrap(), None);
         assert_eq!(ids(10_000, two), ["f-4", "f-1"]);
+        assert_eq!(files.tenant_bytes(one).unwrap(), 15);
+
+        // A row is given the id a files module names later, and only that tenant's row is touched.
+        record(files, one, &file("lf-pending:p-1", 7_000, 3)).unwrap();
+        assert!(files.complete(one, "lf-pending:p-1", "m-1").unwrap());
+        assert!(!files.complete(one, "lf-pending:p-1", "m-2").unwrap());
+        assert!(!files.complete(two, "m-1", "m-3").unwrap());
+        assert_eq!(files.tenant_bytes(one).unwrap(), 18);
+        assert!(files.forget(one, "m-1").unwrap());
         assert_eq!(files.tenant_bytes(one).unwrap(), 15);
 
         // A file id already stored for the tenant is not written over.
@@ -561,6 +596,30 @@ mod tests {
         crate::pg_store::PgStore::migrate(&url).map_err(|e| e.to_string()).unwrap();
         let tenants = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
         let open = || StoredFiles::open(&StoreSpec::Postgres { url: url.clone(), tenant: tenants[0].clone() }).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| concurrent_records(&open, &tenants[0], &tenants[1])));
+        let client = crate::pg_store::connect_client(&url).map_err(|e| e.to_string()).unwrap();
+        for tenant in &tenants {
+            crate::pg_store::block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid", &[tenant])).unwrap();
+        }
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
+
+    /// A server whose sessions default to serializable would read the sum from before the tenant's lock was
+    /// granted (or fail the second writer) unless the record states its own level.
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn the_record_states_its_isolation_whatever_the_servers_default_is() {
+        let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
+        crate::pg_store::PgStore::migrate(&url).map_err(|e| e.to_string()).unwrap();
+        let tenants = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
+        let open = || {
+            let client = crate::pg_store::connect_client(&url).map_err(|e| e.to_string()).unwrap();
+            crate::pg_store::block_on(client.batch_execute("set default_transaction_isolation = 'serializable'")).unwrap();
+            StoredFiles { backend: Backend::Postgres(Mutex::new(client)) }
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| concurrent_records(&open, &tenants[0], &tenants[1])));
         let client = crate::pg_store::connect_client(&url).map_err(|e| e.to_string()).unwrap();
         for tenant in &tenants {

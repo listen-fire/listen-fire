@@ -19,7 +19,7 @@ use crate::http::Response;
 
 use crate::json::{Js, Obj};
 use crate::obj;
-use crate::stored_files::{FileKind, Recorded, StoredFile, StoredFiles};
+use crate::stored_files::{FileKind, PENDING_PREFIX, Recorded, StoredFile, StoredFiles};
 
 const HANDLE_PREFIX: &str = "lf-files:";
 const EXPOSED: &str = "exposed";
@@ -114,9 +114,8 @@ fn over_the_limit(name: &str) -> StoreError {
     StoreError::TooLarge(format!("the file \"{name}\" is over the limit of {MAX_FILE_BYTES} bytes"))
 }
 
-/// `label` is how messages name the module ("the files module acme_files").
-fn over_the_module_limit(label: &str, bytes: u64) -> StoreError {
-    StoreError::TooLarge(format!("{label} takes a file of at most {MODULE_FILE_BYTES} bytes; this one is {bytes}"))
+fn over_the_module_limit(module: &str, bytes: u64) -> StoreError {
+    StoreError::TooLarge(format!("the files module \"{module}\" takes a file of at most {MODULE_FILE_BYTES} bytes; this one is {bytes}"))
 }
 
 fn over_the_total(would_hold: u64, limit: u64) -> StoreError {
@@ -290,7 +289,7 @@ impl<'a> Writing<'a> {
             if let Some(module) = module
                 && declared > MODULE_FILE_BYTES
             {
-                return Err(over_the_module_limit(&module.label, declared));
+                return Err(over_the_module_limit(module.module_name(), declared));
             }
             store.within_the_tenants_total(making.tenant, declared)?;
         }
@@ -315,8 +314,8 @@ impl<'a> Writing<'a> {
         match &mut self.destination {
             Destination::Module(held) => {
                 if self.written > MODULE_FILE_BYTES {
-                    let label = store.module.as_ref().map(|m| m.label.as_str()).unwrap_or_default();
-                    return Err(over_the_module_limit(label, self.written));
+                    let module = store.module.as_ref().map(|m| m.module_name()).unwrap_or_default();
+                    return Err(over_the_module_limit(module, self.written));
                 }
                 held.extend_from_slice(chunk);
                 Ok(())
@@ -336,68 +335,41 @@ impl<'a> Writing<'a> {
         {
             return Err(not_the_declared_size(making.name, declared, &written.to_string()));
         }
-        let (descriptor, file_id, kind) = match destination {
-            Destination::Module(bytes) => {
-                // A file a module holds cannot be taken back, so the total is checked before it is sent; the table's own check at the write still holds.
-                store.within_the_tenants_total(making.tenant, written)?;
-                let module = store.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
-                let params = obj! {
-                    "tenant" => Js::str(making.tenant),
-                    "name" => Js::str(making.name),
-                    "contentType" => Js::str(making.content_type),
-                    "bytes" => Js::str(crate::http_out::base64(&bytes)),
-                };
-                let descriptor = match module.call_text("files.put", params).map_err(StoreError::Failed)? {
-                    Js::Obj(descriptor) => descriptor,
-                    other => return Err(StoreError::Failed(format!("{}: files.put answered {}, not a file's descriptor", module.label, other.to_json()))),
-                };
-                let uri = descriptor
-                    .get("source")
-                    .and_then(|source| source.get("objectUri"))
-                    .and_then(Js::as_str)
-                    .ok_or_else(|| StoreError::Failed(format!("{}: files.put answered a descriptor with no source.objectUri", module.label)))?
-                    .to_string();
-                (descriptor, uri, FileKind::Stored)
-            }
-            Destination::Folder(mut part) => {
-                drop(part.file.take());
-                let path = store.root.join(&key);
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| StoreError::Failed(format!("{}: {e}", parent.display())))?;
-                }
-                std::fs::rename(&part.path, &path).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))?;
-                let kind = match making.place {
-                    Place::Stored => FileKind::Stored,
-                    Place::VendorCopy => FileKind::VendorCopy,
-                };
-                let sidecar = type_file(&path);
-                if let Place::VendorCopy = making.place
-                    && let Err(e) = std::fs::write(&sidecar, making.content_type)
-                {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(StoreError::Failed(format!("{}: {e}", sidecar.display())));
-                }
-                let descriptor = obj! {
-                    "__brand" => Js::str("FileRef"),
-                    "name" => Js::str(making.name),
-                    "contentType" => Js::str(making.content_type),
-                    "size" => Js::Num(written.into()),
-                    "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::str(format!("{HANDLE_PREFIX}{key}")) }),
-                };
-                let row = StoredFile { file_id: key.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
-                if let Err(refused) = store.record(making.tenant, &row) {
-                    let _ = std::fs::remove_file(&path);
-                    let _ = std::fs::remove_file(&sidecar);
-                    return Err(refused);
-                }
-                return Ok((descriptor, key));
-            }
+        let mut part = match destination {
+            Destination::Module(bytes) => return store.put_through_module(&making, written, &bytes),
+            Destination::Folder(part) => part,
         };
-        // A file a module holds cannot be taken back (files.delete is the collector's), so a row that
-        // cannot be written is an error and the file stays where the module put it.
-        let row = StoredFile { file_id: file_id.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
-        store.record(making.tenant, &row)?;
-        Ok((descriptor, file_id))
+        drop(part.file.take());
+        let path = store.root.join(&key);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| StoreError::Failed(format!("{}: {e}", parent.display())))?;
+        }
+        std::fs::rename(&part.path, &path).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))?;
+        let kind = match making.place {
+            Place::Stored => FileKind::Stored,
+            Place::VendorCopy => FileKind::VendorCopy,
+        };
+        let sidecar = type_file(&path);
+        if let Place::VendorCopy = making.place
+            && let Err(e) = std::fs::write(&sidecar, making.content_type)
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(StoreError::Failed(format!("{}: {e}", sidecar.display())));
+        }
+        let descriptor = obj! {
+            "__brand" => Js::str("FileRef"),
+            "name" => Js::str(making.name),
+            "contentType" => Js::str(making.content_type),
+            "size" => Js::Num(written.into()),
+            "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::str(format!("{HANDLE_PREFIX}{key}")) }),
+        };
+        let row = StoredFile { file_id: key.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
+        if let Err(refused) = store.record(making.tenant, &row) {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&sidecar);
+            return Err(refused);
+        }
+        Ok((descriptor, key))
     }
 }
 
@@ -437,6 +409,54 @@ impl Documents {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// A file a module holds cannot be taken back, so the table accepts the size first, under a pending
+    /// id, and the module is asked only then. A put that fails after that forgets the row; one that
+    /// succeeds gives the row the module's own id. A process that dies between the two leaves a row whose
+    /// id starts `lf-pending:`, with the size, the run and the time, and no file the host knows of.
+    fn put_through_module(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(Obj, String), StoreError> {
+        let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
+        let pending = format!("{PENDING_PREFIX}{}", uuid::Uuid::new_v4());
+        self.record(making.tenant, &StoredFile { file_id: pending.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size, from: None, kind: FileKind::Stored })?;
+        let name = module.module_name();
+        let params = obj! {
+            "tenant" => Js::str(making.tenant),
+            "name" => Js::str(making.name),
+            "contentType" => Js::str(making.content_type),
+            "bytes" => Js::str(crate::http_out::base64(bytes)),
+        };
+        let put = (|| {
+            let descriptor = match module.call_text("files.put", params).map_err(StoreError::Failed)? {
+                Js::Obj(descriptor) => descriptor,
+                other => return Err(StoreError::Failed(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
+            };
+            let uri = descriptor
+                .get("source")
+                .and_then(|source| source.get("objectUri"))
+                .and_then(Js::as_str)
+                .ok_or_else(|| StoreError::Failed(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
+                .to_string();
+            Ok((descriptor, uri))
+        })();
+        let completed = put.and_then(|(descriptor, uri)| self.complete(making.tenant, &pending, &uri).map(|()| (descriptor, uri)));
+        if completed.is_err() {
+            let _ = self.forget(making.tenant, &pending);
+        }
+        completed
+    }
+
+    fn complete(&self, tenant: &str, pending: &str, file_id: &str) -> Result<(), StoreError> {
+        let Rows::Table(rows) = &self.rows else { return Ok(()) };
+        match rows.complete(tenant, pending, file_id).map_err(StoreError::Failed)? {
+            true => Ok(()),
+            false => Err(StoreError::Failed(format!("the row of the file \"{file_id}\" was gone before its id was written"))),
+        }
+    }
+
+    fn forget(&self, tenant: &str, file_id: &str) -> Result<(), StoreError> {
+        let Rows::Table(rows) = &self.rows else { return Ok(()) };
+        rows.forget(tenant, file_id).map(|_| ()).map_err(StoreError::Failed)
     }
 
     fn within_the_tenants_total(&self, tenant: &str, size: u64) -> Result<(), StoreError> {
@@ -501,7 +521,7 @@ impl Documents {
                 .decode(bytes)
                 .map_err(|e| StoreError::Failed(format!("{}: files.open: its bytes are not base64: {e}", module.label)))?;
             if bytes.len() as u64 > MODULE_FILE_BYTES {
-                return Err(over_the_module_limit(&module.label, bytes.len() as u64));
+                return Err(over_the_module_limit(module.module_name(), bytes.len() as u64));
             }
             return Ok(FileChunks::Held { bytes, at: 0 });
         }
@@ -847,7 +867,11 @@ mod tests {
                     "files.owns" => Js::Bool(stored.iter().any(|(uri, tenant, _)| *uri == field("objectUri") && *tenant == field("tenant"))),
                     _ => Js::Obj(obj! { "bytes" => Js::str(stored.iter().find(|(uri, _, _)| *uri == field("objectUri")).map(|(_, _, b)| b.clone()).unwrap()) }),
                 };
-                let answer = Js::Obj(obj! { "ok" => Js::Bool(true), "result" => result }).to_json();
+                let answer = if method == "files.put" && field("name") == "refuse.txt" {
+                    Js::Obj(obj! { "ok" => Js::Bool(false), "error" => Js::Obj(obj! { "code" => Js::str("refused"), "message" => Js::str("the vendor said no") }) }).to_json()
+                } else {
+                    Js::Obj(obj! { "ok" => Js::Bool(true), "result" => result }).to_json()
+                };
                 write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).unwrap();
             }
         });
@@ -1236,7 +1260,7 @@ mod tests {
         let (documents, methods) = module_documents(&dir);
         let (stream, polls) = Generated::of(10);
         let refused = put_of(&documents, "local", Some(MODULE_FILE_BYTES + 1), stream).unwrap_err();
-        assert_eq!(refused, StoreError::TooLarge("the files module acme_files takes a file of at most 16777216 bytes; this one is 16777217".into()));
+        assert_eq!(refused, StoreError::TooLarge("the files module \"acme_files\" takes a file of at most 16777216 bytes; this one is 16777217".into()));
         assert_eq!(polls.get(), 0);
         let refused = put_of(&documents, "local", None, Generated::of(MODULE_FILE_BYTES + 1).0).unwrap_err();
         assert!(matches!(refused, StoreError::TooLarge(ref m) if m.contains("takes a file of at most 16777216 bytes")), "{refused}");
@@ -1245,6 +1269,66 @@ mod tests {
         let file = put_of(&documents, "local", None, Generated::of(MODULE_FILE_BYTES).0).unwrap();
         assert!(file["source"].get("objectUri").is_some());
         assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(feature = "serve")]
+    fn module_documents_with_table(dir: &Path, limit: u64) -> (Documents, Arc<Mutex<Vec<String>>>) {
+        let (documents, methods) = module_documents(dir);
+        (documents.with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap())).with_tenant_limit(limit), methods)
+    }
+
+    #[cfg(feature = "serve")]
+    fn held(documents: &Documents, tenant: &str) -> u64 {
+        let Rows::Table(rows) = &documents.rows else { panic!("no table") };
+        rows.tenant_bytes(tenant).unwrap()
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_table_that_refuses_a_file_is_asked_before_the_files_module_and_the_module_is_not_asked() {
+        let dir = temp_dir();
+        let (documents, methods) = module_documents_with_table(&dir, 100);
+        let file = put_of(&documents, "local", None, Generated::of(60).0).unwrap();
+        // The row is under the id the module named.
+        let Rows::Table(rows) = &documents.rows else { panic!("no table") };
+        let ids: Vec<String> = rows.candidates("local", i64::MAX).unwrap().into_iter().map(|row| row.file_id).collect();
+        assert_eq!(ids, [uri_of(&file)]);
+        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put"]);
+
+        // Over the total, nothing declared: the table refuses and the module is not asked.
+        let refused = put_of(&documents, "local", None, Generated::of(41).0).unwrap_err();
+        assert_eq!(refused, StoreError::Refused("this tenant's stored files would hold 101 bytes; it may hold 100".into()));
+        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put"], "no second files.put");
+
+        // Two stores at once: the other one's row lands while this file's bytes arrive.
+        let spec = StoreSpec::Sqlite(dir.join("state.db"));
+        let other = move || {
+            let rows = StoredFiles::open(&spec).unwrap();
+            let row = StoredFile { file_id: "someone-else".into(), stored_at: 1, run: None, size: 35, from: None, kind: FileKind::Stored };
+            assert_eq!(rows.record("local", &row, u64::MAX).unwrap(), Recorded::Stored);
+        };
+        let racing = Generated { left: 30, polls: Rc::new(Cell::new(0)), end: End::Then(Box::new(other)) };
+        let refused = put_of(&documents, "local", Some(30), racing).unwrap_err();
+        assert!(matches!(refused, StoreError::Refused(ref m) if m.contains("would hold 125 bytes")), "{refused}");
+        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put"], "the module was not asked");
+        assert_eq!(held(&documents, "local"), 95);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_files_module_that_fails_the_put_leaves_no_row_and_the_total_unchanged() {
+        let dir = temp_dir();
+        let (documents, methods) = module_documents_with_table(&dir, 100);
+        documents.put("local", b"hello", "a.txt", "text/plain").unwrap();
+        let before = held(&documents, "local");
+        let failed = documents.put("local", b"world", "refuse.txt", "text/plain").unwrap_err();
+        assert!(failed.contains("the vendor said no"), "{failed}");
+        assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put", "files.put"]);
+        assert_eq!(held(&documents, "local"), before);
+        let Rows::Table(rows) = &documents.rows else { panic!("no table") };
+        assert_eq!(rows.candidates("local", i64::MAX).unwrap().len(), 1, "only the first file has a row");
         std::fs::remove_dir_all(dir).ok();
     }
 }
