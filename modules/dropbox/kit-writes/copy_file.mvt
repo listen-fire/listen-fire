@@ -1,0 +1,9 @@
+dbx = connect `@lf/dropbox` using kit_test
+
+function copy_file(run: <manual-[:Invocations]->>) {
+  source = only(dbx-[f:Files WHERE f.Name == "readme.txt"]->)
+  if (source == null) { fail("no file readme.txt") }
+  write dbx-[:Files]-> { Name: "copied-by-the-kit.txt", File: source.File }
+}
+
+listen to manual-[:Invocations]-> fire copy_file

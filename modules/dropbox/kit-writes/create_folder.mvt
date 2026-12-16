@@ -1,0 +1,7 @@
+dbx = connect `@lf/dropbox` using kit_test
+
+function create_folder(run: <manual-[:Invocations]->>) {
+  write dbx-[:Folders]-> { Name: "Made by the kit" }
+}
+
+listen to manual-[:Invocations]-> fire create_folder
