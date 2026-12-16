@@ -8,7 +8,7 @@
 //! - judge (`judge=@builtin/none`): declines every question, saying why.
 //! - files (`files=@builtin/local`): a fresh folder of its own.
 
-use crate::documents::Documents;
+use crate::documents::{Documents, StoreError};
 use crate::json::Js;
 use crate::obj;
 use crate::slot_server::{Listen, Refusal};
@@ -56,8 +56,12 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     let object_uri = text("objectUri")?;
                     let missing = |m: String| Refusal::new("not_found", m);
                     let tenant = crate::documents::tenant_of(object_uri).ok_or_else(|| missing(format!("no stored document {object_uri}")))?;
-                    let chunks = documents.open_stream(tenant, object_uri).map_err(|e| missing(e.into()))?;
-                    let bytes = crate::documents::collect(chunks, object_uri, crate::documents::MODULE_FILE_BYTES).await.map_err(|e| missing(e.into()))?;
+                    let answered = |error: StoreError| match error {
+                        StoreError::TooLarge(message) => Refusal::new("file_too_large", message),
+                        StoreError::Refused(message) | StoreError::Failed(message) => missing(message),
+                    };
+                    let chunks = documents.open_stream(tenant, object_uri).map_err(answered)?;
+                    let bytes = crate::documents::collect(chunks, object_uri, crate::documents::MODULE_FILE_BYTES).await.map_err(answered)?;
                     Ok(Js::from(obj! { "bytes" => Js::str(crate::http_out::base64(&bytes)) }))
                 }
                 other => Err(Refusal::unknown(other)),

@@ -19,7 +19,7 @@ use crate::http::Response;
 
 use crate::json::{Js, Obj};
 use crate::obj;
-use crate::stored_files::{FileKind, StoredFile, StoredFiles};
+use crate::stored_files::{FileKind, Recorded, StoredFile, StoredFiles};
 
 const HANDLE_PREFIX: &str = "lf-files:";
 const EXPOSED: &str = "exposed";
@@ -45,10 +45,16 @@ pub struct Documents {
     /// put, owned and opened through it (docs/contracts/files-slot.md);
     /// exposing a file for an external still copies it here.
     module: Option<crate::slot_client::SlotClient>,
-    /// The table every stored file is recorded in; none where the project's
-    /// store keeps no such table, and then no tenant total is held.
-    rows: Option<StoredFiles>,
+    rows: Rows,
     tenant_limit: u64,
+}
+
+/// Where every stored file is recorded.
+pub enum Rows {
+    Table(StoredFiles),
+    /// A store that keeps no such table (a store module): files are stored, and no tenant total is
+    /// held. So is the local files module's own store, whose host records the file.
+    NoTable,
 }
 
 /// One file's most bytes.
@@ -71,13 +77,15 @@ const NOT_STORED: &str = "is not a stored document of this project";
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
     Refused(String),
+    /// A file past a size limit (its own, a module's, or what a caller collects).
+    TooLarge(String),
     Failed(String),
 }
 
 impl StoreError {
     pub fn message(&self) -> &str {
         match self {
-            StoreError::Refused(message) | StoreError::Failed(message) => message,
+            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Failed(message) => message,
         }
     }
 }
@@ -91,7 +99,7 @@ impl std::fmt::Display for StoreError {
 impl From<StoreError> for String {
     fn from(error: StoreError) -> String {
         match error {
-            StoreError::Refused(message) | StoreError::Failed(message) => message,
+            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Failed(message) => message,
         }
     }
 }
@@ -103,13 +111,16 @@ impl From<String> for StoreError {
 }
 
 fn over_the_limit(name: &str) -> StoreError {
-    StoreError::Refused(format!("the file \"{name}\" is over the limit of {MAX_FILE_BYTES} bytes"))
+    StoreError::TooLarge(format!("the file \"{name}\" is over the limit of {MAX_FILE_BYTES} bytes"))
 }
 
 /// `label` is how messages name the module ("the files module acme_files").
 fn over_the_module_limit(label: &str, bytes: u64) -> StoreError {
-    let module = label.strip_prefix("the files module ").unwrap_or(label);
-    StoreError::Refused(format!("the files module \"{module}\" takes a file of at most {MODULE_FILE_BYTES} bytes; this one is {bytes}"))
+    StoreError::TooLarge(format!("{label} takes a file of at most {MODULE_FILE_BYTES} bytes; this one is {bytes}"))
+}
+
+fn over_the_total(would_hold: u64, limit: u64) -> StoreError {
+    StoreError::Refused(format!("this tenant's stored files would hold {would_hold} bytes; it may hold {limit}"))
 }
 
 fn not_the_declared_size(name: &str, declared: u64, arrived: &str) -> StoreError {
@@ -164,7 +175,7 @@ pub async fn collect<C: Chunks>(mut chunks: C, name: &str, limit: u64) -> Result
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(StoreError::Failed)?;
         if (whole.len() + chunk.len()) as u64 > limit {
-            return Err(StoreError::Refused(format!("the file \"{name}\" is over the {limit} bytes this module collects")));
+            return Err(StoreError::TooLarge(format!("the file \"{name}\" is over the {limit} bytes this module collects")));
         }
         whole.extend_from_slice(&chunk);
     }
@@ -222,11 +233,17 @@ struct Part {
 
 impl Part {
     fn create(beside: &Path, own_folder: bool) -> Result<Part, StoreError> {
+        Part::create_with(beside, own_folder, |path| std::fs::File::create(path))
+    }
+
+    /// `make` creates the file at the path given; split out so a failing create can be tried.
+    fn create_with(beside: &Path, own_folder: bool, make: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<Part, StoreError> {
         let folder = beside.parent().ok_or_else(|| StoreError::Failed(format!("{}: no folder", beside.display())))?;
         std::fs::create_dir_all(folder).map_err(|e| StoreError::Failed(format!("{}: {e}", folder.display())))?;
-        let path = folder.join(format!("{PARTIAL}{}", uuid::Uuid::new_v4()));
-        let file = std::fs::File::create(&path).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))?;
-        Ok(Part { path, file: Some(file), own_folder: own_folder.then(|| folder.to_path_buf()) })
+        // Armed before the file is made, so a create that fails takes the folder away again.
+        let mut part = Part { path: folder.join(format!("{PARTIAL}{}", uuid::Uuid::new_v4())), file: None, own_folder: own_folder.then(|| folder.to_path_buf()) };
+        part.file = Some(make(&part.path).map_err(|e| StoreError::Failed(format!("{}: {e}", part.path.display())))?);
+        Ok(part)
     }
 }
 
@@ -319,9 +336,10 @@ impl<'a> Writing<'a> {
         {
             return Err(not_the_declared_size(making.name, declared, &written.to_string()));
         }
-        store.within_the_tenants_total(making.tenant, written)?;
         let (descriptor, file_id, kind) = match destination {
             Destination::Module(bytes) => {
+                // A file a module holds cannot be taken back, so the total is checked before it is sent; the table's own check at the write still holds.
+                store.within_the_tenants_total(making.tenant, written)?;
                 let module = store.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
                 let params = obj! {
                     "tenant" => Js::str(making.tenant),
@@ -366,23 +384,19 @@ impl<'a> Writing<'a> {
                     "size" => Js::Num(written.into()),
                     "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::str(format!("{HANDLE_PREFIX}{key}")) }),
                 };
-                if let Some(rows) = &store.rows {
-                    let row = StoredFile { file_id: key.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
-                    if let Err(why) = rows.record(making.tenant, &row) {
-                        let _ = std::fs::remove_file(&path);
-                        let _ = std::fs::remove_file(&sidecar);
-                        return Err(StoreError::Failed(why));
-                    }
+                let row = StoredFile { file_id: key.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
+                if let Err(refused) = store.record(making.tenant, &row) {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::remove_file(&sidecar);
+                    return Err(refused);
                 }
                 return Ok((descriptor, key));
             }
         };
         // A file a module holds cannot be taken back (files.delete is the collector's), so a row that
         // cannot be written is an error and the file stays where the module put it.
-        if let Some(rows) = &store.rows {
-            let row = StoredFile { file_id: file_id.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
-            rows.record(making.tenant, &row).map_err(StoreError::Failed)?;
-        }
+        let row = StoredFile { file_id: file_id.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size: written, from: None, kind };
+        store.record(making.tenant, &row)?;
         Ok((descriptor, file_id))
     }
 }
@@ -399,7 +413,7 @@ fn type_file(path: &Path) -> PathBuf {
 
 impl Documents {
     pub fn new(lf_dir: &Path) -> Documents {
-        Documents { root: lf_dir.join("files"), serving: OnceCell::new(), module: None, rows: None, tenant_limit: TENANT_BYTES }
+        Documents { root: lf_dir.join("files"), serving: OnceCell::new(), module: None, rows: Rows::NoTable, tenant_limit: TENANT_BYTES }
     }
 
     pub fn with_module(lf_dir: &Path, module: Option<crate::slot_client::SlotClient>) -> Documents {
@@ -407,7 +421,7 @@ impl Documents {
     }
 
     /// Every file stored from now on is recorded in `rows`, and a tenant's total is held to the limit.
-    pub fn with_rows(self, rows: Option<StoredFiles>) -> Documents {
+    pub fn with_rows(self, rows: Rows) -> Documents {
         Documents { rows, ..self }
     }
 
@@ -426,12 +440,21 @@ impl Documents {
     }
 
     fn within_the_tenants_total(&self, tenant: &str, size: u64) -> Result<(), StoreError> {
-        let Some(rows) = &self.rows else { return Ok(()) };
+        let Rows::Table(rows) = &self.rows else { return Ok(()) };
         let would_hold = rows.tenant_bytes(tenant).map_err(StoreError::Failed)?.saturating_add(size);
         if would_hold > self.tenant_limit {
-            return Err(StoreError::Refused(format!("this tenant's stored files would hold {would_hold} bytes; it may hold {}", self.tenant_limit)));
+            return Err(over_the_total(would_hold, self.tenant_limit));
         }
         Ok(())
+    }
+
+    /// Writes the row, which the table refuses when it would take the tenant past its total.
+    fn record(&self, tenant: &str, row: &StoredFile) -> Result<(), StoreError> {
+        let Rows::Table(rows) = &self.rows else { return Ok(()) };
+        match rows.record(tenant, row, self.tenant_limit).map_err(StoreError::Failed)? {
+            Recorded::Stored => Ok(()),
+            Recorded::OverTheTotal { held } => Err(over_the_total(held.saturating_add(row.size), self.tenant_limit)),
+        }
     }
 
     /// `put` of a file that arrives as a stream: written to a temporary file and
@@ -544,11 +567,17 @@ impl Documents {
 const UNTYPED: &str = "application/octet-stream";
 
 /// An exposed file as it is answered: under its stored type, which a browser is
-/// told to keep (`nosniff`) rather than guess at.
+/// told to keep (`nosniff`) rather than guess at, and under a content security policy
+/// that runs no script and loads nothing.
 #[cfg(feature = "serve")]
 pub fn served(found: Option<ExposedFile>) -> Response {
     match found {
-        Some(file) => Response::file(file.bytes, file.content_type),
+        Some(file) => {
+            let mut response = Response::file(file.bytes, file.content_type);
+            // A copy stored as text/html would otherwise run as a page of the listener's own origin.
+            response.headers.push(("content-security-policy", "sandbox; default-src 'none'"));
+            response
+        }
         None => Response::bytes(404, Vec::new()),
     }
 }
@@ -844,6 +873,7 @@ mod tests {
     }
 
     use crate::backend::StoreSpec;
+    use rusqlite::Connection;
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -851,6 +881,8 @@ mod tests {
         Normal,
         Error,
         Hang(Box<dyn Fn()>),
+        /// Runs the closure at the end of the stream, which then ends as it would normally.
+        Then(Box<dyn Fn()>),
     }
 
     /// `left` bytes of zeros, a chunk at a time: only one chunk is ever in memory, so a test at
@@ -879,6 +911,10 @@ mod tests {
                         seen();
                         std::future::pending().await
                     }
+                    End::Then(done) => {
+                        done();
+                        None
+                    }
                 };
             }
             let n = self.left.min(CHUNK_BYTES as u64);
@@ -905,7 +941,7 @@ mod tests {
     }
 
     fn with_table(dir: &Path) -> Documents {
-        Documents::new(dir).with_rows(Some(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap()))
+        Documents::new(dir).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap()))
     }
 
     fn put_of<C: Chunks>(documents: &Documents, tenant: &str, size: Option<u64>, chunks: C) -> Result<Obj, StoreError> {
@@ -928,7 +964,7 @@ mod tests {
 
         let (stream, polls) = Generated::of(MAX_FILE_BYTES + 1);
         let refused = put_of(&documents, "local", None, stream).unwrap_err();
-        assert_eq!(refused, StoreError::Refused("the file \"big.bin\" is over the limit of 104857600 bytes".into()));
+        assert_eq!(refused, StoreError::TooLarge("the file \"big.bin\" is over the limit of 104857600 bytes".into()));
         assert!(polls.get() as u64 <= MAX_FILE_BYTES / CHUNK_BYTES as u64 + 2, "it stopped reading at the count, not at the end");
         assert_eq!(files_under(&dir.join("files")).len(), 1, "only the first file is left, no half written one");
         std::fs::remove_dir_all(dir).unwrap();
@@ -940,7 +976,7 @@ mod tests {
         let documents = with_table(&dir);
         let (stream, polls) = Generated::of(10);
         let refused = put_of(&documents, "local", Some(MAX_FILE_BYTES + 1), stream).unwrap_err();
-        assert!(matches!(refused, StoreError::Refused(ref m) if m.contains("is over the limit of 104857600 bytes")), "{refused}");
+        assert!(matches!(refused, StoreError::TooLarge(ref m) if m.contains("is over the limit of 104857600 bytes")), "{refused}");
         assert_eq!(polls.get(), 0);
         assert!(!dir.join("files").exists(), "not even the folder was made");
         std::fs::remove_dir_all(dir).unwrap();
@@ -1063,7 +1099,7 @@ mod tests {
         assert_eq!(run(collect(stream, "a.pdf", 100)).unwrap().len(), 100);
         let (stream, _) = Generated::of(101);
         let refused = run(collect(stream, "a.pdf", 100)).unwrap_err();
-        assert_eq!(refused, StoreError::Refused("the file \"a.pdf\" is over the 100 bytes this module collects".into()));
+        assert_eq!(refused, StoreError::TooLarge("the file \"a.pdf\" is over the 100 bytes this module collects".into()));
     }
 
     #[test]
@@ -1087,8 +1123,102 @@ mod tests {
     fn a_served_file_carries_its_stored_type_and_nosniff() {
         let served = served(Some(ExposedFile { bytes: b"<b>".to_vec(), content_type: "text/csv".into() }));
         assert_eq!((served.status, served.content_type.as_deref()), (200, Some("text/csv")));
-        assert_eq!(served.headers, [("x-content-type-options", "nosniff")]);
+        assert_eq!(served.headers, [("x-content-type-options", "nosniff"), ("content-security-policy", "sandbox; default-src 'none'")]);
         assert_eq!(super::served(None).status, 404);
+    }
+
+    /// The path of the one `.partial-` file under `dir`, found while a put holds it open.
+    fn the_part_under(dir: &Path) -> PathBuf {
+        let parts: Vec<_> = files_under(dir).into_iter().filter(|path| path.file_name().is_some_and(|n| n.to_string_lossy().starts_with(PARTIAL))).collect();
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        parts[0].clone()
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_written_leaves_no_file_no_own_folder_and_no_type_file() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        Connection::open(dir.join("state.db")).unwrap().execute_batch("drop table stored_file").unwrap();
+        let failed = put_of(&documents, "local", None, Generated::of(10).0).unwrap_err();
+        assert!(matches!(failed, StoreError::Failed(_)), "{failed}");
+        assert!(files_under(&dir.join("files")).is_empty());
+        assert_eq!(std::fs::read_dir(dir.join("files/movement-files/local")).unwrap().count(), 0, "not even the file's own folder is left");
+
+        documents.serve_at(9);
+        let failed = run(documents.expose(Expose { tenant: "local", name: "a.csv", content_type: Some("text/csv"), bytes: b"a,b" })).unwrap_err();
+        assert!(!failed.is_empty());
+        assert!(files_under(&dir.join("files")).is_empty(), "neither the copy nor its type file is left");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rename_that_fails_leaves_no_temporary_file_and_no_row() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let files = dir.join("files");
+        let (mut stream, _) = Generated::of(10);
+        stream.end = End::Then(Box::new({
+            let files = files.clone();
+            // A folder that is not empty where the file is to go: the rename onto it fails.
+            move || std::fs::create_dir_all(the_part_under(&files).parent().unwrap().join("big.bin/in_the_way")).unwrap()
+        }));
+        let failed = put_of(&documents, "local", None, stream).unwrap_err();
+        assert!(matches!(failed, StoreError::Failed(_)), "{failed}");
+        assert!(files_under(&files).iter().all(|path| path.file_name().unwrap() == "in_the_way"), "{:?}", files_under(&files));
+        assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stored_type_that_is_no_header_value_is_served_as_untyped() {
+        let dir = temp_dir();
+        let documents = Documents::new(&dir);
+        let exposed = dir.join("files").join(EXPOSED);
+        std::fs::create_dir_all(&exposed).unwrap();
+        for (n, stored) in ["text/plain\r\nSet-Cookie: a=b", "text/plain\tx", "text/\u{e9}", "text/plain\u{7f}"].into_iter().enumerate() {
+            let id = format!("0a0a-{n}");
+            std::fs::write(exposed.join(&id), b"x").unwrap();
+            std::fs::write(exposed.join(format!("{id}.type")), stored).unwrap();
+            assert_eq!(documents.exposed(&id).unwrap().content_type, UNTYPED, "{stored:?}");
+        }
+        std::fs::write(exposed.join("0a0a-0f"), b"x").unwrap();
+        std::fs::write(exposed.join("0a0a-0f.type"), "text/plain; charset=utf-8").unwrap();
+        assert_eq!(documents.exposed("0a0a-0f").unwrap().content_type, "text/plain; charset=utf-8");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_handle_of_a_tenant_whose_name_starts_with_anothers_is_not_the_others() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        documents.write("movement-files/local2/0a0a/x.pdf", b"x").unwrap();
+        let uri = format!("{HANDLE_PREFIX}movement-files/local2/0a0a/x.pdf");
+        assert_eq!(documents.open_stream("local", &uri).err().unwrap(), StoreError::Refused(format!("the file {uri} {NOT_STORED}")));
+        assert!(!documents.owns(&uri, "local"));
+        assert!(documents.open_stream("local2", &uri).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_handle_with_dot_dots_in_its_key_is_refused_even_where_the_path_exists() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        documents.write("movement-files/local/0a0a/mine.pdf", b"x").unwrap();
+        documents.write("movement-files/other/0a0a/secret.pdf", b"secret").unwrap();
+        let uri = format!("{HANDLE_PREFIX}movement-files/local/0a0a/../../other/0a0a/secret.pdf");
+        assert_eq!(documents.open_stream("local", &uri).err().unwrap(), StoreError::Refused(format!("the file {uri} {NOT_STORED}")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_created_leaves_no_folder_of_its_own() {
+        let dir = temp_dir();
+        let beside = dir.join("movement-files/local/0a0a/x.pdf");
+        let failed = Part::create_with(&beside, true, |_| Err(std::io::Error::other("no space"))).err().unwrap();
+        assert!(matches!(failed, StoreError::Failed(ref m) if m.contains("no space")), "{failed}");
+        assert!(!dir.join("movement-files/local/0a0a").exists());
+        assert!(dir.join("movement-files/local").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(feature = "serve")]
@@ -1106,10 +1236,10 @@ mod tests {
         let (documents, methods) = module_documents(&dir);
         let (stream, polls) = Generated::of(10);
         let refused = put_of(&documents, "local", Some(MODULE_FILE_BYTES + 1), stream).unwrap_err();
-        assert_eq!(refused, StoreError::Refused("the files module \"acme_files\" takes a file of at most 16777216 bytes; this one is 16777217".into()));
+        assert_eq!(refused, StoreError::TooLarge("the files module acme_files takes a file of at most 16777216 bytes; this one is 16777217".into()));
         assert_eq!(polls.get(), 0);
         let refused = put_of(&documents, "local", None, Generated::of(MODULE_FILE_BYTES + 1).0).unwrap_err();
-        assert!(matches!(refused, StoreError::Refused(ref m) if m.contains("takes a file of at most 16777216 bytes")), "{refused}");
+        assert!(matches!(refused, StoreError::TooLarge(ref m) if m.contains("takes a file of at most 16777216 bytes")), "{refused}");
         assert!(methods.lock().unwrap().is_empty(), "the module was not called at all");
         // Exactly 16 MiB goes through, base64.
         let file = put_of(&documents, "local", None, Generated::of(MODULE_FILE_BYTES).0).unwrap();

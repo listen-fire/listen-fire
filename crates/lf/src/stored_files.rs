@@ -62,6 +62,15 @@ pub struct StoredFile {
     pub kind: FileKind,
 }
 
+/// What recording a row came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recorded {
+    Stored,
+    /// The tenant's stored files, with this one, would have passed the limit; nothing was written.
+    /// `held` is what the tenant holds without it.
+    OverTheTotal { held: u64 },
+}
+
 /// The file a run already stored for a vendor handle.
 pub struct FindFrom<'a> {
     pub run: &'a str,
@@ -99,12 +108,14 @@ impl StoredFiles {
         Ok(StoredFiles { backend })
     }
 
-    /// Writes the row; a file id already stored for the tenant is an error.
-    pub fn record(&self, tenant: &str, file: &StoredFile) -> Result<(), String> {
+    /// Writes the row unless the tenant's stored files, with this one, would add up to more than
+    /// `limit`: the table decides that inside the write, so two processes storing for one tenant at
+    /// once cannot both pass it. A file id already stored for the tenant is an error.
+    pub fn record(&self, tenant: &str, file: &StoredFile, limit: u64) -> Result<Recorded, String> {
         match &self.backend {
-            Backend::Sqlite(db) => sqlite_record(&lock(db), tenant, file),
+            Backend::Sqlite(db) => sqlite_record(&lock(db), tenant, file, limit),
             #[cfg(feature = "postgres")]
-            Backend::Postgres(client) => pg::record(&lock(client), tenant, file),
+            Backend::Postgres(client) => pg::record(&lock(client), tenant, file, limit),
         }
     }
 
@@ -204,18 +215,27 @@ fn built(read: Built) -> Result<StoredFile, String> {
     Ok(StoredFile { file_id, stored_at, run, size, from, kind: FileKind::named(&kind)? })
 }
 
-fn sqlite_record(db: &Connection, tenant: &str, file: &StoredFile) -> Result<(), String> {
+/// One statement: SQLite takes the database's write lock when a statement that writes begins, before
+/// the sum is read, so the sum and the insert cannot be interleaved with another process's.
+fn sqlite_record(db: &Connection, tenant: &str, file: &StoredFile, limit: u64) -> Result<Recorded, String> {
     let size = i64::try_from(file.size).map_err(|_| too_big(file.size))?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
     let (owner, handle, credential) = match &file.from {
         Some(from) => (Some(from.owner.as_str()), Some(from.handle.as_str()), from.credential.as_deref()),
         None => (None, None, None),
     };
-    db.execute(
-        "insert into stored_file (team_id, file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        rusqlite::params![tenant, file.file_id, file.stored_at, file.run, size, owner, handle, credential, file.kind.name()],
-    )
-    .map(|_| ())
-    .map_err(sqlite_failed)
+    let written = db
+        .execute(
+            "insert into stored_file (team_id, file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind)
+             select ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+             where (select coalesce(sum(size), 0) from stored_file where team_id = ?1) + ?5 <= ?10",
+            rusqlite::params![tenant, file.file_id, file.stored_at, file.run, size, owner, handle, credential, file.kind.name(), limit],
+        )
+        .map_err(sqlite_failed)?;
+    if written == 1 {
+        return Ok(Recorded::Stored);
+    }
+    Ok(Recorded::OverTheTotal { held: sqlite_tenant_bytes(db, tenant)? })
 }
 
 fn sqlite_find_from(db: &Connection, tenant: &str, find: &FindFrom<'_>) -> Result<Option<StoredFile>, String> {
@@ -254,7 +274,7 @@ mod pg {
     use tokio_postgres::types::ToSql;
     use tokio_postgres::{Client, Row};
 
-    use super::{Built, FindFrom, StoredFile, built, too_big};
+    use super::{Built, FindFrom, Recorded, StoredFile, built, too_big};
     use crate::pg_store::{block_on, failed};
 
     type Params<'a> = [&'a (dyn ToSql + Sync)];
@@ -287,19 +307,41 @@ mod pg {
         })
     }
 
-    pub(super) fn record(client: &Client, tenant: &str, file: &StoredFile) -> Result<(), String> {
+    /// One transaction that takes a lock for the tenant first: the sum is read by the insert's own
+    /// statement, which begins after the lock is held, so it sees every row an earlier holder
+    /// committed; the lock is released at commit, so two processes storing for one tenant at once
+    /// are one after the other. (The sum alone, in one statement, would be read from a snapshot taken
+    /// before the other process committed.)
+    pub(super) fn record(client: &Client, tenant: &str, file: &StoredFile, limit: u64) -> Result<Recorded, String> {
         let size = i64::try_from(file.size).map_err(|_| too_big(file.size))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let (owner, handle, credential) = match &file.from {
             Some(from) => (Some(from.owner.as_str()), Some(from.handle.as_str()), from.credential.as_deref()),
             None => (None, None, None),
         };
-        block_on(client.execute(
-            "insert into lf.stored_file (team_id, file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind)
-             values ($1::text::uuid, $2::text, $3::int8, $4::text, $5::int8, $6::text, $7::text, $8::text, $9::text)",
-            &[&tenant, &file.file_id, &file.stored_at, &file.run, &size, &owner, &handle, &credential, &file.kind.name()],
-        ))
-        .map(|_| ())
-        .map_err(|e| failed(e).to_string())
+        let step = |sql: &str| block_on(client.batch_execute(sql)).map_err(|e| failed(e).to_string());
+        step("begin")?;
+        let recorded = (|| {
+            block_on(client.execute("select pg_advisory_xact_lock(hashtextextended('lf.stored_file:' || $1::text, 0))", &[&tenant])).map_err(|e| failed(e).to_string())?;
+            let written = block_on(client.execute(
+                "insert into lf.stored_file (team_id, file_id, stored_at, run, size, from_owner, from_handle, from_credential, kind)
+                 select $1::text::uuid, $2::text, $3::int8, $4::text, $5::int8, $6::text, $7::text, $8::text, $9::text
+                 where (select coalesce(sum(size), 0) from lf.stored_file where team_id = $1::text::uuid) + $5::int8 <= $10::int8",
+                &[&tenant, &file.file_id, &file.stored_at, &file.run, &size, &owner, &handle, &credential, &file.kind.name(), &limit],
+            ))
+            .map_err(|e| failed(e).to_string())?;
+            if written == 1 {
+                return Ok(Recorded::Stored);
+            }
+            Ok(Recorded::OverTheTotal { held: tenant_bytes(client, tenant)? })
+        })();
+        match recorded {
+            Ok(recorded) => step("commit").map(|()| recorded),
+            Err(why) => {
+                let _ = step("rollback");
+                Err(why)
+            }
+        }
     }
 
     pub(super) fn find_from(client: &Client, tenant: &str, find: &FindFrom<'_>) -> Result<Option<StoredFile>, String> {
@@ -354,6 +396,11 @@ mod tests {
         StoredFile { file_id: file_id.into(), stored_at, run: Some("run-1".into()), size, from: None, kind: FileKind::Stored }
     }
 
+    /// A row with no limit to pass.
+    fn record(files: &StoredFiles, tenant: &str, file: &StoredFile) -> Result<Recorded, String> {
+        files.record(tenant, file, u64::MAX)
+    }
+
     fn find<'a>(run: &'a str, handle: &'a str) -> FindFrom<'a> {
         FindFrom { run, owner: "@acme/vendor", credential: Some("work"), handle }
     }
@@ -361,7 +408,7 @@ mod tests {
     /// The cases both databases must answer alike; `one` and `two` are different tenants.
     fn cases(files: &StoredFiles, one: &str, two: &str) {
         let from_vendor = StoredFile { from: vendor("@acme/vendor", Some("work"), "v-9"), kind: FileKind::VendorCopy, ..file("f-1", 1_000, 40) };
-        files.record(one, &from_vendor).unwrap();
+        record(files, one, &from_vendor).unwrap();
 
         // A row is found by its vendor handle within its run, and by that alone.
         assert_eq!(files.find_from(one, &find("run-1", "v-9")).unwrap(), Some(from_vendor.clone()));
@@ -374,15 +421,15 @@ mod tests {
 
         // A handle with no credential is found by no credential.
         let bare = StoredFile { from: vendor("@acme/vendor", None, "v-bare"), ..file("f-2", 2_000, 10) };
-        files.record(one, &bare).unwrap();
+        record(files, one, &bare).unwrap();
         assert_eq!(files.find_from(one, &FindFrom { credential: None, ..find("run-1", "v-bare") }).unwrap(), Some(bare));
         assert_eq!(files.find_from(one, &find("run-1", "v-bare")).unwrap(), None);
 
         // A file that came from no vendor, and one with no run.
-        files.record(one, &StoredFile { run: None, ..file("f-3", 3_000, 5) }).unwrap();
-        files.record(two, &file("f-4", 500, 1_000)).unwrap();
+        record(files, one, &StoredFile { run: None, ..file("f-3", 3_000, 5) }).unwrap();
+        record(files, two, &file("f-4", 500, 1_000)).unwrap();
         // The same file id in another tenant is another file.
-        files.record(two, &file("f-1", 4_000, 7)).unwrap();
+        record(files, two, &file("f-1", 4_000, 7)).unwrap();
 
         // The sum is one tenant's.
         assert_eq!(files.tenant_bytes(one).unwrap(), 55);
@@ -407,8 +454,48 @@ mod tests {
         assert_eq!(files.tenant_bytes(one).unwrap(), 15);
 
         // A file id already stored for the tenant is not written over.
-        assert!(files.record(one, &file("f-2", 9_000, 1)).is_err());
+        assert!(record(files, one, &file("f-2", 9_000, 1)).is_err());
         assert_eq!(files.tenant_bytes(one).unwrap(), 15);
+    }
+
+    /// `threads` processes (a table each, as separate processes have) each store 30 bytes for tenant `one`
+    /// under a limit of 100: three land, the rest are told they are over, and `two` is not held to
+    /// `one`'s total.
+    fn concurrent_records(open: &(dyn Fn() -> StoredFiles + Sync), one: &str, two: &str) {
+        const THREADS: usize = 8;
+        let outcomes: Vec<Recorded> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..THREADS)
+                .map(|n| {
+                    scope.spawn(move || {
+                        let files = open();
+                        files.record(one, &file(&format!("c-{n}"), n as i64, 30), 100).unwrap()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+        });
+        let landed = outcomes.iter().filter(|outcome| **outcome == Recorded::Stored).count();
+        assert_eq!(landed, 3, "{outcomes:?}");
+        assert!(outcomes.iter().all(|outcome| matches!(outcome, Recorded::Stored | Recorded::OverTheTotal { held: 90 })), "{outcomes:?}");
+        let files = open();
+        assert_eq!(files.tenant_bytes(one).unwrap(), 90);
+        assert_eq!(files.record(two, &file("c-other", 1, 100), 100).unwrap(), Recorded::Stored);
+        assert_eq!(files.record(two, &file("c-over", 2, 1), 100).unwrap(), Recorded::OverTheTotal { held: 100 });
+    }
+
+    #[test]
+    fn two_processes_storing_at_once_cannot_pass_a_tenants_total_in_sqlite() {
+        let spec = temp_spec();
+        concurrent_records(&|| StoredFiles::open(&spec).unwrap(), "local", "other");
+    }
+
+    #[test]
+    fn exactly_the_limit_is_recorded_and_one_byte_more_is_not() {
+        let files = StoredFiles::open(&temp_spec()).unwrap();
+        assert_eq!(files.record("local", &file("a", 1, 60), 100).unwrap(), Recorded::Stored);
+        assert_eq!(files.record("local", &file("b", 2, 41), 100).unwrap(), Recorded::OverTheTotal { held: 60 });
+        assert_eq!(files.record("local", &file("b", 2, 40), 100).unwrap(), Recorded::Stored);
+        assert_eq!(files.tenant_bytes("local").unwrap(), 100);
     }
 
     #[test]
@@ -446,7 +533,7 @@ mod tests {
     #[test]
     fn a_size_past_what_the_table_holds_is_refused_by_name() {
         let files = StoredFiles::open(&temp_spec()).unwrap();
-        assert_eq!(files.record("local", &file("big", 1, u64::MAX)).unwrap_err(), "a stored file of 18446744073709551615 bytes is more than the table can hold");
+        assert_eq!(record(&files, "local", &file("big", 1, u64::MAX)).unwrap_err(), "a stored file of 18446744073709551615 bytes is more than the table can hold");
     }
 
     #[cfg(feature = "postgres")]
@@ -458,6 +545,24 @@ mod tests {
         let tenants = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
         let files = StoredFiles::open(&StoreSpec::Postgres { url: url.clone(), tenant: tenants[0].clone() }).unwrap();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases(&files, &tenants[0], &tenants[1])));
+        let client = crate::pg_store::connect_client(&url).map_err(|e| e.to_string()).unwrap();
+        for tenant in &tenants {
+            crate::pg_store::block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid", &[tenant])).unwrap();
+        }
+        if let Err(failure) = result {
+            std::panic::resume_unwind(failure);
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn two_processes_storing_at_once_cannot_pass_a_tenants_total_in_postgres() {
+        let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
+        crate::pg_store::PgStore::migrate(&url).map_err(|e| e.to_string()).unwrap();
+        let tenants = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
+        let open = || StoredFiles::open(&StoreSpec::Postgres { url: url.clone(), tenant: tenants[0].clone() }).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| concurrent_records(&open, &tenants[0], &tenants[1])));
         let client = crate::pg_store::connect_client(&url).map_err(|e| e.to_string()).unwrap();
         for tenant in &tenants {
             crate::pg_store::block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid", &[tenant])).unwrap();
