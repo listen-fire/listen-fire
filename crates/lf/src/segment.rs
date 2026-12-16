@@ -963,6 +963,7 @@ impl SegmentHost<'_> {
 async fn drive(host: &SegmentHost<'_>, input: &str, wall_clock: std::time::Duration) -> Result<Json, Fault> {
     let deadline = tokio::time::Instant::now() + wall_clock;
     host.stops_at.set(Some((deadline, wall_clock)));
+    host.adapters.reads_end_at(deadline + PAST_DEADLINE_GRACE);
     let past_deadline = || wall_clock_fault(wall_clock);
     let mut segment = engine_call("start", || movement_engine::begin(input))?.map_err(|e| Fault(format!("the Rust engine refused start: {}", e.0)))?;
     let mut step = step_json(engine_call("start", || segment.start())?, "start")?;
@@ -2270,5 +2271,34 @@ mod tests {
         let refused = fire_route_answer(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&refusing, &asked(&held), failing, &|| true, &|| false)), "run-7", wall_clock_fault(std::time::Duration::from_secs(5))).unwrap_err();
         assert_eq!((refused.message.as_str(), refused.lease_lost), ("fire cannot pass the file \"b.txt\": gone", false));
         assert!(refusing.started_with.borrow().is_none(), "nothing was fired");
+    }
+
+    #[test]
+    fn the_fetches_a_write_makes_end_when_the_segments_reads_do_and_the_write_is_then_not_applied() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let session = project.session().await;
+            let (set, secrets) = (session.file_set(), session.secrets());
+            let externals = session.externals_in(&set, &secrets);
+            let adapters = SegmentAdapters::new("seg-1", &externals, crate::credential_calls::CallOrigin::Arrival);
+            adapters.reads_end_at(tokio::time::Instant::now() + std::time::Duration::from_millis(50));
+            let sent = std::cell::Cell::new(false);
+            let first_file = async {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                Ok(())
+            };
+            let started = std::time::Instant::now();
+            let ended = adapters.read_until_the_segment_stops(first_file).await;
+            // The write's own call comes after its fetches: it is reached only when they all ended.
+            if ended.is_ok() {
+                sent.set(true);
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(5), "the fetch outlived the segment's reads");
+            let failed = ended.unwrap_err().before_the_write_was_sent();
+            assert_eq!(WriteOutcome::of_failed("createRecord", &failed), Some(WriteOutcome::NotApplied));
+            assert!(!sent.get(), "the write was not sent");
+        });
     }
 }

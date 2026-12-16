@@ -194,7 +194,7 @@ impl CallFailure {
 
     /// A write that failed while the files it holds were being fetched: nothing had been sent to the
     /// vendor, so it was not applied, whatever the fetch's own failure said.
-    fn before_the_write_was_sent(self) -> CallFailure {
+    pub(crate) fn before_the_write_was_sent(self) -> CallFailure {
         let not_applied = Some(module_wire::envelope::WRITE_NOT_APPLIED_CODE.to_owned());
         match self {
             CallFailure::Ceiling(_) => self,
@@ -347,9 +347,25 @@ pub struct SegmentAdapters<'s> {
     /// Where this segment's calls are made, which decides the module state
     /// each call is lent; chosen by whoever builds the segment, never assumed.
     origin: CallOrigin<'s>,
+    /// When the reads of a stopped segment are dropped (its limit and the grace after it): the fetches a
+    /// write makes of vendor files are reads, so they end then, while the write's own call, once sent, does not.
+    reads_end_at: Cell<Option<tokio::time::Instant>>,
 }
 
 impl<'s> SegmentAdapters<'s> {
+    pub fn reads_end_at(&self, at: tokio::time::Instant) {
+        self.reads_end_at.set(Some(at));
+    }
+
+    /// `fetch`, dropped when the segment's reads are: the write that needed it is then not sent.
+    pub(crate) async fn read_until_the_segment_stops<T>(&self, fetch: impl std::future::Future<Output = Result<T, CallFailure>>) -> Result<T, CallFailure> {
+        let Some(at) = self.reads_end_at.get() else { return fetch.await };
+        tokio::select! {
+            fetched = fetch => fetched,
+            () = tokio::time::sleep_until(at) => Err(CallFailure::adapter("the segment was stopped at its wall clock while the files this write holds were being fetched, so the write was not sent")),
+        }
+    }
+
     /// The project's externals, credentials and tenant this segment calls with.
     pub fn externals(&self) -> &'s Externals<'s> {
         self.externals
@@ -373,6 +389,7 @@ impl<'s> SegmentAdapters<'s> {
             committed: RefCell::new(Vec::new()),
             ledger: None,
             origin,
+            reads_end_at: Cell::new(None),
         }
     }
 
@@ -803,7 +820,7 @@ impl<'s> SegmentAdapters<'s> {
         if let Some(url @ Js::Str(_)) = file.get("url") {
             out.insert("url".into(), url.clone());
         } else if file.get("source").is_some() {
-            let (bytes, content_type) = self.redeem(file).await?;
+            let (bytes, content_type) = self.read_until_the_segment_stops(self.redeem(file)).await?;
             let name = file.get("name").and_then(Js::as_str).unwrap_or("file");
             let expose = crate::documents::Expose { tenant: self.externals.tenant, name, content_type: content_type.as_deref(), bytes: &bytes };
             let url = self.externals.documents.expose(expose).await.map_err(CallFailure::adapter)?;
