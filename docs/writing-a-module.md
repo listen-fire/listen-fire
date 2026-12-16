@@ -357,19 +357,25 @@ import { componentScopedAdapter } from '@listen-fire/module-kit/component_entry'
 export const scopedAdapter = componentScopedAdapter(filesKeeperModule, { log, files });
 ```
 
+Inside `create`, the module wraps `retryingFetch(ctx.fetch)` once and sends every request through the wrapper:
+
 ```ts
-export const filesKeeperModule = defineFilesModule({
-  kind: 'adapter',
-  name: '@lf/files-keeper',
-  // ...
-  create: (ctx) => ({
+const retrying = retryingFetch(ctx.fetch);
+const send: typeof retrying = async (input, init) => {
+  const answer = await retrying(input, init);
+  if (op === 'push' || answer.ok) return answer;
+  if (answer.status === 401) throw new CredentialRefusedError('Files keeper refused the token (401): check the credential.');
+  throw new Error(`the vendor answered ${answer.status}`);
+};
 ```
+
+(From `apps/cli/src/__test__/files_keeper_module/module.ts`, where `op` is the operation a write names.)
 
 A module defined with `defineModule` keeps the standard `fetch`. A module defined with `defineFilesModule` has a `ctx.fetch` that also takes a stream or a function as a body, and a `ctx.files`.
 
 ### Store a file as it downloads
 
-In these samples `send` is the module's own wrapper around `retryingFetch(ctx.fetch)`.
+In these samples `send` is the wrapper above.
 
 `ctx.files.put` takes the response body and the file's name, type and length, and answers the file value listen-fire made for it. A body is passed on in pieces of at most 65,536 bytes, so a 3 MB file is never in memory whole. Return the value in a record's field, or hand it to `ctx.files.read`.
 
@@ -392,7 +398,7 @@ const plain = await send(`${base}/up`, {
 });
 ```
 
-The body is a function because a vendor may answer 429 and ask for the whole file again. listen-fire opens the function again for each send, so the retry reads the file from its start. A stream read once cannot be sent again: `retryingFetch` fails such a request at the first answer that needs a retry, and says so.
+The body is a function because a vendor may answer 429 and ask for the whole file again. listen-fire opens the function again for each send, so the retry reads the file from its start. A stream read once cannot be sent again: at the first answer that needs a retry, `retryingFetch` fails the request with `HTTP 429 (the request body can be read only once, so it could not be sent again)`, using the status the vendor answered. A write's failure also ends `; the write was not applied` or `; the write may have been applied`.
 
 A vendor that wants a form takes `multipartForm`. Each part names its exact length and gives a function that opens its bytes:
 
@@ -441,7 +447,7 @@ A module served as a Node process gets the standard `fetch` and no file streams 
 
 ### Prove it
 
-`listen-fire modules test` runs a module's programs through a real `listen-fire run`. A module that declares `"files"` is lent files there as in any run. Each program starts from a copy of the store that holds the state `lf.kit.state` gives, and from an empty files folder, in a folder the command makes and removes. A program never sees a file or a state value an earlier program left.
+`listen-fire modules test` runs a module's programs through a real `listen-fire run`. A module that declares `"files"` can read and store files there as in any run. Each program starts from a copy of the store that holds the state `lf.kit.state` gives, and from an empty files folder, in a folder the command makes and removes. A program never sees a file or a state value an earlier program left.
 
 A proof gets a file from the fake vendor: the fake serves it, the module reads it, and the program hands it on. This program, `apps/cli/src/__test__/files_keeper_module/kit-writes/keep_a_file.mvt`, makes the module download a file, upload it plain and upload it as a form; `fake.cjs` beside it answers the first upload with 429 so the retry is proved too:
 
