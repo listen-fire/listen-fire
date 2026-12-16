@@ -16,6 +16,8 @@ export * from './host_records';
 export * from './host_plugins';
 export * from './host_limits';
 export * from './retry_fetch';
+export * from './request_body';
+export * from './multipart';
 export * from './embed';
 export * from './hashing';
 export * from './inbound';

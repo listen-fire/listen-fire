@@ -227,7 +227,7 @@ describe('fetch', () => {
     path: string | undefined;
     constructor(
       readonly headers: Fields,
-      readonly contents: ByteStreamReader | undefined,
+      readonly contents: AsyncIterable<Uint8Array> | undefined,
       readonly refuse: { authority?: unknown },
     ) {}
     setMethod(method: Method): void {
@@ -264,12 +264,14 @@ describe('fetch', () => {
     return { read: async () => await value, drop: () => undefined };
   }
 
+  const dropped = { count: 0 };
+
   function byteStream(chunks: Uint8Array[], failure?: unknown): ByteStreamReader {
     async function* read() {
       for (const chunk of chunks) yield chunk;
       if (failure !== undefined) throw wasiError(failure);
     }
-    return Object.assign(read(), { drop: () => undefined });
+    return Object.assign(read(), { drop: () => void (dropped.count += 1) });
   }
 
   const utf8 = new NodeTextEncoder();
@@ -282,23 +284,11 @@ describe('fetch', () => {
     failWrite?: boolean;
   }) {
     const requests = new Map<Request, FakeRequest>();
-    const bodies = new Map<ByteStreamReader, Uint8Array>();
     const processed: Array<Promise<unknown>> = [];
     const responses = new Map<Response, FakeResponse>();
     const stream = Object.assign(
       (_type: number) => {
-        const readable = byteStream([]);
-        return {
-          readable,
-          writable: {
-            writeAll: async (bytes: Uint8Array) => {
-              bodies.set(readable, bytes);
-              if (options.failWrite) throw wasiError({ tag: 'internal-error', val: 'the reader went away' });
-              return bytes.length;
-            },
-            drop: () => undefined,
-          },
-        };
+        throw new Error('a request body is sent as an async generator, never through wit.Stream');
       },
       { U8: 0 },
     );
@@ -338,10 +328,16 @@ describe('fetch', () => {
         const fake = requests.get(request);
         if (fake === undefined) throw new Error('not a request this host made');
         // The write is under way as the request goes: let it land.
-        await new Promise((done) => setImmediate(done));
+        const received: Uint8Array[] = [];
+        if (fake.contents !== undefined) {
+          for await (const chunk of fake.contents) {
+            if (options.failWrite) throw wasiError({ tag: 'HTTP-request-body-size', val: 3 });
+            received.push(chunk);
+          }
+        }
         const answered = await (options.respond ?? (async () => new FakeResponse(200, new FakeFields([]), [])))(
           fake,
-          fake.contents === undefined ? undefined : bodies.get(fake.contents),
+          fake.contents === undefined ? undefined : new Uint8Array(Buffer.concat(received)),
         );
         responses.set(answered, answered);
         return answered;
@@ -471,5 +467,96 @@ describe('fetch', () => {
       tag: 'err',
       val: { tag: 'internal-error', val: 'the request to a.example failed: HTTP-response-incomplete' },
     });
+  });
+
+  const piece = (at: number) => new Uint8Array(65_536).fill(at % 251);
+  const manyChunks = (count: number) => Array.from({ length: count }, (_, at) => piece(at));
+
+  test('a body longer than the bound arrives in chunks, and its whole readers still work', async () => {
+    const chunks = manyChunks(48);
+    const { fetch, processed } = host({ respond: async () => new FakeResponse(200, new FakeFields([]), chunks) });
+    const response = await fetch('https://a.example/big');
+    const got: Uint8Array[] = [];
+    for await (const chunk of response.body) got.push(chunk);
+    expect(Buffer.concat(got)).toEqual(Buffer.concat(chunks));
+    expect(await processed[0]).toEqual({ tag: 'ok' });
+    const again = await fetch('https://a.example/big');
+    expect(new Uint8Array(await again.arrayBuffer())).toEqual(new Uint8Array(Buffer.concat(chunks)));
+    expect(new Uint8Array(await again.arrayBuffer())).toEqual(new Uint8Array(Buffer.concat(chunks)));
+  });
+
+  test('a body read as a stream cannot then be read whole, and a stream is read once', async () => {
+    const { fetch } = host({ respond: async () => new FakeResponse(200, new FakeFields([]), manyChunks(30)) });
+    const response = await fetch('https://a.example/big');
+    for await (const _chunk of response.body) break;
+    await expect(response.text()).rejects.toThrow('already read');
+    expect(() => response.body[Symbol.asyncIterator]()).toThrow('already read');
+  });
+
+  test('a long body left unread is let go when cancelled', async () => {
+    dropped.count = 0;
+    const { fetch, processed } = host({ respond: async () => new FakeResponse(200, new FakeFields([]), manyChunks(30)) });
+    const response = await fetch('https://a.example/big');
+    await response.body.cancel();
+    expect(dropped.count).toBeGreaterThanOrEqual(1);
+    expect(await processed[0]).toEqual({ tag: 'ok' });
+  });
+
+  test('a long body that fails part way fails the read with the fetch failure, and the host is told', async () => {
+    const { fetch, processed } = host({
+      respond: async () => new FakeResponse(200, new FakeFields([]), manyChunks(30), { tag: 'HTTP-response-incomplete' }),
+    });
+    const response = await fetch('https://a.example/big');
+    await expect(response.arrayBuffer()).rejects.toMatchObject({ code: 'HTTP-response-incomplete' });
+    expect(await processed[0]).toMatchObject({ tag: 'err' });
+  });
+
+  async function* three(): AsyncGenerator<Uint8Array> {
+    yield utf8.encode('ab');
+    yield utf8.encode('c');
+  }
+
+  test('a five byte body goes out as an async generator, never through wit.Stream', async () => {
+    const { fetch } = host({
+      respond: async (_request, body) => {
+        expect(new NodeTextDecoder().decode(body)).toBe('hello');
+        return new FakeResponse(200, new FakeFields([]), []);
+      },
+    });
+    expect((await fetch('https://a.example/', { method: 'POST', body: 'hello' })).status).toBe(200);
+  });
+
+  test('a source read once, a ReadableStream and a function that opens a source are all sent', async () => {
+    const seen: string[] = [];
+    const { fetch } = host({
+      respond: async (request, body) => {
+        const headers = new ComponentHeaders(request.headers.copyAll().map(([name, value]) => [name, new NodeTextDecoder().decode(value)]));
+        seen.push(`${new NodeTextDecoder().decode(body)}|${headers.get('content-length')}`);
+        return new FakeResponse(200, new FakeFields([]), []);
+      },
+    });
+    await fetch('https://a.example/', { method: 'PUT', body: three() });
+    await fetch('https://a.example/', { method: 'PUT', body: new ReadableStream({ start: (controller) => (controller.enqueue(utf8.encode('xyz')), controller.close()) }) });
+    const opens = { count: 0 };
+    const opener = () => (opens.count += 1, three());
+    await fetch('https://a.example/', { method: 'PUT', body: opener, headers: { 'content-length': '3' } });
+    await fetch('https://a.example/', { method: 'PUT', body: opener });
+    expect(seen).toEqual(['abc|null', 'xyz|null', 'abc|3', 'abc|null']);
+    expect(opens.count).toBe(2);
+  });
+
+  test('a source that fails while it is sent is released and the request fails', async () => {
+    let released = 0;
+    async function* failing(): AsyncGenerator<Uint8Array> {
+      try {
+        yield utf8.encode('a');
+        throw new RangeError('the source broke');
+      } finally {
+        released += 1;
+      }
+    }
+    const { fetch } = host({});
+    await expect(fetch('https://a.example/', { method: 'PUT', body: failing() })).rejects.toThrow('the source broke');
+    expect(released).toBe(1);
   });
 });

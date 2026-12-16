@@ -1,8 +1,8 @@
 // The web platform pieces module code expects and QuickJS (componentize-qjs)
 // lacks, built over the component's imports, which are handed in: `globals.ts`
 // passes the real ones, a test passes fakes. Only what module-kit and the
-// modules built on it use: a whole request body, a whole response body, no
-// streaming and no abort signal.
+// modules built on it use: a request body from bytes, a source or a function
+// that opens one, a response body whole or in chunks, no abort signal.
 
 // The imports' declarations come along into any program that loads this
 // file, a module's own type check among them. Without `preserve`, the
@@ -10,7 +10,9 @@
 /// <reference path="./wasi.ts" preserve="true" />
 
 import type { ByteStreamReader, ErrorCode, Fields, FutureReader, Method, Outcome, Request, Response, TrailersOutcome } from 'wasi:http/types@0.3.0';
+import type { FileBytes } from '../define';
 import { POLICY_REFUSAL_CODE } from '../retry_fetch';
+import { inPieces } from './files';
 
 // ── Text ──────────────────────────────────────────────────────────────────
 
@@ -220,7 +222,7 @@ export interface ComponentIntrinsics {
 /** What `fetch` is built over: the component's `wasi:http` imports and `wit`. */
 export interface HttpImports {
   Fields: { fromList(entries: Array<[string, Uint8Array]>): Fields };
-  Request: { 'new'(headers: Fields, contents: ByteStreamReader | undefined, trailers: FutureReader<TrailersOutcome>, options: undefined): [Request, FutureReader<Outcome>] };
+  Request: { 'new'(headers: Fields, contents: ByteStreamReader | AsyncIterable<Uint8Array> | undefined, trailers: FutureReader<TrailersOutcome>, options: undefined): [Request, FutureReader<Outcome>] };
   Response: { consumeBody(response: Response, processed: FutureReader<Outcome>): [ByteStreamReader, FutureReader<TrailersOutcome>] };
   send(request: Request): Promise<Response>;
   wit: ComponentIntrinsics;
@@ -272,30 +274,115 @@ export class ComponentHeaders {
   }
 }
 
-/** A response whose body has already arrived whole. */
+/** What is left of a response body the host is still sending. */
+export interface LiveRest {
+  /** The next chunk, or nothing at the end. A failure is the `FetchFailure` the request would have thrown. */
+  pull(): Promise<Uint8Array | undefined>;
+  /** The body was read to its end. */
+  finish(): void;
+  /** The module stopped reading: the host's stream is let go. */
+  abandon(): void;
+}
+
+function joined(chunks: Uint8Array[]): Uint8Array {
+  const whole = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let at = 0;
+  for (const chunk of chunks) {
+    whole.set(chunk, at);
+    at += chunk.length;
+  }
+  return whole;
+}
+
+/** A response body as an async iterable of chunks, read once; `cancel` lets a body not read to its end go. */
+export class ComponentBody {
+  #chunks: Uint8Array[];
+  #rest: LiveRest | undefined;
+  #taken = false;
+
+  constructor(chunks: Uint8Array[], rest?: LiveRest) {
+    this.#chunks = chunks;
+    this.#rest = rest;
+  }
+
+  [Symbol.asyncIterator](): AsyncGenerator<Uint8Array> {
+    if (this.#taken) throw new TypeError('the response body was already read');
+    this.#taken = true;
+    return this.#stream();
+  }
+
+  async *#stream(): AsyncGenerator<Uint8Array> {
+    let finished = false;
+    try {
+      for (const chunk of this.#chunks.splice(0)) yield chunk;
+      for (;;) {
+        const rest = this.#rest;
+        const chunk = rest === undefined ? undefined : await rest.pull();
+        if (chunk === undefined) break;
+        yield chunk;
+      }
+      finished = true;
+      this.#rest?.finish();
+      this.#rest = undefined;
+    } finally {
+      if (!finished) this.cancel();
+    }
+  }
+
+  /** The whole body. Taken once from the host, then the same bytes each time. */
+  async whole(): Promise<Uint8Array> {
+    if (this.#taken) throw new TypeError('the response body was already read as a stream');
+    const rest = this.#rest;
+    if (rest !== undefined) {
+      for (;;) {
+        const chunk = await rest.pull();
+        if (chunk === undefined) break;
+        this.#chunks.push(chunk);
+      }
+      rest.finish();
+      this.#rest = undefined;
+    }
+    const whole = joined(this.#chunks);
+    this.#chunks = whole.length === 0 ? [] : [whole];
+    return whole;
+  }
+
+  async cancel(): Promise<void> {
+    this.#chunks = [];
+    this.#rest?.abandon();
+    this.#rest = undefined;
+    this.#taken = true;
+  }
+}
+
+/** A response whose headers have arrived. A body the host sent in full within a small bound is whole (`bytes`); a longer one
+ *  arrives in chunks through `body`, and `text`, `json` and `arrayBuffer` read what is left of it into memory. */
 export class ComponentResponse {
   readonly ok: boolean;
   readonly statusText = '';
+  readonly body: ComponentBody;
 
   constructor(
     readonly url: string,
     readonly status: number,
     readonly headers: ComponentHeaders,
-    readonly bytes: Uint8Array,
+    bytes: Uint8Array,
+    rest?: LiveRest,
   ) {
     this.ok = status >= 200 && status < 300;
+    this.body = new ComponentBody(bytes.length === 0 ? [] : [bytes], rest);
   }
 
   async text(): Promise<string> {
-    return utf8.decoder.decode(this.bytes);
+    return utf8.decoder.decode(await this.body.whole());
   }
 
   async json(): Promise<unknown> {
-    return JSON.parse(utf8.decoder.decode(this.bytes));
+    return JSON.parse(utf8.decoder.decode(await this.body.whole()));
   }
 
   async arrayBuffer(): Promise<ArrayBuffer> {
-    return this.bytes.slice().buffer;
+    return (await this.body.whole()).slice().buffer;
   }
 }
 
@@ -371,6 +458,9 @@ function building<T>(refused: string, code: string, make: () => T): T {
   }
 }
 
+/** A response body up to this many bytes is read before `fetch` answers; a longer one is read as the module asks. */
+const EAGER_BODY_BYTES = 1_048_576;
+
 const couldNotSet = (part: string) => `fetch in a component could not set the request's ${part}`;
 
 function methodOf(name: string): Method {
@@ -394,15 +484,28 @@ function methodOf(name: string): Method {
 export interface ComponentRequestInit {
   method?: string;
   headers?: HeadersInput;
-  body?: string | Uint8Array | ArrayBuffer | null;
+  /** Bytes or text, a source read once (an async iterable, a `ReadableStream`), or a function that opens a source: the
+   *  function is called again for each send, which is what lets a retry send the same body again. */
+  body?: string | Uint8Array | ArrayBuffer | FileBytes | (() => FileBytes) | null;
 }
 
-function bodyBytes(body: ComponentRequestInit['body']): Uint8Array | undefined {
+/** A body ready to send: a fresh generator of pieces for each send, and its length when the module's bytes say it. */
+interface OpenedBody {
+  open(): AsyncGenerator<Uint8Array>;
+  length?: number;
+}
+
+function isStreamLike(value: unknown): value is FileBytes {
+  return typeof value === 'object' && value !== null && (typeof Reflect.get(value, Symbol.asyncIterator) === 'function' || typeof Reflect.get(value, 'getReader') === 'function');
+}
+
+function openedBody(body: ComponentRequestInit['body']): OpenedBody | undefined {
   if (body === undefined || body === null) return undefined;
-  if (typeof body === 'string') return utf8.encoder.encode(body);
-  if (body instanceof Uint8Array) return body;
-  if (body instanceof ArrayBuffer) return new Uint8Array(body);
-  throw new TypeError('fetch in a component sends a string or bytes body only');
+  const bytes = typeof body === 'string' ? utf8.encoder.encode(body) : body instanceof Uint8Array ? body : body instanceof ArrayBuffer ? new Uint8Array(body) : undefined;
+  if (bytes !== undefined) return { open: () => inPieces(bytes), length: bytes.length };
+  if (typeof body === 'function') return { open: () => inPieces(body()) };
+  if (isStreamLike(body)) return { open: () => inPieces(body) };
+  throw new TypeError('fetch in a component sends a string, bytes, a source of bytes or a function that opens one');
 }
 
 function urlOf(input: string | { href: string } | { url: string }): string {
@@ -420,46 +523,38 @@ export function componentFetch(imports: HttpImports) {
     if (parts === null) throw new TypeError(`fetch in a component needs an absolute http or https URL, not "${withoutUserInfo(url)}"`);
     const [, scheme, authority, pathWithQuery] = parts;
 
-    const body = bodyBytes(init.body);
+    const body = openedBody(init.body);
     const entries = [...headerEntries(init.headers)];
     const named = (header: string) => entries.some(([name]) => name.toLowerCase() === header);
     if (typeof init.body === 'string' && !named('content-type')) entries.push(['content-type', 'text/plain;charset=UTF-8']);
-    if (body !== undefined && !named('content-length')) entries.push(['content-length', String(body.length)]);
+    if (body?.length !== undefined && !named('content-length')) entries.push(['content-length', String(body.length)]);
     const headers = building(couldNotSet('headers'), 'invalid-header', () =>
       imports.Fields.fromList(entries.map(([name, value]) => [name.toLowerCase(), utf8.encoder.encode(value)])),
     );
 
-    let contents: ByteStreamReader | undefined;
-    if (body !== undefined) {
-      const { readable, writable } = wit.Stream(wit.Stream.U8);
-      contents = readable;
-      // A failed write fails the request too, and `send` reports that; the
-      // write's own rejection would be a second, unhandled report.
-      void writable
-        .writeAll(body)
-        .catch(() => undefined)
-        .finally(() => writable.drop());
-    }
+    // An async generator is the one body the build tool lowers without trapping in a world with stream functions.
+    const contents = body?.open();
     const trailers = wit.Future.from<TrailersOutcome>({ tag: 'ok' }, wit.Future.RESULT_OPTION_OTHER_ERROR_CODE);
-    const [request, transmitted] = imports.Request.new(headers, contents, trailers.readable, undefined);
-    // A failed transmission also fails `send`, which is where it is reported.
-    transmitted.drop();
-    building(couldNotSet('method'), 'invalid-method', () => request.setMethod(methodOf(init.method ?? 'GET')));
-    building(couldNotSet('scheme'), 'invalid-scheme', () => request.setScheme(scheme.toLowerCase() === 'https' ? { tag: 'HTTPS' } : { tag: 'HTTP' }));
-    building(
-      authority.includes('@')
-        ? `fetch in a component cannot send the user info in a URL to ${hostNamed(authority)}`
-        : couldNotSet(`host, ${hostNamed(authority)}`),
-      'invalid-authority',
-      () => request.setAuthority(authority),
-    );
-    building(couldNotSet('path'), 'invalid-path', () => request.setPathWithQuery(pathWithQuery === '' ? '/' : pathWithQuery));
-
     let response: Response;
     try {
+      const [request, transmitted] = imports.Request.new(headers, contents, trailers.readable, undefined);
+      // A failed transmission also fails `send`, which is where it is reported.
+      transmitted.drop();
+      building(couldNotSet('method'), 'invalid-method', () => request.setMethod(methodOf(init.method ?? 'GET')));
+      building(couldNotSet('scheme'), 'invalid-scheme', () => request.setScheme(scheme.toLowerCase() === 'https' ? { tag: 'HTTPS' } : { tag: 'HTTP' }));
+      building(
+        authority.includes('@')
+          ? `fetch in a component cannot send the user info in a URL to ${hostNamed(authority)}`
+          : couldNotSet(`host, ${hostNamed(authority)}`),
+        'invalid-authority',
+        () => request.setAuthority(authority),
+      );
+      building(couldNotSet('path'), 'invalid-path', () => request.setPathWithQuery(pathWithQuery === '' ? '/' : pathWithQuery));
       response = await imports.send(request);
     } catch (error) {
-      throw failureOf(error, authority);
+      // The host may not have read the body to its end: the author's source is released here.
+      await contents?.return(undefined).catch(() => undefined);
+      throw error instanceof FetchFailure ? error : failureOf(error, authority);
     }
 
     const status = response.getStatusCode();
@@ -469,22 +564,44 @@ export function componentFetch(imports: HttpImports) {
     const [stream, responseTrailers] = imports.Response.consumeBody(response, finished.readable);
     responseTrailers.drop();
     const chunks: Uint8Array[] = [];
-    try {
-      for await (const chunk of stream) chunks.push(chunk);
-    } catch (error) {
+    let held = 0;
+    const incoming = stream[Symbol.asyncIterator]();
+    const failed = (error: unknown): FetchFailure => {
       const failure = failureOf(error, authority);
       const reported: ErrorCode = { tag: 'internal-error', val: failure.message };
       processed({ tag: 'err', val: reported });
-      throw failure;
+      return failure;
+    };
+    try {
+      // A small body is read here whole, as it always was; one past the bound stays with the host and arrives as the module reads it.
+      while (held < EAGER_BODY_BYTES) {
+        const next = await incoming.next();
+        if (next.done) {
+          processed({ tag: 'ok' });
+          return new ComponentResponse(url, status, responseHeaders, joined(chunks));
+        }
+        chunks.push(next.value);
+        held += next.value.length;
+      }
+    } catch (error) {
+      throw failed(error);
     }
-    processed({ tag: 'ok' });
-
-    const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-    let at = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, at);
-      at += chunk.length;
-    }
-    return new ComponentResponse(url, status, responseHeaders, bytes);
+    const rest: LiveRest = {
+      async pull() {
+        try {
+          const next = await incoming.next();
+          return next.done ? undefined : next.value;
+        } catch (error) {
+          throw failed(error);
+        }
+      },
+      finish: () => processed({ tag: 'ok' }),
+      abandon() {
+        void incoming.return?.();
+        stream.drop();
+        processed({ tag: 'ok' });
+      },
+    };
+    return new ComponentResponse(url, status, responseHeaders, joined(chunks), rest);
   };
 }

@@ -28,6 +28,7 @@
 
 import { namedWaitOrLeastMs, vendorWaitMs } from 'module-runtime/vendor_wait';
 
+import { canBeSentAgain } from './request_body';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from './write_outcome';
 
 export type AttemptFailure = { kind: 'status'; status: number; retryAfterMs?: number } | { kind: 'network'; error: unknown };
@@ -336,6 +337,8 @@ export function retryingFetch(fetchImpl: typeof fetch, options: RetryFetchOption
         if (!mayHaveReached) throw new WriteNotAppliedError(`${request.method} ${request.path}: ${spent.message}; the write was not applied`, outcome);
         throw new WriteMayHaveAppliedError(`${request.method} ${request.path}: ${spent.message}; the write may have been applied`, outcome);
       };
+      // A body read once is gone after the first send; a function that opens a source, or bytes, send it whole again.
+      if (!canBeSentAgain(init?.body)) return exhausted('(the request body can be read only once, so it could not be sent again)');
       if (attempt >= attempts) return exhausted(`after ${attempt} attempts (waited ${seconds(waited)})`);
 
       const asked = failure.kind === 'status' ? failure.retryAfterMs : undefined;

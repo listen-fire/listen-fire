@@ -44,7 +44,8 @@ declare module 'wasi:http/types@0.3.0' {
   export class Request {
     static new(
       headers: Fields,
-      contents: ByteStreamReader | undefined,
+      // An async generator is lowered to the request's own stream: the build tool traps on a stream made any other way in a world whose handle has stream functions.
+      contents: ByteStreamReader | AsyncIterable<Uint8Array> | undefined,
       trailers: FutureReader<TrailersOutcome>,
       options: undefined,
     ): [Request, FutureReader<Outcome>];

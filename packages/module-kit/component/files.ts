@@ -71,7 +71,7 @@ async function* chunksOf(source: FileBytes): AsyncGenerator<Uint8Array> {
 }
 
 /** The chunks cut to at most `CHUNK_BYTES`; empty ones are left out. */
-async function* inPieces(source: FileBytes): AsyncGenerator<Uint8Array> {
+export async function* inPieces(source: FileBytes): AsyncGenerator<Uint8Array> {
   for await (const chunk of chunksOf(source)) {
     for (let at = 0; at < chunk.length; at += CHUNK_BYTES) yield chunk.subarray(at, at + CHUNK_BYTES);
   }
