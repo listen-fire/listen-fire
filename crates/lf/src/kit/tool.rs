@@ -603,6 +603,35 @@ async fn read_back(tool: &Tool, back: &ReadBack<'_>) -> Result<RunResult, NoRun>
 mod tests {
     use super::*;
 
+    /// A stand-in for `listen-fire`: it notes what the project's folder holds when a program's run starts, leaves a file of its own behind, and answers no run.
+    const NOTING_EXE: &str = "#!/bin/sh\nls -1 .lf >> seen-in-lf.log\nls -1 .lf/files >> seen-in-files.log 2>&1\nprintf '%s\\n' \"$@\" >> args.log\nmkdir -p .lf/files && touch .lf/files/left-by-a-run\necho '{\"error\":\"no run\"}'\n";
+
+    #[tokio::test]
+    async fn each_program_run_starts_with_no_files_and_its_own_copy_of_the_store() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lf-kit-wiring-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".lf/files")).unwrap();
+        std::fs::write(dir.join(".lf/files/left-by-setup"), "x").unwrap();
+        rusqlite::Connection::open(dir.join(".lf/state.db")).unwrap().execute_batch("CREATE TABLE seeded (k TEXT); INSERT INTO seeded VALUES ('k');").unwrap();
+        let exe = dir.join("noting-lf.sh");
+        std::fs::write(&exe, NOTING_EXE).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let under = UnderTest { module: "@lf/x", folder: std::path::Path::new("/nowhere") };
+        let tool = Tool::placed(Place { exe, dir: dir.clone() }, under);
+
+        let _ = run_program(&tool, "first").await;
+        let _ = run_program(&tool, "second").await;
+
+        let in_files = std::fs::read_to_string(dir.join("seen-in-files.log")).unwrap();
+        assert_eq!(in_files.matches("No such file").count(), 2, "a program's run found files left by setup or by the run before it:\n{in_files}");
+        let in_lf = std::fs::read_to_string(dir.join("seen-in-lf.log")).unwrap();
+        assert_eq!(in_lf.matches("delivery-").count(), 2, "each run is to find a copy of the store beside the project's:\n{in_lf}");
+        let args = std::fs::read_to_string(dir.join("args.log")).unwrap();
+        assert_eq!(args.matches("--store").count(), 2, "a run was given no --store:\n{args}");
+        assert!(!args.lines().any(|a| a.ends_with("/.lf/state.db")), "a run was given the project's own store:\n{args}");
+        assert!(std::fs::remove_dir_all(&dir).is_ok());
+    }
+
     #[test]
     fn an_error_that_shows_the_command_line_hides_the_client_secret() {
         let args = ["connect", "@lf/x", "--client-id", "the-id", "--client-secret", "sssh-value", "--redirect-port", "0"];
