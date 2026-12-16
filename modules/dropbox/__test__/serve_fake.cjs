@@ -38,7 +38,7 @@ async function seed(upstream) {
     body: JSON.stringify({
       entities: [
         { entity_type: 'entry', id: '/Deals/2024', data: { path: '/Deals/2024', name: '2024', isFolder: true, size: null, content: null } },
-        { entity_type: 'entry', id: '/readme.txt', data: { path: '/readme.txt', name: 'readme.txt', isFolder: false, size: 12, content: 'Hello Dropbox' } },
+        { entity_type: 'entry', id: '/readme.txt', data: { path: '/readme.txt', name: 'readme.txt', isFolder: false, size: 13, content: 'Hello Dropbox' } },
       ],
     }),
   });

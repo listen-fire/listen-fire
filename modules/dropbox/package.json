@@ -19,9 +19,13 @@
   "type": "commonjs",
   "lf": {
     "name": "@lf/dropbox",
+    "component": "dist/dropbox.wasm",
     "reaches": [
       "api.dropboxapi.com",
       "content.dropboxapi.com"
+    ],
+    "capabilities": [
+      "files"
     ],
     "kit": {
       "fake": [

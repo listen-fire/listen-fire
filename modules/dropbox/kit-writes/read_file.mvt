@@ -1,0 +1,9 @@
+dbx = connect `@lf/dropbox` using kit_test
+
+function read_file(run: <manual-[:Invocations]->>) {
+  source = only(dbx-[f:Files WHERE f.Name == "readme.txt"]->)
+  if (source == null) { fail("no file readme.txt") }
+  write dbx-[:Folders]-> { Name: "Read ${File.read(source.File)}" }
+}
+
+listen to manual-[:Invocations]-> fire read_file
