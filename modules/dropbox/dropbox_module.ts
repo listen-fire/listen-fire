@@ -39,7 +39,7 @@ function isChunks(body: unknown): body is AsyncIterable<Uint8Array> {
   return typeof body === 'object' && body !== null && typeof Reflect.get(body, Symbol.asyncIterator) === 'function';
 }
 
-/** The bytes of a file a write carries, as a stream opened again for each send. A file the host stores is read through `ctx.files`. A file that still lives at a vendor is refused there, so it is read from the link the host put on it, fetched anew for each send. */
+/** The bytes of a file a write carries, as a stream opened again for each send. A file the host stores is read through `ctx.files`, which is every file of a write the host fetches. A file that carries only a link (a vendor answered a url and nothing else, or the write was made outside a run) is refused there, so it is read from that link, fetched anew for each send. */
 export function handedFileStream(ctx: Pick<ModuleContext<ModuleFileStreams>, 'fetch' | 'files'>, ref: FileRef): AsyncIterable<Uint8Array> {
   const link = ref.url;
   const stored = ref.source !== undefined && 'ownerAdapterType' in ref.source && ref.source.ownerAdapterType === DOCUMENT_STORE_OWNER;

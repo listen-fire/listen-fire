@@ -37,7 +37,7 @@ write dbx-[:Files]-> { Name: "copied.txt", File: source.File }
   how many bytes arrived of how many it declared.
 - **A 429 from Dropbox** is waited out and the whole file is sent again from its start.
 - **A file is at most 100 MiB**, which is listen-fire's limit for one file. Dropbox takes up to 150 MB in a request.
-- **Served as a Node process** the module moves no file bytes: the first call that needs them fails with
+- **Served as a Node process** the module cannot read or create a file from a file argument in this release: the first call that needs them fails with
   `files are served to a module built as a component in this release`.
 
 ## Trying it

@@ -242,7 +242,7 @@ describe('an upload', () => {
     expect(host.opened).toHaveLength(2);
   });
 
-  it('of a file Dropbox holds, which the host put a link on, fetches the link anew for each send and never reads the store', async () => {
+  it('of a file that carries a link, fetches the link anew for each send and never reads the store', async () => {
     const host = hostFiles();
     const adapter = moduleOver({ base: dropbox.base, files: host.files, seen: [] });
     const held: FileRef = { __brand: 'FileRef', name: 'big.bin', size: TWENTY_MIB, source: { adapterType: 'dropbox', handle: '/big.bin' }, url: `${dropbox.base}/exposed` };
