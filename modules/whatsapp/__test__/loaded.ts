@@ -20,8 +20,9 @@ export function refusingStreams(reason: string): ModuleFileStreams {
   };
 }
 
-export function loadedWhatsapp(definition: typeof whatsappModule, host: Omit<ModuleHost<ModuleFileStreams>, 'validateResults'>) {
-  const ctx = lentContext({ ...host, validateResults: false });
+/** Results are checked against their schemas, as in production; a test that must hand back a result off its schema says so with `validateResults: false` and why. */
+export function loadedWhatsapp(definition: typeof whatsappModule, host: Omit<ModuleHost<ModuleFileStreams>, 'validateResults'> & { validateResults?: boolean }) {
+  const ctx = lentContext({ validateResults: true, ...host });
   return { adapter: definition.create(ctx), manifest: moduleManifest(loadedModule(definition, ctx)) };
 }
 
