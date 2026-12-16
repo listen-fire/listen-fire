@@ -6,8 +6,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
-import { MCP_MAX_ANSWER_BYTES, MCP_REQUEST_TIMEOUT_MS, McpHttpClient, McpHttpError } from '../mcp_http';
+import { MAX_TOOL_PAGES, MAX_TOOLS, McpConnection, TOKEN_CREDENTIAL, addressOf } from '../client';
+import { McpHttpClient, McpHttpError } from '../mcp_http';
 import { startFakeMcpServer } from './fake_server';
 
 interface Seen {
@@ -68,7 +68,7 @@ async function scripted(): Promise<Scripted> {
   return fake;
 }
 
-function stream(res: ServerResponse, chunks: string[], options: { end?: boolean; headers?: Record<string, string> } = {}): void {
+function stream(res: ServerResponse, chunks: Array<string | Buffer>, options: { end?: boolean; headers?: Record<string, string> } = {}): void {
   res.writeHead(200, { 'content-type': 'text/event-stream', ...options.headers });
   for (const chunk of chunks) res.write(chunk);
   if (options.end !== false) res.end();
@@ -133,6 +133,28 @@ describe('the MCP client over fetch', () => {
       const answer = await connected.callTool('one', { a: 1 });
       expect(answer).toEqual({ content: [{ type: 'text', text: 'done' }] });
       expect(sent('tools/call')[0]?.body?.params).toEqual({ name: 'one', arguments: { a: 1 } });
+    });
+
+    it('sends a header name as one entry whatever its case; the caller’s beats the session and the protocol version, the client’s own content type and accept beat the caller’s', async () => {
+      const sentHeaders: Array<Record<string, string>> = [];
+      const given: typeof fetch = async (_input, init) => {
+        const raw: Record<string, string> = {};
+        if (init?.headers !== undefined && !Array.isArray(init.headers) && !(init.headers instanceof Headers)) Object.assign(raw, init.headers);
+        sentHeaders.push(raw);
+        const names = Object.keys(raw).map((n) => n.toLowerCase());
+        expect(new Set(names).size).toBe(names.length);
+        const message: { id?: number; method: string } = JSON.parse(String(init?.body));
+        if (message.id === undefined) return new Response(null, { status: 202 });
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: INITIALIZED }), { headers: { 'content-type': 'application/json', 'mcp-session-id': 'sess-1' } });
+      };
+      const connected = new McpHttpClient({
+        url: server.url,
+        headers: { 'Mcp-Session-Id': 'mine', 'MCP-Protocol-Version': 'old', Accept: 'text/plain', 'Content-Type': 'text/plain', Authorization: 'Bearer t0k' },
+        fetch: given,
+      });
+      await connected.connect();
+      const later = sentHeaders[1];
+      expect(later).toMatchObject({ 'mcp-session-id': 'mine', 'mcp-protocol-version': 'old', accept: 'application/json, text/event-stream', 'content-type': 'application/json', authorization: 'Bearer t0k' });
     });
 
     it('sends every request through the fetch it is given, never the global one', async () => {
@@ -225,6 +247,68 @@ describe('the MCP client over fetch', () => {
       expect((await connected.listTools()).tools).toHaveLength(1);
     });
 
+    it('skips an event with no data (a priming event, a keep-alive) and reads on to the answer', async () => {
+      server.replies['tools/list'] = (res, seen) =>
+        stream(res, ['id: 0\ndata:\n\n', ': hello\n\n', 'event: message\nid: 1\ndata:\n\n', event(result(seen, { tools: TOOLS }))]);
+      const connected = client();
+      await connected.connect();
+      expect((await connected.listTools()).tools.map((t) => t.name)).toEqual(['one']);
+    });
+
+    it('reads a lone CR as a line end, also when it is the last character of a chunk', async () => {
+      server.replies['tools/list'] = (res, seen) => {
+        const data = JSON.stringify(result(seen, { tools: TOOLS }));
+        stream(res, [`data: ${data}\r`, '\r: done\n']);
+      };
+      const connected = client();
+      await connected.connect();
+      expect((await connected.listTools()).tools).toHaveLength(1);
+    });
+
+    it('reads a character whose bytes are split across two chunks', async () => {
+      server.replies['tools/list'] = (res, seen) => {
+        const bytes = Buffer.from(event(result(seen, { tools: [{ name: 'caf\u00e9\u20ac', inputSchema: {} }] })));
+        const cut = bytes.indexOf(0xe2) + 1;
+        stream(res, [bytes.subarray(0, cut), bytes.subarray(cut)]);
+      };
+      const connected = client();
+      await connected.connect();
+      expect((await connected.listTools()).tools.map((t) => t.name)).toEqual(['caf\u00e9\u20ac']);
+    });
+
+    it('never takes a request from the server for the answer, even one with the id of the request it answers', async () => {
+      server.replies['tools/list'] = (res, seen) =>
+        stream(res, [event({ jsonrpc: '2.0', id: seen.body?.id, method: 'sampling/createMessage', params: {} }), event(result(seen, { tools: TOOLS }))]);
+      const connected = client();
+      await connected.connect();
+      expect((await connected.listTools()).tools).toHaveLength(1);
+    });
+
+    it('reads one very long line sent a byte at a time without rescanning it for every byte', async () => {
+      const text = `: ${'x'.repeat(100_000)}\n\n${event({ jsonrpc: '2.0', id: 2, result: { tools: TOOLS } })}`;
+      const bytes = new TextEncoder().encode(text);
+      let at = 0;
+      const slow: typeof fetch = async (_input, init) => {
+        const message: { id?: number; method: string } = JSON.parse(String(init?.body));
+        if (message.id === undefined) return new Response(null, { status: 202 });
+        if (message.method === 'initialize') return new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: INITIALIZED }), { headers: { 'content-type': 'application/json' } });
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (at >= bytes.length) return controller.close();
+            controller.enqueue(bytes.subarray(at, at + 1));
+            at += 1;
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      };
+      const connected = client({ fetch: slow });
+      await connected.connect();
+      const started = Date.now();
+      expect((await connected.listTools()).tools).toHaveLength(1);
+      // A rescan of the whole buffer per byte takes about ten seconds here; a scan from where the last one stopped, well under one.
+      expect(Date.now() - started).toBeLessThan(3000);
+    });
+
     it('stops reading once the answer is in, though the server keeps the stream open', async () => {
       server.replies['tools/list'] = (res, seen) => stream(res, [event(result(seen, { tools: TOOLS }))], { end: false });
       const connected = client({ timeoutMs: 5000 });
@@ -279,11 +363,6 @@ describe('the MCP client over fetch', () => {
       const connected = client({ timeoutMs: 80, fetch: deaf });
       await expect(connected.connect()).rejects.toThrow('the server did not answer initialize within 80 ms');
     });
-
-    it('has the limits the brief names: 4 MiB and the SDK’s 60 s', () => {
-      expect(MCP_MAX_ANSWER_BYTES).toBe(4 * 1024 * 1024);
-      expect(MCP_REQUEST_TIMEOUT_MS).toBe(60_000);
-    });
   });
 
   describe('a server that does not behave', () => {
@@ -308,11 +387,25 @@ describe('the MCP client over fetch', () => {
       await expect(connected.listTools()).rejects.toThrow('the server ended its event stream without answering tools/list');
     });
 
-    it('refuses an event whose data is not JSON', async () => {
+    it('skips an event whose data is not JSON and reads on to the answer', async () => {
+      server.replies['tools/list'] = (res, seen) => stream(res, ['data: not json\n\n', event(result(seen, { tools: TOOLS }))]);
+      const connected = client();
+      await connected.connect();
+      expect((await connected.listTools()).tools).toHaveLength(1);
+    });
+
+    it('says the stream ended with no answer when all it sent was events that are not JSON', async () => {
       server.replies['tools/list'] = (res) => stream(res, ['data: not json\n\n']);
       const connected = client();
       await connected.connect();
-      await expect(connected.listTools()).rejects.toThrow('the server sent an event that is not JSON: not json');
+      await expect(connected.listTools()).rejects.toThrow('the server ended its event stream without answering tools/list');
+    });
+
+    it('drops a final event that has no blank line after it, saying the stream ended with no answer', async () => {
+      server.replies['tools/list'] = (res, seen) => stream(res, [`event: message\ndata: ${JSON.stringify(result(seen, { tools: TOOLS }))}\n`]);
+      const connected = client();
+      await connected.connect();
+      await expect(connected.listTools()).rejects.toThrow('the server ended its event stream without answering tools/list');
     });
 
     it('refuses a status that is not a success, with the first of what the server said', async () => {
@@ -364,6 +457,34 @@ describe('the MCP client over fetch', () => {
       await expect(client().connect()).rejects.toThrow('the server’s initialize answer names no protocol version');
     });
 
+    it('refuses a tool call answer whose content is not a list of parts', async () => {
+      server.replies['tools/call'] = (res, seen) => json(res, result(seen, { content: 'done' }));
+      const connected = client();
+      await connected.connect();
+      await expect(connected.callTool('one', {})).rejects.toThrow('the server’s tools/call answer has a content that is not a list of parts');
+    });
+
+    it('refuses a tool call answer whose content holds something that is not a part', async () => {
+      server.replies['tools/call'] = (res, seen) => json(res, result(seen, { content: [{ type: 'text', text: 'a' }, 'b'] }));
+      const connected = client();
+      await connected.connect();
+      await expect(connected.callTool('one', {})).rejects.toThrow('the server’s tools/call answer has a content that is not a list of parts');
+    });
+
+    it('refuses a tool call answer whose isError is not true or false', async () => {
+      server.replies['tools/call'] = (res, seen) => json(res, result(seen, { content: [], isError: 'yes' }));
+      const connected = client();
+      await connected.connect();
+      await expect(connected.callTool('one', {})).rejects.toThrow('the server’s tools/call answer has an isError that is not true or false');
+    });
+
+    it('keeps the structured content and isError of a well formed tool call answer', async () => {
+      server.replies['tools/call'] = (res, seen) => json(res, result(seen, { content: [], structuredContent: { n: 1 }, isError: false }));
+      const connected = client();
+      await connected.connect();
+      expect(await connected.callTool('one', {})).toEqual({ content: [], structuredContent: { n: 1 }, isError: false });
+    });
+
     it('refuses a tool call answer that is not an object', async () => {
       server.replies['tools/call'] = (res, seen) => json(res, result(seen, 'ok'));
       const connected = client();
@@ -404,6 +525,44 @@ describe('a connection over a server that streams', () => {
       server.replies['tools/list'] = (res) => stream(res, [': still working\n\n'], { end: false });
       const connection = new McpConnection(addressOf(TOKEN_CREDENTIAL, { url: server.url, token: 't' }), fetch, { timeoutMs: 80 });
       await expect(connection.listTools()).rejects.toThrow(`MCP server ${server.url}: the server did not answer tools/list within 80 ms`);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe('a connection listing the tools of a server that pages without end', () => {
+  const connectionOf = (url: string): McpConnection => new McpConnection(addressOf(TOKEN_CREDENTIAL, { url, token: 't' }), fetch);
+
+  it('fails after the most pages it reads', async () => {
+    const server = await scripted();
+    try {
+      server.replies['tools/list'] = (res, seen) => json(res, result(seen, { tools: [{ name: `t${seen.body?.id}`, inputSchema: {} }], nextCursor: `c${seen.body?.id}` }));
+      await expect(connectionOf(server.url).listTools()).rejects.toThrow(`the server listed more than ${MAX_TOOL_PAGES} pages of tools`);
+      expect(server.seen.filter((s) => s.body?.method === 'tools/list')).toHaveLength(MAX_TOOL_PAGES);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('fails when the pages together hold more tools than it keeps', async () => {
+    const server = await scripted();
+    try {
+      const page = (from: number): unknown[] => Array.from({ length: MAX_TOOLS / 2 + 1 }, (_, i) => ({ name: `t${from + i}`, inputSchema: {} }));
+      server.replies['tools/list'] = (res, seen) =>
+        json(res, result(seen, seen.body?.params?.cursor === undefined ? { tools: page(0), nextCursor: 'two' } : { tools: page(MAX_TOOLS), nextCursor: undefined }));
+      await expect(connectionOf(server.url).listTools()).rejects.toThrow(`the server listed more than ${MAX_TOOLS} tools`);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('fails at once when the server gives a page cursor it already gave', async () => {
+    const server = await scripted();
+    try {
+      server.replies['tools/list'] = (res, seen) => json(res, result(seen, { tools: TOOLS, nextCursor: 'same' }));
+      await expect(connectionOf(server.url).listTools()).rejects.toThrow('the server repeated a page cursor');
+      expect(server.seen.filter((s) => s.body?.method === 'tools/list')).toHaveLength(2);
     } finally {
       await server.close();
     }

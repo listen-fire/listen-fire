@@ -11,7 +11,7 @@
 
 /** The most a server's answer may be, in bytes (the size the platform already holds for one value). */
 export const MCP_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
-/** The longest one request may take to be answered (the SDK's own default). */
+/** The longest one request may take to be answered. */
 export const MCP_REQUEST_TIMEOUT_MS = 60_000;
 
 const LATEST_PROTOCOL_VERSION = '2025-11-25';
@@ -51,7 +51,7 @@ export interface McpListedTools {
 }
 
 export interface McpToolResult {
-  content?: unknown[];
+  content?: Array<Record<string, unknown>>;
   structuredContent?: unknown;
   isError?: boolean;
 }
@@ -69,18 +69,27 @@ class EventParser {
   private buffer = '';
   private event = '';
   private data: string[] = [];
+  /** Where the next search for a line end starts: what is before it has none. */
+  private scanned = 0;
 
   push(text: string): Array<{ event: string; data: string }> {
     this.buffer += text;
     const events: Array<{ event: string; data: string }> = [];
     for (;;) {
-      const end = this.buffer.search(/[\r\n]/);
-      if (end < 0) break;
-      const ends = this.buffer[end] === '\r' ? (this.buffer[end + 1] === '\n' ? 2 : 1) : 1;
+      const end = this.lineEnd();
+      if (end < 0) {
+        this.scanned = this.buffer.length;
+        break;
+      }
       // A trailing CR may be the first half of a CRLF the next chunk completes.
-      if (this.buffer[end] === '\r' && end + 1 === this.buffer.length) break;
+      if (this.buffer[end] === '\r' && end + 1 === this.buffer.length) {
+        this.scanned = end;
+        break;
+      }
+      const ends = this.buffer[end] === '\r' && this.buffer[end + 1] === '\n' ? 2 : 1;
       const line = this.buffer.slice(0, end);
       this.buffer = this.buffer.slice(end + ends);
+      this.scanned = 0;
       if (line === '') {
         if (this.data.length > 0) events.push({ event: this.event, data: this.data.join('\n') });
         this.event = '';
@@ -95,6 +104,14 @@ class EventParser {
       }
     }
     return events;
+  }
+
+  private lineEnd(): number {
+    for (let i = this.scanned; i < this.buffer.length; i++) {
+      const c = this.buffer.charCodeAt(i);
+      if (c === 10 || c === 13) return i;
+    }
+    return -1;
   }
 }
 
@@ -159,11 +176,20 @@ export class McpHttpClient {
   async callTool(name: string, args: Record<string, unknown>): Promise<McpToolResult> {
     const answer = await this.request('tools/call', { name, arguments: args });
     if (!isRecord(answer)) throw new McpHttpError('the server’s tools/call answer is not an object');
-    return answer;
+    const { content, structuredContent, isError } = answer;
+    if (content !== undefined && !(Array.isArray(content) && content.every(isRecord))) {
+      throw new McpHttpError('the server’s tools/call answer has a content that is not a list of parts');
+    }
+    if (isError !== undefined && typeof isError !== 'boolean') throw new McpHttpError('the server’s tools/call answer has an isError that is not true or false');
+    return {
+      ...(content === undefined ? {} : { content }),
+      ...(structuredContent === undefined ? {} : { structuredContent }),
+      ...(isError === undefined ? {} : { isError }),
+    };
   }
 
-  /** Nothing is sent: the SDK ended no session on close either, and a server
-   *  drops an idle one on its own. */
+  /** Nothing is sent: a server drops an idle session on its own, and a DELETE
+   *  would be one more request through a fetch that may have ended with its call. */
   async close(): Promise<void> {
     this.sessionId = undefined;
   }
@@ -208,13 +234,19 @@ export class McpHttpClient {
 
   /** One POST that succeeded (a 2xx); a refusal is an error naming the status. */
   private async send(message: Record<string, unknown>, signal: AbortSignal): Promise<Response> {
-    const headers = {
-      ...(this.sessionId === undefined ? {} : { 'mcp-session-id': this.sessionId }),
-      ...(this.protocolVersion === undefined ? {} : { 'mcp-protocol-version': this.protocolVersion }),
-      ...this.options.headers,
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-    };
+    // Headers folds names that differ only in case into one entry. Order of
+    // precedence: the caller's headers beat the session and protocol version,
+    // and this client's own content type and accept beat the caller's.
+    const named = new Headers();
+    if (this.sessionId !== undefined) named.set('mcp-session-id', this.sessionId);
+    if (this.protocolVersion !== undefined) named.set('mcp-protocol-version', this.protocolVersion);
+    for (const [name, value] of Object.entries(this.options.headers)) named.set(name, value);
+    named.set('content-type', 'application/json');
+    named.set('accept', 'application/json, text/event-stream');
+    const headers: Record<string, string> = {};
+    named.forEach((value, name) => {
+      headers[name] = value;
+    });
     const response = await this.post(this.options.url, { method: 'POST', headers, body: JSON.stringify(message), signal });
     const session = response.headers.get('mcp-session-id');
     if (session !== null && session !== '') this.sessionId = session;
@@ -231,7 +263,8 @@ export class McpHttpClient {
   }
 
   /** The fetch, following a redirect only within the origin and only where the
-   *  method and body survive it, as the SDK did. */
+   *  method and body survive it (307, 308): a sign-in header must not follow a
+   *  redirect to another origin, and a 301 to 303 would turn the POST into a GET. */
   private async post(url: string, init: RequestInit): Promise<Response> {
     let current = url;
     for (let followed = 0; ; followed++) {
@@ -292,12 +325,14 @@ export class McpHttpClient {
         read += value.byteLength;
         if (read > this.maxAnswerBytes) throw tooLarge(this.maxAnswerBytes);
         for (const event of parser.push(decoder.decode(value, { stream: true }))) {
-          if (event.event !== '' && event.event !== 'message') continue;
+          // An event with no data is a priming or keep-alive event, and one that
+          // is not JSON is not an answer: neither ends the wait for the answer.
+          if ((event.event !== '' && event.event !== 'message') || event.data === '') continue;
           let message: unknown;
           try {
             message = JSON.parse(event.data);
           } catch {
-            throw new McpHttpError(`the server sent an event that is not JSON: ${event.data.slice(0, EXCERPT_CHARS)}`);
+            continue;
           }
           const found = answerIn(message, request);
           if (found !== undefined) return found.result;

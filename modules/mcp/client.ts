@@ -38,6 +38,11 @@ export function addressOf(credential: string, fields: CredentialFields): ServerA
   return { url, header: { name: 'authorization', value: `Bearer ${token}` } };
 }
 
+/** The most pages of tools one listing reads, and the most tools it keeps: a
+ *  server that pages without end must not grow the list without end. */
+export const MAX_TOOL_PAGES = 100;
+export const MAX_TOOLS = 10_000;
+
 /** Errors that say the request never reached the server: the only network
  *  failures after which a tool that changes things may be sent again. A reset
  *  or a closed socket may come after the server acted. */
@@ -134,13 +139,18 @@ export class McpConnection {
   async listTools(): Promise<McpTool[]> {
     const tools = await this.session(async (client) => {
       const all: McpTool[] = [];
+      const given = new Set<string>();
       let cursor: string | undefined;
-      do {
+      for (let pages = 1; ; pages++) {
         const page = await client.listTools(cursor);
         all.push(...page.tools);
+        if (all.length > MAX_TOOLS) throw new Error(`the server listed more than ${MAX_TOOLS} tools`);
         cursor = page.nextCursor;
-      } while (cursor !== undefined);
-      return all;
+        if (cursor === undefined) return all;
+        if (given.has(cursor)) throw new Error('the server repeated a page cursor');
+        given.add(cursor);
+        if (pages === MAX_TOOL_PAGES) throw new Error(`the server listed more than ${MAX_TOOL_PAGES} pages of tools`);
+      }
     });
     const key = keyOf(this.address);
     listed.delete(key);

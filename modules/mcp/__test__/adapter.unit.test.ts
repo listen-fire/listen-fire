@@ -1,6 +1,7 @@
-// The adapter over the SDK against the fake server: the tool list as types, a
-// write as a call, a read with its WHERE's pins as arguments, a refused call,
-// a refused credential, and a token sent under a header the credential names.
+// The adapter against a fake server built with the reference SDK: the tool
+// list as types, a write as a call, a read with its WHERE's pins as arguments,
+// a refused call, a refused credential, and a token sent under a header the
+// credential names.
 
 import { META_RECORD_TYPE, makeStablePosition } from 'engine-contracts';
 import type { Expression } from 'engine-contracts/expression/expression';
