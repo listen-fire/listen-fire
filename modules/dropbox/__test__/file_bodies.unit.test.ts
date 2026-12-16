@@ -15,6 +15,9 @@ import type { StreamingRequestInit } from 'module-kit/request_body';
 import { DropboxClient } from '../api_client';
 import { dropboxModule } from '../index';
 
+// 20 MiB moves through several streams in each test; the default of 5 seconds is too short on a busy machine.
+jest.setTimeout(60_000);
+
 const TWENTY_MIB = 20 * 1024 * 1024;
 const CHUNK = 65_536;
 
@@ -46,6 +49,8 @@ interface Vendor {
   slowDownOnce: boolean;
   /** Answer downloads with only this many bytes of the 20 MiB they declare, then drop the connection. */
   cutDownloadAt: number | undefined;
+  /** How many times the link the host put on a vendor's file was fetched. */
+  linkFetches: number;
   stop(): Promise<void>;
 }
 
@@ -55,6 +60,7 @@ async function vendor(): Promise<Vendor> {
     uploads: [],
     slowDownOnce: false,
     cutDownloadAt: undefined,
+    linkFetches: 0,
     stop: async () => undefined,
   };
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
@@ -72,6 +78,13 @@ async function vendor(): Promise<Vendor> {
         return;
       }
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ path_display: '/stored.bin' }));
+      return;
+    }
+    if (request.url === '/exposed') {
+      state.linkFetches += 1;
+      response.writeHead(200, { 'content-length': String(TWENTY_MIB) });
+      for (const chunk of pattern(TWENTY_MIB)) if (!response.write(chunk)) await new Promise((drained) => response.once('drain', drained));
+      response.end();
       return;
     }
     if (request.url === '/2/files/download') {
@@ -227,6 +240,19 @@ describe('an upload', () => {
       { length: String(TWENTY_MIB), received: TWENTY_MIB, sha256: EXPECTED },
     ]);
     expect(host.opened).toHaveLength(2);
+  });
+
+  it('of a file Dropbox holds, which the host put a link on, fetches the link anew for each send and never reads the store', async () => {
+    const host = hostFiles();
+    const adapter = moduleOver({ base: dropbox.base, files: host.files, seen: [] });
+    const held: FileRef = { __brand: 'FileRef', name: 'big.bin', size: TWENTY_MIB, source: { adapterType: 'dropbox', handle: '/big.bin' }, url: `${dropbox.base}/exposed` };
+    dropbox.slowDownOnce = true;
+
+    await adapter.createRecord(uploadOf(held));
+
+    expect(dropbox.uploads.map((upload) => [upload.length, upload.sha256])).toEqual([[String(TWENTY_MIB), EXPECTED], [String(TWENTY_MIB), EXPECTED]]);
+    expect(dropbox.linkFetches).toBe(2);
+    expect(host.opened).toEqual([]);
   });
 
   it('a body that can be read once is refused by the kit, after the first send and not sent again', async () => {

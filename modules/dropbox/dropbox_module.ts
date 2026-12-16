@@ -9,7 +9,7 @@
 
 import { defineFilesModule, type CredentialFields, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
-import type { FileRef } from 'engine-contracts';
+import { DOCUMENT_STORE_OWNER, type FileRef } from 'engine-contracts';
 
 import { DropboxAdapter, type DropboxClientSource } from './adapter';
 import { DropboxClient } from './api_client';
@@ -34,6 +34,25 @@ export function dropboxClientFrom(ctx: ModuleContext<ModuleFileStreams>): Dropbo
   };
 }
 
+/** In a component a response body is an async iterable of chunks with no reader, so a body is iterated, never read through `getReader`. */
+function isChunks(body: unknown): body is AsyncIterable<Uint8Array> {
+  return typeof body === 'object' && body !== null && typeof Reflect.get(body, Symbol.asyncIterator) === 'function';
+}
+
+/** The bytes of a file a write carries, as a stream opened again for each send. A file the host stores is read through `ctx.files`. A file that still lives at a vendor is refused there, so it is read from the link the host put on it, fetched anew for each send. */
+export function handedFileStream(ctx: Pick<ModuleContext<ModuleFileStreams>, 'fetch' | 'files'>, ref: FileRef): AsyncIterable<Uint8Array> {
+  const link = ref.url;
+  const stored = ref.source !== undefined && 'ownerAdapterType' in ref.source && ref.source.ownerAdapterType === DOCUMENT_STORE_OWNER;
+  if (stored || typeof link !== 'string' || link === '') return ctx.files.read(ref);
+  return (async function* () {
+    const answer = await ctx.fetch(link);
+    if (!answer.ok) throw new Error(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} could not be fetched from its url (status ${answer.status})`);
+    const body: unknown = answer.body;
+    if (!isChunks(body)) throw new Error(`the file${ref.name !== undefined ? ` '${ref.name}'` : ''} came with no body`);
+    yield* body;
+  })();
+}
+
 export function defineDropboxModule() {
   return defineFilesModule({
     kind: 'adapter',
@@ -51,7 +70,7 @@ export function defineDropboxModule() {
       },
     ],
     create: (ctx) => {
-      const adapter = new DropboxAdapter({ client: dropboxClientFrom(ctx), files: ctx.files, log: ctx.log });
+      const adapter = new DropboxAdapter({ client: dropboxClientFrom(ctx), files: { read: (ref) => handedFileStream(ctx, ref) }, log: ctx.log });
       // A download is answered with the response body, which the kit stores through the host.
       return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
     },
