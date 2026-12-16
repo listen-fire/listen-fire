@@ -8,7 +8,7 @@ struct Project(PathBuf);
 
 impl Project {
     fn new() -> Project {
-        let root = std::env::temp_dir().join(format!("lf-files-collect-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("lf-files-collect-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
         std::fs::remove_dir_all(&root).ok();
         assert!(Command::new(env!("CARGO_BIN_EXE_listen-fire")).arg("init").arg(&root).output().unwrap().status.success());
         Project(root)
