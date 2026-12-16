@@ -5,7 +5,7 @@
 
 import type { FileRef } from 'engine-contracts';
 
-import type { FileBytes, ModuleFiles, PutFileInput } from '../define';
+import type { FileBytes, ModuleFileStreams, PutFileInput } from '../define';
 import type { CallCtx } from './state';
 
 /** The largest piece the host is sent or sends in one write. */
@@ -83,7 +83,7 @@ function isStoredFile(value: unknown): value is FileRef {
   return typeof value === 'object' && value !== null && Reflect.get(value, '__brand') === 'FileRef';
 }
 
-export function filesOverHandle(cx: CallCtx, imports: CallFilesImports): ModuleFiles {
+export function filesOverHandle(cx: CallCtx, imports: CallFilesImports): ModuleFileStreams {
   return {
     async put(source: FileBytes, input: PutFileInput): Promise<FileRef> {
       const size = declaredSize(input.size);

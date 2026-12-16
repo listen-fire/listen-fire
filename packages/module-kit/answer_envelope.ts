@@ -14,7 +14,7 @@ import type { BrowserSlot } from 'module-runtime/browser';
 import type { CredentialFields, AnyModuleDefinition, ModuleCredential, LentFiles, ModuleIdentities, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
 import { limitedFetch } from './host_limits';
-import { moduleContext, noCredential } from './in_process';
+import { lentContext, noCredential } from './in_process';
 import { loadedModule, moduleManifest, type LoadedModule } from './manifest';
 import type { ServedFile } from './served_files';
 import { answerAdapterRequest, checkEnvelope, errorAnswer, errorEnvelope, type CheckedRequest, type ProtocolAnswer, type StoredSource } from './adapter_protocol';
@@ -138,7 +138,7 @@ export async function answerCheckedRequest(
   try {
     loaded = loadedModule(
       definition,
-      moduleContext({
+      lentContext({
         tenant,
         credential,
         spend,

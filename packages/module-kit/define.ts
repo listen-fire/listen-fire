@@ -64,8 +64,8 @@ export interface ModuleLog {
 /** Files the host keeps for the module, whole in memory: bytes in, a file
  *  value out that a write or a record can carry, and the bytes of a file it
  *  was handed. What a module that does not declare `"files"` has, from a host
- *  that lends them; a module built as a component gets `ModuleFiles` instead. */
-export interface HostedFiles {
+ *  that lends them; a module built as a component gets `ModuleFileStreams` instead. */
+export interface ModuleFiles {
   put(input: { bytes: Uint8Array; name?: string; contentType?: string }): Promise<FileRef>;
   read(ref: FileRef): Promise<Uint8Array>;
   /** A short-lived URL a provider fetches the bytes from (an attachment the
@@ -89,7 +89,7 @@ export interface PutFileInput {
  *  ["files"]`, a module built as a component). The host lends them only to a
  *  call made inside a run, and refuses by its own text; the kit passes that
  *  text on unchanged, in a `FilesRefusedError`. */
-export interface ModuleFiles {
+export interface ModuleFileStreams {
   /** Stores `source` and answers the host's file value, unchanged. */
   put(source: FileBytes, input: PutFileInput): Promise<FileRef>;
   /** The file's bytes, in chunks. A file this call was given in its
@@ -109,7 +109,7 @@ export interface ResolvedFileSource {
 }
 
 /** The files a host may lend: the platform's whole-bytes form, or a stream. */
-export type LentFiles = HostedFiles | ModuleFiles;
+export type LentFiles = ModuleFiles | ModuleFileStreams;
 
 /** One model call. The host picks the provider for `model` (or its default),
  *  meters it and bills it to the run, exactly as for its own calls. */
@@ -229,7 +229,7 @@ export interface ModuleSpend {
   charge(line: WireCostLineShape): void;
 }
 
-export interface ModuleContext<Files extends LentFiles = LentFiles> {
+export interface ModuleContext<Files extends LentFiles = ModuleFiles> {
   /** The one credential the connection names, under the declared alternative
    *  it fills (`credential.name`). Refuses when read if the request carried
    *  none. */
@@ -348,7 +348,7 @@ interface Common {
   protocolMinor?: number;
 }
 
-export interface AdapterModuleDefinition<Files extends LentFiles = HostedFiles> extends Common {
+export interface AdapterModuleDefinition<Files extends LentFiles = ModuleFiles> extends Common {
   kind: 'adapter';
   /** What the host's catalog, editor and checker read about the adapter. */
   manifest: AdapterManifest;
@@ -364,17 +364,17 @@ export interface AdapterModuleDefinition<Files extends LentFiles = HostedFiles> 
   poll?: { intervalSeconds: number };
   /** Housekeeping the host runs per install. */
   periodic?: ReadonlyArray<{ name: string; intervalSeconds: number }>;
-  create(ctx: ModuleContext<Files>): Files extends ModuleFiles ? FilesAdapterModuleMethods : AdapterModuleMethods;
+  create(ctx: ModuleContext<Files>): Files extends ModuleFileStreams ? FilesAdapterModuleMethods : AdapterModuleMethods;
 }
 
-export interface PluginModuleDefinition<Files extends LentFiles = HostedFiles> extends Common {
+export interface PluginModuleDefinition<Files extends LentFiles = ModuleFiles> extends Common {
   kind: 'plugin';
   /** Each plugin's declaration: its signature, and whether it may cost money. */
   plugins: readonly PluginDeclaration[];
   create(ctx: ModuleContext<Files>): PluginModuleMethods;
 }
 
-export type ModuleDefinition<Files extends LentFiles = HostedFiles> = AdapterModuleDefinition<Files> | PluginModuleDefinition<Files>;
+export type ModuleDefinition<Files extends LentFiles = ModuleFiles> = AdapterModuleDefinition<Files> | PluginModuleDefinition<Files>;
 
 /** A definition whose context carries either form of files: what the kit's own
  *  loaders take, since each module's `create` names the form it is written
@@ -419,8 +419,8 @@ export function defineModule<D extends ModuleDefinition>(definition: D): D {
 /**
  * As `defineModule`, for a module that declares `"files"` in its
  * `lf.capabilities`: its `create` gets a context whose `files` is
- * `ModuleFiles`, which a module that does not declare it never has.
+ * `ModuleFileStreams`, which a module that does not declare it never has.
  */
-export function defineFilesModule<D extends ModuleDefinition<ModuleFiles>>(definition: D): D {
+export function defineFilesModule<D extends ModuleDefinition<ModuleFileStreams>>(definition: D): D {
   return checkedDefinition(definition);
 }

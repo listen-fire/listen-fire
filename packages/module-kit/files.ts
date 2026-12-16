@@ -6,7 +6,7 @@
 // through the host's `ctx.files`.
 
 import type { FileRef } from 'engine-contracts';
-import type { HostedFiles, ModuleContext } from './define';
+import type { ModuleFiles, ModuleContext } from './define';
 
 /** A file this module reads out, named by its own `handle`. */
 export function moduleFileRef(input: {
@@ -27,7 +27,7 @@ export function moduleFileRef(input: {
 }
 
 /** The bytes of a file the module was handed. */
-export async function readHandedFile(ctx: Pick<ModuleContext<HostedFiles>, 'fetch' | 'files'>, ref: FileRef): Promise<Uint8Array> {
+export async function readHandedFile(ctx: Pick<ModuleContext<ModuleFiles>, 'fetch' | 'files'>, ref: FileRef): Promise<Uint8Array> {
   if (typeof ref.url === 'string') {
     const response = await ctx.fetch(ref.url);
     if (!response.ok) {
