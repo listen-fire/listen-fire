@@ -6,7 +6,7 @@ A files module keeps the documents a host's runs make and read. listen-fire ship
 
 ## Methods
 
-Bytes ride the envelope as base64: no streaming.
+Bytes ride the envelope as base64: no streaming. A file through a files module is at most 16777216 bytes (16 MiB). listen-fire refuses a larger one by the module's name before the module is called, whether the size was declared or counted as the bytes arrived, and refuses a `files.open` answer larger than that.
 
 | method | params | result |
 |---|---|---|
@@ -26,6 +26,7 @@ type StoredFile = {
 
 - **`objectUri`** is the module's own handle. Two puts of one name are two documents.
 - **A host reads only what a tenant owns**: it asks `files.owns` before `files.open`.
+- **A file's own limit** is 104857600 bytes (100 MB) wherever it is kept; the 16 MiB above is the smaller limit that applies through a module.
 - **A refusal**: `files.open` of a document never stored is refused (any code).
 - Shapes: `packages/engine-contracts/slots/files.ts`.
 
@@ -36,3 +37,4 @@ type StoredFile = {
 ## Changes
 
 - **2026-10-19** (within adapter protocol 2): the files slot's methods, and modules filling it over the transport.
+- **2026-12-16** (within adapter protocol 2): a file through a files module is at most 16777216 bytes, refused by the host before the module is called.
