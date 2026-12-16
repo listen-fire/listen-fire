@@ -1916,12 +1916,7 @@ class AttioAPIClient implements AttioConfigurer {
       const location = response.headers.get('location');
       void response.body?.cancel().catch(() => undefined);
       if (location === null || location === '') throw new Error(`Attio file download failed: ${named} → ${response.status}, which names no link to follow`);
-      let link: URL;
-      try {
-        link = new URL(location, `${this.baseUrl}${route}`);
-      } catch {
-        throw new Error(`Attio file download failed: ${named} → ${response.status}, whose link is not a web address`);
-      }
+      const link = this.signedLinkOf({ location, named, status: response.status });
       response = await this.followSignedLink({ link, named });
     }
     if (response.status >= 400 || !response.body) {
@@ -1941,6 +1936,26 @@ class AttioAPIClient implements AttioConfigurer {
       ...(response.headers.has('content-length') && Number.isSafeInteger(stated) && stated >= 0 ? { size: stated } : {}),
       contentType: response.headers.get('content-type'),
     };
+  }
+
+  /** The `Location` as a link to follow: absolute, and https unless it is on the host name of the base URL the user gave (any port: a stand-in serves its links from another port), whose own scheme is then allowed. A refusal names the host and scheme, never the link's path or query. */
+  private signedLinkOf({ location, named, status }: { location: string; named: string; status: number }): URL {
+    const refuse = (why: string): Error => new Error(`Attio file download failed: ${named} → ${status}, ${why}`);
+    let link: URL;
+    try {
+      link = new URL(location);
+    } catch {
+      try {
+        new URL(location, this.baseUrl);
+      } catch {
+        throw refuse('whose link is not a web address');
+      }
+      throw refuse('whose link is relative; the module follows only an absolute https link');
+    }
+    const base = new URL(this.baseUrl);
+    const onBase = link.hostname === base.hostname && link.protocol === base.protocol;
+    if (link.protocol !== 'https:' && !onBase) throw refuse(`whose link on ${link.host} uses ${link.protocol.replace(/:$/, '')}; the module follows only https`);
+    return link;
   }
 
   /** The one hop to the signed link: no Authorization, no further redirect, and nothing of the link in a failure's text. */

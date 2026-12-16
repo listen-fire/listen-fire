@@ -66,6 +66,8 @@ interface Stand {
   cutSignedAt: number | undefined;
   /** The signed link answers with another redirect. */
   signedRedirects: boolean;
+  /** Where Attio's download answer sends the caller, in place of the signed link. */
+  location: string | undefined;
   stop(): Promise<void>;
 }
 
@@ -89,6 +91,7 @@ async function stand(): Promise<Stand> {
     signedStatus: 200,
     cutSignedAt: undefined,
     signedRedirects: false,
+    location: undefined,
     stop: async () => undefined,
   };
   const signed = await listening(async (request, response) => {
@@ -157,7 +160,7 @@ async function stand(): Promise<Stand> {
         response.writeHead(state.downloadStatus, { 'content-type': 'application/json' }).end(JSON.stringify({ message: `no such file for ${String(request.headers.authorization)}` }));
         return;
       }
-      response.writeHead(302, { location: `${signed.base}/blob/f-1?X-Signature=${SIGNATURE}` }).end();
+      response.writeHead(302, { location: state.location ?? `${signed.base}/blob/f-1?X-Signature=${SIGNATURE}` }).end();
       return;
     }
     response.writeHead(404).end();
@@ -344,6 +347,39 @@ function textsOf(error: unknown): string {
   }
   return texts.join('\n');
 }
+
+describe('the link a download follows', () => {
+  it.each([
+    ['an http link on another host', 'http://files.example.test/blob/f-1?X-Signature=' + SIGNATURE, 'files.example.test', 'uses http'],
+    ['a relative link', '/blob/f-1?X-Signature=' + SIGNATURE, 'relative', 'relative'],
+    ['a link of another scheme', 'ftp://files.example.test/blob/f-1?X-Signature=' + SIGNATURE, 'files.example.test', 'uses ftp'],
+  ])('refuses %s by name and makes no second request', async (_name, location, named, why) => {
+    vendor.location = location;
+    const error = await clientOver(vendor.attio).downloadFile({ fileId: 'f-1' }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    if (!(error instanceof Error)) throw new Error('the download was expected to fail');
+    expect(error.message).toContain(named);
+    expect(error.message).toContain(why);
+    expect(error.message).not.toContain(SIGNATURE);
+    expect(error.message).not.toContain('/blob');
+    expect(vendor.signedRequests).toHaveLength(0);
+    expect(vendor.attioRequests).toHaveLength(1);
+  });
+
+  it('follows a link on the base URL host in the base URL scheme', async () => {
+    vendor.location = `${vendor.attio}/v2/files/f-1/download`;
+    vendor.downloadStatus = undefined;
+    const error = await clientOver(vendor.attio).downloadFile({ fileId: 'f-1' }).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    // The stand answers its own download route with a redirect again, which the module refuses as a second redirect: the request was made.
+    expect(String(error)).toContain('a redirect the module does not follow');
+    expect(vendor.attioRequests).toHaveLength(2);
+  });
+});
 
 describe('no secret in any text', () => {
   const ref: FileRef = { __brand: 'FileRef', name: 'report.pdf', source: { adapterType: 'attio', handle: 'f-1' } };
