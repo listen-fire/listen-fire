@@ -49,6 +49,15 @@ fn delete_refusal(error: StoreError) -> Refusal {
     }
 }
 
+/// A limit or a refusal of the caller's own request says what it was; any other failure of a put names the
+/// host's folders, so its caller is told only that the store failed.
+fn put_refusal(error: StoreError) -> Refusal {
+    match error {
+        StoreError::Refused(message) | StoreError::TooLarge(message) => Refusal::failed(message),
+        StoreError::Missing(full) | StoreError::Failed(full) => Refusal::failed(without_the_path("while storing a file", &full)),
+    }
+}
+
 pub async fn serve_files(listen: Listen) -> Result<(), String> {
     let dir = std::env::temp_dir().join(format!("lf-files-{}", uuid::Uuid::new_v4()));
     let documents = std::rc::Rc::new(Documents::new(&dir));
@@ -63,7 +72,8 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     let bytes = base64::engine::general_purpose::STANDARD
                         .decode(text("bytes")?)
                         .map_err(|e| Refusal::bad_request(format!("files.put: bytes: not base64 ({e})")))?;
-                    documents.put(text("tenant")?, &bytes, text("name")?, text("contentType")?).map(Js::from).map_err(Refusal::failed)
+                    let put = crate::documents::PutBytes { tenant: text("tenant")?, name: text("name")?, content_type: text("contentType")?, run: None, bytes: &bytes };
+                    documents.put_checked(put).map(Js::from).map_err(put_refusal)
                 }
                 "files.owns" => Ok(Js::Bool(documents.owns(text("objectUri")?, text("tenant")?))),
                 "files.delete" => documents.remove(text("tenant")?, text("objectUri")?).map(|()| Js::Null).map_err(delete_refusal),
@@ -108,6 +118,25 @@ mod tests {
         assert!(!refusal.message.contains(dir.to_str().unwrap()), "{}", refusal.message);
         assert!(!refusal.message.contains("lf/files"), "{}", refusal.message);
         assert!(outside.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_put_tells_the_caller_no_host_path_and_a_limit_still_says_what_it_was() {
+        let dir = std::env::temp_dir().join(format!("lf-slot-put-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let documents = Documents::new(&dir.join("lf"));
+        let folder = dir.join("lf/files/movement-files");
+        std::fs::create_dir_all(&folder).unwrap();
+        // A file where the tenant's folder belongs: the write fails inside the host's folders.
+        std::fs::write(folder.join("local"), b"in the way").unwrap();
+        let put = |bytes: &[u8]| documents.put_checked(crate::documents::PutBytes { tenant: "local", name: "a.txt", content_type: "text/plain", run: None, bytes });
+        let refusal = put_refusal(put(b"abc").expect_err("a link where a folder belongs is refused"));
+        assert!(!refusal.message.contains(dir.to_str().unwrap()), "{}", refusal.message);
+        assert!(!refusal.message.contains("lf/files"), "{}", refusal.message);
+        assert!(refusal.message.contains("the operator's log has the detail"), "{}", refusal.message);
+        let limit = put_refusal(crate::documents::over_the_limit("big.bin"));
+        assert_eq!(limit.message, format!("the file \"big.bin\" is over the limit of {} bytes", crate::documents::MAX_FILE_BYTES));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

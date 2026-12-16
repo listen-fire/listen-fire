@@ -564,10 +564,15 @@ impl Documents {
 
     /// `put` for a run: the row records the run it was stored for.
     pub fn put_bytes(&self, put: PutBytes<'_>) -> Result<Obj, String> {
+        self.put_checked(put).map_err(String::from)
+    }
+
+    /// `put_bytes`, its failure as the kind it is: a caller that hands the text on tells a limit apart from a fault.
+    pub fn put_checked(&self, put: PutBytes<'_>) -> Result<Obj, StoreError> {
         let PutBytes { tenant, name, content_type, run, bytes } = put;
         let mut writing = Writing::begin(self, Making { tenant, name, content_type, run, declared: Some(bytes.len() as u64), place: Place::Stored })?;
         writing.append(bytes)?;
-        Ok(writing.finish().map(|(descriptor, _)| descriptor)?)
+        writing.finish().map(|(descriptor, _)| descriptor)
     }
 
     /// Takes back a document this store stored for the tenant: the file, its type file and its row, so
