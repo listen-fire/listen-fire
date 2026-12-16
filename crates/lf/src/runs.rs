@@ -2369,32 +2369,20 @@ impl Session {
         let retain_ms = i64::from(self.project.delivery_retain_days) * 86_400_000;
         self.store.sweep_deliveries(&iso(-retain_ms), WORK_ROWS_PER_DRAIN).map_err(|e| e.to_string())?;
         self.store.sweep_arrivals(WORK_ROWS_PER_DRAIN, None).map_err(|e| e.to_string())?;
-        self.collect_stored_files(log);
         Ok(())
     }
 
-    /// The collector of stored files, beside the sweep but at most once per `BESIDE_THE_SWEEP_EVERY`: it searches
-    /// every table, which is not done every few seconds. A store module keeps no table, so it collects nothing.
-    /// A failure is said and never stops the drain.
-    fn collect_stored_files(&self, log: &mut impl Write) {
+    /// The collection of stored files, started by a host that keeps running (the serve loop and the worker loop,
+    /// never a command that runs one program and exits), on a thread of its own so neither the drain nor the
+    /// sweep of lost runs waits for it. It asks at most once per `BESIDE_THE_SWEEP_EVERY` in this process, and the
+    /// database's own record lets only one process start one in that time. A store module keeps no table, so
+    /// it collects nothing. `now_ms` is the machine's clock, never the session's due clock.
+    pub fn collect_beside(&self, now_ms: i64) -> Option<std::thread::JoinHandle<()>> {
         if matches!(self.store_spec, StoreSpec::Module { .. }) || self.collected_at.get().is_some_and(|at| at.elapsed() < crate::collector::BESIDE_THE_SWEEP_EVERY) {
-            return;
+            return None;
         }
         self.collected_at.set(Some(std::time::Instant::now()));
-        let tenant = self.store.tenant();
-        let collected = crate::collector::Database::open(&self.store_spec).and_then(|database| {
-            let collecting = crate::collector::Collecting { database: &database, documents: &self.documents, tenant, now_ms: self.now_ms(), dry_run: false, speak_only_of_work: true, between: None };
-            crate::collector::collect(&collecting, log)
-        });
-        match collected {
-            Ok(done) if done.failed > 0 => {
-                let _ = writeln!(log, "{}", crate::documents::operator_line(&format!("the collector of stored files left {} file(s) it could not delete", done.failed)));
-            }
-            Ok(_) => {}
-            Err(why) => {
-                let _ = writeln!(log, "{}", crate::documents::operator_line(&format!("the collector of stored files did not run: {why}")));
-            }
-        }
+        Some(crate::collector::beside_the_sweep(self.store_spec.clone(), self.documents.clone(), self.store.tenant().to_string(), now_ms))
     }
 
     /// One work row's work, as a worker that claimed it runs it: the runs
@@ -4083,6 +4071,23 @@ mod tests {
             let due = next_due(&wake).expect("the poll was released for its next");
             assert!((before + 60_000..=after + 60_000).contains(&due), "one interval on: {due} after {before}..{after}");
             crate::wake::install(None);
+        });
+    }
+
+    #[test]
+    fn a_drain_and_a_one_shot_resume_start_no_collection_and_the_long_running_hosts_call_starts_one_at_most_an_hour() {
+        let tick = "function tock(t: <cron-[:Ticks]->>) {\n  fail(\"tick\")\n}\nlisten to cron-[t:Ticks WHERE t.Schedule == \"* * * * *\"]-> fire tock\n";
+        let root = refresh_project(&[("tick.mvt", tick)]);
+        with_session(&root.clone(), async |session| {
+            let StoreSpec::Sqlite(path) = &session.store_spec else { panic!("a project's store is its state file") };
+            let started = || rusqlite::Connection::open(path).unwrap().query_row("select count(*) from stored_file_collection", [], |row| row.get::<_, i64>(0)).unwrap();
+            session.drain_work(WORK_ROWS_PER_DRAIN, &mut Vec::new()).await.unwrap();
+            session.resume_all(&mut Vec::new()).await.unwrap();
+            assert_eq!(started(), 0, "neither a drain nor a one shot resume collects");
+            let now = crate::limiter::now_ms();
+            session.collect_beside(now).expect("the first ask in a process goes to the database").join().unwrap();
+            assert_eq!(started(), 1);
+            assert!(session.collect_beside(now + 1).is_none(), "this process does not ask again within the hour");
         });
     }
 

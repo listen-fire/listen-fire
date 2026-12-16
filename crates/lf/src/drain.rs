@@ -71,6 +71,14 @@ pub struct DrainOptions {
     pub max_seconds: Option<u64>,
 }
 
+impl DrainOptions {
+    /// A worker that runs until it is stopped is a long running host; a drain that ends when idle or at a
+    /// deadline is a command that does its work and exits.
+    fn keeps_running(&self) -> bool {
+        !self.until_idle && self.max_seconds.is_none()
+    }
+}
+
 /// Each run a row stepped is reported as `listen-fire resume` reports it, as it
 /// ends. The exit code is 1 when any of them failed. A worker that runs
 /// until stopped follows the movements module's changes meanwhile; one run
@@ -94,6 +102,9 @@ async fn passes(session: &Session, options: &DrainOptions, out: &mut impl Write)
     while !past_deadline() {
         // As `listen-fire resume`: a row that fails is retried later, its reason on stderr.
         let (claimed, outcomes) = session.drain_work(ROWS_PER_CLAIM, &mut std::io::stderr()).await?;
+        if options.keeps_running() {
+            session.collect_beside(crate::limiter::now_ms());
+        }
         if !outcomes.is_empty() {
             code = code.max(report(&outcomes, Results::Withheld, out)?);
             out.flush().map_err(|e| e.to_string())?;

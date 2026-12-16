@@ -108,6 +108,10 @@ impl StoredFiles {
                 let db = Connection::open(path).map_err(sqlite_failed)?;
                 db.execute_batch("pragma journal_mode = wal; pragma busy_timeout = 5000;").map_err(sqlite_failed)?;
                 db.execute_batch(SQLITE_SCHEMA).map_err(sqlite_failed)?;
+                let has_mark = db.query_row("select count(*) from pragma_table_info('stored_file') where name = 'condemned_at'", [], |row| row.get::<_, i64>(0)).map_err(sqlite_failed)? > 0;
+                if !has_mark {
+                    db.execute_batch("alter table stored_file add column condemned_at integer").map_err(sqlite_failed)?;
+                }
                 Backend::Sqlite(Mutex::new(db))
             }
             #[cfg(feature = "postgres")]
@@ -178,6 +182,35 @@ impl StoredFiles {
         }
     }
 
+    /// Writes `at` as the time each of these rows was first found collectable, where a row has no time yet.
+    pub fn condemn(&self, tenant: &str, file_ids: &[String], at: i64) -> Result<(), String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_set_mark(&lock(db), tenant, file_ids, Some(at)),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::set_mark(&lock(client), tenant, file_ids, Some(at)),
+        }
+    }
+
+    /// Takes the time of a first finding off each of these rows.
+    pub fn acquit(&self, tenant: &str, file_ids: &[String]) -> Result<(), String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_set_mark(&lock(db), tenant, file_ids, None),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::set_mark(&lock(client), tenant, file_ids, None),
+        }
+    }
+
+    /// Whether this call is the one that starts a collection for the tenant: the database's record of when one
+    /// last started is written only when it is older than `every_ms`, in one statement, so of any number of
+    /// processes asking at once exactly one is told yes.
+    pub fn start_collection(&self, tenant: &str, now_ms: i64, every_ms: i64) -> Result<bool, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_start_collection(&lock(db), tenant, now_ms, every_ms),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::start_collection(&lock(client), tenant, now_ms, every_ms),
+        }
+    }
+
     /// Removes the tenant's row for `file_id`; whether there was one. Forgetting a file twice is not an error.
     pub fn forget(&self, tenant: &str, file_id: &str) -> Result<bool, String> {
         match &self.backend {
@@ -205,9 +238,11 @@ create table if not exists stored_file (
   size integer not null,
   from_owner text, from_handle text, from_credential text,
   kind text not null check (kind in ('stored', 'vendor_copy')),
+  condemned_at integer,
   check ((from_owner is null) = (from_handle is null)),
   primary key (team_id, file_id)
 );
+create table if not exists stored_file_collection (team_id text primary key, started_at integer not null);
 create index if not exists stored_file_from on stored_file (team_id, run, from_owner, from_handle);
 create index if not exists stored_file_at on stored_file (team_id, stored_at);";
 
@@ -292,6 +327,36 @@ fn sqlite_candidates(db: &Connection, tenant: &str, older_than: i64) -> Result<V
     let mut statement = db.prepare(&format!("select {COLUMNS} from stored_file where team_id = ?1 and stored_at < ?2 order by stored_at, file_id")).map_err(sqlite_failed)?;
     let rows = statement.query_map(rusqlite::params![tenant, older_than], sqlite_row).map_err(sqlite_failed)?;
     rows.map(|row| row.map_err(sqlite_failed)?).collect()
+}
+
+fn sqlite_set_mark(db: &Connection, tenant: &str, file_ids: &[String], at: Option<i64>) -> Result<(), String> {
+    db.execute_batch("begin immediate").map_err(sqlite_failed)?;
+    let written = (|| {
+        let mut statement = db
+            .prepare(if at.is_some() { "update stored_file set condemned_at = ?3 where team_id = ?1 and file_id = ?2 and condemned_at is null" } else { "update stored_file set condemned_at = null where team_id = ?1 and file_id = ?2" })
+            .map_err(sqlite_failed)?;
+        for id in file_ids {
+            match at {
+                Some(at) => statement.execute(rusqlite::params![tenant, id, at]),
+                None => statement.execute(rusqlite::params![tenant, id]),
+            }
+            .map_err(sqlite_failed)?;
+        }
+        Ok(())
+    })();
+    db.execute_batch(if written.is_ok() { "commit" } else { "rollback" }).map_err(sqlite_failed)?;
+    written
+}
+
+fn sqlite_start_collection(db: &Connection, tenant: &str, now_ms: i64, every_ms: i64) -> Result<bool, String> {
+    let written = db
+        .execute(
+            "insert into stored_file_collection (team_id, started_at) values (?1, ?2)
+             on conflict (team_id) do update set started_at = excluded.started_at where started_at <= ?2 - ?3",
+            rusqlite::params![tenant, now_ms, every_ms],
+        )
+        .map_err(sqlite_failed)?;
+    Ok(written == 1)
 }
 
 fn sqlite_forget(db: &Connection, tenant: &str, file_id: &str) -> Result<bool, String> {
@@ -428,6 +493,30 @@ pub(crate) mod pg {
             &[&tenant, &file_id, &from.owner, &from.handle, &from.credential],
         ))
         .map(|changed| changed > 0)
+        .map_err(|e| failed(e).to_string())
+    }
+
+    pub(super) fn set_mark(client: &Client, tenant: &str, file_ids: &[String], at: Option<i64>) -> Result<(), String> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let done = match at {
+            Some(at) => block_on(client.execute(
+                "update lf.stored_file set condemned_at = $3::int8 where team_id = $1::text::uuid and file_id = any($2::text[]) and condemned_at is null",
+                &[&tenant, &file_ids, &at],
+            )),
+            None => block_on(client.execute("update lf.stored_file set condemned_at = null where team_id = $1::text::uuid and file_id = any($2::text[])", &[&tenant, &file_ids])),
+        };
+        done.map(|_| ()).map_err(|e| failed(e).to_string())
+    }
+
+    pub(super) fn start_collection(client: &Client, tenant: &str, now_ms: i64, every_ms: i64) -> Result<bool, String> {
+        block_on(client.execute(
+            "insert into lf.stored_file_collection (team_id, started_at) values ($1::text::uuid, $2::int8)
+             on conflict (team_id) do update set started_at = excluded.started_at where lf.stored_file_collection.started_at <= $2::int8 - $3::int8",
+            &[&tenant, &now_ms, &every_ms],
+        ))
+        .map(|written| written == 1)
         .map_err(|e| failed(e).to_string())
     }
 

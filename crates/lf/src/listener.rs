@@ -463,6 +463,7 @@ async fn drain_forever(session: Rc<Session>, poke: Rc<Notify>) {
             Ok((_, outcomes)) => log_runs(&outcomes),
             Err(message) => println!("drain failed: {message}"),
         }
+        session.collect_beside(crate::limiter::now_ms());
     }
 }
 

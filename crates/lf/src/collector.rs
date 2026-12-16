@@ -1,19 +1,27 @@
 //! The collector of stored files: it deletes files nothing can still use, and nothing else.
 //!
 //! It looks only at rows of the stored files table (crate::stored_files). A file with no row is never
-//! touched; the one thing it removes that has no row is a name the store itself gives a file while it is
-//! written (`.partial-<uuid>`) once that is more than a day old.
+//! touched. The one thing it removes that has no row is a plain file, more than a day old, in the folder
+//! partial writes are made in (crate::documents), which holds nothing else.
 //!
 //! A stored file is kept while any of these holds, each alone enough: it is younger than a day; the run
-//! that stored it is not finished; the database mentions it. A row that records no run is kept until it is
-//! a day old, and while something mentions it. A copy made for a vendor to fetch goes a day after it was
-//! made, and a pending row (a put whose outcome was never known) goes a day after it was written.
+//! that stored it is not known to be over (still running or parked, a status this listen-fire does not
+//! know, or a run id that is not well formed); the database mentions it anywhere; nothing it can be searched
+//! for is known (a file a files module named with an id that holds no run of 16 characters no JSON writer
+//! escapes). A row that records no run is kept until it is a day old, and while something mentions it. A copy
+//! made for a vendor to fetch goes a day after it was made, and a pending row (a put whose outcome was never
+//! known) goes a day after it was written.
 //!
-//! "The database mentions it" is a text search of every column of every table, the tables and columns
-//! listed from the database's own catalog when the collection runs, in one read transaction. The table of
-//! stored files is the one table left out: its rows are what is being decided about. Each file's decision
-//! is made again, in a transaction of its own, immediately before it is deleted.
+//! "The database mentions it" is one scan, per collection, of every column of every table (the tables
+//! and columns listed from the database's own catalog when the collection runs), in one read transaction held
+//! only for that scan: each value is searched for the search terms of every candidate at once. A value
+//! mentions a file when it contains any of that file's search terms anywhere. The table of stored files is the
+//! one table left out: its rows are what is being decided about.
+//!
+//! A stored file is condemned on one collection (its row is marked with the time) and deleted on a later one
+//! that is at least an hour after the mark and finds it collectable again.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::time::Duration;
 
@@ -26,29 +34,73 @@ use crate::stored_files::{COLUMNS, FileKind, PENDING_PREFIX, StoredFile, StoredF
 /// How long a file is kept whatever else is true of it, and how long a vendor copy or a pending row lives.
 pub const GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// A long running host collects at most this often, beside its sweep of lost runs.
+/// A long running host starts a collection at most this often per database.
 pub const BESIDE_THE_SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// How many values that hold the text of an id in some column are read to see whether any is a mention
-/// of that whole id. More than this many and the file is kept.
-const READ_PER_COLUMN: usize = 50;
+/// How long a row stays condemned before a collection may delete it. A value held only in a running call's
+/// memory lives at most the call time limit (300 seconds), so a file that two scans an hour apart both find
+/// unmentioned has no holder left from before the first scan. What remains is a mention made and removed
+/// between the two scans while a call still holds the value at the second.
+pub const CONDEMNED_FOR_MS: i64 = 60 * 60 * 1000;
+
+/// No search term is shorter than this: a shorter id could occur by chance in unrelated text, so a file whose
+/// id offers no term this long is never collected.
+const SHORTEST_TERM: usize = 16;
+
+/// A run's status, as the host writes it in the run's row (`parked`, `running`, `completed`, `failed`, and
+/// `success`, which is how the hosted database spells `completed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunStatus {
+    Running,
+    Parked,
+    Completed,
+    Failed,
+}
+
+impl RunStatus {
+    fn named(text: &str) -> Option<RunStatus> {
+        match text {
+            "running" => Some(RunStatus::Running),
+            "parked" => Some(RunStatus::Parked),
+            "completed" | "success" => Some(RunStatus::Completed),
+            "failed" => Some(RunStatus::Failed),
+            _ => None,
+        }
+    }
+
+    /// Whether the run has ended in a way that leaves nothing of it going on.
+    fn is_over(self) -> bool {
+        match self {
+            RunStatus::Running | RunStatus::Parked => false,
+            RunStatus::Completed | RunStatus::Failed => true,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunState {
-    /// The database has no record of the run.
+    /// The id is well formed and the database has no record of such a run.
     Missing,
-    /// Running, parked, or a state this listen-fire does not know: a run that is not known to be over.
-    Open,
-    Finished,
+    Known(RunStatus),
+    /// A status this listen-fire does not know.
+    Unknown,
+}
+
+/// A stored file's row and the time it was first found collectable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub file: StoredFile,
+    pub condemned_at: Option<i64>,
 }
 
 /// A read transaction over the database.
 pub trait Snapshot {
     /// The tenant's rows stored before `before`.
-    fn rows_before(&self, tenant: &str, before: i64) -> Result<Vec<StoredFile>, String>;
-    fn row(&self, tenant: &str, file_id: &str) -> Result<Option<StoredFile>, String>;
+    fn rows_before(&self, tenant: &str, before: i64) -> Result<Vec<Row>, String>;
+    /// `run_id` is well formed (a uuid).
     fn run(&self, tenant: &str, run_id: &str) -> Result<RunState, String>;
-    fn mentioned(&self, file_id: &str) -> Result<bool, String>;
+    /// Feeds every value of every column of every table to `finder`, until it is done.
+    fn scan(&self, finder: &mut Finder) -> Result<(), String>;
 }
 
 /// What one collection reads and writes in the database.
@@ -110,6 +162,13 @@ impl Database {
         }
     }
 
+    /// Whether this process is the one that starts the collection of the tenant's files now: the database's
+    /// record of the last start is older than `every`. Asked by a long running host, so that of any number of
+    /// processes on one database only one collects in an hour.
+    pub fn start_collection(&self, tenant: &str, now_ms: i64, every: Duration) -> Result<bool, String> {
+        self.table.start_collection(tenant, now_ms, i64::try_from(every.as_millis()).unwrap_or(i64::MAX))
+    }
+
     fn forget(&self, tenant: &str, file_id: &str) -> Result<bool, String> {
         self.table.forget(tenant, file_id)
     }
@@ -117,59 +176,136 @@ impl Database {
 
 // ── What is a mention ──────────────────────────────────────────────────
 
-/// The texts a file's id is looked for as. A file value writes its handle into a run's saved values as
-/// `lf-files:<key>` for a file this store keeps, and as the files module's own uri for a module's: the id of
-/// the row is that text, or the text after `lf-files:`. Saved as JSON, a quote or a backslash in it is
-/// written escaped, so the escaped spelling is looked for too. A file this store keeps also holds a uuid of
-/// its own in its path, which is looked for alone, so a spelling of the rest that these two miss still keeps it.
-fn spellings(file_id: &str) -> Vec<Spelling> {
-    let mut found = vec![Spelling { text: file_id.to_string(), whole: Whole::Id }];
-    if let Ok(escaped) = serde_json::to_string(file_id) {
-        let inner = escaped[1..escaped.len() - 1].to_string();
-        if inner != file_id {
-            found.push(Spelling { text: inner, whole: Whole::Id });
-        }
-    }
+/// The texts a file is searched for as; a value that holds any of them anywhere mentions the file. None when
+/// nothing is known to search for, and then the file is never collected.
+///
+/// A file in the host's own store (`movement-files/<tenant>/<uuid>/<name>`) is searched for by its uuid: the host
+/// drew it, and every spelling of the id holds it unchanged. A uuid is 36 characters of a fixed form, so it cannot
+/// be a part of a longer id of that form.
+///
+/// A file in a files module has an id the module chose. It is searched for as written, as the host's own JSON
+/// writer writes it, and, because another writer (a module keeping the id in its own state) may escape `/`, `&` or
+/// non ASCII characters differently, by the longest run of characters no JSON writer escapes (ASCII letters and
+/// digits, `-`, `_`, `.`) when that run is 16 characters or more. An id with no such run has no term, so it is
+/// never collected.
+fn terms_of(file_id: &str) -> Vec<String> {
     if let ["movement-files", _, folder, _] = file_id.split('/').collect::<Vec<_>>().as_slice()
         && uuid::Uuid::parse_str(folder).is_ok()
     {
-        found.push(Spelling { text: (*folder).to_string(), whole: Whole::Uuid });
+        return vec![(*folder).to_string()];
     }
-    found
+    let Some(run) = longest_unescaped_run(file_id).filter(|run| run.len() >= SHORTEST_TERM) else { return Vec::new() };
+    let mut terms = vec![file_id.to_string(), run.to_string()];
+    let written = crate::json::Js::str(file_id).to_json();
+    if let Some(inner) = written.strip_prefix('"').and_then(|w| w.strip_suffix('"'))
+        && inner != file_id
+    {
+        terms.push(inner.to_string());
+    }
+    terms.retain(|term| term.len() >= SHORTEST_TERM);
+    terms.dedup();
+    terms
 }
 
-struct Spelling {
-    text: String,
-    whole: Whole,
-}
-
-#[derive(Clone, Copy)]
-enum Whole {
-    /// A longer id may begin or end with these characters, so a match that touches one is part of another id.
-    Id,
-    /// A longer run of hex digits and dashes is another id.
-    Uuid,
-}
-
-impl Whole {
-    fn joins(self, c: char, next: Option<char>) -> bool {
-        match self {
-            Whole::Id => c.is_alphanumeric() || "-_~%+=@/".contains(c) || (c == '.' && next.is_some_and(char::is_alphanumeric)),
-            Whole::Uuid => c.is_ascii_hexdigit() || c == '-',
+fn longest_unescaped_run(text: &str) -> Option<&str> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    let mut best: Option<&str> = None;
+    let mut start = None;
+    for (at, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        match (plain(c), start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                let run = &text[from..at];
+                if best.is_none_or(|b| run.len() > b.len()) {
+                    best = Some(run);
+                }
+                start = None;
+            }
+            _ => {}
         }
     }
+    best
 }
 
-/// Whether `text` holds the spelling as a whole id: the characters on both sides of a match are not ones
-/// a longer id would continue with. A match inside a longer id does not count, so an id that is the start
-/// of another does not keep that other one's file and is not collected for it.
-fn holds(text: &str, spelling: &Spelling) -> bool {
-    text.match_indices(spelling.text.as_str()).any(|(at, found)| {
-        let before = text[..at].chars().next_back();
-        let mut after = text[at + found.len()..].chars();
-        let (next, beyond) = (after.next(), after.next());
-        before.is_none_or(|c| !spelling.whole.joins(c, None)) && next.is_none_or(|c| !spelling.whole.joins(c, beyond))
-    })
+/// A hasher for a key that is already 16 bytes of text: one multiply and a fold.
+#[derive(Default)]
+struct Mix(u64);
+
+impl std::hash::Hasher for Mix {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn write_u128(&mut self, key: u128) {
+        let folded = (key as u64) ^ ((key >> 64) as u64).rotate_left(29);
+        self.0 = folded.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type Prefixes = HashMap<u128, Vec<usize>, std::hash::BuildHasherDefault<Mix>>;
+
+/// The search terms of a set of candidates, searched for in every value at once: the first 16 bytes of every
+/// term are kept in a table, each 16 byte window of a value is looked up in it, and a hit is checked against the
+/// whole term. A candidate whose term is found is struck from the set.
+pub struct Finder {
+    prefixes: Prefixes,
+    terms: Vec<(Vec<u8>, usize)>,
+    mentioned: Vec<bool>,
+    left: usize,
+}
+
+fn window(bytes: &[u8]) -> u128 {
+    let mut key = [0u8; SHORTEST_TERM];
+    key.copy_from_slice(&bytes[..SHORTEST_TERM]);
+    u128::from_le_bytes(key)
+}
+
+impl Finder {
+    /// `terms[n]` are the terms of candidate `n`; each is at least 16 bytes.
+    pub fn new(terms: &[Vec<String>]) -> Finder {
+        let mut prefixes = Prefixes::default();
+        let mut flat = Vec::new();
+        for (owner, of_owner) in terms.iter().enumerate() {
+            for term in of_owner {
+                prefixes.entry(window(term.as_bytes())).or_default().push(flat.len());
+                flat.push((term.as_bytes().to_vec(), owner));
+            }
+        }
+        let left = terms.iter().filter(|of_owner| !of_owner.is_empty()).count();
+        Finder { prefixes, terms: flat, mentioned: vec![false; terms.len()], left }
+    }
+
+    pub fn look(&mut self, value: &[u8]) {
+        if value.len() < SHORTEST_TERM {
+            return;
+        }
+        for at in 0..=(value.len() - SHORTEST_TERM) {
+            if self.left == 0 {
+                return;
+            }
+            let Some(hits) = self.prefixes.get(&window(&value[at..])) else { continue };
+            for &hit in hits {
+                let (term, owner) = &self.terms[hit];
+                if !self.mentioned[*owner] && value[at..].starts_with(term) {
+                    self.mentioned[*owner] = true;
+                    self.left -= 1;
+                }
+            }
+        }
+    }
+
+    /// Every candidate has been found: nothing more needs reading.
+    pub fn is_done(&self) -> bool {
+        self.left == 0
+    }
+
+    pub fn into_mentioned(self) -> Vec<bool> {
+        self.mentioned
+    }
 }
 
 fn quoted(name: &str) -> String {
@@ -184,11 +320,10 @@ struct SqliteSnapshot {
 
 impl SqliteSnapshot {
     fn open(path: &std::path::Path) -> Result<SqliteSnapshot, String> {
-        let failed = |e: rusqlite::Error| format!("the collector's read of the database failed: {e}");
-        let db = Connection::open(path).map_err(failed)?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(failed)?;
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(read_failed)?;
+        db.busy_timeout(Duration::from_secs(5)).map_err(read_failed)?;
         // The first read of a deferred transaction fixes what it sees.
-        db.execute_batch("begin; select count(*) from sqlite_master;").map_err(failed)?;
+        db.execute_batch("begin; select count(*) from sqlite_master;").map_err(read_failed)?;
         Ok(SqliteSnapshot { db })
     }
 }
@@ -198,16 +333,14 @@ fn read_failed(e: rusqlite::Error) -> String {
 }
 
 impl Snapshot for SqliteSnapshot {
-    fn rows_before(&self, tenant: &str, before: i64) -> Result<Vec<StoredFile>, String> {
-        let mut statement = self.db.prepare(&format!("select {COLUMNS} from stored_file where team_id = ?1 and stored_at < ?2 order by stored_at, file_id")).map_err(read_failed)?;
-        let rows = statement.query_map(rusqlite::params![tenant, before], sqlite_row).map_err(read_failed)?;
-        rows.map(|row| row.map_err(read_failed)?).collect()
-    }
-
-    fn row(&self, tenant: &str, file_id: &str) -> Result<Option<StoredFile>, String> {
-        use rusqlite::OptionalExtension;
-        let found = self.db.query_row(&format!("select {COLUMNS} from stored_file where team_id = ?1 and file_id = ?2"), rusqlite::params![tenant, file_id], sqlite_row).optional().map_err(read_failed)?;
-        found.transpose()
+    fn rows_before(&self, tenant: &str, before: i64) -> Result<Vec<Row>, String> {
+        let mut statement = self.db.prepare(&format!("select {COLUMNS}, condemned_at from stored_file where team_id = ?1 and stored_at < ?2 order by stored_at, file_id")).map_err(read_failed)?;
+        let rows = statement.query_map(rusqlite::params![tenant, before], |row| Ok((sqlite_row(row)?, row.get::<_, Option<i64>>(8)?))).map_err(read_failed)?;
+        rows.map(|row| {
+            let (file, condemned_at) = row.map_err(read_failed)?;
+            Ok(Row { file: file?, condemned_at })
+        })
+        .collect()
     }
 
     fn run(&self, _tenant: &str, run_id: &str) -> Result<RunState, String> {
@@ -216,38 +349,39 @@ impl Snapshot for SqliteSnapshot {
         Ok(run_state_of(status.as_deref()))
     }
 
-    fn mentioned(&self, file_id: &str) -> Result<bool, String> {
-        let spellings = spellings(file_id);
+    fn scan(&self, finder: &mut Finder) -> Result<(), String> {
+        use rusqlite::types::ValueRef;
         let mut tables = self.db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' and name <> 'stored_file' order by name").map_err(read_failed)?;
         let names: Vec<String> = tables.query_map([], |row| row.get(0)).map_err(read_failed)?.collect::<Result<_, _>>().map_err(read_failed)?;
         for table in names {
-            let mut columns = self.db.prepare(&format!("select name from pragma_table_info({})", quoted_text(&table))).map_err(read_failed)?;
-            let columns: Vec<String> = columns.query_map([], |row| row.get(0)).map_err(read_failed)?.collect::<Result<_, _>>().map_err(read_failed)?;
-            for column in columns {
-                let cell = format!("cast({} as text)", quoted(&column));
-                for spelling in &spellings {
-                    let mut look = self.db.prepare(&format!("select {cell} from {} where instr({cell}, ?1) > 0 limit {}", quoted(&table), READ_PER_COLUMN + 1)).map_err(read_failed)?;
-                    let values: Vec<Option<String>> = look.query_map([&spelling.text], |row| row.get(0)).map_err(read_failed)?.collect::<Result<_, _>>().map_err(read_failed)?;
-                    if values.len() > READ_PER_COLUMN || values.iter().flatten().any(|value| holds(value, spelling)) {
-                        return Ok(true);
+            if finder.is_done() {
+                break;
+            }
+            let mut read = self.db.prepare(&format!("select * from {}", quoted(&table))).map_err(read_failed)?;
+            let width = read.column_count();
+            let mut rows = read.query([]).map_err(read_failed)?;
+            while let Some(row) = rows.next().map_err(read_failed)? {
+                for column in 0..width {
+                    match row.get_ref(column).map_err(read_failed)? {
+                        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => finder.look(bytes),
+                        ValueRef::Integer(n) => finder.look(n.to_string().as_bytes()),
+                        ValueRef::Real(x) => finder.look(x.to_string().as_bytes()),
+                        ValueRef::Null => {}
                     }
+                }
+                if finder.is_done() {
+                    break;
                 }
             }
         }
-        Ok(false)
+        Ok(())
     }
 }
 
-fn quoted_text(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
-
-/// What a run's recorded status says. Anything that is not a status of a run that ended counts as not over.
 fn run_state_of(status: Option<&str>) -> RunState {
     match status {
         None => RunState::Missing,
-        Some("completed" | "success" | "failed") => RunState::Finished,
-        Some(_) => RunState::Open,
+        Some(text) => RunStatus::named(text).map_or(RunState::Unknown, RunState::Known),
     }
 }
 
@@ -255,10 +389,13 @@ fn run_state_of(status: Option<&str>) -> RunState {
 
 #[cfg(feature = "postgres")]
 mod pg {
-    use super::{READ_PER_COLUMN, RunState, Snapshot, StoredFile, holds, quoted, run_state_of, spellings};
+    use super::{Finder, Row, RunState, Snapshot, run_state_of};
     use crate::pg_store::{block_on, failed};
     use crate::stored_files::pg::{COLUMNS, file_of};
     use tokio_postgres::Client;
+
+    /// How many rows of a table are fetched at a time.
+    const FETCH: usize = 1000;
 
     pub(super) struct PgSnapshot {
         client: Client,
@@ -279,14 +416,9 @@ mod pg {
     }
 
     impl Snapshot for PgSnapshot {
-        fn rows_before(&self, tenant: &str, before: i64) -> Result<Vec<StoredFile>, String> {
-            let rows = block_on(self.client.query(&format!("select {COLUMNS} from lf.stored_file where team_id = $1::text::uuid and stored_at < $2::int8 order by stored_at, file_id"), &[&tenant, &before])).map_err(read_failed)?;
-            rows.iter().map(file_of).collect()
-        }
-
-        fn row(&self, tenant: &str, file_id: &str) -> Result<Option<StoredFile>, String> {
-            let rows = block_on(self.client.query(&format!("select {COLUMNS} from lf.stored_file where team_id = $1::text::uuid and file_id = $2::text"), &[&tenant, &file_id])).map_err(read_failed)?;
-            rows.first().map(file_of).transpose()
+        fn rows_before(&self, tenant: &str, before: i64) -> Result<Vec<Row>, String> {
+            let rows = block_on(self.client.query(&format!("select {COLUMNS}, condemned_at from lf.stored_file where team_id = $1::text::uuid and stored_at < $2::int8 order by stored_at, file_id"), &[&tenant, &before])).map_err(read_failed)?;
+            rows.iter().map(|row| Ok(Row { file: file_of(row)?, condemned_at: row.get::<_, Option<i64>>(8) })).collect()
         }
 
         fn run(&self, tenant: &str, run_id: &str) -> Result<RunState, String> {
@@ -295,9 +427,8 @@ mod pg {
         }
 
         /// Every base table of every schema but the catalogs, from the catalog itself, read as the role the
-        /// host connects as: a column that role cannot read fails the search, which keeps everything.
-        fn mentioned(&self, file_id: &str) -> Result<bool, String> {
-            let spellings = spellings(file_id);
+        /// host connects as: a column that role cannot read fails the scan, which keeps everything.
+        fn scan(&self, finder: &mut Finder) -> Result<(), String> {
             let columns = block_on(self.client.query(
                 "select n.nspname::text, c.relname::text, a.attname::text, a.atttypid::regtype::text
                  from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
@@ -307,18 +438,40 @@ mod pg {
                 &[],
             ))
             .map_err(read_failed)?;
+            let mut tables: Vec<((String, String), Vec<(String, bool)>)> = Vec::new();
             for column in &columns {
                 let (schema, table, name, kind): (String, String, String, String) = (column.get(0), column.get(1), column.get(2), column.get(3));
-                let cell = if kind == "bytea" { format!("encode({}, 'escape')", quoted(&name)) } else { format!("{}::text", quoted(&name)) };
-                for spelling in &spellings {
-                    let sql = format!("select {cell} from {}.{} where strpos({cell}, $1::text) > 0 limit {}", quoted(&schema), quoted(&table), READ_PER_COLUMN + 1);
-                    let values = block_on(self.client.query(&sql, &[&spelling.text])).map_err(read_failed)?;
-                    if values.len() > READ_PER_COLUMN || values.iter().filter_map(|row| row.get::<_, Option<String>>(0)).any(|value| holds(&value, spelling)) {
-                        return Ok(true);
-                    }
+                match tables.last_mut() {
+                    Some((at, found)) if *at == (schema.clone(), table.clone()) => found.push((name, kind == "bytea")),
+                    _ => tables.push(((schema, table), vec![(name, kind == "bytea")])),
                 }
             }
-            Ok(false)
+            for ((schema, table), columns) in tables {
+                if finder.is_done() {
+                    break;
+                }
+                let list: Vec<String> = columns.iter().map(|(name, bytes)| if *bytes { super::quoted(name) } else { format!("{}::text", super::quoted(name)) }).collect();
+                block_on(self.client.batch_execute(&format!("declare lf_scan no scroll cursor for select {} from {}.{}", list.join(", "), super::quoted(&schema), super::quoted(&table)))).map_err(read_failed)?;
+                loop {
+                    let rows = block_on(self.client.query(&format!("fetch {FETCH} from lf_scan"), &[])).map_err(read_failed)?;
+                    for row in &rows {
+                        for (at, (_, bytes)) in columns.iter().enumerate() {
+                            if *bytes {
+                                if let Some(value) = row.get::<_, Option<Vec<u8>>>(at) {
+                                    finder.look(&value);
+                                }
+                            } else if let Some(value) = row.get::<_, Option<String>>(at) {
+                                finder.look(value.as_bytes());
+                            }
+                        }
+                    }
+                    if rows.len() < FETCH || finder.is_done() {
+                        break;
+                    }
+                }
+                block_on(self.client.batch_execute("close lf_scan")).map_err(read_failed)?;
+            }
+            Ok(())
         }
     }
 }
@@ -327,8 +480,9 @@ mod pg {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    Young,
     RunOpen,
+    RunUnknown,
+    NoSearchTerm,
     Mentioned,
     VendorCopyExpired,
     PendingExpired,
@@ -340,8 +494,9 @@ pub enum Why {
 impl Why {
     fn says(self) -> &'static str {
         match self {
-            Why::Young => "younger than 24 hours",
             Why::RunOpen => "the run that stored it is not finished",
+            Why::RunUnknown => "the run that stored it is not known to be over (a status or an id this listen-fire cannot read)",
+            Why::NoSearchTerm => "its id holds no run of 16 characters to search the database for, so it is never collected",
             Why::Mentioned => "the database mentions it",
             Why::VendorCopyExpired => "a copy for a vendor to fetch, made over 24 hours ago",
             Why::PendingExpired => "a put whose outcome was never known, over 24 hours ago",
@@ -352,35 +507,78 @@ impl Why {
     }
 }
 
+/// What this collection finds of one old enough row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Keep(Why),
-    Collect(Why),
+    /// Collectable now; `needs_mark` is false for a vendor copy and a pending row, which go by age alone.
+    Collect { why: Why, needs_mark: bool },
 }
 
-/// The rule, in the order that asks the cheapest questions first. Anything that cannot be answered is an error,
-/// and an error keeps the file.
-pub fn decide(snapshot: &dyn Snapshot, tenant: &str, row: &StoredFile, now_ms: i64) -> Result<Verdict, String> {
-    if now_ms.saturating_sub(row.stored_at) < GRACE_MS {
-        return Ok(Verdict::Keep(Why::Young));
-    }
-    match row.kind {
-        FileKind::VendorCopy => return Ok(Verdict::Collect(Why::VendorCopyExpired)),
-        FileKind::Stored if row.file_id.starts_with(PENDING_PREFIX) => return Ok(Verdict::Collect(Why::PendingExpired)),
-        FileKind::Stored => {}
-    }
-    let after_the_run = match &row.run {
-        Some(run) => match snapshot.run(tenant, run)? {
-            RunState::Open => return Ok(Verdict::Keep(Why::RunOpen)),
-            RunState::Finished => Why::RunFinishedUnmentioned,
-            RunState::Missing => Why::RunRecordGoneUnmentioned,
-        },
-        None => Why::NoRunUnmentioned,
+struct Judged {
+    row: Row,
+    verdict: Verdict,
+}
+
+/// Every old enough row's verdict. The rows, and the status of each run, are read in the snapshot given; the
+/// scan for mentions is made in a snapshot of its own, opened after this one is let go.
+fn judge(database: &Database, tenant: &str, now_ms: i64) -> Result<Vec<Judged>, String> {
+    let (rows, after_the_run) = {
+        let snapshot = database.snapshot()?;
+        let rows = snapshot.rows_before(tenant, now_ms - GRACE_MS + 1)?;
+        let mut states: HashMap<String, RunState> = HashMap::new();
+        let mut after_the_run = Vec::with_capacity(rows.len());
+        for row in &rows {
+            after_the_run.push(match (&row.file.kind, &row.file.run) {
+                (FileKind::VendorCopy, _) => Verdict::Collect { why: Why::VendorCopyExpired, needs_mark: false },
+                (FileKind::Stored, _) if row.file.file_id.starts_with(PENDING_PREFIX) => Verdict::Collect { why: Why::PendingExpired, needs_mark: false },
+                (FileKind::Stored, None) => Verdict::Collect { why: Why::NoRunUnmentioned, needs_mark: true },
+                (FileKind::Stored, Some(run)) if uuid::Uuid::parse_str(run).is_err() => Verdict::Keep(Why::RunUnknown),
+                (FileKind::Stored, Some(run)) => {
+                    let state = match states.get(run) {
+                        Some(state) => *state,
+                        None => {
+                            let state = snapshot.run(tenant, run)?;
+                            states.insert(run.clone(), state);
+                            state
+                        }
+                    };
+                    match state {
+                        RunState::Known(status) if !status.is_over() => Verdict::Keep(Why::RunOpen),
+                        RunState::Known(_) => Verdict::Collect { why: Why::RunFinishedUnmentioned, needs_mark: true },
+                        RunState::Missing => Verdict::Collect { why: Why::RunRecordGoneUnmentioned, needs_mark: true },
+                        RunState::Unknown => Verdict::Keep(Why::RunUnknown),
+                    }
+                }
+            });
+        }
+        (rows, after_the_run)
     };
-    if snapshot.mentioned(&row.file_id)? {
-        return Ok(Verdict::Keep(Why::Mentioned));
+    // Only a file that is collectable but for a mention is searched for.
+    let mut searched = Vec::new();
+    let mut terms = Vec::new();
+    let mut verdicts = after_the_run;
+    for (at, row) in rows.iter().enumerate() {
+        if matches!(verdicts[at], Verdict::Collect { needs_mark: true, .. }) {
+            let of_row = terms_of(&row.file.file_id);
+            if of_row.is_empty() {
+                verdicts[at] = Verdict::Keep(Why::NoSearchTerm);
+            } else {
+                searched.push(at);
+                terms.push(of_row);
+            }
+        }
     }
-    Ok(Verdict::Collect(after_the_run))
+    if !searched.is_empty() {
+        let mut finder = Finder::new(&terms);
+        database.snapshot()?.scan(&mut finder)?;
+        for (found, at) in finder.into_mentioned().into_iter().zip(searched) {
+            if found {
+                verdicts[at] = Verdict::Keep(Why::Mentioned);
+            }
+        }
+    }
+    Ok(rows.into_iter().zip(verdicts).map(|(row, verdict)| Judged { row, verdict }).collect())
 }
 
 // ── A collection ───────────────────────────────────────────────────────
@@ -390,19 +588,20 @@ pub struct Collecting<'a> {
     pub documents: &'a Documents,
     pub tenant: &'a str,
     pub now_ms: i64,
+    /// Lists what a collection would do, and does nothing: no lock is taken and no row is written.
     pub dry_run: bool,
     /// A host that collects every hour says nothing when there was nothing to say.
     pub speak_only_of_work: bool,
-    /// Runs for a file after the first decision and before the decision is made again, so a test can write what a
-    /// run starting meanwhile would.
-    pub between: Option<&'a dyn Fn(&StoredFile)>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Collected {
     pub deleted: usize,
     pub bytes: u64,
-    pub kept_at_the_second_look: usize,
+    /// Old enough rows that stay: a run not over, a mention, or no search term.
+    pub kept: usize,
+    /// Rows collectable now that are not deleted yet: marked by this collection, or marked less than an hour ago.
+    pub condemned: usize,
     pub failed: usize,
     /// Rows for files a files module holds, which offers no `files.delete`: left as they are.
     pub held_without_delete: usize,
@@ -412,17 +611,18 @@ pub struct Collected {
 impl Collected {
     pub fn summary(&self, dry_run: bool) -> String {
         let verb = if dry_run { "would delete" } else { "deleted" };
-        let mut line = format!("{verb} {} stored file(s), {} byte(s), and {} partial write(s)", self.deleted, self.bytes, self.partial_writes);
-        if self.kept_at_the_second_look > 0 {
-            line.push_str(&format!("; {} kept because something mentioned them when they were looked at again", self.kept_at_the_second_look));
-        }
+        let mut line = format!(
+            "{verb} {} stored file(s), {} byte(s), and {} partial write(s); {} kept, {} condemned, {} failed",
+            self.deleted, self.bytes, self.partial_writes, self.kept, self.condemned, self.failed
+        );
         if self.held_without_delete > 0 {
             line.push_str(&format!("; {} held in a files module that offers no files.delete were left", self.held_without_delete));
         }
-        if self.failed > 0 {
-            line.push_str(&format!("; {} failed and were left", self.failed));
-        }
         line
+    }
+
+    fn is_work(&self) -> bool {
+        self.deleted + self.condemned + self.failed + self.held_without_delete + self.partial_writes > 0
     }
 }
 
@@ -430,26 +630,25 @@ fn said(out: &mut dyn Write, line: &str) -> Result<(), String> {
     writeln!(out, "{}", operator_line(line)).map_err(|e| e.to_string())
 }
 
+fn minutes_until(at: i64, now_ms: i64) -> i64 {
+    ((at - now_ms).max(0) + 59_999) / 60_000
+}
+
 /// One collection of the tenant's rows. A file's own failure is said and counted and the next file goes on; the
-/// collection fails outright only when the database cannot be read, in which case nothing has been deleted
-/// for the file being looked at.
+/// collection fails outright only when the database cannot be read, in which case nothing has been deleted.
 pub fn collect(collecting: &Collecting<'_>, out: &mut dyn Write) -> Result<Collected, String> {
-    let Collecting { database, documents, tenant, now_ms, dry_run, speak_only_of_work, between } = collecting;
-    let _one_collector = database.hold()?;
-    let candidates = {
-        let snapshot = database.snapshot()?;
-        let mut collectable = Vec::new();
-        for row in snapshot.rows_before(tenant, now_ms - GRACE_MS + 1)? {
-            if let Verdict::Collect(why) = decide(&*snapshot, tenant, &row, *now_ms)? {
-                collectable.push((row, why));
-            }
-        }
-        collectable
-    };
+    let Collecting { database, documents, tenant, now_ms, dry_run, speak_only_of_work } = collecting;
+    let (tenant, now_ms, dry_run) = (*tenant, *now_ms, *dry_run);
+    let _one_collector = if dry_run { None } else { Some(database.hold()?) };
+    let judged = judge(database, tenant, now_ms)?;
+
     let mut done = Collected::default();
-    // A dry run asks the module nothing: it lists as if the module offered the delete. A collection with nothing
-    // to delete asks it nothing either.
-    let delete_offered = if *dry_run || candidates.is_empty() {
+    let mut delete_now: Vec<&Judged> = Vec::new();
+    let mut to_mark: Vec<&Judged> = Vec::new();
+    let mut waiting: Vec<(&Judged, i64)> = Vec::new();
+    let mut to_clear: Vec<String> = Vec::new();
+    // A dry run asks the module nothing: it lists as if the module offered the delete.
+    let delete_offered = if dry_run || !judged.iter().any(|j| matches!(j.verdict, Verdict::Collect { .. })) {
         true
     } else {
         match documents.module_offers("files.delete") {
@@ -458,64 +657,79 @@ pub fn collect(collecting: &Collecting<'_>, out: &mut dyn Write) -> Result<Colle
         }
     };
     let mut said_no_delete = false;
-    for (row, why) in candidates {
-        let in_a_module_without_delete = !delete_offered && !row.file_id.starts_with(PENDING_PREFIX) && row.kind == FileKind::Stored;
-        if in_a_module_without_delete {
-            done.held_without_delete += 1;
-            if !std::mem::replace(&mut said_no_delete, true) {
-                let name = documents.module_label().unwrap_or_default();
-                said(out, &format!("the files module \"{name}\" offers no files.delete, so nothing is deleted from it and no row for a file it holds is deleted"))?;
+    for j in &judged {
+        let id = &j.row.file.file_id;
+        match j.verdict {
+            Verdict::Keep(_) => {
+                done.kept += 1;
+                if j.row.condemned_at.is_some() {
+                    to_clear.push(id.clone());
+                }
             }
-            continue;
+            Verdict::Collect { needs_mark, .. } => {
+                let in_a_module_without_delete = !delete_offered && !id.starts_with(PENDING_PREFIX) && j.row.file.kind == FileKind::Stored;
+                if in_a_module_without_delete {
+                    done.held_without_delete += 1;
+                    if j.row.condemned_at.is_some() {
+                        to_clear.push(id.clone());
+                    }
+                    if !std::mem::replace(&mut said_no_delete, true) {
+                        let name = documents.module_label().unwrap_or_default();
+                        said(out, &format!("the files module \"{name}\" offers no files.delete, so nothing is deleted from it and no row for a file it holds is deleted"))?;
+                    }
+                    continue;
+                }
+                match (needs_mark, j.row.condemned_at) {
+                    (false, _) => delete_now.push(j),
+                    (true, Some(at)) if now_ms.saturating_sub(at) >= CONDEMNED_FOR_MS => delete_now.push(j),
+                    (true, Some(at)) => waiting.push((j, at)),
+                    (true, None) => to_mark.push(j),
+                }
+            }
         }
-        if *dry_run {
-            said(out, &format!("would delete {} (tenant {tenant}, {} bytes): {}", row.file_id, row.size, why.says()))?;
+    }
+    done.condemned = waiting.len() + to_mark.len();
+
+    if dry_run {
+        for j in judged.iter().filter(|j| matches!(j.verdict, Verdict::Keep(Why::NoSearchTerm))) {
+            said(out, &format!("would keep {} (tenant {tenant}): {}", j.row.file.file_id, Why::NoSearchTerm.says()))?;
+        }
+        for j in &delete_now {
+            said(out, &format!("would delete {} (tenant {tenant}, {} bytes): {}", j.row.file.file_id, j.row.file.size, why_of(j).says()))?;
+            done.deleted += 1;
+            done.bytes += j.row.file.size;
+        }
+        for (j, at) in &waiting {
+            said(out, &format!("condemned {} (tenant {tenant}, {} bytes): {}; deletable after {} (in {} minute(s))", j.row.file.file_id, j.row.file.size, why_of(j).says(), at + CONDEMNED_FOR_MS, minutes_until(at + CONDEMNED_FOR_MS, now_ms)))?;
+        }
+        for j in &to_mark {
+            said(out, &format!("would be condemned {} (tenant {tenant}, {} bytes): {}; deletable by a collection an hour after the first", j.row.file.file_id, j.row.file.size, why_of(j).says()))?;
+        }
+    } else {
+        let ids = |of: &[&Judged]| of.iter().map(|j| j.row.file.file_id.clone()).collect::<Vec<_>>();
+        database.table.acquit(tenant, &to_clear)?;
+        database.table.condemn(tenant, &ids(&to_mark), now_ms)?;
+        for j in &delete_now {
+            let row = &j.row.file;
+            // A pending row names no object this host can name: only the row goes.
+            let in_the_store = if row.file_id.starts_with(PENDING_PREFIX) { Ok(()) } else { documents.delete_object(tenant, row) };
+            if let Err(e) = in_the_store {
+                done.failed += 1;
+                said(out, &format!("could not delete {} (tenant {tenant}): {}; its row is kept", row.file_id, e.message()))?;
+                continue;
+            }
+            if let Err(e) = database.forget(tenant, &row.file_id) {
+                done.failed += 1;
+                said(out, &format!("deleted {} from the store but not its row (tenant {tenant}): {e}; the next collection takes the row", row.file_id))?;
+                continue;
+            }
+            said(out, &format!("deleted {} (tenant {tenant}, {} bytes): {}", row.file_id, row.size, why_of(j).says()))?;
             done.deleted += 1;
             done.bytes += row.size;
-            continue;
         }
-        if let Some(between) = between {
-            between(&row);
-        }
-        // The decision again, for this file alone, as late as it can be made.
-        let verdict = {
-            let snapshot = database.snapshot()?;
-            match snapshot.row(tenant, &row.file_id)? {
-                Some(now) if now == row => Some(decide(&*snapshot, tenant, &row, *now_ms)),
-                _ => None,
-            }
-        };
-        let why = match verdict {
-            Some(Ok(Verdict::Collect(why))) => why,
-            None => continue,
-            Some(Ok(Verdict::Keep(_))) => {
-                done.kept_at_the_second_look += 1;
-                continue;
-            }
-            Some(Err(why)) => {
-                done.failed += 1;
-                said(out, &format!("kept {} (tenant {tenant}): {why}", row.file_id))?;
-                continue;
-            }
-        };
-        // A pending row names no object this host can name: only the row goes.
-        let in_the_store = if row.file_id.starts_with(PENDING_PREFIX) { Ok(()) } else { documents.delete_object(tenant, &row) };
-        if let Err(e) = in_the_store {
-            done.failed += 1;
-            said(out, &format!("could not delete {} (tenant {tenant}): {}; its row is kept", row.file_id, e.message()))?;
-            continue;
-        }
-        if let Err(e) = database.forget(tenant, &row.file_id) {
-            done.failed += 1;
-            said(out, &format!("deleted {} from the store but not its row (tenant {tenant}): {e}; the next collection takes the row", row.file_id))?;
-            continue;
-        }
-        said(out, &format!("deleted {} (tenant {tenant}, {} bytes): {}", row.file_id, row.size, why.says()))?;
-        done.deleted += 1;
-        done.bytes += row.size;
     }
     for partial in documents.partial_writes(now_ms - GRACE_MS + 1) {
-        if *dry_run {
+        if dry_run {
             said(out, &format!("would remove the partial write {}", partial.display()))?;
         } else if let Err(e) = documents.remove_partial(&partial) {
             done.failed += 1;
@@ -526,14 +740,20 @@ pub fn collect(collecting: &Collecting<'_>, out: &mut dyn Write) -> Result<Colle
         }
         done.partial_writes += 1;
     }
-    if !*speak_only_of_work || done != Collected::default() {
-        said(out, &done.summary(*dry_run))?;
+    if !*speak_only_of_work || done.is_work() {
+        said(out, &done.summary(dry_run))?;
     }
     Ok(done)
 }
 
+fn why_of(judged: &Judged) -> Why {
+    match judged.verdict {
+        Verdict::Keep(why) | Verdict::Collect { why, .. } => why,
+    }
+}
+
 /// `listen-fire files collect [--dry-run]`: one collection of the project's store. It ends non zero when a file
-/// could not be deleted, and says how many.
+/// could not be deleted, and says how many. The time is the machine's own.
 pub async fn command(project: &crate::project::Project, spec: &StoreSpec, dry_run: bool, out: &mut dyn Write) -> Result<i32, String> {
     let tenant = match spec {
         StoreSpec::Sqlite(_) => crate::backend::SQLITE_TENANT,
@@ -550,9 +770,38 @@ pub async fn command(project: &crate::project::Project, spec: &StoreSpec, dry_ru
     if dry_run && module_named {
         said(out, &format!("a dry run asks the files module \"{}\" nothing: the files it holds are listed as if it offered files.delete", project.core.files.name))?;
     }
-    let now_ms = crate::limiter::now_ms().saturating_add(crate::runs::due_clock_offset()?);
-    let done = collect(&Collecting { database: &database, documents: &documents, tenant, now_ms, dry_run, speak_only_of_work: false, between: None }, out)?;
+    let done = collect(&Collecting { database: &database, documents: &documents, tenant, now_ms: crate::limiter::now_ms(), dry_run, speak_only_of_work: false }, out)?;
     Ok(if done.failed > 0 { 1 } else { 0 })
+}
+
+/// The collection a long running host starts beside its sweep of lost runs, on a thread of its own. Which host
+/// does it and when is `Session::collect_beside` (crate::runs).
+pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, tenant: String, now_ms: i64) -> std::thread::JoinHandle<()> {
+    contained(
+        move || {
+            let database = Database::open(&spec)?;
+            if !database.start_collection(&tenant, now_ms, BESIDE_THE_SWEEP_EVERY)? {
+                return Ok(());
+            }
+            let mut lines = Vec::new();
+            let collected = collect(&Collecting { database: &database, documents: &documents, tenant: &tenant, now_ms, dry_run: false, speak_only_of_work: true }, &mut lines);
+            for line in String::from_utf8_lossy(&lines).lines() {
+                eprintln!("listen-fire: {line}");
+            }
+            let done = collected?;
+            if done.failed > 0 { Err(format!("it left {} file(s) it could not delete", done.failed)) } else { Ok(()) }
+        },
+        |why| eprintln!("listen-fire: {}", operator_line(&format!("the collector of stored files: {why}"))),
+    )
+}
+
+/// Runs `job` on a thread of its own. A failure, or a panic, is passed once to `say` and ends only that thread.
+fn contained(job: impl FnOnce() -> Result<(), String> + Send + 'static, say: impl Fn(String) + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+        Ok(Ok(())) => {}
+        Ok(Err(why)) => say(why),
+        Err(panic) => say(panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_else(|| "it panicked".into())),
+    })
 }
 
 #[cfg(test)]
@@ -567,6 +816,7 @@ mod tests {
     /// The clock every test injects: a collection is told the time, and nothing waits for it to pass.
     const NOW: i64 = 4_000_000_000_000;
     const HOUR: i64 = 60 * 60 * 1000;
+    const MINUTE: i64 = 60 * 1000;
 
     enum Sql {
         Sqlite(PathBuf),
@@ -659,6 +909,20 @@ mod tests {
             format!("{schema}{name}")
         }
 
+        /// A table with one column of bytes.
+        fn add_blob_table(&self) -> String {
+            let name = format!("lf_collect_{}", uuid::Uuid::new_v4().simple());
+            let (kind, schema) = if self.is_postgres() { ("bytea", "public.") } else { ("blob", "") };
+            self.exec(&format!("create table {schema}{name} (v {kind})"));
+            self.tables.lock().unwrap().push(format!("{schema}{name}"));
+            format!("{schema}{name}")
+        }
+
+        fn mention_bytes(&self, table: &str, text: &str) {
+            let value = if self.is_postgres() { format!("convert_to({}, 'UTF8')", lit(text)) } else { format!("cast({} as blob)", lit(text)) };
+            self.exec(&format!("insert into {table} (v) values ({value})"));
+        }
+
         fn mention(&self, table: &str, text: &str) {
             self.exec(&format!("insert into {table} (v) values ({})", lit(text)));
         }
@@ -694,23 +958,30 @@ mod tests {
             self.dir.join("files").join(&row.file_id).exists()
         }
 
+        fn rows(&self) -> Vec<Row> {
+            self.database.snapshot().unwrap().rows_before(&self.tenant, i64::MAX).unwrap()
+        }
+
         fn has_row(&self, row: &StoredFile) -> bool {
-            self.database.snapshot().unwrap().row(&self.tenant, &row.file_id).unwrap().is_some()
+            self.rows().iter().any(|r| r.file.file_id == row.file_id)
+        }
+
+        fn mark_of(&self, row: &StoredFile) -> Option<i64> {
+            self.rows().into_iter().find(|r| r.file.file_id == row.file_id).and_then(|r| r.condemned_at)
+        }
+
+        fn set_mark(&self, row: &StoredFile, at: i64) {
+            self.database.table.condemn(&self.tenant, &[row.file_id.clone()], at).unwrap();
         }
 
         fn collect_at(&self, now_ms: i64, dry_run: bool) -> (Collected, String) {
-            self.collect_with(now_ms, dry_run, None)
+            collect_in(self, &self.documents, now_ms, dry_run)
         }
 
-        fn collect_with(&self, now_ms: i64, dry_run: bool, between: Option<&dyn Fn(&StoredFile)>) -> (Collected, String) {
-            let mut out = Vec::new();
-            let collecting = Collecting { database: &self.database, documents: &self.documents, tenant: &self.tenant, now_ms, dry_run, speak_only_of_work: false, between };
-            let done = collect(&collecting, &mut out).unwrap();
-            (done, String::from_utf8(out).unwrap())
-        }
-
+        /// A collection that condemns, then one an hour and a minute later that deletes: the second one's count.
         fn collect(&self) -> Collected {
-            self.collect_at(NOW, false).0
+            self.collect_at(NOW, false);
+            self.collect_at(NOW + HOUR + MINUTE, false).0
         }
     }
 
@@ -751,80 +1022,244 @@ mod tests {
         };
     }
 
-    both!(a_file_mentioned_only_in_a_dead_queued_work_row_is_kept, |env| {
+
+    fn collect_in(env: &Env, documents: &Documents, now_ms: i64, dry_run: bool) -> (Collected, String) {
+        let mut out = Vec::new();
+        let collecting = Collecting { database: &env.database, documents, tenant: &env.tenant, now_ms, dry_run, speak_only_of_work: false };
+        let done = collect(&collecting, &mut out).unwrap();
+        (done, String::from_utf8(out).unwrap())
+    }
+
+    fn folder_of(file: &StoredFile) -> String {
+        file.file_id.split('/').nth(2).unwrap().to_string()
+    }
+
+    fn finished_run(env: &Env) -> String {
         let run = env.run_id();
         env.set_run(&run, "completed");
-        let file = env.stored("a.txt", 30 * HOUR, Some(&run));
-        let payload = format!("{{\"file\":{{\"source\":{{\"objectUri\":\"lf-files:{}\"}}}}}}", file.file_id);
-        match &env.sql {
-            Sql::Sqlite(_) => env.exec(&format!("insert into work (kind, key, payload, due_at, dead_at, dead_reason) values ('fire_event', 'dead-{}', {}, '2000-01-01', '2000-01-02', 'gone')", uuid::Uuid::new_v4(), lit(&payload))),
-            #[cfg(feature = "postgres")]
-            Sql::Postgres(_) => env.exec(&format!("insert into lf.work (team_id, kind, key, payload) values ({}::uuid, 'fire_event', 'dead-{}', {}::jsonb)", lit(&env.tenant), uuid::Uuid::new_v4(), lit(&payload))),
-        }
-        assert_eq!(env.collect().deleted, 0);
-        assert!(env.exists(&file) && env.has_row(&file));
-        // The row of work gone, nothing mentions it, and the file goes.
-        match &env.sql {
-            Sql::Sqlite(_) => env.exec("delete from work where key like 'dead-%'"),
-            #[cfg(feature = "postgres")]
-            Sql::Postgres(_) => env.exec(&format!("delete from lf.work where team_id = {}::uuid", lit(&env.tenant))),
-        }
-        assert_eq!(env.collect().deleted, 1);
-        assert!(!env.exists(&file) && !env.has_row(&file));
+        run
+    }
+
+    fn goes(env: &Env, file: &StoredFile) -> bool {
+        !env.exists(file) && !env.has_row(file)
+    }
+
+    fn stays(env: &Env, file: &StoredFile) -> bool {
+        env.exists(file) && env.has_row(file)
+    }
+
+    // ── The age and the run ──
+
+    both!(a_file_nothing_keeps_is_condemned_on_one_collection_and_deleted_on_a_later_one_an_hour_after, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
+        let (done, out) = env.collect_at(NOW, false);
+        assert_eq!((done.deleted, done.condemned), (0, 1), "{out}");
+        assert!(stays(env, &file));
+        assert_eq!(env.mark_of(&file), Some(NOW));
+        let (done, out) = env.collect_at(NOW + HOUR, false);
+        assert_eq!(done.deleted, 1, "{out}");
+        assert!(goes(env, &file));
     });
 
-    both!(a_file_whose_run_row_is_deleted_is_collected_after_a_day_and_not_before, |env| {
-        let run = env.run_id();
-        env.set_run(&run, "completed");
-        let file = env.stored("a.txt", 23 * HOUR, Some(&run));
-        env.drop_run(&run);
-        assert_eq!(env.collect().deleted, 0, "23 hours old");
-        assert_eq!(env.collect_at(NOW + 2 * HOUR, false).0.deleted, 1, "the clock moved on, nothing slept");
-        assert!(!env.exists(&file) && !env.has_row(&file));
+    both!(a_file_condemned_less_than_an_hour_ago_is_not_deleted, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
+        env.collect_at(NOW, false);
+        let (done, _) = env.collect_at(NOW + HOUR - MINUTE, false);
+        assert_eq!((done.deleted, done.condemned), (0, 1));
+        assert!(stays(env, &file));
+        assert_eq!(env.mark_of(&file), Some(NOW), "the first finding stays the mark");
     });
 
-    both!(a_run_whose_process_died_keeps_its_files_until_the_sweep_recovers_it, |env| {
-        let run = env.run_id();
-        env.set_run(&run, "running");
-        let file = env.stored("a.txt", 50 * HOUR, Some(&run));
-        assert_eq!(env.collect().deleted, 0);
-        assert!(env.exists(&file));
-        // The sweep of lost runs settles it failed.
-        env.set_run(&run, "failed");
-        assert_eq!(env.collect().deleted, 1);
-        assert!(!env.exists(&file));
-        // A parked run is not over either.
-        env.set_run(&run, "parked");
-        let other = env.stored("b.txt", 50 * HOUR, Some(&run));
-        assert_eq!(env.collect().deleted, 0);
-        assert!(env.exists(&other));
-    });
-
-    both!(a_table_added_by_the_test_that_mentions_a_file_keeps_it, |env| {
-        let run = env.run_id();
-        env.set_run(&run, "completed");
-        let file = env.stored("a.txt", 30 * HOUR, Some(&run));
+    both!(a_file_mentioned_after_it_was_condemned_has_its_mark_cleared_and_is_not_deleted, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
+        env.collect_at(NOW, false);
+        assert!(env.mark_of(&file).is_some());
         let table = env.add_table(false);
-        env.mention(&table, &format!("copied: {}", file.file_id));
-        assert_eq!(env.collect().deleted, 0);
-        assert!(env.exists(&file));
+        env.mention(&table, &file.file_id);
+        let (done, _) = env.collect_at(NOW + 2 * HOUR, false);
+        assert_eq!(done.deleted, 0);
+        assert!(stays(env, &file));
+        assert_eq!(env.mark_of(&file), None);
+        // It is condemned afresh, and an hour of its own has to pass.
         env.exec(&format!("delete from {table}"));
-        assert_eq!(env.collect().deleted, 1);
+        env.collect_at(NOW + 3 * HOUR, false);
+        assert_eq!(env.mark_of(&file), Some(NOW + 3 * HOUR));
+        assert_eq!(env.collect_at(NOW + 3 * HOUR + HOUR / 2, false).0.deleted, 0);
     });
 
-    both!(a_mention_inside_a_json_value_keeps_the_file_in_any_spelling_of_it, |env| {
-        let run = env.run_id();
-        env.set_run(&run, "completed");
-        let plain = env.stored("a.txt", 30 * HOUR, Some(&run));
-        let quoted = env.stored("say \"hi\".txt", 30 * HOUR, Some(&run));
-        let table = env.add_table(true);
-        let value = |file: &StoredFile| Js::Obj(obj! { "run" => Js::Obj(obj! { "file" => Js::Obj(obj! { "source" => Js::Obj(obj! { "objectUri" => Js::str(format!("lf-files:{}", file.file_id)) }) }) }) }).to_json();
-        env.mention(&table, &value(&plain));
-        env.mention(&table, &value(&quoted));
-        assert!(value(&quoted).contains("\\\""), "the quote is written escaped in the json");
-        assert_eq!(env.collect().deleted, 0);
-        assert!(env.exists(&plain) && env.exists(&quoted));
+    both!(a_file_condemned_and_still_unmentioned_an_hour_later_is_deleted_though_its_mark_is_old, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, None);
+        env.set_mark(&file, NOW - 40 * HOUR);
+        assert_eq!(env.collect_at(NOW, false).0.deleted, 1);
+        assert!(goes(env, &file));
     });
+
+    both!(a_file_younger_than_a_day_is_kept_whatever_else_is_true, |env| {
+        let file = env.stored("young.txt", 20 * HOUR, Some(&finished_run(env)));
+        let no_run = env.stored("young2.txt", 2 * HOUR, None);
+        env.collect_at(NOW, false);
+        assert_eq!(env.collect_at(NOW + HOUR, false).0.deleted, 0);
+        assert!(stays(env, &file) && stays(env, &no_run));
+        assert_eq!((env.mark_of(&file), env.mark_of(&no_run)), (None, None));
+    });
+
+    both!(each_status_of_a_run_decides_whether_its_files_are_kept, |env| {
+        let mut kept = Vec::new();
+        let mut collected = Vec::new();
+        for (status, is_over) in [("running", false), ("parked", false), ("completed", true), ("success", true), ("failed", true), ("a status nobody knows", false)] {
+            let run = env.run_id();
+            env.set_run(&run, status);
+            let file = env.stored("a.txt", 50 * HOUR, Some(&run));
+            if is_over { collected.push((status, file)) } else { kept.push((status, file)) }
+        }
+        env.collect_at(NOW, false);
+        env.collect_at(NOW + HOUR + MINUTE, false);
+        for (status, file) in &kept {
+            assert!(stays(env, file) && env.mark_of(file).is_none(), "{status}");
+        }
+        for (status, file) in &collected {
+            assert!(goes(env, file), "{status}");
+        }
+    });
+
+    both!(a_run_id_that_is_not_well_formed_keeps_the_file_and_one_that_is_but_has_no_run_does_not, |env| {
+        let malformed = env.stored("a.txt", 50 * HOUR, Some("run-1"));
+        let empty = env.stored("b.txt", 50 * HOUR, Some(""));
+        let missing = env.stored("c.txt", 50 * HOUR, Some(&env.run_id()));
+        env.collect_at(NOW, false);
+        env.collect_at(NOW + HOUR + MINUTE, false);
+        assert!(stays(env, &malformed) && stays(env, &empty));
+        assert!(goes(env, &missing));
+    });
+
+    // ── What is a mention ──
+
+    both!(a_mention_in_a_plain_column_in_a_table_added_by_the_test_and_in_json_keeps_the_file, |env| {
+        let run = finished_run(env);
+        let plain = env.stored("a.txt", 30 * HOUR, Some(&run));
+        let json = env.stored("say \"hi\".txt", 30 * HOUR, Some(&run));
+        let nothing = env.stored("c.txt", 30 * HOUR, Some(&run));
+        let table = env.add_table(false);
+        env.mention(&table, &format!("copied: {}", plain.file_id));
+        let json_table = env.add_table(true);
+        let value = |file: &StoredFile| Js::Obj(obj! { "run" => Js::Obj(obj! { "file" => Js::Obj(obj! { "source" => Js::Obj(obj! { "objectUri" => Js::str(format!("lf-files:{}", file.file_id)) }) }) }) }).to_json();
+        env.mention(&json_table, &value(&json));
+        assert!(value(&json).contains("\\\""), "the quote is written escaped in the json");
+        assert_eq!(env.collect().deleted, 1);
+        assert!(stays(env, &plain) && stays(env, &json) && goes(env, &nothing));
+    });
+
+    both!(a_mention_in_a_binary_column_keeps_the_file, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
+        let table = env.add_blob_table();
+        env.mention_bytes(&table, &format!("{{\"u\":\"{}\"}}", file.file_id));
+        assert_eq!(env.collect().deleted, 0);
+        assert!(stays(env, &file));
+    });
+
+    both!(a_mention_followed_by_an_extension_keeps_the_file, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
+        let table = env.add_table(false);
+        env.mention(&table, &format!("https://example.com/download/{}.pdf?x=1", folder_of(&file)));
+        assert_eq!(env.collect().deleted, 0);
+        assert!(stays(env, &file));
+    });
+
+    both!(a_mention_of_the_folders_uuid_alone_keeps_a_file_in_the_hosts_own_store, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, None);
+        let table = env.add_table(false);
+        env.mention(&table, &format!("x{}y", folder_of(&file)));
+        assert_eq!(env.collect().deleted, 0);
+        assert!(stays(env, &file));
+    });
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn a_mention_in_a_table_of_another_schema_keeps_the_file_in_postgres() {
+        let env = Env::postgres();
+        let file = env.stored("a.txt", 30 * HOUR, Some(&finished_run(&env)));
+        let schema = format!("lf_collect_{}", uuid::Uuid::new_v4().simple());
+        env.exec(&format!("create schema {schema}; create table {schema}.t (v text)"));
+        env.mention(&format!("{schema}.t"), &file.file_id);
+        assert_eq!(env.collect().deleted, 0);
+        assert!(stays(&env, &file));
+        env.exec(&format!("drop schema {schema} cascade"));
+    }
+
+    // ── A module's ids ──
+
+    fn module_row(env: &Env, id: &str) -> StoredFile {
+        let row = StoredFile { file_id: id.into(), stored_at: NOW - 30 * HOUR, run: None, size: 3, from: None, kind: FileKind::Stored };
+        env.database.table.record(&env.tenant, &row, u64::MAX).unwrap();
+        row
+    }
+
+    fn twice_through(env: &Env, documents: &Documents) -> (Collected, String) {
+        collect_in(env, documents, NOW, false);
+        collect_in(env, documents, NOW + HOUR + MINUTE, false)
+    }
+
+    #[test]
+    fn the_search_terms_of_a_file_by_where_it_is_kept() {
+        let uuid = "6c66206c-6f63-4061-8c00-000000000001";
+        assert_eq!(terms_of(&format!("movement-files/local/{uuid}/a b.pdf")), [uuid]);
+        assert_eq!(terms_of("fake://object-0000000001"), ["fake://object-0000000001", "object-0000000001"]);
+        assert_eq!(terms_of("fake://object-0000000001\"q"), ["fake://object-0000000001\"q", "object-0000000001", "fake://object-0000000001\\\"q"]);
+        assert!(terms_of("fake://1").is_empty() && terms_of("").is_empty() && terms_of("short-id").is_empty());
+        assert!(terms_of("a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s").is_empty(), "long but no run of 16");
+        assert!(terms_of(&format!("movement-files/local/not-a-uuid/a")).is_empty());
+    }
+
+    both!(a_module_chosen_id_is_kept_while_any_spelling_of_it_is_mentioned, |env| {
+        let id = "fake://bucket/object-0000000001";
+        let quoted = "fake://bucket/\"object-0000000002\"";
+        let slashes = "fake://bucket/object-0000000003";
+        let unmentioned = "fake://bucket/object-0000000004";
+        let rows: Vec<StoredFile> = [id, quoted, slashes, unmentioned].into_iter().map(|id| module_row(env, id)).collect();
+        let table = env.add_table(false);
+        env.mention(&table, &format!("{{\"objectUri\":\"{id}\"}}"));
+        env.mention(&table, &format!("{{\"objectUri\":{}}}", Js::str(quoted).to_json()));
+        env.mention(&table, "{\"objectUri\":\"fake:\\/\\/bucket\\/object-0000000003\"}");
+        let (module, log) = fake_module(&["files.put", "files.delete"], "ok");
+        let documents = Documents::with_module(&env.dir, Some(module));
+        let (done, out) = twice_through(env, &documents);
+        assert_eq!(done.deleted, 1, "{out}");
+        assert!(env.has_row(&rows[0]) && env.has_row(&rows[1]) && env.has_row(&rows[2]) && !env.has_row(&rows[3]));
+        assert!(log.lock().unwrap().iter().filter(|l| l.starts_with("files.delete")).eq([&format!("files.delete {unmentioned} {}", env.tenant)]));
+    });
+
+    both!(a_module_chosen_id_with_no_run_of_sixteen_plain_characters_is_never_collected, |env| {
+        let rows: Vec<StoredFile> = ["fake://1", "a/b/c/d/e/f/g/h/i/j/k/l/m/n", "ünïcödé-ünïcödé-ünïcödé"].into_iter().map(|id| module_row(env, id)).collect();
+        let (module, log) = fake_module(&["files.put", "files.delete"], "ok");
+        let documents = Documents::with_module(&env.dir, Some(module));
+        let (_, out) = collect_in(env, &documents, NOW + 500 * HOUR, true);
+        assert_eq!(out.matches("would keep").count(), 3, "{out}");
+        assert!(out.contains("holds no run of 16 characters"), "{out}");
+        collect_in(env, &documents, NOW + 500 * HOUR, false);
+        let (done, out) = collect_in(env, &documents, NOW + 600 * HOUR, false);
+        assert_eq!((done.deleted, done.kept), (0, 3), "{out}");
+        assert!(rows.iter().all(|row| env.has_row(row)) && env.rows().iter().all(|r| r.condemned_at.is_none()));
+        assert!(log.lock().unwrap().iter().all(|l| !l.starts_with("files.delete")));
+    });
+
+    // ── The finder ──
+
+    #[test]
+    fn the_finder_finds_a_term_anywhere_in_a_value_and_stops_when_every_candidate_is_found() {
+        let a = "0123456789abcdef0123".to_string();
+        let b = "fedcba9876543210ffff".to_string();
+        let mut finder = Finder::new(&[vec![a.clone()], vec![b.clone(), "other-term-of-b-xx".into()], vec![]]);
+        for value in ["", "short", "xxxxxxxxxxxxxxxx0123456789abcdef012", &format!("..{a}"), &format!("{a}{a}")] {
+            finder.look(value.as_bytes());
+        }
+        assert!(!finder.is_done());
+        finder.look(format!("[other-term-of-b-xx]").as_bytes());
+        assert!(finder.is_done());
+        assert_eq!(finder.into_mentioned(), [true, true, false]);
+    }
+
+    // ── Rows with no run test, pending rows, copies ──
 
     both!(a_file_with_no_row_is_never_touched, |env| {
         let loose = env.dir.join("files/movement-files").join(&env.tenant).join(uuid::Uuid::new_v4().to_string());
@@ -837,67 +1272,20 @@ mod tests {
         assert!(loose.join("old.txt").exists() && elsewhere.exists());
     });
 
-    both!(each_rule_alone_keeps_a_file_and_a_file_nothing_keeps_goes, |env| {
-        let finished = env.run_id();
-        let open = env.run_id();
-        env.set_run(&finished, "completed");
-        env.set_run(&open, "running");
-        let table = env.add_table(false);
-        let young = env.stored("young.txt", 2 * HOUR, Some(&finished));
-        let young_no_run = env.stored("young2.txt", 2 * HOUR, None);
-        let run_open = env.stored("open.txt", 30 * HOUR, Some(&open));
-        let mentioned = env.stored("mentioned.txt", 30 * HOUR, Some(&finished));
-        env.mention(&table, &mentioned.file_id);
-        let no_run_mentioned = env.stored("m2.txt", 30 * HOUR, None);
-        env.mention(&table, &no_run_mentioned.file_id);
-        let nothing = env.stored("nothing.txt", 30 * HOUR, Some(&finished));
-        let no_run_old = env.stored("norun.txt", 30 * HOUR, None);
-        let done = env.collect();
-        assert_eq!(done.deleted, 2);
-        for kept in [&young, &young_no_run, &run_open, &mentioned, &no_run_mentioned] {
-            assert!(env.exists(kept) && env.has_row(kept), "{}", kept.file_id);
-        }
-        for gone in [&nothing, &no_run_old] {
-            assert!(!env.exists(gone) && !env.has_row(gone), "{}", gone.file_id);
-        }
-    });
-
-    both!(a_vendor_copy_goes_a_day_after_it_was_made_though_mentioned_and_a_pending_row_too, |env| {
+    both!(a_vendor_copy_goes_a_day_after_it_was_made_though_mentioned_and_a_pending_row_too_with_no_mark, |env| {
         let table = env.add_table(false);
         let young_copy = env.copy_for_a_vendor(2 * HOUR);
         let copy = env.copy_for_a_vendor(25 * HOUR);
         env.mention(&table, &copy.file_id);
         let young_pending = env.pending(2 * HOUR);
         let pending = env.pending(25 * HOUR);
-        let done = env.collect();
-        assert_eq!(done.deleted, 2);
+        let done = env.collect_at(NOW, false).0;
+        assert_eq!((done.deleted, done.condemned), (2, 0));
         assert!(env.exists(&young_copy) && env.has_row(&young_copy) && env.has_row(&young_pending));
         assert!(!env.exists(&copy) && !env.has_row(&copy) && !env.has_row(&pending));
     });
 
-    both!(an_id_that_begins_another_id_neither_keeps_nor_collects_the_wrong_file, |env| {
-        let short = StoredFile { file_id: "fake://1".into(), stored_at: NOW - 30 * HOUR, run: None, size: 1, from: None, kind: FileKind::Stored };
-        let long = StoredFile { file_id: "fake://10".into(), ..short.clone() };
-        let table = env.add_table(false);
-        env.mention(&table, "{\"objectUri\":\"fake://10\"}");
-        let snapshot = env.database.snapshot().unwrap();
-        assert!(snapshot.mentioned(&long.file_id).unwrap());
-        assert!(!snapshot.mentioned(&short.file_id).unwrap(), "fake://1 is not mentioned by fake://10");
-        env.mention(&table, "{\"objectUri\":\"fake://1\"}");
-        let snapshot = env.database.snapshot().unwrap();
-        assert!(snapshot.mentioned(&short.file_id).unwrap());
-    });
-
-    both!(a_mention_added_after_the_search_and_before_the_delete_keeps_the_file, |env| {
-        let run = env.run_id();
-        env.set_run(&run, "completed");
-        let file = env.stored("a.txt", 30 * HOUR, Some(&run));
-        let table = env.add_table(false);
-        let mention = |row: &StoredFile| env.mention(&table, &row.file_id);
-        let (done, out) = env.collect_with(NOW, false, Some(&mention));
-        assert_eq!((done.deleted, done.kept_at_the_second_look), (0, 1), "{out}");
-        assert!(env.exists(&file) && env.has_row(&file));
-    });
+    // ── The collector's own rules ──
 
     both!(two_collectors_at_once_are_one_after_the_other, |env| {
         let first = env.database.hold().unwrap();
@@ -907,42 +1295,58 @@ mod tests {
         assert!(env.database.hold().is_ok());
     });
 
-    both!(a_store_failure_keeps_the_row_and_the_next_file_goes_on, |env| {
+    both!(a_dry_run_takes_no_lock_and_writes_nothing_while_a_collection_holds_the_lock, |env| {
+        let ready = env.stored("a.txt", 30 * HOUR, Some(&finished_run(env)));
+        let marked = env.stored("b.txt", 30 * HOUR, None);
+        let released = env.stored("c.txt", 30 * HOUR, None);
+        env.set_mark(&marked, NOW - 2 * HOUR);
+        env.set_mark(&released, NOW - 2 * HOUR);
+        let table = env.add_table(false);
+        env.mention(&table, &released.file_id);
+        let before = env.rows();
+        let _collecting = env.database.hold().unwrap();
+        let (done, out) = env.collect_at(NOW, true);
+        assert_eq!((done.deleted, done.condemned), (1, 1), "{out}");
+        assert!(out.contains(&format!("would delete {}", marked.file_id)) && out.contains(&format!("would be condemned {}", ready.file_id)), "{out}");
+        assert_eq!(env.rows(), before, "no mark set or cleared, no row removed");
+        assert!(env.exists(&ready) && env.exists(&marked) && env.exists(&released));
+    });
+
+    both!(a_dry_run_lists_a_condemned_file_with_the_time_it_can_be_deleted_after, |env| {
+        let file = env.stored("a.txt", 30 * HOUR, None);
+        env.set_mark(&file, NOW - 20 * MINUTE);
+        let (done, out) = env.collect_at(NOW, true);
+        assert_eq!((done.deleted, done.condemned), (0, 1), "{out}");
+        assert!(out.contains(&format!("condemned {}", file.file_id)) && out.contains(&format!("deletable after {}", NOW + 40 * MINUTE)) && out.contains("in 40 minute(s)"), "{out}");
+    });
+
+    both!(a_store_failure_keeps_the_row_and_its_mark_and_the_next_file_goes_on, |env| {
         let blocked = env.stored("a.txt", 30 * HOUR, None);
         // A directory where the file should be: removing it fails.
         let path = env.dir.join("files").join(&blocked.file_id);
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir_all(path.join("inside")).unwrap();
         let other = env.stored("b.txt", 29 * HOUR, None);
-        let (done, out) = env.collect_at(NOW, false);
+        env.collect_at(NOW, false);
+        let (done, out) = env.collect_at(NOW + HOUR + MINUTE, false);
         assert_eq!((done.failed, done.deleted), (1, 1), "{out}");
-        assert!(env.has_row(&blocked), "the row stays while the file could not be deleted");
+        assert!(env.has_row(&blocked) && env.mark_of(&blocked) == Some(NOW), "the row and its mark stay while the file could not be deleted");
         assert!(!env.has_row(&other));
         assert!(out.contains("its row is kept") && out.contains("1 failed"), "{out}");
     });
 
-    both!(a_dry_run_lists_what_it_would_delete_and_deletes_nothing, |env| {
-        let run = env.run_id();
-        env.set_run(&run, "completed");
-        let file = env.stored("a.txt", 30 * HOUR, Some(&run));
-        let (done, out) = env.collect_at(NOW, true);
-        assert_eq!(done.deleted, 1);
-        assert!(out.contains("would delete") && out.contains(&file.file_id) && out.contains("its run finished"), "{out}");
-        assert!(env.exists(&file) && env.has_row(&file));
-    });
-
     both!(the_tenants_total_frees_when_a_collection_deletes_and_it_can_store_again, |env| {
-        let spec_documents = Documents::new(&env.dir).with_tenant_limit(10).with_rows(Rows::Table(StoredFiles::open(&match &env.sql {
+        let documents = Documents::new(&env.dir).with_tenant_limit(10).with_rows(Rows::Table(StoredFiles::open(&match &env.sql {
             Sql::Sqlite(path) => StoreSpec::Sqlite(path.clone()),
             #[cfg(feature = "postgres")]
             Sql::Postgres(url) => StoreSpec::Postgres { url: url.clone(), tenant: env.tenant.clone() },
         }).unwrap()));
-        spec_documents.put(&env.tenant, b"123456", "a.txt", "text/plain").unwrap();
-        assert!(spec_documents.put(&env.tenant, b"123456", "b.txt", "text/plain").is_err(), "the tenant is at its total");
-        let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents: &spec_documents, tenant: &env.tenant, now_ms: crate::limiter::now_ms() + 30 * HOUR, dry_run: false, speak_only_of_work: false, between: None };
-        assert_eq!(collect(&collecting, &mut out).unwrap().deleted, 1);
-        spec_documents.put(&env.tenant, b"123456", "b.txt", "text/plain").unwrap();
+        documents.put(&env.tenant, b"123456", "a.txt", "text/plain").unwrap();
+        assert!(documents.put(&env.tenant, b"123456", "b.txt", "text/plain").is_err(), "the tenant is at its total");
+        let now = crate::limiter::now_ms() + 30 * HOUR;
+        collect_in(env, &documents, now, false);
+        assert_eq!(collect_in(env, &documents, now + HOUR + MINUTE, false).0.deleted, 1);
+        documents.put(&env.tenant, b"123456", "b.txt", "text/plain").unwrap();
     });
 
     both!(only_plain_files_a_day_old_in_the_writing_folder_are_partial_writes, |env| {
@@ -955,7 +1359,8 @@ mod tests {
         #[cfg(unix)]
         let link = {
             let link = writing.join(uuid::Uuid::new_v4().to_string());
-            std::os::unix::fs::symlink(env.dir.join("state.db"), &link).unwrap();
+            std::fs::write(env.dir.join("link-target"), b"x").unwrap();
+            std::os::unix::fs::symlink(env.dir.join("link-target"), &link).unwrap();
             link
         };
         // What an earlier build of this branch wrote beside the stored files is not looked at.
@@ -972,12 +1377,11 @@ mod tests {
         assert_eq!(done.partial_writes, 1, "{out}");
         assert!(!partial.exists() && inside_the_folder.exists() && old_style.exists());
         #[cfg(unix)]
-        assert!(std::fs::symlink_metadata(&link).is_ok() && env.dir.join("state.db").exists());
+        assert!(std::fs::symlink_metadata(&link).is_ok() && env.dir.join("link-target").exists());
     });
 
-    both!(a_stored_file_a_user_named_like_a_partial_write_is_never_swept_as_one, |env| {
-        let run = env.run_id();
-        env.set_run(&run, "completed");
+    both!(a_stored_file_a_user_named_like_a_partial_write_follows_the_ordinary_rules_and_is_never_swept_as_one, |env| {
+        let run = finished_run(env);
         let name = format!(".partial-{}", uuid::Uuid::new_v4());
         let mentioned = env.stored(&name, 25 * HOUR, Some(&run));
         let unmentioned = env.stored(&name, 25 * HOUR, Some(&run));
@@ -985,56 +1389,14 @@ mod tests {
         env.mention(&table, &mentioned.file_id);
         let (done, out) = env.collect_at(NOW, false);
         assert_eq!(done.partial_writes, 0, "{out}");
-        assert!(env.exists(&mentioned) && env.has_row(&mentioned));
-        // The unmentioned one follows the ordinary rule, and that rule alone removes it.
-        assert!(!env.exists(&unmentioned) && !env.has_row(&unmentioned), "{out}");
+        assert!(stays(env, &mentioned) && stays(env, &unmentioned), "{out}");
+        let (done, out) = env.collect_at(NOW + 25 * HOUR, false);
+        assert_eq!(done.partial_writes, 0, "{out}");
+        assert!(stays(env, &mentioned), "mentioned, so the ordinary rules keep it");
+        assert!(goes(env, &unmentioned), "unmentioned, so the ordinary rules, and only they, remove it: {out}");
     });
 
-    #[test]
-    fn the_rule_for_each_kind_of_row() {
-        let env = Env::sqlite();
-        let finished = env.run_id();
-        let open = env.run_id();
-        let gone = env.run_id();
-        env.set_run(&finished, "completed");
-        env.set_run(&open, "running");
-        let table = env.add_table(false);
-        let snapshot_of = |env: &Env| env.database.snapshot().unwrap();
-        let row = |kind, run: Option<&str>, age: i64, id: &str| StoredFile { file_id: id.into(), stored_at: NOW - age, run: run.map(str::to_string), size: 1, from: None, kind };
-        let stored = |run: Option<&str>, age, id: &str| row(FileKind::Stored, run, age, id);
-        env.mention(&table, "mentioned-id");
-        let cases = [
-            ("young", stored(Some(&finished), 1 * HOUR, "x1"), Verdict::Keep(Why::Young)),
-            ("open run", stored(Some(&open), 30 * HOUR, "x2"), Verdict::Keep(Why::RunOpen)),
-            ("mentioned", stored(Some(&finished), 30 * HOUR, "mentioned-id"), Verdict::Keep(Why::Mentioned)),
-            ("finished unmentioned", stored(Some(&finished), 30 * HOUR, "x3"), Verdict::Collect(Why::RunFinishedUnmentioned)),
-            ("run record gone", stored(Some(&gone), 30 * HOUR, "x4"), Verdict::Collect(Why::RunRecordGoneUnmentioned)),
-            ("no run, old, unmentioned", stored(None, 30 * HOUR, "x5"), Verdict::Collect(Why::NoRunUnmentioned)),
-            ("no run, old, mentioned", stored(None, 30 * HOUR, "mentioned-id"), Verdict::Keep(Why::Mentioned)),
-            ("no run, young", stored(None, 1 * HOUR, "x6"), Verdict::Keep(Why::Young)),
-            ("vendor copy, old, mentioned", row(FileKind::VendorCopy, None, 30 * HOUR, "mentioned-id"), Verdict::Collect(Why::VendorCopyExpired)),
-            ("vendor copy, young", row(FileKind::VendorCopy, None, 1 * HOUR, "x7"), Verdict::Keep(Why::Young)),
-            ("pending, old", stored(Some(&open), 30 * HOUR, "lf-pending:x"), Verdict::Collect(Why::PendingExpired)),
-            ("pending, young", stored(None, 1 * HOUR, "lf-pending:y"), Verdict::Keep(Why::Young)),
-        ];
-        for (name, row, expected) in cases {
-            assert_eq!(decide(&*snapshot_of(&env), "local", &row, NOW).unwrap(), expected, "{name}");
-        }
-    }
-
-    #[test]
-    fn a_match_inside_a_longer_id_is_not_a_mention() {
-        let id = |text: &str| Spelling { text: text.into(), whole: Whole::Id };
-        assert!(holds("{\"objectUri\":\"s3://b/k\"}", &id("s3://b/k")));
-        assert!(holds("lf-files:movement-files/local/u/a.txt", &id("movement-files/local/u/a.txt")));
-        assert!(!holds("s3://b/k2", &id("s3://b/k")));
-        assert!(!holds("s3://b/k.pdf", &id("s3://b/k")));
-        assert!(holds("see s3://b/k. Next", &id("s3://b/k")), "a full stop ends a sentence, and keeping is the cautious answer");
-        assert!(!holds("xs3://b/k", &id("s3://b/k")));
-        let uuid = Spelling { text: "6c66206c-6f63-4061-8c00-000000000001".into(), whole: Whole::Uuid };
-        assert!(holds("a/6c66206c-6f63-4061-8c00-000000000001/b", &uuid));
-        assert!(!holds("6c66206c-6f63-4061-8c00-0000000000011", &uuid));
-    }
+    // ── A files module ──
 
     /// A files module reached at its url that answers its manifest with the methods it is given, records every
     /// call it gets, and answers `files.delete` as told.
@@ -1081,22 +1443,12 @@ mod tests {
     }
 
     fn held_in_a_module(env: &Env, module: crate::slot_client::SlotClient, uris: &[&str]) -> (Documents, Vec<StoredFile>) {
-        let rows = uris
-            .iter()
-            .map(|uri| {
-                let row = StoredFile { file_id: (*uri).into(), stored_at: NOW - 30 * HOUR, run: None, size: 3, from: None, kind: FileKind::Stored };
-                env.database.table.record(&env.tenant, &row, u64::MAX).unwrap();
-                row
-            })
-            .collect();
+        let rows = uris.iter().map(|uri| module_row(env, uri)).collect();
         (Documents::with_module(&env.dir, Some(module)), rows)
     }
 
-    fn collect_through(env: &Env, documents: &Documents, dry_run: bool) -> (Collected, String) {
-        let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents, tenant: &env.tenant, now_ms: NOW, dry_run, speak_only_of_work: false, between: None };
-        let done = collect(&collecting, &mut out).unwrap();
-        (done, String::from_utf8(out).unwrap())
+    fn deletes(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        log.lock().unwrap().iter().filter(|l| l.starts_with("files.delete")).cloned().collect()
     }
 
     #[test]
@@ -1104,35 +1456,35 @@ mod tests {
         for answer in ["ok", "not_found"] {
             let env = Env::sqlite();
             let (module, log) = fake_module(&["files.put", "files.owns", "files.open", "files.delete"], answer);
-            let (documents, rows) = held_in_a_module(&env, module, &["fake://1", "fake://10"]);
-            let (done, out) = collect_through(&env, &documents, false);
+            let (documents, rows) = held_in_a_module(&env, module, &["fake://object-0000000001", "fake://object-00000000010"]);
+            let (done, out) = twice_through(&env, &documents);
             assert_eq!(done.deleted, 2, "{answer}: {out}");
-            assert_eq!(*log.lock().unwrap(), ["manifest", "files.delete fake://1 local", "files.delete fake://10 local"]);
+            assert_eq!(deletes(&log), ["files.delete fake://object-0000000001 local", "files.delete fake://object-00000000010 local"]);
             assert!(rows.iter().all(|row| !env.has_row(row)));
         }
     }
 
     #[test]
-    fn any_other_failure_of_the_modules_delete_keeps_the_row() {
+    fn any_other_failure_of_the_modules_delete_keeps_the_row_and_its_mark() {
         let env = Env::sqlite();
         let (module, _) = fake_module(&["files.put", "files.delete"], "refused");
-        let (documents, rows) = held_in_a_module(&env, module, &["fake://1"]);
-        let (done, out) = collect_through(&env, &documents, false);
+        let (documents, rows) = held_in_a_module(&env, module, &["fake://object-0000000001"]);
+        let (done, out) = twice_through(&env, &documents);
         assert_eq!((done.deleted, done.failed), (0, 1), "{out}");
-        assert!(env.has_row(&rows[0]));
+        assert!(env.has_row(&rows[0]) && env.mark_of(&rows[0]) == Some(NOW));
     }
 
     #[test]
     fn a_files_module_without_delete_has_nothing_deleted_no_row_deleted_and_the_run_says_so_once() {
         let env = Env::sqlite();
         let (module, log) = fake_module(&["files.put", "files.owns", "files.open"], "ok");
-        let (documents, rows) = held_in_a_module(&env, module, &["fake://1", "fake://2"]);
+        let (documents, rows) = held_in_a_module(&env, module, &["fake://object-0000000001", "fake://object-0000000002"]);
         let pending = env.pending(30 * HOUR);
-        let (done, out) = collect_through(&env, &documents, false);
+        let (done, out) = collect_in(&env, &documents, NOW, false);
         assert_eq!((done.deleted, done.held_without_delete), (1, 2), "{out}");
         assert_eq!(out.matches("so nothing is deleted from it").count(), 1, "{out}");
-        assert_eq!(*log.lock().unwrap(), ["manifest"]);
-        assert!(rows.iter().all(|row| env.has_row(row)));
+        assert!(deletes(&log).is_empty());
+        assert!(rows.iter().all(|row| env.has_row(row) && env.mark_of(row).is_none()));
         assert!(!env.has_row(&pending), "a pending row names no object, so only its row goes");
     }
 
@@ -1140,8 +1492,9 @@ mod tests {
     fn a_dry_run_asks_the_files_module_nothing() {
         let env = Env::sqlite();
         let (module, log) = fake_module(&["files.put", "files.delete"], "ok");
-        let (documents, rows) = held_in_a_module(&env, module, &["fake://1"]);
-        let (done, out) = collect_through(&env, &documents, true);
+        let (documents, rows) = held_in_a_module(&env, module, &["fake://object-0000000001"]);
+        env.set_mark(&rows[0], NOW - 2 * HOUR);
+        let (done, out) = collect_in(&env, &documents, NOW, true);
         assert_eq!(done.deleted, 1, "{out}");
         assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
         assert!(env.has_row(&rows[0]));
@@ -1156,17 +1509,55 @@ mod tests {
             let row = StoredFile { file_id: id.into(), stored_at: NOW - 30 * HOUR, run: None, size: 1, from: None, kind: FileKind::Stored };
             env.database.table.record("local", &row, u64::MAX).unwrap();
         }
-        let (done, out) = env.collect_at(NOW, false);
-        assert_eq!((done.deleted, done.failed), (0, 4), "{out}");
-        assert!(outside.exists());
+        env.collect_at(NOW, false);
+        let (done, out) = env.collect_at(NOW + HOUR + MINUTE, false);
+        assert!(outside.exists(), "{out}");
+        assert_eq!((done.deleted, done.failed), (0, 1), "only the one shaped like a stored file is tried, and refused: {out}");
     }
 
     #[test]
     fn the_operator_lines_escape_what_a_module_chose() {
         let env = Env::sqlite();
         let (module, _) = fake_module(&["files.put", "files.delete"], "ok");
-        let (documents, _) = held_in_a_module(&env, module, &["fake://a\nb"]);
-        let (_, out) = collect_through(&env, &documents, false);
-        assert!(out.contains("fake://a\\nb") && !out.contains("a\nb"), "{out}");
+        let (documents, _) = held_in_a_module(&env, module, &["fake://object-0000000001\nb"]);
+        let (_, out) = twice_through(&env, &documents);
+        assert!(out.contains("fake://object-0000000001\\nb") && !out.contains("0001\nb"), "{out}");
+    }
+
+    // ── The collection beside the sweep ──
+
+    #[test]
+    fn two_processes_asking_within_the_hour_start_one_collection() {
+        let env = Env::sqlite();
+        let other = Database::open(&StoreSpec::Sqlite(match &env.sql { Sql::Sqlite(path) => path.clone(), #[cfg(feature = "postgres")] _ => unreachable!() })).unwrap();
+        assert!(env.database.start_collection("local", NOW, BESIDE_THE_SWEEP_EVERY).unwrap());
+        assert!(!other.start_collection("local", NOW + 5 * MINUTE, BESIDE_THE_SWEEP_EVERY).unwrap());
+        assert!(!env.database.start_collection("local", NOW + HOUR - MINUTE, BESIDE_THE_SWEEP_EVERY).unwrap());
+        assert!(other.start_collection("local", NOW + HOUR, BESIDE_THE_SWEEP_EVERY).unwrap());
+    }
+
+    #[test]
+    fn a_collection_that_panics_is_said_once_and_ends_only_its_thread() {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let seen = said.clone();
+        contained(|| panic!("the scan broke"), move |why| seen.lock().unwrap().push(why)).join().expect("the thread ends without a panic");
+        assert_eq!(*said.lock().unwrap(), ["the scan broke"]);
+        let seen = said.clone();
+        contained(|| Err("could not read".into()), move |why| seen.lock().unwrap().push(why)).join().unwrap();
+        assert_eq!(said.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_collection_beside_the_sweep_records_its_start_and_a_second_asked_within_the_hour_does_nothing() {
+        let env = Env::sqlite();
+        let file = env.stored("a.txt", 30 * HOUR, None);
+        let spec = match &env.sql { Sql::Sqlite(path) => StoreSpec::Sqlite(path.clone()), #[cfg(feature = "postgres")] _ => unreachable!() };
+        let documents = Arc::new(Documents::new(&env.dir).with_rows(Rows::Table(StoredFiles::open(&spec).unwrap())));
+        beside_the_sweep(spec.clone(), documents.clone(), env.tenant.clone(), NOW).join().unwrap();
+        assert_eq!(env.mark_of(&file), Some(NOW), "the first one ran and condemned");
+        env.set_mark(&file, NOW - 2 * HOUR);
+        env.exec(&format!("update stored_file set condemned_at = {} where file_id = '{}'", NOW - 2 * HOUR, file.file_id));
+        beside_the_sweep(spec, documents, env.tenant.clone(), NOW + 10 * MINUTE).join().unwrap();
+        assert!(stays(&env, &file), "within the hour the record said no, so nothing ran");
     }
 }
