@@ -120,7 +120,13 @@ pub fn owner_of(source: Option<&Js>) -> Option<Owner> {
 pub fn wire_source(source: Option<&Js>) -> Option<Js> {
     Some(match owner_of(source)? {
         Owner::Document { object_uri } => Js::Obj(obj! { "ownerAdapterType" => Js::str(DOCUMENT_STORE_OWNER), "handle" => Js::Str(object_uri) }),
-        Owner::Adapter { adapter_type, handle, .. } => Js::Obj(obj! { "ownerAdapterType" => Js::Str(adapter_type), "handle" => Js::Str(handle) }),
+        Owner::Adapter { adapter_type, credential_id, handle } => {
+            let mut on_wire = obj! { "ownerAdapterType" => Js::Str(adapter_type), "handle" => Js::Str(handle) };
+            if let Some(credential_id) = credential_id {
+                on_wire.insert("credentialId".into(), Js::Str(credential_id));
+            }
+            Js::Obj(on_wire)
+        }
     })
 }
 

@@ -78,21 +78,40 @@ pub struct FilesFor<'a> {
 /// the session the call's run belongs to, carried by the call's origin; a call made while an
 /// arrival is judged, by a command, or by a method the table does not name is lent nothing.
 pub fn lending(files_for: FilesFor<'_>) -> FilesLending {
+    lending_recorded(files_for).0
+}
+
+/// What one call stored, by the handle's own puts and no other: asked after the call, to learn
+/// whether a file value the module answered is a file that call stored.
+#[derive(Clone, Default)]
+pub struct CallStored(Arc<Mutex<HashMap<String, (String, Value)>>>);
+
+impl CallStored {
+    /// Whether `file`, compared whole, is a value the call's store answered for a put.
+    pub fn holds(&self, file: &Value) -> bool {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).values().any(|(_, stored)| stored == file)
+    }
+}
+
+/// `lending`, with the record of what the call stores.
+pub fn lending_recorded(files_for: FilesFor<'_>) -> (FilesLending, CallStored) {
     let FilesFor { method, origin, tenant, params } = files_for;
+    let record = CallStored::default();
     if files_use(Method::of(method)) == FilesUse::Nothing {
-        return FilesLending::not_lent(method);
+        return (FilesLending::not_lent(method), record);
     }
     let in_run = match origin {
         CallOrigin::Run(in_run) => in_run,
-        CallOrigin::Arrival => return FilesLending::Refused("files are not lent while an arrival is judged".to_owned()),
-        CallOrigin::Command => return FilesLending::not_lent(method),
+        CallOrigin::Arrival => return (FilesLending::Refused("files are not lent while an arrival is judged".to_owned()), record),
+        CallOrigin::Command => return (FilesLending::not_lent(method), record),
     };
-    FilesLending::Lent(LentFiles {
-        store: Arc::new(RunFiles { documents: in_run.documents.clone(), run: in_run.id.to_owned(), stored: Arc::default() }),
+    let lent = FilesLending::Lent(LentFiles {
+        store: Arc::new(RunFiles { documents: in_run.documents.clone(), run: in_run.id.to_owned(), stored: record.0.clone() }),
         tenant: tenant.to_owned(),
         readable: file_values(params),
         in_flight: InFlight::host_wide(),
-    })
+    });
+    (lent, record)
 }
 
 /// The file values in a call's params, each as the module receives it: the walk is over the same
@@ -125,7 +144,7 @@ struct RunFiles {
     run: String,
     /// The stored file each part of this call's puts became, once the store finished it: what
     /// `remove` takes back when the handle reports a finished put to the module as failed.
-    stored: Arc<Mutex<HashMap<String, String>>>,
+    stored: Arc<Mutex<HashMap<String, (String, Value)>>>,
 }
 
 /// A module's bytes, as the store's writer takes them.
@@ -187,10 +206,12 @@ impl FileStore for RunFiles {
             let Putting { name: file, content_type, size, body } = putting;
             let put = PutStream { tenant: &tenant, name: &file, content_type: &content_type, size, run: Some(&run), chunks: Body(body) };
             let descriptor = documents.put_stream(put).await.map_err(|error| said(error, Doing::Storing))?;
-            if let Some(uri) = descriptor.get("source").and_then(|source| source.get("objectUri")).and_then(crate::json::Js::as_str) {
-                kept.lock().unwrap_or_else(|p| p.into_inner()).insert(name, uri.to_owned());
+            let uri = descriptor.get("source").and_then(|source| source.get("objectUri")).and_then(crate::json::Js::as_str).map(str::to_owned);
+            let value = crate::json::Js::Obj(descriptor).to_json();
+            if let (Some(uri), Ok(parsed)) = (uri, serde_json::from_str::<Value>(&value)) {
+                kept.lock().unwrap_or_else(|p| p.into_inner()).insert(name, (uri, parsed));
             }
-            Ok(crate::json::Js::Obj(descriptor).to_json())
+            Ok(value)
         });
         Ok(Storing { part, stored })
     }
@@ -216,7 +237,7 @@ impl FileStore for RunFiles {
     /// back whole: the file, its type file and its row.
     fn remove(&self, tenant: &str, part: &str) -> Result<(), String> {
         let finished = self.stored.lock().unwrap_or_else(|p| p.into_inner()).remove(part);
-        match finished {
+        match finished.map(|(object_uri, _)| object_uri) {
             Some(object_uri) => self.documents.remove(tenant, &object_uri).map_err(|error| said(error, Doing::TakingBack)),
             None => Ok(()),
         }
@@ -407,6 +428,27 @@ mod tests {
         }
         let limit = crate::documents::StoreError::TooLarge("the file \"a\" is over the limit".to_owned());
         assert_eq!(said(limit, Doing::Storing), "the file \"a\" is over the limit");
+    }
+
+    #[test]
+    fn a_call_holds_a_file_only_when_its_own_put_made_that_whole_value() {
+        let documents = Arc::new(Documents::new(&folder("holds")));
+        let params = json!({});
+        let (lending, record) = super::lending_recorded(FilesFor { method: "resolveFileRef", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        let FilesLending::Lent(lent) = lending else { panic!("not lent") };
+        let body: module_component::FileBytes = Box::pin(module_component::futures::stream::iter(vec![Ok(b"abc".to_vec())]));
+        let storing = lent.store.put("local", module_component::Putting { name: "k.txt".to_owned(), content_type: "text/plain".to_owned(), size: Some(3), body }).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(storing.stored).unwrap()).unwrap();
+        assert!(record.holds(&value));
+        let mut other_size = value.clone();
+        other_size["size"] = json!(4);
+        let mut other_file = value.clone();
+        other_file["source"]["objectUri"] = json!("lf-files:movement-files/local/0b7f0000-0000-4000-8000-000000000009/k.txt");
+        assert!(!record.holds(&other_size) && !record.holds(&other_file) && !record.holds(&json!({ "id": value["source"]["objectUri"] })));
+        let (_, another_call) = super::lending_recorded(FilesFor { method: "resolveFileRef", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        assert!(!another_call.holds(&value), "another call's record holds nothing of this call's");
+        lent.store.remove("local", &storing.part).unwrap();
+        assert!(!record.holds(&value), "a put taken back is no stored file");
     }
 
     #[test]

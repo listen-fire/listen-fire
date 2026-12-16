@@ -4,7 +4,7 @@
 
 import { put, read } from 'lf:module/call-files@0.1.0';
 
-import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
+import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, makeStablePosition, type GetRelatedInput, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
 
 import type { CallCtx } from '../../../component/state';
 import { defineModule } from '../../../define';
@@ -14,6 +14,41 @@ const NOTE = 'Note';
 
 let cx: CallCtx | undefined;
 let lastFile: string | undefined;
+// The file value of the last `put`, kept so a later call can answer a file another call stored.
+let lastPut: unknown;
+let note: (line: string) => void = () => undefined;
+
+const OWNER = 'filekeeper';
+
+/** A file an adapter owns: the program holds the reference, and the bytes come from `resolveFileRef`. */
+function ownedFile(handle: string): Record<string, unknown> {
+  return { __brand: 'FileRef', name: `${handle}.txt`, contentType: 'text/plain', source: { ownerAdapterType: OWNER, handle } };
+}
+
+/**
+ * `resolveFileRef`, answered by hand as `{ stored }` (the kit does not turn a stream into one yet). The
+ * handle names what to answer: `foreign` a file another call stored, `made-up` a file value nothing stored,
+ * `huge` a put past the file limit, any other handle its own bytes stored by this call.
+ */
+export async function resolveFileRef(ref: { source?: { handle?: unknown } }): Promise<{ stored: unknown } | { error: string }> {
+  const owned = String(ref.source?.handle);
+  note(`filekeeper resolveFileRef=${owned}`);
+  try {
+    if (owned === 'foreign') return { stored: lastPut };
+    if (owned === 'made-up') {
+      const uri = 'lf-files:movement-files/local/0b7f0000-0000-4000-8000-0000000000aa/made-up.txt';
+      return { stored: { __brand: 'FileRef', name: 'made-up.txt', contentType: 'text/plain', size: 3, source: { store: 'document', objectUri: uri } } };
+    }
+    if (owned === 'huge') {
+      await put(handle(), 'huge.bin', 'application/octet-stream', 104_857_601n, bytesOf('x'));
+    }
+    const text = `vendor bytes of ${owned}`;
+    const stored: unknown = JSON.parse(await put(handle(), `${owned}.txt`, 'text/plain', BigInt(new TextEncoder().encode(text).length), bytesOf(text)));
+    return { stored };
+  } catch (error) {
+    return { error: said(error) };
+  }
+}
 
 export function lend(handle: CallCtx): void {
   cx = handle;
@@ -59,17 +94,19 @@ async function readAll(file: string): Promise<string> {
 export const filekeeperModule = defineModule({
   kind: 'adapter',
   name: '@lf/filekeeper',
-  manifest: { adapterType: 'filekeeper', displayName: 'Filekeeper', supportedTriggers: [], methods: ['listEntryPoints', 'describe', 'createRecord', 'checkInbound'] },
+  manifest: { adapterType: 'filekeeper', displayName: 'Filekeeper', supportedTriggers: [], methods: ['listEntryPoints', 'describe', 'getRelated', 'getFieldValue', 'createRecord', 'checkInbound', 'resolveFileRef'] },
   credentials: [{ name: 'token', kind: 'static', fields: [{ name: 'token' }] }],
   protocolMinor: 6,
   inbound: { providerKey: 'filekeeper', scheme: 'module', secretIssuedBy: 'provider' },
-  create: (ctx) => ({
+  create: (ctx) => {
+    note = (line) => ctx.log.info(line);
+    return {
     adapterType: 'filekeeper',
     supportedTriggers: [],
     runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
     async listEntryPoints() {
       ctx.log.info(`filekeeper listEntryPoints put=${await stored('catalog.txt', 'x')}`);
-      return [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: false, writable: true, listenable: false, identity: 'Text' }];
+      return [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: true, writable: true, listenable: false, identity: 'Text' }];
     },
     async describe(typeId: string): Promise<SchemaTypeDescriptor | null> {
       if (typeId === META_RECORD_TYPE) {
@@ -89,9 +126,14 @@ export const filekeeperModule = defineModule({
       };
     },
     resolveEntity: async () => ({ candidates: [] }),
-    getFieldValue: async () => null,
-    async getRelated() {
-      return [];
+    // The record's data is keyed by field id, and its file is one the module owns.
+    getFieldValue: async ({ position, fieldId }) => (position.identity.kind === 'stable' ? ((position.identity.data as Record<string, unknown> | undefined)?.[fieldId] ?? null) : null),
+    // The notes a walk reads: one Text each, and an attachment the module owns. The same file is
+    // held by three of them, so a walk over those reads one adapter file three times.
+    async getRelated(input: GetRelatedInput) {
+      if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return [];
+      const held = ['h-1', 'h-1', 'h-1', 'foreign', 'made-up', 'huge'];
+      return held.map((handle, at) => ({ position: makeStablePosition({ adapterType: 'filekeeper', recordType: NOTE, recordId: `r${at}`, data: { Text: handle, Attachment: ownedFile(handle) } }) }));
     },
     async createRecord(input: WriteInput) {
       const text = String(input.fields.Text);
@@ -110,9 +152,13 @@ export const filekeeperModule = defineModule({
         case 'guess':
           ctx.log.info(`filekeeper guess=${await readAll(argument)}`);
           break;
+        case 'show':
+          ctx.log.info(`filekeeper show=${argument}`);
+          break;
         case 'put': {
           const answer = await stored('made.txt', argument);
           ctx.log.info(`filekeeper put=${answer}`);
+          if (answer.startsWith('ok:')) lastPut = JSON.parse(answer.slice('ok:'.length));
           // The file the put gave is answered as the record's extra, so a later step can hand it on.
           return { adapterType: 'filekeeper', externalId: text, recordType: NOTE, data: answer.startsWith('ok:') ? { text, Extra: JSON.parse(answer.slice('ok:'.length)) } : { text } };
         }
@@ -130,5 +176,10 @@ export const filekeeperModule = defineModule({
       ctx.log.info(`filekeeper checkInbound put=${await stored('arrival.txt', 'x')}`);
       return { outcome: 'accepted' as const, events: [] };
     },
-  }),
+    // Never reached: the component answers resolveFileRef by hand (component.ts).
+    resolveFileRef: async () => {
+      throw new Error('filekeeper answers resolveFileRef by hand');
+    },
+    };
+  },
 });

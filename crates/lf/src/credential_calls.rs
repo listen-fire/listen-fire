@@ -344,6 +344,8 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         },
     };
     let settings = settings_sent(target.settings, install.map(current_fields).as_ref(), sending.settings.as_ref());
+    #[cfg(feature = "wasm")]
+    let (files, stored_here) = crate::files_lending::lending_recorded(crate::files_lending::FilesFor { method: sending.method, origin: sending.origin, tenant: sending.tenant, params: &sending.params });
     let carried = Carried {
         credential: presented.sent,
         settings: settings.filter(|s| s.as_object().is_some_and(|o| !o.is_empty())),
@@ -357,7 +359,7 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
             origin: sending.origin,
         })),
         #[cfg(feature = "wasm")]
-        files: Some(crate::files_lending::lending(crate::files_lending::FilesFor { method: sending.method, origin: sending.origin, tenant: sending.tenant, params: &sending.params })),
+        files: Some(files),
     };
     // The platform in front of a served module checks its outgoing auth; a
     // component has nothing in front of it.
@@ -385,11 +387,36 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         Reached::Component(component) => crate::protocol::call_component_carrying(component, Module { name, package: target.external.manifest.module_name().unwrap_or(name) }, call, carried).await,
     };
     drop(counted);
+    #[cfg(feature = "wasm")]
+    let answered = refuse_unstored(answered, sending.method, name, &|file| stored_here.holds(file));
+    #[cfg(not(feature = "wasm"))]
+    let answered = refuse_unstored(answered, sending.method, name, &|_| false);
     if let Some(after) = answered.retry_after_ms
         && let Err(message) = limiter.throttle_awaited(&request.key, crate::limiter::wait_ends(crate::limiter::now_ms(), after)).await
     {
         eprintln!("listen-fire: the limiter did not take \"{name}\"'s throttle: {message}");
     }
+    answered
+}
+
+/// A `resolveFileRef` answer `{ stored }` names a file in the host's store, so it stands only for a
+/// file the same call stored: the value is compared whole against what the call's own puts made.
+/// A module served as its own process is lent no store, so it stores nothing and any such answer is refused.
+fn refuse_unstored(mut answered: Answered, method: &str, module: &str, held: &dyn Fn(&serde_json::Value) -> bool) -> Answered {
+    if method != "resolveFileRef" {
+        return answered;
+    }
+    let Ok(result) = &answered.answer else { return answered };
+    let Some(file) = result.get("stored") else { return answered };
+    if held(&crate::wire::json_of_js(file)) {
+        return answered;
+    }
+    answered.answer = Err(RpcError::Protocol {
+        code: module_wire::envelope::ADAPTER_ERROR_CODE.to_owned(),
+        message: format!("\"{module}\" answered resolveFileRef with a file this call did not store"),
+        method: method.to_owned(),
+        refusal: None,
+    });
     answered
 }
 
@@ -535,9 +562,28 @@ async fn store_update(target: &Target<'_>, family: &SecretsFamily, reference: &s
 
 #[cfg(test)]
 mod tests {
-    use super::{SendError, is_credential_channel, settings_sent};
+    use super::{Answered, RpcError, SendError, is_credential_channel, settings_sent};
     use crate::remote::CallFailure;
     use crate::secrets_family::SecretError;
+
+    fn answered(result: crate::json::Js) -> Answered {
+        Answered { answer: Ok(result), update: None, retry_after_ms: None }
+    }
+
+    #[test]
+    fn a_stored_answer_stands_only_for_a_file_the_call_stored_and_only_for_resolve_file_ref() {
+        let held = |file: &serde_json::Value| file["id"] == "mine";
+        let js = |text: &str| crate::json::Js::parse(text.as_bytes()).unwrap();
+        let mine = answered(js(r#"{"stored":{"id":"mine"}}"#));
+        assert_eq!(super::refuse_unstored(mine, "resolveFileRef", "m", &held).answer.unwrap().to_json(), r#"{"stored":{"id":"mine"}}"#);
+        let theirs = super::refuse_unstored(answered(js(r#"{"stored":{"id":"theirs"}}"#)), "resolveFileRef", "m", &held);
+        let Err(RpcError::Protocol { message, .. }) = theirs.answer else { panic!("accepted") };
+        assert_eq!(message, "\"m\" answered resolveFileRef with a file this call did not store");
+        let by_url = super::refuse_unstored(answered(js(r#"{"url":"http://x/y"}"#)), "resolveFileRef", "m", &held);
+        assert!(by_url.answer.is_ok(), "an answer by URL is untouched");
+        let other_method = super::refuse_unstored(answered(js(r#"{"stored":{"id":"theirs"}}"#)), "readRecord", "m", &held);
+        assert!(other_method.answer.is_ok(), "only resolveFileRef answers a stored file");
+    }
 
     #[test]
     fn the_state_id_is_never_sent_among_the_settings() {

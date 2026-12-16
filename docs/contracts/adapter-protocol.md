@@ -710,7 +710,7 @@ an automation cannot delete any other.
 | `refreshEventSubscription` | `{ edge, filter?, scope?, externalId }` | `{ expiresAt? }` or `null` ([Event subscriptions that expire](#event-subscriptions-that-expire)); adapter protocol 2.4 |
 | `readRecord` | `{ recordType, externalId, fieldIds? }` | the record's fields, or `null` (lets an update with no changes be skipped) |
 | `linkRecords` / `unlinkRecords` | `{ from: { recordType, externalId }, edgeName, to: { … }, mutationContext }` | `{ created }` / `{ removed }` |
-| `resolveFileRef` | `{ ref }` | `{ url, contentType? }` ([Files](#files)) |
+| `resolveFileRef` | `{ ref }` | `{ url, contentType? }`, or `{ stored, contentType? }` from a component ([Files](#files)) |
 | `translateFilter` | `{ expression, entityType }` | `{ native, residual }` |
 | `getDedupRules` | `{ typeRef }` | `{ constraints }` or `null` |
 | `describeOpaqueId` | `{ fieldPath, value }` | a label, or `null` |
@@ -2100,6 +2100,18 @@ A file ref anywhere else is data to Listen-Fire, whatever keys it carries.
   Listen-Fire fetches the URL server-side, so it can be signed and
   short-lived. The reference kit answers `resolveFileRef` only for a ref that
   already carries a `url`; any other ref answers `method_not_implemented`.
+  A component that declares `files` may answer `{ "stored": <file value> }` instead
+  of a URL: it puts the bytes through its call's handle and answers the file value
+  the handle returned. Listen-Fire accepts that answer only for a file the same
+  call stored, compared whole; any other file value is refused with
+  `"<module>" answered resolveFileRef with a file this call did not store`. A
+  `stored` answer is possible only for a call made inside a run. Listen-Fire notes
+  on the stored file's row which module, credential and `handle` it is a copy of,
+  and reads that copy for every later need of the same file in the same run, so
+  the module is asked once a run. Another run asks again. Refusals of the
+  handle's `put` (a file past the size limit, the call's limits, the tenant's
+  total) reach the program's author as the refusal's own text.
+
   A ref returned at a field you do not declare a file reaches Listen-Fire as
   data: it is never read as a file (lf-platform's conformance CLI's `files-declared`
   check names such a field).

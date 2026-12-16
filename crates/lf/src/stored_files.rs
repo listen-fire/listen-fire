@@ -83,6 +83,13 @@ pub struct FindFrom<'a> {
     pub handle: &'a str,
 }
 
+impl VendorHandle {
+    /// What to ask the table for the copy `run` made of this vendor file.
+    pub fn finding<'a>(&'a self, run: &'a str) -> FindFrom<'a> {
+        FindFrom { run, owner: &self.owner, credential: self.credential.as_deref(), handle: &self.handle }
+    }
+}
+
 /// The stored files table in one database.
 pub struct StoredFiles {
     backend: Backend,
@@ -130,6 +137,16 @@ impl StoredFiles {
             Backend::Sqlite(db) => sqlite_complete(&lock(db), tenant, from, to),
             #[cfg(feature = "postgres")]
             Backend::Postgres(client) => pg::complete(&lock(client), tenant, from, to),
+        }
+    }
+
+    /// Writes where a stored file came from, once: a row that already says is left as it is. False when
+    /// the tenant has no row under `file_id`, or the row already has a source.
+    pub fn set_from(&self, tenant: &str, file_id: &str, from: &VendorHandle) -> Result<bool, String> {
+        match &self.backend {
+            Backend::Sqlite(db) => sqlite_set_from(&lock(db), tenant, file_id, from),
+            #[cfg(feature = "postgres")]
+            Backend::Postgres(client) => pg::set_from(&lock(client), tenant, file_id, from),
         }
     }
 
@@ -285,6 +302,15 @@ fn sqlite_complete(db: &Connection, tenant: &str, from: &str, to: &str) -> Resul
     db.execute("update stored_file set file_id = ?3 where team_id = ?1 and file_id = ?2", rusqlite::params![tenant, from, to]).map(|changed| changed > 0).map_err(sqlite_failed)
 }
 
+fn sqlite_set_from(db: &Connection, tenant: &str, file_id: &str, from: &VendorHandle) -> Result<bool, String> {
+    db.execute(
+        "update stored_file set from_owner = ?3, from_handle = ?4, from_credential = ?5 where team_id = ?1 and file_id = ?2 and from_owner is null",
+        rusqlite::params![tenant, file_id, from.owner, from.handle, from.credential],
+    )
+    .map(|changed| changed > 0)
+    .map_err(sqlite_failed)
+}
+
 // ── Postgres ───────────────────────────────────────────────────────────
 
 #[cfg(feature = "postgres")]
@@ -397,6 +423,15 @@ mod pg {
             .map_err(|e| failed(e).to_string())
     }
 
+    pub(super) fn set_from(client: &Client, tenant: &str, file_id: &str, from: &super::VendorHandle) -> Result<bool, String> {
+        block_on(client.execute(
+            "update lf.stored_file set from_owner = $3::text, from_handle = $4::text, from_credential = $5::text where team_id = $1::text::uuid and file_id = $2::text and from_owner is null",
+            &[&tenant, &file_id, &from.owner, &from.handle, &from.credential],
+        ))
+        .map(|changed| changed > 0)
+        .map_err(|e| failed(e).to_string())
+    }
+
     pub(super) fn forget(client: &Client, tenant: &str, file_id: &str) -> Result<bool, String> {
         block_on(client.execute("delete from lf.stored_file where team_id = $1::text::uuid and file_id = $2::text", &[&tenant, &file_id]))
             .map(|removed| removed > 0)
@@ -487,6 +522,18 @@ mod tests {
         assert_eq!(files.tenant_bytes(one).unwrap(), 18);
         assert!(files.forget(one, "m-1").unwrap());
         assert_eq!(files.tenant_bytes(one).unwrap(), 15);
+
+        // A stored file is told where it came from once, by its own tenant only.
+        let came_from = VendorHandle { owner: "@acme/vendor".into(), credential: Some("work".into()), handle: "v-set".into() };
+        record(files, one, &file("f-5", 8_000, 2)).unwrap();
+        assert!(!files.set_from(two, "f-5", &came_from).unwrap());
+        assert_eq!(files.find_from(one, &find("run-1", "v-set")).unwrap(), None);
+        assert!(files.set_from(one, "f-5", &came_from).unwrap());
+        assert_eq!(files.find_from(one, &find("run-1", "v-set")).unwrap().map(|row| row.file_id), Some("f-5".to_owned()));
+        let another = VendorHandle { handle: "v-other".into(), ..came_from.clone() };
+        assert!(!files.set_from(one, "f-5", &another).unwrap(), "a row that says where it came from keeps saying it");
+        assert_eq!(files.find_from(one, &find("run-1", "v-other")).unwrap(), None);
+        assert!(files.forget(one, "f-5").unwrap());
 
         // A file id already stored for the tenant is not written over.
         assert!(record(files, one, &file("f-2", 9_000, 1)).is_err());

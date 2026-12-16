@@ -759,12 +759,38 @@ impl<'s> SegmentAdapters<'s> {
                 if !self.has(owner, "resolveFileRef") {
                     return Err(CallFailure::adapter(format!("the '{adapter_type}' adapter does not implement resolveFileRef")));
                 }
+                let manifest = &self.running(owner).external.manifest;
+                let came_from = crate::stored_files::VendorHandle {
+                    owner: manifest.module_name().unwrap_or(&manifest.name).to_owned(),
+                    credential: Some(owner.credentials_id.clone()).filter(|id| !id.is_empty()),
+                    handle: handle.clone(),
+                };
+                // A file the owner already put in this run's store is read from there: the owner
+                // is asked once a run, and another run asks again.
+                if let CallOrigin::Run(in_run) = self.origin()
+                    && let Some(object_uri) = in_run.documents.find_from(ext.tenant, &came_from.finding(in_run.id)).map_err(|e| CallFailure::adapter(e.message()))?
+                {
+                    let bytes = read_stored(in_run.documents, ext.tenant, &object_uri).await?;
+                    return Ok((bytes, file.get("contentType").and_then(Js::as_str).map(str::to_string)));
+                }
                 let mut reference = file.clone();
                 let source = reference.shift_remove("source");
                 if let Some(on_wire) = wire_source(source.as_ref()) {
                     reference.insert("source".into(), on_wire);
                 }
                 let resolved = self.rpc(owner, "resolveFileRef", Js::Obj(obj! { "ref" => Js::Obj(reference) })).await?;
+                if let Some(stored) = resolved.get("stored") {
+                    let CallOrigin::Run(in_run) = self.origin() else {
+                        return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file to a call made outside a run")));
+                    };
+                    let Some(Owner::Document { object_uri }) = owner_of(stored.get("source")) else {
+                        return Err(CallFailure::adapter(format!("the file module \"{adapter_type}\" answered a stored file that is not one of this host's")));
+                    };
+                    let bytes = read_stored(in_run.documents, ext.tenant, &object_uri).await?;
+                    in_run.documents.note_from(ext.tenant, &object_uri, &came_from).map_err(|e| CallFailure::adapter(e.message()))?;
+                    let content_type = resolved.get("contentType").or_else(|| stored.get("contentType")).and_then(Js::as_str).map(str::to_string);
+                    return Ok((bytes, content_type));
+                }
                 let url = resolved.get("url").and_then(Js::as_str).unwrap_or_default().to_string();
                 let (bytes, fetched_type) = fetch_owned_file(&self.running(owner).reach, &adapter_type, &url).await.map_err(CallFailure::adapter)?;
                 let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
@@ -951,6 +977,11 @@ fn rebuild_with_files(value: &Hv, wired: &mut impl Iterator<Item = Js>) -> Js {
         }
         other => other.js(),
     }
+}
+
+async fn read_stored(documents: &crate::documents::Documents, tenant: &str, object_uri: &str) -> Result<Vec<u8>, CallFailure> {
+    let chunks = documents.open_stream(tenant, object_uri).map_err(|e| CallFailure::adapter(e.message()))?;
+    crate::documents::collect(chunks, object_uri, crate::documents::MAX_FILE_BYTES).await.map_err(|e| CallFailure::adapter(e.message()))
 }
 
 /// The bytes of a file its owner answered at `url`, and their content type.

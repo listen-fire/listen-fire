@@ -289,7 +289,7 @@ fn result_schema(method: &str) -> Option<S> {
         },
         "readRecord" => nullable(record(S::Unknown)),
         "describeOpaqueId" => nullable(S::Str),
-        "resolveFileRef" => obj(vec![req("url", S::Str), opt("contentType", S::Str)]),
+        "resolveFileRef" => S::Union(vec![obj(vec![req("url", S::Str), opt("contentType", S::Str)]), obj(vec![req("stored", S::Unknown), opt("contentType", S::Str)])]),
         _ => return None,
     })
 }

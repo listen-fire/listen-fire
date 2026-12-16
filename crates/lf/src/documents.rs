@@ -19,7 +19,7 @@ use crate::http::Response;
 
 use crate::json::{Js, Obj};
 use crate::obj;
-use crate::stored_files::{FileKind, PENDING_PREFIX, Recorded, StoredFile, StoredFiles};
+use crate::stored_files::{FileKind, FindFrom, PENDING_PREFIX, Recorded, StoredFile, StoredFiles, VendorHandle};
 
 const HANDLE_PREFIX: &str = "lf-files:";
 const EXPOSED: &str = "exposed";
@@ -517,6 +517,35 @@ impl Documents {
             let _ = std::fs::remove_dir(folder);
         }
         self.forget(tenant, key)
+    }
+
+    /// The id a file's row is under: the key in this store's folder, or the handle a files module named.
+    fn row_id<'a>(&self, object_uri: &'a str) -> Option<&'a str> {
+        match &self.module {
+            Some(_) => Some(object_uri),
+            None => key_of(object_uri),
+        }
+    }
+
+    /// Writes down which vendor file a stored file is a copy of. Nothing is written by a store that
+    /// keeps no table.
+    pub fn note_from(&self, tenant: &str, object_uri: &str, from: &VendorHandle) -> Result<(), StoreError> {
+        let Rows::Table(rows) = &self.rows else { return Ok(()) };
+        let id = self.row_id(object_uri).ok_or_else(|| StoreError::Refused(format!("the file {object_uri} {NOT_STORED}")))?;
+        match rows.set_from(tenant, id, from).map_err(StoreError::Failed)? {
+            true => Ok(()),
+            false => Err(StoreError::Failed(format!("the row of the file \"{id}\" was gone, or already named its source"))),
+        }
+    }
+
+    /// The handle of the file `find.run` stored as a copy of that vendor file, if it did.
+    pub fn find_from(&self, tenant: &str, find: &FindFrom<'_>) -> Result<Option<String>, StoreError> {
+        let Rows::Table(rows) = &self.rows else { return Ok(None) };
+        let found = rows.find_from(tenant, find).map_err(StoreError::Failed)?;
+        Ok(found.map(|row| match &self.module {
+            Some(_) => row.file_id,
+            None => format!("{HANDLE_PREFIX}{}", row.file_id),
+        }))
     }
 
     /// `owns`: the handle names one of the tenant's stored documents.
@@ -1147,6 +1176,25 @@ mod tests {
         let (stream, _) = Generated::of(101);
         let refused = run(collect(stream, "a.pdf", 100)).unwrap_err();
         assert_eq!(refused, StoreError::TooLarge("the file \"a.pdf\" is over the 100 bytes this module collects".into()));
+    }
+
+    #[test]
+    fn a_stored_copy_is_found_by_its_tenant_run_module_credential_and_handle_together() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let vendor = |handle: &str| VendorHandle { owner: "@acme/chat".into(), credential: Some("work".into()), handle: handle.into() };
+        let stored = run(documents.put_stream(PutStream { tenant: "local", name: "a.txt", content_type: "text/plain", size: Some(3), run: Some("run-1"), chunks: Generated::of(3).0 })).unwrap();
+        let uri = uri_of(&stored);
+        documents.note_from("local", &uri, &vendor("h-1")).unwrap();
+        let find = |tenant: &str, run: &str, from: &VendorHandle| documents.find_from(tenant, &from.finding(run)).unwrap();
+        assert_eq!(find("local", "run-1", &vendor("h-1")), Some(uri.clone()));
+        assert_eq!(find("local", "run-2", &vendor("h-1")), None, "another run asks again");
+        assert_eq!(find("other", "run-1", &vendor("h-1")), None, "another tenant's copy is not found");
+        assert_eq!(find("local", "run-1", &vendor("h-2")), None);
+        assert_eq!(find("local", "run-1", &VendorHandle { owner: "@acme/other".into(), ..vendor("h-1") }), None);
+        assert_eq!(find("local", "run-1", &VendorHandle { credential: Some("home".into()), ..vendor("h-1") }), None);
+        assert_eq!(find("local", "run-1", &VendorHandle { credential: None, ..vendor("h-1") }), None);
+        assert!(documents.note_from("other", &uri, &vendor("h-3")).is_err(), "a tenant names the source of its own files only");
     }
 
     #[test]

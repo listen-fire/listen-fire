@@ -265,3 +265,65 @@ test('modules show --json says whether the module moves files, as the printed li
   assert.ok(typeof shown === 'object' && shown !== null && Reflect.get(shown, 'movesFiles') === true, JSON.stringify(shown));
   assert.ok(inProject(project, 'modules', 'show', 'filekeeper').out.includes('moves files: yes'));
 });
+
+// A file an adapter owns: the program holds a reference (the fixture's walk of Notes reads records
+// that hold one), and the bytes come from the owner's `resolveFileRef`. The fixture answers `{ stored }`
+// by hand: it puts the bytes through its handle and names the file it stored. The host asks once a run,
+// and takes the answer only for a file that same call stored.
+const walk = (handle: string, body: string) => `  far-[n:Notes WHERE n.Text == "${handle}"]-> {\n${body}\n  }`;
+const READ_OWNED = '    write far-[:Notes]-> { Text: "show:${coalesce(File.read(n.Attachment), "unread")}" }';
+const SEND_OWNED = '    write far-[:Notes]-> { Text: "plain", Attachment: n.Attachment }';
+const refusedAnswer = (module: string) => `"${module}" answered resolveFileRef with a file this call did not store`;
+
+function dbRows(dir: string, sql: string): Array<Record<string, unknown>> {
+  const db = new DatabaseSync(join(dir, '.lf/state.db'), { readOnly: true });
+  try {
+    return db.prepare(sql).all();
+  } finally {
+    db.close();
+  }
+}
+
+test('an adapter owned file read three times in a walk asks its owner once, and each read is the file byte for byte', async () => {
+  const project = await setUp();
+  const ran = runs(project, 'owned', walk('h-1', READ_OWNED));
+  assert.equal(ran.code, 0, ran.out);
+  assert.deepEqual(logged(ran.out, 'resolveFileRef'), ['h-1'], ran.out);
+  assert.deepEqual(logged(ran.out, 'show'), Array(3).fill('vendor bytes of h-1'), ran.out);
+  const rows = dbRows(project.dir, "select run, from_owner, from_handle, from_credential, size from stored_file where kind = 'stored'");
+  assert.equal(rows.length, 1, JSON.stringify(rows));
+  assert.equal(rows[0]?.from_handle, 'h-1');
+  assert.equal(rows[0]?.from_owner, '@lf/filekeeper');
+  assert.equal(rows[0]?.size, 'vendor bytes of h-1'.length);
+});
+
+test('another run reading the same adapter owned file asks its owner again', async () => {
+  const project = await setUp();
+  const first = runs(project, 'one', walk('h-1', READ_OWNED));
+  const second = runs(project, 'two', walk('h-1', READ_OWNED));
+  assert.equal(first.code + second.code, 0, first.out + second.out);
+  assert.deepEqual(logged(first.out, 'resolveFileRef'), ['h-1'], first.out);
+  assert.deepEqual(logged(second.out, 'resolveFileRef'), ['h-1'], second.out);
+  assert.deepEqual(logged(second.out, 'show'), Array(3).fill('vendor bytes of h-1'), second.out);
+});
+
+test('a stored answer naming a file another call stored, or one nothing stored, is refused and no byte reaches the program', async () => {
+  const project = await setUp();
+  for (const [label, handle, before] of [
+    ['a file another call stored', 'foreign', '  write far-[:Notes]-> { Text: "put:ANOTHER CALLS BYTES" }\n'],
+    ['a file value nothing stored', 'made-up', ''],
+  ]) {
+    const ran = runs(project, 'guess', `${before}${walk(handle!, `${READ_OWNED}\n${SEND_OWNED}`)}`);
+    assert.notEqual(ran.code, 0, `${label}: ${ran.out}`);
+    assert.ok(ran.out.includes(refusedAnswer('filekeeper')), `${label}: ${ran.out}`);
+    assert.deepEqual(logged(ran.out, 'show'), ['unread'], `${label}: ${ran.out}`);
+  }
+});
+
+test('a refusal of the module\'s own put surfaces as the refusal\'s text', async () => {
+  const project = await setUp();
+  const ran = runs(project, 'huge', walk('huge', SEND_OWNED));
+  assert.notEqual(ran.code, 0, ran.out);
+  assert.ok(ran.out.includes('the file "huge.bin" is over the limit of 104857600 bytes'), ran.out);
+  assert.deepEqual(stored(project.dir), []);
+});
