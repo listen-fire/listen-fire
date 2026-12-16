@@ -276,6 +276,23 @@ describe('the token', () => {
     for (const line of lines) expect(line).not.toContain(TOKEN);
   });
 
+  it('is kept out of the retry log line for a failed connection that quotes the URL', async () => {
+    jest.useFakeTimers();
+    const lines: string[] = [];
+    const log = { ...silent, warn: (line: string) => void lines.push(line) };
+    let tried = 0;
+    const quoting = async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      tried++;
+      if (tried === 1) throw Object.assign(new Error(`connect to ${String(input)} failed`), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+      return fileOk();
+    };
+    const pending = new TelegramClient(TOKEN, BASE, quoting, { log }).getFile('F');
+    await jest.advanceTimersByTimeAsync(10_000);
+    await pending;
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line).not.toContain(TOKEN);
+  });
+
   it('is still in the URL the request goes to', async () => {
     const { fetchImpl, urls } = scripted([sentOk]);
     await clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' });

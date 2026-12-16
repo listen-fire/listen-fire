@@ -100,17 +100,27 @@ export interface EditReplyMarkupArgs {
  * connection that was never made; any other failure of it ends it as "may have
  * been applied". Which methods read is declared in package.json (`lf.kit.onlyReads`),
  * by method name. Telegram states a 429's wait in `parameters.retry_after` in
- * the body (the kit reads a `Retry-After` header first).
+ * the body (the kit reads a `Retry-After` header first). Telegram's paths hold
+ * the bot token, so the errors it throws and the retry lines it logs have it
+ * taken out.
  */
-export function retryingTelegramFetch(fetchImpl: typeof fetch, log?: ModuleLog): typeof fetch {
-  return retryingFetch(fetchImpl, {
+export function retryingTelegramFetch(fetchImpl: typeof fetch, options: { botToken: string; log?: ModuleLog }): typeof fetch {
+  const { botToken, log } = options;
+  const retrying = retryingFetch(fetchImpl, {
     declared: requested,
     askedWaitSeconds: async (answer) => {
       const stated = retryAfterBody.safeParse(await answer.json().catch(() => undefined));
       return stated.success ? stated.data.parameters.retry_after : undefined;
     },
-    ...(log === undefined ? {} : { onRetry: (note) => log.warn(`[telegram] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`) }),
+    ...(log === undefined ? {} : { onRetry: (note) => log.warn(withoutToken(`[telegram] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`, botToken)) }),
   });
+  return async (input, init) => {
+    try {
+      return await retrying(input, init);
+    } catch (error) {
+      throw tokenRemoved(error, botToken);
+    }
+  };
 }
 
 /** The text with the bot token out of it, as it is in a URL and as a URL encodes it. */
@@ -164,14 +174,7 @@ export class TelegramClient {
     options: { log?: ModuleLog } = {},
   ) {
     this.base = (baseUrl ?? TELEGRAM_REAL_BASE_URL).replace(/\/+$/, '');
-    const retrying = retryingTelegramFetch(hostFetch, options.log);
-    this.fetch = async (input, init) => {
-      try {
-        return await retrying(input, init);
-      } catch (error) {
-        throw tokenRemoved(error, botToken);
-      }
-    };
+    this.fetch = retryingTelegramFetch(hostFetch, { botToken, ...(options.log === undefined ? {} : { log: options.log }) });
   }
 
   /** The fully-qualified method URL: `<base>/bot<token>/<method>`. */
