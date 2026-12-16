@@ -1,11 +1,7 @@
-import { `@lf/files-keeper` as keeper } from adapters
-import { kit_test } from credentials
+far = connect `@lf/files-keeper` using kit_test
 
-far = connect keeper using kit_test
-
-function keep(run: <manual-[:Invocations]->>) {
+function keep_a_file(run: <manual-[:Invocations]->>) {
   write far-[:Notes]-> { Text: "roundtrip:" }
-  return 1
 }
 
-listen to manual-[:Invocations]-> fire keep
+listen to manual-[:Invocations]-> fire keep_a_file

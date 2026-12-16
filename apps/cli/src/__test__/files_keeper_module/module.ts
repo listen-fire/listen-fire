@@ -9,11 +9,13 @@ import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, type SchemaTypeDescriptor,
 
 import { multipartForm } from '../../../../../packages/module-kit/multipart';
 import { retryingFetch } from '../../../../../packages/module-kit/retry_fetch';
+import { CredentialRefusedError } from '../../../../../packages/module-kit/adapter_protocol';
 import { defineFilesModule } from '../../../../../packages/module-kit/define';
 
 const NOTES = 'Notes';
 const NOTE = 'Note';
-const OWNER = 'files-keeper';
+// A module's adapter type is its name's last part with underscores: `modules test` finds the module's folder by it.
+const OWNER = 'files_keeper';
 
 export const filesKeeperModule = defineFilesModule({
   kind: 'adapter',
@@ -24,7 +26,7 @@ export const filesKeeperModule = defineFilesModule({
     adapterType: OWNER,
     supportedTriggers: [],
     runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
-    listEntryPoints: async () => [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: true, writable: true, listenable: false, identity: 'Text' }],
+    listEntryPoints: async () => [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: false, writable: true, listenable: false, identity: 'Text' }],
     async describe(typeId: string): Promise<SchemaTypeDescriptor | null> {
       if (typeId === META_RECORD_TYPE) {
         return { typeId, displayName: 'Files keeper', fields: [], references: [{ fieldId: NOTES, name: NOTES, targetTypeId: NOTE, cardinality: 'many', direction: 'outgoing' }] };
@@ -42,7 +44,14 @@ export const filesKeeperModule = defineFilesModule({
       // `modules test` names no address in a program: the vendor is the connection's base address.
       const base = named !== '' ? named : (ctx.config.baseUrlOverride ?? '');
       const say = (what: string) => ctx.log.info(`fileskeeper ${what}`);
-      const send = retryingFetch(ctx.fetch);
+      const retrying = retryingFetch(ctx.fetch);
+      // A push says what the vendor answered as its result; every other write fails when the vendor does not accept it.
+      const send: typeof retrying = async (input, init) => {
+        const answer = await retrying(input, init);
+        if (op === 'push' || answer.ok) return answer;
+        if (answer.status === 401) throw new CredentialRefusedError('Files keeper refused the token (401): check the credential.');
+        throw new Error(`the vendor answered ${answer.status}`);
+      };
       try {
         switch (op) {
           case 'ping': {
@@ -88,6 +97,8 @@ export const filesKeeperModule = defineFilesModule({
         }
       } catch (error) {
         say(`${op}=err:${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+        // A push says how it failed as its result; every other write fails when its transfer does.
+        if (op !== 'push') throw error;
       }
       return { adapterType: OWNER, externalId: text, recordType: NOTE, data: { text } };
     },

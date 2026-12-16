@@ -1,0 +1,8 @@
+import { `@lf/state-keeper` as keeper } from plugins
+
+function remember(run: <manual-[:Invocations]->>) {
+  answer = keeper.remember("once")
+  if (answer != "from lf.kit.state") { fail("the module read ${answer}") }
+}
+
+listen to manual-[:Invocations]-> fire remember

@@ -73,13 +73,13 @@ async function setUp(vendor: string): Promise<{ dir: string; env: Record<string,
   writeFileSync(join(modules, 'files-keeper', 'package.json'), JSON.stringify(manifestFor(vendor)));
   assert.equal(lfSync(root, 'init', 'proj').code, 0);
   const dir = join(root, 'proj');
-  mkdirSync(join(dir, 'externals', 'files-keeper'), { recursive: true });
-  writeFileSync(join(dir, 'externals', 'files-keeper', 'lf-external.yaml'), 'name: files-keeper\ncomponent: "@lf/files-keeper"\n');
+  mkdirSync(join(dir, 'externals', 'files_keeper'), { recursive: true });
+  writeFileSync(join(dir, 'externals', 'files_keeper', 'lf-external.yaml'), 'name: files_keeper\ncomponent: "@lf/files-keeper"\n');
   mkdirSync(join(dir, '.lf'), { recursive: true });
   writeFileSync(join(dir, '.lf/secrets.yaml'), '', { mode: 0o600 });
   const env = { LF_MODULES_DIR: modules };
-  await ok(lf(dir, ['connect', 'files-keeper', '--yes', '--base-url', vendor], { env }));
-  await ok(lf(dir, ['credential', 'add', '--module', 'files-keeper', 'k1'], { answers: ['secret-token'], env }));
+  await ok(lf(dir, ['connect', 'files_keeper', '--yes', '--base-url', vendor], { env }));
+  await ok(lf(dir, ['credential', 'add', '--module', 'files_keeper', 'k1'], { answers: ['secret-token'], env }));
   return { dir, env };
 }
 

@@ -1,0 +1,28 @@
+{
+  "name": "@lf/state-keeper",
+  "version": "0.0.0",
+  "private": true,
+  "lf": {
+    "name": "@lf/state-keeper",
+    "component": "statekeeper.wasm",
+    "reaches": [],
+    "capabilities": [
+      "state"
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "test-token"
+        ]
+      },
+      "calls": "kit-calls",
+      "state": {
+        "seeded": "from lf.kit.state"
+      }
+    }
+  }
+}
