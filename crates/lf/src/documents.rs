@@ -442,10 +442,10 @@ impl<'a> Writing<'a> {
         };
         let sidecar = type_file(&path);
         if let Place::VendorCopy = making.place
-            && let Err(e) = std::fs::write(&sidecar, making.content_type)
+            && let Err(refused) = write_type_file(&sidecar, making.content_type)
         {
             let _ = std::fs::remove_file(&path);
-            return Err(StoreError::Failed(format!("{}: {e}", sidecar.display())));
+            return Err(refused);
         }
         let descriptor = obj! {
             "__brand" => Js::str("FileRef"),
@@ -462,6 +462,20 @@ impl<'a> Writing<'a> {
         }
         Ok((descriptor, key))
     }
+}
+
+/// Written beside a stored file; a link or a non file already at that path is refused, because a write follows a link.
+fn write_type_file(sidecar: &Path, content_type: &str) -> Result<(), StoreError> {
+    match std::fs::symlink_metadata(sidecar) {
+        Ok(m) if !m.is_file() => {
+            let kind = if m.file_type().is_symlink() { "a link" } else { "not a file" };
+            return Err(StoreError::Failed(format!("{} is {kind} where a file belongs, so nothing is written through it", sidecar.display())));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(StoreError::Failed(format!("{}: {e}", sidecar.display()))),
+    }
+    std::fs::write(sidecar, content_type).map_err(|e| StoreError::Failed(format!("{}: {e}", sidecar.display())))
 }
 
 fn now_ms() -> i64 {
@@ -871,7 +885,7 @@ impl Documents {
 
     /// An exposed file, by the id its URL names.
     pub fn exposed(&self, id: &str) -> Option<ExposedFile> {
-        exposed_file(&self.root.join(EXPOSED), id)
+        exposed_file(&self.root, id)
     }
 
     /// `expose`: the bytes at a URL an external can fetch, a copy recorded as one.
@@ -903,10 +917,10 @@ impl Documents {
     async fn listen(&self) -> Result<u16, String> {
         let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("the file listener: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let exposed = self.root.join(EXPOSED);
+        let root = self.root.clone();
         tokio::task::spawn_local(crate::http::serve(listener, |_| 0, move |request| {
             let found = match request.path.strip_prefix("/files/") {
-                Some(id) if request.method == "GET" => exposed_file(&exposed, id),
+                Some(id) if request.method == "GET" => exposed_file(&root, id),
                 _ => None,
             };
             async move { served(found) }
@@ -973,16 +987,43 @@ fn path_segment(name: &str) -> String {
     format!("{}{extension}", &stem[..end])
 }
 
-/// The exposed file an id names: a uuid's characters only, never a path.
-fn exposed_file(exposed: &Path, id: &str) -> Option<ExposedFile> {
+/// The exposed file an id names: a uuid's characters only, never a path. Read as a stored file is: a link
+/// at any folder below the root, at the file or at its type is refused, and the answer is the one an unknown id
+/// gets, with the full text to the operator's log.
+fn exposed_file(root: &Path, id: &str) -> Option<ExposedFile> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         return None;
     }
+    match read_exposed(root, id) {
+        Ok(found) => found,
+        Err(refused) => {
+            eprintln!("{}", operator_line(&format!("an exposed file was not served: {}", refused.message())));
+            None
+        }
+    }
+}
+
+fn read_exposed(root: &Path, id: &str) -> Result<Option<ExposedFile>, StoreError> {
+    let exposed = root.join(EXPOSED);
+    plain_folders(root, &exposed, false)?;
     let path = exposed.join(id);
-    let bytes = std::fs::read(&path).ok()?;
+    let Some(bytes) = read_plain_file(&path)? else { return Ok(None) };
     // A type that is no header value (a line break in it) is served as untyped.
-    let content_type = std::fs::read_to_string(type_file(&path)).ok().filter(|t| t.bytes().all(|b| (b' '..0x7f).contains(&b))).unwrap_or_else(|| UNTYPED.to_string());
-    Some(ExposedFile { bytes, content_type })
+    let content_type = read_plain_file(&type_file(&path))?.and_then(|t| String::from_utf8(t).ok()).filter(|t| t.bytes().all(|b| (b' '..0x7f).contains(&b))).unwrap_or_else(|| UNTYPED.to_string());
+    Ok(Some(ExposedFile { bytes, content_type }))
+}
+
+/// The bytes of a plain file, or none where there is nothing; a link or a non file is an error.
+fn read_plain_file(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => Ok(std::fs::read(path).ok()),
+        Ok(m) => {
+            let kind = if m.file_type().is_symlink() { "a link" } else { "not a file" };
+            Err(StoreError::Failed(format!("{} is {kind} where a file belongs, so nothing is read through it", path.display())))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StoreError::Failed(format!("{}: {e}", path.display()))),
+    }
 }
 
 /// The tenant a handle's path names.
@@ -1725,6 +1766,97 @@ mod tests {
         std::fs::write(exposed.join("0a0a-0f.type"), "text/plain; charset=utf-8").unwrap();
         assert_eq!(documents.exposed("0a0a-0f").unwrap().content_type, "text/plain; charset=utf-8");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    mod exposed_links {
+        use super::*;
+
+        fn outside_of(dir: &Path) -> PathBuf {
+            let outside = dir.join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            outside
+        }
+
+        #[test]
+        fn a_link_at_the_exposed_folder_serves_nothing_from_outside() {
+            let dir = temp_dir();
+            let outside = outside_of(&dir);
+            std::fs::write(outside.join("0a0a-1"), b"theirs").unwrap();
+            std::fs::create_dir_all(dir.join("files")).unwrap();
+            std::os::unix::fs::symlink(&outside, dir.join("files").join(EXPOSED)).unwrap();
+            assert!(Documents::new(&dir).exposed("0a0a-1").is_none());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn a_link_at_the_file_serves_nothing_from_outside() {
+            let dir = temp_dir();
+            let outside = outside_of(&dir);
+            std::fs::write(outside.join("secret"), b"theirs").unwrap();
+            let exposed = dir.join("files").join(EXPOSED);
+            std::fs::create_dir_all(&exposed).unwrap();
+            std::os::unix::fs::symlink(outside.join("secret"), exposed.join("0a0a-2")).unwrap();
+            assert!(Documents::new(&dir).exposed("0a0a-2").is_none());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn a_link_at_the_type_file_serves_nothing_from_outside() {
+            let dir = temp_dir();
+            let outside = outside_of(&dir);
+            std::fs::write(outside.join("type"), b"text/x-theirs").unwrap();
+            let exposed = dir.join("files").join(EXPOSED);
+            std::fs::create_dir_all(&exposed).unwrap();
+            std::fs::write(exposed.join("0a0a-3"), b"mine").unwrap();
+            std::os::unix::fs::symlink(outside.join("type"), exposed.join("0a0a-3.type")).unwrap();
+            assert!(Documents::new(&dir).exposed("0a0a-3").is_none());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[cfg(feature = "serve")]
+        #[test]
+        fn a_refused_exposed_read_is_answered_exactly_as_an_unknown_id() {
+            let dir = temp_dir();
+            let outside = outside_of(&dir);
+            std::fs::write(outside.join("secret"), b"theirs").unwrap();
+            let exposed = dir.join("files").join(EXPOSED);
+            std::fs::create_dir_all(&exposed).unwrap();
+            std::os::unix::fs::symlink(outside.join("secret"), exposed.join("0a0a-2")).unwrap();
+            let documents = Documents::new(&dir);
+            let (refused, unknown) = (served(documents.exposed("0a0a-2")), served(documents.exposed("0a0a-9")));
+            assert_eq!((refused.status, refused.content_type, refused.headers, refused.body), (unknown.status, unknown.content_type, unknown.headers, unknown.body));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn a_root_that_is_itself_a_link_still_stores_and_serves() {
+            let dir = temp_dir();
+            let real = dir.join("real");
+            std::fs::create_dir_all(&real).unwrap();
+            std::os::unix::fs::symlink(&real, dir.join("files")).unwrap();
+            let documents = with_table(&dir);
+            documents.serve_at(9);
+            let url = run(documents.expose(Expose { tenant: "local", name: "a.csv", content_type: Some("text/csv"), bytes: b"a,b" })).unwrap();
+            let id = url.strip_prefix("http://127.0.0.1:9/files/").unwrap();
+            let exposed = documents.exposed(id).unwrap();
+            assert_eq!((exposed.bytes.as_slice(), exposed.content_type.as_str()), (b"a,b".as_slice(), "text/csv"));
+            assert!(real.join(EXPOSED).join(id).is_file());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+
+        #[test]
+        fn a_link_at_the_type_file_beside_a_stored_file_is_refused_and_writes_nothing_at_the_target() {
+            let dir = temp_dir();
+            let outside = outside_of(&dir);
+            std::fs::write(outside.join("type"), b"theirs").unwrap();
+            let sidecar = dir.join("a.type");
+            std::os::unix::fs::symlink(outside.join("type"), &sidecar).unwrap();
+            let refused = write_type_file(&sidecar, "text/csv").unwrap_err();
+            assert!(refused.message().contains("link"), "{}", refused.message());
+            assert_eq!(std::fs::read(outside.join("type")).unwrap(), b"theirs");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
