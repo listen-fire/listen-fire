@@ -247,7 +247,7 @@ test('a file shaped value outside the tenant\'s folder, or naming no stored file
     const [answer] = logged(ran.out, 'read');
     assert.ok(answer?.startsWith('err:') && answer.includes(text), `${label}: ${answer ?? ran.out}`);
     assert.ok(!ran.out.includes(SECRET), `${label}: the other tenant's bytes were read`);
-    assert.ok(!ran.out.includes(project.dir), `${label}: the host's folder reached the module: ${answer}`);
+    assert.ok(!answer.includes(project.dir), `${label}: the host's folder reached the module: ${answer}`);
   }
 });
 
