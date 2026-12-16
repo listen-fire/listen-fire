@@ -747,21 +747,26 @@ async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, body
         // What the module chose to say reaches a message only as `shown` gives it.
         #[cfg(feature = "wasm")]
         Address::Kept(kept) => {
-            let answer = kept.call(body).await.map_err(component_failure)?;
+            let answer = kept.call(body).await.map_err(|error| component_failure(label, error))?;
             answered(label, answer.as_bytes()).map_err(|error| SlotError { code: crate::installed::shown(&error.code), message: crate::installed::shown(&error.message), ..error })
         }
     }
 }
 
 /// A kept module's call that the module runtime ended: past its deadline the host gave up; a trap, a
-/// failed load or memory past its limit is a module not reached.
+/// failed load or memory past its limit is a module not reached. A read the host cut short is the host
+/// giving up on a call the module did answer, so it is the kind a caller treats as "the module may have acted".
 #[cfg(feature = "wasm")]
-pub(crate) fn component_failure(error: module_component::ComponentError) -> SlotError {
+pub(crate) fn component_failure(label: &str, error: module_component::ComponentError) -> SlotError {
     use module_component::ComponentError;
     let message = crate::installed::shown(&error.to_string());
     match error {
         ComponentError::TimedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
-        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::ReadCutShort(_) => SlotError::transport(message),
+        ComponentError::ReadCutShort(cut) | ComponentError::FailedAfterReadCutShort { cut, .. } => {
+            let message = crate::installed::shown(&format!("the file \"{}\" was cut short while {label} read it: {}", cut.file, cut.reason));
+            SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp }
+        }
+        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) => SlotError::transport(message),
     }
 }
 
@@ -795,6 +800,19 @@ pub(crate) fn answered(label: &str, body: &[u8]) -> Result<Js, SlotError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_read_cut_short_on_a_role_call_is_the_host_giving_up_not_a_module_not_reached() {
+        use module_component::{ComponentError, CutKind, CutShort};
+        let cut = ComponentError::ReadCutShort(CutShort { file: "a.csv".into(), reason: "the disk failed".into(), kind: CutKind::StoreFailed });
+        let error = component_failure("the files module acme", cut);
+        assert_eq!(error.decided(), Decided::HostGaveUp);
+        assert!(error.host_gave_up());
+        assert_eq!(error.code, UNANSWERED_CODE);
+        assert_eq!(error.message, "the file \"a.csv\" was cut short while the files module acme read it: the disk failed");
+        assert_eq!(component_failure("the files module acme", ComponentError::Crashed("trap".into())).decided(), Decided::Unreached);
+    }
 
     #[test]
     fn a_call_past_its_time_fails_as_a_fault_and_the_module_is_left_alone_for_as_long() {

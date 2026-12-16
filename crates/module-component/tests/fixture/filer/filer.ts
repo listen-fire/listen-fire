@@ -5,6 +5,7 @@
 //   `"none"` declares none), in chunks of `chunk` bytes. Byte `i` of the file is `i % 251`. It
 //   pauses `pauseMs` once `pauseAt` bytes are written, waits for ever at `stallAt`, and computes
 //   without ever waiting at `spinAt`. Logs `put <name>: <answer>`;
+//   `emptyForever` sends empty chunks for ever instead;
 // - `read`: reads the file value `file` (a JSON text), answering its bytes, chunks and largest chunk;
 // - `pipe`: reads `file` and stores its stream as `copy.bin`, the bytes passing from host to host;
 // - `cross`: stores a file of `bytes` bytes, publishes its value as `me` in a module global, waits
@@ -15,6 +16,8 @@
 // - `streams`: opens `count` reads of `file` without taking a byte from any, and answers what each
 //   `read` answered, `open` or `err:<the host's text>`;
 // - `peek`: reads one chunk of `file` and stops, dropping its stream;
+// - `read-then-answer`: reads `file` to its end, then answers the text `answer` as it is;
+// - `answer`: answers the text `answer` as it is;
 // - `wait`: answers after `ms`;
 // - `get` `key`, `set` `key` `value`: the state functions the handle also has;
 // - `echo`: answers at once, touching nothing.
@@ -44,6 +47,8 @@ type Asked = {
   count?: number;
   ms?: number;
   files?: string[];
+  emptyForever?: boolean;
+  answer?: string;
 };
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -61,6 +66,7 @@ async function attempt(run: () => Promise<unknown>): Promise<string> {
 // The build tool lowers an async generator to the parameter's own stream type; a stream made with
 // `wit.Stream` traps in this position.
 async function* pattern(asked: Asked) {
+  if (asked.emptyForever) for (;;) yield new Uint8Array(0);
   const total = asked.bytes ?? 5;
   const size = asked.chunk ?? 65536;
   const cycle = new Uint8Array(size + 251);
@@ -162,6 +168,11 @@ export const scopedAdapter = {
         const stored = await attempt(() => put(kept as CallCtx, 'late.bin', 'application/octet-stream', 1n, pattern({ op: 'put', bytes: 1 })));
         return `${stored}|${await reading(kept, '{"id":"f-1"}')}`;
       }
+      case 'read-then-answer':
+        await reading(cx, asked.file ?? '{"id":"f-1"}');
+        return asked.answer ?? '';
+      case 'answer':
+        return asked.answer ?? '';
       case 'wait':
         await sleep(asked.ms ?? 0);
         return 'waited';

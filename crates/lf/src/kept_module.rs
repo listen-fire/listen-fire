@@ -1705,7 +1705,7 @@ data: {"type":"message_stop"}"#.to_owned(),
                 judgments: &served.judgments,
                 judge: judge.kept_module().unwrap(),
                 opening: crate::llm_calls::Opening::default(),
-                judging: std::future::ready(Err(crate::slot_client::component_failure(error))),
+                judging: std::future::ready(Err(crate::slot_client::component_failure("the judge module", error))),
             };
             let (trapped, _) = crate::llm_calls::judgment(failing(ComponentError::Crashed("wasm trap: wasm `unreachable` instruction executed".into()))).await;
             assert!(trapped.is_err());

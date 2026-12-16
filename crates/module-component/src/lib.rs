@@ -118,6 +118,10 @@ pub enum ComponentError {
     /// The module's stream looked to it like the end of the file, so the answer is not given: the
     /// caller decides what kind of failure this is for the method it called.
     ReadCutShort(CutShort),
+    /// The call answered a failure of its own after the host ended a file it was reading before the
+    /// file's end. Its answer is kept whole, with the cut, so the caller decides what kind of failure
+    /// this is for the method it called.
+    FailedAfterReadCutShort { answer: String, cut: CutShort },
 }
 
 impl ComponentError {
@@ -132,7 +136,7 @@ impl fmt::Display for ComponentError {
             Self::Load(message) | Self::Crashed(message) => f.write_str(message),
             Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
             Self::OutOfMemory(most) => write!(f, "the module asked for more memory than the {most} bytes one copy of it may have; the copy was dropped"),
-            Self::ReadCutShort(cut) => cut.fmt(f),
+            Self::ReadCutShort(cut) | Self::FailedAfterReadCutShort { cut, .. } => cut.fmt(f),
         }
     }
 }
@@ -1023,14 +1027,15 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         }
                         let (answer, ended) = match called {
                             Ok(Ok((answer,))) => match cut_short {
-                                Some(cut) if !answers_failure(&answer) => (Err(ComponentError::ReadCutShort(cut)), Ended::Done),
-                                Some(_) | None => (Ok(answer), Ended::Done),
+                                Some(cut) if answers_failure(&answer) => (Err(ComponentError::FailedAfterReadCutShort { answer, cut }), Ended::Done),
+                                Some(cut) => (Err(ComponentError::ReadCutShort(cut)), Ended::Done),
+                                None => (Ok(answer), Ended::Done),
                             },
                             Ok(Err(trap)) => {
                                 let why = failed(&trap);
                                 let others = match &why {
                                     ComponentError::TimedOut(_) => another_ran_past(deadline),
-                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::ReadCutShort(_) => {
+                                    ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } => {
                                         ComponentError::Crashed("an earlier call crashed the instance".to_owned())
                                     }
                                 };

@@ -318,6 +318,7 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
     let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending, files };
     let answer = match component.call_with(calling).await {
         Ok(bytes) => read_answer(&call, &bytes, &mut beside),
+        Err(module_component::ComponentError::FailedAfterReadCutShort { answer, cut }) => failed_after_cut_short(&module, &call, answer.as_bytes(), &cut, &mut beside),
         Err(error) => Err(component_fault(&module, call.method, error)),
     };
     for line in component.take_logs() {
@@ -359,15 +360,36 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
             RpcError::Unanswered(format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call"))
         }
         ComponentError::Load(why) => RpcError::Unreachable(format!("module \"{name}\" could not be loaded: {why}")),
-        ComponentError::ReadCutShort(cut) => {
+        ComponentError::ReadCutShort(cut) | ComponentError::FailedAfterReadCutShort { cut, .. } => {
             use module_wire::envelope::{ADAPTER_ERROR_CODE, WRITE_MAY_HAVE_APPLIED_CODE};
             let code = if crate::remote::WRITE_METHODS.contains(&method) { WRITE_MAY_HAVE_APPLIED_CODE } else { ADAPTER_ERROR_CODE };
-            let message = format!("the file \"{}\" was cut short while \"{name}\" read it: {}", cut.file, cut.reason);
-            RpcError::Protocol { code: code.to_owned(), message, method: method.to_owned(), refusal: None }
+            RpcError::Protocol { code: code.to_owned(), message: cut_short_text(name, &cut), method: method.to_owned(), refusal: None }
         }
         ComponentError::OutOfMemory(most) => RpcError::Unanswered(format!(
             "module \"{name}\" asked for more memory during \"{method}\" than the {most} bytes one copy of it may have; it starts afresh on the next call"
         )),
+    }
+}
+
+#[cfg(feature = "wasm")]
+fn cut_short_text(module: &str, cut: &module_component::CutShort) -> String {
+    format!("the file \"{}\" was cut short while \"{module}\" read it: {}", cut.file, cut.reason)
+}
+
+/// A call that answered a failure of its own after a read it made was cut short. The module's own
+/// typed outcomes stand: "not applied" is what its vendor answered, and "may have applied" is already the
+/// cautious kind. A write's plain failure becomes "may have applied", since the module may have sent the
+/// short file on before it failed; its own text stays, with the cut after it. Any other method keeps its failure.
+#[cfg(feature = "wasm")]
+fn failed_after_cut_short(module: &Module<'_>, call: &Call<'_>, answer: &[u8], cut: &module_component::CutShort, beside: &mut Beside) -> Result<Js, RpcError> {
+    use module_wire::envelope::{WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE};
+    match read_answer(call, answer, beside) {
+        Err(RpcError::Protocol { code, message, method, refusal })
+            if crate::remote::WRITE_METHODS.contains(&call.method) && code != WRITE_NOT_APPLIED_CODE && code != WRITE_MAY_HAVE_APPLIED_CODE =>
+        {
+            Err(RpcError::Protocol { code: WRITE_MAY_HAVE_APPLIED_CODE.to_owned(), message: format!("{message}; {}", cut_short_text(module.name, cut)), method, refusal })
+        }
+        other => other,
     }
 }
 
@@ -562,6 +584,30 @@ mod tests {
                 other => panic!("{method}: {other:?}"),
             }
         }
+    }
+
+    /// A call that failed on its own after a read of it was cut short: a write's plain failure is "may have
+    /// applied" with the module's text kept, its typed outcomes stand, and any other method keeps its failure.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_failure_after_a_read_cut_short_is_may_have_applied_for_a_write_unless_the_module_typed_it() {
+        use module_component::{CutKind, CutShort};
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let cut = CutShort { file: "a.csv".into(), reason: "the disk failed".into(), kind: CutKind::StoreFailed };
+        let failure = |method: &str, code: &str| {
+            let call = Call { base_url: "x", bearer: None, team_id: "local", method, cache_scope_id: "s", params: serde_json::Value::Null, auth: None, kit_label: None };
+            let body = format!(r#"{{"ok":false,"error":{{"code":"{code}","message":"the vendor said no"}}}}"#);
+            match failed_after_cut_short(&airtable, &call, body.as_bytes(), &cut, &mut Beside::default()) {
+                Err(RpcError::Protocol { code, message, .. }) => (code, message),
+                other => panic!("{method} {code}: {other:?}"),
+            }
+        };
+        let text = "the vendor said no; the file \"a.csv\" was cut short while \"airtable\" read it: the disk failed";
+        assert_eq!(failure("createRecord", "module_error"), ("write_may_have_applied".to_owned(), text.to_owned()));
+        assert_eq!(failure("updateRecord", "adapter_error"), ("write_may_have_applied".to_owned(), text.to_owned()));
+        assert_eq!(failure("createRecord", "write_not_applied"), ("write_not_applied".to_owned(), "the vendor said no".to_owned()));
+        assert_eq!(failure("createRecord", "write_may_have_applied"), ("write_may_have_applied".to_owned(), "the vendor said no".to_owned()));
+        assert_eq!(failure("records.list", "module_error"), ("module_error".to_owned(), "the vendor said no".to_owned()));
     }
 
     const LF: &str = env!("CARGO_PKG_VERSION");

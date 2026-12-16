@@ -660,3 +660,49 @@ fn a_store_that_gives_empty_chunks_for_ever_ends_at_the_call_s_time_limit_and_le
         assert_eq!(ask(&module, "echo").await, "echo");
     });
 }
+
+const PLAIN_FAILURE: &str = r#"{"ok":false,"error":{"code":"module_error","message":"the vendor said no"}}"#;
+
+#[test]
+fn a_call_that_fails_on_its_own_after_a_read_was_cut_short_keeps_its_answer_with_the_cut() {
+    on_listen_fire_runtime(async {
+        let store = Disk::new();
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
+        let module = filer(loading());
+        let failing = json!({ "failing": 100_000 });
+        let asked = json!({ "op": "read-then-answer", "file": failing.to_string(), "answer": PLAIN_FAILURE }).to_string();
+        match ask_with(&module, &asked, lent(&store, vec![failing.clone()], &in_flight)).await {
+            Err(ComponentError::FailedAfterReadCutShort { answer, cut }) => {
+                assert_eq!(answer, PLAIN_FAILURE);
+                assert_eq!((cut.kind, cut.reason.as_str()), (module_component::CutKind::StoreFailed, "the disk failed"));
+            }
+            other => panic!("the module's failure and the cut must both be kept: {other:?}"),
+        }
+        // A failure with no cut before it is the module's answer as it was.
+        let plain = json!({ "op": "answer", "answer": PLAIN_FAILURE }).to_string();
+        assert_eq!(ask_with(&module, &plain, lent(&store, Vec::new(), &in_flight)).await, Ok(PLAIN_FAILURE.to_owned()));
+        assert_eq!(in_flight.held(), 0);
+    });
+}
+
+#[test]
+fn a_put_of_empty_chunks_for_ever_ends_at_the_call_s_time_limit_and_leaves_nothing_reserved() {
+    // Apart from the runtime, so an answer that never comes ends the test run instead of hanging it.
+    let (_finished, watching) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if watching.recv_timeout(Duration::from_secs(90)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!("a put of empty chunks for ever did not end at the call's time limit");
+            std::process::exit(1);
+        }
+    });
+    on_listen_fire_runtime(async {
+        let store = Disk::new();
+        let in_flight = InFlight::of(2 * STREAM_HOLDS);
+        let module = filer(Loading { call_deadline: Duration::from_secs(1), ..loading() });
+        let asked = json!({ "op": "put", "emptyForever": true, "size": "none", "bytes": 1 }).to_string();
+        let answered = ask_with(&module, &asked, lent(&store, Vec::new(), &in_flight)).await;
+        assert_eq!(answered, Err(ComponentError::TimedOut(Duration::from_secs(1))));
+        assert_eq!(in_flight.held(), 0);
+        assert_eq!(ask(&module, "echo").await, "echo");
+    });
+}

@@ -424,6 +424,17 @@ impl CallFiles {
         lock(&self.cut_short).clone()
     }
 
+    /// A place among the open streams and a place among the call's files, the file counted only once the
+    /// stream is admitted: a stream refused for its place uses none of the 200.
+    fn admit_stream(&self, lent: &LentFiles) -> Result<Lent, String> {
+        if self.files.load(Ordering::Relaxed) >= FILES_PER_CALL {
+            return Err(files_a_call());
+        }
+        let stream = self.open_stream(lent)?;
+        self.count_file()?;
+        Ok(stream)
+    }
+
     fn count_file(&self) -> Result<(), String> {
         self.files.try_update(Ordering::Relaxed, Ordering::Relaxed, |files| (files < FILES_PER_CALL).then_some(files + 1)).map(|_| ()).map_err(|_| files_a_call())
     }
@@ -444,8 +455,7 @@ impl CallFiles {
                 return Err(bytes_a_call());
             }
         }
-        self.count_file()?;
-        self.open_stream(lent)
+        self.admit_stream(lent)
     }
 
     /// Whether the call may read `file`: a file value it was given or stored.
@@ -455,8 +465,7 @@ impl CallFiles {
         if !lent.readable.contains(&value) && !lock(&self.stored).contains(&value) {
             return Err(not_readable(&value));
         }
-        self.count_file()?;
-        Ok((self.open_stream(lent)?, value))
+        Ok((self.admit_stream(lent)?, value))
     }
 
     /// The stream's reservation of its tenant's share and the budget, waited for until the handle closes.
@@ -1084,6 +1093,61 @@ mod tests {
             assert_eq!(in_flight.held(), 0, "a refusal reserves nothing");
             drop(open.pop());
             assert!(call.admit_put(&asked()).is_ok(), "a place given back is lent again");
+        });
+    }
+
+    #[test]
+    fn a_refused_stream_counts_no_file_so_the_call_can_still_open_all_its_200() {
+        on_runtime(async {
+            let (store, in_flight) = (Arc::new(Never::default()), InFlight::of(64 * STREAM_HOLDS));
+            let call = lent(&store, &in_flight);
+            let mut open: Vec<_> = (0..STREAMS_PER_CALL).map(|_| call.admit_put(&asked()).unwrap()).collect();
+            for _ in 0..3 {
+                assert!(call.admit_put(&asked()).is_err());
+                assert!(call.admit_read(r#"{"id":"f-1"}"#).is_err());
+            }
+            assert_eq!(call.files.load(std::sync::atomic::Ordering::Relaxed), STREAMS_PER_CALL);
+            drop(open.pop());
+            let mut admitted = STREAMS_PER_CALL;
+            while let Ok(stream) = call.admit_put(&asked()) {
+                drop(stream);
+                admitted += 1;
+            }
+            assert_eq!(admitted, super::FILES_PER_CALL);
+            assert_eq!(call.admit_put(&asked()).err(), Some(super::files_a_call()));
+        });
+    }
+
+    /// A store whose puts end the moment they are asked.
+    struct Finishing;
+
+    impl FileStore for Finishing {
+        fn put(&self, _: &str, _: Putting) -> Result<Storing, String> {
+            Ok(Storing { part: "part-1".to_owned(), stored: Box::pin(async { Ok(r#"{"id":"f-9"}"#.to_owned()) }) })
+        }
+        fn open(&self, _: &str, _: &Value) -> BoxFuture<'static, Result<FileBytes, String>> {
+            Box::pin(async { Ok(Box::pin(futures::stream::pending()) as FileBytes) })
+        }
+        fn remove(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_put_that_ends_normally_gives_back_its_place_its_share_and_its_budget_at_once_while_its_handle_is_open() {
+        on_runtime(async {
+            let in_flight = InFlight::of(2 * STREAM_HOLDS);
+            let lent = LentFiles { store: Arc::new(Finishing), tenant: "t".to_owned(), readable: Vec::new(), in_flight: in_flight.clone() };
+            let call = CallFiles::new(FilesLending::Lent(lent), Arc::default());
+            let lent_files = call.admit_put(&asked()).unwrap();
+            let budget = call.reserve(&lent_files, Some("a.bin")).await.unwrap();
+            let (held, from_module) = call.start_put(lent_files, asked(), budget).unwrap();
+            assert_eq!((in_flight.held(), call.open.load(std::sync::atomic::Ordering::Relaxed)), (STREAM_HOLDS, 1));
+            from_module.end(super::End::Whole);
+            assert_eq!(call.finish_put(&held, &from_module, "a.bin").await, Ok(r#"{"id":"f-9"}"#.to_owned()));
+            assert_eq!((in_flight.held(), in_flight.held_by("t"), call.open.load(std::sync::atomic::Ordering::Relaxed)), (0, 0, 0), "released before the call ends");
+            assert!(held.lock().unwrap().is_none());
+            assert!(call.admit_read(r#"{"id":"f-9"}"#).is_ok(), "the stored file is readable and its place was given back");
         });
     }
 
