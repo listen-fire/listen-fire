@@ -48,10 +48,11 @@ pub const BESIDE_THE_SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 /// is read from this process's environment: every process on one database must run with the same setting.
 pub const CONDEMNED_AT_LEAST_MS: i64 = 60 * 60 * 1000;
 
-/// How long a row stays condemned on a host whose segments may run for `segment_limit`.
-fn condemned_for_ms(segment_limit: Duration) -> i64 {
+/// How long a row stays condemned on a host whose segments may run for `segment_limit` and whose module calls
+/// may take `call_limit`.
+fn condemned_for_ms(segment_limit: Duration, call_limit: Duration) -> i64 {
     let limit = i64::try_from(segment_limit.as_millis()).unwrap_or(i64::MAX);
-    let call = i64::try_from(crate::module_hosts::call_timeout().as_millis()).unwrap_or(i64::MAX);
+    let call = i64::try_from(call_limit.as_millis()).unwrap_or(i64::MAX);
     CONDEMNED_AT_LEAST_MS.max(limit.saturating_mul(2).saturating_add(call))
 }
 
@@ -726,6 +727,9 @@ pub struct Collecting<'a> {
     /// How long one segment of a run may take on this host (`segment::segment_wall_clock`): the wait between
     /// marking a file and deleting it follows it.
     pub segment_limit: Duration,
+    /// How long one module call may take (`callTimeout` in the project's `lf.yaml`). Whoever starts a collection
+    /// reads it from the project: the wait is too short when it comes from a default.
+    pub call_limit: Duration,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -777,9 +781,9 @@ pub fn collect(collecting: &Collecting<'_>, out: &mut dyn Write) -> Result<Colle
 
 /// `collect`, with the one collector's lock already taken by the caller (none for a dry run).
 fn collect_holding(collecting: &Collecting<'_>, out: &mut dyn Write, _one_collector: Option<Holding>) -> Result<Collected, String> {
-    let Collecting { database, documents, tenant, now_ms, dry_run, speak_only_of_work, segment_limit } = collecting;
+    let Collecting { database, documents, tenant, now_ms, dry_run, speak_only_of_work, segment_limit, call_limit } = collecting;
     let (tenant, now_ms, dry_run) = (*tenant, *now_ms, *dry_run);
-    let condemned_for = condemned_for_ms(*segment_limit);
+    let condemned_for = condemned_for_ms(*segment_limit, *call_limit);
     let judged = judge(database, tenant, now_ms)?;
 
     let mut done = Collected::default();
@@ -895,6 +899,10 @@ fn why_of(judged: &Judged) -> Why {
 /// `listen-fire files collect [--dry-run]`: one collection of the project's store. It ends non zero when a file
 /// could not be deleted, and says how many. The time is the machine's own.
 pub async fn command(project: &crate::project::Project, spec: &StoreSpec, dry_run: bool, out: &mut dyn Write) -> Result<i32, String> {
+    command_at(project, spec, dry_run, crate::limiter::now_ms(), out).await
+}
+
+async fn command_at(project: &crate::project::Project, spec: &StoreSpec, dry_run: bool, now_ms: i64, out: &mut dyn Write) -> Result<i32, String> {
     let tenant = match spec {
         StoreSpec::Sqlite(_) => crate::backend::SQLITE_TENANT,
         StoreSpec::Postgres { tenant, .. } => tenant,
@@ -910,13 +918,13 @@ pub async fn command(project: &crate::project::Project, spec: &StoreSpec, dry_ru
     if dry_run && module_named {
         said(out, &format!("a dry run asks the files module \"{}\" nothing: the files it holds are listed as if it offered files.delete", project.core.files.name))?;
     }
-    let done = collect(&Collecting { database: &database, documents: &documents, tenant, now_ms: crate::limiter::now_ms(), dry_run, speak_only_of_work: false, segment_limit: crate::segment::segment_wall_clock()? }, out)?;
+    let done = collect(&Collecting { database: &database, documents: &documents, tenant, now_ms, dry_run, speak_only_of_work: false, segment_limit: crate::segment::segment_wall_clock()?, call_limit: project.call_timeout }, out)?;
     Ok(if done.failed > 0 { 1 } else { 0 })
 }
 
 /// The collection a long running host starts beside its sweep of lost runs, on a thread of its own. Which host
 /// does it and when is `Session::collect_beside` (crate::runs).
-pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, tenant: String, now_ms: i64) -> std::thread::JoinHandle<()> {
+pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, tenant: String, now_ms: i64, call_limit: Duration) -> std::thread::JoinHandle<()> {
     contained(
         move || {
             let database = Database::open(&spec)?;
@@ -937,7 +945,7 @@ pub fn beside_the_sweep(spec: StoreSpec, documents: std::sync::Arc<Documents>, t
                 return Ok(());
             }
             let mut lines = Vec::new();
-            let collected = collect_holding(&Collecting { database: &database, documents: &documents, tenant: &tenant, now_ms, dry_run: false, speak_only_of_work: true, segment_limit }, &mut lines, Some(held));
+            let collected = collect_holding(&Collecting { database: &database, documents: &documents, tenant: &tenant, now_ms, dry_run: false, speak_only_of_work: true, segment_limit, call_limit }, &mut lines, Some(held));
             for line in String::from_utf8_lossy(&lines).lines() {
                 eprintln!("listen-fire: {line}");
             }
@@ -984,6 +992,7 @@ mod tests {
     const NOW: i64 = 4_000_000_000_000;
     const HOUR: i64 = 60 * 60 * 1000;
     const MINUTE: i64 = 60 * 1000;
+    const DEFAULT_CALL_LIMIT: Duration = crate::module_hosts::DEFAULT_CALL_TIMEOUT;
     const DEFAULT_SEGMENT_LIMIT: Duration = Duration::from_secs(crate::segment::DEFAULT_WALL_CLOCK_SECONDS);
 
     enum Sql {
@@ -1193,7 +1202,7 @@ mod tests {
 
     fn collect_in(env: &Env, documents: &Documents, now_ms: i64, dry_run: bool) -> (Collected, String) {
         let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents, tenant: &env.tenant, now_ms, dry_run, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
+        let collecting = Collecting { database: &env.database, documents, tenant: &env.tenant, now_ms, dry_run, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT, call_limit: DEFAULT_CALL_LIMIT };
         let done = collect(&collecting, &mut out).unwrap();
         (done, String::from_utf8(out).unwrap())
     }
@@ -1392,7 +1401,7 @@ mod tests {
         }
 
         fn collect_at(&self, now_ms: i64) -> Result<Collected, String> {
-            let collecting = Collecting { database: &self.database, documents: &self.env.documents, tenant: &self.env.tenant, now_ms, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
+            let collecting = Collecting { database: &self.database, documents: &self.env.documents, tenant: &self.env.tenant, now_ms, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT, call_limit: DEFAULT_CALL_LIMIT };
             collect(&collecting, &mut Vec::new())
         }
 
@@ -1541,14 +1550,14 @@ mod tests {
         env.exec("create table aa_mentions_c (v text); create table zz_broken (a text); insert into zz_broken values ('x'); alter table zz_broken add column b generated always as (abs(-9223372036854775808)) virtual");
         env.mention("aa_mentions_c", &kept.file_id);
         let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT, call_limit: DEFAULT_CALL_LIMIT };
         assert!(collect(&collecting, &mut out).is_err());
         assert!(stays(&env, &unmarked) && stays(&env, &marked) && stays(&env, &kept));
         assert_eq!((env.mark_of(&unmarked), env.mark_of(&marked), env.mark_of(&kept)), (None, Some(NOW - 2 * HOUR), Some(NOW - 2 * HOUR)));
     }
 
     fn collect_with_segment_limit(env: &Env, now_ms: i64, segment_limit: Duration) -> Collected {
-        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms, dry_run: false, speak_only_of_work: false, segment_limit };
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms, dry_run: false, speak_only_of_work: false, segment_limit, call_limit: DEFAULT_CALL_LIMIT };
         collect(&collecting, &mut Vec::new()).unwrap()
     }
 
@@ -1584,16 +1593,60 @@ mod tests {
     });
 
     #[test]
+    fn the_command_waits_by_the_projects_call_time_limit_not_the_default() {
+        let root = std::env::temp_dir().join(format!("lf-collect-cmd-{}", uuid::Uuid::new_v4()));
+        crate::init::run(&root, &mut Vec::new()).unwrap();
+        let lf = root.join("lf.yaml");
+        std::fs::write(&lf, format!("{}callTimeout: 7200\n", std::fs::read_to_string(&lf).unwrap())).unwrap();
+        let project = crate::project::load_project(&root).unwrap();
+        let spec = StoreSpec::of_command(None, &project, None, &[]).unwrap();
+        let documents = Documents::new(&project.lf_dir).with_rows(Rows::Table(StoredFiles::open(&spec).unwrap()));
+        let database = Database::open(&spec).unwrap();
+        let stored = |name: &str| {
+            let key = format!("movement-files/local/{}/{name}", uuid::Uuid::new_v4());
+            documents.write(&key, b"bytes").unwrap();
+            let row = StoredFile { file_id: key, stored_at: NOW - 30 * HOUR, run: None, size: 5, from: None, kind: FileKind::Stored };
+            database.table.record("local", &row, u64::MAX).unwrap();
+            row
+        };
+        let two_hours_old = stored("a.txt");
+        let three_hours_old = stored("b.txt");
+        database.table.condemn("local", &[two_hours_old.file_id.clone()], NOW - 2 * HOUR).unwrap();
+        database.table.condemn("local", &[three_hours_old.file_id.clone()], NOW - 3 * HOUR).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(command_at(&project, &spec, false, NOW, &mut Vec::new())).unwrap();
+        let rows = database.snapshot().unwrap().rows_before("local", i64::MAX).unwrap();
+        let has = |row: &StoredFile| rows.iter().any(|r| r.file.file_id == row.file_id);
+        assert!(has(&two_hours_old), "a call may take two hours, so twice the segment limit and that is two and a half hours: a mark of two is too young");
+        assert!(!has(&three_hours_old), "a mark of three hours is old enough");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_collection_beside_the_sweep_waits_by_the_call_time_limit_it_is_given() {
+        let env = Env::sqlite();
+        let young = env.stored("a.txt", 30 * HOUR, None);
+        let old = env.stored("b.txt", 30 * HOUR, None);
+        env.set_mark(&young, NOW - 2 * HOUR);
+        env.set_mark(&old, NOW - 3 * HOUR);
+        let spec = match &env.sql { Sql::Sqlite(path) => StoreSpec::Sqlite(path.clone()), #[cfg(feature = "postgres")] _ => unreachable!() };
+        let documents = Arc::new(Documents::new(&env.dir).with_rows(Rows::Table(StoredFiles::open(&spec).unwrap())));
+        beside_the_sweep(spec, documents, env.tenant.clone(), NOW, Duration::from_secs(2 * 60 * 60)).join().unwrap();
+        assert!(stays(&env, &young), "the project's call time limit is two hours, so a mark of two is too young");
+        assert!(goes(&env, &old));
+    }
+
+    #[test]
     fn a_collector_holding_the_lock_does_not_use_up_the_hours_claim_of_the_collection_beside_the_sweep() {
         let env = Env::sqlite();
         let file = env.stored("a.txt", 30 * HOUR, None);
         let spec = match &env.sql { Sql::Sqlite(path) => StoreSpec::Sqlite(path.clone()), #[cfg(feature = "postgres")] _ => unreachable!() };
         let documents = Arc::new(Documents::new(&env.dir).with_rows(Rows::Table(StoredFiles::open(&spec).unwrap())));
         let holding = env.database.hold().unwrap();
-        beside_the_sweep(spec.clone(), documents.clone(), env.tenant.clone(), NOW).join().unwrap();
+        beside_the_sweep(spec.clone(), documents.clone(), env.tenant.clone(), NOW, DEFAULT_CALL_LIMIT).join().unwrap();
         assert_eq!(env.mark_of(&file), None, "the lock was held, so nothing ran");
         drop(holding);
-        beside_the_sweep(spec, documents, env.tenant.clone(), NOW + MINUTE).join().unwrap();
+        beside_the_sweep(spec, documents, env.tenant.clone(), NOW + MINUTE, DEFAULT_CALL_LIMIT).join().unwrap();
         assert_eq!(env.mark_of(&file), Some(NOW + MINUTE), "the hour was not used up");
     }
 
@@ -1617,7 +1670,7 @@ mod tests {
         assert!(stays(&env, &file));
         env.exec(&format!("create table {name}.u (w bytea[])"));
         let mut out = Vec::new();
-        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
+        let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT, call_limit: DEFAULT_CALL_LIMIT };
         let failed = collect(&collecting, &mut out).unwrap_err();
         assert!(failed.contains("\"w\"") && failed.contains(name.as_str()) && failed.contains("bytea[]"), "{failed}");
         assert!(stays(&env, &file));
@@ -1643,7 +1696,7 @@ mod tests {
         let fails = |table: &str, column_type: &str| {
             env.exec(&format!("create table {name}.{table} (c {column_type})"));
             let mut out = Vec::new();
-            let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT };
+            let collecting = Collecting { database: &env.database, documents: &env.documents, tenant: &env.tenant, now_ms: NOW + 3 * HOUR, dry_run: false, speak_only_of_work: false, segment_limit: DEFAULT_SEGMENT_LIMIT, call_limit: DEFAULT_CALL_LIMIT };
             let failed = collect(&collecting, &mut out).unwrap_err();
             assert!(failed.contains("\"c\"") && failed.contains(&format!("\"{table}\"")) && failed.contains("no collection will delete anything on this database until that column is changed or removed"), "{table}: {failed}");
             assert!(stays(&env, &file), "{table}");
@@ -2057,11 +2110,11 @@ mod tests {
         let file = env.stored("a.txt", 30 * HOUR, None);
         let spec = match &env.sql { Sql::Sqlite(path) => StoreSpec::Sqlite(path.clone()), #[cfg(feature = "postgres")] _ => unreachable!() };
         let documents = Arc::new(Documents::new(&env.dir).with_rows(Rows::Table(StoredFiles::open(&spec).unwrap())));
-        beside_the_sweep(spec.clone(), documents.clone(), env.tenant.clone(), NOW).join().unwrap();
+        beside_the_sweep(spec.clone(), documents.clone(), env.tenant.clone(), NOW, DEFAULT_CALL_LIMIT).join().unwrap();
         assert_eq!(env.mark_of(&file), Some(NOW), "the first one ran and condemned");
         env.set_mark(&file, NOW - 2 * HOUR);
         env.exec(&format!("update stored_file set condemned_at = {} where file_id = '{}'", NOW - 2 * HOUR, file.file_id));
-        beside_the_sweep(spec, documents, env.tenant.clone(), NOW + 10 * MINUTE).join().unwrap();
+        beside_the_sweep(spec, documents, env.tenant.clone(), NOW + 10 * MINUTE, DEFAULT_CALL_LIMIT).join().unwrap();
         assert!(stays(&env, &file), "within the hour the record said no, so nothing ran");
     }
 }

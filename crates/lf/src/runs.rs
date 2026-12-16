@@ -2382,7 +2382,7 @@ impl Session {
             return None;
         }
         self.collected_at.set(Some(std::time::Instant::now()));
-        Some(crate::collector::beside_the_sweep(self.store_spec.clone(), self.documents.clone(), self.store.tenant().to_string(), now_ms))
+        Some(crate::collector::beside_the_sweep(self.store_spec.clone(), self.documents.clone(), self.store.tenant().to_string(), now_ms, self.project.call_timeout))
     }
 
     /// One work row's work, as a worker that claimed it runs it: the runs
