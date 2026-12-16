@@ -224,7 +224,7 @@ interface Stand {
 }
 
 /** A Dropbox of two 20 MiB files at the root: `big.bin`, and `cut.bin`, which Dropbox stops sending at 5 MiB. */
-async function standIn(): Promise<Stand> {
+async function standIn(options: { host?: string } = {}): Promise<Stand> {
   const state: Stand = { url: '', uploads: [], downloads: [], slowDownOnce: false, stop: async () => undefined };
   const listing = JSON.stringify({ entries: ['big.bin', 'cut.bin'].map((name) => ({ '.tag': 'file', name, path_display: `/${name}`, size: SIZE })), has_more: false, cursor: 'c' });
   const arg = (request: IncomingMessage): string => {
@@ -278,7 +278,7 @@ async function standIn(): Promise<Stand> {
   await new Promise<void>((listening) => server.listen(0, '127.0.0.1', listening));
   const address = server.address();
   assert.ok(address !== null && typeof address === 'object');
-  state.url = `http://127.0.0.1:${address.port}`;
+  state.url = `http://${options.host ?? '127.0.0.1'}:${address.port}`;
   state.stop = () => new Promise<void>((closed) => (server.closeAllConnections(), server.close(() => closed())));
   return state;
 }
@@ -335,6 +335,27 @@ test('Dropbox as a component: a 20 MiB file copied is the same bytes after a 429
     assert.match(cut.out, /the file "cut\.bin" was declared to be 20971520 bytes, but 5242880 arrived/, cut.out);
     assert.equal(dropbox.uploads.length, 2, 'nothing of the cut file was sent on');
     assert.equal(storedFiles(dir).length, before, 'the cut download stored nothing the program can see');
+  } finally {
+    await dropbox.stop();
+    await fake.stop();
+  }
+});
+
+test('Dropbox as a component: a file copied is stored by the host and read by the module when Dropbox is reached by a name that is not the host\'s own address', { timeout: 10 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  // Listening on 127.0.0.1 and named `localhost`: the host's own links say 127.0.0.1, which the module may not reach here.
+  const dropbox = await standIn({ host: 'localhost' });
+  try {
+    execFileSync(process.execPath, [join(__dirname, '../../../../packages/module-kit/component/build.mjs')], { cwd: join(__dirname, '../../../../modules/dropbox'), stdio: 'inherit' });
+    const dir = await connected({ base: dropbox.url, oauth: fake.url });
+    writeFileSync(join(dir, 'movements', 'copy_big.mvt'), COPY('big.bin', 'big_copy'));
+    const checked = await run(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    const copied = await run(dir, 'run', 'copy_big_copy');
+    assert.equal(copied.code, 0, copied.out);
+    assert.deepEqual(dropbox.uploads, [{ path: '/big_copy.bin', length: String(SIZE), bytes: SIZE, sha256: EXPECTED_SHA }], 'Dropbox holds the same bytes, sent once');
+    assert.deepEqual(dropbox.downloads, ['/big.bin'], 'the file was downloaded once, by the module into the host\'s store');
   } finally {
     await dropbox.stop();
     await fake.stop();
