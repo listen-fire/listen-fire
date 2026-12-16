@@ -872,7 +872,7 @@ mod tests {
         install(state_file(), KEPT_MS);
         assert_eq!(ask("records.everything", Js::Null).0, 400);
         assert_eq!(ask("records.failedRuns", Js::Obj(obj! { "limit" => Js::Num(1.into()) })).0, 400, "no `until`");
-        assert_eq!(ask("records.pausedRuns", Js::Obj(obj! { "limit" => Js::Num(1.into()) })).1.get("result"), Some(&Js::Arr(vec![])), "listen-fire fails a run at its cost cap: it pauses none");
+        assert_eq!(ask("records.pausedRuns", Js::Obj(obj! { "limit" => Js::Num(1.into()) })).1.get("result"), Some(&Js::Arr(vec![])), "listen-fire parks a run at its cost cap without a pause record: it lists none");
         assert_eq!(ask("records.webBaseUrl", Js::Null).1.get("result"), Some(&Js::Null), "listen-fire has no runs page");
     }
 }

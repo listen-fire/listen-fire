@@ -37,8 +37,8 @@ use module_wire::envelope::{CREDENTIAL_REFUSED_CODE, WRITE_MAY_HAVE_APPLIED_CODE
 pub const TEAM: &str = "local";
 
 /// The host methods this host serves, by path: the engine asks an optional
-/// one only of a host that lists it. A cost-cap pause (`commitLimitPause`)
-/// is not served (a cap met inside a segment is read as `RunCostCapExceeded`, below).
+/// one only of a host that lists it. A cost-cap pause record (`commitLimitPause`) is not served: a run
+/// that meets the cap is parked all the same, as a suspended run (`commitSuspension`).
 const SERVES: &[&str] = &[
     "segment.open",
     "segment.close",
@@ -1117,8 +1117,9 @@ fn thrown_message(error: &Json) -> String {
                 chain.len().saturating_sub(1)
             )
         }
-        // A priced call met the cap. listen-fire serves no limit pause, so the run
-        // fails here where the platform would pause it.
+        // The cap met where a run cannot be parked (a run parks at a cap through `commitSuspension`, which
+        // this host serves, so this answer is the exception). The run parks without the platform's pause
+        // record, which `commitLimitPause` would keep and this host does not serve.
         Some("RunCostCapExceeded") => {
             let dollars = |key: &str| error.get(key).and_then(Json::as_f64).map(|m| format!("${:.2}", m / 1_000_000.0)).unwrap_or_else(|| "?".into());
             format!(
@@ -1645,7 +1646,7 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     let Js::Obj(answered) = &answer else {
         return failed(format!("plugin \"{plugin}\": invokePlugin answered something other than an object"));
     };
-    let lines = match plugin_cost(&plugin, answered, &spent) {
+    let lines = match plugin_cost(&plugin, PluginSpend { answered, spent: &spent }) {
         Ok(lines) => lines,
         Err(why) => return failed(why),
     };
@@ -1683,10 +1684,16 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     Ok(Ok(Some(host.wire.borrow().write(&value))))
 }
 
+/// A plugin's answer, and what its module's answers said they spent.
+struct PluginSpend<'a> {
+    answered: &'a Obj,
+    spent: &'a [(String, f64)],
+}
+
 /// The cost lines a plugin's answer rides: its own `costMicrodollars` under `plugin:<name>`, then what its
 /// module's answers said they spent. A malformed `costMicrodollars` is why the call fails instead; the
 /// caller then charges that spending to the run directly, as it does for any failed call.
-fn plugin_cost(plugin: &str, answered: &Obj, spent: &[(String, f64)]) -> Result<Vec<Js>, String> {
+fn plugin_cost(plugin: &str, PluginSpend { answered, spent }: PluginSpend<'_>) -> Result<Vec<Js>, String> {
     let mut lines = cost_lines(spent);
     if let Some(Js::Num(microdollars)) = answered.get("costMicrodollars") {
         microdollars
@@ -2035,13 +2042,13 @@ mod tests {
     fn a_plugins_cost_rides_its_answer_and_a_malformed_one_fails_the_call() {
         let spent = vec![("ocr".to_owned(), 7.0)];
         let answered = |cost: Js| obj! { "text" => Js::str("t"), "costMicrodollars" => cost };
-        let lines = plugin_cost("p", &answered(Js::Num(serde_json::Number::from(5))), &spent).unwrap();
+        let lines = plugin_cost("p", PluginSpend { answered: &answered(Js::Num(serde_json::Number::from(5))), spent: &spent }).unwrap();
         assert_eq!(Js::Arr(lines).to_json(), r#"[{"source":"plugin:p","microdollars":5},{"source":"adapter:ocr","microdollars":7.0}]"#);
         for (cost, why) in [
             (1e30, "a malformed cost: a line of more than 1000000000000 microdollars, the most one cost line may be"),
             (-5.0, "a malformed cost: a line of negative microdollars"),
         ] {
-            let malformed = plugin_cost("p", &answered(Js::Num(serde_json::Number::from_f64(cost).unwrap())), &spent).unwrap_err();
+            let malformed = plugin_cost("p", PluginSpend { answered: &answered(Js::Num(serde_json::Number::from_f64(cost).unwrap())), spent: &spent }).unwrap_err();
             assert_eq!(malformed, format!("plugin \"p\": invokePlugin answered {why}"));
         }
         assert_eq!(cost_lines(&spent).len(), 1, "the spending charged on that failure");

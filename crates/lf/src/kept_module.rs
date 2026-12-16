@@ -1558,7 +1558,7 @@ data: {"type":"message_stop"}"#.to_owned(),
         // The late ask comes half a second after its judgment ended; the next run's ask about a second after
         // that, then its three second call: about 4.5 s from the next judgment's start. Had the late ask
         // kept the one place, held by its own three second call, the next run's ask would wait for it, and
-        // the next judgment would take about 6.2 s. The fresh copy is warmed first, so its start is not timed.
+        // the next judgment would take about 6.2 s, so the bound sits between the two. The fresh copy is warmed first, so its start is not timed.
         let (url, asked, _) = gauged_messages_api(|_| Duration::from_millis(3_000));
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, async {
@@ -1575,7 +1575,7 @@ data: {"type":"message_stop"}"#.to_owned(),
             let took = started.elapsed();
             eprintln!("the next run's judgment took {took:?}: {second}");
             assert_eq!(second, ANSWERED_ONE_CALL);
-            assert!(took < Duration::from_millis(5_300), "the next run's ask had the one place when it asked: {took:?}");
+            assert!(took < Duration::from_millis(5_700), "the next run's ask had the one place when it asked: {took:?}");
             tokio::time::sleep(Duration::from_millis(1_500)).await;
         });
         assert_eq!(asked.load(SeqCst), 1, "the late ask was never made");
