@@ -36,9 +36,9 @@ pub async fn serve_judge(listen: Listen) -> Result<(), String> {
 
 fn delete_refusal(error: StoreError) -> Refusal {
     match error {
-        StoreError::Refused(message) | StoreError::FilesModule(message) => Refusal::new("not_found", message),
+        StoreError::Refused(message) => Refusal::new("not_found", message),
         StoreError::Missing(full) => Refusal::new("not_found", without_the_path("while deleting a file", &full)),
-        StoreError::TooLarge(full) | StoreError::Failed(full) => Refusal::failed(without_the_path("while deleting a file", &full)),
+        StoreError::TooLarge(full) | StoreError::Failed(full) | StoreError::FilesModule(full) => Refusal::failed(without_the_path("while deleting a file", &full)),
     }
 }
 
@@ -46,8 +46,18 @@ fn delete_refusal(error: StoreError) -> Refusal {
 /// host's folders, so its caller is told only that the store failed.
 fn put_refusal(error: StoreError) -> Refusal {
     match error {
-        StoreError::Refused(message) | StoreError::FilesModule(message) | StoreError::TooLarge(message) => Refusal::failed(message),
-        StoreError::Missing(full) | StoreError::Failed(full) => Refusal::failed(without_the_path("while storing a file", &full)),
+        StoreError::Refused(message) | StoreError::TooLarge(message) => Refusal::failed(message),
+        StoreError::Missing(full) | StoreError::Failed(full) | StoreError::FilesModule(full) => Refusal::failed(without_the_path("while storing a file", &full)),
+    }
+}
+
+/// An open that failed: a limit and a refusal of the caller's own request say what they were; a files module's text and any other
+/// failure name the host's folders or the module, so the caller is told only that the store failed.
+fn open_refusal(error: StoreError) -> Refusal {
+    match error {
+        StoreError::TooLarge(message) => Refusal::new("file_too_large", message),
+        StoreError::Refused(message) => Refusal::new("not_found", message),
+        StoreError::Missing(full) | StoreError::Failed(full) | StoreError::FilesModule(full) => Refusal::new("not_found", without_the_path("while opening a file", &full)),
     }
 }
 
@@ -75,11 +85,7 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     let object_uri = text("objectUri")?;
                     let missing = |m: String| Refusal::new("not_found", m);
                     let tenant = crate::documents::tenant_of(object_uri).ok_or_else(|| missing(format!("no stored document {object_uri}")))?;
-                    let answered = |error: StoreError| match error {
-                        StoreError::TooLarge(message) => Refusal::new("file_too_large", message),
-                        StoreError::Refused(message) | StoreError::FilesModule(message) => missing(message),
-                        StoreError::Missing(full) | StoreError::Failed(full) => missing(without_the_path("while opening a file", &full)),
-                    };
+                    let answered = open_refusal;
                     let chunks = documents.open_stream(tenant, object_uri).map_err(answered)?;
                     let bytes = crate::documents::collect(chunks, object_uri, crate::documents::MODULE_FILE_BYTES).await.map_err(answered)?;
                     Ok(Js::from(obj! { "bytes" => Js::str(crate::http_out::base64(&bytes)) }))
@@ -131,5 +137,15 @@ mod tests {
         let limit = put_refusal(crate::documents::over_the_limit("big.bin"));
         assert_eq!(limit.message, format!("the file \"big.bin\" is over the limit of {} bytes", crate::documents::MAX_FILE_BYTES));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_files_modules_own_text_is_never_handed_to_the_module_calling_the_files_slot() {
+        let said = "the files module \"@acme/vault\": files.put answered 500 at https://vault.internal/x";
+        let told = |refusal: Refusal| refusal.message;
+        for message in [told(put_refusal(StoreError::FilesModule(said.into()))), told(delete_refusal(StoreError::FilesModule(said.into()))), told(open_refusal(StoreError::FilesModule(said.into())))] {
+            assert!(!message.contains("vault"), "{message}");
+            assert!(message.contains("the operator's log has the detail"), "{message}");
+        }
     }
 }
