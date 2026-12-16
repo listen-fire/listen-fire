@@ -8,8 +8,7 @@ import { AttioAPIClient } from '../api_client';
 
 describe('a 401 from Attio', () => {
   const fetchMock = jest.fn();
-  global.fetch = fetchMock as unknown as typeof fetch;
-  const client = () => new AttioAPIClient({ accessToken: 't', baseUrl: 'http://attio.test' }, { retry: { sleep: async () => undefined, random: () => 1, baseDelayMs: 1 } });
+  const client = () => new AttioAPIClient({ accessToken: 't', baseUrl: 'http://attio.test' }, { fetch: fetchMock, retry: { sleep: async () => undefined, random: () => 1, baseDelayMs: 1 } });
   const refused = () => new Response('{"message":"Invalid token"}', { status: 401, statusText: 'Unauthorized' });
 
   beforeEach(() => fetchMock.mockReset());

@@ -192,6 +192,27 @@ describe.each(writes)('a write: $name', (call) => {
     expect(requests).toHaveLength(1);
   });
 
+  it('is sent once when the connection drops while the body of its 200 answer is read, and may have applied', async () => {
+    jest.useFakeTimers();
+    const dropped = (): Response =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"data":'));
+            controller.error(new Error('socket hang up'));
+          },
+        }),
+        { status: 200 },
+      );
+    const { fetchImpl, requests } = scripted([dropped]);
+    const pending = clientOver(fetchImpl)
+      .fetch({ route: call.route, method: call.method, body: call.body ?? {}, responseValidator: z.object({ data: z.array(z.unknown()) }) })
+      .catch((e: unknown) => e);
+    await jest.advanceTimersByTimeAsync(300_000);
+    expect(await pending).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(requests).toHaveLength(1);
+  });
+
   it('is sent once when its answer cannot be read, and may have applied', async () => {
     jest.useFakeTimers();
     const { fetchImpl, requests } = scripted([() => new Response(JSON.stringify({ data: 1 }), { status: 200 })]);
@@ -240,6 +261,11 @@ describe('a file download, which is a read', () => {
       await clientOver(fetchImpl).downloadFile({ fileId: 'file-1' });
       expect(requests).toHaveLength(2);
     }
+  });
+
+  it('keeps its own words around the kit\'s when it gives up after a 500', async () => {
+    const { fetchImpl } = scripted([status(500)]);
+    await expect(clientOver(fetchImpl).downloadFile({ fileId: 'file-1' })).rejects.toThrow(/^Attio file download failed: GET \/v2\/files\/file-1\/download — .*HTTP 500 after 4 attempts/);
   });
 
   it('says so when Attio refuses it, with the old text', async () => {

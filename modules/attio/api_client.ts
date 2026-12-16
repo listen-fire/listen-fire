@@ -9,7 +9,7 @@ import {
   KNOWN_ATTIO_ATTRIBUTE_TYPES,
 } from './attributes';
 import { reportAttioFieldRejected } from './field_rejections';
-import { RetriesExhaustedError, declaredRequests, isRead, retryingFetch, type DeclaredRequests, type RetryFetchOptions } from 'module-kit/retry_fetch';
+import { RetriesExhaustedError, declaredRequests, isPolicyRefusal, isRead, retryingFetch, type DeclaredRequests, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import { NO_FILE_BYTES_IN_A_COMPONENT, type AttioPrepareUpload, type AttioUploadSource } from './file_bytes';
@@ -203,8 +203,8 @@ async function parseJsonResponse(response: Response, serviceName: string): Promi
   }
 }
 
-/** Attio refused a write with a 4xx: it did not act, so running it again is safe. The retry below tells it from the kit's own
- *  `WriteNotAppliedError`, which stops a write that was never sent, because only Attio's refusal can be mended and sent again. */
+/** Attio refused a write with a 4xx, so the first attempt did nothing and the retry below may mend the request and send it again.
+ *  The retry tells it from the kit's own `WriteNotAppliedError`, which stops a write that was never sent, because only Attio's refusal can be mended. */
 export class AttioWriteRefusedError extends WriteNotAppliedError {
   constructor(message: string, options: { status: number }) {
     super(message, options);
@@ -1897,10 +1897,16 @@ class AttioAPIClient implements AttioConfigurer {
   }: {
     fileId: string;
   }): Promise<{ stream: ReadableStream<Uint8Array>; contentType: string | null }> {
-    const response = await this.transportFetch(new URL(`${this.baseUrl}/v2/files/${fileId}/download`), {
-      method: 'GET',
-      headers: { Authorization: 'Bearer ' + this.accessToken },
-    });
+    let response: Response;
+    try {
+      response = await this.transportFetch(new URL(`${this.baseUrl}/v2/files/${fileId}/download`), {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + this.accessToken },
+      });
+    } catch (error) {
+      if (isPolicyRefusal(error)) throw error;
+      throw new Error(`Attio file download failed: GET /v2/files/${fileId}/download — ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
     if (response.status >= 400 || !response.body) {
       let text: string | undefined;
       try {
