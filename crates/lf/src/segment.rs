@@ -952,7 +952,7 @@ fn wall_clock_fault(wall_clock: std::time::Duration) -> Fault {
 }
 
 impl SegmentHost<'_> {
-    /// The segment's wall clock has run out: what is still in flight is finishing inside its grace.
+    /// The segment's wall clock has run out: reads still in flight (a `fire`'s store of its files is one) are dropped when the grace ends, and a write already sent is waited for.
     fn stopped(&self) -> bool {
         self.stops_at.get().is_some_and(|(deadline, _)| tokio::time::Instant::now() >= deadline)
     }

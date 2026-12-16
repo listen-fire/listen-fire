@@ -357,12 +357,13 @@ impl<'s> SegmentAdapters<'s> {
         self.reads_end_at.set(Some(at));
     }
 
-    /// `fetch`, dropped when the segment's reads are: the write that needed it is then not sent.
+    /// `fetch`, dropped when the segment's reads are: the write that needed it is then not sent. The stop wins when both are ready at once.
     pub(crate) async fn read_until_the_segment_stops<T>(&self, fetch: impl std::future::Future<Output = Result<T, CallFailure>>) -> Result<T, CallFailure> {
         let Some(at) = self.reads_end_at.get() else { return fetch.await };
         tokio::select! {
-            fetched = fetch => fetched,
+            biased;
             () = tokio::time::sleep_until(at) => Err(CallFailure::adapter("the segment was stopped at its wall clock while the files this write holds were being fetched, so the write was not sent")),
+            fetched = fetch => fetched,
         }
     }
 
