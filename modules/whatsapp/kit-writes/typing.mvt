@@ -1,0 +1,7 @@
+wa = connect `@lf/whatsapp` using kit_test
+
+function typing(m: <wa-[:Messages]->>) {
+  write m-[:Typing]-> { }
+}
+
+listen to wa-[:Messages]-> fire typing

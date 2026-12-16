@@ -1,0 +1,7 @@
+wa = connect `@lf/whatsapp` using kit_test
+
+function react(m: <wa-[:Messages]->>) {
+  write m-[:Reactions]-> { Emoji: "👍" }
+}
+
+listen to wa-[:Messages]-> fire react
