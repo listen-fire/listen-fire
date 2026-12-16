@@ -9,16 +9,19 @@ pub enum Capability {
     Connect,
     /// It asks the host's models role (`lf:module/host-models`): lent only to a judge (crate::role_contract).
     Models,
+    /// It moves files through the call's handle (`lf:module/call-files`).
+    Files,
 }
 
 impl Capability {
-    pub const LENT: [Capability; 3] = [Capability::State, Capability::Connect, Capability::Models];
+    pub const LENT: [Capability; 4] = [Capability::State, Capability::Connect, Capability::Models, Capability::Files];
 
     pub fn name(self) -> &'static str {
         match self {
             Capability::State => "state",
             Capability::Connect => "connect",
             Capability::Models => "models",
+            Capability::Files => "files",
         }
     }
 
@@ -67,13 +70,16 @@ pub fn compare(comparing: Comparing<'_>) -> Result<(), String> {
     let imports: Vec<Capability> = Capability::LENT
         .into_iter()
         .filter(|capability| match capability {
-            Capability::State => imported.state,
+            Capability::State => imported.state && !imported.files,
             Capability::Connect => imported.connect,
             Capability::Models => imported.models,
+            Capability::Files => imported.files,
         })
         .collect();
     let list = |capabilities: &[Capability]| capabilities.iter().map(|capability| capability.name()).collect::<Vec<_>>().join(", ");
-    let agrees = Capability::LENT.iter().all(|capability| declared.contains(capability) == imports.contains(capability));
+    // A component that imports files imports `call-scope` for the handle's type, so its imports do
+    // not say whether it keeps state: the declaration says.
+    let agrees = Capability::LENT.iter().all(|capability| (*capability == Capability::State && imported.files) || declared.contains(capability) == imports.contains(capability));
     match agrees {
         true => Ok(()),
         false => Err(format!(
@@ -112,7 +118,7 @@ mod tests {
 
     #[test]
     fn a_capability_this_release_does_not_lend_is_refused() {
-        assert_eq!(declared(Some(&lf(r#"{"capabilities":["files"]}"#))), Err("lf.capabilities names \"files\", which this listen-fire does not lend (it lends: state, connect, models)".to_string()));
+        assert_eq!(declared(Some(&lf(r#"{"capabilities":["tools"]}"#))), Err("lf.capabilities names \"tools\", which this listen-fire does not lend (it lends: state, connect, models, files)".to_string()));
         assert!(declared(Some(&lf(r#"{"capabilities":"state"}"#))).is_err());
         assert!(declared(Some(&lf(r#"{"capabilities":[1]}"#))).is_err());
     }
@@ -120,7 +126,7 @@ mod tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn a_declaration_that_differs_from_the_imports_names_the_module() {
-        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state, connect: false, models: false } });
+        let compared = |declared: &[Capability], state| compare(Comparing { module: "@acme/keeper", declared, imported: module_component::Capabilities { state, connect: false, models: false, files: false } });
         assert_eq!(
             compared(&[], true),
             Err("module \"@acme/keeper\" declares capabilities [] in its package, but its component imports [state]: rebuild it with the module kit, or correct lf.capabilities".to_string())
@@ -133,10 +139,33 @@ mod tests {
         assert_eq!(compared(&[], false), Ok(()));
     }
 
+    #[test]
+    fn files_are_declared_by_name() {
+        assert_eq!(declared(Some(&lf(r#"{"capabilities":["files"]}"#))), Ok(vec![Capability::Files]));
+        assert_eq!(declared_names(["state", "files"]), Ok(vec![Capability::State, Capability::Files]));
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn declared_files_are_compared_with_the_files_import() {
+        let compared = |declared: &[Capability], state, files| compare(Comparing { module: "@acme/filer", declared, imported: module_component::Capabilities { state, connect: false, models: false, files } });
+        assert_eq!(
+            compared(&[Capability::Files], false, false),
+            Err("module \"@acme/filer\" declares capabilities [files] in its package, but its component imports []: rebuild it with the module kit, or correct lf.capabilities".to_string())
+        );
+        assert_eq!(
+            compared(&[], true, true),
+            Err("module \"@acme/filer\" declares capabilities [] in its package, but its component imports [files]: rebuild it with the module kit, or correct lf.capabilities".to_string())
+        );
+        // Imports the handle's type either way, so files alone and state with files both agree.
+        assert_eq!(compared(&[Capability::Files], true, true), Ok(()));
+        assert_eq!(compared(&[Capability::State, Capability::Files], true, true), Ok(()));
+    }
+
     #[cfg(feature = "wasm")]
     #[test]
     fn a_declared_connection_is_compared_with_the_net_import() {
-        let compared = |declared: &[Capability], connect| compare(Comparing { module: "limiter=@lf/postgres", declared, imported: module_component::Capabilities { state: false, connect, models: false } });
+        let compared = |declared: &[Capability], connect| compare(Comparing { module: "limiter=@lf/postgres", declared, imported: module_component::Capabilities { state: false, connect, models: false, files: false } });
         assert_eq!(compared(&[Capability::Connect], true), Ok(()));
         assert_eq!(
             compared(&[], true),

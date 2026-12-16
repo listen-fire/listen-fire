@@ -61,6 +61,7 @@ use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView,
 
 pub use http::{HeaderName, HeaderValue};
 
+mod files;
 mod host_models;
 mod net;
 mod state;
@@ -612,6 +613,7 @@ impl ComponentModule {
             })
             .map_err(|e| ComponentError::load("linking lf:module/host", e))?;
         state::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", state::CALL_SCOPE), e))?;
+        files::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", files::CALL_FILES), e))?;
         net::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {}", net::NET), e))?;
         host_models::link(&mut linker).map_err(|e| ComponentError::load(&format!("linking {HOST_MODELS}"), e))?;
         let loaded = Loaded {

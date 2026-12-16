@@ -127,6 +127,10 @@ pub struct Capabilities {
     pub connect: bool,
     /// It imports `lf:module/host-models`: it asks the models role.
     pub models: bool,
+    /// It imports `lf:module/call-files`: it moves files through the call's handle. Such a
+    /// component also imports `call-scope`, which holds the handle's type, so `state` does not
+    /// say whether it keeps state.
+    pub files: bool,
 }
 
 impl Capabilities {
@@ -136,13 +140,14 @@ impl Capabilities {
         let state = imports.contains(&CALL_SCOPE);
         let connect = imports.contains(&super::net::NET);
         let models = imports.contains(&super::host_models::HOST_MODELS);
+        let files = imports.contains(&super::files::CALL_FILES);
         if state && exports.into_iter().any(|name| name == super::ADAPTER) {
             return Err(format!(
                 "the component imports {CALL_SCOPE} and also exports {}; a module that keeps state exports only {SCOPED_ADAPTER}",
                 super::ADAPTER
             ));
         }
-        Ok(Capabilities { state, connect, models })
+        Ok(Capabilities { state, connect, models, files })
     }
 }
 
@@ -467,10 +472,16 @@ mod tests {
 
     #[test]
     fn state_is_what_the_component_imports() {
-        assert_eq!(Capabilities::of([HOST, CALL_SCOPE], [SCOPED_ADAPTER]), Ok(Capabilities { state: true, connect: false, models: false }));
-        assert_eq!(Capabilities::of([HOST], [ADAPTER]), Ok(Capabilities { state: false, connect: false, models: false }));
-        assert_eq!(Capabilities::of([HOST, "lf:module/net@0.1.0"], ["lf:module/limiter@0.1.0"]), Ok(Capabilities { state: false, connect: true, models: false }));
-        assert_eq!(Capabilities::of([HOST, "lf:module/host-models@0.1.0"], ["lf:module/judge@0.1.0"]), Ok(Capabilities { state: false, connect: false, models: true }));
+        assert_eq!(Capabilities::of([HOST, CALL_SCOPE], [SCOPED_ADAPTER]), Ok(Capabilities { state: true, connect: false, models: false, files: false }));
+        assert_eq!(Capabilities::of([HOST], [ADAPTER]), Ok(Capabilities { state: false, connect: false, models: false, files: false }));
+        assert_eq!(Capabilities::of([HOST, "lf:module/net@0.1.0"], ["lf:module/limiter@0.1.0"]), Ok(Capabilities { state: false, connect: true, models: false, files: false }));
+        assert_eq!(Capabilities::of([HOST, "lf:module/host-models@0.1.0"], ["lf:module/judge@0.1.0"]), Ok(Capabilities { state: false, connect: false, models: true, files: false }));
+    }
+
+    #[test]
+    fn files_are_what_the_component_imports_beside_the_handle_s_type() {
+        let files = "lf:module/call-files@0.1.0";
+        assert_eq!(Capabilities::of([HOST, CALL_SCOPE, files], [SCOPED_ADAPTER]), Ok(Capabilities { state: true, connect: false, models: false, files: true }));
     }
 
     /// A store whose `get` holds its thread until the test opens the gate.
