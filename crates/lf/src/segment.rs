@@ -2197,22 +2197,40 @@ mod tests {
         assert!(lapsed.started_with.borrow().is_none(), "a stretch that lost its lease fires nothing");
     }
 
-    /// A lease lost between two files, through the route's own answer: the failure is the run's lease lost, by
-    /// name, and no run was fired.
+    /// A lease lost while a fire stores its files, through the route itself (`runs.fire` served to a host whose
+    /// segment's fence no run holds): the answer is the run's lease lost, by name, and no run was fired.
     #[test]
-    fn a_lease_lost_between_two_files_is_the_routes_named_failure_and_nothing_is_fired() {
+    fn a_lease_lost_while_a_fire_stores_its_files_is_the_routes_named_failure_and_nothing_is_fired() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let fires = Fires { answer: None, started_with: Default::default() };
+        let (answer, named_in_the_hosts_errors) = tokio::task::LocalSet::new().block_on(&runtime, async {
+            let session = project.session().await;
+            let (set, secrets) = (session.file_set(), session.secrets());
+            let externals = session.externals_in(&set, &secrets);
+            let host = SegmentHost::new(SegmentHostParts {
+                segment_id: "seg-1".into(),
+                run_id: "run-7".into(),
+                fence: Some("a-fence-no-run-holds".into()),
+                store: &*session.store,
+                adapters: SegmentAdapters::new("seg-1", &externals, crate::credential_calls::CallOrigin::Arrival),
+                documents: &session.documents,
+                resumed_leaf: None,
+                resumed_state: None,
+                settling_race: None,
+                keeps_trace: true,
+                fires: Some(&fires),
+            });
+            let request = json!({ "family": "runs", "method": "fire", "args": { "segmentId": "seg-1", "function": "noted", "imported": false, "args": [], "key": "k" } });
+            let answer = serve(&host, &request).await.unwrap_or_else(|Fault(message)| panic!("the host faulted: {message}"));
+            let errors = host.host_errors.borrow();
+            (answer, (errors.len(), errors.first().is_some_and(|error| error.lease_lost)))
+        });
+        assert_eq!(answer.pointer("/error/name"), Some(&json!("RunLeaseLost")), "{answer}");
+        assert_eq!(named_in_the_hosts_errors, (1, true));
+        assert!(fires.started_with.borrow().is_none(), "nothing was fired");
         let held = [Js::str("first"), Js::str("second")];
-        let lapsed = Fires { answer: None, started_with: Default::default() };
-        let between = std::cell::Cell::new(true);
-        let storing = async || {
-            // The first file is stored, and the lease goes before the second is asked for.
-            between.set(false);
-            Err::<Vec<Js>, Stop>(Stop::LeaseLost)
-        };
-        let answered = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&lapsed, &asked(&held), storing, &|| between.get()));
-        let routed = fire_route_answer(answered, "run-7").unwrap_err();
-        assert_eq!((routed.name.as_deref(), routed.lease_lost), (Some("RunLeaseLost"), true));
-        assert!(lapsed.started_with.borrow().is_none(), "nothing was fired");
         // A refusal is the route's failure too, and starts nothing.
         let refusing = Fires { answer: None, started_with: Default::default() };
         let failing = async || -> Result<Vec<Js>, Stop> { Err("fire cannot pass the file \"b.txt\": gone".to_string().into()) };
