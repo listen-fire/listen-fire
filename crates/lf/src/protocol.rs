@@ -340,7 +340,10 @@ pub fn module_log(module: &str, level: &str, message: &str) {
 /// A component's failure as the fault a module process that crashed, failed
 /// to start or did not answer gives, so the run retries as it would. A call
 /// that ended without the module's answer is `Unanswered`: a write may have
-/// been applied. A trap's backtrace goes to the log, not into the run's error.
+/// been applied. A trap's backtrace goes to the log, not into the run's error. A call that answered
+/// success after a file it was reading was cut short is a failure of its own: for a write it is the
+/// kind the module's own "may have applied" error is, since the module may have sent the short file
+/// on; for any other method an ordinary module failure.
 #[cfg(feature = "wasm")]
 fn component_fault(module: &Module<'_>, method: &str, error: module_component::ComponentError) -> RpcError {
     use module_component::ComponentError;
@@ -354,6 +357,12 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
             RpcError::Unanswered(format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call"))
         }
         ComponentError::Load(why) => RpcError::Unreachable(format!("module \"{name}\" could not be loaded: {why}")),
+        ComponentError::ReadCutShort(cut) => {
+            use module_wire::envelope::{ADAPTER_ERROR_CODE, WRITE_MAY_HAVE_APPLIED_CODE};
+            let code = if crate::remote::WRITE_METHODS.contains(&method) { WRITE_MAY_HAVE_APPLIED_CODE } else { ADAPTER_ERROR_CODE };
+            let message = format!("the file \"{}\" was cut short while \"{name}\" read it: {}", cut.file, cut.reason);
+            RpcError::Protocol { code: code.to_owned(), message, method: method.to_owned(), refusal: None }
+        }
         ComponentError::OutOfMemory(most) => RpcError::Unanswered(format!(
             "module \"{name}\" asked for more memory during \"{method}\" than the {most} bytes one copy of it may have; it starts afresh on the next call"
         )),
@@ -518,6 +527,25 @@ mod tests {
             unanswered(out_of_memory),
             Unanswered::Unreachable("module \"airtable\" asked for more memory during \"describe\" than the 1073741824 bytes one copy of it may have; it starts afresh on the next call".into())
         );
+    }
+
+    /// A read the host cut short fails the call that then answered success: as the module's own
+    /// "may have applied" error for a write, as an ordinary module failure for any other method.
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_read_cut_short_fails_a_write_as_may_have_applied_and_any_other_call_as_a_plain_failure() {
+        use module_component::{ComponentError, CutKind, CutShort};
+        let airtable = Module { name: "airtable", package: "@lf/airtable" };
+        let cut = || ComponentError::ReadCutShort(CutShort { file: "a.csv".into(), reason: "the disk failed".into(), kind: CutKind::StoreFailed });
+        let text = "the file \"a.csv\" was cut short while \"airtable\" read it: the disk failed";
+        for (method, code) in [("createRecord", "write_may_have_applied"), ("updateRecord", "write_may_have_applied"), ("records.list", "adapter_error")] {
+            match component_fault(&airtable, method, cut()) {
+                RpcError::Protocol { code: failed, message, method: named, refusal } => {
+                    assert_eq!((failed.as_str(), message.as_str(), named.as_str(), refusal), (code, text, method, None), "{method}");
+                }
+                other => panic!("{method}: {other:?}"),
+            }
+        }
     }
 
     const LF: &str = env!("CARGO_PKG_VERSION");

@@ -756,7 +756,7 @@ pub(crate) fn component_failure(error: module_component::ComponentError) -> Slot
     let message = crate::installed::shown(&error.to_string());
     match error {
         ComponentError::TimedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
-        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) => SlotError::transport(message),
+        ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::ReadCutShort(_) => SlotError::transport(message),
     }
 }
 
