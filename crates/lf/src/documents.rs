@@ -455,6 +455,10 @@ impl Documents {
                 .and_then(Js::as_str)
                 .ok_or_else(|| StoreError::Failed(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
                 .to_string();
+            // The prefix is the host's alone: it is what tells a row whose put never ended from a file the module holds.
+            if uri.starts_with(PENDING_PREFIX) {
+                return Err(StoreError::Failed(format!("the files module \"{name}\": files.put answered an id that begins \"{PENDING_PREFIX}\", which listen-fire keeps for its own rows")));
+            }
             Ok((descriptor, uri))
         })();
         let completed = put.and_then(|(descriptor, uri)| self.complete(making.tenant, &pending, &uri).map(|()| (descriptor, uri)));
@@ -1049,7 +1053,7 @@ mod tests {
                 let result = match method.as_str() {
                     "manifest" => crate::slot_server::manifest("acme_files", "files", &["files.put", "files.owns", "files.open"]),
                     "files.put" => {
-                        let uri = format!("fake://{}", stored.len());
+                        let uri = if field("name") == "claims-pending.txt" { "lf-pending:chosen-by-the-module-0001".to_string() } else { format!("fake://{}", stored.len()) };
                         stored.push((uri.clone(), field("tenant"), field("bytes")));
                         obj! {
                             "__brand" => Js::str("FileRef"),
@@ -1649,6 +1653,23 @@ mod tests {
         assert_eq!(ids, [uri_of(&file)], "exactly one of the two landed");
         assert_eq!(held(&documents, "local"), 60);
         assert_eq!(*methods.lock().unwrap(), ["manifest", "files.put"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(feature = "serve")]
+    #[test]
+    fn an_id_a_module_chose_that_begins_like_a_pending_row_is_refused_and_the_row_stays_pending() {
+        let dir = temp_dir();
+        let (url, _) = fake_files_module();
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
+        let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
+        let documents = Documents::with_module(&dir, Some(client)).with_rows(Rows::Table(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap()));
+        let Rows::Table(rows) = &documents.rows else { panic!("no table") };
+        let failed = documents.put("local", b"hello", "claims-pending.txt", "text/plain").unwrap_err();
+        assert!(failed.to_string().contains("keeps for its own rows"), "{failed}");
+        let ids: Vec<String> = rows.candidates("local", i64::MAX).unwrap().into_iter().map(|row| row.file_id).collect();
+        assert_eq!(ids.len(), 1);
+        assert!(ids[0].starts_with(PENDING_PREFIX) && !ids[0].contains("chosen-by-the-module"), "{ids:?}");
         std::fs::remove_dir_all(dir).ok();
     }
 
