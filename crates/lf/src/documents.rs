@@ -595,7 +595,8 @@ fn exposed_file(exposed: &Path, id: &str) -> Option<ExposedFile> {
     }
     let path = exposed.join(id);
     let bytes = std::fs::read(&path).ok()?;
-    let content_type = std::fs::read_to_string(type_file(&path)).unwrap_or_else(|_| UNTYPED.to_string());
+    // A type that is no header value (a line break in it) is served as untyped.
+    let content_type = std::fs::read_to_string(type_file(&path)).ok().filter(|t| t.bytes().all(|b| (b' '..0x7f).contains(&b))).unwrap_or_else(|| UNTYPED.to_string());
     Some(ExposedFile { bytes, content_type })
 }
 
