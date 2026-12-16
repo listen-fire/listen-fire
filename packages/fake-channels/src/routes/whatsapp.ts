@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import express, { Router } from 'express';
 import type { EntityStore } from '../store';
 
@@ -18,6 +20,27 @@ interface SeededMedia {
   mimeType: string;
   filename: string | null;
   base64: string;
+}
+
+/** The file part of a multipart upload: the bytes between its header block and the next boundary, with the name and type its header gives. */
+function filePartOf(body: Buffer, contentType: string): { bytes: Buffer; filename: string | null; mimeType: string } | null {
+  const boundary = /boundary=(.+)$/.exec(contentType)?.[1];
+  if (boundary === undefined) return null;
+  const delimiter = Buffer.from(`--${boundary}`);
+  let at = body.indexOf(delimiter);
+  while (at !== -1) {
+    const next = body.indexOf(delimiter, at + delimiter.length);
+    if (next === -1) return null;
+    const part = body.subarray(at + delimiter.length + 2, next - 2);
+    const split = part.indexOf('\r\n\r\n');
+    const head = part.subarray(0, split).toString('utf8');
+    const filename = /filename="([^"]*)"/.exec(head)?.[1];
+    if (filename !== undefined) {
+      return { bytes: part.subarray(split + 4), filename, mimeType: /Content-Type: (.+)/i.exec(head)?.[1]?.trim() ?? 'application/octet-stream' };
+    }
+    at = next;
+  }
+  return null;
 }
 
 function readMedia(store: EntityStore, id: string): SeededMedia {
@@ -101,6 +124,7 @@ export function whatsappRoutes(store: EntityStore): Router {
         mimeType: d.mimeType ?? null,
         filename: d.filename ?? null,
         byteLength: typeof d.base64 === 'string' ? Buffer.from(d.base64, 'base64').length : 0,
+        sha256: typeof d.base64 === 'string' ? createHash('sha256').update(Buffer.from(d.base64, 'base64')).digest('hex') : null,
       };
     });
     res.json({ data: media });
@@ -125,19 +149,22 @@ export function whatsappRoutes(store: EntityStore): Router {
   });
 
   // Fake Meta media UPLOAD — POST /{phone_number_id}/media (multipart). The
-  // adapter's outbound media send uploads bytes here first; we store a stub
-  // and hand back the Meta envelope ({ id }).
+  // adapter's outbound media send uploads bytes here first; the file part is
+  // kept whole, under the name and type its header gives, so the id answers a
+  // download with the bytes that were uploaded. We hand back the Meta envelope
+  // ({ id }).
   const rawUpload = express.raw({ type: 'multipart/form-data', limit: '50mb' });
   r.post('/graph/:phoneNumberId/media', rawUpload, (req, res) => {
     const id = `upload_${store.nextId(SVC, MEDIA)}`;
+    const part = Buffer.isBuffer(req.body) ? filePartOf(req.body, String(req.headers['content-type'] ?? '')) : null;
     store.create(
       SVC,
       MEDIA,
       {
         id,
-        mimeType: 'uploaded/opaque',
-        filename: null,
-        base64: Buffer.isBuffer(req.body) ? req.body.toString('base64').slice(0, 64) : '',
+        mimeType: part?.mimeType ?? 'uploaded/opaque',
+        filename: part?.filename ?? null,
+        base64: part?.bytes.toString('base64') ?? '',
       },
       id,
     );
