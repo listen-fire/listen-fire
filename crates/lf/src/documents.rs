@@ -79,13 +79,15 @@ pub enum StoreError {
     Refused(String),
     /// A file past a size limit (its own, a module's, or what a caller collects).
     TooLarge(String),
+    /// A file the store has no copy of. The text names the host's folder, for the operator only.
+    Missing(String),
     Failed(String),
 }
 
 impl StoreError {
     pub fn message(&self) -> &str {
         match self {
-            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Failed(message) => message,
+            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
         }
     }
 }
@@ -99,7 +101,7 @@ impl std::fmt::Display for StoreError {
 impl From<StoreError> for String {
     fn from(error: StoreError) -> String {
         match error {
-            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Failed(message) => message,
+            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
         }
     }
 }
@@ -549,7 +551,7 @@ impl Documents {
         let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(not_stored)?;
         let path = self.root.join(key);
         if !path.is_file() {
-            return Err(StoreError::Failed(format!("no stored document {object_uri} in {}", self.root.display())));
+            return Err(StoreError::Missing(format!("no stored document {object_uri} in {}", self.root.display())));
         }
         std::fs::File::open(&path).map(FileChunks::Folder).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))
     }

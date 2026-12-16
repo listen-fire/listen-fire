@@ -58,7 +58,7 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     let tenant = crate::documents::tenant_of(object_uri).ok_or_else(|| missing(format!("no stored document {object_uri}")))?;
                     let answered = |error: StoreError| match error {
                         StoreError::TooLarge(message) => Refusal::new("file_too_large", message),
-                        StoreError::Refused(message) | StoreError::Failed(message) => missing(message),
+                        StoreError::Refused(message) | StoreError::Missing(message) | StoreError::Failed(message) => missing(message),
                     };
                     let chunks = documents.open_stream(tenant, object_uri).map_err(answered)?;
                     let bytes = crate::documents::collect(chunks, object_uri, crate::documents::MODULE_FILE_BYTES).await.map_err(answered)?;

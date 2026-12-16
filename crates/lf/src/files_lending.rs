@@ -137,11 +137,44 @@ impl Chunks for Body {
     }
 }
 
-/// A refusal is the store holding a limit and is said as it is; a failure is told as one.
-fn said(error: StoreError) -> String {
-    match error {
-        StoreError::Refused(text) | StoreError::TooLarge(text) => text,
-        StoreError::Failed(text) => format!("the file store failed: {text}"),
+/// What the store was doing when it failed.
+#[derive(Clone, Copy)]
+enum Doing<'a> {
+    Storing,
+    Opening { object_uri: &'a str },
+    TakingBack,
+}
+
+/// What a module is told of a store failure. A refusal is the store holding a limit and is said as
+/// it is. A missing file is said by the handle the module named. Any other failure is said by its
+/// kind only: the store's own text names the host's folders and its database, so that text goes to
+/// the operator's stderr, where this tool prints its own faults.
+fn said(error: StoreError, doing: Doing<'_>) -> String {
+    let (kind, full) = match error {
+        StoreError::Refused(text) | StoreError::TooLarge(text) => return text,
+        StoreError::Missing(full) => match doing {
+            Doing::Opening { object_uri } => {
+                eprintln!("listen-fire: {full}");
+                return format!("the file store failed: no stored document {object_uri}");
+            }
+            Doing::Storing | Doing::TakingBack => ("a file it holds was not there", full),
+        },
+        StoreError::Failed(full) => ("", full),
+    };
+    eprintln!("listen-fire: the file store failed {}: {full}", doing.said());
+    match kind {
+        "" => format!("the file store failed {}", doing.said()),
+        kind => format!("the file store failed {}: {kind}", doing.said()),
+    }
+}
+
+impl Doing<'_> {
+    fn said(self) -> &'static str {
+        match self {
+            Doing::Storing => "while storing a file",
+            Doing::Opening { .. } => "while opening a file",
+            Doing::TakingBack => "while taking back a file",
+        }
     }
 }
 
@@ -153,7 +186,7 @@ impl FileStore for RunFiles {
         let stored: BoxFuture<'static, Result<String, String>> = Box::pin(async move {
             let Putting { name: file, content_type, size, body } = putting;
             let put = PutStream { tenant: &tenant, name: &file, content_type: &content_type, size, run: Some(&run), chunks: Body(body) };
-            let descriptor = documents.put_stream(put).await.map_err(said)?;
+            let descriptor = documents.put_stream(put).await.map_err(|error| said(error, Doing::Storing))?;
             if let Some(uri) = descriptor.get("source").and_then(|source| source.get("objectUri")).and_then(crate::json::Js::as_str) {
                 kept.lock().unwrap_or_else(|p| p.into_inner()).insert(name, uri.to_owned());
             }
@@ -171,7 +204,7 @@ impl FileStore for RunFiles {
                 Some(Owner::Adapter { adapter_type, .. }) => return Err(format!("this file is held by \"{adapter_type}\", not by this host's file store, so a call cannot read it here")),
                 None => return Err("this value names no file this host stores".to_owned()),
             };
-            let chunks = documents.open_stream(&tenant, &object_uri).map_err(said)?;
+            let chunks = documents.open_stream(&tenant, &object_uri).map_err(|error| said(error, Doing::Opening { object_uri: &object_uri }))?;
             let bytes: FileBytes = Box::pin(module_component::futures::stream::unfold(chunks, |mut chunks| async move { chunks.next().await.map(|chunk| (chunk, chunks)) }));
             Ok(bytes)
         })
@@ -184,7 +217,7 @@ impl FileStore for RunFiles {
     fn remove(&self, tenant: &str, part: &str) -> Result<(), String> {
         let finished = self.stored.lock().unwrap_or_else(|p| p.into_inner()).remove(part);
         match finished {
-            Some(object_uri) => self.documents.remove(tenant, &object_uri).map_err(said),
+            Some(object_uri) => self.documents.remove(tenant, &object_uri).map_err(|error| said(error, Doing::TakingBack)),
             None => Ok(()),
         }
     }
@@ -197,7 +230,7 @@ mod tests {
     use module_component::FilesLending;
     use serde_json::json;
 
-    use super::{FilesFor, FilesUse, files_use, lending};
+    use super::{Doing, FilesFor, FilesUse, files_use, lending, said};
     use crate::credential_calls::{CallOrigin, InRun};
     use crate::documents::Documents;
     use crate::state_lending::{Method, StateUse, state_use};
@@ -339,6 +372,41 @@ mod tests {
         assert_eq!(beside.tenant_bytes("local").unwrap(), 0, "its row is gone and the total is what it was");
         let walked: Vec<_> = std::fs::read_dir(dir.join("files/movement-files/local")).map(|d| d.flatten().collect()).unwrap_or_default();
         assert!(walked.is_empty(), "its folder is gone: {walked:?}");
+    }
+
+    fn opened_text(documents: &Arc<Documents>, file: serde_json::Value) -> String {
+        let params = json!({});
+        let FilesLending::Lent(lent) = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents }), tenant: "local", params: &params }) else { panic!("not lent") };
+        let opened = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(lent.store.open("local", &file));
+        match opened {
+            Ok(_) => panic!("opened"),
+            Err(text) => text,
+        }
+    }
+
+    #[test]
+    fn a_module_is_told_which_file_is_missing_and_never_the_hosts_folder() {
+        let dir = folder("missing");
+        let documents = Arc::new(Documents::new(&dir));
+        let uri = "lf-files:movement-files/local/0b7f0000-0000-4000-8000-000000000001/gone.txt";
+        let file = json!({ "__brand": "FileRef", "name": "gone.txt", "source": { "store": "document", "objectUri": uri } });
+        let told = opened_text(&documents, file);
+        assert_eq!(told, format!("the file store failed: no stored document {uri}"));
+        assert!(!told.contains(dir.to_str().unwrap()), "{told}");
+    }
+
+    #[test]
+    fn a_module_is_told_the_kind_of_any_other_store_failure_and_never_its_text() {
+        let failure = || crate::documents::StoreError::Failed("/srv/host/files/x: Permission denied (os error 13); postgres://user:pw@db.internal/lf".to_owned());
+        for (doing, told) in [
+            (Doing::Storing, "the file store failed while storing a file"),
+            (Doing::Opening { object_uri: "lf-files:x" }, "the file store failed while opening a file"),
+            (Doing::TakingBack, "the file store failed while taking back a file"),
+        ] {
+            assert_eq!(said(failure(), doing), told);
+        }
+        let limit = crate::documents::StoreError::TooLarge("the file \"a\" is over the limit".to_owned());
+        assert_eq!(said(limit, Doing::Storing), "the file \"a\" is over the limit");
     }
 
     #[test]
