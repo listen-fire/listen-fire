@@ -85,6 +85,8 @@ const NOT_STORED: &str = "is not a stored document of this project";
 pub enum StoreError {
     /// A refusal whose text names no host path (the caller's own request, or what a files module answered), so it is handed on as it is.
     Refused(String),
+    /// A files module's own refusal or odd answer: the run and its record are told it as it is, the module that asked for the put is told only that the store failed.
+    FilesModule(String),
     /// A file past a size limit (its own, a module's, or what a caller collects).
     TooLarge(String),
     /// A file the store has no copy of. The text names the host's folder, for the operator only.
@@ -95,7 +97,7 @@ pub enum StoreError {
 impl StoreError {
     pub fn message(&self) -> &str {
         match self {
-            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
+            StoreError::Refused(message) | StoreError::FilesModule(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
         }
     }
 
@@ -104,7 +106,7 @@ impl StoreError {
     /// full text goes to the operator's log, once.
     pub(crate) fn for_the_run(&self, doing: &str) -> String {
         match self {
-            StoreError::Refused(message) | StoreError::TooLarge(message) => message.clone(),
+            StoreError::Refused(message) | StoreError::FilesModule(message) | StoreError::TooLarge(message) => message.clone(),
             StoreError::Missing(full) | StoreError::Failed(full) => without_the_path(doing, full),
         }
     }
@@ -129,7 +131,7 @@ impl std::fmt::Display for StoreError {
 impl From<StoreError> for String {
     fn from(error: StoreError) -> String {
         match error {
-            StoreError::Refused(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
+            StoreError::Refused(message) | StoreError::FilesModule(message) | StoreError::TooLarge(message) | StoreError::Missing(message) | StoreError::Failed(message) => message,
         }
     }
 }
@@ -555,20 +557,20 @@ impl Documents {
         let name = module.module_name();
         let answered_a_failure = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::ByTheModule);
         let put = (|| {
-            let answer = answer.map_err(|e| StoreError::Refused(module.text("files.put", e)))?;
+            let answer = answer.map_err(|e| StoreError::FilesModule(module.text("files.put", e)))?;
             let descriptor = match answer {
                 Js::Obj(descriptor) => descriptor,
-                other => return Err(StoreError::Refused(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
+                other => return Err(StoreError::FilesModule(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
             };
             let uri = descriptor
                 .get("source")
                 .and_then(|source| source.get("objectUri"))
                 .and_then(Js::as_str)
-                .ok_or_else(|| StoreError::Refused(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
+                .ok_or_else(|| StoreError::FilesModule(format!("the files module \"{name}\": files.put answered a descriptor with no source.objectUri")))?
                 .to_string();
             // The prefix is the host's alone: it is what tells a row whose put never ended from a file the module holds.
             if uri.starts_with(PENDING_PREFIX) {
-                return Err(StoreError::Refused(format!("the files module \"{name}\": files.put answered an id that begins \"{PENDING_PREFIX}\", which listen-fire keeps for its own rows")));
+                return Err(StoreError::FilesModule(format!("the files module \"{name}\": files.put answered an id that begins \"{PENDING_PREFIX}\", which listen-fire keeps for its own rows")));
             }
             Ok((descriptor, uri))
         })();
@@ -2060,6 +2062,8 @@ mod tests {
         assert_eq!(held(&documents, "local"), before);
         let Rows::Table(rows) = &documents.rows else { panic!("no table") };
         assert_eq!(rows.candidates("local", i64::MAX).unwrap().len(), 1, "only the first file has a row");
+        let refused = documents.put_checked(PutBytes { tenant: "local", name: "refuse.txt", content_type: "text/plain", run: None, bytes: b"again" }).unwrap_err();
+        assert!(matches!(&refused, StoreError::FilesModule(text) if text.contains("the vendor said no")), "{refused:?}");
         std::fs::remove_dir_all(dir).ok();
     }
 

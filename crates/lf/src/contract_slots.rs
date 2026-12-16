@@ -36,7 +36,7 @@ pub async fn serve_judge(listen: Listen) -> Result<(), String> {
 
 fn delete_refusal(error: StoreError) -> Refusal {
     match error {
-        StoreError::Refused(message) => Refusal::new("not_found", message),
+        StoreError::Refused(message) | StoreError::FilesModule(message) => Refusal::new("not_found", message),
         StoreError::Missing(full) => Refusal::new("not_found", without_the_path("while deleting a file", &full)),
         StoreError::TooLarge(full) | StoreError::Failed(full) => Refusal::failed(without_the_path("while deleting a file", &full)),
     }
@@ -46,7 +46,7 @@ fn delete_refusal(error: StoreError) -> Refusal {
 /// host's folders, so its caller is told only that the store failed.
 fn put_refusal(error: StoreError) -> Refusal {
     match error {
-        StoreError::Refused(message) | StoreError::TooLarge(message) => Refusal::failed(message),
+        StoreError::Refused(message) | StoreError::FilesModule(message) | StoreError::TooLarge(message) => Refusal::failed(message),
         StoreError::Missing(full) | StoreError::Failed(full) => Refusal::failed(without_the_path("while storing a file", &full)),
     }
 }
@@ -77,7 +77,7 @@ pub async fn serve_files(listen: Listen) -> Result<(), String> {
                     let tenant = crate::documents::tenant_of(object_uri).ok_or_else(|| missing(format!("no stored document {object_uri}")))?;
                     let answered = |error: StoreError| match error {
                         StoreError::TooLarge(message) => Refusal::new("file_too_large", message),
-                        StoreError::Refused(message) => missing(message),
+                        StoreError::Refused(message) | StoreError::FilesModule(message) => missing(message),
                         StoreError::Missing(full) | StoreError::Failed(full) => missing(without_the_path("while opening a file", &full)),
                     };
                     let chunks = documents.open_stream(tenant, object_uri).map_err(answered)?;

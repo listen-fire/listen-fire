@@ -179,7 +179,8 @@ fn said(error: StoreError, doing: Doing<'_>) -> String {
             }
             Doing::Storing | Doing::TakingBack => ("a file it holds was not there", full),
         },
-        StoreError::Failed(full) => ("", full),
+        // What a files module said is for the run that stored the file; the module that asked for the put is told what it is told of any store failure.
+        StoreError::Failed(full) | StoreError::FilesModule(full) => ("", full),
     };
     eprintln!("{}", operator_line(&format!("the file store failed {}: {full}", doing.said())));
     match kind {
@@ -438,6 +439,21 @@ mod tests {
         }
         let limit = crate::documents::StoreError::TooLarge("the file \"a\" is over the limit".to_owned());
         assert_eq!(said(limit, Doing::Storing), "the file \"a\" is over the limit");
+    }
+
+    #[test]
+    fn a_files_modules_refusal_is_not_told_to_the_module_that_put_the_file() {
+        let marker = "MARKER-the-vendor-said-no";
+        let refusal = || crate::documents::StoreError::FilesModule(marker.to_owned());
+        assert_eq!(said(refusal(), Doing::Storing), "the file store failed while storing a file");
+        // The run that stored it is told it as it is.
+        assert_eq!(refusal().for_the_run("while storing a file"), marker);
+        assert_eq!(refusal().message(), marker);
+        // The host's own limits stay as they are, for the module to read and act on.
+        for limit in [crate::documents::StoreError::Refused("this tenant's stored files would hold 101 bytes; it may hold 100".to_owned()), crate::documents::StoreError::TooLarge("over".to_owned())] {
+            let text = limit.message().to_owned();
+            assert_eq!(said(limit, Doing::Storing), text);
+        }
     }
 
     #[test]
