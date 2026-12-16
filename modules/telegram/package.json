@@ -19,6 +19,10 @@
   "type": "commonjs",
   "lf": {
     "name": "@lf/telegram",
+    "component": "dist/telegram.wasm",
+    "capabilities": [
+      "files"
+    ],
     "reaches": [
       "api.telegram.org"
     ],
