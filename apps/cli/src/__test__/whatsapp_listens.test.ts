@@ -6,6 +6,8 @@
 // to one by the sender's number on the record itself. `listen-fire upgrade`
 // rewrites a 0.12 `listen to wa { events }` onto the edge its events arrive on.
 
+import './no_module_process';
+
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac } from 'node:crypto';
