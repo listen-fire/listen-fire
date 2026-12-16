@@ -5,12 +5,13 @@
 
 import { LANGUAGE_VERSION, checkSourceInRust, type CatalogSnapshot } from 'movement-lang';
 import type { Arrival } from 'engine-contracts';
-import type { CredentialFields, ModuleCredential, ModuleFiles } from 'module-kit';
+import type { CredentialFields, ModuleCredential, ModuleFileStreams } from 'module-kit';
 
-import { adapterInProcess, noCredential, refusingFiles, refusingKv } from 'module-kit';
+import { noCredential, refusingKv } from 'module-kit';
 import { fileValue, ownedFileSource } from 'movement-engine/public/adapter';
 import { instanceSchemaFromDescriptors, makeMetaPosition, makeStablePosition } from 'movement-engine/public/catalog';
 
+import { loadedWhatsapp, refusingStreams, sentBody } from './loaded';
 import { whatsappModule, whatsappModuleWith, type WhatsappHost } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -21,25 +22,26 @@ function credential(fields: CredentialFields): ModuleCredential {
 
 const OWN = { accessToken: 'TOKEN', phoneNumberId: 'PN-1', movementsPhoneNumberId: 'PN-2', twilioAccountSid: 'AC1' };
 
-function load(input: { credential: ModuleCredential; host?: WhatsappHost; baseUrlOverride?: string; files?: ModuleFiles }) {
+function load(input: { credential: ModuleCredential; host?: WhatsappHost; baseUrlOverride?: string; files?: ModuleFileStreams }) {
   const calls: Array<{ url: string; authorization: string | null; body: unknown }> = [];
   const fetch: typeof globalThis.fetch = async (url, init) => {
     const headers = new Headers(init?.headers);
+    // A component's fetch takes a function that opens the body; this stand in reads it as the host would send it.
+    await sentBody(init);
     calls.push({ url: String(url), authorization: headers.get('authorization'), body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body ?? null });
     if (String(url).endsWith('/media')) return new Response(JSON.stringify({ id: 'MEDIA-UP' }), { status: 200 });
     if (String(url).startsWith('https://files.example/')) return new Response('bytes', { status: 200, headers: { 'content-type': 'text/plain' } });
     return new Response(JSON.stringify({ messages: [{ id: 'wamid.OUT' }] }), { status: 200 });
   };
   const definition = input.host === undefined ? whatsappModule : whatsappModuleWith(input.host);
-  const loaded = adapterInProcess(definition, {
+  const loaded = loadedWhatsapp(definition, {
     tenant: 'team-1',
     credential: input.credential,
     fetch,
     log: silent,
-    files: input.files ?? refusingFiles('no files'),
+    files: input.files ?? refusingStreams('no files'),
     kv: refusingKv('no kv'),
     ...(input.baseUrlOverride !== undefined ? { baseUrlOverride: input.baseUrlOverride } : {}),
-    validateResults: true,
   });
   return { adapter: loaded.adapter, manifest: loaded.manifest, calls };
 }
@@ -99,7 +101,7 @@ describe('@lf/whatsapp', () => {
     const { adapter, calls } = load({ credential: credential(OWN), host });
     const ref = (handle: string) => ({ ref: { __brand: 'FileRef' as const, name: 'x', source: ownedFileSource({ adapterType: 'whatsapp', handle }) } });
     const exposed = await adapter.resolveFileRef!(ref('https://files.example/blob/1'));
-    expect('stream' in exposed && exposed.contentType).toBe('text/plain');
+    expect(exposed.contentType).toBe('text/plain');
     await expect(adapter.resolveFileRef!(ref('https://api.twilio.com/2010-04-01/Accounts/AC2/Media/M'))).rejects.toThrow('not one its owner whatsapp issued');
     const lf = load({ credential: credential({ accessToken: 'T', phoneNumberId: 'P' }) });
     await expect(lf.adapter.resolveFileRef!(ref('https://files.example/blob/1'))).rejects.toThrow('TWILIO_ACCOUNT_SID is not configured');
@@ -108,15 +110,15 @@ describe('@lf/whatsapp', () => {
 
   it('sends a file a write hands it, read through the host’s files, uploaded then sent by id', async () => {
     const read: unknown[] = [];
-    const files: ModuleFiles = {
-      ...refusingFiles('no put'),
-      read: async (file) => {
+    const files: ModuleFileStreams = {
+      ...refusingStreams('no put'),
+      async *read(file) {
         read.push(file.name);
-        return new TextEncoder().encode('%PDF');
+        yield new TextEncoder().encode('%PDF');
       },
     };
     const { adapter, calls } = load({ credential: credential(OWN), files });
-    const file = fileValue({ __brand: 'FileRef', name: 'deck.pdf', contentType: 'application/pdf', source: ownedFileSource({ adapterType: 'gmail', handle: 'h' }) });
+    const file = fileValue({ __brand: 'FileRef', name: 'deck.pdf', contentType: 'application/pdf', size: 4, source: ownedFileSource({ adapterType: 'gmail', handle: 'h' }) });
     const result = await adapter.createRecord(reply({ from: '447700900001' }, { Body: 'the deck', File: file }));
     expect(read).toEqual(['deck.pdf']);
     expect(calls.map((call) => call.url)).toEqual(['https://graph.facebook.com/v19.0/PN-1/media', 'https://graph.facebook.com/v19.0/PN-1/messages']);

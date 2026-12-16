@@ -7,12 +7,14 @@
 // legacy pipeline's replies) build on this client too (lf-platform's apps/api
 // services/whatsapp/metaApi.ts).
 
-import type { ModuleLog } from 'module-kit/define';
+import type { FileBytes, ModuleLog } from 'module-kit/define';
+import { multipartForm } from 'module-kit/multipart';
+import type { StreamingFetch } from 'module-kit/request_body';
 import { declaredRequests, retryingFetch } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
 import packageJson from './package.json';
+import type { Masker } from './secret_text';
 
 export const META_GRAPH_BASE_URL = 'https://graph.facebook.com/v19.0';
 
@@ -43,10 +45,10 @@ function described(error: unknown): Record<string, unknown> {
  * 429 or a connection that was never made; any other failure ends it as "may
  * have been applied".
  */
-export function retryingMetaFetch(fetchImpl: typeof fetch, log?: ModuleLog): typeof fetch {
+export function retryingMetaFetch(fetchImpl: StreamingFetch, log?: ModuleLog, mask: Masker = (text) => text): StreamingFetch {
   return retryingFetch(fetchImpl, {
     declared: declaredRequests(packageJson),
-    ...(log === undefined ? {} : { onRetry: (note) => log.warn(`[whatsapp] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`) }),
+    ...(log === undefined ? {} : { onRetry: (note) => log.warn(mask(`[whatsapp] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`)) }),
   });
 }
 
@@ -85,13 +87,13 @@ function sentIdOrThrow(answer: unknown, what: string): string {
   return id;
 }
 
-/** The file part of a media upload and the form fields beside it. The body is built by the Node entry (`node_stream.ts`): a component has no `FormData`. */
+/** The file a media upload sends: its bytes as a source opened again for each attempt, and its exact length (the form declares it before the first byte). */
 export interface MediaUpload {
-  fields: Record<string, string>;
-  file: { bytes: Uint8Array; filename: string; mimeType: string };
+  source: () => FileBytes;
+  length: number;
+  filename: string;
+  mimeType: string;
 }
-
-export type UploadBody = (upload: MediaUpload) => BodyInit;
 
 /** Meta's media category for a MIME type; anything else is a document. */
 function mediaKind(mimeType: string): 'image' | 'video' | 'audio' | 'document' {
@@ -103,9 +105,8 @@ function mediaKind(mimeType: string): 'image' | 'video' | 'audio' | 'document' {
 
 export interface WhatsappClientOptions {
   graphBaseUrl: string;
-  fetch: typeof fetch;
+  fetch: StreamingFetch;
   log: ModuleLog;
-  uploadBody?: UploadBody;
 }
 
 export class WhatsappCloudClient {
@@ -250,13 +251,11 @@ export class WhatsappCloudClient {
    */
   async sendMediaMessage(
     to: string,
-    media: { buffer: Uint8Array; filename: string; mimeType: string },
+    media: MediaUpload,
     options: { caption?: string; replyToMessageId?: string } = {},
   ): Promise<string | null> {
-    // Outside the try: a client that cannot build an upload is not Meta refusing the message.
-    if (this.options.uploadBody === undefined) throw new Error(NO_FILE_BYTES_IN_A_COMPONENT);
     try {
-      const mediaId = await this.uploadMedia(media.buffer, media.filename, media.mimeType);
+      const mediaId = await this.uploadMedia(media);
       const kind = mediaKind(media.mimeType);
       const response = await this.post({
         messaging_product: 'whatsapp',
@@ -287,25 +286,23 @@ export class WhatsappCloudClient {
     }
   }
 
-  /** Upload bytes to the number's media store; Meta's id for them. */
-  async uploadMedia(buffer: Uint8Array, filename: string, mimeType: string): Promise<string> {
+  /** Upload a file to the number's media store; Meta's id for it. The form is one multipart part of known length, and its source is opened again for each attempt. */
+  async uploadMedia({ source, length, filename, mimeType }: MediaUpload): Promise<string> {
     const uploadUrl = `${this.options.graphBaseUrl}/${this.creds.phoneNumberId}/media`;
     // A document is uploaded under its own MIME type, the rest under their
     // category.
     const kind = mediaKind(mimeType);
-    const { uploadBody } = this.options;
-    if (uploadBody === undefined) throw new Error(NO_FILE_BYTES_IN_A_COMPONENT);
-    const body = uploadBody({
+    const form = multipartForm({
       fields: { messaging_product: 'whatsapp', type: kind === 'document' ? mimeType : kind },
-      file: { bytes: buffer, filename, mimeType },
+      files: [{ name: 'file', filename, contentType: mimeType, length, source }],
     });
-    this.options.log.info('Uploading media:', { filename, mimeType, uploadUrl, bufferSize: buffer.length });
+    this.options.log.info('Uploading media:', { filename, mimeType, uploadUrl, length });
     let answer: unknown;
     try {
       const response = await this.options.fetch(uploadUrl, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${this.creds.accessToken}` },
-        body,
+        headers: { Authorization: `Bearer ${this.creds.accessToken}`, ...form.headers },
+        body: form.body,
       });
       requireNotTimedOut(response, 'Meta media upload');
       requireSignedIn(response, 'Meta media upload');
@@ -323,7 +320,7 @@ export class WhatsappCloudClient {
       this.options.log.error('Invalid media upload response:', { data: answer });
       throw new Error('Failed to upload media to WhatsApp');
     }
-    this.options.log.info('Media uploaded successfully:', { mediaId: id, filename, mimeType, bufferSize: buffer.length });
+    this.options.log.info('Media uploaded successfully:', { mediaId: id, filename, mimeType, length });
     return id;
   }
 }
@@ -354,10 +351,8 @@ export interface WhatsappNumbersConfig {
   phoneNumberId: string;
   movementsPhoneNumberId?: string;
   graphBaseUrl: string;
-  fetch: typeof fetch;
+  fetch: StreamingFetch;
   log: ModuleLog;
-  /** Builds the multipart body of a media upload; absent where nothing can (a component). */
-  uploadBody?: UploadBody;
 }
 
 /**
@@ -371,7 +366,6 @@ export function whatsappNumbers(config: WhatsappNumbersConfig): (phoneNumberId?:
     graphBaseUrl: config.graphBaseUrl,
     fetch: retryingMetaFetch(config.fetch, config.log),
     log: config.log,
-    ...(config.uploadBody === undefined ? {} : { uploadBody: config.uploadBody }),
   };
   const primary = new WhatsappCloudClient({ accessToken: config.accessToken, phoneNumberId: config.phoneNumberId }, options);
   const byId = new Map<string, WhatsappCloudClient>([[primary.numberId, primary]]);
@@ -387,39 +381,4 @@ export function whatsappNumbers(config: WhatsappNumbersConfig): (phoneNumberId?:
     config.log.warn('[whatsapp] no configured number for phone_number_id — using primary', { phoneNumberId });
     return primary;
   };
-}
-
-/**
- * A media item Meta delivered by id, downloaded with the token of the app it
- * was delivered to: the id names a short-lived URL (Graph `/{media-id}`),
- * which is fetched with the same token. The answer is the bytes' response.
- */
-export async function downloadMetaMedia(
-  config: { graphBaseUrl: string; accessToken: string; fetch: typeof fetch; log?: ModuleLog },
-  mediaId: string,
-): Promise<Response> {
-  const auth = { Authorization: `Bearer ${config.accessToken}` };
-  const fetchImpl = retryingMetaFetch(config.fetch, config.log);
-  let described: Response;
-  try {
-    described = await fetchImpl(`${config.graphBaseUrl}/${encodeURIComponent(mediaId)}`, { headers: auth });
-  } catch (error: unknown) {
-    throw new Error(`whatsapp: Meta media ${mediaId} could not be described — ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
-  if (!described.ok) throw new Error(`whatsapp: Meta media ${mediaId} could not be described (status ${described.status}).`);
-  const { url } = (await described.json()) as { url?: unknown };
-  if (typeof url !== 'string' || url === '') throw new Error(`whatsapp: Meta media ${mediaId} has no download URL.`);
-  try {
-    return await fetchImpl(url, { headers: auth });
-  } catch (error: unknown) {
-    throw new Error(`whatsapp: Meta media ${mediaId} could not be fetched — ${withoutLink(error instanceof Error ? error.message : String(error), url)}`, { cause: error });
-  }
-}
-
-/** The link Meta handed out is signed in its query: the text keeps where it points, not the signature. */
-function withoutLink(text: string, link: string): string {
-  if (!URL.canParse(link)) return text.split(link).join('the media link');
-  const { origin, pathname, search } = new URL(link);
-  const kept = text.split(link).join(`${origin}${pathname}`);
-  return search.length > 1 ? kept.split(search).join('') : kept;
 }

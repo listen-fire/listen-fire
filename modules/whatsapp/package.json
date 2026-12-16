@@ -18,8 +18,13 @@
   "type": "commonjs",
   "lf": {
     "name": "@lf/whatsapp",
+    "component": "dist/whatsapp.wasm",
     "reaches": [
-      "graph.facebook.com"
+      "graph.facebook.com",
+      "api.twilio.com"
+    ],
+    "capabilities": [
+      "files"
     ],
     "kit": {
       "fake": [

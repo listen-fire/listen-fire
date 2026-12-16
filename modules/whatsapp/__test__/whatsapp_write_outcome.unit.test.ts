@@ -4,10 +4,11 @@
 
 import type { CredentialFields, ModuleCredential } from 'module-kit/define';
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit/in_process';
+import { refusingKv } from 'module-kit/in_process';
 
 import type { WriteInput } from 'movement-engine/public/adapter';
 
+import { loadedWhatsapp, refusingStreams } from './loaded';
 import { whatsappModule } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -20,7 +21,7 @@ function loadAnswering(answer: () => Response) {
     urls.push(String(url));
     return answer();
   };
-  const loaded = adapterInProcess(whatsappModule, { tenant: 'team-1', credential, fetch, log: silent, files: refusingFiles('no files'), kv: refusingKv('no kv'), validateResults: true });
+  const loaded = loadedWhatsapp(whatsappModule, { tenant: 'team-1', credential, fetch, log: silent, files: refusingStreams('no files'), kv: refusingKv('no kv') });
   return { adapter: loaded.adapter, urls };
 }
 

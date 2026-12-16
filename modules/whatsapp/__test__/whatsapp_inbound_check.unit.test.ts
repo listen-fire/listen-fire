@@ -6,8 +6,9 @@ import { createHmac } from 'node:crypto';
 import type { CredentialFields, ModuleCredential } from 'module-kit';
 import type { FileRef, InboundCheckInput } from 'movement-engine/public/adapter';
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit';
+import { refusingKv } from 'module-kit';
 
+import { loadedWhatsapp, refusingStreams } from './loaded';
 import { whatsappModule, whatsappModuleWith } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -18,18 +19,17 @@ function load(fields: CredentialFields = OWN, definition = whatsappModule) {
   const calls: Array<{ url: string; authorization: string | null }> = [];
   const fetch: typeof globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), authorization: new Headers(init?.headers).get('authorization') });
-    if (String(url) === 'https://graph.facebook.com/v19.0/MEDIA-1') return new Response(JSON.stringify({ url: 'https://lookaside.example/MEDIA-1' }));
+    if (String(url) === 'https://graph.facebook.com/v19.0/MEDIA-1') return new Response(JSON.stringify({ url: 'https://graph.facebook.com/media/MEDIA-1' }));
     return new Response('image-bytes', { status: 200, headers: { 'content-type': 'image/jpeg' } });
   };
   const credential: ModuleCredential = { name: 'whatsapp', fields: async () => fields, update: async () => {} };
-  const loaded = adapterInProcess(definition, {
+  const loaded = loadedWhatsapp(definition, {
     tenant: 'team-1',
     credential,
     fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: refusingStreams('no files'),
     kv: refusingKv('no kv'),
-    validateResults: true,
   });
   return { adapter: loaded.adapter, calls };
 }
@@ -124,7 +124,7 @@ describe('@lf/whatsapp checks its own inbound', () => {
     expect(resolved.contentType).toBe('image/jpeg');
     expect(calls).toEqual([
       { url: 'https://graph.facebook.com/v19.0/MEDIA-1', authorization: 'Bearer TOKEN' },
-      { url: 'https://lookaside.example/MEDIA-1', authorization: 'Bearer TOKEN' },
+      { url: 'https://graph.facebook.com/media/MEDIA-1', authorization: 'Bearer TOKEN' },
     ]);
   });
 

@@ -9,10 +9,8 @@
 // flattened message), tolerating the raw Twilio webhook keys too.
 //
 // What it needs of its host comes as `WhatsappSources`: the Meta client for the
-// number a message arrived on, which media handles are its own, a fetch for
-// their bytes, and the bytes of a file a write hands it.
-
-import type { Readable } from 'node:stream';
+// number a message arrived on, which media handles are its own, the download
+// of their bytes, and the stream of a file a write hands it.
 
 import type {
   Adapter,
@@ -22,7 +20,6 @@ import type {
   GetRelatedInput,
   ParentLink,
   RelatedResult,
-  ResolveFileRefResult,
   WriteInput,
   WriteResult,
 } from 'movement-engine/public/adapter';
@@ -35,14 +32,13 @@ import type { Arrival } from 'engine-contracts';
 import type { ModuleLog } from 'module-kit/define';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import type { WhatsappCloudClient } from './client';
+import type { MediaDownload } from './media_download';
 
 import { fileHandle, isFileValue, ownedFileSource, singleParentLink } from 'engine-contracts/adapter';
-import { describeError } from 'movement-engine/public/errors';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { BaseAdapter } from 'module-kit/adapter/base';
-import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
 import { readProfileName, readString, whatsappInboundArrivals } from './inbound';
 import { WHATSAPP_MANIFEST } from './manifest';
 import { normalizeWhatsappPhone, whatsappE164 } from './phone';
@@ -67,10 +63,13 @@ import {
 /** What a write sends through: the Meta Cloud API, from one number. */
 export type WhatsappSender = Pick<WhatsappCloudClient, 'sendTypingOn' | 'sendReaction' | 'sendTextMessage' | 'sendInteractive' | 'sendMediaMessage'>;
 
-/** What only a Node host can do to hand a download to the engine: turn its web stream into the Node stream the engine redeems a file through, and refuse a handle by the engine's own named error (which loads engine code that needs Node). A component has neither. */
-export interface NodeFileHandover {
-  stream(body: ReadableStream<Uint8Array>): Readable;
-  refuseHandle(named: string): Error;
+/** A handle this adapter did not issue is not fetched. The text and the code are the engine's own for a handle outside the team (`FileOutsideTeamError`), which this module cannot import: the engine's file code loads Node. */
+export class HandleNotIssuedError extends Error {
+  readonly code = 'FILE_OUTSIDE_TEAM';
+
+  constructor(readonly named: string) {
+    super(`the file's handle is not one its owner ${named} issued, so it is not fetched`);
+  }
 }
 
 export interface WhatsappSources {
@@ -80,15 +79,14 @@ export interface WhatsappSources {
   /** Whether a media handle is one this install issued: true, or the owner
    *  as a refusal names it (with why, where it can say). */
   issued(handle: string): Promise<true | string>;
-  /** Fetches an issued media handle's bytes. */
-  fetch: typeof fetch;
-  /** The bytes of a file a write hands the adapter. */
-  readFile(file: FileValue): Promise<Uint8Array>;
+  /** The download of a media URL this install issued (a Twilio media URL, or one its host exposed). */
+  issuedMedia(url: string): Promise<MediaDownload>;
+  /** The stream of a file a write hands the adapter, opened again for each attempt. */
+  files: { read(file: FileRef): AsyncIterable<Uint8Array> };
   /** Meta media by id (`meta-media:<id>`), downloaded with the install's own
    *  token. Absent where media ids are never handles (the platform's Meta
    *  door exposes each download at a URL instead). */
-  metaMedia?(mediaId: string): Promise<Response>;
-  nodeHandover?: NodeFileHandover;
+  metaMedia?(mediaId: string): Promise<MediaDownload>;
   log: ModuleLog;
 }
 
@@ -545,53 +543,29 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
 
   // ── 3c. Byte resolution (owner-side) ─────────────────────────────────────
   // WhatsApp OWNS the FILE resources it emits (P4): the host redeems their
-  // handle here. The handle is the media url (`key`): the URL the host exposed
-  // the Meta door's download at, or a Twilio media URL — so we fetch it and
-  // hand back a Node stream.
+  // handle here. The handle is Meta's media id (`meta-media:<id>`), the URL the
+  // host exposed the Meta door's download at, or a Twilio media URL. The answer
+  // is the vendor's response body and the length it states; the kit stores it
+  // through the host, so nothing here holds the file.
   //
   // owners serve bytes
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  /** The module's `resolveFileRef` (see `whatsapp_module.ts`). */
+  async download(input: { ref: FileRef }): Promise<MediaDownload> {
     const handle = fileHandle(input.ref);
     if (!handle) {
       throw new Error(
         `${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: FileRef has no source handle to resolve.`,
       );
     }
-    // Waits for file bodies: a component has no Node stream to hand the engine.
-    const node = this.sources.nodeHandover;
-    if (node === undefined) throw new Error(`${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
     const mediaId = metaMediaId(handle);
     if (mediaId !== null) {
-      if (this.sources.metaMedia === undefined) throw node.refuseHandle(WHATSAPP_ADAPTER_TYPE);
-      return this.streamed(handle, await this.sources.metaMedia(mediaId), node);
+      if (this.sources.metaMedia === undefined) throw new HandleNotIssuedError(WHATSAPP_ADAPTER_TYPE);
+      return this.sources.metaMedia(mediaId);
     }
     // Only a handle this adapter issued is fetched: refused by name otherwise.
     const issued = await this.sources.issued(handle);
-    if (issued !== true) throw node.refuseHandle(issued);
-    return this.fetchMedia(handle, node);
-  }
-
-  private async fetchMedia(url: string, node: NodeFileHandover): Promise<ResolveFileRefResult> {
-    let res: Response;
-    try {
-      res = await this.sources.fetch(url);
-    } catch (err) {
-      throw new Error(`${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: fetch of "${url}" failed — ${describeError(err)}`);
-    }
-    return this.streamed(url, res, node);
-  }
-
-  private streamed(url: string, res: Response, node: NodeFileHandover): ResolveFileRefResult {
-    if (!res.ok || !res.body) {
-      throw new Error(`${WHATSAPP_ADAPTER_TYPE}.resolveFileRef: fetch of "${url}" failed (status ${res.status}).`);
-    }
-    const lengthHeader = res.headers.get('content-length');
-    const size = lengthHeader ? Number(lengthHeader) : undefined;
-    return {
-      stream: node.stream(res.body),
-      contentType: res.headers.get('content-type') ?? undefined,
-      size: size != null && Number.isFinite(size) ? size : undefined,
-    };
+    if (issued !== true) throw new HandleNotIssuedError(issued);
+    return this.sources.issuedMedia(handle);
   }
 
   // ── 4. Writes — anchor-keyed dispatch ────────────────────────────────────
@@ -723,12 +697,18 @@ export class WhatsappAdapter extends BaseAdapter implements Adapter {
         replyToMessageId: parent.externalId,
       });
     } else if (isFileValue(fileValue)) {
-      // Waits for file bodies: the bytes are read whole into memory here and uploaded from them.
-      const bytes = await this.sources.readFile(fileValue);
+      // The file is one multipart part whose length is declared before its first byte, so a file with no length is refused before anything is sent.
+      const { size } = fileValue;
+      if (size === undefined || !Number.isSafeInteger(size) || size < 0) {
+        throw new WriteNotAppliedError(
+          `WhatsappAdapter.createRecord: file value "${fileValue.name ?? 'file'}" carries no length, and WhatsApp takes a file in one upload that declares its length.`,
+        );
+      }
       sentId = await (await this.apiFor(parent)).sendMediaMessage(
         to,
         {
-          buffer: bytes,
+          source: () => this.sources.files.read(fileValue),
+          length: size,
           filename: fileValue.name ?? 'file',
           mimeType: fileValue.contentType ?? 'application/octet-stream',
         },

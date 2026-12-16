@@ -5,7 +5,8 @@
 
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { downloadMetaMedia, whatsappNumbers } from '../client';
+import { whatsappNumbers } from '../client';
+import { downloadMetaMedia } from '../media_download';
 
 afterEach(() => jest.useRealTimers());
 
@@ -24,10 +25,11 @@ function scripted(answers: Answer[]): { fetchImpl: typeof fetch; urls: string[] 
   return { fetchImpl, urls };
 }
 
+const png = { source: () => new Uint8Array([1]), length: 1, filename: 'a.png', mimeType: 'image/png' };
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 const sent = (): Response => new Response(JSON.stringify({ messages: [{ id: 'wamid.OUT' }] }));
 const uploaded = (): Response => new Response(JSON.stringify({ id: 'MEDIA-UP' }));
-const described = (): Response => new Response(JSON.stringify({ url: 'https://lookaside.test/MEDIA-1' }));
+const described = (): Response => new Response(JSON.stringify({ url: 'http://graph.test/lookaside/MEDIA-1' }));
 const lostAnswer = (): Error => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
 const status = (code: number, headers: Record<string, string> = {}) => (): Response => new Response('{"error":{"message":"no"}}', { status: code, headers });
 
@@ -54,28 +56,28 @@ describe('a read is sent again', () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([status(429, { 'Retry-After': '2' }), described, () => new Response('bytes')]);
     const outcome = await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'));
-    expect(outcome).toBeInstanceOf(Response);
-    expect(urls).toEqual(['http://graph.test/v19.0/MEDIA-1', 'http://graph.test/v19.0/MEDIA-1', 'https://lookaside.test/MEDIA-1']);
+    expect(outcome).toHaveProperty('source');
+    expect(urls).toEqual(['http://graph.test/v19.0/MEDIA-1', 'http://graph.test/v19.0/MEDIA-1', 'http://graph.test/lookaside/MEDIA-1']);
   });
 
   it('after a 429 that names none', async () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([status(429), described, () => new Response('bytes')]);
-    expect(await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'))).toBeInstanceOf(Response);
+    expect(await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'))).toHaveProperty('source');
     expect(urls).toHaveLength(3);
   });
 
   it('after a 500', async () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([status(500), described, () => new Response('bytes')]);
-    expect(await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'))).toBeInstanceOf(Response);
+    expect(await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'))).toHaveProperty('source');
     expect(urls).toHaveLength(3);
   });
 
   it('after a lost answer', async () => {
     jest.useFakeTimers();
     const { fetchImpl, urls } = scripted([lostAnswer, described, () => new Response('bytes')]);
-    expect(await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'))).toBeInstanceOf(Response);
+    expect(await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'))).toHaveProperty('source');
     expect(urls).toHaveLength(3);
   });
 
@@ -90,7 +92,7 @@ describe('a read is sent again', () => {
 
   it('a media link that runs out of tries keeps the module\'s prefix, names the media item, and leaves out the link\'s query', async () => {
     jest.useFakeTimers();
-    const signedLink = 'https://lookaside.test/MEDIA-1?sig=SECRET-SIGNATURE';
+    const signedLink = 'http://graph.test/lookaside/MEDIA-1?sig=SECRET-SIGNATURE';
     const link = () => new Response(JSON.stringify({ url: signedLink }));
     const { fetchImpl, urls } = scripted([link, status(500)]);
     const outcome = await settled(downloadMetaMedia(mediaConfig(fetchImpl), 'MEDIA-1'));
@@ -146,8 +148,7 @@ describe('a send is never sent again once it may have been applied', () => {
         graphBaseUrl: 'http://graph.test/v19.0',
         fetch: fetchImpl,
         log: silent,
-        uploadBody: () => 'multipart',
-      })().sendMediaMessage('+447700900001', { buffer: new Uint8Array([1]), filename: 'a.png', mimeType: 'image/png' }),
+      })().sendMediaMessage('+447700900001', png),
     );
     expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
     expect(urls).toEqual(['http://graph.test/v19.0/PN-1/media']);
@@ -171,8 +172,8 @@ describe('a send is never sent again once it may have been applied', () => {
 
   it('a media upload after a 401 says the same', async () => {
     const { fetchImpl, urls } = scripted([status(401), uploaded]);
-    const sender = whatsappNumbers({ accessToken: 'TOKEN', phoneNumberId: 'PN-1', graphBaseUrl: 'http://graph.test/v19.0', fetch: fetchImpl, log: silent, uploadBody: () => 'multipart' })();
-    const outcome = await sender.sendMediaMessage('+447700900001', { buffer: new Uint8Array([1]), filename: 'a.png', mimeType: 'image/png' }).catch((error: unknown) => error);
+    const sender = whatsappNumbers({ accessToken: 'TOKEN', phoneNumberId: 'PN-1', graphBaseUrl: 'http://graph.test/v19.0', fetch: fetchImpl, log: silent })();
+    const outcome = await sender.sendMediaMessage('+447700900001', png).catch((error: unknown) => error);
     expect(outcome).toBeInstanceOf(WriteNotAppliedError);
     expect(messageOf(outcome)).toMatch(/@lf\/whatsapp credential/);
     expect(urls).toHaveLength(1);
@@ -191,16 +192,6 @@ describe('a send is never sent again once it may have been applied', () => {
     const outcome = await settled(senderOver(fetchImpl).sendTextMessage('+447700900001', 'hi'));
     expect(outcome).toBeInstanceOf(WriteNotAppliedError);
     expect(urls).toHaveLength(4);
-  });
-});
-
-describe('where a component cannot move file bytes', () => {
-  it('a media message says so plainly, and does not say Meta refused it', async () => {
-    const { fetchImpl, urls } = scripted([uploaded, sent]);
-    const outcome = await senderOver(fetchImpl).sendMediaMessage('+447700900001', { buffer: new Uint8Array([1]), filename: 'a.png', mimeType: 'image/png' }).catch((error: unknown) => error);
-    expect(messageOf(outcome)).toMatch(/cannot move file bytes when it runs as a component yet/);
-    expect(messageOf(outcome)).not.toMatch(/did not accept|24 hours/);
-    expect(urls).toHaveLength(0);
   });
 });
 

@@ -9,8 +9,9 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { CredentialFields, ModuleCredential } from 'module-kit';
 import type { InboundCheckInput } from 'movement-engine/public/adapter';
 
-import { adapterInProcess, refusingFiles, refusingKv } from 'module-kit';
+import { refusingKv } from 'module-kit';
 
+import { loadedWhatsapp, refusingStreams } from './loaded';
 import { whatsappModule } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -18,14 +19,13 @@ const APP_SECRET = 'meta-app-secret';
 
 function load(fields: CredentialFields) {
   const credential: ModuleCredential = { name: 'whatsapp', fields: async () => fields, update: async () => {} };
-  return adapterInProcess(whatsappModule, {
+  return loadedWhatsapp(whatsappModule, {
     tenant: 'team-1',
     credential,
     fetch: globalThis.fetch,
     log: silent,
-    files: refusingFiles('no files'),
+    files: refusingStreams('no files'),
     kv: refusingKv('no kv'),
-    validateResults: true,
   }).adapter;
 }
 

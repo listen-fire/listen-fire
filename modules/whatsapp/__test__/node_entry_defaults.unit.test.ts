@@ -1,92 +1,71 @@
 // A caller outside this repository (the hosted platform) builds the names the
-// package's Node entry exports the way it did before file bytes moved out of
-// the client: with no upload body and no handover, and with no log for a media
-// download. Each still uploads and downloads there.
+// package's Node entry exports from a token, a base URL and a fetch: the send
+// client, and the adapter from its sources. Each still works there; the
+// adapter's `download` answers the body Meta sent, as a stream, with its size.
 
-import { fileValue, ownedFileSource } from 'movement-engine/public/adapter';
+import { ownedFileSource } from 'movement-engine/public/adapter';
 
-import { WhatsappAdapter, WhatsappCloudClient, downloadMetaMedia, whatsappNumbers } from '../index';
+import { WhatsappAdapter, WhatsappCloudClient, downloadIssuedMedia, downloadMetaMedia, whatsappNumbers } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 const GRAPH = 'http://graph.test/v19.0';
 
-interface Seen {
-  url: string;
-  body: unknown;
-}
-
-/** A stand in for Meta: records each request, answers an upload with a media id, a media lookup with a link, a link with bytes and a send with a message id. */
-function meta(): { fetchImpl: typeof fetch; seen: Seen[] } {
-  const seen: Seen[] = [];
-  const fetchImpl: typeof fetch = async (input, init) => {
+/** A stand in for Meta: a media lookup answers a link and a size, a link answers bytes, an upload answers a media id and a send a message id. */
+function meta(): { fetchImpl: typeof fetch; urls: string[] } {
+  const urls: string[] = [];
+  const fetchImpl: typeof fetch = async (input) => {
     const url = String(input);
-    seen.push({ url, body: init?.body });
+    urls.push(url);
     if (url.endsWith('/media')) return new Response(JSON.stringify({ id: 'MEDIA-UP' }));
-    if (url === `${GRAPH}/MEDIA-1`) return new Response(JSON.stringify({ url: 'https://lookaside.test/MEDIA-1' }));
-    if (url.startsWith('https://lookaside.test/')) return new Response('bytes', { headers: { 'content-type': 'image/png' } });
+    if (url === `${GRAPH}/MEDIA-1`) return new Response(JSON.stringify({ url: 'http://graph.test/lookaside/MEDIA-1', file_size: 5 }));
+    if (url.startsWith('http://graph.test/lookaside/')) return new Response('bytes', { headers: { 'content-type': 'image/png' } });
     return new Response(JSON.stringify({ messages: [{ id: 'wamid.OUT' }] }));
   };
-  return { fetchImpl, seen };
+  return { fetchImpl, urls };
 }
 
-const image = { buffer: new Uint8Array([1, 2, 3]), filename: 'a.png', mimeType: 'image/png' };
+const image = { source: () => new Uint8Array([1, 2, 3]), length: 3, filename: 'a.png', mimeType: 'image/png' };
 
-function isForm(body: unknown): boolean {
-  return body instanceof FormData;
+async function textOf(source: AsyncIterable<Uint8Array>): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of source) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks).toString();
 }
 
-describe('what the Node entry exports, built the way it was before', () => {
-  it('whatsappNumbers, given no upload body, uploads a file as a form and sends it by id', async () => {
-    const { fetchImpl, seen } = meta();
+describe('what the Node entry exports, built from a token, a base URL and a fetch', () => {
+  it('whatsappNumbers uploads a file, then sends it by id', async () => {
+    const { fetchImpl, urls } = meta();
     const sender = whatsappNumbers({ accessToken: 'TOKEN', phoneNumberId: 'PN-1', graphBaseUrl: GRAPH, fetch: fetchImpl, log: silent })();
     expect(await sender.sendMediaMessage('+447700900001', image)).toBe('wamid.OUT');
-    expect(seen.map((s) => s.url)).toEqual([`${GRAPH}/PN-1/media`, `${GRAPH}/PN-1/messages`]);
-    expect(isForm(seen[0]?.body)).toBe(true);
+    expect(urls).toEqual([`${GRAPH}/PN-1/media`, `${GRAPH}/PN-1/messages`]);
   });
 
-  it('WhatsappCloudClient, given no upload body, uploads a file as a form', async () => {
-    const { fetchImpl, seen } = meta();
-    const client = new WhatsappCloudClient({ accessToken: 'TOKEN', phoneNumberId: 'PN-1' }, { graphBaseUrl: GRAPH, fetch: fetchImpl, log: silent });
-    expect(await client.uploadMedia(image.buffer, image.filename, image.mimeType)).toBe('MEDIA-UP');
-    expect(isForm(seen[0]?.body)).toBe(true);
-  });
-
-  it('downloadMetaMedia needs no log', async () => {
+  it('WhatsappCloudClient uploads a file', async () => {
     const { fetchImpl } = meta();
-    const response = await downloadMetaMedia({ graphBaseUrl: GRAPH, accessToken: 'TOKEN', fetch: fetchImpl }, 'MEDIA-1');
-    expect(await response.text()).toBe('bytes');
+    const client = new WhatsappCloudClient({ accessToken: 'TOKEN', phoneNumberId: 'PN-1' }, { graphBaseUrl: GRAPH, fetch: fetchImpl, log: silent });
+    expect(await client.uploadMedia(image)).toBe('MEDIA-UP');
   });
 
-  describe('WhatsappAdapter, given no handover', () => {
-    function adapterOver(fetchImpl: typeof fetch): WhatsappAdapter {
-      const sender = whatsappNumbers({ accessToken: 'TOKEN', phoneNumberId: 'PN-1', graphBaseUrl: GRAPH, fetch: fetchImpl, log: silent });
-      return new WhatsappAdapter({
-        sender: async (phoneNumberId) => sender(phoneNumberId),
-        issued: async () => true,
-        fetch: fetchImpl,
-        readFile: async () => image.buffer,
-        log: silent,
-      });
-    }
+  it('downloadMetaMedia needs no log, and answers the body with the size Meta described', async () => {
+    const { fetchImpl } = meta();
+    const answer = await downloadMetaMedia({ graphBaseUrl: GRAPH, accessToken: 'TOKEN', fetch: fetchImpl }, 'MEDIA-1');
+    expect(await textOf(answer.source)).toBe('bytes');
+    expect(answer.size).toBe(5);
+    expect(answer.contentType).toBe('image/png');
+  });
 
-    it('hands a download to the engine', async () => {
-      const { fetchImpl } = meta();
-      const ref = { __brand: 'FileRef' as const, name: 'x', source: ownedFileSource({ adapterType: 'whatsapp', handle: 'https://lookaside.test/MEDIA-1' }) };
-      const answer = await adapterOver(fetchImpl).resolveFileRef({ ref });
-      expect('stream' in answer && answer.contentType).toBe('image/png');
+  it('WhatsappAdapter downloads a media URL its sources issued', async () => {
+    const { fetchImpl } = meta();
+    const adapter = new WhatsappAdapter({
+      sender: async () => whatsappNumbers({ accessToken: 'TOKEN', phoneNumberId: 'PN-1', graphBaseUrl: GRAPH, fetch: fetchImpl, log: silent })(),
+      issued: async () => true,
+      issuedMedia: (url) => downloadIssuedMedia({ fetch: fetchImpl }, url),
+      files: { read: async function* () {} },
+      log: silent,
     });
-
-    it('sends a file it is handed', async () => {
-      const { fetchImpl, seen } = meta();
-      const file = fileValue({ __brand: 'FileRef', name: 'a.png', contentType: 'image/png', source: ownedFileSource({ adapterType: 'gmail', handle: 'h' }) });
-      const written = await adapterOver(fetchImpl).createRecord({
-        mutationContext: { source: { type: 'api' }, occurredAt: '2026-10-19T00:00:00.000Z' },
-        recordType: 'Message',
-        fields: { Body: 'look', File: file },
-        parentLinks: [{ recordType: 'Message', externalId: 'wamid.IN', edgeName: 'Replies', data: { from: '447700900001' } }],
-      });
-      expect(written.externalId).toBe('wamid.OUT');
-      expect(seen.map((s) => s.url)).toEqual([`${GRAPH}/PN-1/media`, `${GRAPH}/PN-1/messages`]);
-    });
+    const ref = { __brand: 'FileRef' as const, name: 'x', source: ownedFileSource({ adapterType: 'whatsapp', handle: 'http://graph.test/lookaside/MEDIA-1' }) };
+    const answer = await adapter.download({ ref });
+    expect(await textOf(answer.source)).toBe('bytes');
+    expect(answer.contentType).toBe('image/png');
   });
 });

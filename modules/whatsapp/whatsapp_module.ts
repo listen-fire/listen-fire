@@ -1,7 +1,7 @@
 // `@lf/whatsapp`: WhatsApp (the Meta Cloud API) as a module. The host hands it
 // the install's credential (a Meta access token, the number it sends from,
 // optionally a second number, Meta's base URL and a Twilio account whose
-// media it owns), a fetch, and its files; the module builds a Meta client per
+// media it owns), a fetch, and its files as streams; the module builds a Meta client per
 // call from them, so a credential edited between calls is read by the next
 // one. `ctx.config.baseUrlOverride` (the dev loop's fake) wins over the
 // credential's own base URL.
@@ -13,15 +13,15 @@
 
 import { z } from 'zod';
 
-import { defineModule, type AdapterModuleDefinition, type ModuleContext } from 'module-kit/define';
+import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'module-kit/define';
 
-import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
+import type { FileRef, InboundCheck, InboundCheckInput } from 'movement-engine/public/adapter';
 
-import { WhatsappAdapter, issuedTwilioMedia, type NodeFileHandover, type WhatsappSources } from './adapter';
-import { META_GRAPH_BASE_URL, downloadMetaMedia, retryingMetaFetch, whatsappNumbers, type UploadBody } from './client';
-import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
+import { WhatsappAdapter, issuedTwilioMedia, type WhatsappSources } from './adapter';
+import { META_GRAPH_BASE_URL, whatsappNumbers } from './client';
 import { checkWhatsappInbound, type WhatsappInboundSources } from './inbound_check';
 import { whatsappManifest } from './manifest';
+import { downloadMetaMedia, downloadIssuedMedia } from './media_download';
 
 /** The credential's fields. */
 const whatsappCredential = z.object({
@@ -47,14 +47,8 @@ export interface WhatsappHost {
   mediaById?: boolean;
 }
 
-/** What only a Node process can do with file bytes. The component has none of it, and a send that needs it says so. */
-export interface NodeFileBytes {
-  handover: NodeFileHandover;
-  uploadBody: UploadBody;
-}
-
 /** The adapter's sources over a module context. */
-export function whatsappSourcesWith(ctx: ModuleContext, host: WhatsappHost, node?: NodeFileBytes): WhatsappSources {
+export function whatsappSourcesWith(ctx: ModuleContext<ModuleFileStreams>, host: WhatsappHost): WhatsappSources {
   const credential = async () => whatsappCredential.parse(await ctx.credential.fields());
   return {
     sender: async (phoneNumberId) => {
@@ -66,7 +60,6 @@ export function whatsappSourcesWith(ctx: ModuleContext, host: WhatsappHost, node
         graphBaseUrl: ctx.config.baseUrlOverride ?? fields.baseUrl ?? META_GRAPH_BASE_URL,
         fetch: ctx.fetch,
         log: ctx.log,
-        ...(node === undefined ? {} : { uploadBody: node.uploadBody }),
       })(phoneNumberId);
     },
     issued: async (handle) => {
@@ -79,9 +72,8 @@ export function whatsappSourcesWith(ctx: ModuleContext, host: WhatsappHost, node
       }
       return issuedTwilioMedia(handle, account);
     },
-    fetch: retryingMetaFetch(ctx.fetch, ctx.log),
-    // Waits for file bodies: the host's file door reads a file whole into memory, and only a Node process can then upload it.
-    readFile: node === undefined ? async () => { throw new Error(`WhatsappAdapter.createRecord: ${NO_FILE_BYTES_IN_A_COMPONENT}`); } : (file) => ctx.files.read(file),
+    issuedMedia: (url) => downloadIssuedMedia({ fetch: ctx.fetch, log: ctx.log }, url),
+    files: { read: (file) => ctx.files.read(file) },
     ...(host.mediaById === true
       ? {
           metaMedia: async (mediaId: string) => {
@@ -91,7 +83,6 @@ export function whatsappSourcesWith(ctx: ModuleContext, host: WhatsappHost, node
           },
         }
       : {}),
-    ...(node === undefined ? {} : { nodeHandover: node.handover }),
     log: ctx.log,
   };
 }
@@ -111,9 +102,9 @@ export class InboundWhatsappAdapter extends WhatsappAdapter {
   }
 }
 
-/** `@lf/whatsapp` for a host that knows what `host` says; `node` is what a Node host adds for file bytes. */
-export function defineWhatsappModule(host: WhatsappHost, node?: NodeFileBytes): AdapterModuleDefinition {
-  return defineModule({
+/** `@lf/whatsapp` for a host that knows what `host` says. */
+export function defineWhatsappModule(host: WhatsappHost) {
+  return defineFilesModule({
     kind: 'adapter',
     name: '@lf/whatsapp',
     manifest: whatsappManifest(host.movementsNumber ?? null),
@@ -137,13 +128,16 @@ export function defineWhatsappModule(host: WhatsappHost, node?: NodeFileBytes): 
     // Meta's verification GET is a handshake no declared scheme answers. The
     // key deliveries are signed with is the Meta app's secret.
     inbound: { providerKey: 'whatsapp', scheme: 'module' },
-    create: (ctx) =>
-      new InboundWhatsappAdapter(whatsappSourcesWith(ctx, host, node), {
+    create: (ctx) => {
+      const adapter = new InboundWhatsappAdapter(whatsappSourcesWith(ctx, host), {
         verifyToken: async () => {
           const token = (await ctx.credential.fields())['webhookVerifyToken'];
           return token !== undefined && token.trim() !== '' ? token : undefined;
         },
         mediaById: host.mediaById === true,
-      }),
+      });
+      // A download is answered with the response body, which the kit stores through the host.
+      return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
+    },
   });
 }
