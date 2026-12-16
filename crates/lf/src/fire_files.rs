@@ -82,6 +82,8 @@ pub enum Stop {
     Failed(String),
     /// The firing stretch's lease is another worker's now: nothing more is fetched, stored or fired.
     LeaseLost,
+    /// The firing segment was stopped at its wall clock: nothing more is fetched, stored or fired.
+    SegmentStopped,
 }
 
 impl From<String> for Stop {
@@ -95,6 +97,8 @@ pub struct Storing<'a> {
     pub limits: Limits,
     /// Whether the firing stretch still holds its lease; asked before each file's fetch.
     pub still_held: &'a dyn Fn() -> bool,
+    /// Whether the firing segment has been stopped at its wall clock; asked beside `still_held` and after each fetch.
+    pub stopped: &'a dyn Fn() -> bool,
 }
 
 /// How one file that still lives at a vendor is fetched, which `SegmentAdapters` does through its module.
@@ -137,7 +141,7 @@ fn files_in(args: &[Js]) -> (Vec<Obj>, Vec<Hv>) {
 }
 
 pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>, args: &[Js], storing: Storing<'_>) -> Result<Vec<Js>, Stop> {
-    let Storing { limits, still_held } = storing;
+    let Storing { limits, still_held, stopped } = storing;
     let (files, mut walked) = files_in(args);
     if files.is_empty() {
         return Ok(args.to_vec());
@@ -150,6 +154,9 @@ pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>
         if !still_held() {
             return Err(Stop::LeaseLost);
         }
+        if stopped() {
+            return Err(Stop::SegmentStopped);
+        }
         let key = Js::Obj(descriptor.clone()).to_json();
         if let Some(stored_before) = stored_already.get(&key) {
             stored.push(stored_before.clone());
@@ -157,7 +164,12 @@ pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>
         }
         let name = descriptor.get("name").and_then(Js::as_str).unwrap_or("file");
         let room = limits.bytes.saturating_sub(tally.bytes);
-        let made = match fetcher.fetch_for_fire(descriptor, room).await {
+        let fetched = fetcher.fetch_for_fire(descriptor, room).await;
+        // A fetch that ended inside the grace is dropped unread: nothing is stored for a stopped segment.
+        if stopped() {
+            return Err(Stop::SegmentStopped);
+        }
+        let made = match fetched {
             Ok(FireFetched::Held(held)) => held,
             Ok(FireFetched::Copy(copy)) => {
                 let size = match copy.get("size") {
@@ -373,7 +385,7 @@ mod tests {
         let vendor = Vendor::of(3);
         let handles: Vec<String> = (0..201).map(|n| format!("f{n}")).collect();
         let handles: Vec<&str> = handles.iter().map(String::as_str).collect();
-        let refused = stored_with(&vendor, &documents, &handles, Storing { limits: Limits { files: 200, bytes: BYTES }, still_held: &|| true });
+        let refused = stored_with(&vendor, &documents, &handles, Storing { limits: Limits { files: 200, bytes: BYTES }, still_held: &|| true, stopped: &|| false });
         assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"f200.txt\": a fire passes at most 200 files that are stored for it".into())));
         assert_eq!(vendor.asked.borrow().len(), 201, "the 201st was fetched (at most the room left) and then refused");
         assert_eq!(documents.find_from(TENANT, &came_from("f199").finding(RUN)).unwrap().is_some(), true);
@@ -384,7 +396,7 @@ mod tests {
     fn a_byte_total_passed_by_the_second_file_refuses_it_by_name_and_leaves_the_first_stored() {
         let (documents, dir) = store();
         let vendor = Vendor::of(6);
-        let refused = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits { files: 200, bytes: 10 }, still_held: &|| true });
+        let refused = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits { files: 200, bytes: 10 }, still_held: &|| true, stopped: &|| false });
         assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"b.txt\": a fire passes at most 10 bytes of files that are stored for it, and with this one it would pass 12".into())));
         assert!(documents.find_from(TENANT, &came_from("a").finding(RUN)).unwrap().is_some(), "the first file is left stored");
         assert!(documents.find_from(TENANT, &came_from("b").finding(RUN)).unwrap().is_none());
@@ -396,7 +408,7 @@ mod tests {
         let (documents, dir) = store();
         let mut vendor = Vendor::of(6);
         vendor.ignores_room = true;
-        let refused = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits { files: 200, bytes: 10 }, still_held: &|| true });
+        let refused = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits { files: 200, bytes: 10 }, still_held: &|| true, stopped: &|| false });
         assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"b.txt\": a fire passes at most 10 bytes of files that are stored for it, and with this one it would pass 12".into())));
         assert_eq!(*vendor.asked.borrow(), ["a", "b"], "the second was fetched whole before the count refused it");
         let _ = std::fs::remove_dir_all(dir);
@@ -412,9 +424,26 @@ mod tests {
             let held = held.clone();
             move |_| held.set(false)
         });
-        let stopped = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits::default(), still_held: &|| held.get() });
+        let stopped = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits::default(), still_held: &|| held.get(), stopped: &|| false });
         assert_eq!(stopped.err(), Some(Stop::LeaseLost));
         assert_eq!(*vendor.asked.borrow(), ["a"], "the second file was not asked for");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_fire_whose_segment_is_stopped_fetches_and_stores_nothing_more() {
+        let (documents, dir) = store();
+        let stopped = std::rc::Rc::new(Cell::new(false));
+        let mut vendor = Vendor::of(3);
+        // The stop comes while the first file is being fetched; the fetch itself ends inside the grace.
+        vendor.after_ask = Box::new({
+            let stopped = stopped.clone();
+            move |_| stopped.set(true)
+        });
+        let ended = stored_with(&vendor, &documents, &["a", "b", "c"], Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| stopped.get() });
+        assert_eq!(ended.err(), Some(Stop::SegmentStopped));
+        assert_eq!(*vendor.asked.borrow(), ["a"], "no further file was fetched");
+        assert!(documents.find_from(TENANT, &came_from("a").finding(RUN)).unwrap().is_none(), "the file fetched as the segment stopped was not stored");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -422,7 +451,7 @@ mod tests {
     fn a_copy_stored_for_a_fire_is_recorded_as_the_copy_of_its_vendor_file_in_that_run() {
         let (documents, dir) = store();
         let vendor = Vendor::of(5);
-        let args = stored_with(&vendor, &documents, &["a"], Storing { limits: Limits::default(), still_held: &|| true }).unwrap();
+        let args = stored_with(&vendor, &documents, &["a"], Storing { limits: Limits::default(), still_held: &|| true, stopped: &|| false }).unwrap();
         let stored = args[0].to_json();
         let found = documents.find_from(TENANT, &came_from("a").finding(RUN)).unwrap().expect("the copy is found again in the same run");
         assert!(stored.contains(&found), "{stored} names {found}");
@@ -456,7 +485,7 @@ mod tests {
         ]) });
         let vendor = Reusing(Vendor::of(5), &documents);
         let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
-        let one_file_only = Storing { limits: Limits { files: 1, bytes: 5 }, still_held: &|| true };
+        let one_file_only = Storing { limits: Limits { files: 1, bytes: 5 }, still_held: &|| true, stopped: &|| false };
         let args = on_one_thread(store_files(&vendor, into, &[twice], one_file_only)).unwrap();
         assert_eq!(*vendor.0.asked.borrow(), ["a", "reused a"], "the module is asked once");
         let text = args[0].to_json();

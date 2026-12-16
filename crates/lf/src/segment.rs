@@ -76,7 +76,7 @@ const SERVES: &[&str] = &[
 /// A `fire`'s answer, in the order its files make necessary: an answer needing no run (a run the fire already
 /// started, a refusal) comes before anything is fetched or stored, so a fire that already ran stores nothing;
 /// otherwise `store` makes the arguments the fired run is to be handed, and only then is the run started.
-async fn fire_answered(fires: &dyn FireRuns, request: &FireRequest<'_>, store: impl AsyncFnOnce() -> Result<Vec<Js>, crate::fire_files::Stop>, still_held: &dyn Fn() -> bool) -> Result<FireAnswer, crate::fire_files::Stop> {
+async fn fire_answered(fires: &dyn FireRuns, request: &FireRequest<'_>, store: impl AsyncFnOnce() -> Result<Vec<Js>, crate::fire_files::Stop>, still_held: &dyn Fn() -> bool, stopped: &dyn Fn() -> bool) -> Result<FireAnswer, crate::fire_files::Stop> {
     if let Some(answer) = fires.answered_without_starting(request)? {
         return Ok(answer);
     }
@@ -84,6 +84,10 @@ async fn fire_answered(fires: &dyn FireRuns, request: &FireRequest<'_>, store: i
     // Storing can take minutes: a stretch whose lease went meanwhile starts nothing.
     if !still_held() {
         return Err(crate::fire_files::Stop::LeaseLost);
+    }
+    // The fetches may have ended inside the grace a stopped segment gives what is in flight.
+    if stopped() {
+        return Err(crate::fire_files::Stop::SegmentStopped);
     }
     Ok(fires.fire(&FireRequest { args: &args, ..*request })?)
 }
@@ -392,6 +396,9 @@ pub struct SegmentHost<'s> {
     /// (`read_positions`) keeps none.
     keeps_trace: bool,
     fires: Option<&'s dyn FireRuns>,
+    /// When `drive` stops the segment, and the limit that set it: a route that goes on past it
+    /// (a `fire` storing its files) asks, so it starts nothing a stopped segment cannot own.
+    stops_at: Cell<Option<(tokio::time::Instant, std::time::Duration)>>,
 }
 
 /// What a segment holds back until its end (`commit`): its parks, its
@@ -450,6 +457,7 @@ impl<'s> SegmentHost<'s> {
             positions: RefCell::new(HashMap::new()),
             host_errors: RefCell::new(Vec::new()),
             cancelled: Cell::new(false),
+            stops_at: Cell::new(None),
             lock_tokens: RefCell::new(HashMap::new()),
             next_lock: Cell::new(0),
             spent: RefCell::new(BTreeMap::new()),
@@ -936,16 +944,26 @@ fn engine_call<T>(call: &str, body: impl FnOnce() -> T) -> Result<T, Fault> {
     })
 }
 
+fn wall_clock_fault(wall_clock: std::time::Duration) -> Fault {
+    Fault(format!(
+        "MOVENG_LIMIT_WALL_CLOCK: this segment took longer than {} seconds. The segment was stopped so one movement cannot exhaust its host; raise {WALL_CLOCK_ENV_VAR} if it legitimately needs longer.",
+        wall_clock.as_secs()
+    ))
+}
+
+impl SegmentHost<'_> {
+    /// The segment's wall clock has run out: what is still in flight is finishing inside its grace.
+    fn stopped(&self) -> bool {
+        self.stops_at.get().is_some_and(|(deadline, _)| tokio::time::Instant::now() >= deadline)
+    }
+}
+
 /// `driveEngine`: start the segment, serve every request it issues, answer
 /// each as it settles.
 async fn drive(host: &SegmentHost<'_>, input: &str, wall_clock: std::time::Duration) -> Result<Json, Fault> {
     let deadline = tokio::time::Instant::now() + wall_clock;
-    let past_deadline = || {
-        Fault(format!(
-            "MOVENG_LIMIT_WALL_CLOCK: this segment took longer than {} seconds. The segment was stopped so one movement cannot exhaust its host; raise {WALL_CLOCK_ENV_VAR} if it legitimately needs longer.",
-            wall_clock.as_secs()
-        ))
-    };
+    host.stops_at.set(Some((deadline, wall_clock)));
+    let past_deadline = || wall_clock_fault(wall_clock);
     let mut segment = engine_call("start", || movement_engine::begin(input))?.map_err(|e| Fault(format!("the Rust engine refused start: {}", e.0)))?;
     let mut step = step_json(engine_call("start", || segment.start())?, "start")?;
     let mut in_flight = InFlight { futures: Vec::new() };
@@ -1236,12 +1254,13 @@ fn wait_key(args: &Json) -> Result<Option<&str>, Fault> {
 }
 
 /// What the `runs.fire` route answers when the fire ends: the run, a refusal, or a failure (a lost lease is the run's own, named).
-fn fire_route_answer(answered: Result<FireAnswer, crate::fire_files::Stop>, run_id: &str) -> Result<Option<Json>, HostFailure> {
+fn fire_route_answer(answered: Result<FireAnswer, crate::fire_files::Stop>, run_id: &str, wall_clock: Fault) -> Result<Option<Json>, HostFailure> {
     match answered {
         Ok(FireAnswer::Started(run)) => Ok(Some(json!({ "run": run }))),
         Ok(FireAnswer::Refused(refused, message)) => Ok(Some(json!({ "refused": refused.word(), "message": message }))),
         Err(crate::fire_files::Stop::Failed(message)) => Err(failure(message)),
         Err(crate::fire_files::Stop::LeaseLost) => Err(store_failure(StoreError::LeaseLost { run_id: run_id.to_string() })),
+        Err(crate::fire_files::Stop::SegmentStopped) => Err(failure(wall_clock.0)),
     }
 }
 
@@ -1588,9 +1607,11 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
             let request = FireRequest { file, function: text(args, "function", LABEL)?, imported, args: &fire_args, key: text(args, "key", LABEL)? };
             // A segment with no fence holds no lease to lose. A failed renewal is not a lost lease, as in `renew_forever`.
             let still_held = || fence.is_none_or(|fence| host.store.renew_lease(run_id, fence, crate::run_host::RUN_LEASE_TTL_MS).unwrap_or(true));
-            let storing = || crate::fire_files::Storing { limits: crate::fire_files::Limits::default(), still_held: &still_held };
-            let answered = fire_answered(fires, &request, async || crate::fire_files::stored_for_fire(&host.adapters, &fire_args, storing()).await, &still_held).await;
-            fire_route_answer(answered, run_id)
+            let stopped = || host.stopped();
+            let storing = || crate::fire_files::Storing { limits: crate::fire_files::Limits::default(), still_held: &still_held, stopped: &stopped };
+            let answered = fire_answered(fires, &request, async || crate::fire_files::stored_for_fire(&host.adapters, &fire_args, storing()).await, &still_held, &stopped).await;
+            let limit = host.stops_at.get().map_or(std::time::Duration::ZERO, |(_, limit)| limit);
+            fire_route_answer(answered, run_id, wall_clock_fault(limit))
         }
         // Families listen-fire does not serve yet: the run fails naming them.
         "park.bindings.record" | "park.bindings.findBoundCounterpart" | "park.bindings.delete" => {
@@ -2176,25 +2197,37 @@ mod tests {
             Ok(vec![Js::str("stored file")])
         };
         let already = Fires { answer: Some(|| FireAnswer::Started("run-0".into())), started_with: Default::default() };
-        let answer = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&already, &asked(&held), storing, &|| true)).unwrap();
+        let answer = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&already, &asked(&held), storing, &|| true, &|| false)).unwrap();
         assert!(matches!(answer, FireAnswer::Started(run) if run == "run-0"));
         assert_eq!(stored.get(), 0, "nothing was stored for a fire that already ran");
         assert!(already.started_with.borrow().is_none());
 
         let fresh = Fires { answer: None, started_with: Default::default() };
-        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), storing, &|| true)).unwrap();
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), storing, &|| true, &|| false)).unwrap();
         assert_eq!(stored.get(), 1);
         assert_eq!(fresh.started_with.borrow().as_deref(), Some(&[Js::str("stored file")][..]));
 
         let failing = async || -> Result<Vec<Js>, Stop> { Err("fire cannot pass the file \"a.txt\": gone".to_string().into()) };
-        let refused = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), failing, &|| true));
+        let refused = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fresh, &asked(&held), failing, &|| true, &|| false));
         assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"a.txt\": gone".into())));
 
         // A lease lost while the files were stored: nothing is started.
         let lapsed = Fires { answer: None, started_with: Default::default() };
-        let lost = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&lapsed, &asked(&held), storing, &|| false));
+        let lost = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&lapsed, &asked(&held), storing, &|| false, &|| false));
         assert_eq!(lost.err(), Some(Stop::LeaseLost));
         assert!(lapsed.started_with.borrow().is_none(), "a stretch that lost its lease fires nothing");
+    }
+
+    #[test]
+    fn a_fire_whose_segment_stopped_while_its_files_were_stored_starts_no_run() {
+        let held = [Js::str("vendor file")];
+        let fires = Fires { answer: None, started_with: Default::default() };
+        let storing = async || Ok(vec![Js::str("stored file")]);
+        let ended = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&fires, &asked(&held), storing, &|| true, &|| true));
+        assert_eq!(ended.as_ref().err(), Some(&Stop::SegmentStopped));
+        assert!(fires.started_with.borrow().is_none(), "a stopped segment fires nothing");
+        let failed = fire_route_answer(ended, "run-7", wall_clock_fault(std::time::Duration::from_secs(5))).unwrap_err();
+        assert!(failed.message.starts_with("MOVENG_LIMIT_WALL_CLOCK: this segment took longer than 5 seconds"), "{}", failed.message);
     }
 
     /// A lease lost while a fire stores its files, through the route itself (`runs.fire` served to a host whose
@@ -2234,7 +2267,7 @@ mod tests {
         // A refusal is the route's failure too, and starts nothing.
         let refusing = Fires { answer: None, started_with: Default::default() };
         let failing = async || -> Result<Vec<Js>, Stop> { Err("fire cannot pass the file \"b.txt\": gone".to_string().into()) };
-        let refused = fire_route_answer(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&refusing, &asked(&held), failing, &|| true)), "run-7").unwrap_err();
+        let refused = fire_route_answer(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&refusing, &asked(&held), failing, &|| true, &|| false)), "run-7", wall_clock_fault(std::time::Duration::from_secs(5))).unwrap_err();
         assert_eq!((refused.message.as_str(), refused.lease_lost), ("fire cannot pass the file \"b.txt\": gone", false));
         assert!(refusing.started_with.borrow().is_none(), "nothing was fired");
     }

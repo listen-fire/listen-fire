@@ -2657,7 +2657,7 @@ pub(crate) mod tests {
             let adapters = crate::remote::SegmentAdapters::new("segment-1", &externals, origin);
             let vendor = crate::obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("report.pdf"), "source" => Js::Obj(crate::obj! { "adapterType" => Js::str("kitfiles"), "handle" => Js::str("h-1") }) };
             let args = [Js::Obj(crate::obj! { "kind" => Js::str("recordValue"), "value" => Js::Obj(crate::obj! { "kind" => Js::str("file"), "file" => Js::Obj(vendor) }) })];
-            let storing = crate::fire_files::Storing { limits: crate::fire_files::Limits::default(), still_held: &|| true };
+            let storing = crate::fire_files::Storing { limits: crate::fire_files::Limits::default(), still_held: &|| true, stopped: &|| false };
             let refused = crate::fire_files::stored_for_fire(&adapters, &args, storing).await;
             assert_eq!(refused.err(), Some(crate::fire_files::Stop::Failed("fire cannot pass the file \"report.pdf\": its module \"kitfiles\" is not connected here".into())));
         });
