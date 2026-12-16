@@ -736,7 +736,7 @@ async fn reconcile_one(session: &Session, webhook: &Webhook) -> Result<Option<(S
     let call = |method: &'static str, params: serde_json::Value| {
         let position = position.clone();
         async move {
-            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command };
+            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command(crate::credential_calls::StateOf::none()) };
             let raw = rpc_reaching(running, call).await.map_err(String::from)?;
             module_wire::results::check(method, name, &raw)
         }
@@ -980,7 +980,7 @@ async fn refresh_one(session: &Session, external: &str, webhook: &Refreshing<'_>
         let params = subscribed.on(params);
         let position = subscribed.position();
         async move {
-            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command };
+            let call = ModuleCall { credentials, credential: Some(credential), tenant: LOCAL_TENANT, method, params, settings: position, origin: CallOrigin::Command(crate::credential_calls::StateOf::none()) };
             let raw = rpc_reaching(running, call).await.map_err(String::from)?;
             module_wire::results::check(method, external, &raw)
         }

@@ -147,14 +147,19 @@ pub struct LendingFor<'a> {
 
 /// What the call's handle binds: the credential's state for the module,
 /// read only or read and write as the table says, from the store the
-/// session installed. Only a call inside a run is lent read and write; a
-/// call made while an arrival is judged is lent nothing.
+/// session or command that sends the call opened, carried on its origin. Only a call inside a run is
+/// lent read and write; a call made while an arrival is judged is lent nothing.
 pub fn lending(lending_for: LendingFor<'_>) -> Lending {
-    let installed = crate::module_state::slot().map(|store| Installed { reads_only: store.reads_only(), store });
+    let kept = match lending_for.origin {
+        CallOrigin::Run(in_run) => in_run.state.store(),
+        CallOrigin::Command(state) => state.store(),
+        CallOrigin::Arrival => None,
+    };
+    let installed = kept.map(|store| Installed { reads_only: store.reads_only(), store: store.clone() });
     lending_from(lending_for, installed)
 }
 
-/// The store the session installed, and whether the command that opened it
+/// The store the call's origin carries, and whether the command that opened it
 /// only looks: `check` lends reading only, whatever the method's row says.
 struct Installed {
     store: Arc<dyn StateStore>,
@@ -165,7 +170,7 @@ fn lending_from(lending_for: LendingFor<'_>, installed: Option<Installed>) -> Le
     let LendingFor { method, credential, module, origin } = lending_for;
     let run_id = match origin {
         CallOrigin::Run(in_run) => Some(in_run.id),
-        CallOrigin::Arrival | CallOrigin::Command => None,
+        CallOrigin::Arrival | CallOrigin::Command(_) => None,
     };
     let run = run_id.map(str::to_string);
     let refused = |why: String| Lending { state: StateAccess::Refused(why), run: run.clone() };
@@ -177,7 +182,7 @@ fn lending_from(lending_for: LendingFor<'_>, installed: Option<Installed>) -> Le
     let writes = match origin {
         CallOrigin::Arrival => return refused("module state is not lent while an arrival is judged".to_string()),
         CallOrigin::Run(_) => writes,
-        CallOrigin::Command => false,
+        CallOrigin::Command(_) => false,
     };
     let Some(credential) = credential else {
         return refused("this call carries no credential, so it has no module state".to_string());
@@ -207,7 +212,7 @@ mod tests {
     use module_component::{Lending, StateAccess, StateAt, StatePage, StateStore, Swap};
 
     use super::{CarriedCredential, Installed, LendingFor, Method, StateUse, lending, lending_from, state_use};
-    use crate::credential_calls::CallOrigin;
+    use crate::credential_calls::{CallOrigin, StateOf};
 
     struct NoStore;
 
@@ -330,7 +335,7 @@ mod tests {
     #[test]
     fn a_command_without_a_store_keeps_no_state() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lending_from(LendingFor { method: "getRelated", credential: Some(with_id), module: "@lf/google-drive", origin: CallOrigin::Command }, None);
+        let lent = lending_from(LendingFor { method: "getRelated", credential: Some(with_id), module: "@lf/google-drive", origin: CallOrigin::Command(StateOf::none()) }, None);
         assert_eq!(refusal(&lent), "this command keeps no module state");
     }
 
@@ -364,8 +369,7 @@ mod tests {
 
     #[test]
     fn the_lending_names_the_run_whatever_the_slot_holds() {
-        // The slot is the process's, and other tests install a store in it, so
-        // this asks a method that is lent nothing either way.
+        // This asks a method that is lent nothing, with a store carried or not.
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
         let lent = lending(LendingFor { method: "poll", credential: Some(with_id), module: "@lf/google-drive", origin: CallOrigin::run_for_test("run-2") });
         assert_eq!(refusal(&lent), "module state is not lent to a \"poll\" call");
@@ -392,7 +396,7 @@ mod tests {
     #[test]
     fn a_writing_method_outside_a_run_is_lent_read_only() {
         let with_id = credential(Some("3f1c2b8e-0000-4000-8000-000000000001"));
-        let lent = lent_from("createRecord", Some(with_id), CallOrigin::Command);
+        let lent = lent_from("createRecord", Some(with_id), CallOrigin::Command(StateOf::none()));
         let StateAccess::Read { writes_refused, .. } = &lent.state else { panic!("not lent read only") };
         assert_eq!(writes_refused, "module state is read only in a \"createRecord\" call");
         assert_eq!(lent.run, None);

@@ -519,7 +519,7 @@ async fn summary_of(running: &RunningExternal, shown: Shown<'_>) -> Result<Summa
     summary.schema = if live {
         Schema::FromAccount
     } else {
-        match describe_as(running, &Vec::new(), None, None).await {
+        match describe_as(running, &crate::check::Describing { credentials: &Vec::new(), state: crate::credential_calls::StateOf::none() }, None, None).await {
             Ok((_, schema)) => match SchemaView::of(&external.manifest.name, &schema) {
                 Ok(view) => Schema::Described(view),
                 Err(why) => Schema::Unread(format!("its schema does not read ({why})")),

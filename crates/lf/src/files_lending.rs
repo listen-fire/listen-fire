@@ -103,7 +103,7 @@ pub fn lending_recorded(files_for: FilesFor<'_>) -> (FilesLending, CallStored) {
     let in_run = match origin {
         CallOrigin::Run(in_run) => in_run,
         CallOrigin::Arrival => return (FilesLending::Refused("files are not lent while an arrival is judged".to_owned()), record),
-        CallOrigin::Command => return (FilesLending::not_lent(method), record),
+        CallOrigin::Command(_) => return (FilesLending::not_lent(method), record),
     };
     let lent = FilesLending::Lent(LentFiles {
         store: Arc::new(RunFiles { documents: in_run.documents.clone(), run: in_run.id.to_owned(), stored: record.0.clone() }),
@@ -317,7 +317,7 @@ mod tests {
             let row = files_use(Method::of(wire));
             let in_a_run = lent(wire, CallOrigin::run_for_test("run-1"));
             let at_arrival = lent(wire, CallOrigin::Arrival);
-            let by_command = lent(wire, CallOrigin::Command);
+            let by_command = lent(wire, CallOrigin::Command(crate::credential_calls::StateOf::none()));
             let not_lent = format!("files are not lent to a \"{wire}\" call");
             match row {
                 FilesUse::Lent => {
@@ -364,8 +364,8 @@ mod tests {
     fn two_sessions_in_one_process_each_store_into_their_own_folder() {
         let (a, b) = (Arc::new(Documents::new(&folder("a"))), Arc::new(Documents::new(&folder("b"))));
         let params = json!({});
-        let in_a = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &a }), tenant: "local", params: &params });
-        let in_b = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-b", documents: &b }), tenant: "local", params: &params });
+        let in_a = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &a, state: Default::default() }), tenant: "local", params: &params });
+        let in_b = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-b", documents: &b, state: Default::default() }), tenant: "local", params: &params });
         let (from_a, from_b) = (store_through(in_a, "a.txt", b"from a"), store_through(in_b, "b.txt", b"from b"));
         assert!(a.owns(&from_a, "local") && !b.owns(&from_a, "local"), "a's file is in a's folder only");
         assert!(b.owns(&from_b, "local") && !a.owns(&from_b, "local"), "b's file is in b's folder only");
@@ -379,7 +379,7 @@ mod tests {
         let documents = Arc::new(Documents::new(&dir).with_rows(crate::documents::Rows::Table(table)));
         let beside = crate::stored_files::StoredFiles::open(&crate::backend::StoreSpec::Sqlite(database)).unwrap();
         let params = json!({});
-        let lending = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        let lending = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents, state: Default::default() }), tenant: "local", params: &params });
         let FilesLending::Lent(lent) = lending else { panic!("not lent") };
         assert_eq!(beside.tenant_bytes("local").unwrap(), 0);
         let body: module_component::FileBytes = Box::pin(module_component::futures::stream::iter(vec![Ok(b"kept".to_vec())]));
@@ -397,7 +397,7 @@ mod tests {
 
     fn opened_text(documents: &Arc<Documents>, file: serde_json::Value) -> String {
         let params = json!({});
-        let FilesLending::Lent(lent) = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents }), tenant: "local", params: &params }) else { panic!("not lent") };
+        let FilesLending::Lent(lent) = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents, state: Default::default() }), tenant: "local", params: &params }) else { panic!("not lent") };
         let opened = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(lent.store.open("local", &file));
         match opened {
             Ok(_) => panic!("opened"),
@@ -434,7 +434,7 @@ mod tests {
     fn a_call_holds_a_file_only_when_its_own_put_made_that_whole_value() {
         let documents = Arc::new(Documents::new(&folder("holds")));
         let params = json!({});
-        let (lending, record) = super::lending_recorded(FilesFor { method: "resolveFileRef", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        let (lending, record) = super::lending_recorded(FilesFor { method: "resolveFileRef", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents, state: Default::default() }), tenant: "local", params: &params });
         let FilesLending::Lent(lent) = lending else { panic!("not lent") };
         let body: module_component::FileBytes = Box::pin(module_component::futures::stream::iter(vec![Ok(b"abc".to_vec())]));
         let storing = lent.store.put("local", module_component::Putting { name: "k.txt".to_owned(), content_type: "text/plain".to_owned(), size: Some(3), body }).unwrap();
@@ -445,7 +445,7 @@ mod tests {
         let mut other_file = value.clone();
         other_file["source"]["objectUri"] = json!("lf-files:movement-files/local/0b7f0000-0000-4000-8000-000000000009/k.txt");
         assert!(!record.holds(&other_size) && !record.holds(&other_file) && !record.holds(&json!({ "id": value["source"]["objectUri"] })));
-        let (_, another_call) = super::lending_recorded(FilesFor { method: "resolveFileRef", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        let (_, another_call) = super::lending_recorded(FilesFor { method: "resolveFileRef", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents, state: Default::default() }), tenant: "local", params: &params });
         assert!(!another_call.holds(&value), "another call's record holds nothing of this call's");
         lent.store.remove("local", &storing.part).unwrap();
         assert!(!record.holds(&value), "a put taken back is no stored file");
@@ -455,7 +455,7 @@ mod tests {
     fn taking_back_a_part_that_never_finished_removes_nothing_and_says_nothing_went_wrong() {
         let documents = Arc::new(Documents::new(&folder("never-finished")));
         let params = json!({});
-        let lending = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents }), tenant: "local", params: &params });
+        let lending = lending(FilesFor { method: "createRecord", origin: CallOrigin::Run(InRun { id: "run-a", documents: &documents, state: Default::default() }), tenant: "local", params: &params });
         let FilesLending::Lent(lent) = lending else { panic!("not lent") };
         assert_eq!(lent.store.remove("local", "a-part-nobody-stored"), Ok(()));
     }

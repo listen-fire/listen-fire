@@ -68,7 +68,7 @@ async fn declared_fields(project: &Project, arrival: &Js) -> Typing {
     let mut found = BTreeMap::new();
     let mut refused = None;
     for credential in tries {
-        match describe_as(running, credentials, credential, None).await {
+        match describe_as(running, &crate::check::Describing { credentials, state: crate::credential_calls::StateOf::none() }, credential, None).await {
             Ok((_, schema)) => {
                 for (name, declared) in declared_in(&schema, &wanted) {
                     found.entry(name).or_insert(declared);

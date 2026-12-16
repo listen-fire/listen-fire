@@ -455,7 +455,7 @@ pub async fn open(session: &Session, set: &FileSet, opening: Opening) -> Result<
         if !stale {
             continue;
         }
-        let changed = match resolve(session, set, listen, CallOrigin::Command).await? {
+        let changed = match resolve(session, set, listen, CallOrigin::Command(session.state_of())).await? {
             Resolved::Kept(line) => line,
             Resolved::Elsewhere => {
                 arm_again(session, listen)?;

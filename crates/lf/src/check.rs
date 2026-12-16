@@ -21,7 +21,7 @@ use serde_json::json;
 
 use crate::catalog::{ConnectionSchemas, Described, catalog_of, connections_of};
 use crate::member_walk::{Walk, Walker, position_arg_options};
-use crate::credential_calls::CallOrigin;
+use crate::credential_calls::{CallOrigin, StateOf};
 use crate::externals::{External, ModuleCall, RunningExternal, needed_externals, rpc_reaching, scan_externals, start_externals};
 use crate::installed::{Finding, Severity as InstalledSeverity, LOCK_FILE, MODULES_DIR, check_installed};
 use crate::json::Js;
@@ -130,6 +130,8 @@ pub struct Checking {
     /// The connections that could not be described, each with why: only a
     /// `Held` scope goes on past one (a `Used` one fails the check).
     pub undescribed: Vec<Undescribed>,
+    /// The module state store the check that opened this opened, for the describes `catalog_with` asks again.
+    state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
 }
 
 /// Which connections are described.
@@ -155,7 +157,7 @@ pub async fn open_checking(project: &Project) -> Result<Opened, String> {
 }
 
 pub async fn open_checking_in(project: &Project, scope: Scope) -> Result<Opened, String> {
-    open_reading(project, scope, Reading::Scanned(scan_movements(project)?)).await
+    open_reading(project, Opening { scope, reading: Reading::Scanned(scan_movements(project)?), state: None }).await
 }
 
 /// What one program alone needs, whatever the project's files name: the
@@ -167,7 +169,7 @@ pub async fn open_checking_of(project: &Project, program: &MovementFile) -> Resu
     let externals = scan_externals(project)?;
     let installed = |module: &str| externals.iter().any(|e| e.manifest.kind != "plugin" && (e.manifest.name == module || e.manifest.module_name() == Some(module)));
     let all_installed = parsed.program.as_ref().is_ok_and(|program| crate::secrets::Named::of(program).adapters().all(|module| installed(&module)));
-    open_reading(project, if all_installed { Scope::Used } else { Scope::Held }, Reading::One(program)).await
+    open_reading(project, Opening { scope: if all_installed { Scope::Used } else { Scope::Held }, reading: Reading::One(program), state: None }).await
 }
 
 /// The files a check reads: the project's, already scanned once, or one program alone.
@@ -176,7 +178,16 @@ enum Reading<'a> {
     One(&'a MovementFile),
 }
 
-async fn open_reading(project: &Project, scope: Scope, reading: Reading<'_>) -> Result<Opened, String> {
+/// What a check opens: how far it describes, the files it reads, and the module state store of the
+/// command that runs it, which the modules it asks may read.
+struct Opening<'a> {
+    scope: Scope,
+    reading: Reading<'a>,
+    state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
+}
+
+async fn open_reading(project: &Project, opening: Opening<'_>) -> Result<Opened, String> {
+    let Opening { scope, reading, state } = opening;
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::open(project, &env)?;
     let credentials = secrets.credentials();
@@ -199,13 +210,14 @@ async fn open_reading(project: &Project, scope: Scope, reading: Reading<'_>) -> 
     let externals = needed_externals(scan_externals(project)?, &parsed, held);
     let running: Vec<Rc<RunningExternal>> = start_externals(project, &externals, credentials, LOCAL_TENANT).await?.into_iter().map(Rc::new).collect();
     let imported = imported_in(scope, imported_credentials(&parsed), credentials);
+    let describing = Describing { credentials, state: StateOf::of(state.as_ref()) };
     let mut schemas = IndexMap::new();
     let mut undescribed = Vec::new();
     for r in running.iter().filter(|r| !r.is_plugin()) {
         let described = match scope {
-            Scope::Used => describe_external(r, credentials, &imported, ConnectionSchemas::new()).await?,
+            Scope::Used => describe_external(r, &describing, &imported, ConnectionSchemas::new()).await?,
             Scope::Held => {
-                let (described, failed) = describe_each(r, credentials, &imported).await;
+                let (described, failed) = describe_each(r, &describing, &imported).await;
                 undescribed.extend(failed);
                 described
             }
@@ -215,7 +227,7 @@ async fn open_reading(project: &Project, scope: Scope, reading: Reading<'_>) -> 
     // Scanned again after the externals start: one may have written a movement file.
     let files = read_files()?;
     let catalog = catalog_of(&running, &schemas, credentials, &files);
-    Ok(Opened::Ready(Checking { files, catalog, _running: running, secrets, schemas, scope, undescribed }))
+    Ok(Opened::Ready(Checking { files, catalog, _running: running, secrets, schemas, scope, undescribed, state }))
 }
 
 fn imported_in(scope: Scope, imported: Imported, credentials: &Credentials) -> Imported {
@@ -225,17 +237,33 @@ fn imported_in(scope: Scope, imported: Imported, credentials: &Credentials) -> I
     }
 }
 
+/// What asking a module to describe itself needs besides the module: the credentials it is asked as,
+/// and the module state store of the command or session that asks, which lends the module its state
+/// to read. A caller that opened no store passes `StateOf::none()` and the module is lent none.
+#[derive(Clone, Copy)]
+pub struct Describing<'a> {
+    pub credentials: &'a Credentials,
+    pub state: StateOf<'a>,
+}
+
+impl<'a> Describing<'a> {
+    fn origin(&self) -> CallOrigin<'a> {
+        CallOrigin::Command(self.state)
+    }
+}
+
 /// The catalog the files check against, each connection narrowed by the
 /// hops `walked` walk as well as by the files' own: what a text the files
 /// will become (an upgrade's rewrite) needs to check as it will.
 pub async fn catalog_with(checking: &mut Checking, walked: &[MovementFile]) -> Result<Js, String> {
     let sources: Vec<MovementFile> = checking.files.iter().chain(walked).cloned().collect();
     let credentials = checking.secrets.credentials();
+    let describing = Describing { credentials, state: StateOf::of(checking.state.as_ref()) };
     let imported = imported_in(checking.scope, imported_credentials(&Parsed::each(&sources, &[])), credentials);
     for running in checking._running.iter().filter(|r| !r.is_plugin()) {
         let name = running.external.manifest.name.clone();
         let known = checking.schemas.shift_remove(&name).unwrap_or_else(ConnectionSchemas::new);
-        let described = describe_external(running, credentials, &imported, known).await?;
+        let described = describe_external(running, &describing, &imported, known).await?;
         checking.schemas.insert(name, described);
     }
     Ok(catalog_of(&checking._running, &checking.schemas, credentials, &checking.files))
@@ -249,10 +277,10 @@ pub async fn catalog_with(checking: &mut Checking, walked: &[MovementFile]) -> R
 /// check). `known` is kept: only a connection it lacks is described. Each is
 /// narrowed by the WHEREs the files' hops select with (crate::refinements),
 /// again whenever those change.
-pub async fn describe_external(running: &RunningExternal, credentials: &Credentials, imported: &Imported, known: ConnectionSchemas) -> Result<ConnectionSchemas, String> {
+pub async fn describe_external(running: &RunningExternal, describing: &Describing<'_>, imported: &Imported, known: ConnectionSchemas) -> Result<ConnectionSchemas, String> {
     let mut schemas = known;
-    for connection in wanted_of(running, credentials, imported) {
-        let described = describe_connection(running, credentials, imported, &schemas, &connection).await.map_err(|why| connection.failed(running, &why))?;
+    for connection in wanted_of(running, describing.credentials, imported) {
+        let described = describe_connection(running, describing, imported, &schemas, &connection).await.map_err(|why| connection.failed(running, &why))?;
         if let Some(described) = described {
             schemas.insert(connection.key, described);
         }
@@ -270,11 +298,11 @@ pub struct Undescribed {
 /// `describe_external`, every connection asked whatever another answered:
 /// what `catalog` prints, so one connection that cannot be described hides
 /// no other.
-async fn describe_each(running: &RunningExternal, credentials: &Credentials, imported: &Imported) -> (ConnectionSchemas, Vec<Undescribed>) {
+async fn describe_each(running: &RunningExternal, describing: &Describing<'_>, imported: &Imported) -> (ConnectionSchemas, Vec<Undescribed>) {
     let mut schemas = ConnectionSchemas::new();
     let mut undescribed = Vec::new();
-    for connection in wanted_of(running, credentials, imported) {
-        match describe_connection(running, credentials, imported, &schemas, &connection).await {
+    for connection in wanted_of(running, describing.credentials, imported) {
+        match describe_connection(running, describing, imported, &schemas, &connection).await {
             Ok(Some(described)) => {
                 schemas.insert(connection.key, described);
             }
@@ -314,15 +342,15 @@ fn wanted_of<'c>(running: &RunningExternal, credentials: &'c Credentials, import
 
 /// One connection described, narrowed by the hops the files walk from it;
 /// None when `known` already holds it narrowed so.
-async fn describe_connection(running: &RunningExternal, credentials: &Credentials, imported: &Imported, known: &ConnectionSchemas, connection: &Wanted<'_>) -> Result<Option<Described>, String> {
+async fn describe_connection(running: &RunningExternal, describing: &Describing<'_>, imported: &Imported, known: &ConnectionSchemas, connection: &Wanted<'_>) -> Result<Option<Described>, String> {
     let adapter_type = running.manifest_answer.get("adapterType").and_then(Js::as_str).unwrap_or(&running.external.manifest.name);
     let chains = chains_of(running, imported, &connection.key);
-    let walk = ConnectionWalk { running, credentials, credential: connection.credential, settings: connection.settings.clone() };
+    let walk = ConnectionWalk { running, describing, credential: connection.credential, settings: connection.settings.clone() };
     let (entries, described, position_options) = match known.get(&connection.key) {
         Some(held) if held.chains == chains => return Ok(None),
         Some(held) => (held.entries.clone(), held.described.clone(), held.position_options.clone()),
         None => {
-            let (entries, described) = describe_as(running, credentials, connection.credential, connection.settings.clone()).await?;
+            let (entries, described) = describe_as(running, describing, connection.credential, connection.settings.clone()).await?;
             // What its position args may be set to, read where no position is set yet.
             let position_args = running.position_args();
             let position_options = match connection.settings.is_none() && !position_args.is_empty() {
@@ -378,7 +406,7 @@ fn connection_filter<'a>(running: &'a RunningExternal, key: &'a str) -> impl Fn(
 /// connection, in its position.
 pub(crate) struct ConnectionWalk<'a> {
     pub(crate) running: &'a RunningExternal,
-    pub(crate) credentials: &'a Credentials,
+    pub(crate) describing: &'a Describing<'a>,
     pub(crate) credential: Option<&'a Credential>,
     pub(crate) settings: Option<serde_json::Value>,
 }
@@ -392,7 +420,7 @@ impl Walk for ConnectionWalk<'_> {
         if let Some(cursor) = cursor {
             params["cursor"] = crate::wire::json_of_js(cursor);
         }
-        let call = ModuleCall { credentials: self.credentials, credential: self.credential, tenant: LOCAL_TENANT, method: "edgesFrom", params, settings: self.settings.clone(), origin: CallOrigin::Command };
+        let call = ModuleCall { credentials: self.describing.credentials, credential: self.credential, tenant: LOCAL_TENANT, method: "edgesFrom", params, settings: self.settings.clone(), origin: self.describing.origin() };
         Ok(rpc_reaching(self.running, call).await?)
     }
 }
@@ -439,10 +467,10 @@ fn positions_of<'a>(running: &RunningExternal, imported: &'a Imported) -> Vec<(&
 
 /// `describeExternal`: its entry points and one `describe` per entry point,
 /// asked as one connection, projected as the hosted product projects them.
-pub(crate) async fn describe_as(running: &RunningExternal, credentials: &Credentials, credential: Option<&Credential>, settings: Option<serde_json::Value>) -> Result<(Vec<Js>, Js), String> {
+pub(crate) async fn describe_as(running: &RunningExternal, describing: &Describing<'_>, credential: Option<&Credential>, settings: Option<serde_json::Value>) -> Result<(Vec<Js>, Js), String> {
     let name = &running.external.manifest.name;
     let rpc = |method: &'static str, params: serde_json::Value| {
-        let call = ModuleCall { credentials, credential, tenant: LOCAL_TENANT, method, params, settings: settings.clone(), origin: CallOrigin::Command };
+        let call = ModuleCall { credentials: describing.credentials, credential, tenant: LOCAL_TENANT, method, params, settings: settings.clone(), origin: describing.origin() };
         async move { Ok::<_, String>(rpc_reaching(running, call).await?) }
     };
     if let Some(refusal) = retired_entry_key(name, &running.manifest_answer, &RETIRED_MANIFEST_KEYS) {
@@ -671,17 +699,16 @@ pub async fn run(project: &Project, json: bool, store: Result<crate::backend::St
         }
     }
     // The modules a check asks (`describe`, `listEntryPoints`) may read their state, never write it.
-    // On any failure the slot is emptied: it must not keep a store an earlier session in this process installed.
-    #[cfg(feature = "wasm")]
-    match store.as_ref().map(crate::module_state::ModuleStateStore::open_reading) {
-        Ok(Ok(state)) => crate::module_state::install(std::sync::Arc::new(state)),
+    // A store that cannot be read lends the modules no state.
+    let state = match store.as_ref().map(crate::module_state::ModuleStateStore::open_reading) {
+        Ok(Ok(state)) => Some(std::sync::Arc::new(state)),
         Ok(Err(why)) => {
-            crate::module_state::uninstall();
             eprintln!("listen-fire: module state is not read: {why}");
+            None
         }
-        Err(_) => crate::module_state::uninstall(),
-    }
-    let checking = match open_reading(project, Scope::Used, Reading::Scanned(files)).await? {
+        Err(_) => None,
+    };
+    let checking = match open_reading(project, Opening { scope: Scope::Used, reading: Reading::Scanned(files), state }).await? {
         Opened::MissingCredentials(missing) => {
             if json {
                 return crate::lfjson::emit(out, &crate::lfjson::check_doc(&[], Found { project_root: &project.root, missing: &missing, installed: &installed, parts: &parts, unread: &unread, waiting: &[] }), 1);

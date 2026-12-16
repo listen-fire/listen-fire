@@ -769,7 +769,7 @@ fn unquoted(raw: &str) -> String {
 
 async fn call(target: &Target<'_>, credentials: &Credentials, tenant: &str, method: &str, params: serde_json::Value) -> Result<Js, String> {
     let credential = credential_for(credentials, &target.external.manifest.name);
-    Ok(call_reaching(target, ModuleCall { credentials, credential, tenant, method, params, settings: None, origin: CallOrigin::Command }).await?)
+    Ok(call_reaching(target, ModuleCall { credentials, credential, tenant, method, params, settings: None, origin: CallOrigin::Command(crate::credential_calls::StateOf::none()) }).await?)
 }
 
 async fn call_reaching(target: &Target<'_>, call: ModuleCall<'_>) -> Result<Js, Unanswered> {

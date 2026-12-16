@@ -272,6 +272,8 @@ pub struct Session {
     /// a refresh meets again is not said again.
     pub registrations: crate::subscriptions::Registrations,
     pub documents: std::sync::Arc<Documents>,
+    /// The module state store this session opened, which its calls are lent state from; none when the store keeps none.
+    state: Option<std::sync::Arc<crate::module_state::ModuleStateStore>>,
     /// Never borrowed across an await: a refresh may replace it meanwhile.
     file_set: RefCell<Rc<FileSet>>,
     /// `LF_CLOCK_AHEAD_MS`: what is due is judged this far ahead.
@@ -412,14 +414,13 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     let store = open_store(spec)?;
     // A store that keeps no module state still runs movements: the calls
     // that would be lent state are refused instead.
-    #[cfg(feature = "wasm")]
-    match crate::module_state::ModuleStateStore::open(spec) {
-        Ok(state) => crate::module_state::install(std::sync::Arc::new(state)),
+    let state = match crate::module_state::ModuleStateStore::open(spec) {
+        Ok(state) => Some(std::sync::Arc::new(state)),
         Err(why) => {
-            crate::module_state::uninstall();
             eprintln!("listen-fire: module state is not kept: {why}");
+            None
         }
-    }
+    };
     let store: std::rc::Rc<dyn RunHostStore> = store.into();
     // Before any module starts: what an earlier listen-fire left running is
     // stopped, and what this one starts is listed in the store.
@@ -451,11 +452,13 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
     let _slot_holds = slot_processes.iter().map(|process| process.hold(role.keep())).collect();
     let imported = imported_credentials(&parsed);
     let imported = &imported;
+    let describing = crate::check::Describing { credentials, state: crate::credential_calls::StateOf::of(state.as_ref()) };
+    let describing = &describing;
     let described = join_all(
         running
             .iter()
             .filter(|r| !r.is_plugin())
-            .map(|r| async move { Ok::<_, String>((r.external.manifest.name.clone(), describe_external(r, credentials, imported, ConnectionSchemas::new()).await?)) })
+            .map(|r| async move { Ok::<_, String>((r.external.manifest.name.clone(), describe_external(r, describing, imported, ConnectionSchemas::new()).await?)) })
             .collect(),
     )
     .await;
@@ -487,6 +490,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         secrets: RefCell::new(Rc::new(secrets)),
         registrations: crate::subscriptions::Registrations::with_holder_lease(crate::subscriptions::holder_lease_of(std::env::var("LF_WEBHOOK_LEASE_MS").ok().as_deref())?),
         documents,
+        state,
         file_set,
         due_offset_ms,
         user,
@@ -1016,6 +1020,11 @@ impl Session {
         self.secrets.borrow().clone()
     }
 
+    /// This session's module state store, as a call carries it.
+    pub fn state_of(&self) -> crate::credential_calls::StateOf<'_> {
+        crate::credential_calls::StateOf::of(self.state.as_ref())
+    }
+
     /// Read the secrets again, after listen-fire wrote to them (crate::subscriptions).
     pub fn reload_secrets(&self) -> Result<(), String> {
         let read = Secrets::open(&self.project, &std::env::vars().collect::<Vec<_>>())?;
@@ -1451,7 +1460,7 @@ impl Session {
     /// armed this row, or the process may be gone, its hold left to lapse.
     async fn resolve_row(&self, set: &FileSet, pipeline: &str) -> Result<(Next, Vec<RunOutcome>), String> {
         let Some(listen) = set.listens.iter().find(|l| l.pipeline() == pipeline && crate::edge_polls::resolves(l)) else { return Ok((Next::Done, Vec::new())) };
-        if !self.re_resolve(set, listen, CallOrigin::Command).await? {
+        if !self.re_resolve(set, listen, CallOrigin::Command(self.state_of())).await? {
             return Ok((Next::Busy, Vec::new()));
         }
         let next = match crate::resolve::every_ms(set, listen, &self.project.resolve_every) {
@@ -1867,7 +1876,7 @@ impl Session {
             Entry::Settle { frame_address, .. } => Some(frame_address.clone()),
             _ => None,
         };
-        let mut adapters = SegmentAdapters::new(&segment_id, &externals, CallOrigin::Run(crate::credential_calls::InRun { id: run_id, documents: &self.documents }));
+        let mut adapters = SegmentAdapters::new(&segment_id, &externals, CallOrigin::Run(crate::credential_calls::InRun { id: run_id, documents: &self.documents, state: self.state_of() }));
         adapters.ledger = Some(crate::loop_breaker::Ledger {
             store: &*self.store,
             run_id: run_id.to_string(),
@@ -3003,7 +3012,7 @@ impl Session {
         for r in running.iter().filter(|r| !r.is_plugin()) {
             let name = &r.external.manifest.name;
             let known = schemas.shift_remove(name).unwrap_or_default();
-            match describe_external(r, credentials, &imported, known).await {
+            match describe_external(r, &crate::check::Describing { credentials, state: self.state_of() }, &imported, known).await {
                 Ok(described) => {
                     schemas.insert(name.clone(), described);
                 }
@@ -3075,7 +3084,7 @@ impl Session {
         let one = start_externals(&self.project, std::slice::from_ref(external), credentials, LOCAL_TENANT).await?.into_iter().next().ok_or("it did not answer its manifest")?;
         let schema = match one.is_plugin() {
             true => None,
-            false => Some(describe_external(&one, credentials, imported, ConnectionSchemas::new()).await?),
+            false => Some(describe_external(&one, &crate::check::Describing { credentials, state: self.state_of() }, imported, ConnectionSchemas::new()).await?),
         };
         Ok((Rc::new(one), schema))
     }
@@ -3389,6 +3398,51 @@ mod tests {
     }
 
     use super::*;
+
+    /// A project folder with its own empty secrets, never the home directory's.
+    fn project_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("lf-runs-{name}-{}", uuid::Uuid::new_v4()));
+        crate::init::run(&root, &mut Vec::new()).unwrap();
+        let secrets = root.join(".lf/secrets.yaml");
+        std::fs::write(&secrets, "{}\n").unwrap();
+        std::fs::set_permissions(&secrets, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        root
+    }
+
+    /// What a call in `session`'s run is lent for a write, written through and read back from the same place.
+    fn write_in_a_run(session: &Session, run: &'static str, key: &str, value: &str) {
+        use module_component::{StateAccess, StateStore};
+        let origin = CallOrigin::Run(crate::credential_calls::InRun { id: run, documents: &session.documents, state: session.state_of() });
+        let credential = crate::state_lending::CarriedCredential { name: "drive_work", state_id: Some("3f1c2b8e-0000-4000-8000-000000000001") };
+        let lent = crate::state_lending::lending(crate::state_lending::LendingFor { method: "createRecord", credential: Some(credential), module: "@lf/google-drive", origin });
+        let StateAccess::ReadWrite(place) = lent.state else { panic!("not lent read and write") };
+        place.store.set(&place.at, key, value).unwrap();
+    }
+
+    fn kept_in(root: &std::path::Path, key: &str) -> Option<String> {
+        use module_component::{StateAt, StateStore};
+        let store = crate::module_state::ModuleStateStore::open_reading(&StoreSpec::Sqlite(root.join(".lf/state.db"))).unwrap();
+        store.get(&StateAt { state_id: "3f1c2b8e-0000-4000-8000-000000000001".into(), module: "@lf/google-drive".into() }, key).unwrap()
+    }
+
+    #[test]
+    fn two_sessions_in_one_process_each_keep_the_state_their_own_calls_write() {
+        let (a, b) = (project_root("state-a"), project_root("state-b"));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            // Both are open at once; B opened last, so a store shared by the process would be B's.
+            let (first, second) = (open_at(&a, Role::Command, false).await.unwrap(), open_at(&b, Role::Command, false).await.unwrap());
+            write_in_a_run(&first, "run-a", "from", "\"a\"");
+            write_in_a_run(&second, "run-b", "from", "\"b\"");
+            write_in_a_run(&first, "run-a", "only-a", "1");
+            assert_eq!(kept_in(&a, "from").as_deref(), Some("\"a\""));
+            assert_eq!(kept_in(&b, "from").as_deref(), Some("\"b\""));
+            assert_eq!(kept_in(&a, "only-a").as_deref(), Some("1"));
+            assert_eq!(kept_in(&b, "only-a"), None, "A's write did not reach B's store");
+        });
+        std::fs::remove_dir_all(a).ok();
+        std::fs::remove_dir_all(b).ok();
+    }
 
     #[test]
     fn a_run_from_a_queued_delivery_names_it() {

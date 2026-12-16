@@ -13,7 +13,7 @@
 //! and the usage row together, so the usage row is always what the keys add up
 //! to. Every query takes its values as bound parameters.
 
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard};
 
 use module_component::{StateAt, StateEntry, StatePage, StateStore, Swap, check_key, check_value_size};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
@@ -478,24 +478,6 @@ impl StateStore for ModuleStateStore {
     fn compare_and_set(&self, at: &StateAt, change: Swap<'_>) -> Result<bool, String> {
         self.write(at, Write { key: change.key, value: Some(change.value), only_if: Some(change.expected) })
     }
-}
-
-static SLOT: RwLock<Option<Arc<ModuleStateStore>>> = RwLock::new(None);
-
-/// The store the project's session opened, for the calls that lend state;
-/// none until one is installed.
-pub fn slot() -> Option<Arc<ModuleStateStore>> {
-    SLOT.read().unwrap_or_else(|p| p.into_inner()).clone()
-}
-
-pub fn install(store: Arc<ModuleStateStore>) {
-    *SLOT.write().unwrap_or_else(|p| p.into_inner()) = Some(store);
-}
-
-/// For a store that failed to open: the slot must not keep the one an earlier
-/// session in this process installed, which may allow what this one would not.
-pub fn uninstall() {
-    *SLOT.write().unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

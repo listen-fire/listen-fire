@@ -110,16 +110,19 @@ pub enum CallOrigin<'a> {
     /// judged, before any run exists.
     Arrival,
     /// By a command, outside any run and any arrival (`check`, `connect`, a
-    /// read of a walk's positions).
-    Command,
+    /// read of a walk's positions). It carries the module state store of the
+    /// command that sends the call, if that command opened one.
+    Command(StateOf<'a>),
 }
 
-/// A run's calls: the run's id and the file store of the session the run belongs to. The store
-/// travels with the call from the session, so two sessions in one process never share one.
+/// A run's calls: the run's id and the file store and module state store of the session the run
+/// belongs to. The stores travel with the call from the session, so two sessions in one process
+/// never share one.
 #[derive(Clone, Copy)]
 pub struct InRun<'a> {
     pub id: &'a str,
     pub documents: &'a std::sync::Arc<crate::documents::Documents>,
+    pub state: StateOf<'a>,
 }
 
 impl std::fmt::Debug for InRun<'_> {
@@ -130,18 +133,55 @@ impl std::fmt::Debug for InRun<'_> {
 
 impl PartialEq for InRun<'_> {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && std::sync::Arc::ptr_eq(self.documents, other.documents)
+        self.id == other.id && std::sync::Arc::ptr_eq(self.documents, other.documents) && self.state == other.state
     }
 }
 
 impl Eq for InRun<'_> {}
+
+/// The module state store of the command or session that sends a call, if it opened one. A call
+/// that carries none is lent no module state, by name; it never reaches for another's store.
+#[derive(Clone, Copy, Default)]
+pub struct StateOf<'a>(Option<&'a std::sync::Arc<crate::module_state::ModuleStateStore>>);
+
+impl<'a> StateOf<'a> {
+    pub fn of(store: Option<&'a std::sync::Arc<crate::module_state::ModuleStateStore>>) -> StateOf<'a> {
+        StateOf(store)
+    }
+
+    pub fn none() -> StateOf<'a> {
+        StateOf(None)
+    }
+
+    pub fn store(self) -> Option<&'a std::sync::Arc<crate::module_state::ModuleStateStore>> {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for StateOf<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("StateOf").field(&self.0.is_some()).finish()
+    }
+}
+
+impl PartialEq for StateOf<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for StateOf<'_> {}
 
 #[cfg(test)]
 impl CallOrigin<'static> {
     /// A run whose session holds a store of its own in the temp folder; for tests of a table's rows.
     pub fn run_for_test(id: &'static str) -> CallOrigin<'static> {
         let documents: &'static std::sync::Arc<crate::documents::Documents> = Box::leak(Box::new(std::sync::Arc::new(crate::documents::Documents::new(&std::env::temp_dir().join("lf-call-origin-test")))));
-        CallOrigin::Run(InRun { id, documents })
+        CallOrigin::Run(InRun { id, documents, state: StateOf::none() })
     }
 }
 
