@@ -348,14 +348,31 @@ impl<'a> Writing<'a> {
         }
     }
 
+    fn of_the_declared_size(&self) -> Result<(), StoreError> {
+        match self.making.declared {
+            Some(declared) if self.written != declared => Err(not_the_declared_size(self.making.name, declared, &self.written.to_string())),
+            _ => Ok(()),
+        }
+    }
+
+    /// `finish`, where a files module is put to while the caller's runtime runs its other tasks (the lease's
+    /// renewal among them), instead of blocking the thread for the whole call.
+    async fn finish_awaited(self) -> Result<(Obj, String), StoreError> {
+        if let Destination::Module(_) = self.destination {
+            self.of_the_declared_size()?;
+            let Writing { store, making, destination, written, .. } = self;
+            if let Destination::Module(bytes) = destination {
+                return store.put_through_module_awaited(&making, written, &bytes).await;
+            }
+            unreachable!("matched as a module put above");
+        }
+        self.finish()
+    }
+
     /// The file whole: its descriptor, and the id its row is under.
     fn finish(self) -> Result<(Obj, String), StoreError> {
+        self.of_the_declared_size()?;
         let Writing { store, making, key, destination, written } = self;
-        if let Some(declared) = making.declared
-            && written != declared
-        {
-            return Err(not_the_declared_size(making.name, declared, &written.to_string()));
-        }
         let mut part = match destination {
             Destination::Module(bytes) => return store.put_through_module(&making, written, &bytes),
             Destination::Folder(part) => part,
@@ -438,22 +455,40 @@ impl Documents {
     /// succeeds gives the row the module's own id. A process that dies between the two leaves a row whose
     /// id starts `lf-pending:`, with the size, the run and the time, and no file the host knows of.
     fn put_through_module(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(Obj, String), StoreError> {
-        let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
+        let (pending, params) = self.begin_module_put(making, size, bytes)?;
+        let answer = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?.call("files.put", params);
+        self.end_module_put(making, &pending, answer)
+    }
+
+    /// `put_through_module`, the call awaited: the job takes its turn on the module's calling thread.
+    async fn put_through_module_awaited(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(Obj, String), StoreError> {
+        let (pending, params) = self.begin_module_put(making, size, bytes)?;
+        let answer = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?.call_awaited("files.put", params).await;
+        self.end_module_put(making, &pending, answer)
+    }
+
+    /// The row under its pending id, and what the call is asked.
+    fn begin_module_put(&self, making: &Making<'_>, size: u64, bytes: &[u8]) -> Result<(String, Obj), StoreError> {
+        if self.module.is_none() {
+            return Err(StoreError::Failed("the files module is gone".into()));
+        }
         let pending = format!("{PENDING_PREFIX}{}", uuid::Uuid::new_v4());
         self.record(making.tenant, &StoredFile { file_id: pending.clone(), stored_at: now_ms(), run: making.run.map(str::to_string), size, from: None, kind: FileKind::Stored })?;
-        let name = module.module_name();
         let params = obj! {
             "tenant" => Js::str(making.tenant),
             "name" => Js::str(making.name),
             "contentType" => Js::str(making.content_type),
             "bytes" => Js::str(crate::http_out::base64(bytes)),
         };
-        let answered_a_failure = std::cell::Cell::new(false);
+        Ok((pending, params))
+    }
+
+    fn end_module_put(&self, making: &Making<'_>, pending: &str, answer: Result<Js, crate::slot_client::SlotError>) -> Result<(Obj, String), StoreError> {
+        let module = self.module.as_ref().ok_or_else(|| StoreError::Failed("the files module is gone".into()))?;
+        let name = module.module_name();
+        let answered_a_failure = answer.as_ref().err().is_some_and(|e| e.decided() == crate::slot_client::Decided::ByTheModule);
         let put = (|| {
-            let answer = module.call("files.put", params).map_err(|e| {
-                answered_a_failure.set(e.decided() == crate::slot_client::Decided::ByTheModule);
-                StoreError::Failed(module.text("files.put", e))
-            })?;
+            let answer = answer.map_err(|e| StoreError::Failed(module.text("files.put", e)))?;
             let descriptor = match answer {
                 Js::Obj(descriptor) => descriptor,
                 other => return Err(StoreError::Failed(format!("the files module \"{name}\": files.put answered {}, not a file's descriptor", other.to_json()))),
@@ -470,11 +505,11 @@ impl Documents {
             }
             Ok((descriptor, uri))
         })();
-        let completed = put.and_then(|(descriptor, uri)| self.complete(making.tenant, &pending, &uri).map(|()| (descriptor, uri)));
+        let completed = put.and_then(|(descriptor, uri)| self.complete(making.tenant, pending, &uri).map(|()| (descriptor, uri)));
         // A put that ended without the module's answer (a time limit, a lost answer, a fault on the way) may
         // have left the file in the module, so its row stays pending, counted, for the collector to remove.
-        if completed.is_err() && answered_a_failure.get() {
-            let _ = self.forget(making.tenant, &pending);
+        if completed.is_err() && answered_a_failure {
+            let _ = self.forget(making.tenant, pending);
         }
         completed
     }
@@ -519,7 +554,7 @@ impl Documents {
         while let Some(chunk) = chunks.next().await {
             writing.append(&chunk.map_err(StoreError::Failed)?)?;
         }
-        writing.finish().map(|(descriptor, _)| descriptor)
+        writing.finish_awaited().await.map(|(descriptor, _)| descriptor)
     }
 
     /// `put`: store the bytes, for no run; the stored file's descriptor.
@@ -1698,6 +1733,36 @@ mod tests {
         let ids: Vec<String> = rows.candidates("local", i64::MAX).unwrap().into_iter().map(|row| row.file_id).collect();
         assert_eq!(ids.len(), 1);
         assert!(ids[0].starts_with(PENDING_PREFIX) && !ids[0].contains("chosen-by-the-module"), "{ids:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The put a fire makes into a files module is awaited, so the runtime runs its other tasks (the lease's
+    /// renewal among them) for as long as the module takes to answer.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_stream_put_into_a_files_module_lets_the_runtime_run_while_the_module_answers() {
+        let dir = temp_dir();
+        let (url, _) = fake_files_module();
+        let process = crate::core::ProcessModule { dir: PathBuf::from("."), command: Vec::new(), env: Default::default(), url: Some(url), auth_field: None };
+        let client = crate::slot_client::SlotClient::start("files", "acme_files", &process, &Default::default()).unwrap();
+        let documents = Documents::with_module(&dir, Some(client));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ticks = runtime.block_on(tokio::task::LocalSet::new().run_until(async {
+            let ticks = Rc::new(Cell::new(0u32));
+            let counting = ticks.clone();
+            let ticker = tokio::task::spawn_local(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    counting.set(counting.get() + 1);
+                }
+            });
+            let (chunks, _) = Generated::of(5);
+            documents.put_stream(PutStream { tenant: "local", name: "slow.txt", content_type: "text/plain", size: Some(5), run: None, chunks }).await.unwrap();
+            ticker.abort();
+            ticks.get()
+        }));
+        // The module takes three seconds: a blocked thread would have let the ticker run once, at most.
+        assert!(ticks >= 10, "the runtime ran its other tasks {ticks} times in the three seconds the module took to answer");
         std::fs::remove_dir_all(dir).ok();
     }
 

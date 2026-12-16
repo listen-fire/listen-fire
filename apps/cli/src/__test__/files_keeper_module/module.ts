@@ -3,9 +3,11 @@
 // - `ping:<base>` (an empty base is the connection's base address): sends the five byte body "hello" to `<base>/echo` and says what came back;
 // - `roundtrip:<base>`: downloads `<base>/big` as a stream into the store, uploads the stored file plain to
 //   `<base>/up` (the vendor may answer 429 once: the body is opened again), then as a multipart form to `<base>/form`;
+// - reading `Notes` gives one note whose `Attachment` lives at the vendor: the file carries the link the vendor named, where `fake.cjs` serves it
+//   for the host to fetch itself (a `fire` passes the file on);
 // - `push:<base>:<mib>`: streams `<mib>` MiB of zeros to `<base>/sink` with no length declared, and says the status or why it failed.
 
-import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
+import { BASE_RUNTIME_CAPABILITIES, META_RECORD_TYPE, makeStablePosition, type GetRelatedInput, type SchemaTypeDescriptor, type WriteInput } from 'engine-contracts';
 
 import { multipartForm } from '../../../../../packages/module-kit/multipart';
 import { retryingFetch } from '../../../../../packages/module-kit/retry_fetch';
@@ -20,23 +22,42 @@ const OWNER = 'files_keeper';
 export const filesKeeperModule = defineFilesModule({
   kind: 'adapter',
   name: '@lf/files-keeper',
-  manifest: { adapterType: OWNER, displayName: 'Files keeper', supportedTriggers: [], methods: ['listEntryPoints', 'describe', 'createRecord'] },
+  manifest: { adapterType: OWNER, displayName: 'Files keeper', supportedTriggers: [], methods: ['listEntryPoints', 'describe', 'getRelated', 'getFieldValue', 'createRecord', 'resolveFileRef'] },
   credentials: [{ name: 'token', kind: 'static', fields: [{ name: 'token' }] }],
   create: (ctx) => ({
     adapterType: OWNER,
     supportedTriggers: [],
     runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
-    listEntryPoints: async () => [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: false, writable: true, listenable: false, identity: 'Text' }],
+    listEntryPoints: async () => [{ typeId: NOTE, displayName: NOTE, collectionName: NOTES, readable: true, writable: true, listenable: false, identity: 'Text' }],
     async describe(typeId: string): Promise<SchemaTypeDescriptor | null> {
       if (typeId === META_RECORD_TYPE) {
         return { typeId, displayName: 'Files keeper', fields: [], references: [{ fieldId: NOTES, name: NOTES, targetTypeId: NOTE, cardinality: 'many', direction: 'outgoing' }] };
       }
       if (typeId !== NOTE) return null;
-      return { typeId, displayName: NOTE, references: [], fields: [{ fieldId: 'text', displayName: 'Text', kind: 'string', required: true, writable: true }] };
+      return { typeId, displayName: NOTE, references: [], fields: [
+          { fieldId: 'text', displayName: 'Text', kind: 'string', required: true, writable: true },
+          { fieldId: 'attachment', displayName: 'Attachment', kind: 'file', required: false, writable: true },
+        ],
+      };
     },
     resolveEntity: async () => ({ candidates: [] }),
-    getFieldValue: async () => null,
-    getRelated: async () => [],
+    getFieldValue: async ({ position, fieldId }) => (position.identity.kind === 'stable' ? ((position.identity.data as Record<string, unknown> | undefined)?.[fieldId] ?? null) : null),
+    // One note holds the file that lives at the vendor. The vendor lists it over two pages and names the link its file is
+    // served at (its own address, which the host fetches itself, not the kit's proxy).
+    async getRelated(input: GetRelatedInput) {
+      if (input.position.recordType !== META_RECORD_TYPE || input.fieldId !== NOTES) return [];
+      const retrying = retryingFetch(ctx.fetch);
+      const base = ctx.config.baseUrlOverride ?? '';
+      const pages: Array<{ link: string }> = [];
+      for (const page of [1, 2]) {
+        const answer = await retrying(`${base}/notes?page=${page}`);
+        if (answer.status === 401) throw new CredentialRefusedError('Files keeper refused the token (401): check the credential.');
+        if (!answer.ok) throw new Error(`the vendor answered ${answer.status}`);
+        pages.push(await answer.json());
+      }
+      const attachment = { __brand: 'FileRef', name: 'served.txt', contentType: 'text/plain', source: { ownerAdapterType: OWNER, handle: 'served' }, url: pages[0]?.link };
+      return [{ position: makeStablePosition({ adapterType: OWNER, recordType: NOTE, recordId: 'served', data: { Text: 'served', Attachment: attachment } }) }];
+    },
     async createRecord(input: WriteInput) {
       const text = String(input.fields.Text);
       const colon = text.indexOf(':');
@@ -101,6 +122,10 @@ export const filesKeeperModule = defineFilesModule({
         if (op !== 'push') throw error;
       }
       return { adapterType: OWNER, externalId: text, recordType: NOTE, data: { text } };
+    },
+    // The file carries its own link, which the kit answers for it: the host asks for the link, and fetches it itself.
+    async resolveFileRef() {
+      throw new Error('files-keeper serves its file by the link the file carries');
     },
     updateRecord: async () => {
       throw new Error('files-keeper updates nothing');

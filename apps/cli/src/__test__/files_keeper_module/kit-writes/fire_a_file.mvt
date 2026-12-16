@@ -5,7 +5,9 @@ function pass_it_on(f: <file>) {
 }
 
 function fire_a_file(run: <manual-[:Invocations]->>) {
-  fire pass_it_on(File.from("hello", "text"))
+  far-[n:Notes]-> {
+    fire pass_it_on(n.Attachment)
+  }
 }
 
 listen to manual-[:Invocations]-> fire fire_a_file

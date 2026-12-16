@@ -461,6 +461,8 @@ function keep_a_file(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire keep_a_file
 ```
 
+A proof that `fire`s a file shows that listen-fire accepted the `fire` and fetched and stored the file the module gave it, and does not run the fired run.
+
 ## Publish it
 
 You publish a module to a container registry, such as GitHub's. Check first:
