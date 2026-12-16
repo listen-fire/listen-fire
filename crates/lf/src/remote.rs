@@ -1190,7 +1190,7 @@ async fn http_get(url: &str, limits: module_transport::Limits) -> Result<(Vec<u8
     if !(200..300).contains(&answer.status) {
         return Err(format!("RemoteAdapter.resolveFileRef: fetch of resolved url failed (status {}).", answer.status).into());
     }
-    Ok((answer.body.to_vec(), answer.content_type))
+    Ok((Vec::from(answer.body), answer.content_type))
 }
 
 #[cfg(test)]

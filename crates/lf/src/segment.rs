@@ -1239,6 +1239,16 @@ fn wait_key(args: &Json) -> Result<Option<&str>, Fault> {
     }
 }
 
+/// What the `runs.fire` route answers when the fire ends: the run, a refusal, or a failure (a lost lease is the run's own, named).
+fn fire_route_answer(answered: Result<FireAnswer, crate::fire_files::Stop>, run_id: &str) -> Result<Option<Json>, HostFailure> {
+    match answered {
+        Ok(FireAnswer::Started(run)) => Ok(Some(json!({ "run": run }))),
+        Ok(FireAnswer::Refused(refused, message)) => Ok(Some(json!({ "refused": refused.word(), "message": message }))),
+        Err(crate::fire_files::Stop::Failed(message)) => Err(failure(message)),
+        Err(crate::fire_files::Stop::LeaseLost) => Err(store_failure(StoreError::LeaseLost { run_id: run_id.to_string() })),
+    }
+}
+
 fn failure(message: impl Into<String>) -> HostFailure {
     HostFailure { message: message.into(), name: None, lease_lost: false, write: None, refused: None }
 }
@@ -1584,12 +1594,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
             let still_held = || fence.is_none_or(|fence| host.store.renew_lease(run_id, fence, crate::run_host::RUN_LEASE_TTL_MS).unwrap_or(true));
             let storing = || crate::fire_files::Storing { limits: crate::fire_files::Limits::default(), still_held: &still_held };
             let answered = fire_answered(fires, &request, async || crate::fire_files::stored_for_fire(&host.adapters, &fire_args, storing()).await, &still_held).await;
-            match answered {
-                Ok(FireAnswer::Started(run)) => Ok(Some(json!({ "run": run }))),
-                Ok(FireAnswer::Refused(refused, message)) => Ok(Some(json!({ "refused": refused.word(), "message": message }))),
-                Err(crate::fire_files::Stop::Failed(message)) => Err(failure(message)),
-                Err(crate::fire_files::Stop::LeaseLost) => Err(store_failure(StoreError::LeaseLost { run_id: run_id.to_string() })),
-            }
+            fire_route_answer(answered, run_id)
         }
         // Families listen-fire does not serve yet: the run fails naming them.
         "park.bindings.record" | "park.bindings.findBoundCounterpart" | "park.bindings.delete" => {
@@ -2194,5 +2199,29 @@ mod tests {
         let lost = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&lapsed, &asked(&held), storing, &|| false));
         assert_eq!(lost.err(), Some(Stop::LeaseLost));
         assert!(lapsed.started_with.borrow().is_none(), "a stretch that lost its lease fires nothing");
+    }
+
+    /// A lease lost between two files, through the route's own answer: the failure is the run's lease lost, by
+    /// name, and no run was fired.
+    #[test]
+    fn a_lease_lost_between_two_files_is_the_routes_named_failure_and_nothing_is_fired() {
+        let held = [Js::str("first"), Js::str("second")];
+        let lapsed = Fires { answer: None, started_with: Default::default() };
+        let between = std::cell::Cell::new(true);
+        let storing = async || {
+            // The first file is stored, and the lease goes before the second is asked for.
+            between.set(false);
+            Err::<Vec<Js>, Stop>(Stop::LeaseLost)
+        };
+        let answered = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&lapsed, &asked(&held), storing, &|| between.get()));
+        let routed = fire_route_answer(answered, "run-7").unwrap_err();
+        assert_eq!((routed.name.as_deref(), routed.lease_lost), (Some("RunLeaseLost"), true));
+        assert!(lapsed.started_with.borrow().is_none(), "nothing was fired");
+        // A refusal is the route's failure too, and starts nothing.
+        let refusing = Fires { answer: None, started_with: Default::default() };
+        let failing = async || -> Result<Vec<Js>, Stop> { Err("fire cannot pass the file \"b.txt\": gone".to_string().into()) };
+        let refused = fire_route_answer(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&refusing, &asked(&held), failing, &|| true)), "run-7").unwrap_err();
+        assert_eq!((refused.message.as_str(), refused.lease_lost), ("fire cannot pass the file \"b.txt\": gone", false));
+        assert!(refusing.started_with.borrow().is_none(), "nothing was fired");
     }
 }

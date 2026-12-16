@@ -92,9 +92,12 @@ async fn google_identity_token(audience: &str) -> Result<String, String> {
         "http://{host}/computeMetadata/v1/instance/service-accounts/default/identity?audience={}&format=full",
         crate::http_out::encode_uri_component(audience)
     );
-    let answer = crate::module_transport::get(&url, &[("metadata-flavor".into(), "Google".into())])
-        .await
-        .map_err(|e| format!("no Google identity token for {audience}: the metadata server ({host}) could not be reached: {e}"))?;
+    let limits = crate::module_transport::Limits { bytes: MOST_TOKEN_ANSWER_BYTES, within: crate::module_hosts::call_timeout() };
+    let answer = crate::module_transport::get_bounded(&url, &[("metadata-flavor".into(), "Google".into())], limits).await.map_err(|failure| match failure {
+        crate::module_transport::Failure::OverTheBound { .. } => format!("no Google identity token for {audience}: the metadata server ({host}) answered more than {MOST_TOKEN_ANSWER_BYTES} bytes, which no token is"),
+        crate::module_transport::Failure::TimedOut => format!("no Google identity token for {audience}: the metadata server ({host}) did not finish answering within {}", crate::module_hosts::seconds(limits.within)),
+        crate::module_transport::Failure::Other(e) => format!("no Google identity token for {audience}: the metadata server ({host}) could not be reached: {e}"),
+    })?;
     if answer.status != 200 {
         return Err(format!("no Google identity token for {audience}: the metadata server answered HTTP {}", answer.status));
     }
@@ -103,6 +106,9 @@ async fn google_identity_token(audience: &str) -> Result<String, String> {
     TOKENS.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashMap::new).insert(audience.to_string(), (token.clone(), Instant::now().checked_add(lasts).unwrap_or_else(|| Instant::now() + UNREAD_EXPIRY)));
     Ok(token)
 }
+
+/// The most a metadata server's answer may be: an identity token is a few kilobytes.
+const MOST_TOKEN_ANSWER_BYTES: u64 = 1 << 20;
 
 /// How long a JWT has left, read off its `exp`.
 fn expires_in(token: &str) -> Option<Duration> {
@@ -155,5 +161,24 @@ mod tests {
         let left = expires_in(&format!("h.{payload}.s")).unwrap();
         assert!(left > Duration::from_secs(3500) && left <= Duration::from_secs(3600));
         assert_eq!(expires_in("not a jwt"), None);
+    }
+
+    /// A metadata server that declares more than a token can be is refused by name, whatever it then sends.
+    #[tokio::test]
+    async fn a_metadata_answer_longer_than_a_token_is_refused_by_name() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 4096]).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2097152\r\n\r\n").await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        // Only this test names a metadata host.
+        unsafe { std::env::set_var("GCE_METADATA_HOST", format!("127.0.0.1:{port}")) };
+        let refused = google_identity_token("https://too-long.example").await.unwrap_err();
+        unsafe { std::env::remove_var("GCE_METADATA_HOST") };
+        assert!(refused.starts_with("no Google identity token for https://too-long.example: the metadata server (127.0.0.1:") && refused.contains("answered more than 1048576 bytes"), "{refused}");
     }
 }

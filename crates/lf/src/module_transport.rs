@@ -148,11 +148,6 @@ pub async fn post_noting_sent(Posting { base_url, headers, body, sent }: Posting
     Ok(send(hyper::Method::POST, base_url, headers, body, sent, None).await?)
 }
 
-/// GET `url` with `headers`.
-pub async fn get(url: &str, headers: &[(String, String)]) -> Result<Answer, String> {
-    Ok(send(hyper::Method::GET, url, headers, Vec::new(), &mut false, None).await?)
-}
-
 /// What one bounded read may take: at most `bytes` of body, ended within `within` from the start.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {

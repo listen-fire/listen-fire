@@ -330,11 +330,13 @@ mod tests {
         asked: RefCell<Vec<String>>,
         /// Called with the number of files asked so far, after the asking.
         after_ask: Box<dyn Fn(usize)>,
+        /// Answers whole whatever room it is given, as a fetch that was not told the room does: the count's own byte check is what refuses.
+        ignores_room: bool,
     }
 
     impl Vendor {
         fn of(size: usize) -> Vendor {
-            Vendor { size, asked: RefCell::new(Vec::new()), after_ask: Box::new(|_| {}) }
+            Vendor { size, asked: RefCell::new(Vec::new()), after_ask: Box::new(|_| {}), ignores_room: false }
         }
     }
 
@@ -343,7 +345,7 @@ mod tests {
             let handle = handle_of(file);
             self.asked.borrow_mut().push(handle.clone());
             (self.after_ask)(self.asked.borrow().len());
-            if self.size as u64 > room {
+            if !self.ignores_room && self.size as u64 > room {
                 return Err(FireUnfetched::PastTheRoom { declared: Some(self.size as u64) });
             }
             Ok(FireFetched::Bytes { name: format!("{handle}.txt"), bytes: vec![b'A'; self.size], content_type: None, came_from: came_from(&handle) })
@@ -386,6 +388,17 @@ mod tests {
         assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"b.txt\": a fire passes at most 10 bytes of files that are stored for it, and with this one it would pass 12".into())));
         assert!(documents.find_from(TENANT, &came_from("a").finding(RUN)).unwrap().is_some(), "the first file is left stored");
         assert!(documents.find_from(TENANT, &came_from("b").finding(RUN)).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_byte_total_passed_by_a_file_that_came_whole_is_refused_by_the_count_itself() {
+        let (documents, dir) = store();
+        let mut vendor = Vendor::of(6);
+        vendor.ignores_room = true;
+        let refused = stored_with(&vendor, &documents, &["a", "b"], Storing { limits: Limits { files: 200, bytes: 10 }, still_held: &|| true });
+        assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"b.txt\": a fire passes at most 10 bytes of files that are stored for it, and with this one it would pass 12".into())));
+        assert_eq!(*vendor.asked.borrow(), ["a", "b"], "the second was fetched whole before the count refused it");
         let _ = std::fs::remove_dir_all(dir);
     }
 
