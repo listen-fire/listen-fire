@@ -4,13 +4,22 @@
 // ts can be counted from a fixed second, so two runs of one program agree.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { request } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import express from 'express';
 
 import { slackRoutes } from '../routes/slack';
 import { EntityStore } from '../store';
+
+/** A store of its own: the default file is shared by every store and every run, so a ts counted from one second would carry on from an earlier run's. */
+function ownStore(): { store: EntityStore; remove: () => void } {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'slack-routes-test-'));
+  return { store: new EntityStore(path.join(folder, 'fake-channels.db')), remove: () => fs.rmSync(folder, { recursive: true, force: true }) };
+}
 
 /** Posts `method` to a fake mounted at /slack, naming `host` as the Host header, and answers the JSON. */
 async function post(port: number, options: { method: string; host: string }): Promise<unknown> {
@@ -26,10 +35,11 @@ async function post(port: number, options: { method: string; host: string }): Pr
 }
 
 test('the upload address Slack hands out names the Host the request came in on', async () => {
+  const { store, remove } = ownStore();
   const app = express();
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
-  app.use('/slack', slackRoutes(new EntityStore()));
+  app.use('/slack', slackRoutes(store));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((listening) => server.once('listening', () => listening()));
   try {
@@ -41,14 +51,16 @@ test('the upload address Slack hands out names the Host the request came in on',
   } finally {
     server.close();
     server.closeAllConnections();
+    remove();
   }
 });
 
 test('a message gets the next second after FAKE_SLACK_TS_BASE as its ts, when it is set', async () => {
+  const { store, remove } = ownStore();
   const app = express();
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
-  app.use('/slack', slackRoutes(new EntityStore()));
+  app.use('/slack', slackRoutes(store));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((listening) => server.once('listening', () => listening()));
   process.env.FAKE_SLACK_TS_BASE = '1760000000';
@@ -62,5 +74,6 @@ test('a message gets the next second after FAKE_SLACK_TS_BASE as its ts, when it
     delete process.env.FAKE_SLACK_TS_BASE;
     server.close();
     server.closeAllConnections();
+    remove();
   }
 });
