@@ -61,9 +61,9 @@ pub const TENANT_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// How much of a file is read at once.
 pub const CHUNK_BYTES: usize = 65_536;
 
-/// Where a file is written until it is whole; inside the store's own folder so
-/// the final rename never crosses a filesystem.
-const PARTIAL: &str = ".partial";
+/// What a file is written under until it is whole: a name beside its final one, so the
+/// rename never crosses a filesystem and a failed put leaves nothing in a folder of its own.
+const PARTIAL: &str = ".partial-";
 const NOT_STORED: &str = "is not a stored document of this project";
 
 /// A refusal is the store holding its limits or its tenant lines: a caller
@@ -216,15 +216,17 @@ struct Making<'a> {
 struct Part {
     path: PathBuf,
     file: Option<std::fs::File>,
+    /// The file's own folder, made for it alone: taken away again when nothing was stored in it.
+    own_folder: Option<PathBuf>,
 }
 
 impl Part {
-    fn create(root: &Path) -> Result<Part, StoreError> {
-        let folder = root.join(PARTIAL);
-        std::fs::create_dir_all(&folder).map_err(|e| StoreError::Failed(format!("{}: {e}", folder.display())))?;
-        let path = folder.join(uuid::Uuid::new_v4().to_string());
+    fn create(beside: &Path, own_folder: bool) -> Result<Part, StoreError> {
+        let folder = beside.parent().ok_or_else(|| StoreError::Failed(format!("{}: no folder", beside.display())))?;
+        std::fs::create_dir_all(folder).map_err(|e| StoreError::Failed(format!("{}: {e}", folder.display())))?;
+        let path = folder.join(format!("{PARTIAL}{}", uuid::Uuid::new_v4()));
         let file = std::fs::File::create(&path).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))?;
-        Ok(Part { path, file: Some(file) })
+        Ok(Part { path, file: Some(file), own_folder: own_folder.then(|| folder.to_path_buf()) })
     }
 }
 
@@ -232,6 +234,9 @@ impl Drop for Part {
     fn drop(&mut self) {
         self.file.take();
         let _ = std::fs::remove_file(&self.path);
+        if let Some(folder) = &self.own_folder {
+            let _ = std::fs::remove_dir(folder);
+        }
     }
 }
 
@@ -274,7 +279,7 @@ impl<'a> Writing<'a> {
         }
         let destination = match module {
             Some(_) => Destination::Module(Vec::new()),
-            None => Destination::Folder(Part::create(&store.root)?),
+            None => Destination::Folder(Part::create(&store.root.join(&key), matches!(making.place, Place::Stored))?),
         };
         Ok(Writing { store, making, key, destination, written: 0 })
     }
@@ -965,6 +970,7 @@ mod tests {
         let failed = put_of(&documents, "local", None, stream).unwrap_err();
         assert_eq!(failed, StoreError::Failed("the sender stopped".into()));
         assert!(files_under(&dir.join("files")).is_empty());
+        assert_eq!(std::fs::read_dir(dir.join("files/movement-files/local")).unwrap().count(), 0, "not even the file's own folder is left");
         assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -973,10 +979,10 @@ mod tests {
     fn a_dropped_put_leaves_no_temporary_file() {
         let dir = temp_dir();
         let documents = with_table(&dir);
-        let partial = dir.join("files").join(PARTIAL);
+        let files = dir.join("files");
         let seen = {
-            let partial = partial.clone();
-            move || assert_eq!(std::fs::read_dir(&partial).unwrap().count(), 1, "the half written file exists while the stream is open")
+            let files = files.clone();
+            move || assert_eq!(files_under(&files).len(), 1, "the half written file exists while the stream is open")
         };
         let (mut stream, _) = Generated::of(CHUNK_BYTES as u64);
         stream.end = End::Hang(Box::new(seen));
@@ -988,7 +994,8 @@ mod tests {
             .await
         });
         assert!(dropped.is_err(), "the put was still waiting when it was dropped");
-        assert_eq!(std::fs::read_dir(&partial).unwrap().count(), 0);
+        assert!(files_under(&files).is_empty());
+        assert_eq!(std::fs::read_dir(files.join("movement-files/local")).unwrap().count(), 0, "not even the file's own folder is left");
         assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
