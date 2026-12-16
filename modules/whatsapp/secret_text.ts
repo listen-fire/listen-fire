@@ -9,20 +9,40 @@ import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write
 
 export type Masker = (text: string) => string;
 
-/** A masker that takes out the access token and every address given: an address is written as its host alone, and its path and query are dropped wherever they stand (the kit names a request by its path). */
+/** A text as it can stand inside another: as is, percent encoded (once and twice), and with its slashes escaped as a JSON text may write them. */
+function writtenForms(text: string): string[] {
+  const forms = [text, encodeURIComponent(text), encodeURI(text), encodeURIComponent(encodeURIComponent(text)), text.split('/').join('\\/')];
+  return [...new Set(forms)].filter((form) => form !== '');
+}
+
+function without(text: string, needle: string, replacement: string): string {
+  return writtenForms(needle).reduce((clean, form) => clean.split(form).join(replacement), text);
+}
+
+/** A masker that takes out the access token and every address given, in each of the forms another text may hold them in: an address is written as its host alone, and its path and query are dropped wherever they stand (the kit names a request by its path). */
 export function maskerFor(options: { token: string; links?: readonly URL[] }): Masker {
   const { token, links = [] } = options;
   return (text) => {
-    let clean = token === '' ? text : text.split(token).join('[token]').split(encodeURIComponent(token)).join('[token]');
+    let clean = token === '' ? text : without(text, token, '[token]');
     for (const link of links) {
-      clean = clean.split(link.href).join(`${link.origin}/[media link]`);
+      clean = without(clean, link.href, `${link.origin}/[media link]`);
       const tail = `${link.pathname}${link.search}`;
-      if (tail.length > 1) clean = clean.split(tail).join('/[media link]');
-      if (link.search.length > 1) clean = clean.split(link.search).join('?[media link]');
-      if (link.pathname.length > 1) clean = clean.split(link.pathname).join('/[media link]');
+      if (tail.length > 1) clean = without(clean, tail, '/[media link]');
+      if (link.search.length > 1) clean = without(clean, link.search, '?[media link]');
+      if (link.pathname.length > 1) clean = without(clean, link.pathname, '/[media link]');
     }
     return clean;
   };
+}
+
+/** Every string inside a value, masked, through objects and arrays; a loop back to a value on the way is cut. */
+function maskedDeep(value: unknown, mask: Masker, onTheWay: ReadonlySet<object> = new Set()): unknown {
+  if (typeof value === 'string') return mask(value);
+  if (typeof value !== 'object' || value === null || onTheWay.has(value)) return typeof value === 'object' && value !== null ? undefined : value;
+  const next = new Set(onTheWay).add(value);
+  if (value instanceof Error) return maskedError(value, mask);
+  if (Array.isArray(value)) return value.map((item: unknown) => maskedDeep(item, mask, next));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [mask(key), maskedDeep(item, mask, next)]));
 }
 
 function textOf(value: unknown): string {
@@ -39,19 +59,33 @@ export function maskedError(error: unknown, mask: Masker, onTheWay: ReadonlySet<
   const next = new Set(onTheWay).add(error);
   const cause = maskedCause(error.cause, mask, next);
   const message = mask(error.message);
-  if (message === error.message && cause === error.cause) return error;
+  const detailsChanged = error instanceof RetriesExhaustedError && textOf(maskedDetails(error.details, mask)) !== textOf(withoutCause(error.details));
+  if (message === error.message && cause === error.cause && !detailsChanged) return error;
   const kept = cause === undefined ? undefined : { cause };
-  const rebuilt = rebuiltWith(error, message, kept);
+  const rebuilt = rebuiltWith(error, message, { kept, mask });
   rebuilt.name = error.name;
   const code: unknown = Reflect.get(error, 'code');
   if (typeof code === 'string') Object.assign(rebuilt, { code });
   return rebuilt;
 }
 
-function rebuiltWith(error: Error, message: string, kept: { cause: unknown } | undefined): Error {
+function withoutCause(details: RetriesExhaustedError['details']): Omit<RetriesExhaustedError['details'], 'cause'> {
+  const { cause: _cause, ...rest } = details;
+  return rest;
+}
+
+/** The facts a spent retry keeps, with every string in them masked; its cause is masked by the chain and put back by the caller. */
+function maskedDetails(details: RetriesExhaustedError['details'], mask: Masker): Omit<RetriesExhaustedError['details'], 'cause'> {
+  const { status, attempts, waitedMs, ...others } = withoutCause(details);
+  const extra = maskedDeep(others, mask);
+  return { ...(status === undefined ? {} : { status }), attempts, waitedMs, ...(typeof extra === 'object' && extra !== null ? extra : {}) };
+}
+
+function rebuiltWith(error: Error, message: string, options: { kept: { cause: unknown } | undefined; mask: Masker }): Error {
+  const { kept } = options;
   if (error instanceof WriteMayHaveAppliedError) return new WriteMayHaveAppliedError(message, { ...kept, ...(error.status === undefined ? {} : { status: error.status }) });
   if (error instanceof WriteNotAppliedError) return new WriteNotAppliedError(message, { ...kept, ...(error.status === undefined ? {} : { status: error.status }) });
-  if (error instanceof RetriesExhaustedError) return new RetriesExhaustedError(message, { ...error.details, cause: kept?.cause });
+  if (error instanceof RetriesExhaustedError) return new RetriesExhaustedError(message, { ...maskedDetails(error.details, options.mask), cause: kept?.cause });
   return new Error(message, kept);
 }
 

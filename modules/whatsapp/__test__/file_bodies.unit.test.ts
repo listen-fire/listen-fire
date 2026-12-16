@@ -11,13 +11,14 @@ import { join } from 'node:path';
 import type { FileRef } from 'engine-contracts';
 import type { FileBytes, ModuleFileStreams, PutFileInput } from 'module-kit/define';
 import type { RequestBodySource } from 'module-kit/request_body';
-import { POLICY_REFUSAL_CODE } from 'module-kit/retry_fetch';
+import { POLICY_REFUSAL_CODE, RetriesExhaustedError } from 'module-kit/retry_fetch';
 import { fileValue, ownedFileSource } from 'movement-engine/public/adapter';
 
 import { whatsappModule } from '../index';
 import { downloadMetaMedia } from '../media_download';
 import { whatsappNumbers } from '../client';
 import packageJson from '../package.json';
+import { maskedError, maskerFor } from '../secret_text';
 import { isChunks, loadedWhatsapp, refusingStreams } from './loaded';
 
 jest.setTimeout(60_000);
@@ -636,6 +637,33 @@ describe('a download that fails never says the token or the link', () => {
     const outcome = await pending;
     expect(outcome.error).toBeInstanceOf(Error);
     expectNoSecrets([...textsOf(outcome.error), ...logged.lines]);
+  });
+});
+
+describe('what a failure keeps', () => {
+  const link = new URL(`https://lookaside.example/media/MEDIA-1?sig=${SIGNATURE}`);
+  const forms = [
+    link.href,
+    encodeURIComponent(link.href),
+    encodeURI(link.href),
+    link.href.split('/').join('\\/'),
+    `/media/MEDIA-1?sig=${SIGNATURE}`,
+    TOKEN,
+    encodeURIComponent(TOKEN),
+    encodeURIComponent(encodeURIComponent(link.href)),
+  ];
+
+  it('masks the details a spent retry carries, deeply, and the link and token in every written form', () => {
+    const details = { status: 500, attempts: 3, waitedMs: 70, cause: new Error(`cut at ${forms[0]}`), also: { nested: [forms[1], { deeper: forms[5] }], list: forms.slice(2) } };
+    const error = new RetriesExhaustedError(`gave up on ${forms[3]} with ${forms[6]}`, details);
+    const masked = maskedError(error, maskerFor({ token: TOKEN, links: [link] }));
+    expect(masked).toBeInstanceOf(RetriesExhaustedError);
+    const texts = textsOf(masked);
+    const everything = [...texts, JSON.stringify(masked instanceof RetriesExhaustedError ? masked.details : null)].join('\n');
+    for (const form of forms) expect(everything).not.toContain(form);
+    expect(everything).not.toContain(SIGNATURE);
+    expect(everything).not.toContain('sig=');
+    expect(masked instanceof RetriesExhaustedError ? [masked.status, masked.attempts] : []).toEqual([500, 3]);
   });
 });
 
