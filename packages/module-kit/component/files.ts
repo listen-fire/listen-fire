@@ -21,6 +21,13 @@ export class FileTooLargeError extends Error {
   override name = 'FileTooLargeError';
 }
 
+/** A `read` ended at a count other than the file's size, so what the author
+ *  got is not the whole file. The host ends a stream it cut and then fails the
+ *  call, but the author's code may already have treated the bytes as whole. */
+export class FileCutShortError extends Error {
+  override name = 'FileCutShortError';
+}
+
 /** A stream the host lends: componentize-qjs's reading end, iterated in chunks. */
 export type HostFileStream = AsyncIterable<Uint8Array> & { drop?(): void };
 
@@ -56,6 +63,7 @@ async function* chunksOf(source: FileBytes): AsyncGenerator<Uint8Array> {
       }
     } finally {
       await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
     }
   } else {
     throw new TypeError('a file source is a Uint8Array, an async iterable of Uint8Array or a ReadableStream of Uint8Array');
@@ -101,12 +109,15 @@ export function filesOverHandle(cx: CallCtx, imports: CallFilesImports): ModuleF
       try {
         answer = await imports.put(cx, input.name, input.contentType, size, body);
       } catch (error) {
+        // The host may stop reading before the source ends: the author's `finally` and a stream's reader are released here.
+        await body.return(undefined).catch(() => undefined);
         throw sourceFailed !== undefined ? sourceFailed.error : refused(error);
       }
       const stored: unknown = JSON.parse(answer);
       if (!isStoredFile(stored)) throw new Error('the host answered a file value that is not a file');
       return stored;
     },
+    // A read can fail partway: when the stream ends at a count other than the file's size, the iterator throws `FileCutShortError`.
     read(file: FileRef): AsyncIterable<Uint8Array> {
       return (async function* () {
         let stream: HostFileStream;
@@ -117,13 +128,18 @@ export function filesOverHandle(cx: CallCtx, imports: CallFilesImports): ModuleF
         }
         const chunks = stream[Symbol.asyncIterator]();
         let finished = false;
+        let got = 0;
         try {
           for (;;) {
             const next = await chunks.next();
             if (next.done) {
               finished = true;
+              if (file.size !== undefined && got !== file.size) {
+                throw new FileCutShortError(`the file "${file.name ?? ''}" ended after ${got} of ${file.size} bytes`);
+              }
               return;
             }
+            got += next.value.length;
             yield next.value;
           }
         } finally {

@@ -6,7 +6,7 @@ import { BASE_RUNTIME_CAPABILITIES, PROTOCOL_VERSION } from 'engine-contracts';
 import type { FileRef } from 'engine-contracts';
 
 import { componentScopedAdapter } from '../component_entry';
-import { collect, FileTooLargeError, FilesRefusedError, filesOverHandle, type CallFilesImports } from '../component/files';
+import { collect, FileCutShortError, FileTooLargeError, FilesRefusedError, filesOverHandle, type CallFilesImports } from '../component/files';
 import type { CallCtx } from '../component/state';
 import { defineFilesModule } from '../define';
 
@@ -73,6 +73,12 @@ async function gather(source: AsyncIterable<Uint8Array>): Promise<Uint8Array[]> 
   return chunks;
 }
 
+/** A stream the way QuickJS-era runtimes have one: a reader, and no async iterator of its own. */
+function readerOnly(stream: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+  Object.defineProperty(stream, Symbol.asyncIterator, { value: undefined });
+  return stream;
+}
+
 async function* split(...chunks: Uint8Array[]): AsyncGenerator<Uint8Array> {
   for (const chunk of chunks) yield chunk;
 }
@@ -137,6 +143,59 @@ describe('put', () => {
     expect(failed).toBeInstanceOf(RangeError);
   });
 
+  test('a refused put runs the source generator\'s finally', async () => {
+    const fake = fakeHost();
+    fake.record.refusal = 'no';
+    fake.imports.put = async (_cx, _n, _t, _s, body) => {
+      await body[Symbol.asyncIterator]().next();
+      throw new Error('no');
+    };
+    let released = 0;
+    const source = (async function* () {
+      try {
+        yield bytes(10);
+        yield bytes(10);
+      } finally {
+        released += 1;
+      }
+    })();
+    await filesOverHandle(HANDLE, fake.imports).put(source, INPUT).catch(() => undefined);
+    expect(released).toBe(1);
+  });
+
+  test('a refused put cancels a ReadableStream source and releases its lock', async () => {
+    const fake = fakeHost();
+    fake.imports.put = async (_cx, _n, _t, _s, body) => {
+      await body[Symbol.asyncIterator]().next();
+      throw new Error('no');
+    };
+    let cancelled = 0;
+    const stream = readerOnly(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(bytes(10));
+        },
+        cancel() {
+          cancelled += 1;
+        },
+      }),
+    );
+    await filesOverHandle(HANDLE, fake.imports).put(stream, INPUT).catch(() => undefined);
+    expect([cancelled, stream.locked]).toEqual([1, false]);
+  });
+
+  test('collect cancels a ReadableStream it stops reading and leaves it unlocked', async () => {
+    const stream = readerOnly(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(bytes(10));
+        },
+      }),
+    );
+    await collect(stream, { limit: 5 }).catch(() => undefined);
+    expect(stream.locked).toBe(false);
+  });
+
   test('refuses a value that is not a file value', async () => {
     const fake = fakeHost();
     fake.imports.put = async () => '"nope"';
@@ -190,6 +249,32 @@ describe('read', () => {
     const refused = await gather(fake.files.read(FILE)).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(FilesRefusedError);
     expect(refused).toMatchObject({ message: 'this file is not readable in this call' });
+  });
+});
+
+describe('a read the host cuts short', () => {
+  test('throws FileCutShortError when the stream ends before the size', async () => {
+    const fake = fakeHost();
+    fake.record.served = [bytes(5)];
+    const cut = await gather(filesOverHandle(HANDLE, fake.imports).read({ __brand: 'FileRef', name: 'a.bin', size: 12 })).catch((error: unknown) => error);
+    expect(cut).toBeInstanceOf(FileCutShortError);
+    expect(cut).toMatchObject({ message: 'the file "a.bin" ended after 5 of 12 bytes' });
+  });
+
+  test('ends quietly when the count equals the size, and when no size is carried', async () => {
+    const fake = fakeHost();
+    fake.record.served = [bytes(5), bytes(7)];
+    expect(await gather(fake.files.read({ __brand: 'FileRef', name: 'a.bin', size: 12 }))).toHaveLength(2);
+    expect(await gather(fake.files.read({ __brand: 'FileRef', name: 'a.bin' }))).toHaveLength(2);
+  });
+});
+
+describe('chunk boundaries', () => {
+  test('65,536 bytes is one piece and 65,537 is two', async () => {
+    const fake = fakeHost();
+    await fake.files.put(bytes(65_536), INPUT);
+    await fake.files.put(bytes(65_537), INPUT);
+    expect(fake.record.puts.map((put) => put.chunks.map((chunk) => chunk.length))).toEqual([[65_536], [65_536, 1]]);
   });
 });
 
