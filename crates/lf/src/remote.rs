@@ -192,6 +192,18 @@ impl CallFailure {
         CallFailure::Adapter { message: message.into(), name: None, status: None, code: None, refusal: None, unanswered: false }
     }
 
+    /// A write that failed while the files it holds were being fetched: nothing had been sent to the
+    /// vendor, so it was not applied, whatever the fetch's own failure said.
+    fn before_the_write_was_sent(self) -> CallFailure {
+        let not_applied = Some(module_wire::envelope::WRITE_NOT_APPLIED_CODE.to_owned());
+        match self {
+            CallFailure::Ceiling(_) => self,
+            CallFailure::VendorFile(message) => CallFailure::Adapter { message, name: Some(VENDOR_FILE_REFUSED.to_owned()), status: None, code: not_applied, refusal: None, unanswered: false },
+            // The refusal belongs to the fetch's own call, not to the write.
+            CallFailure::Adapter { message, name, status, .. } => CallFailure::Adapter { message, name, status, code: not_applied, refusal: None, unanswered: false },
+        }
+    }
+
     /// The read must fail, not go on without the file's contents.
     pub fn is_vendor_file_refused(&self) -> bool {
         matches!(self, CallFailure::VendorFile(_))
@@ -718,6 +730,10 @@ impl<'s> SegmentAdapters<'s> {
     /// `toWireWriteInput`: the parent set as a list, every file (in a field
     /// or a resource) exposed at a fetchable URL.
     async fn to_wire_write_input(&self, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
+        self.exposed_write_input(plain, args).await.map_err(CallFailure::before_the_write_was_sent)
+    }
+
+    async fn exposed_write_input(&self, plain: &Js, args: &Hv) -> Result<Js, CallFailure> {
         let mut out = match plain {
             Js::Obj(map) => map.clone(),
             _ => Obj::new(),
@@ -1254,6 +1270,19 @@ mod tests {
         assert!(own.is_vendor_file_refused());
         assert!(!lookalike.is_vendor_file_refused());
         assert_eq!(own.answer().to_json(), r#"{"kind":"adapter_error","message":"the vendor answered 404 for the file \"a.txt\"","name":"VendorFileRefused"}"#);
+    }
+
+    #[test]
+    fn a_write_that_could_not_fetch_its_vendor_file_was_not_applied_and_keeps_its_name() {
+        use crate::segment::WriteOutcome;
+        let failed = CallFailure::VendorFile("the vendor answered 404 for the file \"a.txt\"".into());
+        assert_eq!(WriteOutcome::of_failed("createRecord", &failed), None, "before: the program is told nothing of the write");
+        let sent_nothing = failed.before_the_write_was_sent();
+        assert_eq!(WriteOutcome::of_failed("createRecord", &sent_nothing), Some(WriteOutcome::NotApplied));
+        assert_eq!(sent_nothing.name(), Some(VENDOR_FILE_REFUSED));
+        assert_eq!(sent_nothing.message(), "the vendor answered 404 for the file \"a.txt\"");
+        let ceiling = CallFailure::Ceiling("stop".into());
+        assert_eq!(ceiling.clone().before_the_write_was_sent(), ceiling);
     }
 
     #[test]

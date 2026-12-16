@@ -320,6 +320,20 @@ test('a stored answer naming a file another call stored, or one nothing stored, 
   }
 });
 
+// The host fetches a vendor's file before it sends the write that holds it, so a write that could not fetch it sent nothing.
+test('a write that needed an adapter owned file and could not fetch it is reported not applied', async () => {
+  const project = await setUp();
+  for (const handle of ['huge', 'made-up']) {
+    writeFileSync(join(project.dir, 'movements', 'fetch.mvt'), program('fetch', walk(handle, SEND_OWNED)));
+    const ran = inProject(project, 'run', 'fetch', '--json');
+    assert.notEqual(ran.code, 0, `${handle}: ${ran.out}`);
+    const [first] = JSON.parse(ran.out.split('\n')[0] ?? '').runs;
+    const shown: unknown = JSON.parse(inProject(project, 'runs', 'show', first.runId, '--json').out.split('\n')[0] ?? '');
+    const failed: unknown = Reflect.get(Reflect.get(shown as object, 'run') as object, 'writeFailed');
+    assert.equal(failed, 'notApplied', `${handle}: ${JSON.stringify(shown)}`);
+  }
+});
+
 test('a refusal of the module\'s own put surfaces as the refusal\'s text', async () => {
   const project = await setUp();
   const ran = runs(project, 'huge', walk('huge', SEND_OWNED));
