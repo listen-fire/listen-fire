@@ -10,9 +10,14 @@
 // `reply_to_message_id` is never exposed: the message replied to supplies
 // both (the parent link's externalId + data — design §5.2).
 
-import type { WriteResult } from 'movement-engine/public/adapter';
-import type { ModuleLog } from 'module-kit';
+import { z } from 'zod';
 
+import type { WriteResult } from 'movement-engine/public/adapter';
+import type { ModuleLog } from 'module-kit/define';
+import { RetriesExhaustedError, declaredRequests, isRead, retryingFetch } from 'module-kit/retry_fetch';
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import packageJson from './package.json';
 import { TELEGRAM_ADAPTER_TYPE } from './types';
 
 // ── Base-URL-aware Bot API client ───────────────────────────────────────────
@@ -25,12 +30,31 @@ import { TELEGRAM_ADAPTER_TYPE } from './types';
 
 export const TELEGRAM_REAL_BASE_URL = 'https://api.telegram.org';
 
-interface TelegramApiEnvelope<T> {
-  ok: boolean;
-  result?: T;
-  error_code?: number;
-  description?: string;
-}
+const telegramEnvelope = z.object({
+  ok: z.boolean(),
+  result: z.unknown().optional(),
+  error_code: z.number().optional(),
+  description: z.string().optional(),
+});
+
+/** What Telegram's 429 body says to wait: `parameters.retry_after`, in seconds. */
+const retryAfterBody = z.object({ parameters: z.object({ retry_after: z.number() }) });
+
+const sentMessageSchema = z.object({
+  message_id: z.number(),
+  chat: z.object({ id: z.number() }).optional(),
+  date: z.number().optional(),
+  text: z.string().optional(),
+});
+
+const fileSchema = z.object({
+  file_id: z.string(),
+  file_unique_id: z.string(),
+  file_size: z.number().optional(),
+  file_path: z.string().optional(),
+});
+
+const requested = declaredRequests(packageJson);
 
 export interface TelegramSentMessage {
   message_id: number;
@@ -70,22 +94,84 @@ export interface EditReplyMarkupArgs {
 }
 
 /**
+ * The fetch every Bot API call goes through. A read (`getFile`, and the file's
+ * bytes) is sent again after a 429, a 5xx or a lost answer. A write is sent
+ * again only after a 429, which Telegram answers before it acts, or a
+ * connection that was never made; any other failure of it ends it as "may have
+ * been applied". Which methods read is declared in package.json (`lf.kit.onlyReads`),
+ * by method name. Telegram states a 429's wait in `parameters.retry_after` in
+ * the body (the kit reads a `Retry-After` header first).
+ */
+export function retryingTelegramFetch(fetchImpl: typeof fetch, log?: ModuleLog): typeof fetch {
+  return retryingFetch(fetchImpl, {
+    declared: requested,
+    askedWaitSeconds: async (answer) => {
+      const stated = retryAfterBody.safeParse(await answer.json().catch(() => undefined));
+      return stated.success ? stated.data.parameters.retry_after : undefined;
+    },
+    ...(log === undefined ? {} : { onRetry: (note) => log.warn(`[telegram] ${note.because}; retry ${note.attempt}/${note.of} in ${note.waitMs}ms`) }),
+  });
+}
+
+/** The text with the bot token out of it, as it is in a URL and as a URL encodes it. */
+function withoutToken(text: string, botToken: string): string {
+  return text.split(botToken).join('<bot-token>').split(encodeURIComponent(botToken)).join('<bot-token>');
+}
+
+function quotesToken(error: unknown, botToken: string, depth = 0): boolean {
+  if (!(error instanceof Error) || depth > 4) return false;
+  return error.message.includes(botToken) || error.message.includes(encodeURIComponent(botToken)) || quotesToken(error.cause, botToken, depth + 1);
+}
+
+/** The same error without the bot token in its message or its causes' (the kit names a request by its path, and Telegram's path holds the token). */
+function tokenRemoved(error: unknown, botToken: string): unknown {
+  if (!(error instanceof Error)) return error;
+  const cause = quotesToken(error.cause, botToken) ? tokenRemoved(error.cause, botToken) : error.cause;
+  const message = withoutToken(error.message, botToken);
+  if (message === error.message && cause === error.cause) return error;
+  const kept = cause === undefined ? undefined : { cause };
+  if (error instanceof WriteMayHaveAppliedError) return new WriteMayHaveAppliedError(message, { ...kept, ...(error.status === undefined ? {} : { status: error.status }) });
+  if (error instanceof WriteNotAppliedError) return new WriteNotAppliedError(message, { ...kept, ...(error.status === undefined ? {} : { status: error.status }) });
+  if (error instanceof RetriesExhaustedError) return new RetriesExhaustedError(message, { ...error.details, cause });
+  const replaced = new Error(message, kept);
+  const code: unknown = Reflect.get(error, 'code');
+  return typeof code === 'string' ? Object.assign(replaced, { code }) : replaced;
+}
+
+/** A 401 is Telegram refusing the bot token before it did anything; the text names the credential to reconnect. */
+function refusedToken(method: string, write: boolean): Error {
+  const text = `Telegram ${method} failed: HTTP 401, Telegram refused the bot token: reconnect the @lf/telegram credential`;
+  return write ? new WriteNotAppliedError(text, { status: 401 }) : new Error(text);
+}
+
+/**
  * Minimal Telegram Bot API client. Base-URL-aware: `baseUrl` defaults to the
  * real Telegram host but the adapter passes the fake-channels base under the
- * dev loop. Bytes-free — text send + the `getFile` lookup `resolveFileRef`
- * needs. Built fresh per write (no cross-team token caching) to keep the bot
- * token scoped to the call.
+ * dev loop. Text send, the webhook calls, the answers to a button, and the
+ * `getFile` lookup `resolveFileRef` needs. Built fresh per write (no
+ * cross-team token caching) to keep the bot token scoped to the call.
  */
 export class TelegramClient {
   private readonly base: string;
+  /** The host's fetch, retrying as `retryingTelegramFetch` says, and throwing nothing that quotes the bot token. */
+  readonly fetch: typeof globalThis.fetch;
 
   constructor(
     private readonly botToken: string,
     baseUrl: string | undefined,
     /** The host's fetch: every Bot API call and file download goes through it. */
-    readonly fetch: typeof globalThis.fetch,
+    hostFetch: typeof globalThis.fetch,
+    options: { log?: ModuleLog } = {},
   ) {
     this.base = (baseUrl ?? TELEGRAM_REAL_BASE_URL).replace(/\/+$/, '');
+    const retrying = retryingTelegramFetch(hostFetch, options.log);
+    this.fetch = async (input, init) => {
+      try {
+        return await retrying(input, init);
+      } catch (error) {
+        throw tokenRemoved(error, botToken);
+      }
+    };
   }
 
   /** The fully-qualified method URL: `<base>/bot<token>/<method>`. */
@@ -100,59 +186,104 @@ export class TelegramClient {
     return `${this.base}/file/bot${this.botToken}/${filePath}`;
   }
 
-  private async call<T>(method: string, body: unknown): Promise<T> {
-    const res = await this.fetch(this.methodUrl(method), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const envelope = (await res.json()) as TelegramApiEnvelope<T>;
-    if (!res.ok || !envelope.ok || envelope.result === undefined) {
-      throw new Error(
-        `Telegram ${method} failed (status ${res.status}, code ` +
-          `${envelope.error_code ?? 'n/a'}): ${envelope.description ?? 'unknown error'}`,
-      );
+  /** The answer to a download of a resolved `file_path`, its body not read. A read: sent again after a 429, a 5xx or a lost answer. */
+  async downloadFile(filePath: string): Promise<Response> {
+    try {
+      return await this.fetch(this.fileUrl(filePath));
+    } catch (error) {
+      throw this.named(error, 'file download');
     }
-    return envelope.result;
+  }
+
+  /** What the kit said about a call, under Telegram's name for it. The kit names a request by its path, which holds the token. */
+  private named(error: unknown, what: string): unknown {
+    if (!(error instanceof Error)) return error;
+    const own = /^(?:GET|POST) \S+: /.exec(error.message);
+    const rest = own === null ? error.message : error.message.slice(own[0].length);
+    const message = `Telegram ${what} failed: ${rest}`;
+    if (error instanceof WriteMayHaveAppliedError) return new WriteMayHaveAppliedError(message, { cause: error, ...(error.status === undefined ? {} : { status: error.status }) });
+    if (error instanceof WriteNotAppliedError) return new WriteNotAppliedError(message, { cause: error, ...(error.status === undefined ? {} : { status: error.status }) });
+    if (error instanceof RetriesExhaustedError) return new Error(message, { cause: error });
+    return error;
+  }
+
+  private async call<T>(method: string, body: unknown, result: z.ZodType<T>): Promise<T> {
+    const url = this.methodUrl(method);
+    const write = !isRead('POST', url, requested);
+    let res: Response;
+    try {
+      res = await this.fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      throw this.named(error, method);
+    }
+    if (res.status === 401) throw refusedToken(method, write);
+    // A write that timed out may have been acted on, and a 5xx that reaches here (the kit sends a 501 on) says nothing of it either.
+    if (write && (res.status === 408 || res.status >= 500)) {
+      throw new WriteMayHaveAppliedError(`Telegram ${method} failed: HTTP ${res.status}; the write may have been applied`, { status: res.status });
+    }
+    const envelope = telegramEnvelope.safeParse(await res.json().catch(() => undefined));
+    if (!res.ok || !envelope.success || !envelope.data.ok) {
+      const failure = envelope.success ? envelope.data : undefined;
+      const text =
+        `Telegram ${method} failed (status ${res.status}, code ` +
+        `${failure?.error_code ?? 'n/a'}): ${failure?.description ?? 'unknown error'}`;
+      if (!write) throw new Error(text);
+      // Telegram refuses with a 4xx before it acts; a success status that carries no `ok` is not an answer to rely on.
+      if (res.ok) throw new WriteMayHaveAppliedError(text);
+      throw new WriteNotAppliedError(text, { status: res.status });
+    }
+    const answered = result.safeParse(envelope.data.result);
+    if (answered.success) return answered.data;
+    const text = `Telegram ${method} failed (status ${res.status}, code n/a): the answer has no usable result`;
+    if (!write) throw new Error(text);
+    throw new WriteMayHaveAppliedError(`${text}; the write may have been applied`);
   }
 
   /** Post a message to a chat. */
   async sendMessage(args: SendMessageArgs): Promise<TelegramSentMessage> {
-    return this.call<TelegramSentMessage>('sendMessage', args);
+    return this.call('sendMessage', args, sentMessageSchema);
   }
 
   /** Point the bot's webhook at `url`; Telegram echoes `secretToken` in
    *  `X-Telegram-Bot-Api-Secret-Token` on every delivery. */
   async setWebhook(args: { url: string; secretToken: string; allowedUpdates?: string[] }): Promise<boolean> {
-    return this.call<boolean>('setWebhook', {
-      url: args.url,
-      secret_token: args.secretToken,
-      ...(args.allowedUpdates !== undefined ? { allowed_updates: args.allowedUpdates } : {}),
-    });
+    return this.call(
+      'setWebhook',
+      {
+        url: args.url,
+        secret_token: args.secretToken,
+        ...(args.allowedUpdates !== undefined ? { allowed_updates: args.allowedUpdates } : {}),
+      },
+      z.boolean(),
+    );
   }
 
   async deleteWebhook(): Promise<boolean> {
-    return this.call<boolean>('deleteWebhook', {});
+    return this.call('deleteWebhook', {}, z.boolean());
   }
 
   /** Resolve a `file_id` to a `File` (carrying the `file_path` the bytes live
    *  at). The first half of the two-step download (`getFile` → fetch path). */
   async getFile(fileId: string): Promise<TelegramFile> {
-    return this.call<TelegramFile>('getFile', { file_id: fileId });
+    return this.call('getFile', { file_id: fileId }, fileSchema);
   }
 
   /** MANDATORY answer to a button tap — Telegram spins a progress indicator on
    *  the tapper's client until this lands. Returns `true` on success (the Bot
    *  API's result for this method is the boolean itself). */
   async answerCallbackQuery(args: AnswerCallbackQueryArgs): Promise<boolean> {
-    return this.call<boolean>('answerCallbackQuery', args);
+    return this.call('answerCallbackQuery', args, z.boolean());
   }
 
   /** Replace (or, with `reply_markup` omitted, remove) the inline keyboard on
    *  an already-sent message. The Bot API answers with the edited message for a
    *  bot-sent message, so the result is deliberately untyped here. */
   async editMessageReplyMarkup(args: EditReplyMarkupArgs): Promise<unknown> {
-    return this.call<unknown>('editMessageReplyMarkup', args);
+    return this.call('editMessageReplyMarkup', args, z.unknown().refine((answer) => answer !== undefined));
   }
 }
 

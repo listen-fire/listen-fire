@@ -15,9 +15,8 @@
 // Telegram user (no email — the WhatsApp non-email-originator pattern), and
 // `resolveFileRef` turning a Bot API `file_id` into bytes via `getFile`.
 
-import { Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
 
-import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type {
   Adapter,
   DeleteInput,
@@ -36,13 +35,14 @@ import type {
 } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { Arrival } from 'engine-contracts';
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
 
-import { fileHandle, ownedFileSource, singleParentLink } from 'movement-engine/public/adapter';
+import { fileHandle, ownedFileSource, singleParentLink } from 'engine-contracts/adapter';
 import { META_RECORD_TYPE, makeUnstablePosition, positionData } from 'movement-engine/public/catalog';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { naturalName } from 'module-kit/adapter/name_resolution';
+import { NO_FILE_BYTES_IN_A_COMPONENT } from './file_bytes';
 import { TelegramClient, sendUnifiedTelegramMessage, type TelegramWriteAnchor } from './write';
 import { telegramInboundArrivals } from './inbound';
 import { TELEGRAM_MANIFEST } from './manifest';
@@ -58,6 +58,11 @@ import {
   type TelegramMessagePayload,
 } from './types';
 
+/** What only a Node process can do with a download: hand the engine a Node stream. The component has none of it. */
+export interface NodeFileHandover {
+  stream(body: ReadableStream<Uint8Array>): Readable;
+}
+
 /**
  * What the adapter reaches Telegram and the host through. The host decides
  * which bot speaks for an install (the team's own, or a shared one it runs);
@@ -72,6 +77,8 @@ export interface TelegramSources {
   /** The host's name for the install's credential, which an attachment's file
    *  source carries so the host redeems it on this same install. */
   credentialRef?: string;
+  /** How a download is handed to the engine; only the Node entry has one. */
+  nodeHandover?: NodeFileHandover;
   log: ModuleLog;
 }
 
@@ -356,15 +363,20 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         `${TELEGRAM_ADAPTER_TYPE}.resolveFileRef: FileRef has no source handle to resolve.`,
       );
     }
-    return this.downloadFile(handle, input.ref.contentType);
+    // Waits for file bodies: a component has no Node stream to hand the engine.
+    const node = this.sources.nodeHandover;
+    if (node === undefined) throw new Error(`${TELEGRAM_ADAPTER_TYPE}.resolveFileRef: ${NO_FILE_BYTES_IN_A_COMPONENT}`);
+    return this.downloadFile({ fileId: handle, node, fallbackContentType: input.ref.contentType });
   }
 
   /** The two-leg Bot API download (`getFile` → file-path bytes) behind
    *  owner-side redemption (`resolveFileRef`). */
-  private async downloadFile(
-    fileId: string,
-    fallbackContentType?: string,
-  ): Promise<ResolveFileRefResult> {
+  private async downloadFile(input: {
+    fileId: string;
+    node: NodeFileHandover;
+    fallbackContentType?: string;
+  }): Promise<ResolveFileRefResult> {
+    const { fileId, node } = input;
     const client = await this.sources.client();
     if (!client) throw new Error(this.sources.missingClient('resolveFileRef'));
     const file = await client.getFile(fileId);
@@ -373,7 +385,7 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         `${TELEGRAM_ADAPTER_TYPE}: Telegram file "${fileId}" has no file_path.`,
       );
     }
-    const res = await client.fetch(client.fileUrl(file.file_path));
+    const res = await client.downloadFile(file.file_path);
     if (!res.ok || !res.body) {
       throw new Error(
         `${TELEGRAM_ADAPTER_TYPE}: download of Telegram file "${fileId}" ` +
@@ -381,8 +393,8 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
       );
     }
     return {
-      stream: Readable.fromWeb(res.body as unknown as WebReadableStream),
-      contentType: res.headers.get('content-type') ?? fallbackContentType ?? undefined,
+      stream: node.stream(res.body),
+      contentType: res.headers.get('content-type') ?? input.fallbackContentType ?? undefined,
     };
   }
 

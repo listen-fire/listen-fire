@@ -1,86 +1,34 @@
-// `@lf/telegram`: Telegram as a module. The host hands it the install's
-// credential (a bot token, and optionally a base URL) and a fetch; the module
-// builds a bot client per call from them, so a credential edited between
-// calls is read by the next one. `ctx.config.baseUrlOverride` (the dev loop's
-// fake) wins over the credential's own base URL.
-//
-// Which bot speaks for an install is the host's call, made in the credential
-// it hands over: the platform fills a team's empty credential with its shared
-// bot's token; listen-fire hands the user's own.
+// `@lf/telegram` on a Node host: the module of `telegram_module.ts` with the
+// Node-only piece it needs for file bytes (`node_stream.ts`).
 
-import { z } from 'zod';
+import type { ModuleContext } from 'module-kit/define';
 
-import { defineModule, type ModuleContext } from 'module-kit';
+import { TelegramAdapter as ComponentSafeAdapter, type TelegramSources } from './adapter';
+import { nodeFileBytes } from './node_stream';
+import { defineTelegramModule, telegramSourcesWith } from './telegram_module';
 
-import { TelegramAdapter, type TelegramSources } from './adapter';
-import { TELEGRAM_MANIFEST } from './manifest';
-import { TelegramClient } from './write';
+// The name below shadows the one `export *` brings from the file a component
+// also loads. A caller that builds it as it did before file bytes moved out of
+// the adapter gets the Node download it always got; only the component's own
+// entry (`component.ts`) builds the other.
 
-/** The stored credential: a bot token, blank on a credential that connects
- *  a host's shared bot, and an optional base URL. */
-const telegramCredential = z.object({
-  botToken: z.string().optional(),
-  baseUrl: z.string().url().optional(),
-});
-
-/** The adapter's sources over a module context. */
-export function telegramSourcesFrom(ctx: ModuleContext): TelegramSources {
-  return {
-    client: async () => {
-      let fields: unknown;
-      try {
-        fields = await ctx.credential.fields();
-      } catch (err) {
-        ctx.log.warn('[TelegramAdapter] the install has no readable credential', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-        return null;
-      }
-      const parsed = telegramCredential.safeParse(fields);
-      if (!parsed.success) return null;
-      const { botToken, baseUrl } = parsed.data;
-      if (botToken === undefined || botToken.trim().length === 0) return null;
-      return new TelegramClient(botToken, ctx.config.baseUrlOverride ?? baseUrl, ctx.fetch);
-    },
-    missingClient: (op) =>
-      `TelegramAdapter.${op}: no usable Telegram bot token for this install. ` +
-      `Connect a Telegram credential holding the bot's token.`,
-    ...(ctx.config.credentialRef !== undefined ? { credentialRef: ctx.config.credentialRef } : {}),
-    log: ctx.log,
-  };
+/** The adapter; a download is handed to the engine as a Node stream unless the caller passes its own handover. */
+export class TelegramAdapter extends ComponentSafeAdapter {
+  constructor(sources: TelegramSources) {
+    super({ ...sources, nodeHandover: sources.nodeHandover ?? nodeFileBytes.handover });
+  }
 }
 
-export const telegramModule = defineModule({
-  kind: 'adapter',
-  name: '@lf/telegram',
-  manifest: TELEGRAM_MANIFEST,
-  // The stored payload the connect form writes: `{ botToken?, baseUrl? }`.
-  credentials: [
-    {
-      name: 'telegram',
-      kind: 'static',
-      fields: [
-        { name: 'botToken', label: 'Bot token (from @BotFather)', optional: true },
-        { name: 'baseUrl', label: 'Base URL', secret: false, optional: true },
-      ],
-    },
-  ],
-  // A team's own bot is registered by the platform with a random
-  // `secret_token`, which Telegram echoes on every delivery; a delivery
-  // without it is refused.
-  inbound: {
-    providerKey: 'telegram',
-    scheme: 'telegram_secret_token',
-    signatureHeaders: ['x-telegram-bot-api-secret-token'],
-  },
-  // Adapter protocol 2.6: a message arrives on the root `Messages` edge,
-  // which names no record it hangs off (`key`).
-  protocolMinor: 6,
-  create: (ctx) => new TelegramAdapter(telegramSourcesFrom(ctx)),
-});
+/** The adapter's sources over a module context, with the Node file bytes. */
+export function telegramSourcesFrom(ctx: ModuleContext): TelegramSources {
+  return telegramSourcesWith(ctx, nodeFileBytes);
+}
+
+export const telegramModule = defineTelegramModule(nodeFileBytes);
 
 export default telegramModule;
 
+export { defineTelegramModule, type NodeFileBytes } from './telegram_module';
 export * from './adapter';
 export * from './handbook_section';
 export * from './inbound';

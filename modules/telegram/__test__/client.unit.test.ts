@@ -1,0 +1,284 @@
+// What the client sends again after a failure, and what it never does: a read
+// (getFile) is sent again, a write is not once it may have applied. Telegram's
+// URLs carry the bot token, so no error text may. Each test counts the
+// requests the stand-in for Telegram received.
+
+import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+
+import { TelegramClient } from '../write';
+
+afterEach(() => jest.useRealTimers());
+
+const TOKEN = '123456:SECRET-bot_token';
+const BASE = 'http://bot.test';
+
+type Answer = () => Response | Error;
+
+/** A fetch that answers each request in turn with the next answer (the last one again and again), and counts them. */
+function scripted(answers: Answer[]): { fetchImpl: typeof fetch; urls: string[] } {
+  const urls: string[] = [];
+  const fetchImpl: typeof fetch = async (input) => {
+    urls.push(String(input));
+    // Made fresh each time: a body is read once, and the kit lets the failed ones go.
+    const next = answers[Math.min(urls.length, answers.length) - 1]();
+    if (next instanceof Error) throw next;
+    return next;
+  };
+  return { fetchImpl, urls };
+}
+
+const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+const sentOk = (): Response => new Response(JSON.stringify({ ok: true, result: { message_id: 7, chat: { id: 42 } } }));
+const fileOk = (): Response => new Response(JSON.stringify({ ok: true, result: { file_id: 'F', file_unique_id: 'U', file_path: 'documents/F.bin' } }));
+const failed = (code: number, description: string, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}) => (): Response =>
+  new Response(JSON.stringify({ ok: false, error_code: code, description, ...extra }), { status: code, headers });
+const lostAnswer = (): Error => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) });
+const neverConnected = (): Error => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+
+function clientOver(fetchImpl: typeof fetch): TelegramClient {
+  return new TelegramClient(TOKEN, BASE, fetchImpl, { log: silent });
+}
+
+/** Runs the call to its end with the clock moved on, so the waits cost no time. */
+async function settled<T>(call: Promise<T>): Promise<T | unknown> {
+  const outcome = call.catch((error: unknown) => error);
+  await jest.advanceTimersByTimeAsync(120_000);
+  return outcome;
+}
+
+function asError(outcome: unknown): Error {
+  if (!(outcome instanceof Error)) throw new Error(`expected an error, got ${String(outcome)}`);
+  return outcome;
+}
+
+/** Every message down an error's causes: none may carry the token. */
+function textsOf(error: unknown): string[] {
+  const texts: string[] = [];
+  for (let e: unknown = error, depth = 0; e instanceof Error && depth < 6; e = e.cause, depth++) texts.push(`${e.name}: ${e.message}`, e.stack ?? '');
+  return texts;
+}
+
+function expectNoToken(error: unknown): void {
+  for (const text of textsOf(error)) expect(text).not.toContain(TOKEN);
+}
+
+const writes: Array<{ method: string; call: (client: TelegramClient) => Promise<unknown> }> = [
+  { method: 'sendMessage', call: (c) => c.sendMessage({ chat_id: '42', text: 'hi' }) },
+  { method: 'answerCallbackQuery', call: (c) => c.answerCallbackQuery({ callback_query_id: 'cb1' }) },
+  { method: 'editMessageReplyMarkup', call: (c) => c.editMessageReplyMarkup({ chat_id: '42', message_id: 7 }) },
+  { method: 'setWebhook', call: (c) => c.setWebhook({ url: 'https://hook.test/x', secretToken: 'abc' }) },
+  { method: 'deleteWebhook', call: (c) => c.deleteWebhook() },
+];
+
+/** What each write needs the stand in to answer with when it succeeds. */
+const succeeded = (method: string): Response =>
+  method === 'sendMessage' ? sentOk() : new Response(JSON.stringify({ ok: true, result: method === 'editMessageReplyMarkup' ? { message_id: 7 } : true }));
+
+const mayHaveApplied: Array<[string, Answer]> = [
+  ['a 500', failed(500, 'Internal Server Error')],
+  ['a 502', failed(502, 'Bad Gateway')],
+  ['a 408', failed(408, 'Request Timeout')],
+  ['a lost answer', lostAnswer],
+];
+
+const readFailures: Array<[string, Answer]> = [
+  ['a 500', failed(500, 'Internal Server Error')],
+  ['a 429 with a wait in the body', failed(429, 'Too Many Requests: retry after 1', { parameters: { retry_after: 1 } })],
+  ['a 429 with a Retry-After', failed(429, 'Too Many Requests', {}, { 'Retry-After': '1' })],
+  ['a lost answer', lostAnswer],
+];
+
+describe.each(writes)('$method, a write', ({ method, call }) => {
+  it.each(mayHaveApplied)('is sent once and reported as "may have applied" after %s', async (_name, answer) => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([answer, () => succeeded(method)]);
+    const outcome = asError(await settled(call(clientOver(fetchImpl))));
+    expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(urls).toHaveLength(1);
+    expect(outcome.message).toContain(`Telegram ${method}`);
+    expectNoToken(outcome);
+  });
+
+  it('is sent again after a 429 that says how long to wait, and the answer is the second one', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(429, 'Too Many Requests: retry after 2', { parameters: { retry_after: 2 } }), () => succeeded(method)]);
+    const pending = call(clientOver(fetchImpl));
+    await jest.advanceTimersByTimeAsync(1500);
+    expect(urls).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    await pending;
+    expect(urls).toHaveLength(2);
+  });
+
+  it('is sent again after a connection that was never made', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([neverConnected, () => succeeded(method)]);
+    const pending = settled(call(clientOver(fetchImpl)));
+    await pending;
+    expect(urls).toHaveLength(2);
+  });
+
+  it('is not sent again after a 400, and says it was not applied', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(400, 'Bad Request: chat not found'), () => succeeded(method)]);
+    const outcome = asError(await settled(call(clientOver(fetchImpl))));
+    expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+    expect(outcome.message).toBe(`Telegram ${method} failed (status 400, code 400): Bad Request: chat not found`);
+    expect(urls).toHaveLength(1);
+  });
+
+  it('is not sent again after a 401, and names the credential to reconnect', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(401, 'Unauthorized'), () => succeeded(method)]);
+    const outcome = asError(await settled(call(clientOver(fetchImpl))));
+    expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+    expect(outcome.message).toContain('@lf/telegram');
+    expect(urls).toHaveLength(1);
+    expectNoToken(outcome);
+  });
+
+  it('is not sent again after a 401 whose body is not JSON', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([() => new Response('<html>nope</html>', { status: 401 }), () => succeeded(method)]);
+    const outcome = asError(await settled(call(clientOver(fetchImpl))));
+    expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+    expect(outcome.message).toContain('@lf/telegram');
+    expect(urls).toHaveLength(1);
+  });
+});
+
+describe('a write answered with success and no usable result', () => {
+  it('may have been applied', async () => {
+    const { fetchImpl } = scripted([() => new Response(JSON.stringify({ ok: true }))]);
+    const outcome = asError(await clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' }).catch((error: unknown) => error));
+    expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
+  });
+});
+
+describe('a 429 on a write', () => {
+  it('waits for the Retry-After header when there is one', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(429, 'Too Many Requests', {}, { 'Retry-After': '3' }), sentOk]);
+    const pending = clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' });
+    await jest.advanceTimersByTimeAsync(2500);
+    expect(urls).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    await pending;
+    expect(urls).toHaveLength(2);
+  });
+
+  it('waits for parameters.retry_after in the body when there is no header', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(429, 'Too Many Requests: retry after 5', { parameters: { retry_after: 5 } }), sentOk]);
+    const pending = clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' });
+    await jest.advanceTimersByTimeAsync(4500);
+    expect(urls).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    await pending;
+    expect(urls).toHaveLength(2);
+  });
+
+  it('prefers the header over the body', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(429, 'Too Many Requests', { parameters: { retry_after: 60 } }, { 'Retry-After': '1' }), sentOk]);
+    const pending = clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' });
+    await jest.advanceTimersByTimeAsync(1500);
+    await pending;
+    expect(urls).toHaveLength(2);
+  });
+
+  it('is sent again after a short wait when neither names one', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(429, 'Too Many Requests'), sentOk]);
+    const pending = clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' });
+    await jest.advanceTimersByTimeAsync(10_000);
+    await pending;
+    expect(urls).toHaveLength(2);
+  });
+
+  it('fails at once, not applied, when Telegram asks for more waiting than the budget', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(429, 'Too Many Requests: retry after 90', { parameters: { retry_after: 90 } }), sentOk]);
+    const outcome = asError(await settled(clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' })));
+    expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+    expect(outcome.message).toMatch(/^Telegram sendMessage failed: HTTP 429/);
+    expect(outcome.message).toContain('asked to wait 90s');
+    expect(urls).toHaveLength(1);
+    expectNoToken(outcome);
+  });
+
+  it('is given up on after four tries, not applied', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(429, 'Too Many Requests', { parameters: { retry_after: 1 } })]);
+    const outcome = asError(await settled(clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' })));
+    expect(outcome).toBeInstanceOf(WriteNotAppliedError);
+    expect(outcome.message).toMatch(/^Telegram sendMessage failed: HTTP 429 after 4 attempts/);
+    expect(urls).toHaveLength(4);
+    expectNoToken(outcome);
+  });
+});
+
+describe('getFile, a read although it is a POST', () => {
+  it.each(readFailures)('is sent again after %s', async (_name, answer) => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([answer, fileOk]);
+    const outcome = await settled(clientOver(fetchImpl).getFile('F'));
+    expect(outcome).toMatchObject({ file_path: 'documents/F.bin' });
+    expect(urls).toHaveLength(2);
+  });
+
+  it('gives up after four tries with the vendor name first and a plain error', async () => {
+    jest.useFakeTimers();
+    const { fetchImpl, urls } = scripted([failed(500, 'Internal Server Error')]);
+    const outcome = asError(await settled(clientOver(fetchImpl).getFile('F')));
+    expect(outcome).not.toBeInstanceOf(WriteMayHaveAppliedError);
+    expect(outcome.message).toMatch(/^Telegram getFile failed: HTTP 500 after 4 attempts/);
+    expect(urls).toHaveLength(4);
+    expectNoToken(outcome);
+  });
+
+  it('names the credential on a 401, in a plain error, after one try', async () => {
+    const { fetchImpl, urls } = scripted([failed(401, 'Unauthorized'), fileOk]);
+    const outcome = asError(await clientOver(fetchImpl).getFile('F').catch((error: unknown) => error));
+    expect(outcome).not.toBeInstanceOf(WriteNotAppliedError);
+    expect(outcome.message).toContain('@lf/telegram');
+    expect(urls).toHaveLength(1);
+    expectNoToken(outcome);
+  });
+
+  it('keeps its old text for a refusal', async () => {
+    const { fetchImpl } = scripted([failed(400, 'Bad Request: wrong file_id')]);
+    const outcome = asError(await clientOver(fetchImpl).getFile('F').catch((error: unknown) => error));
+    expect(outcome.message).toBe('Telegram getFile failed (status 400, code 400): Bad Request: wrong file_id');
+  });
+});
+
+describe('the token', () => {
+  it('is kept out of an error the host\'s fetch throws that quotes the URL it was asked for', async () => {
+    jest.useFakeTimers();
+    const quoting = async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      throw new Error(`connect to ${String(input)} failed`);
+    };
+    const outcome = asError(await settled(clientOver(quoting).sendMessage({ chat_id: '42', text: 'hi' })));
+    expect(outcome).toBeInstanceOf(WriteMayHaveAppliedError);
+    expectNoToken(outcome);
+  });
+
+  it('is kept out of the retry log lines', async () => {
+    jest.useFakeTimers();
+    const lines: string[] = [];
+    const log = { ...silent, warn: (line: string) => void lines.push(line) };
+    const { fetchImpl } = scripted([failed(500, 'x'), fileOk]);
+    const pending = new TelegramClient(TOKEN, BASE, fetchImpl, { log }).getFile('F');
+    await jest.advanceTimersByTimeAsync(10_000);
+    await pending;
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line).not.toContain(TOKEN);
+  });
+
+  it('is still in the URL the request goes to', async () => {
+    const { fetchImpl, urls } = scripted([sentOk]);
+    await clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' });
+    expect(urls).toEqual([`${BASE}/bot${TOKEN}/sendMessage`]);
+  });
+});

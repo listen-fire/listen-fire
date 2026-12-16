@@ -11,11 +11,49 @@
     "test": "jest --config jest.config.cjs",
     "bench": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/hosted_bench.ts",
     "prepack": "node ../../scripts/build-packages.cjs .",
-    "postpack": "node ../../scripts/build-packages.cjs --restore ."
+    "postpack": "node ../../scripts/build-packages.cjs --restore .",
+    "build:component": "lf-build-component"
   },
   "main": "index.ts",
   "types": "index.ts",
   "type": "commonjs",
+  "lf": {
+    "name": "@lf/telegram",
+    "reaches": [
+      "api.telegram.org"
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "kit-bot-token",
+          ""
+        ]
+      },
+      "onlyReads": [
+        {
+          "method": "POST",
+          "path": "/getFile"
+        }
+      ],
+      "writes": "kit-writes",
+      "deliveries": {
+        "webhookSecret": "kit-telegram-secret",
+        "programs": {
+          "reply": {
+            "body": "kit-deliveries/reply.json",
+            "headers": {
+              "content-type": "application/json",
+              "x-telegram-bot-api-secret-token": "kit-telegram-secret"
+            }
+          }
+        }
+      }
+    }
+  },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
     "zod": "4.6.7"
@@ -28,10 +66,13 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/fake-channels": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "movement-lang": "workspace:@listen-fire/movement-lang@*",
