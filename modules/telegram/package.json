@@ -47,6 +47,13 @@
       "deliveries": {
         "webhookSecret": "kit-telegram-secret",
         "programs": {
+          "read_attachment": {
+            "body": "kit-deliveries/read_attachment.json",
+            "headers": {
+              "content-type": "application/json",
+              "x-telegram-bot-api-secret-token": "kit-telegram-secret"
+            }
+          },
           "reply": {
             "body": "kit-deliveries/reply.json",
             "headers": {
