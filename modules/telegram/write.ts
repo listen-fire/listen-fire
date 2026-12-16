@@ -128,15 +128,10 @@ function withoutToken(text: string, botToken: string): string {
   return text.split(botToken).join('<bot-token>').split(encodeURIComponent(botToken)).join('<bot-token>');
 }
 
-function quotesToken(error: unknown, botToken: string, depth = 0): boolean {
-  if (!(error instanceof Error) || depth > 4) return false;
-  return error.message.includes(botToken) || error.message.includes(encodeURIComponent(botToken)) || quotesToken(error.cause, botToken, depth + 1);
-}
-
 /** The same error without the bot token in its message or its causes' (the kit names a request by its path, and Telegram's path holds the token). */
-function tokenRemoved(error: unknown, botToken: string): unknown {
+function tokenRemoved(error: unknown, botToken: string, onTheWay: ReadonlySet<Error> = new Set()): unknown {
   if (!(error instanceof Error)) return error;
-  const cause = quotesToken(error.cause, botToken) ? tokenRemoved(error.cause, botToken) : error.cause;
+  const cause = causeWithoutToken(error.cause, botToken, new Set(onTheWay).add(error));
   const message = withoutToken(error.message, botToken);
   if (message === error.message && cause === error.cause) return error;
   const kept = cause === undefined ? undefined : { cause };
@@ -148,6 +143,22 @@ function tokenRemoved(error: unknown, botToken: string): unknown {
   replaced.name = error.name;
   const code: unknown = Reflect.get(error, 'code');
   return typeof code === 'string' ? Object.assign(replaced, { code }) : replaced;
+}
+
+/** A cause is any value: an error is rebuilt, a loop back to an error on the way ends the chain, and anything else becomes its masked text. */
+function causeWithoutToken(cause: unknown, botToken: string, onTheWay: ReadonlySet<Error>): unknown {
+  if (cause === undefined || cause === null) return cause;
+  if (cause instanceof Error) return onTheWay.has(cause) ? undefined : tokenRemoved(cause, botToken, onTheWay);
+  if (typeof cause === 'string') return withoutToken(cause, botToken);
+  return withoutToken(textOf(cause), botToken);
+}
+
+function textOf(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
 }
 
 /** In a component a response body is an async iterable of chunks with no reader, and in Node a web stream is one too. */

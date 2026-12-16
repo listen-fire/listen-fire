@@ -5,7 +5,7 @@
 
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { TelegramClient } from '../write';
+import { retryingTelegramFetch, TelegramClient } from '../write';
 
 afterEach(() => jest.useRealTimers());
 
@@ -353,4 +353,57 @@ describe('the token', () => {
     await clientOver(fetchImpl).sendMessage({ chat_id: '42', text: 'hi' });
     expect(urls).toEqual([`${BASE}/bot${TOKEN}/sendMessage`]);
   });
+});
+
+/** Every text down an error's causes at any depth, whatever a cause is (a loop ends the walk). */
+function everyText(value: unknown, seen = new Set<unknown>()): string[] {
+  if (typeof value !== 'object' || value === null) return [String(value)];
+  if (seen.has(value)) return [];
+  seen.add(value);
+  if (!(value instanceof Error)) return [JSON.stringify(value)];
+  return [`${value.name}: ${value.message}`, value.stack ?? '', ...everyText(value.cause, seen)];
+}
+
+describe('the token in an error\'s whole cause chain', () => {
+  const quoted = `${BASE}/file/bot${TOKEN}/documents/F.bin`;
+  const forms = [TOKEN, encodeURIComponent(TOKEN)];
+
+  async function thrownThrough(error: Error): Promise<Error> {
+    jest.useFakeTimers();
+    const fetching = retryingTelegramFetch(async () => { throw error; }, { botToken: TOKEN });
+    return asError(await settled(fetching(quoted)));
+  }
+
+  function expectNoTokenAnywhere(outcome: unknown): void {
+    for (const text of everyText(outcome)) for (const form of forms) expect(text).not.toContain(form);
+  }
+
+  for (const form of forms) {
+    const quoting = `socket of ${quoted.replace(TOKEN, form)} closed`;
+
+    it(`masks a token (${form === TOKEN ? 'plain' : 'URL encoded'}) at depth 7`, async () => {
+      let deepest: Error = new Error(quoting);
+      for (let level = 0; level < 7; level++) deepest = new Error(`level ${level}`, { cause: deepest });
+      expectNoTokenAnywhere(await thrownThrough(deepest));
+    });
+
+    it(`ends a looped chain with the token (${form === TOKEN ? 'plain' : 'URL encoded'}) masked`, async () => {
+      const first = new Error(quoting);
+      const second = new Error('second', { cause: first });
+      Object.assign(first, { cause: second });
+      expectNoTokenAnywhere(await thrownThrough(first));
+    });
+
+    it(`masks a string cause (${form === TOKEN ? 'plain' : 'URL encoded'})`, async () => {
+      const outcome = await thrownThrough(new Error('failed', { cause: quoting }));
+      expectNoTokenAnywhere(outcome);
+      expect(everyText(outcome).join('\n')).toContain('<bot-token>');
+    });
+
+    it(`masks an object cause with the token in a field (${form === TOKEN ? 'plain' : 'URL encoded'})`, async () => {
+      const outcome = await thrownThrough(new Error('failed', { cause: { url: quoting, status: 500 } }));
+      expectNoTokenAnywhere(outcome);
+      expect(everyText(outcome).join('\n')).toContain('<bot-token>');
+    });
+  }
 });
