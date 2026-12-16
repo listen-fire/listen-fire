@@ -248,6 +248,33 @@ struct Part {
     own_folder: Option<PathBuf>,
 }
 
+/// Makes `folder` (below `root`) one component at a time, never following a link: each component that is
+/// there must be a real folder, or nothing more is made and the error names what was found. With `make` false
+/// nothing is created and a missing component ends the check (a read of what is not there).
+fn plain_folders(root: &Path, folder: &Path, make: bool) -> Result<(), StoreError> {
+    let below = folder.strip_prefix(root).map_err(|_| StoreError::Failed(format!("{} is not below the store's folder", folder.display())))?;
+    let mut at = root.to_path_buf();
+    for component in below.components() {
+        at.push(component);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.is_dir() => {}
+            Ok(m) => {
+                let kind = if m.file_type().is_symlink() { "a link" } else { "not a folder" };
+                return Err(StoreError::Failed(format!("{} is {kind} where a folder belongs, so nothing is written or read through it", at.display())));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !make => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match std::fs::create_dir(&at) {
+                Ok(()) => {}
+                // Made by another put meanwhile: it must still be a real folder.
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_dir()) => {}
+                Err(e) => return Err(StoreError::Failed(format!("{}: {e}", at.display()))),
+            },
+            Err(e) => return Err(StoreError::Failed(format!("{}: {e}", at.display()))),
+        }
+    }
+    Ok(())
+}
+
 impl Part {
     /// `root` is the store's root and `destination` the path the file will be renamed to.
     fn create(root: &Path, destination: &Path, own_folder: bool) -> Result<Part, StoreError> {
@@ -257,9 +284,10 @@ impl Part {
     /// `make` creates the file at the path given; split out so a failing create can be tried.
     fn create_with(root: &Path, destination: &Path, own_folder: bool, make: impl FnOnce(&Path) -> std::io::Result<std::fs::File>) -> Result<Part, StoreError> {
         let folder = root.join(WRITING);
-        std::fs::create_dir_all(&folder).map_err(|e| StoreError::Failed(format!("{}: {e}", folder.display())))?;
+        std::fs::create_dir_all(root).map_err(|e| StoreError::Failed(format!("{}: {e}", root.display())))?;
+        plain_folders(root, &folder, true)?;
         let own = destination.parent().ok_or_else(|| StoreError::Failed(format!("{}: no folder", destination.display())))?;
-        std::fs::create_dir_all(own).map_err(|e| StoreError::Failed(format!("{}: {e}", own.display())))?;
+        plain_folders(root, own, true)?;
         // Armed before the file is made, so a create that fails takes the folder away again.
         let mut part = Part { path: folder.join(uuid::Uuid::new_v4().to_string()), file: None, own_folder: own_folder.then(|| own.to_path_buf()) };
         part.file = Some(make(&part.path).map_err(|e| StoreError::Failed(format!("{}: {e}", part.path.display())))?);
@@ -379,8 +407,12 @@ impl<'a> Writing<'a> {
         };
         drop(part.file.take());
         let path = store.root.join(&key);
+        // Checked again at the rename: a folder changed into a link since the write began is refused too.
+        if let Some(folder) = part.path.parent() {
+            plain_folders(&store.root, folder, true)?;
+        }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| StoreError::Failed(format!("{}: {e}", parent.display())))?;
+            plain_folders(&store.root, parent, true)?;
         }
         std::fs::rename(&part.path, &path).map_err(|e| StoreError::Failed(format!("{}: {e}", path.display())))?;
         let kind = match making.place {
@@ -785,6 +817,9 @@ impl Documents {
         }
         let key = key_of(object_uri).filter(|key| key.starts_with(&format!("{}/", team_prefix(tenant)))).ok_or_else(not_stored)?;
         let path = self.root.join(key);
+        if let Some(folder) = path.parent() {
+            plain_folders(&self.root, folder, false)?;
+        }
         // Only an answer of "not found" says the file is gone: a folder where the file should be, or a
         // fault in reaching it, leaves the row for the operator and fails the read by what it was. The path's
         // own kind is read before anything opens it, because opening a pipe waits for a writer for ever.
@@ -1689,6 +1724,79 @@ mod tests {
         documents.write("movement-files/other/0a0a/secret.pdf", b"secret").unwrap();
         let uri = format!("{HANDLE_PREFIX}movement-files/local/0a0a/../../other/0a0a/secret.pdf");
         assert_eq!(documents.open_stream("local", &uri).err().unwrap(), StoreError::Refused(format!("the file {uri} {NOT_STORED}")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A store whose folder `at` (below `files`) is a link to a folder of the test's own, empty, outside the store.
+    fn store_with_a_link_at(at: &str) -> (PathBuf, Documents, PathBuf) {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let link = dir.join("files").join(at);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        (dir, documents, outside)
+    }
+
+    #[test]
+    fn a_put_follows_no_link_at_a_folder_below_the_store_and_writes_and_records_nothing() {
+        for at in ["movement-files", "movement-files/local", WRITING] {
+            let (dir, documents, outside) = store_with_a_link_at(at);
+            let (stream, _) = Generated::of(10);
+            let refused = put_of(&documents, "local", None, stream).unwrap_err();
+            assert!(matches!(&refused, StoreError::Failed(m) if m.contains("a link where a folder belongs")), "{at}: {refused}");
+            assert!(files_under(&outside).is_empty() && std::fs::read_dir(&outside).unwrap().next().is_none(), "{at}: something was written at the link's target");
+            assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0, "{at}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_put_whose_own_folder_became_a_link_before_the_rename_writes_nothing_at_the_target() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let files = dir.join("files");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let (mut stream, _) = Generated::of(10);
+        stream.end = End::Then(Box::new({
+            let (files, outside) = (files.clone(), outside.clone());
+            move || {
+                let own = std::fs::read_dir(files.join("movement-files/local")).unwrap().next().unwrap().unwrap().path();
+                std::fs::remove_dir(&own).unwrap();
+                std::os::unix::fs::symlink(&outside, &own).unwrap();
+            }
+        }));
+        let refused = put_of(&documents, "local", None, stream).unwrap_err();
+        assert!(matches!(&refused, StoreError::Failed(m) if m.contains("a link where a folder belongs")), "{refused}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "something was written at the link's target");
+        assert_eq!(StoredFiles::open(&StoreSpec::Sqlite(dir.join("state.db"))).unwrap().tenant_bytes("local").unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_read_through_a_link_at_a_folder_or_at_the_file_is_refused() {
+        let dir = temp_dir();
+        let documents = with_table(&dir);
+        let (stream, _) = Generated::of(4);
+        let uri = uri_of(&put_of(&documents, "local", None, stream).unwrap());
+        assert!(documents.open_stream("local", &uri).is_ok());
+        let files = dir.join("files");
+        let tenant = files.join("movement-files/local");
+        let moved = dir.join("moved");
+        std::fs::rename(&tenant, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &tenant).unwrap();
+        let through_folder = documents.open_stream("local", &uri).err().unwrap();
+        assert!(matches!(&through_folder, StoreError::Failed(m) if m.contains("a link where a folder belongs")), "{through_folder}");
+        std::fs::remove_file(&tenant).unwrap();
+        std::fs::rename(&moved, &tenant).unwrap();
+        let file = files.join(key_of(&uri).unwrap());
+        let elsewhere = dir.join("elsewhere");
+        std::fs::rename(&file, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        let through_file = documents.open_stream("local", &uri).err().unwrap();
+        assert!(matches!(&through_file, StoreError::Failed(m) if m.contains("is not a file")), "{through_file}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
