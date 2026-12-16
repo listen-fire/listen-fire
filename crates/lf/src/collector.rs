@@ -38,7 +38,7 @@ pub const GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 pub const BESIDE_THE_SWEEP_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// How long a row stays condemned before a collection may delete it. A value held only in a running call's
-/// memory lives at most the call time limit (300 seconds), so a file that two scans an hour apart both find
+/// memory lives at most the call's time limit (`module_hosts::DEFAULT_CALL_TIMEOUT` unless `lf.yaml` sets another), so a file that two scans an hour apart both find
 /// unmentioned has no holder left from before the first scan. What remains is a mention made and removed
 /// between the two scans while a call still holds the value at the second.
 pub const CONDEMNED_FOR_MS: i64 = 60 * 60 * 1000;
