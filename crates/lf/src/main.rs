@@ -319,7 +319,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   LF_LOG=debug  also say the lines that explain why something ran nothing when nothing went wrong (an arrival a listen's WHERE refuses); unset, they stay unsaid
   cancel    cancel a run: settled failed now, or at its next statement if another listen-fire is stepping it
   --store   where run state is kept: a SQLite file or a Postgres database (set up by `listen-fire connect store=@builtin/postgres`), instead of lf.yaml's `core: { store: … }`
-  --team    the tenant (a uuid) of a Postgres store's rows
+  --team    the tenant (a uuid) of a Postgres store's rows; `connect`, `credential` and `modules show <name>` take no team and act as the default team
   --start-timeout  seconds a started external has to print `listening <port>` (default 30, or lf.yaml's `startTimeout`)
   --contract-store  serve the run host's backend as a store module, adapter protocol 2 over HTTP on --listen (unix:<path> or a port; default a fresh socket)
   --contract-store-slot  the same, over the store module the project's store slot names
