@@ -14,6 +14,7 @@ export * from './gmail_module';
 export * from './compose';
 export * from './credential';
 export * from './filter';
+export * from './html_text';
 export * from './manifest';
 export * from './label_names';
 export * from './mime';

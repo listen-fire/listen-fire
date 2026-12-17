@@ -2,7 +2,7 @@
   "name": "@listen-fire/gmail",
   "license": "Apache-2.0",
   "version": "0.15.0",
-  "description": "Gmail (one mailbox: its search, messages, sends and replies, drafts, and a poll for arriving mail) as a module. Run by listen-fire as the component it ships (dist/gmail.wasm) and served by serve-module; an attachment is not moved yet.",
+  "description": "Gmail (one mailbox: its search, messages, sends and replies, drafts, and a poll for arriving mail) as a module. Run by listen-fire as the component it ships (dist/gmail.wasm). An attachment is not moved yet.",
   "engines": {
     "node": ">=24.20.0 <25"
   },

@@ -99,6 +99,8 @@ jobs:
         run: corepack pnpm --filter @listen-fire/whatsapp build:component
       - name: Slack's WebAssembly component
         run: corepack pnpm --filter @listen-fire/slack build:component
+      - name: Gmail's WebAssembly component
+        run: corepack pnpm --filter @listen-fire/gmail build:component
       # The module test kit, run on its own fixture: the real command, no network.
       # The fixture's fake and the served module run from TypeScript sources (tsx),
       # so the workspace install above is all they need. The description's cache is
