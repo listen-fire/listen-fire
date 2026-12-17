@@ -159,6 +159,66 @@ describe('the upload address Slack gives', () => {
   });
 });
 
+describe('the POST of the bytes, answered by a scripted host', () => {
+  const FILE_SIZE = 1024;
+
+  interface Attempt {
+    redirect: RequestInit['redirect'];
+    length: string | null;
+    received: number;
+    sha256: string;
+  }
+
+  /** Reads each attempt's body (opened fresh, as the kit does), keeps what arrived, and answers as `answer` says for that attempt. */
+  function scriptedUpload(options: { answer: (attempt: number) => Response; readOnly?: number }): { fetchImpl: typeof fetch; attempts: Attempt[]; uploadPosts: () => number } {
+    const attempts: Attempt[] = [];
+    let posts = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/conversations.info')) return Response.json({ ok: true, channel: { is_member: true } });
+      if (url.endsWith('/files.getUploadURLExternal')) return Response.json({ ok: true, upload_url: 'https://files.slack.com/upload/v1/X', file_id: 'F9' });
+      if (!url.startsWith('https://files.slack.com/')) return Response.json({ ok: true });
+      posts += 1;
+      const body: unknown = Reflect.get(init ?? {}, 'body');
+      const chunks: Uint8Array[] = [];
+      if (typeof body === 'function') {
+        const bytes: AsyncIterable<Uint8Array> = body();
+        for await (const chunk of bytes) {
+          chunks.push(chunk);
+          if (options.readOnly !== undefined && chunks.reduce((sum, c) => sum + c.length, 0) >= options.readOnly) break;
+        }
+      }
+      attempts.push({ redirect: init?.redirect, length: new Headers(init?.headers).get('content-length'), received: chunks.reduce((sum, c) => sum + c.length, 0), sha256: sha256Of(chunks) });
+      return options.answer(posts);
+    };
+    return { fetchImpl, attempts, uploadPosts: () => posts };
+  }
+
+  it.each([301, 302, 307, 308])('a %i answer is not applied, and is not followed', async (status) => {
+    const { fetchImpl, attempts } = scriptedUpload({ answer: () => new Response(null, { status, headers: { location: 'https://elsewhere.example/steal' } }) });
+    const host = hostFiles({ reads: { total: FILE_SIZE } });
+    const outcome = await moduleOver({ base: 'https://slack.com/api/', files: host.files, logged: logging(), fetchImpl }).createRecord(post({ File: stored(FILE_SIZE) })).catch((error: unknown) => error);
+    expect(outcomeOf(outcome)).toBe('WriteNotAppliedError');
+    expect(outcome instanceof Error ? outcome.message : '').toContain(`answered ${status}`);
+    expect(attempts.map((attempt) => attempt.redirect)).toEqual(['manual']);
+  });
+
+  it.each([
+    ['after the whole body', undefined],
+    ['in the middle of the body', 300],
+  ])('a 500 %s is sent again with the same bytes and the full length', async (_when, readOnly) => {
+    const { fetchImpl, attempts } = scriptedUpload({ ...(readOnly !== undefined ? { readOnly } : {}), answer: (attempt) => (attempt === 1 ? new Response('down', { status: 500 }) : new Response('OK')) });
+    const host = hostFiles({ reads: { total: FILE_SIZE } });
+    await moduleOver({ base: 'https://slack.com/api/', files: host.files, logged: logging(), fetchImpl }).createRecord(post({ File: stored(FILE_SIZE) }));
+    expect(attempts).toHaveLength(2);
+    const second = attempts[1];
+    expect(second?.received).toBe(FILE_SIZE);
+    expect(second?.sha256).toBe(sha256Of(pattern(FILE_SIZE)));
+    expect(attempts.map((attempt) => attempt.length)).toEqual([String(FILE_SIZE), String(FILE_SIZE)]);
+    expect(host.opened).toHaveLength(2);
+  });
+});
+
 describe('what each step of an upload says of the write', () => {
   it('a refusal to give an upload address was not applied, whatever Slack says', async () => {
     const fetchImpl: typeof fetch = async (input) => {

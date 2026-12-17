@@ -30,6 +30,11 @@ describe('the module', () => {
     expect(packageJson.lf.reaches).toEqual(['slack.com', 'files.slack.com']);
   });
 
+  it('declares both upload POST patterns as requests that may be repeated', () => {
+    const patterns = packageJson.lf.kit.onlyReads.map((entry) => `${entry.method} ${entry.path}`);
+    expect(patterns).toEqual(expect.arrayContaining(['POST upload/v1/{address}', 'POST upload/{file}']));
+  });
+
   const sources = readdirSync(join(__dirname, '..')).filter((name) => name.endsWith('.ts') && !name.endsWith('.d.ts'));
 
   it.each(sources)('%s imports no Node stream, Blob or form and holds no Buffer', (name) => {
