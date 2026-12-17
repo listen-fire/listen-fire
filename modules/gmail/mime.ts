@@ -6,10 +6,9 @@
 // that knows about that shape lives here, so the adapter above reads a flat
 // record and the decoding is testable without a network or a graph.
 
-import { convert as htmlToText } from 'html-to-text';
-
 import type { GmailMessage, GmailPart } from './api_client';
 import { decodeBase64 } from './base64';
+import { htmlText } from './html_text';
 
 /** One file hanging off a message. The bytes are NOT here — Gmail serves them
  *  from their own endpoint, keyed by this id, so a movement that never opens a
@@ -186,7 +185,7 @@ function walk(part: GmailPart | null | undefined, into: Walked): void {
 
 function stripHtml(html: string): string {
   try {
-    return htmlToText(html);
+    return htmlText(html);
   } catch {
     return html;
   }
