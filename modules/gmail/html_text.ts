@@ -247,6 +247,8 @@ interface Frame {
   /** Whether white space came after the last word, which decides if the next piece joins it. */
   space: boolean;
   width: number;
+  /** Characters every line of this block will gain from the quotes and list items around it. */
+  indent: number;
   pre: boolean;
   parts: Part[];
   prefix: string;
@@ -256,7 +258,7 @@ interface Frame {
   numbering: string;
 }
 
-function newFrame(kind: Frame['kind'], options: { leading: number; width: number; pre: boolean }): Frame {
+function newFrame(kind: Frame['kind'], options: { leading: number; width: number; indent: number; pre: boolean }): Frame {
   return {
     kind,
     leading: options.leading,
@@ -266,6 +268,7 @@ function newFrame(kind: Frame['kind'], options: { leading: number; width: number
     line: '',
     space: false,
     width: options.width,
+    indent: options.indent,
     pre: options.pre,
     parts: [],
     prefix: '',
@@ -412,8 +415,15 @@ interface Open {
   words: number;
 }
 
-function layout(html: string, from: number): string {
-  const root = newFrame('block', { leading: 1, width: WIDTH, pre: false });
+/**
+ * The text of a body, and how many characters the layout has produced. Every
+ * line counts with the quote and list prefixes it will gain when its blocks
+ * close, so the scan stops when that count reaches `cap`, before any block
+ * holds a larger text than a small multiple of the cap.
+ */
+function layout(html: string, options: { from: number; cap: number }): { text: string; produced: number; stopped: boolean } {
+  const { from, cap } = options;
+  const root = newFrame('block', { leading: 1, width: WIDTH, indent: 0, pre: false });
   const frames: Frame[] = [root];
   const stack: Open[] = [];
   const counts = new Map<string, number>();
@@ -423,19 +433,27 @@ function layout(html: string, from: number): string {
   // Words added so far; a link whose text added none shows its address bare.
   let words = 0;
   let dropping = false;
+  let produced = 0;
 
   const top = (): Frame => frames[frames.length - 1] ?? root;
+
+  const newLine = (frame: Frame, count: number): void => {
+    startNewLine(frame, count);
+    produced += count * (frame.indent + 1);
+  };
 
   const addInline = (text: string, options: { transformed: boolean }): void => {
     const frame = top();
     if (frame.pre) {
       frame.raw += text;
+      produced += text.length + frame.indent * countLines(text);
       return;
     }
     if (text === '') return;
+    produced += text.length + Math.ceil(text.length / frame.width) * frame.indent;
     const hasWords = HAS_WORD.test(text);
     if (frame.stash > 0 && !hasWords) return;
-    if (frame.stash > 0) startNewLine(frame, frame.stash);
+    if (frame.stash > 0) newLine(frame, frame.stash);
     const joins = !frame.space && !WHITESPACE.test(text[0] ?? '');
     let first = true;
     for (const match of text.matchAll(WORD)) {
@@ -454,6 +472,7 @@ function layout(html: string, from: number): string {
     const frame = newFrame('block', {
       leading: options.leading,
       width: Math.max(MIN_WIDTH, parent.width - (options.reserved ?? 0)),
+      indent: parent.indent + (options.reserved ?? 0),
       pre: options.pre === true || parent.pre,
     });
     frames.push(frame);
@@ -539,7 +558,7 @@ function layout(html: string, from: number): string {
     if (frames.length >= MAX_FRAMES) return 'inline';
     if (name === 'ul' || name === 'ol') {
       if (listDepth >= MAX_LIST_DEPTH) return 'inline';
-      const list = newFrame('list', { leading: 2, width: top().width, pre: top().pre });
+      const list = newFrame('list', { leading: 2, width: top().width, indent: top().indent, pre: top().pre });
       const given = attributesOf(attributes, ['start', 'type']);
       list.nested = parent === 'li';
       list.ordered = name === 'ol';
@@ -555,7 +574,7 @@ function layout(html: string, from: number): string {
       const prefix = list.ordered ? ` ${itemNumber(list.next, list.numbering)}. ` : ' * ';
       list.next += 1;
       const shown = list.nested ? prefix.trimStart() : prefix;
-      const item = newFrame('item', { leading: 1, width: Math.max(MIN_WIDTH, list.width - shown.length), pre: list.pre });
+      const item = newFrame('item', { leading: 1, width: Math.max(MIN_WIDTH, list.width - shown.length), indent: list.indent + shown.length, pre: list.pre });
       item.prefix = shown;
       frames.push(item);
       return 'item';
@@ -600,8 +619,10 @@ function layout(html: string, from: number): string {
   const formatVoid = (name: string, attributes: string): void => {
     if (name === 'br') {
       const frame = top();
-      if (frame.pre) frame.raw += '\n';
-      else startNewLine(frame, 1);
+      if (frame.pre) {
+        frame.raw += '\n';
+        produced += frame.indent + 1;
+      } else newLine(frame, 1);
       return;
     }
     if (name === 'hr') {
@@ -641,15 +662,18 @@ function layout(html: string, from: number): string {
   scan(html, from, {
     text: (text) => {
       if (!dropping) addInline(decodeEntities(text), { transformed: true });
+      return produced >= cap;
     },
     open: ({ name, attributes }) => {
       if (name === 'body') dropping = false;
       if (!dropping) open(name, attributes);
+      return produced >= cap;
     },
     close: (name) => {
-      if (dropping) return;
+      if (dropping) return produced >= cap;
       close(name);
       if (name === 'body') dropping = true;
+      return produced >= cap;
     },
   });
   while (stack.length > 0) popEntry();
@@ -657,17 +681,30 @@ function layout(html: string, from: number): string {
     const frame = frames.pop();
     if (frame !== undefined) addText(top(), { text: textOf(frame), leading: frame.leading, trailing: frame.stash });
   }
-  return textOf(root);
+  return { text: textOf(root), produced, stopped: produced >= cap };
+}
+
+function countLines(text: string): number {
+  let lines = 0;
+  for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) lines += 1;
+  return lines;
+}
+
+/**
+ * The text of an HTML body, with `produced`, the count the layout kept as it
+ * went; a body that fills the output cap, or is longer than 16 MiB, is read as
+ * far as that and says so.
+ */
+export function htmlTextWithin(html: string, options: { cap: number }): { text: string; produced: number; cut: boolean } {
+  const tooLong = html.length > MAX_INPUT;
+  const input = tooLong ? html.slice(0, MAX_INPUT) : html;
+  const laid = layout(input, { from: bodyStart(input), cap: options.cap });
+  const filled = laid.stopped || laid.text.length > options.cap;
+  const text = laid.text.length > options.cap ? laid.text.slice(0, options.cap) : laid.text;
+  return { text: filled || tooLong ? text + CUT_NOTICE : text, produced: laid.produced, cut: filled || tooLong };
 }
 
 /** The text of an HTML body; one longer than 16 MiB is read as far as that and says so. */
 export function htmlText(html: string): string {
-  const cut = html.length > MAX_INPUT;
-  const input = cut ? html.slice(0, MAX_INPUT) : html;
-  let text = layout(input, bodyStart(input));
-  if (text.length > MAX_OUTPUT) {
-    text = text.slice(0, MAX_OUTPUT);
-    return text + CUT_NOTICE;
-  }
-  return cut ? text + CUT_NOTICE : text;
+  return htmlTextWithin(html, { cap: MAX_OUTPUT }).text;
 }

@@ -4,7 +4,7 @@
 // to, and which character references decode.
 
 import { decodeEntities } from '../html_entities';
-import { htmlText } from '../html_text';
+import { htmlText, htmlTextWithin } from '../html_text';
 
 const TWO_MB = 2_000_000;
 
@@ -75,6 +75,26 @@ describe('what is bounded', () => {
     const lines = text.split('\n');
     expect(lines.length).toBeLessThan(120);
     expect(lines.every((line) => line.replace(/^[> *]+/, '').length >= 4 || line.trim() === '')).toBe(true);
+  });
+});
+
+describe('the output is counted as it is produced', () => {
+  const CAP = 100_000;
+  const nest = (inner: string): string => `${'<blockquote><ul><li>'.repeat(16)}${inner}${'</li></ul></blockquote>'.repeat(16)}`;
+
+  it('breaks inside 16 quotes and 16 lists stop the scan at the cap, with the notice', () => {
+    const result = htmlTextWithin(nest('<br>'.repeat(200_000)), { cap: CAP });
+    expect(result.cut).toBe(true);
+    expect(result.text.endsWith('[The rest of this message is not shown: it is longer than 16 MiB.]')).toBe(true);
+    // The count stops within one step of the cap, not at the 16 million the whole input would have made.
+    expect(result.produced).toBeGreaterThanOrEqual(CAP);
+    expect(result.produced).toBeLessThan(CAP + 1000);
+  });
+
+  it('an input under the cap is not cut', () => {
+    const result = htmlTextWithin(nest('<br>'.repeat(100)), { cap: CAP });
+    expect(result.cut).toBe(false);
+    expect(result.produced).toBeLessThan(CAP);
   });
 });
 
