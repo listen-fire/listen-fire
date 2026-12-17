@@ -176,7 +176,7 @@ describe('what each step of an upload says of the write', () => {
 
   it.each([
     [400, 'answered 400'],
-    [500, 'HTTP 500'],
+    [500, 'after 4 attempts'],
   ])('a POST of the bytes that fails with %s was not applied: nothing is in a channel until the file is completed', async (status, said) => {
     slack.uploadStatus = status;
     const host = hostFiles({ reads: { total: 5 } });

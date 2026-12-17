@@ -80,6 +80,14 @@
         {
           "method": "POST",
           "path": "files.getUploadURLExternal"
+        },
+        {
+          "method": "POST",
+          "path": "upload/v1/{address}"
+        },
+        {
+          "method": "POST",
+          "path": "upload/{file}"
         }
       ],
       "writes": "kit-writes"

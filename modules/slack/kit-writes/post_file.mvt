@@ -1,0 +1,13 @@
+slack = connect `@lf/slack` using kit_test
+
+function post_file(run: <manual-[:Invocations]->>) {
+  general = only(slack-[c:Channels WHERE c.Name == "general"]->)
+  if (general == null) { fail("no channel general") }
+  root = only(general-[m:Messages WHERE m.Message == "A thread starts here"]->)
+  if (root == null) { fail("no thread root in general") }
+  attached = only(root-[:Files]->)
+  if (attached == null) { fail("no attachment") }
+  write general-[:Messages]-> { Message: "The file back", File: attached.File }
+}
+
+listen to manual-[:Invocations]-> fire post_file

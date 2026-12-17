@@ -64,6 +64,8 @@ function messages() {
     });
   }
   const root = stamp(1750003000, 100);
+  // The file the root shares, as Slack holds it: `files.info` finds it by id, and its link serves these 18 bytes.
+  rows.push({ entity_type: 'file', id: 'F001', data: { name: 'term-sheet.txt', mimetype: 'text/plain', content: 'Term sheet v1 text' } });
   rows.push({
     entity_type: 'message',
     id: root,
