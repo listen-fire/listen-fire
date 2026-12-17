@@ -1561,7 +1561,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                     host.charge(answer.get("cost"));
                     Ok(Some(host.wire.borrow().write(&Hv::of_js(&answer))))
                 }
-                Err(message) => Err(failure(message)),
+                Err(failed) => Err(failed),
             }
         }
         "llm.transforms.invoke" => invoke_plugin(host, args).await?,
@@ -1926,7 +1926,7 @@ fn set_path(value: &mut Hv, path: &[&str], to: Hv) {
 /// layer, else the ocr slot's reading of it; an image's text from the ocr
 /// slot (crate::ocr). `remaining` is the run's budget, in microdollars, for
 /// a read OCR charges. Err fails the run.
-async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -> Result<Js, String> {
+async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -> Result<Js, HostFailure> {
     let content_type = file.get("contentType").and_then(Js::as_str).unwrap_or_default();
     let name = file.get("name").and_then(Js::as_str);
     let extension = name.unwrap_or_default().rsplit('.').next().unwrap_or_default().to_lowercase();
@@ -1958,8 +1958,7 @@ async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -
             Ok((bytes, _)) => Ok(bytes),
             // A file with an owner whose bytes cannot be had is a broken file, not an empty one: reading on with
             // no text would hide it. (A file in the project's own store, above, still reads as unreadable.)
-            Err(failure) if failure.is_vendor_file_refused() => return Err(failure.message().to_string()),
-            Err(failure) => return Err(format!("the file \"{}\" could not be read: {}", name.unwrap_or("a stored file"), failure.message())),
+            Err(failed) => return Err(read_failure(name, failed)),
         },
         None => Err("a file with no owner has no bytes".into()),
     };
@@ -1969,14 +1968,26 @@ async fn file_text(host: &SegmentHost<'_>, file: &Obj, remaining: Option<f64>) -
     };
     let ocr = crate::ocr::module();
     if let Some(image) = image {
-        return crate::ocr::file_text(ocr.as_deref(), crate::ocr::Scanned::Image, &bytes, image, name, remaining).await;
+        return crate::ocr::file_text(ocr.as_deref(), crate::ocr::Scanned::Image, &bytes, image, name, remaining).await.map_err(failure);
     }
     // A PDF named as text is still a PDF: its bytes say so.
     if pdf || bytes.starts_with(b"%PDF-") {
-        return pdf_text(ocr.as_deref(), &bytes, name, remaining).await;
+        return pdf_text(ocr.as_deref(), &bytes, name, remaining).await.map_err(failure);
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     Ok(if text.trim().is_empty() { unreadable("no_text", None) } else { Js::Obj(obj! { "text" => Js::Str(text) }) })
+}
+
+/// How the read of a file with an owner fails when the owner would not give its bytes.
+fn read_failure(name: Option<&str>, failed: crate::remote::CallFailure) -> HostFailure {
+    use crate::remote::CallFailure;
+    match &failed {
+        // The run's own failure, which `onError` never forgives: wrapped as a plain failure it would be forgiven.
+        CallFailure::Ceiling(message) => HostFailure { message: message.clone(), name: failed.name().map(str::to_string), lease_lost: false, write: None, refused: None },
+        // A file the host could not take whole is a broken file, not an empty one: reading on with no text would hide it.
+        CallFailure::VendorFile(message) => failure(message.clone()),
+        CallFailure::Adapter { message, .. } => failure(format!("the file \"{}\" could not be read: {message}", name.unwrap_or("a stored file"))),
+    }
 }
 
 /// A PDF: its own text layer first, the ocr slot second (packages/file-text's rule).
@@ -2424,7 +2435,23 @@ mod tests {
             };
             file_text(&host, &file, None).await
         });
-        let said = failed.expect_err("the file's owner is not here, so the read must fail, not give no text");
+        let said = failed.expect_err("the file's owner is not here, so the read must fail, not give no text").message;
         assert!(said.starts_with("the file \"a.txt\" could not be read: ") && said.contains("no one instance of 'crm'"), "{said}");
+    }
+
+    /// The run's call ceiling is the run's own failure: `onError` never forgives it, so a read that hits it keeps its name.
+    #[test]
+    fn a_read_that_hits_the_call_ceiling_keeps_the_ceilings_name_and_message() {
+        let hit = read_failure(Some("a.txt"), crate::remote::CallFailure::Ceiling("the run made 2 calls".into()));
+        assert_eq!(hit.name.as_deref(), Some("AdapterCallCeilingExceeded"));
+        assert_eq!(hit.message, "the run made 2 calls");
+    }
+
+    /// Any other failure to get a file's bytes is a plain failure naming the file, which `onError` may forgive.
+    #[test]
+    fn a_read_the_module_failed_is_a_plain_failure_naming_the_file() {
+        let failed = read_failure(Some("a.txt"), crate::remote::CallFailure::Adapter { message: "gone".into(), name: Some("NotFound".into()), status: None, code: None, refusal: None, unanswered: false });
+        assert_eq!(failed.name, None);
+        assert_eq!(failed.message, "the file \"a.txt\" could not be read: gone");
     }
 }
