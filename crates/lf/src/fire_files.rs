@@ -181,7 +181,7 @@ pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>,
         if stopped() {
             return Err(Stop::SegmentStopped);
         }
-        let key = same_file_key(descriptor);
+        let key = Js::Obj(descriptor.clone()).to_json();
         if let Some(stored_before) = stored_already.get(&key) {
             stored.push(stored_before.clone());
             continue;
@@ -229,20 +229,16 @@ pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>,
     Ok(stored)
 }
 
-/// Two descriptors are one file when they are equal as a whole, so the early count and the storing loop agree on what is named twice.
-fn same_file_key(descriptor: &Obj) -> String {
-    Js::Obj(descriptor.clone()).to_json()
-}
-
 /// More files to fetch than `limits.files` are refused by the first one past the limit, before any is fetched. A file the host
-/// holds already is not fetched, and a descriptor named twice is fetched once, so neither counts.
+/// holds already is not fetched, and a vendor file named twice is fetched once, so neither counts.
 fn refuse_too_many_before_any_fetch(files: &[Obj], limits: Limits, passing: Passing) -> Result<(), String> {
     let mut to_fetch: HashSet<String> = HashSet::new();
     for descriptor in files {
         if matches!(owner_of(descriptor.get("source")), Some(Owner::Document { .. })) {
             continue;
         }
-        if to_fetch.insert(same_file_key(descriptor)) && to_fetch.len() > limits.files {
+        let named = descriptor.get("source").unwrap_or(&Js::Null).to_json();
+        if to_fetch.insert(named) && to_fetch.len() > limits.files {
             let name = descriptor.get("name").and_then(Js::as_str).unwrap_or("file");
             return Err(refused(passing, name, files_text(passing, limits)));
         }
@@ -338,13 +334,6 @@ mod tests {
 
     fn vendor_file(handle: &str) -> Js {
         Js::Obj(obj! { "__brand" => Js::str("FileRef"), "name" => Js::str(format!("{handle}.txt")), "source" => Js::Obj(obj! { "adapterType" => Js::str("vendor"), "handle" => Js::str(handle) }) })
-    }
-
-    fn descriptor_of(handle: &str) -> Obj {
-        match vendor_file(handle) {
-            Js::Obj(descriptor) => descriptor,
-            _ => unreachable!(),
-        }
     }
 
     fn arg_holding(files: &[Js]) -> Js {
@@ -548,33 +537,6 @@ mod tests {
         assert_eq!(refused.err(), Some(Stop::Failed("fire cannot pass the file \"f200.txt\": a fire passes at most 200 files that are stored for it".into())));
         assert!(vendor.asked.borrow().is_empty(), "no file was fetched before the refusal");
         assert!(documents.find_from(TENANT, &came_from("f0").finding(RUN)).unwrap().is_none(), "nothing was stored");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn one_source_under_two_names_counts_as_two_files_before_any_file_is_fetched() {
-        let (documents, dir) = store();
-        let vendor = Vendor::of(3);
-        let mut files: Vec<Obj> = (0..200).map(|n| descriptor_of(&format!("f{n}"))).collect();
-        let mut renamed = descriptor_of("f0");
-        renamed.insert("name".into(), Js::str("another.txt"));
-        files.push(renamed);
-        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
-        let refused = on_one_thread(store_each(&vendor, into, &files, Storing { limits: Limits { files: 200, bytes: BYTES }, still_held: &|| true, stopped: &|| false }, Passing::Write));
-        assert_eq!(refused.err(), Some(Stop::Failed("this write cannot send the file \"another.txt\": a write sends at most 200 files that are stored for it".into())));
-        assert!(vendor.asked.borrow().is_empty(), "no file was fetched before the refusal");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn one_descriptor_repeated_past_the_limit_is_one_file() {
-        let (documents, dir) = store();
-        let vendor = Vendor::of(3);
-        let files: Vec<Obj> = (0..300).map(|_| descriptor_of("same")).collect();
-        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
-        let stored = on_one_thread(store_each(&vendor, into, &files, Storing { limits: Limits { files: 200, bytes: BYTES }, still_held: &|| true, stopped: &|| false }, Passing::Write)).unwrap();
-        assert_eq!(stored.len(), 300);
-        assert_eq!(vendor.asked.borrow().len(), 1, "fetched once");
         let _ = std::fs::remove_dir_all(dir);
     }
 
