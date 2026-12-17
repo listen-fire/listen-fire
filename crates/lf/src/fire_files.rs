@@ -729,6 +729,38 @@ mod tests {
     }
 
     #[test]
+    fn one_vendor_file_under_two_source_spellings_goes_down_the_found_copy_road_and_is_counted_and_stored_once() {
+        let (documents, dir) = store();
+        // A vendor that, like the host's fetch, answers the copy it already stored for this run.
+        struct Reusing<'a>(Vendor, &'a Documents);
+        impl FetchesForFire for Reusing<'_> {
+            async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
+                let handle = handle_of(file);
+                if let Some(object_uri) = self.1.find_from(TENANT, &came_from(&handle).finding(RUN)).unwrap() {
+                    let copy = obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("a.txt"), "size" => Js::Num(5u64.into()), "source" => Js::Obj(obj! { "store" => Js::str("document"), "objectUri" => Js::Str(object_uri) }) };
+                    self.0.asked.borrow_mut().push(format!("reused {handle}"));
+                    return Ok(FireFetched::Copy(copy));
+                }
+                self.0.fetch_for_fire(file, room).await
+            }
+        }
+        // The same vendor file as `adapterType`, and as the wire's `ownerAdapterType`: two sources to the count, one handle to the store.
+        let other_spelling = Js::Obj(obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("a.txt"), "source" => Js::Obj(obj! { "ownerAdapterType" => Js::str("vendor"), "handle" => Js::str("a") }) });
+        let twice = arg_holding(&[vendor_file("a"), other_spelling]);
+        let vendor = Reusing(Vendor::of(5), &documents);
+        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
+        // The early count sees two sources, so the files limit is two; the five bytes can only be spent once, by the copy found for the second.
+        let one_copy_of_five_bytes = Storing { limits: Limits { files: 2, bytes: 5 }, still_held: &|| true, stopped: &|| false };
+        let args = on_one_thread(store_files(&vendor, into, &[twice], one_copy_of_five_bytes)).unwrap();
+        assert_eq!(*vendor.0.asked.borrow(), ["a", "reused a"], "the module is asked once and the second is found as the first copy");
+        let text = args[0].to_json();
+        assert_eq!(text.matches("objectUri").count(), 2);
+        let uris: HashSet<&str> = text.split("\"objectUri\":\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+        assert_eq!(uris.len(), 1, "both spellings are handed the one stored file: {text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_large_file_is_written_while_the_runtime_still_runs_its_other_tasks() {
         let (documents, dir) = store();
         let bytes = vec![b'Z'; 24 << 20];
