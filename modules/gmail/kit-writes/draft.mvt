@@ -1,0 +1,7 @@
+mail = connect `@lf/gmail` using kit_test
+
+function draft(run: <manual-[:Invocations]->>) {
+  write mail-[:Drafts]-> { To: ["rita@acme.example"], Subject: "Figures", Body: "Drafted by the kit." }
+}
+
+listen to manual-[:Invocations]-> fire draft

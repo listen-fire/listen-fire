@@ -1,0 +1,7 @@
+mail = connect `@lf/gmail` using kit_test
+
+function send_message(run: <manual-[:Invocations]->>) {
+  write mail-[:Messages]-> { To: ["rita@acme.example"], Subject: "Figures", Body: "Written by the kit." }
+}
+
+listen to manual-[:Invocations]-> fire send_message

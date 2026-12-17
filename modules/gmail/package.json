@@ -29,8 +29,11 @@
         "__test__/serve_fake.cjs"
       ],
       "credential": {
+        "declared": "gmail_drafts",
         "answers": [
           "dev-loop@listen-fire.local",
+          "",
+          "",
           "",
           "",
           "",
