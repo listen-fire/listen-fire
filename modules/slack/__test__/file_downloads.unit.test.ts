@@ -135,7 +135,7 @@ describe('a file read from Slack', () => {
     const logged = logging();
     const outcome = await downloadedAndStored(moduleOver({ base: 'https://slack.com/api/', files: host.files, logged, fetchImpl }), host, 'F1');
     expect(requests.map((request) => [request.url, request.redirect])).toEqual([
-      ['https://slack.com/api/files.info', undefined],
+      ['https://slack.com/api/files.info', 'manual'],
       [`https://files.slack.com/files-pri/T1-F1/deck.pdf?t=${LINK_SECRET}`, 'manual'],
     ]);
     expect(outcome.error instanceof Error ? outcome.error.message : '').toContain('answered 302, a redirect this module does not follow');
