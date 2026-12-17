@@ -320,6 +320,7 @@ const SYSTEM_LABELS = ['INBOX', 'UNREAD', 'STARRED', 'IMPORTANT', 'SENT', 'DRAFT
 
 export function gmailRoutes(store: EntityStore): Router {
   const r = Router();
+  let pageSize: number | undefined;
 
   const userLabelNames = (): Map<string, string> =>
     new Map(store.list(SVC, 'label').map((row) => [String(row.data.id), String(row.data.name)]));
@@ -372,15 +373,19 @@ export function gmailRoutes(store: EntityStore): Router {
       return res.status(400).json({ error: { code: 400, message: error.message, status: 'INVALID_ARGUMENT' } });
     }
     const now = Date.now();
-    const messages = store
+    const matching = store
       .list(SVC, 'message')
       .map((m) => m.data)
       .filter((data) => evaluateGmailQuery(parsed, queryTargetOf(data, userLabelNames()), now))
       .filter((data) => wanted.every((label) => stringsOf(data.labelIds).includes(label)))
-      .sort((a, b) => Number(b.internalDate ?? 0) - Number(a.internalDate ?? 0))
-      .slice(0, Number.isFinite(max) ? max : 100)
-      .map((data) => ({ id: String(data.id), threadId: String(data.threadId ?? data.id) }));
-    res.json({ messages, resultSizeEstimate: messages.length });
+      .sort((a, b) => Number(b.internalDate ?? 0) - Number(a.internalDate ?? 0));
+    // The token Gmail hands back is opaque; here it is how many were already given.
+    const given = /^page-(\d+)$/.exec(String(req.query.pageToken ?? ''))?.[1];
+    const from = given === undefined ? 0 : Number(given);
+    const size = Math.min(Number.isFinite(max) ? max : 100, pageSize ?? Number.MAX_SAFE_INTEGER);
+    const messages = matching.slice(from, from + size).map((data) => ({ id: String(data.id), threadId: String(data.threadId ?? data.id) }));
+    const more = from + size < matching.length;
+    res.json({ messages, resultSizeEstimate: matching.length, ...(more ? { nextPageToken: `page-${from + size}` } : {}) });
   });
 
   r.get('/gmail/v1/users/:userId/messages/:id', (req, res) => {
@@ -727,6 +732,15 @@ export function gmailRoutes(store: EntityStore): Router {
     store.create(SVC, 'message', data, id);
     writeMailbox(store, { ...mailbox, historyId });
     res.json({ id, historyId: String(historyId), internalDate: data.internalDate });
+  });
+
+  /** Give at most this many messages a page, whatever `maxResults` asks for, so
+   *  a list has a next page to follow (Gmail too may answer fewer than asked). */
+  r.post('/fake-gmail/page-size', (req, res) => {
+    const size = Number(req.body?.size);
+    if (!Number.isInteger(size) || size < 1) return res.status(400).json({ error: 'size must be a whole number of at least 1' });
+    pageSize = size;
+    res.json({ ok: true, size });
   });
 
   /** Expire every change marker at or below the mailbox's current one, so the

@@ -1,11 +1,8 @@
 mail = connect `@lf/gmail` using kit_test
 
-# A walk of Gmail's messages is one request of at most 100, so a program that reads two searches is what asks one path twice.
 function reply(run: <manual-[:Invocations]->>) {
   asked = only(mail-[m:Messages WHERE m.Subject == "Q3 question"]->)
   if (asked == null) { fail("no message 'Q3 question'") }
-  intro = only(mail-[m:Messages WHERE m.Subject == "Acme intro"]->)
-  if (intro == null) { fail("no message 'Acme intro'") }
   write asked-[:Replies]-> { Body: "Looking now." }
 }
 

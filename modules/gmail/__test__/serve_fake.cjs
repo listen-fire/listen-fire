@@ -29,8 +29,8 @@ process.chdir(own);
 
 // The mailbox the kit reads: four messages in the inbox, at fixed times (the
 // shared fake would stamp the clock on one it makes), and a conversation
-// among them so a reply has a message to answer. The fake lists every message
-// in one answer and puts the newest first, as the module reads it. The first
+// among them so a reply has a message to answer. The fake puts the newest first
+// and gives two messages a page, so a walk of the mailbox has a next page to follow. The first
 // carries a file, so the walk of a message's attachments has one to list.
 const MESSAGES = [
   { id: 'kit-1', threadId: 'kit-t1', subject: 'Q3 question', from: 'Rita Okoye <rita@acme.example>', bodyText: 'Can you send the figures?', date: '2026-10-01T12:03:00Z', attachments: [{ filename: 'figures.csv', contentType: 'text/csv', content: 'a,b\n1,2\n' }] },
@@ -48,6 +48,12 @@ async function seed(upstream) {
     });
     if (!response.ok) throw new Error(`seeding answered HTTP ${response.status}: ${await response.text()}`);
   }
+  const sized = await fetch(`${upstream}/fake-gmail/page-size`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ size: 2 }),
+  });
+  if (!sized.ok) throw new Error(`setting the page size answered HTTP ${sized.status}: ${await sized.text()}`);
 }
 
 // The kit shows what a fake prints; the seeding of every other fake service is left out. Errors still show.

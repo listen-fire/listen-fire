@@ -292,3 +292,78 @@ describe('a walk of a message\'s Attachments with a LIMIT', () => {
     expect(await attachments({ limit: 1 })).toEqual(['a.pdf']);
   });
 });
+
+// Gmail may answer a page of fewer than asked for and hand back a token for the
+// rest; the walk follows it, only while it still needs more than it has.
+describe('a walk of Messages follows Gmail\'s next page', () => {
+  const all = ['m1', 'm2', 'm3', 'm4', 'm5'].map((id) => wire(id, ['INBOX']));
+
+  /** A mailbox that gives `perPage` messages a page and a token for the next. */
+  function paging(perPage: number) {
+    const asked: { maxResults?: number; pageToken?: string }[] = [];
+    const client = {
+      credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
+      async listLabels() {
+        return LABELS;
+      },
+      async listMessages(input: { maxResults?: number; pageToken?: string }) {
+        asked.push(input);
+        const from = input.pageToken === undefined ? 0 : Number(input.pageToken.slice('after-'.length));
+        const size = Math.min(perPage, input.maxResults ?? perPage);
+        const messages = all.slice(from, from + size).map((m) => ({ id: m.id }));
+        return from + size < all.length ? { messages, nextPageToken: `after-${from + size}` } : { messages };
+      },
+      async getMessage(id: string) {
+        return all.find((m) => m.id === id)!;
+      },
+    } as unknown as GmailApiClient;
+    return { client, asked };
+  }
+
+  const walk = async (client: GmailApiClient, limit?: number) => {
+    const adapter = adapterOver(client);
+    const found = await adapter.getRelated({
+      position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing',
+      orderBy: { fieldId: 'Date', direction: 'desc' as const }, ...(limit !== undefined ? { limit } : {}),
+    });
+    return Promise.all(found.map((r) => adapter.getFieldValue({ position: r.position, fieldId: 'Message Id' })));
+  };
+
+  it('asks for the second page with the token of the first', async () => {
+    const { client, asked } = paging(2);
+    expect(await walk(client)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
+    expect(asked).toEqual([
+      { maxResults: 100 },
+      { maxResults: 98, pageToken: 'after-2' },
+      { maxResults: 96, pageToken: 'after-4' },
+    ]);
+  });
+
+  it('asks for no page past the LIMIT', async () => {
+    const { client, asked } = paging(2);
+    expect(await walk(client, 3)).toEqual(['m1', 'm2', 'm3']);
+    expect(asked).toEqual([{ maxResults: 3 }, { maxResults: 1, pageToken: 'after-2' }]);
+  });
+
+  it('asks once when the first page has no token', async () => {
+    const { client, asked } = paging(100);
+    expect(await walk(client)).toHaveLength(5);
+    expect(asked).toEqual([{ maxResults: 100 }]);
+  });
+
+  it('ends after a bounded number of pages when Gmail keeps handing back empty ones', async () => {
+    const asked: unknown[] = [];
+    const client = {
+      credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
+      async listLabels() {
+        return LABELS;
+      },
+      async listMessages(input: unknown) {
+        asked.push(input);
+        return { messages: [], nextPageToken: 'again' };
+      },
+    } as unknown as GmailApiClient;
+    expect(await walk(client)).toEqual([]);
+    expect(asked).toHaveLength(20);
+  });
+});

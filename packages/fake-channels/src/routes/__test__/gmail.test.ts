@@ -333,3 +333,38 @@ test('gmail attachments: a binary file seeded as base64 is served back byte for 
     await close();
   }
 });
+
+test('gmail list: a page of fewer than all gives a token, and the token gives the next page', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    for (const subject of ['one', 'two', 'three']) {
+      await fetch(`${baseUrl}/fake-gmail/messages`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ subject, bodyText: subject }),
+      });
+    }
+    const listed = async (query: string): Promise<{ messages?: { id: string }[]; nextPageToken?: string }> =>
+      (await (await fetch(`${baseUrl}/gmail/v1/users/me/messages?${query}`)).json()) as { messages?: { id: string }[]; nextPageToken?: string };
+
+    const whole = await listed('maxResults=100');
+    assert.equal(whole.messages?.length, 3);
+    assert.equal(whole.nextPageToken, undefined);
+
+    const first = await listed('maxResults=2');
+    assert.equal(first.messages?.length, 2);
+    assert.ok(first.nextPageToken);
+    const second = await listed(`maxResults=2&pageToken=${first.nextPageToken}`);
+    assert.equal(second.messages?.length, 1);
+    assert.equal(second.nextPageToken, undefined);
+    assert.deepEqual([...(first.messages ?? []), ...(second.messages ?? [])].map((m) => m.id), (whole.messages ?? []).map((m) => m.id));
+
+    const sized = await fetch(`${baseUrl}/fake-gmail/page-size`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ size: 1 }) });
+    assert.equal(sized.status, 200);
+    const small = await listed('maxResults=100');
+    assert.equal(small.messages?.length, 1);
+    assert.ok(small.nextPageToken);
+  } finally {
+    await close();
+  }
+});

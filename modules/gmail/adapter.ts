@@ -39,7 +39,7 @@ import { BaseAdapter } from 'module-kit/adapter/base';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
-import { GmailApiError, type GmailApiClient } from './api_client';
+import { GmailApiError, type GmailApiClient, type GmailMessageRef } from './api_client';
 import { GMAIL_ATTACHMENTS_UNSUPPORTED } from './attachments';
 import { LabelNames } from './label_names';
 import { decodeGmailMessage, type GmailMessageRecord } from './mime';
@@ -198,15 +198,34 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
       GMAIL_SEARCH_CEILING,
     );
 
-    const { messages } = await client.listMessages({
-      ...(query !== undefined ? { query } : {}),
-      maxResults: cap,
-    });
+    const messages = await this.pagesOfMessages(client, { query, cap });
     const records = await new LabelNames(client).named(
-      await Promise.all(bounded(messages, cap).map(async (ref) => decodeGmailMessage(await client.getMessage(ref.id)))),
+      await Promise.all(messages.map(async (ref) => decodeGmailMessage(await client.getMessage(ref.id)))),
     );
     const searched = gmailQueryOfWhere(input.where);
     return records.map((record) => messagePosition(searched === undefined ? record : { ...record, query: searched }));
+  }
+
+  /**
+   * The message ids a search finds, up to `cap`, following Gmail's
+   * `nextPageToken`: Gmail may answer a page of fewer than asked for and say
+   * so with a token. A page is asked for only while fewer than `cap` are in
+   * hand, and never more than `cap` less what is in hand.
+   */
+  private async pagesOfMessages(client: GmailApiClient, input: { query: string | undefined; cap: number }): Promise<GmailMessageRef[]> {
+    const found: GmailMessageRef[] = [];
+    let pageToken: string | undefined;
+    for (let pages = 0; pages < MAX_SEARCH_PAGES; pages += 1) {
+      const page = await client.listMessages({
+        ...(input.query !== undefined ? { query: input.query } : {}),
+        maxResults: input.cap - found.length,
+        ...(pageToken !== undefined ? { pageToken } : {}),
+      });
+      found.push(...page.messages);
+      pageToken = page.nextPageToken;
+      if (pageToken === undefined || found.length >= input.cap) break;
+    }
+    return bounded(found, input.cap);
   }
 
   // ── 4. Read-back by id ─────────────────────────────────────────────────
@@ -352,6 +371,9 @@ function labelledMessage(data: Record<string, unknown>): RelatedResult[] {
 }
 
 /** What a labeling holds besides its message's fields. */
+/** Pages one search may take: a page can be empty and still carry a token, and a walk must end. */
+const MAX_SEARCH_PAGES = 20;
+
 const LABELING_OWN_FIELDS = new Set(['labelingId', 'label', 'labelType', 'query', 'Id', 'Label', 'Label Type', 'Query']);
 
 function attachmentPosition(data: Record<string, unknown>): RelatedResult {
