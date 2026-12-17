@@ -28,6 +28,7 @@
 import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
 import type { WriteOutcome } from 'engine-contracts';
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
 import { z } from 'zod';
 
 import { decodeBase64 } from './base64';
@@ -514,7 +515,12 @@ export class GmailApiClient {
       if (error instanceof WriteMayHaveAppliedError) throw withoutToken(error, WriteMayHaveAppliedError);
       throw failed(error, 'may_have_applied');
     }
-    if (!response.ok) throw failed(new GmailHttpFailure(response.status, await answerText(response)), outcomeOfStatus(response.status));
+    if (!response.ok) {
+      const failure = failed(new GmailHttpFailure(response.status, await answerText(response)), outcomeOfStatus(response.status));
+      // The host holds the refresh token: it asks Google for a new access token and calls again, a write too, since Google answered before it did anything.
+      if (response.status === 401) throw new CredentialRefusedError(`${failure.message}. Google refused the access token: reconnect the @lf/gmail credential.`);
+      throw failure;
+    }
     let payload: unknown;
     try {
       payload = await response.json();

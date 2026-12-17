@@ -74,8 +74,8 @@ describe('what Google answers becomes', () => {
   it('a refused token: delegation for a read, the scope named for a send and a draft', async () => {
     const read = clientOver([refused(403)]);
     await expect(read.client.getProfile()).rejects.toMatchObject({ failure: 'delegation', status: 403 });
-    const send = clientOver([refused(401)]);
-    await expect(send.client.sendMessage({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_send_scope', status: 401 });
+    const send = clientOver([refused(403)]);
+    await expect(send.client.sendMessage({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_send_scope', status: 403 });
     const draft = clientOver([refused(403)]);
     await expect(draft.client.createDraft({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_compose_scope', status: 403 });
   });

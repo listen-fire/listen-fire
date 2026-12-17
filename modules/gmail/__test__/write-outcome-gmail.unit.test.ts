@@ -3,6 +3,8 @@
 // applied. Anything else (a 5xx, a redirect, an answer that cannot be read)
 // may have been applied, and a send that may have gone out is not repeated.
 
+import { CredentialRefusedError } from 'module-kit/adapter_protocol';
+
 import { GmailApiClient } from '../api_client';
 import { sendGmailMessage, draftGmailMessage } from '../write';
 import { silentLog } from './host';
@@ -41,7 +43,7 @@ const outbound = (client: GmailApiClient) => ({
 });
 
 describe('a refused write is not applied', () => {
-  it.each([400, 401, 403, 404])('a %i on a send', async (status) => {
+  it.each([400, 403, 404])('a %i on a send', async (status) => {
     const { client } = clientOver([refused(status)]);
     await expect(sendGmailMessage(outbound(client))).rejects.toMatchObject({ writeOutcome: 'not_applied' });
   });
@@ -85,6 +87,18 @@ describe('a write that may have been applied says so', () => {
   it('a redirect, which is not followed', async () => {
     const { client } = clientOver([() => new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/' } })]);
     await expect(sendGmailMessage(outbound(client))).rejects.toMatchObject({ writeOutcome: 'may_have_applied' });
+  });
+});
+
+describe('a 401 is the host\'s to answer', () => {
+  it('a read, a send and a draft each ask the host to refresh the credential, naming it and not the token', async () => {
+    const { client } = clientOver([refused(401, `Invalid Credentials ${TOKEN}`)]);
+    for (const call of [() => client.getProfile(), () => client.sendMessage({ raw: 'AAAA' }), () => client.createDraft({ raw: 'AAAA' })]) {
+      const failed = await call().catch((error: unknown) => error);
+      expect(failed).toBeInstanceOf(CredentialRefusedError);
+      expect(String(failed)).toContain('@lf/gmail');
+      expect(String(failed)).not.toContain(TOKEN);
+    }
   });
 });
 
