@@ -26,7 +26,7 @@
 // policy, enforced before the credential reaches the module.
 
 import type { WireCredentialDeclarationShape } from 'engine-contracts';
-import type { CredentialFields, ModuleContext } from 'module-kit';
+import type { CredentialFields, ModuleContext } from 'module-kit/define';
 import type { OAuth2Declaration } from 'movement-engine/public/secrets';
 
 import { GMAIL_CONNECT_METHODS, GMAIL_DRAFTS_SCOPES, GMAIL_SCOPES, GmailApiClient, GmailApiError, type GmailConnectMethod, type GmailScope } from './api_client';

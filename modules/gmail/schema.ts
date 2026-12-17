@@ -15,7 +15,7 @@
 import type { EdgeCapability } from 'engine-contracts/expression/expression';
 import type { SchemaEntryPoint, SchemaFieldDescriptor, SchemaTypeDescriptor } from 'movement-engine/public/catalog';
 
-import { META_RECORD_TYPE } from 'movement-engine/public/catalog';
+import { META_RECORD_TYPE } from 'engine-contracts/catalog';
 import { SYSTEM_LABEL_NAMES } from './label_names';
 import {
   GMAIL_ATTACHMENT_DISPLAY_NAME,

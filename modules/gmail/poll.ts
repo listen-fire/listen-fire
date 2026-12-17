@@ -21,7 +21,8 @@
 // `takenApplied`, and a label named as a person sees it (`"Deals"`) matches
 // the label id the message carries.
 
-import { holds, takenComparisons, type PollEdgeAnswer, type PollEdgeInput, type TakenComparison } from 'module-kit';
+import type { PollEdgeAnswer, PollEdgeInput } from 'module-kit/define';
+import { holds, takenComparisons, type TakenComparison } from 'module-kit/taken';
 import type { GmailClientSource } from './adapter';
 
 import {

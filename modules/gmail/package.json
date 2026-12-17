@@ -2,7 +2,7 @@
   "name": "@listen-fire/gmail",
   "license": "Apache-2.0",
   "version": "0.15.0",
-  "description": "Gmail (one mailbox: its search, messages, attachments as files, sends and replies, and a poll for arriving mail) as a module. Loaded in process by the platform, served by serve-module everywhere else.",
+  "description": "Gmail (one mailbox: its search, messages, sends and replies, drafts, and a poll for arriving mail) as a module. Run by listen-fire as the component it ships (dist/gmail.wasm) and served by serve-module; an attachment is not moved yet.",
   "engines": {
     "node": ">=24.20.0 <25"
   },
@@ -11,14 +11,43 @@
     "test": "jest --config jest.config.cjs",
     "bench": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/hosted_bench.ts",
     "prepack": "node ../../scripts/build-packages.cjs .",
-    "postpack": "node ../../scripts/build-packages.cjs --restore ."
+    "postpack": "node ../../scripts/build-packages.cjs --restore .",
+    "build:component": "lf-build-component"
   },
   "main": "index.ts",
   "types": "index.ts",
   "type": "commonjs",
+  "lf": {
+    "name": "@lf/gmail",
+    "component": "dist/gmail.wasm",
+    "reaches": [
+      "gmail.googleapis.com"
+    ],
+    "kit": {
+      "fake": [
+        "node",
+        "__test__/serve_fake.cjs"
+      ],
+      "credential": {
+        "answers": [
+          "dev-loop@listen-fire.local",
+          "",
+          "",
+          "",
+          ""
+        ]
+      },
+      "oauth": {
+        "authorizePath": "/oauth/authorize",
+        "tokenPath": "/oauth/token",
+        "clientId": "lf-gmail-app",
+        "clientSecret": "lf-gmail-secret"
+      },
+      "writes": "kit-writes"
+    }
+  },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
-    "html-to-text": "9.0.5",
     "zod": "4.6.7"
   },
   "peerDependencies": {
@@ -29,11 +58,15 @@
   "devDependencies": {
     "@listen-fire/engine": "workspace:^",
     "@listen-fire/engine-contracts": "workspace:^",
+    "@listen-fire/fake-channels": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
     "@types/html-to-text": "9.0.4",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
+    "componentize-qjs": "0.6.1",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",
+    "esbuild": "0.27.4",
+    "html-to-text": "9.0.5",
     "module-kit": "workspace:@listen-fire/module-kit@*",
     "movement-engine": "workspace:@listen-fire/engine@*",
     "movement-lang": "workspace:@listen-fire/movement-lang@*",

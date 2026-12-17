@@ -29,13 +29,13 @@ import type {
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
 import type { ModuleLog } from 'module-kit/define';
 
-import { singleParentLink } from 'movement-engine/public/adapter';
+import { singleParentLink } from 'engine-contracts/adapter';
 import {
   ADAPTER_META_TYPE_ID,
   META_RECORD_TYPE,
   makeStablePosition,
   positionData,
-} from 'movement-engine/public/catalog';
+} from 'engine-contracts/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { naturalName } from 'module-kit/adapter/name_resolution';

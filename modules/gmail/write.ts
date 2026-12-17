@@ -23,7 +23,6 @@ import type { FileRef, ParentLink, WriteResult } from 'movement-engine/public/ad
 import type { ModuleLog } from 'module-kit/define';
 import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
-import { hasFileSource } from 'movement-engine/public/files';
 import {
   GmailApiError,
   gmailMissingComposeScopeMessage,
@@ -342,7 +341,7 @@ async function resolveAttachments(
 /** A file the write can read: one a host exposed at a url, or one whose
  *  owner the host can redeem. */
 function isServed(value: FileValue): boolean {
-  return typeof value.url === 'string' || hasFileSource(value);
+  return typeof value.url === 'string' || value.source !== undefined;
 }
 
 async function fileBytes(
