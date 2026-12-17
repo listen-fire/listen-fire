@@ -26,7 +26,6 @@ describe('the channel type\'s description when Slack is failing', () => {
       log: silent,
       files: refusingStreams('no files'),
       kv: refusingKv('no kv'),
-      validateResults: false,
     });
     for (let described = 0; described < 3; described++) {
       const descriptor = await adapter.describe(SLACK_CHANNEL_TYPE_ID);
