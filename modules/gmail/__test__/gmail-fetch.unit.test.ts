@@ -100,7 +100,7 @@ describe('what Google answers becomes', () => {
     const { fetch } = scripted([profile()]);
     const refusal = new GmailApiError('missing_send_scope', undefined, 'users.messages.send', 'no send token');
     const client = new GmailApiClient({ mailbox: 'm@example.com', method: 'delegated' }, { accessToken: async () => Promise.reject(refusal), fetch, baseUrl: 'https://gmail.test' });
-    await expect(client.sendMessage({ raw: 'AAAA' })).rejects.toBe(refusal);
+    await expect(client.sendMessage({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_send_scope', message: refusal.message, writeOutcome: 'not_applied' });
   });
 
   it('an answer that is not what Gmail sends fails at the boundary', async () => {

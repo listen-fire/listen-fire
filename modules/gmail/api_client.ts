@@ -27,6 +27,7 @@
 
 import { retryingFetch, type RetryFetchOptions } from 'module-kit/retry_fetch';
 import { WriteMayHaveAppliedError, WriteNotAppliedError } from 'module-kit/write_outcome';
+import type { WriteOutcome } from 'engine-contracts';
 import { z } from 'zod';
 
 import { decodeBase64 } from './base64';
@@ -212,15 +213,24 @@ export type GmailFailure =
   | 'other';
 
 export class GmailApiError extends Error {
+  /** What the failure says of a write, named for the host (the kit's own errors carry it the same way). Absent on a read. */
+  readonly writeOutcome?: WriteOutcome;
   constructor(
     readonly failure: GmailFailure,
     readonly status: number | undefined,
     readonly operation: string,
-    detail: string,
+    readonly detail: string,
+    writeOutcome?: WriteOutcome,
   ) {
     super(`Gmail ${operation} failed (${failure}${status ? ` ${status}` : ''}): ${detail}`);
     this.name = 'GmailApiError';
+    if (writeOutcome !== undefined) this.writeOutcome = writeOutcome;
   }
+}
+
+/** What a failed status says of a write: a 4xx is Google refusing it (a 408 says only that the request timed out), anything else does not say. */
+export function outcomeOfStatus(status: number | undefined): WriteOutcome {
+  return status !== undefined && status >= 400 && status < 500 && status !== 408 ? 'not_applied' : 'may_have_applied';
 }
 
 /** Gmail answered a request with a status that is not a success. */
@@ -470,21 +480,53 @@ export class GmailApiClient {
    *  kit could not send again safely keeps its own error, which says whether
    *  it was applied. */
   private async call<T>(call: GmailCall<T>): Promise<T> {
+    const write = call.json !== undefined;
+    let token = '';
+    // The token is kept out of every error text: a vendor or a connection may repeat what was sent.
+    const mask = (text: string): string => (token === '' ? text : text.split(token).join('[token]'));
+    // The kit's own errors repeat what the connection said; one that names the token is made again without it, and without its cause.
+    const withoutToken = <E extends WriteNotAppliedError | WriteMayHaveAppliedError>(error: E, made: new (message: string, options?: { status?: number }) => E): E => {
+      const named = [error.message, String(error.cause ?? '')].some((text) => token !== '' && text.includes(token));
+      return named ? new made(mask(error.message), error.status === undefined ? undefined : { status: error.status }) : error;
+    };
+    const failed = (error: unknown, outcome: WriteOutcome | undefined): GmailApiError => {
+      const classified = classifyGmailError(error, call.operation);
+      const detail = mask(classified.detail);
+      return new GmailApiError(classified.failure, classified.status, classified.operation, detail, write ? outcome : undefined);
+    };
+    try {
+      token = await this.options.accessToken(call.scope);
+    } catch (error) {
+      // Nothing was sent.
+      throw failed(error, 'not_applied');
+    }
+    let response: Response;
+    try {
+      response = await this.send(`${this.root}${call.path}${encodeQuery(call.query ?? [])}`, {
+        method: write ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, ...(write ? { 'Content-Type': 'application/json' } : {}) },
+        ...(write ? { body: JSON.stringify(call.json) } : {}),
+        // The bearer header must never follow a redirect to another host; a 3xx is read below as a failed answer.
+        redirect: 'manual',
+      });
+    } catch (error) {
+      if (error instanceof WriteNotAppliedError) throw withoutToken(error, WriteNotAppliedError);
+      if (error instanceof WriteMayHaveAppliedError) throw withoutToken(error, WriteMayHaveAppliedError);
+      throw failed(error, 'may_have_applied');
+    }
+    if (!response.ok) throw failed(new GmailHttpFailure(response.status, await answerText(response)), outcomeOfStatus(response.status));
     let payload: unknown;
     try {
-      const token = await this.options.accessToken(call.scope);
-      const response = await this.send(`${this.root}${call.path}${encodeQuery(call.query ?? [])}`, {
-        method: call.json === undefined ? 'GET' : 'POST',
-        headers: { Authorization: `Bearer ${token}`, ...(call.json === undefined ? {} : { 'Content-Type': 'application/json' }) },
-        ...(call.json === undefined ? {} : { body: JSON.stringify(call.json) }),
-      });
-      if (!response.ok) throw new GmailHttpFailure(response.status, await answerText(response));
       payload = await response.json();
-    } catch (err) {
-      if (err instanceof WriteNotAppliedError || err instanceof WriteMayHaveAppliedError) throw err;
-      throw classifyGmailError(err, call.operation);
+    } catch (error) {
+      throw failed(error, 'may_have_applied');
     }
-    return call.schema.parse(payload);
+    try {
+      return call.schema.parse(payload);
+    } catch (error) {
+      if (!write) throw error;
+      throw failed(error, 'may_have_applied');
+    }
   }
 
   /** Whether this mailbox may send. Under a sign-in the granted scopes say so

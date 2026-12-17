@@ -20,7 +20,8 @@
 // it, so it may be written without recipients or words.
 
 import type { FileRef, ParentLink, WriteResult } from 'movement-engine/public/adapter';
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
+import { WriteNotAppliedError } from 'module-kit/write_outcome';
 
 import { hasFileSource } from 'movement-engine/public/files';
 import {
@@ -212,7 +213,7 @@ export async function draftGmailMessage(input: GmailOutboundInput): Promise<Writ
     });
   } catch (error) {
     if (error instanceof GmailApiError && error.failure === 'missing_compose_scope') {
-      throw new Error(gmailMissingComposeScopeMessage(mailbox, client.credentials.method));
+      throw new WriteNotAppliedError(gmailMissingComposeScopeMessage(mailbox, client.credentials.method), withStatus(error.status));
     }
     throw error;
   }
@@ -281,13 +282,16 @@ function referenceChain(replyTo: GmailReplyTarget): string[] {
  * nothing else. Both arrive here as `missing_send_scope`, and the remedy named
  * depends on which method connected the mailbox.
  */
+const withStatus = (status: number | undefined): { status?: number } => (status === undefined ? {} : { status });
+
 function sendFailure(
   error: unknown,
   mailbox: string,
   method: GmailConnectMethod,
 ): Error {
   if (error instanceof GmailApiError && error.failure === 'missing_send_scope') {
-    return new Error(gmailMissingSendScopeMessage(mailbox, method));
+    // Google refused the token: nothing was sent.
+    return new WriteNotAppliedError(gmailMissingSendScopeMessage(mailbox, method), withStatus(error.status));
   }
   return error instanceof Error ? error : new Error(String(error));
 }
