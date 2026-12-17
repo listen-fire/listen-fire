@@ -1,0 +1,272 @@
+[
+  {
+    "name": "adjacent table cells",
+    "html": "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>",
+    "text": "abcd"
+  },
+  {
+    "name": "a table with header cells",
+    "html": "<table><tr><th>Name</th><th>Qty</th></tr><tr><td>Pens</td><td>3</td></tr></table>",
+    "text": "NameQtyPens3"
+  },
+  {
+    "name": "a nested list",
+    "html": "<ul><li>one<ul><li>inner a</li><li>inner b</li></ul></li><li>two</li></ul>",
+    "text": " * one\n   * inner a\n   * inner b\n * two"
+  },
+  {
+    "name": "a two level ordered list",
+    "html": "<ol><li>first<ol><li>sub one</li><li>sub two</li></ol></li><li>second</li></ol>",
+    "text": " 1. first\n    1. sub one\n    2. sub two\n 2. second"
+  },
+  {
+    "name": "an image with no alt",
+    "html": "<p>see <img src=\"cid:logo.png\"> here</p>",
+    "text": "see [cid:logo.png] here"
+  },
+  {
+    "name": "an image with alt",
+    "html": "<img src=\"https://x.example/l.png\" alt=\"Logo\">",
+    "text": "Logo [https://x.example/l.png]"
+  },
+  {
+    "name": "a head with no end",
+    "html": "<html><head><title>T</title><body><p>hello</p></body></html>",
+    "text": "hello"
+  },
+  {
+    "name": "a link whose text is its address",
+    "html": "<a href=\"https://x.example/a\">https://x.example/a</a>",
+    "text": "https://x.example/a [https://x.example/a]"
+  },
+  {
+    "name": "a pre block",
+    "html": "<p>code:</p><pre>line 1\n  line 2\nline 3</pre><p>done</p>",
+    "text": "code:\n\nline 1\n  line 2\nline 3\n\ndone"
+  },
+  {
+    "name": "a run of breaks",
+    "html": "a<br><br><br><br>b",
+    "text": "a\n\n\n\nb"
+  },
+  {
+    "name": "a rule",
+    "html": "<p>above</p><hr><p>below</p>",
+    "text": "above\n\n--------------------------------------------------------------------------------\n\nbelow"
+  },
+  {
+    "name": "headings",
+    "html": "<h1>One</h1><h2>Two</h2><p>text</p><h4>Four</h4>",
+    "text": "ONE\n\n\nTWO\n\ntext\n\nFOUR"
+  },
+  {
+    "name": "a definition list",
+    "html": "<dl><dt>Term</dt><dd>Meaning</dd><dt>Other</dt><dd>Else</dd></dl>",
+    "text": "TermMeaningOtherElse"
+  },
+  {
+    "name": "a quoted reply",
+    "html": "<div>Thanks!</div><div class=\"gmail_quote\"><div>On Mon, Ann wrote:</div><blockquote class=\"gmail_quote\"><div>Original line</div></blockquote></div>",
+    "text": "Thanks!\nOn Mon, Ann wrote:\n> Original line"
+  },
+  {
+    "name": "a quoted reply three levels",
+    "html": "<div>Reply</div><blockquote><div>one</div><blockquote><div>two</div><blockquote><div>three</div></blockquote></blockquote></blockquote>",
+    "text": "Reply\n> one\n> > two\n> > > three"
+  },
+  {
+    "name": "a signature",
+    "html": "<div>Best</div><div>-- </div><div>Ann Lee<br>Acme Inc</div>",
+    "text": "Best\n--\nAnn Lee\nAcme Inc"
+  },
+  {
+    "name": "style and script in the body",
+    "html": "<p>a</p><style>.x{color:red}</style><script>alert(1)</script><p>b</p>",
+    "text": "a\n\nb"
+  },
+  {
+    "name": "an unclosed paragraph run",
+    "html": "<p>one<p>two<p>three",
+    "text": "one\n\ntwo\n\nthree"
+  },
+  {
+    "name": "a comment",
+    "html": "<p>a</p><!-- note --><p>b</p>",
+    "text": "a\n\nb"
+  },
+  {
+    "name": "a base tag",
+    "html": "<base href=\"https://x.example/\"><a href=\"/p\">page</a>",
+    "text": "page [/p]"
+  },
+  {
+    "name": "right to left text",
+    "html": "<p dir=\"rtl\">שלום עולם</p><p>مرحبا بالعالم</p>",
+    "text": "שלום עולם\n\nمرحبا بالعالم"
+  },
+  {
+    "name": "an emoji",
+    "html": "<p>Great job 🎉 team 👍</p>",
+    "text": "Great job 🎉 team 👍"
+  },
+  {
+    "name": "a zero width joiner sequence",
+    "html": "<p>family 👨‍👩‍👧 end</p>",
+    "text": "family 👨‍👩‍👧 end"
+  },
+  {
+    "name": "a table in a layout",
+    "html": "<table><tr><td><p>left</p></td><td><p>right</p></td></tr></table><p>after</p>",
+    "text": "left\n\nright\n\nafter"
+  },
+  {
+    "name": "a link with text and different address",
+    "html": "<p>Click <a href=\"https://x.example/go\">here</a> now</p>",
+    "text": "Click here [https://x.example/go] now"
+  },
+  {
+    "name": "accented entities",
+    "html": "<p>caf&eacute; &uuml;ber &laquo;x&raquo; &rarr; &hellip;</p>",
+    "text": "café über «x» → …"
+  },
+  {
+    "name": "a quote with two paragraphs",
+    "html": "<blockquote><p>one</p><p>two</p></blockquote><p>after</p>",
+    "text": "> one\n> \n> two\n\nafter"
+  },
+  {
+    "name": "text after a nested quote",
+    "html": "<blockquote>a<blockquote>b</blockquote>c</blockquote>",
+    "text": "> a\n> \n> > b\n> \n> c"
+  },
+  {
+    "name": "ten list items",
+    "html": "<ol><li>1<li>2<li>3<li>4<li>5<li>6<li>7<li>8<li>9<li>10</ol>",
+    "text": " 1.  1\n 2.  2\n 3.  3\n 4.  4\n 5.  5\n 6.  6\n 7.  7\n 8.  8\n 9.  9\n 10. 10"
+  },
+  {
+    "name": "a list that starts at three",
+    "html": "<ol start=\"3\" type=\"a\"><li>a</li><li>b</li></ol>",
+    "text": " c. a\n d. b"
+  },
+  {
+    "name": "three list levels",
+    "html": "<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li></ul>",
+    "text": " * a\n   * b\n     * c"
+  },
+  {
+    "name": "a list item with paragraphs",
+    "html": "<ul><li>a<p>para</p>tail</li></ul>",
+    "text": " * a\n   \n   para\n   \n   tail"
+  },
+  {
+    "name": "text before the body",
+    "html": "<p>pre</p><body><p>in</p></body><p>post</p>",
+    "text": "in"
+  },
+  {
+    "name": "a title with no body",
+    "html": "<title>T</title><p>x</p>",
+    "text": "T\n\nx"
+  },
+  {
+    "name": "items that are never closed",
+    "html": "<ul><li>one<li>two<li>three</ul>",
+    "text": " * one\n * two\n * three"
+  },
+  {
+    "name": "a mail address link",
+    "html": "<a href=\"mailto:ann@x.example\">Ann</a> <a href=\"MAILTO:b@x.example\">B</a>",
+    "text": "Ann [ann@x.example] B [MAILTO:b@x.example]"
+  },
+  {
+    "name": "a link in a heading",
+    "html": "<h2>See <a href=\"https://x.example/p\">the page</a></h2>",
+    "text": "SEE THE PAGE [https://x.example/p]"
+  },
+  {
+    "name": "a link around an image",
+    "html": "<a href=\"https://x.example/p\"><img src=\"b.png\" alt=\"Banner\"></a>",
+    "text": "Banner [b.png]https://x.example/p"
+  },
+  {
+    "name": "an empty link",
+    "html": "<a href=\"https://x.example/p\"></a>",
+    "text": "https://x.example/p"
+  },
+  {
+    "name": "a non breaking space",
+    "html": "a&nbsp;&nbsp;b",
+    "text": "a  b"
+  },
+  {
+    "name": "a break at the start and end",
+    "html": "<br>a<br>",
+    "text": "\na\n"
+  },
+  {
+    "name": "words joined across tags",
+    "html": "<b>foo</b>bar <i>baz</i>qux",
+    "text": "foobar bazqux"
+  },
+  {
+    "name": "a long word",
+    "html": "<p>xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx end</p>",
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nend"
+  },
+  {
+    "name": "a table inside a quote",
+    "html": "<blockquote><table><tr><td>a</td><td>b</td></tr></table></blockquote>",
+    "text": "> ab"
+  },
+  {
+    "name": "an outlook list paragraph",
+    "html": "<p class=MsoNormal>Hi<o:p></o:p></p><p class=MsoNormal><o:p>&nbsp;</o:p></p><p>Bye</p>",
+    "text": "Hi\n\n \n\nBye"
+  },
+  {
+    "name": "a zero width space",
+    "html": "a&#8203;b c​d",
+    "text": "a b c d"
+  },
+  {
+    "name": "a html5 only name",
+    "html": "<p>&check; &amp &hearts;</p>",
+    "text": "✓ & ♥"
+  },
+  {
+    "name": "numbers that are not characters",
+    "html": "<p>&#0; &#xD800; &#x110000; &#65;</p>",
+    "text": "� � � A"
+  },
+  {
+    "name": "an unknown name",
+    "html": "<p>&constructor; &toString; &bogus;</p>",
+    "text": "&constructor; &toString; &bogus;"
+  },
+  {
+    "name": "text in a list outside an item",
+    "html": "<ul>stray<li>one</li></ul>",
+    "text": "   stray\n * one"
+  },
+  {
+    "name": "a pre inside a list item",
+    "html": "<ul><li><pre>a\n b</pre></li></ul>",
+    "text": " * a\n    b"
+  },
+  {
+    "name": "an unclosed comment",
+    "html": "<p>a</p><!-- never closed <p>b</p>",
+    "text": "a"
+  },
+  {
+    "name": "a tag with no end",
+    "html": "<p>a</p><b",
+    "text": "a"
+  },
+  {
+    "name": "a less than sign in text",
+    "html": "<p>1 < 2 and 3 > 2</p>",
+    "text": "1 < 2 and 3 > 2"
+  }
+]
