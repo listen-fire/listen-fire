@@ -194,6 +194,73 @@ describe('a send and a draft are sent again only where it cannot send twice', ()
   });
 });
 
+// A 403 is Google refusing the token, except when its reason says the call went
+// over a rate or a quota: that is not a scope the grant lacks.
+describe('a 403 that is a rate limit', () => {
+  const overRate = (reason: string, where: 'errors' | 'details' = 'errors') =>
+    json(403, { error: { code: 403, message: 'Rate Limit Exceeded', [where]: [{ reason, domain: 'usageLimits' }] } });
+
+  it.each(['rateLimitExceeded', 'userRateLimitExceeded'])('is sent again for a read, after a wait (%s)', async (reason) => {
+    const { client, sent, waits } = clientOver([overRate(reason), profile()]);
+    await expect(client.getProfile()).resolves.toMatchObject({ historyId: '7' });
+    expect(sent).toHaveLength(2);
+    expect(waits).toHaveLength(1);
+  });
+
+  it('is read from the details of an answer too', async () => {
+    const { client, sent } = clientOver([overRate('RATE_LIMIT_EXCEEDED', 'details'), profile()]);
+    await client.getProfile();
+    expect(sent).toHaveLength(2);
+  });
+
+  it('ends a read after four tries when it never lifts, and not as a missing scope', async () => {
+    const { client, sent } = clientOver([overRate('rateLimitExceeded')]);
+    const failed = await client.getProfile().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(sent).toHaveLength(4);
+    expect(failed).toMatchObject({ failure: 'other', status: 429 });
+    expect(String(failed)).not.toMatch(/delegation|scope/);
+  });
+
+  it('is not sent again for a read when it is the day\'s quota, and says so', async () => {
+    const { client, sent } = clientOver([overRate('dailyLimitExceeded'), profile()]);
+    await expect(client.getProfile()).rejects.toMatchObject({
+      failure: 'rate_limited',
+      status: 403,
+      message: expect.stringMatching(/rate limit was reached \(dailyLimitExceeded\)/),
+    });
+    expect(sent).toHaveLength(1);
+  });
+
+  it('is a write that was not applied, with the rate limit as the reason and not a scope', async () => {
+    const { client, sent } = clientOver([overRate('userRateLimitExceeded'), sentOk()]);
+    const failed = await client.sendMessage({ raw: 'AAAA' }).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(failed).toBeInstanceOf(GmailApiError);
+    expect(failed).toMatchObject({ failure: 'rate_limited', status: 403, writeOutcome: 'not_applied' });
+    expect(String(failed)).toMatch(/rate limit was reached \(userRateLimitExceeded\)/);
+    expect(String(failed)).not.toMatch(/missing_send_scope|does not hold/);
+    expect(sent).toHaveLength(1);
+  });
+
+  it('is the same for a draft', async () => {
+    const { client } = clientOver([overRate('rateLimitExceeded')]);
+    await expect(client.createDraft({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'rate_limited', writeOutcome: 'not_applied' });
+  });
+
+  it('is told apart from a 403 with another reason, which keeps the scope text', async () => {
+    const { client } = clientOver([json(403, { error: { message: 'Insufficient Permission', errors: [{ reason: 'insufficientPermissions' }] } })]);
+    await expect(client.sendMessage({ raw: 'AAAA' })).rejects.toMatchObject({ failure: 'missing_send_scope' });
+    const read = clientOver([json(403, { error: { message: 'Insufficient Permission', errors: [{ reason: 'insufficientPermissions' }] } })]);
+    await expect(read.client.getProfile()).rejects.toMatchObject({ failure: 'delegation' });
+    expect(read.sent).toHaveLength(1);
+  });
+});
+
 describe('the size of a message', () => {
   /** A base64url text that decodes to exactly this many bytes. */
   const rawOf = (bytes: number) => 'A'.repeat(Math.ceil((bytes * 4) / 3));

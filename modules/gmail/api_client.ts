@@ -211,6 +211,9 @@ export type GmailFailure =
   | 'no_such_mailbox'
   /** `history.list` was given a marker Gmail has since dropped. */
   | 'history_expired'
+  /** Google refused the call for going over a rate or a day's quota (a 403 whose
+   *  reason says so), which is not a scope the grant lacks. */
+  | 'rate_limited'
   | 'other';
 
 export class GmailApiError extends Error {
@@ -239,6 +242,8 @@ export class GmailHttpFailure extends Error {
   /** What Google said, as far as it said it: its error message, or the
    *  answer's own text, or the status alone. */
   readonly detail: string;
+  /** The reason Google gave for refusing a call that went over a rate or a quota, if it did. */
+  readonly rateLimit: string | undefined;
   constructor(
     readonly status: number,
     answer: string,
@@ -247,7 +252,34 @@ export class GmailHttpFailure extends Error {
     super(detail);
     this.name = 'GmailHttpFailure';
     this.detail = detail;
+    this.rateLimit = rateLimitReason(answer);
   }
+}
+
+/** Reasons Google gives (in `error.errors[].reason`, or `error.details[].reason`) for a 403 that is a rate or a quota and not a refused token. */
+const RATE_LIMIT_REASONS = new Set(['ratelimitexceeded', 'userratelimitexceeded', 'dailylimitexceeded']);
+/** Of those, the ones that a wait of seconds can cure; a day's quota is not. */
+const RETRYABLE_RATE_LIMIT_REASONS = new Set(['ratelimitexceeded', 'userratelimitexceeded']);
+
+const normalizedReason = (reason: string): string => reason.replace(/_/g, '').toLowerCase();
+
+function rateLimitReason(answer: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(answer);
+  } catch {
+    return undefined;
+  }
+  const error = prop(parsed, 'error');
+  for (const key of ['errors', 'details']) {
+    const entries = prop(error, key);
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const reason = text(prop(entry, 'reason'));
+      if (RATE_LIMIT_REASONS.has(normalizedReason(reason))) return reason;
+    }
+  }
+  return undefined;
 }
 
 /** Google's error message from a JSON answer (`{ error: { message } }`, or an
@@ -312,6 +344,10 @@ export function classifyGmailError(err: unknown, operation: string): GmailApiErr
   const status = statusOf(err);
   const detail = messageOf(err) || String(err);
   const lower = detail.toLowerCase();
+
+  if (err instanceof GmailHttpFailure && status === 403 && err.rateLimit !== undefined) {
+    return new GmailApiError('rate_limited', status, operation, `Google's rate limit was reached (${err.rateLimit}): ${detail}`);
+  }
 
   const tokenRefused =
     lower.includes('unauthorized_client') ||
@@ -463,10 +499,34 @@ async function answerText(response: Response): Promise<string> {
   }
 }
 
+/**
+ * A fetch whose 403 for a rate that a wait cures reads as a 429, which is the
+ * answer the kit's retry sends a read again after (and waits as Google's
+ * `Retry-After` says, if it does). Only a read is given this: a write that went
+ * over a rate stays a 403 and is reported as not applied.
+ */
+function readsRateLimitAs429(inner: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    const response = await inner(input, init);
+    if (response.status !== 403) return response;
+    const reason = rateLimitReason(await answerText(response.clone()));
+    if (reason === undefined || !RETRYABLE_RATE_LIMIT_REASONS.has(normalizedReason(reason))) return response;
+    return new Proxy(response, {
+      get(target, property) {
+        if (property === 'status') return 429;
+        if (property === 'ok') return false;
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  };
+}
+
 /** Gmail for ONE mailbox. */
 export class GmailApiClient {
   private readonly root: string;
   private readonly send: typeof fetch;
+  private readonly sendRead: typeof fetch;
 
   constructor(
     readonly credentials: GmailMailboxIdentity,
@@ -474,6 +534,7 @@ export class GmailApiClient {
   ) {
     this.root = (options.baseUrl ?? GMAIL_ROOT).replace(/\/+$/, '');
     this.send = retryingFetch(options.fetch, options.retry);
+    this.sendRead = retryingFetch(readsRateLimitAs429(options.fetch), options.retry);
   }
 
   /** One request to Gmail with the bearer token of the scope the call needs,
@@ -503,7 +564,7 @@ export class GmailApiClient {
     }
     let response: Response;
     try {
-      response = await this.send(`${this.root}${call.path}${encodeQuery(call.query ?? [])}`, {
+      response = await (write ? this.send : this.sendRead)(`${this.root}${call.path}${encodeQuery(call.query ?? [])}`, {
         method: write ? 'POST' : 'GET',
         headers: { Authorization: `Bearer ${token}`, ...(write ? { 'Content-Type': 'application/json' } : {}) },
         ...(write ? { body: JSON.stringify(call.json) } : {}),
