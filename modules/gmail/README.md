@@ -35,12 +35,17 @@ The Gmail component does not move attachments yet.
 
 ## Mail written in HTML
 
-A message that has only an HTML body gets its text from a small converter in this module. It sets paragraphs apart by
-a blank line, writes headings in capitals, follows a link with its address in square brackets, numbers lists, and wraps
-lines at 80 columns, as the `html-to-text` package did. A table is read as running text, and a list inside a list is
-not indented.
+A message that has only an HTML body gets its text from a converter in this module. It sets paragraphs apart by a blank
+line, writes headings in capitals, follows a link with its address in square brackets, numbers lists and indents a list
+inside a list, puts `> ` before each line of a quotation, and wraps lines at 80 columns. A table is read as running
+text. It reads the HTML in one pass, so a message with tags that never end costs time in step with its size, and it reads
+at most 16 MiB of it, ending the text with a line that says the rest is not shown.
+
+It matches what the `html-to-text` package made for the mail it was recorded against (`__test__/fixtures`), except that
+only the character names of HTML 4 decode (a name from HTML 5, or one with no `;`, stays as written), and a quotation or
+a list more than 16 deep reads as part of the one around it.
 
 ## Limits
 
-- A walk of `Messages` reads at most 100 messages.
+- A walk of `Messages` reads at most 100 messages, or fewer when you give a `LIMIT`; it asks for the next page when Gmail answers fewer than that.
 - A message to send is at most 25 MiB.
