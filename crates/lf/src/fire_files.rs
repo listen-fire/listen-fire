@@ -166,12 +166,12 @@ pub(crate) async fn store_files(fetcher: &impl FetchesForFire, into: StoreIn<'_>
 }
 
 /// Each of `files`, in order, replaced by the descriptor of a file the host holds: a file it held is as it was, one
-/// that lives at a vendor is fetched through its module and stored in `into`'s run. One file named twice is stored once.
+/// that lives at a vendor is fetched through its module and stored in `into`'s run. One source named twice is stored once.
 pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>, files: &[Obj], storing: Storing<'_>, passing: Passing) -> Result<Vec<Obj>, Stop> {
     let Storing { limits, still_held, stopped } = storing;
     refuse_too_many_before_any_fetch(files, limits, passing)?;
     let mut tally = Tally::new();
-    // One file named twice in the arguments is stored once.
+    // One source named twice in the arguments, under whatever names, is fetched and stored once.
     let mut stored_already: HashMap<String, Obj> = HashMap::new();
     let mut stored = Vec::with_capacity(files.len());
     for descriptor in files {
@@ -181,9 +181,9 @@ pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>,
         if stopped() {
             return Err(Stop::SegmentStopped);
         }
-        let key = Js::Obj(descriptor.clone()).to_json();
-        if let Some(stored_before) = stored_already.get(&key) {
-            stored.push(stored_before.clone());
+        let key = source_key(descriptor);
+        if let Some(stored_before) = key.as_ref().and_then(|key| stored_already.get(key)) {
+            stored.push(under_own_name(stored_before, descriptor));
             continue;
         }
         let name = descriptor.get("name").and_then(Js::as_str).unwrap_or("file");
@@ -223,22 +223,41 @@ pub(crate) async fn store_each(fetcher: &impl FetchesForFire, into: StoreIn<'_>,
                 return Err(refused(passing, name, bytes_text(passing, limits, &would)).into());
             }
         };
-        stored_already.insert(key, made.clone());
+        if let Some(key) = key {
+            stored_already.insert(key, made.clone());
+        }
         stored.push(made);
     }
     Ok(stored)
 }
 
+/// What makes two files one to fetch and to count: their source, whatever their names. None for a file the host holds, which is
+/// neither fetched nor counted. The early count and the storing loop both use it, so they cannot disagree.
+fn source_key(descriptor: &Obj) -> Option<String> {
+    match owner_of(descriptor.get("source")) {
+        Some(Owner::Document { .. }) => None,
+        _ => Some(descriptor.get("source").unwrap_or(&Js::Null).to_json()),
+    }
+}
+
+/// The stored copy of an earlier file of the same source, handed to this one under this one's own name and content type.
+fn under_own_name(stored: &Obj, descriptor: &Obj) -> Obj {
+    let mut copy = stored.clone();
+    for field in ["name", "contentType"] {
+        if let Some(own) = descriptor.get(field) {
+            copy.insert(field.into(), own.clone());
+        }
+    }
+    copy
+}
+
 /// More files to fetch than `limits.files` are refused by the first one past the limit, before any is fetched. A file the host
-/// holds already is not fetched, and a vendor file named twice is fetched once, so neither counts.
+/// holds already is not fetched, and a source named twice is fetched once, so neither counts.
 fn refuse_too_many_before_any_fetch(files: &[Obj], limits: Limits, passing: Passing) -> Result<(), String> {
     let mut to_fetch: HashSet<String> = HashSet::new();
     for descriptor in files {
-        if matches!(owner_of(descriptor.get("source")), Some(Owner::Document { .. })) {
-            continue;
-        }
-        let named = descriptor.get("source").unwrap_or(&Js::Null).to_json();
-        if to_fetch.insert(named) && to_fetch.len() > limits.files {
+        let Some(source) = source_key(descriptor) else { continue };
+        if to_fetch.insert(source) && to_fetch.len() > limits.files {
             let name = descriptor.get("name").and_then(Js::as_str).unwrap_or("file");
             return Err(refused(passing, name, files_text(passing, limits)));
         }
@@ -334,6 +353,13 @@ mod tests {
 
     fn vendor_file(handle: &str) -> Js {
         Js::Obj(obj! { "__brand" => Js::str("FileRef"), "name" => Js::str(format!("{handle}.txt")), "source" => Js::Obj(obj! { "adapterType" => Js::str("vendor"), "handle" => Js::str(handle) }) })
+    }
+
+    fn descriptor_of(handle: &str) -> Obj {
+        match vendor_file(handle) {
+            Js::Obj(descriptor) => descriptor,
+            _ => unreachable!(),
+        }
     }
 
     fn arg_holding(files: &[Js]) -> Js {
@@ -541,6 +567,55 @@ mod tests {
     }
 
     #[test]
+    fn a_limits_worth_of_sources_plus_a_repeat_under_another_name_passes_with_one_fetch_per_source() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let mut files: Vec<Obj> = (0..200).map(|n| descriptor_of(&format!("f{n}"))).collect();
+        let mut renamed = descriptor_of("f0");
+        renamed.insert("name".into(), Js::str("another.txt"));
+        renamed.insert("contentType".into(), Js::str("text/csv"));
+        files.push(renamed);
+        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
+        let stored = on_one_thread(store_each(&vendor, into, &files, Storing { limits: Limits { files: 200, bytes: 600 }, still_held: &|| true, stopped: &|| false }, Passing::Write)).unwrap();
+        assert_eq!(stored.len(), 201);
+        assert_eq!(vendor.asked.borrow().len(), 200, "one fetch per source");
+        assert_eq!(stored[200].get("source"), stored[0].get("source"), "answered from the first copy");
+        assert_eq!(stored[200].get("name"), Some(&Js::str("another.txt")));
+        assert_eq!(stored[200].get("contentType"), Some(&Js::str("text/csv")));
+        assert_eq!(stored[0].get("name"), Some(&Js::str("f0.txt")), "the first keeps its own name");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn one_source_past_the_limit_of_distinct_sources_is_refused_before_any_fetch() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(3);
+        let mut files: Vec<Obj> = (0..201).map(|n| descriptor_of(&format!("f{n}"))).collect();
+        let mut renamed = descriptor_of("f0");
+        renamed.insert("name".into(), Js::str("another.txt"));
+        files.push(renamed);
+        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
+        let refused = on_one_thread(store_each(&vendor, into, &files, Storing { limits: Limits { files: 200, bytes: BYTES }, still_held: &|| true, stopped: &|| false }, Passing::Write));
+        assert_eq!(refused.err(), Some(Stop::Failed("this write cannot send the file \"f200.txt\": a write sends at most 200 files that are stored for it".into())));
+        assert!(vendor.asked.borrow().is_empty(), "no file was fetched before the refusal");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_source_shared_by_two_names_counts_its_bytes_once() {
+        let (documents, dir) = store();
+        let vendor = Vendor::of(5);
+        let first = descriptor_of("a");
+        let mut second = descriptor_of("a");
+        second.insert("name".into(), Js::str("b.txt"));
+        let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
+        let stored = on_one_thread(store_each(&vendor, into, &[first, second], Storing { limits: Limits { files: 2, bytes: 5 }, still_held: &|| true, stopped: &|| false }, Passing::Write)).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(vendor.asked.borrow().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_byte_total_passed_by_the_second_file_refuses_it_by_name_and_leaves_the_first_stored() {
         let (documents, dir) = store();
         let vendor = Vendor::of(6);
@@ -645,7 +720,7 @@ mod tests {
         let into = StoreIn { documents: &documents, run: RUN, tenant: TENANT };
         let one_file_only = Storing { limits: Limits { files: 1, bytes: 5 }, still_held: &|| true, stopped: &|| false };
         let args = on_one_thread(store_files(&vendor, into, &[twice], one_file_only)).unwrap();
-        assert_eq!(*vendor.0.asked.borrow(), ["a", "reused a"], "the module is asked once");
+        assert_eq!(*vendor.0.asked.borrow(), ["a"], "the module is asked once");
         let text = args[0].to_json();
         assert_eq!(text.matches("objectUri").count(), 2);
         let uris: HashSet<&str> = text.split("\"objectUri\":\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();

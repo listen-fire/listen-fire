@@ -175,7 +175,7 @@ function fire_a_file(run: <manual-[:Invocations]->>) {
 
 - A file the host already holds passes as it is. A file a vendor holds is fetched through its module when the `fire` runs, not when the fired run reads it, so the later run reads it even when the vendor no longer serves it.
 - The same file named twice in the arguments is stored once. A `fire` whose run already exists stores nothing.
-- A `fire` stores at most 200 files and 1,073,741,824 bytes of files. The fetch does not count against the run's limit of module calls.
+- A `fire` stores at most 200 files and 1,073,741,824 bytes of files; files that come from the same source count once, whatever they are named. The fetch does not count against the run's limit of module calls.
 - A file that cannot be stored fails the firing run and starts no run. The text begins `fire cannot pass the file "{name}": ` and goes on with one of: `its module "{adapter}" is not connected here`, `more than one connection of its module "{adapter}" is connected here, so none owns it`, `it has no owner to fetch it from`, the module's or vendor's own failure, `it could not be stored ({reason})`, `a fire passes at most 200 files that are stored for it`, `a fire passes at most 1073741824 bytes of files that are stored for it, and with this one it would pass {n}`.
 - Files stored before a failure are left to the collection.
 - A dry run traces a `fire` and sends nothing, so nothing is fetched or stored.
