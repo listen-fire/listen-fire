@@ -457,6 +457,41 @@ for (const [handle, said] of [
   });
 }
 
+// A program that goes on past a file it cannot read reads inside a member function and sets `onError`; the run's
+// own limits are not forgiven. `once-1` and `once-2` are served, `gone` never is.
+const THREE_FILES = (settings: string) => `  texts = map(far-[n:Notes WHERE List.includes(["once-1", "gone", "once-2"], n.Text)]->, (n) => {
+    return File.read(n.Attachment)
+  }${settings})
+  write far-[:Notes]-> { Text: "show:kept \${count(texts)}" }`;
+
+test('a map that reads three files with onError "warn" goes on past the one it cannot read, and the trace names it', async () => {
+  const project = await setUp();
+  const ran = await firesAsync(project, 'skip', THREE_FILES(', { onError: "warn" }'));
+  assert.equal(ran.code, 0, ran.out);
+  assert.deepEqual(logged(ran.out, 'resolveFileRef').sort(), ['=gone', '=once-1', '=once-2'], ran.out);
+  assert.ok(ran.out.includes('Note show:kept 2'), ran.out);
+  const shown = inProject(project, 'runs', 'show', ran.run).out;
+  assert.match(shown, /warn.*the file "gone\.txt" could not be read: /i, shown);
+});
+
+test('the same map with no onError fails the run, naming the file it cannot read', async () => {
+  const project = await setUp();
+  const ran = await firesAsync(project, 'noskip', THREE_FILES(''));
+  assert.notEqual(ran.code, 0, ran.out);
+  assert.match(ran.out, /the file "gone\.txt" could not be read: /, ran.out);
+  assert.ok(!ran.out.includes('Note show:kept'), ran.out);
+});
+
+test('a read that hits the run\'s call ceiling is not forgiven by onError "warn"', async () => {
+  const project = await setUp();
+  // The walk and two reads of two calls each use the ceiling up: the third read is the call that hits it.
+  const ran = await firesAsync({ ...project, env: { ...project.env, REMOTE_ADAPTER_MAX_CALLS_PER_RUN: '24' } }, 'ceiling', THREE_FILES(', { onError: "warn" }'));
+  assert.notEqual(ran.code, 0, ran.out);
+  assert.deepEqual(logged(ran.out, 'resolveFileRef').sort(), ['=once-1', '=once-2'], ran.out);
+  assert.match(ran.out, /call ceiling reached.*REMOTE_ADAPTER_MAX_CALLS_PER_RUN/, ran.out);
+  assert.ok(!ran.out.includes('Note show:kept'), ran.out);
+});
+
 // A file with an owner whose bytes the host cannot get fails the run naming the file, whatever stopped it.
 for (const [handle, said] of [
   ['gone', /the file "gone\.txt" could not be read: .*the vendor answered 404 Not Found for gone/],
