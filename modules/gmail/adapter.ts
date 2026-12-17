@@ -11,7 +11,6 @@
 // inbound email address: that one only ever sees mail forwarded to it, while
 // this one reads a real mailbox the deployment acts as.
 
-import { Readable } from 'node:stream';
 
 import type {
   Adapter,
@@ -28,9 +27,9 @@ import type {
   WriteResult,
 } from 'movement-engine/public/adapter';
 import type { SchemaEntryPoint, SchemaTypeDescriptor, SourcePosition } from 'movement-engine/public/catalog';
-import type { ModuleLog } from 'module-kit';
+import type { ModuleLog } from 'module-kit/define';
 
-import { fileHandle, singleParentLink } from 'movement-engine/public/adapter';
+import { singleParentLink } from 'movement-engine/public/adapter';
 import {
   ADAPTER_META_TYPE_ID,
   META_RECORD_TYPE,
@@ -42,6 +41,7 @@ import { uniformWalk } from 'module-kit/adapter/hop';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
 import { GmailApiError, type GmailApiClient } from './api_client';
+import { GMAIL_ATTACHMENTS_UNSUPPORTED } from './attachments';
 import { LabelNames } from './label_names';
 import { decodeGmailMessage, type GmailMessageRecord } from './mime';
 import { appliesWhereExactly, gmailQueryFromWhere, gmailQueryOfWhere } from './filter';
@@ -67,7 +67,6 @@ import {
   GMAIL_MESSAGE_DRAFTS_EDGE_NAME,
   GMAIL_MESSAGE_REPLIES_EDGE_NAME,
   GMAIL_MESSAGE_TYPE_ID,
-  decodeAttachmentId,
   encodeAttachmentId,
 } from './types';
 import { draftGmailMessage, replyTargetFromParent, sendGmailMessage } from './write';
@@ -234,33 +233,10 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
   // Gmail OWNS the files it hands out: they name themselves by the module's
   // handle, the host names them as the install's, and redeems them here.
 
-  async resolveFileRef(input: { ref: FileRef }): Promise<ResolveFileRefResult> {
-    const handle = fileHandle(input.ref);
-    const pair = handle === undefined ? undefined : decodeAttachmentId(handle);
-    if (pair === undefined) {
-      throw new Error(
-        `${GMAIL_ADAPTER_TYPE}.resolveFileRef: FileRef has no message/attachment handle to resolve.`,
-      );
-    }
-    return this.fetchAttachment(pair, input.ref.contentType);
-  }
-
-  private async fetchAttachment(
-    pair: { messageId: string; attachmentId: string },
-    contentType: string | undefined,
-  ): Promise<ResolveFileRefResult> {
-    const bytes = await (await this.client()).getAttachment(pair);
-    return {
-      // Node's served form; moving attachments over the file door replaces it.
-      stream: new Readable({
-        read() {
-          this.push(bytes);
-          this.push(null);
-        },
-      }),
-      ...(contentType !== undefined ? { contentType } : {}),
-      size: bytes.byteLength,
-    };
+  // The bytes of an attachment are not moved by the component yet (see
+  // `attachments.ts`); the client's `getAttachment` stays for when they are.
+  async resolveFileRef(_input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+    throw new Error(GMAIL_ATTACHMENTS_UNSUPPORTED);
   }
 
   /** The `File` primitive for an attachment — named by this module's handle
