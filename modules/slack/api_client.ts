@@ -451,6 +451,8 @@ export class SlackWebApi {
           Accept: 'application/json, text/plain, */*',
         },
         body: formBody(params),
+        // The Bearer header must never follow a redirect to another host; a 3xx is read below as a failed answer.
+        redirect: 'manual',
         ...(signal !== undefined ? { signal } : {}),
       });
     } catch (error) {

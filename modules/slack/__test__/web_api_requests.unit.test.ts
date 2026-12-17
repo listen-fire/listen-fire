@@ -181,6 +181,17 @@ describe('the requests the Slack client sends', () => {
         await api.close();
       }
     });
+
+    it('a redirect is a failed answer that is not followed, so the token goes nowhere else', async () => {
+      const api = await captureServer((request) => (request.path === '/auth.test' ? { status: 302, headers: { location: '/elsewhere' }, body: '' } : { status: 200, body: '{"ok":true}' }));
+      try {
+        const failure = await pick(createSlackClient({ token: freshToken(), baseUrl: api.baseUrl, fetch })).auth.test().catch((error: unknown) => error);
+        expect(failure).toMatchObject({ code: 'slack_webapi_http_error', statusCode: 302 });
+        expect(api.seen.map((request) => request.path)).toEqual(['/auth.test']);
+      } finally {
+        await api.close();
+      }
+    });
   });
 
   it('a write goes to the base URL whether or not it ends with a slash', async () => {
