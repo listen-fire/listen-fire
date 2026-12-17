@@ -47,5 +47,7 @@ a list more than 16 deep reads as part of the one around it.
 
 ## Limits
 
-- A walk of `Messages` reads at most 100 messages, or fewer when you give a `LIMIT`; it asks for the next page when Gmail answers fewer than that.
+- A walk of `Messages` with no `LIMIT` returns at most 100 messages, the newest first.
+- A `LIMIT` above 100 is refused before any request, with the ceiling in the message; ask for 100 or fewer, or narrow the search.
+- Gmail may answer in pages smaller than asked for; the walk follows each page's token. A walk that has read 20 pages, still has a token and holds fewer messages than it asked for fails, saying how many pages and messages.
 - A message to send is at most 25 MiB.

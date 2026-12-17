@@ -36,6 +36,7 @@ import {
   positionData,
 } from 'engine-contracts/catalog';
 import { BaseAdapter } from 'module-kit/adapter/base';
+import { AdapterBadRequestError } from 'module-kit/adapter_protocol';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
@@ -179,6 +180,13 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
    * the honest bound (`describe` says so).
    */
   private async searchMessages(input: GetRelatedInput): Promise<RelatedResult[]> {
+    // Refused before any request, and whether or not the LIMIT would ride along:
+    // a program that asks for more than the ceiling is told, not given less.
+    if (input.limit !== undefined && input.limit > GMAIL_SEARCH_CEILING) {
+      throw new AdapterBadRequestError(
+        `Gmail returns at most ${GMAIL_SEARCH_CEILING} messages in one walk, and this walk asks for ${input.limit}. Ask for ${GMAIL_SEARCH_CEILING} or fewer, or narrow the search.`,
+      );
+    }
     const client = await this.client();
     const query = gmailQueryFromWhere(input.where);
     // A LIMIT rides along only when the order it came with is the one Gmail
@@ -223,9 +231,11 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
       });
       found.push(...page.messages);
       pageToken = page.nextPageToken;
-      if (pageToken === undefined || found.length >= input.cap) break;
+      if (pageToken === undefined || found.length >= input.cap) return bounded(found, input.cap);
     }
-    return bounded(found, input.cap);
+    throw new Error(
+      `Gmail answered this walk in pages too small to finish it: after ${MAX_SEARCH_PAGES} pages it had found ${found.length} of the ${input.cap} messages asked for, and still had a token for more. Narrow the search.`,
+    );
   }
 
   // ── 4. Read-back by id ─────────────────────────────────────────────────
@@ -370,10 +380,10 @@ function labelledMessage(data: Record<string, unknown>): RelatedResult[] {
   return [{ position: makeStablePosition({ adapterType: GMAIL_ADAPTER_TYPE, recordType: GMAIL_MESSAGE_DISPLAY_NAME, recordId: id, data: message }) }];
 }
 
-/** What a labeling holds besides its message's fields. */
 /** Pages one search may take: a page can be empty and still carry a token, and a walk must end. */
 const MAX_SEARCH_PAGES = 20;
 
+/** What a labeling holds besides its message's fields. */
 const LABELING_OWN_FIELDS = new Set(['labelingId', 'label', 'labelType', 'query', 'Id', 'Label', 'Label Type', 'Query']);
 
 function attachmentPosition(data: Record<string, unknown>): RelatedResult {

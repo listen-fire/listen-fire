@@ -6,6 +6,7 @@ import type { Expression } from 'engine-contracts/expression/expression';
 import { makeMetaPosition } from 'movement-engine/public/catalog';
 
 import type { GmailApiClient, GmailMessage } from '../api_client';
+import { gmailEntryPoints } from '../schema';
 import { adapterOver } from './host';
 
 const LABELS = [
@@ -351,7 +352,7 @@ describe('a walk of Messages follows Gmail\'s next page', () => {
     expect(asked).toEqual([{ maxResults: 100 }]);
   });
 
-  it('ends after a bounded number of pages when Gmail keeps handing back empty ones', async () => {
+  it('fails by name after 20 pages when Gmail keeps handing back empty ones', async () => {
     const asked: unknown[] = [];
     const client = {
       credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
@@ -363,7 +364,80 @@ describe('a walk of Messages follows Gmail\'s next page', () => {
         return { messages: [], nextPageToken: 'again' };
       },
     } as unknown as GmailApiClient;
-    expect(await walk(client)).toEqual([]);
+    await expect(walk(client)).rejects.toThrow(
+      'Gmail answered this walk in pages too small to finish it: after 20 pages it had found 0 of the 100 messages asked for, and still had a token for more. Narrow the search.',
+    );
     expect(asked).toHaveLength(20);
+  });
+
+  it('fails by name when pages of one message each leave the walk short', async () => {
+    const many = Array.from({ length: 60 }, (_, at) => wire(`n${at}`, ['INBOX']));
+    let requests = 0;
+    const client = {
+      credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
+      async listLabels() {
+        return LABELS;
+      },
+      async listMessages(input: { pageToken?: string }) {
+        requests += 1;
+        const from = input.pageToken === undefined ? 0 : Number(input.pageToken);
+        return { messages: [{ id: many[from]!.id }], nextPageToken: String(from + 1) };
+      },
+      async getMessage(id: string) {
+        return many.find((m) => m.id === id)!;
+      },
+    } as unknown as GmailApiClient;
+    await expect(walk(client, 50)).rejects.toThrow('after 20 pages it had found 20 of the 50 messages asked for');
+    expect(requests).toBe(20);
+  });
+});
+
+describe('a walk of Messages asks for no more than the ceiling', () => {
+  const mailboxOf = (count: number) => {
+    const all = Array.from({ length: count }, (_, at) => wire(`k${at}`, ['INBOX']));
+    let listed = 0;
+    const client = {
+      credentials: { mailbox: 'nemo@example.com', method: 'oauth' },
+      async listLabels() {
+        return LABELS;
+      },
+      async listMessages(input: { maxResults?: number }) {
+        listed += 1;
+        return { messages: all.slice(0, input.maxResults ?? 100).map((m) => ({ id: m.id })) };
+      },
+      async getMessage(id: string) {
+        return all.find((m) => m.id === id)!;
+      },
+    } as unknown as GmailApiClient;
+    return { client, listed: () => listed };
+  };
+  const walkOf = (client: GmailApiClient, limit?: number) =>
+    adapterOver(client).getRelated({
+      position: makeMetaPosition('gmail'), fieldId: 'Messages', direction: 'outgoing',
+      orderBy: { fieldId: 'Date', direction: 'desc' as const }, ...(limit !== undefined ? { limit } : {}),
+    });
+
+  it('refuses a LIMIT of 500 before any request, in words that give the ceiling', async () => {
+    const { client, listed } = mailboxOf(150);
+    const refused = walkOf(client, 500);
+    await expect(refused).rejects.toThrow('Gmail returns at most 100 messages in one walk, and this walk asks for 500. Ask for 100 or fewer, or narrow the search.');
+    await expect(refused).rejects.toMatchObject({ name: 'AdapterBadRequestError' });
+    expect(listed()).toBe(0);
+  });
+
+  it('accepts a LIMIT of exactly 100', async () => {
+    const { client } = mailboxOf(150);
+    expect(await walkOf(client, 100)).toHaveLength(100);
+  });
+
+  it('returns 100 of a mailbox that holds more when there is no LIMIT', async () => {
+    const { client } = mailboxOf(150);
+    expect(await walkOf(client)).toHaveLength(100);
+  });
+
+  it('says so, where authors read, that a walk with no LIMIT returns at most 100, newest first', () => {
+    const descriptions = gmailEntryPoints().map((entry) => entry.description ?? '').filter((text) => text.startsWith('Messages in the connected mailbox'));
+    expect(descriptions.length).toBeGreaterThan(0);
+    for (const description of descriptions) expect(description).toContain('A walk with no LIMIT returns at most 100 messages, the newest first.');
   });
 });

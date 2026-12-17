@@ -80,8 +80,8 @@ const MESSAGES_DESCRIPTION =
   'Messages in the connected mailbox, newest first. A WHERE on `Subject`, ' +
   '`From`, `To`, `Cc`, `From Address`, `To Addresses`, `Cc Addresses`, `Labels`, `Date` or `Body` becomes a Gmail search, so a narrow ' +
   'walk costs one search rather than a scan; anything else is applied after the ' +
-  `fetch. A walk stops at ${GMAIL_SEARCH_CEILING} messages — narrow it or give ` +
-  'it a LIMIT rather than expecting the whole mailbox. Every message is its own ' +
+  `fetch. A walk with no LIMIT returns at most ${GMAIL_SEARCH_CEILING} messages, the newest first. ` +
+  `A LIMIT above ${GMAIL_SEARCH_CEILING} is refused: narrow the search rather than expecting the whole mailbox. Every message is its own ` +
   'request, so `ORDER BY Date DESC LIMIT n` — the order Gmail already answers ' +
   'in — costs n requests when the WHERE tests only `Query ==` and ' +
   '`List.includes(m.Labels, …)`, which Gmail answers exactly; with any other test ' +

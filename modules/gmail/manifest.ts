@@ -59,7 +59,7 @@ toRita = gmail-[m:Messages WHERE List.includes(m.\`To Addresses\`, "rita@acme.co
 
 \`Text.includes\` on \`Subject\`, \`From\` and \`Body\` matches whole words, as Gmail's own search does: \`Text.includes(m.Subject, "inv")\` does not find "Invoice 12", and \`Text.includes(m.Subject, "invoice")\` does.
 
-\`Subject\`, \`From\`, \`To\`, \`Cc\`, the three address fields, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search, and the engine checks every message that comes back against the whole WHERE. A walk stops at ${GMAIL_SEARCH_CEILING} messages, because every message costs its own request, so narrow it or give it a \`LIMIT\`. Gmail answers newest first. \`ORDER BY Date DESC LIMIT n\` costs n requests when the WHERE tests only \`Query ==\` and \`List.includes(m.Labels, …)\`, which Gmail answers exactly. With any other test, Gmail's search finds more than the WHERE keeps, so the walk reads up to ${GMAIL_SEARCH_CEILING} messages and the engine keeps the first n that pass. Any other \`ORDER BY\` also reads up to ${GMAIL_SEARCH_CEILING} and sorts them here.
+\`Subject\`, \`From\`, \`To\`, \`Cc\`, the three address fields, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search, and the engine checks every message that comes back against the whole WHERE. A walk with no \`LIMIT\` returns at most ${GMAIL_SEARCH_CEILING} messages, the newest first, and a \`LIMIT\` above ${GMAIL_SEARCH_CEILING} is refused, because every message costs its own request. Gmail answers newest first. \`ORDER BY Date DESC LIMIT n\` costs n requests when the WHERE tests only \`Query ==\` and \`List.includes(m.Labels, …)\`, which Gmail answers exactly. With any other test, Gmail's search finds more than the WHERE keeps, so the walk reads up to ${GMAIL_SEARCH_CEILING} messages and the engine keeps the first n that pass. Any other \`ORDER BY\` also reads up to ${GMAIL_SEARCH_CEILING} and sorts them here.
 
 ### attachments
 
@@ -142,8 +142,8 @@ export const GMAIL_MANIFEST: AdapterManifest = {
     'for what a message says; `Plain Body` and `HTML Body` are the alternatives ' +
     `as they arrived. ${GMAIL_WRITE_RULE} A send sets \`To\`, \`Subject\` and ` +
     '`Body`; a reply needs only a body. Subject, From, To, Cc, From Address, To Addresses, Cc Addresses, Labels, Date and ' +
-    'Body reach Gmail’s own search; a walk with no WHERE stops at ' +
-    `${GMAIL_SEARCH_CEILING} messages, since each one costs a request. Listen ` +
+    'Body reach Gmail’s own search; a walk with no LIMIT returns at most ' +
+    `${GMAIL_SEARCH_CEILING} messages, the newest first, and a LIMIT above ${GMAIL_SEARCH_CEILING} is refused. Listen ` +
     'on `Messages` for mail added to the mailbox, narrowed by ' +
     '`List.includes(m.Labels, "INBOX")` (sent mail and drafts are added too; add ' +
     '`OR List.includes(m.Labels, "SPAM")` when mail that must not be missed can land ' +
