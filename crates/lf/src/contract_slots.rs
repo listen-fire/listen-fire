@@ -140,6 +140,14 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_answers_not_found_for_a_file_that_is_not_there_and_failed_for_any_other_failure() {
+        assert_eq!(delete_refusal(StoreError::Missing("no stored document x in /host/folder".into())).code, "not_found");
+        assert_eq!(delete_refusal(StoreError::Refused("the file x was not stored here".into())).code, "not_found");
+        assert_eq!(delete_refusal(StoreError::FilesModule("the files module \"@acme/vault\": files.delete answered 500".into())).code, "failed");
+        assert_eq!(delete_refusal(StoreError::Failed("disk".into())).code, "failed");
+    }
+
+    #[test]
     fn a_files_modules_own_text_is_never_handed_to_the_module_calling_the_files_slot() {
         let said = "the files module \"@acme/vault\": files.put answered 500 at https://vault.internal/x";
         let told = |refusal: Refusal| refusal.message;
