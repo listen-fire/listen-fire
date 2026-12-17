@@ -16,6 +16,17 @@ Set them when connecting the module: `listen-fire connect @lf/slack --setting lo
 
 Deliveries arriving together that need the same lookup ask Slack once.
 
+## Files
+
+The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a file's bytes as a stream.
+
+- **Read a file.** A message's `Files` hold what it shares. A program reads one's text with `File.read(attachment.File)`, or passes the file on to another system. The module asks `files.info` for the file by its id, then fetches the private link it names. listen-fire stores the answer as it arrives, in pieces, and the module never holds the whole file.
+- **The bot token.** The module sends the token to the Web API and to the private link, and to a link only when it is `https` on `files.slack.com`, or on the origin of the API base URL it was given. A link on any other host, with another port, or with a name and password in it, is refused by name before any request is made. A redirect from the link is not followed. The token and the links are left out of every error, log line and answer the module makes; the host stays in them.
+- **What the link answers.** The module gives listen-fire the size and type `files.info` states. A link that answers an HTML page where the file's own type is not HTML (what Slack sends when the token cannot read the file) fails by name, and nothing is stored. A download that ends at another length fails by name too.
+- **Send a file.** A message with a `File` asks Slack for an upload address with the file's length (`files.getUploadURLExternal`), posts the bytes to it with that length declared and no `Authorization` header, then completes the upload to the channel (`files.completeUploadExternal`). The address is used only on the same two origins as the private link. A file value with no length (one made from a web address) is refused as not applied before anything is sent. The file is read from listen-fire's store again for each attempt.
+- **Failures of an upload.** Nothing is in the channel until the upload is completed. A failure to get the address, to use it, or to post the bytes is reported as not applied, and the post of the bytes is asked again after a server error or a lost answer, as a read is. A failure of the completion follows the write rule below.
+- **Served by Node.** A Slack module served as a Node process cannot read or send a file's bytes in this release; built as a component it can.
+
 ## Rate limits and retries
 
 Every call goes through the host's fetch. Calls a run makes (everything except a delivery's lookups):

@@ -26,7 +26,7 @@ Posting to Slack is an ordinary write: a message written along a channel's \`Mes
 
 Beside its \`Message\` text, a message you send carries at most one of:
 
-- **a file** — \`File\`. One visible message, the text captioning the file.
+- **a file** — \`File\`. One visible message, the text captioning the file. A file needs a known length, which a file from another system or an earlier step already has; read what a message carries with \`File.read(attachment.File)\`.
 - **buttons** — \`Buttons\`, each \`{ Text, Value }\`: the label shown, and what a press answers with.
 - **Block Kit** — \`Blocks\`, Slack's own layout, for anything buttons cannot say.
 
