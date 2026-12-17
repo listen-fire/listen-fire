@@ -1,0 +1,221 @@
+// `@lf/gmail` built as a WebAssembly component, through the built listen-fire, against the fake Gmail in
+// packages/fake-channels (the fake sign in too): a walk of the mailbox, a send, a draft, and a poll that fires one run, each
+// read back with `listen-fire runs show --json`. Then what the component refuses: an attachment read out of a message and a
+// file attached to a send (one forwarded from a message, or made from text in the program) are refused by name.
+
+import './no_module_process';
+
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { fakeChannels, gmailProject } from './gmail_fixture';
+import { lf } from './interactive';
+import { ok, within } from './step_helpers';
+
+const REFUSED = /The Gmail component does not support attachments yet/;
+
+const PRELUDE = `import { gmail } from adapters
+import { henry_mail } from credentials
+
+mail = connect gmail using henry_mail
+`;
+
+const PROGRAMS: Record<string, string> = {
+  walk: `${PRELUDE}
+function walk(run: <manual-[:Invocations]->>) {
+  return { subjects: mail-[m:Messages WHERE List.includes(m.Labels, "INBOX")]->.Subject }
+}
+
+listen to manual-[:Invocations]-> fire walk
+`,
+  send: `${PRELUDE}
+function send(run: <manual-[:Invocations]->>) {
+  write mail-[:Messages]-> { To: ["rita@acme.example"], Subject: "Figures", Body: "Sent by a component." }
+}
+
+listen to manual-[:Invocations]-> fire send
+`,
+  draft: `${PRELUDE}
+function draft(run: <manual-[:Invocations]->>) {
+  write mail-[:Drafts]-> { To: ["rita@acme.example"], Subject: "Figures", Body: "Drafted by a component." }
+}
+
+listen to manual-[:Invocations]-> fire draft
+`,
+  inline: `${PRELUDE}
+function inline(run: <manual-[:Invocations]->>) {
+  write mail-[:Messages]-> { To: ["rita@acme.example"], Subject: "Notes", Body: "Attached inline.", Files: File.from("a,b\\n1,2\\n", "text") }
+}
+
+listen to manual-[:Invocations]-> fire inline
+`,
+  read_attachment: `${PRELUDE}
+function read_attachment(run: <manual-[:Invocations]->>) {
+  msg = only(mail-[m:Messages WHERE m.Subject == "Q3 figures"]->)
+  if (msg == null) { fail("no message 'Q3 figures'") }
+  pdf = first(msg-[a:Attachments]->)
+  if (pdf == null) { fail("no attachment") }
+  return { text: File.read(pdf.File) }
+}
+
+listen to manual-[:Invocations]-> fire read_attachment
+`,
+  forward_attachment: `${PRELUDE}
+function forward_attachment(run: <manual-[:Invocations]->>) {
+  msg = only(mail-[m:Messages WHERE m.Subject == "Q3 figures"]->)
+  if (msg == null) { fail("no message 'Q3 figures'") }
+  pdf = first(msg-[a:Attachments]->)
+  if (pdf == null) { fail("no attachment") }
+  write mail-[:Messages]-> { To: ["rita@acme.example"], Subject: "Fwd", Body: "See attached.", Files: pdf.File }
+}
+
+listen to manual-[:Invocations]-> fire forward_attachment
+`,
+  got: `${PRELUDE}
+function got(m: <mail-[:Messages]->>) {
+  return { subject: m.Subject }
+}
+
+listen to mail-[m:Messages WHERE List.includes(m.Labels, "INBOX") AND m.Query == "from:acme"]-> fire got
+`,
+};
+
+/** listen-fire run without blocking this process, which serves nothing: a step that never ends fails by name. */
+async function run(dir: string, ...args: string[]): Promise<{ code: number; out: string }> {
+  const running = lf(dir, args);
+  try {
+    return await within(args.join(' '), running.done);
+  } catch (e) {
+    running.stop();
+    throw e;
+  }
+}
+
+function isObject(value: unknown): value is object {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+interface Shown {
+  status?: string;
+  value?: unknown;
+  writes: Array<[string | undefined, string | undefined, boolean | undefined]>;
+}
+
+function shownOf(json: unknown): Shown {
+  const run = isObject(json) ? Reflect.get(json, 'run') : undefined;
+  if (!isObject(run)) throw new Error(`no run in ${JSON.stringify(json)}`);
+  const status = Reflect.get(run, 'status');
+  const returned = Reflect.get(run, 'returned');
+  const records = Reflect.get(run, 'writeRecords');
+  const text = (value: unknown, key: string): string | undefined => {
+    const member = isObject(value) ? Reflect.get(value, key) : undefined;
+    return typeof member === 'string' ? member : undefined;
+  };
+  const committed = (value: unknown): boolean | undefined => {
+    const member = isObject(value) ? Reflect.get(value, 'committed') : undefined;
+    return typeof member === 'boolean' ? member : undefined;
+  };
+  return {
+    ...(typeof status === 'string' ? { status } : {}),
+    ...(isObject(returned) ? { value: Reflect.get(returned, 'value') } : {}),
+    writes: Array.isArray(records) ? records.map((record: unknown): [string | undefined, string | undefined, boolean | undefined] => [text(record, 'recordType'), text(record, 'action'), committed(record)]) : [],
+  };
+}
+
+/** The latest run of a movement, as `listen-fire runs show --json` gives it. */
+async function shown(dir: string, movement: string): Promise<{ record: Shown; out: string }> {
+  const runs = await ok('runs', lf(dir, ['runs']));
+  const id = runs.trim().split('\n').find((line) => line.includes(`${movement}:${movement}`))?.split(' ')[0];
+  assert.ok(id !== undefined, `no run of ${movement}:\n${runs}`);
+  const out = await ok('runs show', lf(dir, ['runs', 'show', id, '--json']));
+  return { record: shownOf(JSON.parse(out)), out };
+}
+
+function written(dir: string): void {
+  for (const [name, text] of Object.entries(PROGRAMS)) writeFileSync(join(dir, 'movements', `${name}.mvt`), text);
+}
+
+test('Gmail as a component: a walk, a send, and a poll that fires one run', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    assert.match(readFileSync(join(dir, 'externals/gmail/lf-external.yaml'), 'utf8'), /^component:/m, 'Gmail is installed as a component');
+    written(dir);
+    const checked = await run(dir, 'check');
+    assert.equal(checked.code, 0, checked.out);
+
+    await fake.message({ id: 'm-1', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.' });
+    await fake.message({ id: 'm-2', subject: 'Hello', from: 'Ben <ben@other.example>', bodyText: 'Hi.' });
+    const walked = await run(dir, 'run', 'walk');
+    assert.equal(walked.code, 0, walked.out);
+    const walk = await shown(dir, 'walk');
+    assert.equal(walk.record.status, 'completed', walk.out);
+    const subjects = isObject(walk.record.value) ? Reflect.get(walk.record.value, 'subjects') : undefined;
+    assert.ok(Array.isArray(subjects) && subjects.length === 2 && subjects.includes('Q3 figures') && subjects.includes('Hello'), walk.out);
+
+    const sent = await run(dir, 'run', 'send');
+    assert.equal(sent.code, 0, sent.out);
+    const send = await shown(dir, 'send');
+    assert.equal(send.record.status, 'completed', send.out);
+    assert.deepEqual(send.record.writes, [['Message', 'create', true]], send.out);
+    const held = await fake.state();
+    assert.equal(held.outbox.length, 1, JSON.stringify(held.outbox));
+
+    // The poll: armed from now, then one message that matches fires one run of the program.
+    const armed = await run(dir, 'run', '--poll', 'got');
+    assert.match(armed.out, /^gmail: got:got armed; it fires on changes from now$/m, armed.out);
+    await fake.message({ id: 'm-3', subject: 'Your invoice', from: 'Rita <rita@acme.example>' });
+    const fired = await run(dir, 'run', '--poll', 'got');
+    assert.equal(fired.code, 0, fired.out);
+    const runs = (await ok('runs', lf(dir, ['runs']))).trim().split('\n').filter((line) => line.includes('got:got'));
+    assert.equal(runs.length, 1, runs.join('\n'));
+    assert.deepEqual((await shown(dir, 'got')).record.value, { subject: 'Your invoice' });
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('Gmail as a component: a draft is kept unsent, signed in with drafts enabled', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail_drafts');
+    written(dir);
+    const drafted = await run(dir, 'run', 'draft');
+    assert.equal(drafted.code, 0, drafted.out);
+    const draft = await shown(dir, 'draft');
+    assert.equal(draft.record.status, 'completed', draft.out);
+    assert.deepEqual(draft.record.writes, [['Draft', 'create', true]], draft.out);
+    const held = await fake.state();
+    assert.equal(held.drafts.length, 1, JSON.stringify(held.drafts));
+    assert.equal(held.outbox.length, 0, 'nothing was sent');
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('Gmail as a component: an attachment read out of a message, and a file attached to a send, are refused by name', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    written(dir);
+    await fake.message({ id: 'm-att', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.', attachments: [{ filename: 'figures.csv', contentType: 'text/csv', content: 'a,b\n1,2\n' }] });
+
+    const read = await run(dir, 'run', 'read_attachment');
+    assert.notEqual(read.code, 0, read.out);
+    assert.match(read.out, REFUSED);
+
+    // A file a program makes from text is a stored file too: the component cannot read it for a send either.
+    const made = await run(dir, 'run', 'inline');
+    assert.notEqual(made.code, 0, made.out);
+    assert.match(made.out, REFUSED);
+
+    const forwarded = await run(dir, 'run', 'forward_attachment');
+    assert.notEqual(forwarded.code, 0, forwarded.out);
+    assert.match(forwarded.out, REFUSED);
+    assert.equal((await fake.state()).outbox.length, 0, 'nothing was sent');
+  } finally {
+    await fake.stop();
+  }
+});
