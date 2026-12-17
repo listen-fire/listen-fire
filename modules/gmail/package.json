@@ -9,7 +9,6 @@
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
     "test": "jest --config jest.config.cjs",
-    "bench": "node --require ../../packages/module-kit/node_modules/tsx/dist/cjs/index.cjs bench/hosted_bench.ts",
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore .",
     "build:component": "lf-build-component"
@@ -22,6 +21,9 @@
     "component": "dist/gmail.wasm",
     "reaches": [
       "gmail.googleapis.com"
+    ],
+    "capabilities": [
+      "files"
     ],
     "kit": {
       "fake": [

@@ -8,7 +8,7 @@
 // `Labelings`); there is no push route. Attachments are refused by name
 // until the component can move files (`attachments.ts`).
 
-import { defineModule, type PollEdgeInput } from 'module-kit/define';
+import { defineFilesModule, type PollEdgeInput } from 'module-kit/define';
 
 import { GmailAdapter } from './adapter';
 import { refuseAttachedFile } from './attachments';
@@ -19,7 +19,7 @@ import { GMAIL_POLL_EVERY_SECONDS } from './types';
 
 /** `@lf/gmail`: the module the Node entry (`index.ts`) and the component (`component.ts`) both serve. */
 export function defineGmailModule() {
-  return defineModule({
+  return defineFilesModule({
     kind: 'adapter',
     name: '@lf/gmail',
     manifest: GMAIL_MANIFEST,

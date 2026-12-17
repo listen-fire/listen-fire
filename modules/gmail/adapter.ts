@@ -22,7 +22,6 @@ import type {
   ParentLink,
   ReadInput,
   RelatedResult,
-  ResolveFileRefResult,
   WriteInput,
   WriteResult,
 } from 'movement-engine/public/adapter';
@@ -235,7 +234,7 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
 
   // The bytes of an attachment are not moved by the component yet (see
   // `attachments.ts`); the client's `getAttachment` stays for when they are.
-  async resolveFileRef(_input: { ref: FileRef }): Promise<ResolveFileRefResult> {
+  async resolveFileRef(_input: { ref: FileRef }): Promise<never> {
     throw new Error(GMAIL_ATTACHMENTS_UNSUPPORTED);
   }
 
