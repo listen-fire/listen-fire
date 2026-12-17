@@ -426,8 +426,16 @@ export function slackRoutes(store: EntityStore): Router {
     res.send(bytes);
   });
 
+  // An upload address asked for again before its file is completed names the
+  // same file: a caller whose answer was lost asks again, and a program's
+  // result (the file id it ends with) must not depend on how many asks it took.
+  // Real Slack mints a new id for each ask; the kit's comparison of a faulty
+  // run with a clean one is what needs this.
+  const pendingUploads = new Map<string, string>();
   r.post('/files.getUploadURLExternal', (req, res) => {
-    const fileId = store.nextId(SVC, 'file');
+    const asked = `${String(req.body.filename ?? '')}:${String(req.body.length ?? '')}`;
+    const fileId = pendingUploads.get(asked) ?? store.nextId(SVC, 'file');
+    pendingUploads.set(asked, fileId);
     res.json({
       ok: true,
       upload_url: `${req.protocol}://${req.get('host')}/slack/upload/${fileId}`,
@@ -470,6 +478,7 @@ export function slackRoutes(store: EntityStore): Router {
       try { files = JSON.parse(files); } catch { files = []; }
     }
     for (const file of files) {
+      for (const [asked, pending] of pendingUploads) if (pending === file.id) pendingUploads.delete(asked);
       store.update(SVC, 'file', file.id, {
         completed: true,
         channel_id: req.body.channel_id,

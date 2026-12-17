@@ -100,3 +100,17 @@ test('slack: a posted message\'s ts is seconds, a point and six digits, reading 
     await close();
   }
 });
+
+test('slack: an upload address asked for again before the file is completed names the same file, and a new ask after it names a new one', async () => {
+  const { baseUrl, close } = await bootApp();
+  try {
+    const first = await post(baseUrl, 'files.getUploadURLExternal', { filename: 'a.pdf', length: 5 });
+    const again = await post(baseUrl, 'files.getUploadURLExternal', { filename: 'a.pdf', length: 5 });
+    assert.equal(again.file_id, first.file_id);
+    assert.notEqual((await post(baseUrl, 'files.getUploadURLExternal', { filename: 'b.pdf', length: 5 })).file_id, first.file_id);
+    await post(baseUrl, 'files.completeUploadExternal', { files: [{ id: first.file_id, title: 'a.pdf' }] });
+    assert.notEqual((await post(baseUrl, 'files.getUploadURLExternal', { filename: 'a.pdf', length: 5 })).file_id, first.file_id);
+  } finally {
+    await close();
+  }
+});
