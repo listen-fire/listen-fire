@@ -87,7 +87,9 @@ pub fn ocr_module(project: &crate::project::Project, credentials: &crate::secret
         crate::core::Fills::BuiltIn => return Ok(None),
         crate::core::Fills::Process(process) => crate::ocr::OcrModule::new(Arc::new(SlotClient::start("ocr", &module.name, process, &settings)?)),
         crate::core::Fills::Installed(role) => {
-            let client = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?.answering_within(crate::role_contract::OCR.wait());
+            let client = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?
+                .answering_within(crate::role_contract::OCR.wait())
+                .answering_at_most(crate::role_contract::answer_max_bytes());
             crate::ocr::OcrModule::installed(Arc::new(client), crate::role_contract::file_max_bytes())
         }
     }))

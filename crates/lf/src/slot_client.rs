@@ -166,6 +166,7 @@ struct Job {
     method: String,
     body: String,
     within: Option<Within>,
+    answer_most: Option<u64>,
     reply: Reply,
 }
 
@@ -388,7 +389,8 @@ impl Reached {
 
     /// One method: the manifest first if it is not yet read, so no other
     /// method reaches a module listen-fire does not speak to.
-    async fn send(&self, method: &str, body: String) -> Result<Js, SlotError> {
+    async fn send(&self, asking: Asking<'_>) -> Result<Js, SlotError> {
+        let Asking { method, body, answer_most } = asking;
         let manifest = self.manifest().await.map_err(|mut error| {
             if !error.stands_alone() && method != "manifest" {
                 error.message = format!("its manifest: {}", error.message);
@@ -398,8 +400,21 @@ impl Reached {
         if method == "manifest" {
             return Ok(manifest);
         }
+        #[cfg(feature = "wasm")]
+        if let Target::Kept(kept) = &self.target {
+            return kept_post(&self.label, kept, KeptCall { body, answer_most }).await;
+        }
+        #[cfg(not(feature = "wasm"))]
+        let _ = answer_most;
         post_to(&self.label, &self.target, self.auth.as_ref(), body).await
     }
+}
+
+/// One method of a module, its request body, and the most bytes its answer may be.
+struct Asking<'a> {
+    method: &'a str,
+    body: String,
+    answer_most: Option<u64>,
 }
 
 /// A module as its client reaches it, and the settings every request carries.
@@ -419,6 +434,8 @@ pub struct SlotClient {
     settings: Obj,
     /// How long `call` waits for an answer; a slot's own to choose.
     within: Option<Duration>,
+    /// The most bytes of one answer the host takes from the module; `None` holds it to no limit.
+    answer_most: Option<u64>,
     /// Methods asked even while the module is being left alone, each under the
     /// ordinary time: a slot's own to choose.
     always_asked: &'static [&'static str],
@@ -559,8 +576,8 @@ impl SlotClient {
             .spawn(move || {
                 let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
                 let mut silent_until = None;
-                while let Ok(Job { method, body, within, reply }) = received.recv() {
-                    let call = worker_reached.send(&method, body);
+                while let Ok(Job { method, body, within, answer_most, reply }) = received.recv() {
+                    let call = worker_reached.send(Asking { method: &method, body, answer_most });
                     let answered = match within {
                         None => runtime.block_on(call),
                         Some(within) => runtime.block_on(answer_within(call, within, &mut silent_until)),
@@ -569,7 +586,7 @@ impl SlotClient {
                 }
             })
             .map_err(|e| format!("{label}: no thread to call it from: {e}"))?;
-        Ok(SlotClient { label, reached, jobs: Some(jobs), worker: Some(worker), settings: declared, within: None, always_asked: &[] })
+        Ok(SlotClient { label, reached, jobs: Some(jobs), worker: Some(worker), settings: declared, within: None, answer_most: None, always_asked: &[] })
     }
 
     /// `call` fails as a transport fault when the module has not answered
@@ -579,6 +596,13 @@ impl SlotClient {
     /// silence: awaited calls overlap, so one slow call delays no other.
     pub fn answering_within(mut self, within: Duration) -> SlotClient {
         self.within = Some(within);
+        self
+    }
+
+    /// A kept module's answer longer than `bytes` is refused by name (`ROLE_ANSWER_TOO_LARGE`),
+    /// counted on the text the module returned, before it is parsed. A module run as a process is not held to it.
+    pub fn answering_at_most(mut self, bytes: u64) -> SlotClient {
+        self.answer_most = Some(bytes);
         self
     }
 
@@ -650,7 +674,7 @@ impl SlotClient {
     fn queue(&self, method: &str, params: Obj, reply: Reply) -> Result<(), SlotError> {
         let jobs = self.jobs.as_ref().ok_or_else(|| SlotError::transport(format!("{} is closed", self.label)))?;
         let within = self.within.map(|limit| Within { limit, heeds_silence: !self.always_asked.contains(&method) });
-        let job = Job { method: method.to_string(), body: self.body(method, params), within, reply };
+        let job = Job { method: method.to_string(), body: self.body(method, params), within, answer_most: self.answer_most, reply };
         jobs.send(job).map_err(|_| SlotError::transport(format!("{} is closed", self.label)))
     }
 
@@ -663,7 +687,7 @@ impl SlotClient {
     /// `call_async`, the module's error kept whole: for a caller that
     /// passes its code on (the OCR door, `unsupported_type`).
     pub async fn call_async_coded(&self, method: &str, params: Obj) -> Result<Js, SlotError> {
-        let sent = self.reached.send(method, self.body(method, params));
+        let sent = self.reached.send(Asking { method, body: self.body(method, params), answer_most: self.answer_most });
         let answered = match self.within {
             None => sent.await,
             Some(limit) => tokio::time::timeout(limit, sent).await.unwrap_or_else(|_| Err(unanswered(limit))),
@@ -751,11 +775,28 @@ async fn post_to(label: &str, target: &Target, auth: Option<&OutgoingAuth>, body
         Address::Leased(lease, bearer) => post(label, &lease.address, bearer, auth, body).await,
         // What the module chose to say reaches a message only as `shown` gives it.
         #[cfg(feature = "wasm")]
-        Address::Kept(kept) => {
-            let answer = kept.call(body).await.map_err(|error| component_failure(label, error))?;
-            answered(label, answer.as_bytes()).map_err(|error| SlotError { code: crate::installed::shown(&error.code), message: crate::installed::shown(&error.message), ..error })
-        }
+        Address::Kept(kept) => kept_post(label, kept, KeptCall { body, answer_most: None }).await,
     }
+}
+
+/// A request to a kept module, and the most bytes its answer may be.
+#[cfg(feature = "wasm")]
+struct KeptCall {
+    body: String,
+    answer_most: Option<u64>,
+}
+
+/// One call to a kept module. Its answer is counted as the text it returned, before it is parsed,
+/// so an answer past the limit is never copied into a value.
+#[cfg(feature = "wasm")]
+async fn kept_post(label: &str, kept: &crate::kept_module::KeptModule, call: KeptCall) -> Result<Js, SlotError> {
+    let KeptCall { body, answer_most } = call;
+    let answer = kept.call(body).await.map_err(|error| component_failure(label, error))?;
+    if let Some(most) = answer_most.filter(|most| answer.len() as u64 > *most) {
+        let message = format!("{label} answered {} bytes; a role module's answer is at most {most} (the file cap LF_ROLE_FILE_MAX_BYTES as base64, and 64 KiB)", answer.len());
+        return Err(SlotError::refused(crate::role_contract::ROLE_ANSWER_TOO_LARGE, message));
+    }
+    answered(label, answer.as_bytes()).map_err(|error| SlotError { code: crate::installed::shown(&error.code), message: crate::installed::shown(&error.message), ..error })
 }
 
 /// A kept module's call that the module runtime ended: past its deadline the host gave up; a trap, a

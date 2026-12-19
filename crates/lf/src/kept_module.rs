@@ -645,6 +645,26 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_past_the_limit_is_refused_by_name_and_one_of_exactly_the_limit_is_read() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let settings = fields(&[("a", "1")]);
+        // The probe answers `{"ok":true,"result":["a"]}`, 26 bytes.
+        let at_the_limit = client_of(kept(), &settings, Lends::Nothing).answering_at_most(26);
+        let read = runtime.block_on(at_the_limit.call_async_coded("probe.settings", crate::json::Obj::new())).unwrap();
+        assert_eq!(read.to_json(), r#"["a"]"#);
+        let past = client_of(kept(), &settings, Lends::Nothing).answering_at_most(25);
+        let refused = runtime.block_on(past.call_async_coded("probe.settings", crate::json::Obj::new())).unwrap_err();
+        assert_eq!(refused.code, crate::role_contract::ROLE_ANSWER_TOO_LARGE);
+        assert_eq!(refused.message, "the limiter module limiter=@acme/probe answered 26 bytes; a role module's answer is at most 25 (the file cap LF_ROLE_FILE_MAX_BYTES as base64, and 64 KiB)");
+    }
+
+    #[test]
+    fn the_answer_limit_is_the_file_cap_as_base64_and_64_kib() {
+        // 16 MiB is 22369624 bytes as base64 (5592406 groups of three), and the margin is 65536.
+        assert_eq!(crate::role_contract::answer_max_bytes(), 22_435_160);
+    }
+
+    #[test]
     fn once_its_manifest_is_read_a_module_is_lent_only_the_address_its_settings_give() {
         let (port, accepted) = echoing();
         let client = client_of(kept(), &fields(&[("target", &format!("tcp://127.0.0.1:{port}"))]), lends());

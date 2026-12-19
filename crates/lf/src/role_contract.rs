@@ -62,6 +62,12 @@ pub const FILE_MAX_BYTES_ENV: &str = "LF_ROLE_FILE_MAX_BYTES";
 /// The most bytes of one file the host sends an installed role module, or takes from one: 16 MiB.
 pub const DEFAULT_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
+/// The code of a role module's answer longer than the host takes from it.
+pub const ROLE_ANSWER_TOO_LARGE: &str = "ROLE_ANSWER_TOO_LARGE";
+
+/// What an answer may carry beyond a file as base64: the envelope, the text's escapes and the cost lines.
+const ANSWER_MARGIN_BYTES: u64 = 64 * 1024;
+
 /// The deadlines an operator set for the roles whose contracts carry an override, in milliseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Overrides {
@@ -114,6 +120,12 @@ impl RoleContract {
 /// The most bytes of one file the host sends an installed role module (the operator's `LF_ROLE_FILE_MAX_BYTES`, else 16 MiB).
 pub fn file_max_bytes() -> u64 {
     OVERRIDES.get().and_then(|set| set.file_max_bytes).unwrap_or(DEFAULT_FILE_MAX_BYTES)
+}
+
+/// The most bytes of one answer the host takes from an installed role module that reads a file: the
+/// file cap as base64, and 64 KiB. It follows `file_max_bytes`, so a read of a file under the cap is never cut.
+pub fn answer_max_bytes() -> u64 {
+    file_max_bytes().div_ceil(3).saturating_mul(4).saturating_add(ANSWER_MARGIN_BYTES)
 }
 
 /// The roles whose installed modules this release runs.
