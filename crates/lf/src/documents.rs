@@ -383,6 +383,17 @@ enum Destination {
     Module(Vec<u8>),
 }
 
+/// The most bytes of a stored file's content type, as for a file an adapter puts.
+const CONTENT_TYPE_BYTES: usize = 255;
+
+/// Why a put's content type is refused, if it is.
+fn content_type_refused(name: &str, content_type: &str) -> Option<String> {
+    if content_type.len() > CONTENT_TYPE_BYTES {
+        return Some(format!("the content type of the file \"{name}\" is at most {CONTENT_TYPE_BYTES} bytes; this one is {}", content_type.len()));
+    }
+    content_type.chars().any(char::is_control).then(|| format!("the content type of the file \"{name}\" holds a control character, such as a line break"))
+}
+
 /// One file being stored: its bytes counted as they arrive, its limits held
 /// before and while they do.
 struct Writing<'a> {
@@ -395,6 +406,10 @@ struct Writing<'a> {
 
 impl<'a> Writing<'a> {
     fn begin(store: &'a Documents, making: Making<'a>) -> Result<Writing<'a>, StoreError> {
+        // A plugin's file and an adapter's answer name the content type too, and a files module sends it on as a header.
+        if let Some(refused) = content_type_refused(making.name, making.content_type) {
+            return Err(StoreError::Refused(refused));
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let key = match making.place {
             Place::Stored => stored_key(making.tenant, &id, &path_segment(making.name)).map_err(StoreError::Refused)?,
@@ -1234,6 +1249,19 @@ mod tests {
     /// A stored document's bytes, read the way a caller that needs them whole reads them.
     fn read(documents: &Documents, tenant: &str, object_uri: &str) -> Vec<u8> {
         run(collect(documents.open_stream(tenant, object_uri).unwrap(), "test", MAX_FILE_BYTES)).unwrap()
+    }
+
+    #[test]
+    fn a_content_type_past_255_bytes_or_holding_a_control_character_is_refused_by_name_before_anything_is_written() {
+        let dir = std::env::temp_dir().join(format!("lf-docs-{}", uuid::Uuid::new_v4()));
+        let documents = Documents::new(&dir);
+        let put = |content_type: &str| documents.put_checked(PutBytes { tenant: "local", name: "a.txt", content_type, run: None, bytes: b"hi" });
+        assert_eq!(put(&"t".repeat(256)).unwrap_err(), StoreError::Refused("the content type of the file \"a.txt\" is at most 255 bytes; this one is 256".into()));
+        assert_eq!(put("text/plain\r\nx-amz-acl: public-read").unwrap_err(), StoreError::Refused("the content type of the file \"a.txt\" holds a control character, such as a line break".into()));
+        assert_eq!(put("text/plain\u{7f}").unwrap_err(), StoreError::Refused("the content type of the file \"a.txt\" holds a control character, such as a line break".into()));
+        assert!(!dir.join("files/movement-files").exists(), "nothing was written");
+        assert!(put(&"t".repeat(255)).is_ok(), "the cap itself is allowed");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

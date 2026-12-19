@@ -6,7 +6,7 @@ A files module keeps the documents a host's runs make and read. listen-fire ship
 
 ## Methods
 
-Bytes ride the envelope as base64: no streaming. A file through a files module is at most 16777216 bytes (16 MiB). listen-fire refuses a larger one by the module's name before the module is called, whether the size was declared or counted as the bytes arrived, and refuses a `files.open` answer larger than that.
+Bytes ride the envelope as base64: no streaming. A file through a files module is at most 16777216 bytes (16 MiB). listen-fire refuses a larger one by the module's name before the module is called, whether the size was declared or counted as the bytes arrived, and refuses a `files.open` answer larger than that. It refuses a file whose content type is longer than 255 bytes or holds a control character the same way, by the file's name, before the file is kept anywhere.
 
 | method | params | result |
 |---|---|---|
