@@ -14,13 +14,20 @@ pub const ROLE_INTERFACE_VERSION: &str = "0.1.0";
 pub struct RoleContract {
     pub slot: Slot,
     pub call_deadline: Duration,
+    /// The most calls one kept copy of an installed module runs at once, where the role carries file bytes (one
+    /// 16 MiB file is about 70 MB inside a module, and a copy may hold 1 GiB). None: no bound. A call past it waits
+    /// its turn, within its deadline.
+    pub calls_in_flight: Option<u64>,
 }
 
+/// The bound of a role that carries file bytes.
+const FILE_ROLE_CALLS_IN_FLIGHT: u64 = 8;
+
 /// The limiter role's contract, which a limiter run as a process is held to as well.
-pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30) };
+pub const LIMITER: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(30), calls_in_flight: None };
 
 /// The models role's contract: a model call streams for minutes, and a module's call ends at 600 seconds.
-pub const MODELS: RoleContract = RoleContract { slot: Slot::Models, call_deadline: Duration::from_secs(600) };
+pub const MODELS: RoleContract = RoleContract { slot: Slot::Models, call_deadline: Duration::from_secs(600), calls_in_flight: None };
 
 /// How much longer than a deadline the other side of a call waits, when that deadline must always
 /// end the call first: the two timers start apart, and one with the same length can fire first.
@@ -42,16 +49,16 @@ impl RoleContract {
 /// The judge role's contract: its one model call is asked of the models role, which the host waits
 /// for up to `MODELS.host_waits()`. The judge's own deadline comes after that wait and its margin, so
 /// the model call has ended, answered or not, before the judge's call does.
-pub const JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: after_deadline(MODELS.host_waits()) };
+pub const JUDGE: RoleContract = RoleContract { slot: Slot::Judge, call_deadline: after_deadline(MODELS.host_waits()), calls_in_flight: None };
 
 /// The ocr role's contract: a read of a scan may take as long as a model call, and a module's call ends at 600 seconds.
-pub const OCR: RoleContract = RoleContract { slot: Slot::Ocr, call_deadline: Duration::from_secs(600) };
+pub const OCR: RoleContract = RoleContract { slot: Slot::Ocr, call_deadline: Duration::from_secs(600), calls_in_flight: Some(FILE_ROLE_CALLS_IN_FLIGHT) };
 
 /// The wake role's contract: a wake is one request to a scheduler, and a failed one never fails the work.
-pub const WAKE: RoleContract = RoleContract { slot: Slot::Wake, call_deadline: Duration::from_secs(30) };
+pub const WAKE: RoleContract = RoleContract { slot: Slot::Wake, call_deadline: Duration::from_secs(30), calls_in_flight: None };
 
 /// The files role's contract: a file of up to the role's cap crosses in one call.
-pub const FILES: RoleContract = RoleContract { slot: Slot::Files, call_deadline: Duration::from_secs(120) };
+pub const FILES: RoleContract = RoleContract { slot: Slot::Files, call_deadline: Duration::from_secs(120), calls_in_flight: Some(FILE_ROLE_CALLS_IN_FLIGHT) };
 
 pub const OCR_DEADLINE_ENV: &str = "LF_ROLE_OCR_DEADLINE_MS";
 pub const WAKE_DEADLINE_ENV: &str = "LF_ROLE_WAKE_DEADLINE_MS";
@@ -59,11 +66,12 @@ pub const FILES_DEADLINE_ENV: &str = "LF_ROLE_FILES_DEADLINE_MS";
 
 pub const FILE_MAX_BYTES_ENV: &str = "LF_ROLE_FILE_MAX_BYTES";
 
-pub const CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_CALLS_IN_FLIGHT";
-
-/// The most calls one kept copy of a role module runs at once: one 16 MiB file is about 70 MB in a module, and a
-/// copy may hold 1 GiB. A call past it waits its turn, within the host's own wait for its answer.
-pub const DEFAULT_CALLS_IN_FLIGHT: u64 = 8;
+pub const OCR_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_OCR_CALLS_IN_FLIGHT";
+pub const FILES_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_FILES_CALLS_IN_FLIGHT";
+pub const MODELS_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_MODELS_CALLS_IN_FLIGHT";
+pub const JUDGE_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_JUDGE_CALLS_IN_FLIGHT";
+pub const LIMITER_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_LIMITER_CALLS_IN_FLIGHT";
+pub const WAKE_CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_WAKE_CALLS_IN_FLIGHT";
 
 /// The most bytes of one file the host sends an installed role module, or takes from one: 16 MiB.
 pub const DEFAULT_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -81,7 +89,12 @@ struct Overrides {
     wake: Option<u64>,
     files: Option<u64>,
     file_max_bytes: Option<u64>,
-    calls_in_flight: Option<u64>,
+    ocr_calls: Option<u64>,
+    files_calls: Option<u64>,
+    models_calls: Option<u64>,
+    judge_calls: Option<u64>,
+    limiter_calls: Option<u64>,
+    wake_calls: Option<u64>,
 }
 
 static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
@@ -104,7 +117,12 @@ fn overrides_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Overrides, Stri
         wake: number(WAKE_DEADLINE_ENV, "how many milliseconds one call to an installed wake module may take", 30_000)?,
         files: number(FILES_DEADLINE_ENV, "how many milliseconds one call to an installed files module may take", 120_000)?,
         file_max_bytes: number(FILE_MAX_BYTES_ENV, "the most bytes of one file the host sends an installed role module", DEFAULT_FILE_MAX_BYTES)?,
-        calls_in_flight: number(CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed role module runs at once", DEFAULT_CALLS_IN_FLIGHT)?,
+        ocr_calls: number(OCR_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed OCR module runs at once", 8)?,
+        files_calls: number(FILES_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed files module runs at once", 8)?,
+        models_calls: number(MODELS_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed models module runs at once", 8)?,
+        judge_calls: number(JUDGE_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed judge module runs at once", 8)?,
+        limiter_calls: number(LIMITER_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed limiter module runs at once", 8)?,
+        wake_calls: number(WAKE_CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed wake module runs at once", 8)?,
     })
 }
 
@@ -121,6 +139,22 @@ impl RoleContract {
         milliseconds.map_or(self.call_deadline, Duration::from_millis)
     }
 
+    /// The most calls one kept copy of a module in this role runs at once: the operator's number for the role where
+    /// it was set, else the contract's own. None: no bound.
+    pub fn calls_at_once(&self) -> Option<usize> {
+        let set = OVERRIDES.get().copied().unwrap_or_default();
+        let set = match self.slot {
+            Slot::Ocr => set.ocr_calls,
+            Slot::Files => set.files_calls,
+            Slot::Models => set.models_calls,
+            Slot::Judge => set.judge_calls,
+            Slot::Limiter => set.limiter_calls,
+            Slot::Wake => set.wake_calls,
+            Slot::Store | Slot::Browser | Slot::Secrets | Slot::Movements => None,
+        };
+        set.or(self.calls_in_flight).map(|most| usize::try_from(most).unwrap_or(usize::MAX))
+    }
+
     /// `host_waits`, at the deadline `deadline` gives.
     pub fn wait(&self) -> Duration {
         after_deadline(self.deadline())
@@ -132,11 +166,6 @@ pub fn file_max_bytes() -> u64 {
     OVERRIDES.get().and_then(|set| set.file_max_bytes).unwrap_or(DEFAULT_FILE_MAX_BYTES)
 }
 
-/// The most calls one kept copy of an installed role module runs at once (the operator's `LF_ROLE_CALLS_IN_FLIGHT`, else 8).
-pub fn calls_at_once() -> usize {
-    let most = OVERRIDES.get().and_then(|set| set.calls_in_flight).unwrap_or(DEFAULT_CALLS_IN_FLIGHT);
-    usize::try_from(most).unwrap_or(usize::MAX)
-}
 
 /// The code of a file refused for being past what an installed role module is sent.
 pub const ROLE_FILE_TOO_LARGE: &str = "ROLE_FILE_TOO_LARGE";
@@ -500,14 +529,14 @@ mod tests {
     #[test]
     fn each_role_deadline_override_is_read_and_unset_ones_are_left() {
         let set = overrides_of(&reading(&[(OCR_DEADLINE_ENV, "900000"), (WAKE_DEADLINE_ENV, " 5000 "), (FILES_DEADLINE_ENV, "1")])).unwrap();
-        assert_eq!(set, Overrides { ocr: Some(900_000), wake: Some(5_000), files: Some(1), file_max_bytes: None, calls_in_flight: None });
+        assert_eq!(set, Overrides { ocr: Some(900_000), wake: Some(5_000), files: Some(1), file_max_bytes: None, ..Overrides::default() });
         assert_eq!(overrides_of(&reading(&[])).unwrap(), Overrides::default());
-        assert_eq!(overrides_of(&reading(&[(WAKE_DEADLINE_ENV, "7000")])).unwrap(), Overrides { ocr: None, wake: Some(7_000), files: None, file_max_bytes: None, calls_in_flight: None });
+        assert_eq!(overrides_of(&reading(&[(WAKE_DEADLINE_ENV, "7000")])).unwrap(), Overrides { wake: Some(7_000), ..Overrides::default() });
     }
 
     #[test]
     fn a_role_deadline_override_that_is_not_a_positive_whole_number_refuses_the_start_by_its_name() {
-        for var in [OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV, FILES_DEADLINE_ENV, FILE_MAX_BYTES_ENV, CALLS_IN_FLIGHT_ENV] {
+        for var in [OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV, FILES_DEADLINE_ENV, FILE_MAX_BYTES_ENV].into_iter().chain(CALLS_IN_FLIGHT_ENVS) {
             for bad in ["0", "-5", "ten", "1.5", "30s"] {
                 let refused = overrides_of(&reading(&[(var, bad)])).unwrap_err();
                 assert!(refused.starts_with(&format!("{var}=\"{bad}\" is not a positive whole number.")), "{refused}");
@@ -523,11 +552,34 @@ mod tests {
         assert_eq!(DEFAULT_FILE_MAX_BYTES, 16_777_216);
     }
 
+    const CALLS_IN_FLIGHT_ENVS: [&str; 6] = [
+        OCR_CALLS_IN_FLIGHT_ENV,
+        FILES_CALLS_IN_FLIGHT_ENV,
+        MODELS_CALLS_IN_FLIGHT_ENV,
+        JUDGE_CALLS_IN_FLIGHT_ENV,
+        LIMITER_CALLS_IN_FLIGHT_ENV,
+        WAKE_CALLS_IN_FLIGHT_ENV,
+    ];
+
     #[test]
-    fn the_calls_a_kept_role_module_runs_at_once_are_8_unless_the_operator_sets_another_number() {
-        assert_eq!(overrides_of(&reading(&[(CALLS_IN_FLIGHT_ENV, " 3 ")])).unwrap().calls_in_flight, Some(3));
-        assert_eq!(overrides_of(&reading(&[])).unwrap().calls_in_flight, None);
-        assert_eq!(DEFAULT_CALLS_IN_FLIGHT, 8);
+    fn only_the_roles_that_carry_file_bytes_have_a_bound_on_calls_in_flight_by_default() {
+        // Nothing sets the process's overrides in this test binary, so each role runs on its contract's own number.
+        assert_eq!((super::OCR.calls_at_once(), super::FILES.calls_at_once()), (Some(8), Some(8)));
+        assert_eq!((super::MODELS.calls_at_once(), super::JUDGE.calls_at_once(), super::LIMITER.calls_at_once(), super::WAKE.calls_at_once()), (None, None, None, None));
+    }
+
+    #[test]
+    fn each_roles_calls_in_flight_override_is_read_and_an_unset_or_empty_one_is_left() {
+        let read = |var: &str| overrides_of(&reading(&[(var, " 3 ")])).unwrap();
+        assert_eq!(read(OCR_CALLS_IN_FLIGHT_ENV), Overrides { ocr_calls: Some(3), ..Overrides::default() });
+        assert_eq!(read(FILES_CALLS_IN_FLIGHT_ENV), Overrides { files_calls: Some(3), ..Overrides::default() });
+        assert_eq!(read(MODELS_CALLS_IN_FLIGHT_ENV), Overrides { models_calls: Some(3), ..Overrides::default() });
+        assert_eq!(read(JUDGE_CALLS_IN_FLIGHT_ENV), Overrides { judge_calls: Some(3), ..Overrides::default() });
+        assert_eq!(read(LIMITER_CALLS_IN_FLIGHT_ENV), Overrides { limiter_calls: Some(3), ..Overrides::default() });
+        assert_eq!(read(WAKE_CALLS_IN_FLIGHT_ENV), Overrides { wake_calls: Some(3), ..Overrides::default() });
+        for var in CALLS_IN_FLIGHT_ENVS {
+            assert_eq!(overrides_of(&reading(&[(var, "")])).unwrap(), Overrides::default(), "{var}");
+        }
     }
 
     #[test]

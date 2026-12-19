@@ -421,6 +421,29 @@ fn a_call_that_waited_for_its_turn_runs_for_the_time_left_of_its_deadline() {
     });
 }
 
+/// With no bound, calls that each wait on a peer that never answers all run at once and end at the one deadline (a module
+/// opens four connections at once, so four): with a bound of two, the third would wait for a place.
+#[test]
+fn with_no_bound_every_call_runs_at_once() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = std::rc::Rc::new(limiter(Loading { calls_at_once: None, ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(2)) }));
+        ask(&module, "probe.state", "{}").await.unwrap();
+        let hang = to("127.0.0.1", silent.port, "");
+        let started = Instant::now();
+        let calls: Vec<_> = (0..4)
+            .map(|_| {
+                let (module, hang) = (module.clone(), hang.clone());
+                tokio::task::spawn_local(async move { ask(&module, "probe.hang", &hang).await })
+            })
+            .collect();
+        for call in calls {
+            assert_eq!(call.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(2)));
+        }
+        assert!(started.elapsed() < Duration::from_millis(3500), "ended after {:?}", started.elapsed());
+    });
+}
+
 /// A module its host stopped: the call running on it is interrupted at once, long before its deadline,
 /// and no copy of it starts after.
 #[test]
