@@ -11,7 +11,7 @@ import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
 import pricing from '../../../modules/anthropic/prices.json';
 import { BEHAVIOUR_BACKOFF } from '../gemini_read';
-import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODEL, DEFAULT_REQUEST_TIMEOUT_MS, MANIFEST, ocrAnswer, type Reaching } from '../ocr';
+import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODEL, DEFAULT_REQUEST_TIMEOUT_MS, MANIFEST, checkInstall, ocrAnswer, type Reaching } from '../ocr';
 import { fakeGeminiApi, filePartOf, replyOf, type Fake, type Reply, type Scripted } from './fake_gemini_api';
 
 const fakes: Fake[] = [];
@@ -221,6 +221,19 @@ describe('the model', () => {
     expect((await refuse({ model_map: '{"claude-sonnet-5": "openai/gpt"}' })).message).toContain("this module's vendor is gemini");
     expect((await refuse({ model_map: '{"claude-sonnet-5": "Gemini x"}' })).message).toContain('write it as gemini/<model>');
     expect(api.seen).toHaveLength(0);
+  });
+});
+
+describe('the settings read with no request, as connect and check hand them over', () => {
+  test('a setting that cannot be read is refused by its name, and the defaults and a good install pass', () => {
+    expect(() => checkInstall({})).not.toThrow();
+    expect(() => checkInstall({ api_key: 'test-key', model_map: '{"claude-sonnet-5": "gemini/gemini-3.8-flash"}', max_file_bytes: '1000' })).not.toThrow();
+    expect(() => checkInstall({ max_output_tokens: 'many' })).toThrow('the max_output_tokens setting is "many", which is not a positive whole number');
+    expect(() => checkInstall({ model_map: '{' })).toThrow('the model_map setting is not valid JSON');
+  });
+
+  test('a message built from a setting never repeats the key', () => {
+    expect(() => checkInstall({ api_key: 'secret-key-1234', max_file_bytes: 'secret-key-1234' })).not.toThrow('secret-key-1234');
   });
 });
 

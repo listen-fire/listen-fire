@@ -7,12 +7,9 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
-import { SlotClient, startModule } from 'movement-engine/public/module-wire';
-
 import pricing from '../../../../modules/anthropic/prices.json';
 import { fakeGeminiApi, filePartOf, replyOf, type Fake } from '../../../../role-modules/ocr-gemini/__test__/fake_gemini_api';
 import { companies, project } from './example';
-import { lfBinary } from './lf_bin';
 import { geminiOcrModule, withRoleModules, type RoleModuleProject } from './role_module';
 import { DECK, lfRun, readDeck, spent, withScanner } from './scanned_deck';
 
@@ -80,22 +77,8 @@ test('check and connect load the module and ask the API nothing', async () => {
   assert.equal(gemini.seen.length, 0, 'no read was made');
 });
 
-test('a setting that cannot be read is refused by its name over --contract-ocr-slot, and the API is asked nothing', async () => {
+test('a setting that cannot be read fails connect by its name, before any read, and the API is asked nothing', async () => {
   const gemini = await fakeGemini();
-  const at = await geminiProject(gemini.url, { max_output_tokens: 'many' });
-  const cacheBefore = process.env.LF_CACHE_DIR;
-  process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
-  const module = await startModule(lfBinary(), ['--contract-ocr-slot', '--dir', at.dir]);
-  try {
-    const client = new SlotClient(module.address, {});
-    await assert.rejects(
-      client.call('ocr.read', { bytes: DECK.toString('base64'), contentType: 'application/pdf', label: 'x' }),
-      /the max_output_tokens setting is "many", which is not a positive whole number/,
-    );
-  } finally {
-    await module.close();
-    if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
-    else process.env.LF_CACHE_DIR = cacheBefore;
-  }
+  await assert.rejects(geminiProject(gemini.url, { max_output_tokens: 'many' }), /the max_output_tokens setting is "many", which is not a positive whole number/);
   assert.equal(gemini.seen.length, 0);
 });

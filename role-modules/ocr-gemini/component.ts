@@ -9,12 +9,13 @@ import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import { componentRole } from '@listen-fire/module-kit/component/role_entry';
 
 import { BEHAVIOUR_BACKOFF } from './gemini_read';
-import { MANIFEST, ocrAnswer } from './ocr';
+import { checkInstall, MANIFEST, ocrAnswer } from './ocr';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com';
 
 export const ocr = componentRole({
   manifest: MANIFEST,
+  checkSettings: checkInstall,
   answer: ocrAnswer(() => ({
     fetch: (url, init) => fetch(url, init),
     baseUrl: baseUrlOverride() ?? DEFAULT_BASE_URL,

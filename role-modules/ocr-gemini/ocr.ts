@@ -298,12 +298,25 @@ export function ocrAnswer(reaching: () => Reaching): SlotAnswer {
     try {
       return await answer(method, params, settings);
     } catch (error) {
-      const key = settings.api_key;
-      if (typeof key !== 'string' || !(error instanceof Error)) throw error;
-      if (error instanceof SlotRefusal) throw new SlotRefusal(error.code, withoutKey(error.message, key), error.data);
-      throw new Error(withoutKey(error.message, key));
+      throw withoutTheKey(error, settings);
     }
   };
+}
+
+function withoutTheKey(error: unknown, settings: Record<string, unknown>): unknown {
+  const key = settings.api_key;
+  if (typeof key !== 'string' || !(error instanceof Error)) return error;
+  if (error instanceof SlotRefusal) return new SlotRefusal(error.code, withoutKey(error.message, key), error.data);
+  return new Error(withoutKey(error.message, key));
+}
+
+/** The install's settings read as a read reads them, with no request: the host hands them to the module at `connect` and `check`. */
+export function checkInstall(settings: Record<string, unknown>): void {
+  try {
+    readInstall(settings);
+  } catch (error) {
+    throw withoutTheKey(error, settings);
+  }
 }
 
 export { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODEL, DEFAULT_REQUEST_TIMEOUT_MS, DEFAULT_TOKENS_PER_PAGE };
