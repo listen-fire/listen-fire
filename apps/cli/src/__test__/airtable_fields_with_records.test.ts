@@ -1,14 +1,14 @@
 // A walk over an Airtable table's records reads a field of each with no call
 // to the module per record: the request names the fields the program reads,
 // and the component sends them with each record. Run by `listen-fire run`
-// against the fake Airtable, with the run's limit on calls to modules set
-// lower than a call per record, so the walk can only complete if the values
-// came with the records.
+// against the fake Airtable, with the run's limit on requests to outside
+// systems (lf.yaml's maxRunRequests) set lower than a request per record, so
+// the walk can only complete if the values came with the records.
 
 import './no_module_process';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -19,7 +19,7 @@ import { freePort, lf } from './interactive';
 import { ok, within } from './step_helpers';
 
 const RECORDS = 40;
-const CEILING = '30';
+const LIMIT = '30';
 // The component this checkout built, not the one beside whichever checkout's
 // target directory the binary under test sits in.
 const MODULES_DIR = join(__dirname, '../../../../modules');
@@ -75,12 +75,13 @@ function names(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire names
 `;
 
-function run(dir: string, ceiling: string) {
-  const ran = spawnSync(...lfCommand(['run', 'names']), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', LF_MODULES_DIR: MODULES_DIR, REMOTE_ADAPTER_MAX_CALLS_PER_RUN: ceiling } });
+function run(dir: string, limit: string) {
+  appendFileSync(join(dir, 'lf.yaml'), `\nmaxRunRequests: ${limit}\n`);
+  const ran = spawnSync(...lfCommand(['run', 'names']), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1', LF_MODULES_DIR: MODULES_DIR } });
   return `${ran.stdout}${ran.stderr}`;
 }
 
-test(`a walk over ${RECORDS} records that reads a field of each completes within ${CEILING} calls to the module`, async () => {
+test(`a walk over ${RECORDS} records that reads a field of each completes within ${LIMIT} requests`, async () => {
   const fake = await fakeChannels();
   try {
     const dir = await connected(fake.url);
@@ -89,8 +90,8 @@ test(`a walk over ${RECORDS} records that reads a field of each completes within
     const checked = lfSync(dir, 'check');
     assert.equal(checked.code, 0, checked.out);
 
-    const out = run(dir, CEILING);
-    assert.doesNotMatch(out, /call ceiling reached/, out);
+    const out = run(dir, LIMIT);
+    assert.doesNotMatch(out, /Run request limit reached/, out);
     const open = Array.from({ length: RECORDS }, (_, n) => n).filter((n) => n % 5 !== 0).map((n) => `Walk ${n}`).sort();
     assert.ok(out.includes(open.join(', ')), `the run answers the names of the open companies, ordered by name:\n${out}`);
   } finally {

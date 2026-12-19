@@ -482,14 +482,24 @@ test('the same map with no onError fails the run, naming the file it cannot read
   assert.ok(!ran.out.includes('Note show:kept'), ran.out);
 });
 
-test('a read that hits the run\'s call ceiling is not forgiven by onError "warn"', async () => {
-  const project = await setUp();
-  // The walk and two reads of two calls each use the ceiling up: the third read is the call that hits it.
-  const ran = await firesAsync({ ...project, env: { ...project.env, REMOTE_ADAPTER_MAX_CALLS_PER_RUN: '24' } }, 'ceiling', THREE_FILES(', { onError: "warn" }'));
-  assert.notEqual(ran.code, 0, ran.out);
-  assert.deepEqual(logged(ran.out, 'resolveFileRef').sort(), ['=once-1', '=once-2'], ran.out);
-  assert.match(ran.out, /call ceiling reached.*REMOTE_ADAPTER_MAX_CALLS_PER_RUN/, ran.out);
-  assert.ok(!ran.out.includes('Note show:kept'), ran.out);
+test("a fire's file fetches count toward the firing run's requests", async () => {
+  const fake = await vendor();
+  try {
+    const project = await setUp({ vendor: fake.base });
+    appendFileSync(join(project.dir, 'lf.yaml'), '\nmaxRunRequests: 1\n');
+    // The host's read of link-a is the run's one request; the next fire's ask of the module is refused before anything is sent.
+    const ran = await firesAsync(project, 'counted', `${LINK('link-a')}\n${LINK('link-big')}`);
+    assert.notEqual(ran.code, 0, ran.out);
+    assert.deepEqual(fake.asked, ['link-a'], ran.out);
+    assert.ok(
+      ran.out.includes(
+        'Run request limit reached: this run made 1 requests to outside systems, the most one run may make (lf.yaml\'s maxRunRequests). The next was to "@lf/kitfiles".',
+      ),
+      ran.out,
+    );
+  } finally {
+    await fake.stop();
+  }
 });
 
 // A file with an owner whose bytes the host cannot get fails the run naming the file, whatever stopped it.

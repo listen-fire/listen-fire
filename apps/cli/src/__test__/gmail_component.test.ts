@@ -6,7 +6,7 @@
 import './no_module_process';
 
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -172,6 +172,30 @@ test('Gmail as a component: a walk, a send, and a poll that fires one run', { ti
     const runs = (await ok('runs', lf(dir, ['runs']))).trim().split('\n').filter((line) => line.includes('got:got'));
     assert.equal(runs.length, 1, runs.join('\n'));
     assert.deepEqual((await shown(dir, 'got')).record.value, { subject: 'Your invoice' });
+  } finally {
+    await fake.stop();
+  }
+});
+
+test("a component's requests are counted by the host, one per request it sends", { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    written(dir);
+    appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunRequests: 4\n');
+    // The walk sends one request for the list, one for each message and one for the mailbox's labels: two messages are four.
+    await fake.message({ id: 'm-1', subject: 'Q3 figures', from: 'Rita <rita@acme.example>', bodyText: 'Attached.' });
+    await fake.message({ id: 'm-2', subject: 'Hello', from: 'Ben <ben@other.example>', bodyText: 'Hi.' });
+    const within = await run(dir, 'run', 'walk');
+    assert.equal(within.code, 0, within.out);
+    // A third message is a fifth request, which the host does not send.
+    await fake.message({ id: 'm-3', subject: 'Your invoice', from: 'Rita <rita@acme.example>' });
+    const past = await run(dir, 'run', 'walk');
+    assert.notEqual(past.code, 0, past.out);
+    assert.ok(
+      past.out.includes('Run request limit reached: this run made 4 requests to outside systems, the most one run may make (lf.yaml\'s maxRunRequests). The next was to "@lf/gmail".'),
+      past.out,
+    );
   } finally {
     await fake.stop();
   }

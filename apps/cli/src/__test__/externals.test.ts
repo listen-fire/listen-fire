@@ -1,14 +1,14 @@
 // Externals through the hosted product's own adapter path: a file a movement
 // makes crosses to an external as a URL the document store's local backend
 // serves; a dry run captures its writes instead of making them; a run that
-// calls an external too often is stopped at the segment's call ceiling; an
+// makes more requests than lf.yaml's maxRunRequests is stopped; an
 // external stating a minor of the adapter protocol newer than listen-fire speaks is
 // refused by name; an external's comment reaches the host as an arrival.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PROTOCOL_MINOR } from 'engine-contracts';
 import { companies, externalPort, lf, lfCommand, project, served } from './example';
@@ -72,16 +72,17 @@ listen to manual-[:Invocations]-> fire welcome_by_hand
   assert.ok(!existsSync(join(dir, STATE)) || companies(dir).length === 0, 'nothing reached the external');
 });
 
-test('a run past the call ceiling is stopped, naming the knob', () => {
+test('a run past maxRunRequests is stopped, naming the setting', () => {
   const dir = project();
+  appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunRequests: 1\n');
   const run = spawnSync(...lfCommand(['run', '--event', 'events/company_created.json']), {
     cwd: dir,
     encoding: 'utf8',
-    env: { ...process.env, NODE_NO_WARNINGS: '1', REMOTE_ADAPTER_MAX_CALLS_PER_RUN: '1' },
+    env: { ...process.env, NODE_NO_WARNINGS: '1' },
   });
   const out = `${run.stdout}${run.stderr}`;
   assert.equal(run.status, 1, out);
-  assert.match(out, /call ceiling reached.*REMOTE_ADAPTER_MAX_CALLS_PER_RUN/);
+  assert.match(out, /Run request limit reached: this run made 1 requests to outside systems.*raise maxRunRequests in lf\.yaml/);
 });
 
 test('listen-fire check refuses an external stating a newer protocol minor, naming its package and the range listen-fire speaks', () => {
