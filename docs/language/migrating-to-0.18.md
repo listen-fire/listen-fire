@@ -273,7 +273,7 @@ A delivery from Slack may need two lookups it does not carry: the channel's name
 | `SLACK_LOOKUP_RETRIES` | `lookup_retries` | 0 |
 | `SLACK_LOOKUP_FAILURE_CACHE_MS` | `lookup_failure_cache_ms` | 5000 |
 
-The meaning is the same. A value that is not a whole number in range is the default. To set one:
+The meaning is the same. A value that is not a whole number in range fails by the setting's name; it is not replaced by the default. To set one:
 
 ```
 listen-fire connect @lf/slack --setting lookup_timeout_ms=3000

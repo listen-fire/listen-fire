@@ -19,3 +19,4 @@ An upload asks for an upload address with the stored file's length (`files.getUp
 - `SlackAdapter` is no longer replaced by a Node subclass in `index`.
 - A file made in a program from a web address is no longer uploaded: it has no length, so the write is refused as not applied before any request, and the text says to pass a file that came from a module or was stored instead.
 - A Slack module served by Node cannot read or send a file from a file argument in this release. The first use fails with `files are served to a module built as a component in this release`.
+- A Slack lookup setting (`lookup_timeout_ms`, `lookup_retries`, `lookup_failure_cache_ms`) that is not a whole number in range now fails by the setting's name. It was the default, silently. Fix the value or remove the setting.

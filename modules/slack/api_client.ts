@@ -40,7 +40,7 @@ const slackCredsParser = z.object({
 });
 
 /** How a delivery's lookups are bounded: the operator's to set at connect. A
- *  value that is not a whole number in range is the default. */
+ *  value that is not a whole number in range fails by name. */
 export interface SlackLookupSettings {
   /** `lookup_timeout_ms`: how long one call may take (2000). */
   timeoutMs: number;
@@ -62,12 +62,16 @@ export const SLACK_LOOKUP_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinit
   { name: 'lookup_failure_cache_ms', label: 'Milliseconds a failed lookup is remembered (5000)', optional: true },
 ];
 
-/** The lookup bounds from an install's settings. */
+/** The lookup bounds from an install's settings. A setting that is given and is not a whole number of at least its least throws, naming it: it is never replaced by the default. */
 export function lookupSettingsFrom(settings: Readonly<Record<string, string | undefined>>): SlackLookupSettings {
   const setting = (name: string, fallback: number, least: number) => {
     const raw = settings[name];
-    const parsed = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
-    return Number.isInteger(parsed) && parsed >= least ? parsed : fallback;
+    if (raw === undefined) return fallback;
+    const parsed = raw.trim() === '' ? NaN : Number(raw);
+    if (!Number.isInteger(parsed) || parsed < least) {
+      throw new Error(`@lf/slack: the setting ${name} must be a whole number, at least ${least}; it is ${JSON.stringify(raw)}.`);
+    }
+    return parsed;
   };
   return {
     timeoutMs: setting('lookup_timeout_ms', DEFAULT_SLACK_LOOKUP_SETTINGS.timeoutMs, 1),

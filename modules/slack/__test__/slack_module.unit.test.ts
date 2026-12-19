@@ -342,11 +342,16 @@ describe('@lf/slack', () => {
     });
   });
 
-  it('a delivery\'s lookups are bounded by the operator\'s settings, each a default where unset or out of range', async () => {
+  it('a delivery\'s lookups are bounded by the operator\'s settings, each a default where unset', async () => {
     const { lookupSettingsFrom } = await import('../api_client');
     expect(lookupSettingsFrom({})).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
     expect(lookupSettingsFrom({ lookup_timeout_ms: '750', lookup_retries: '1', lookup_failure_cache_ms: '0' })).toEqual({ timeoutMs: 750, retries: 1, failureCacheMs: 0 });
-    expect(lookupSettingsFrom({ lookup_timeout_ms: '0', lookup_retries: '-1', lookup_failure_cache_ms: 'soon' })).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
+    // A value that cannot be read fails by its name; it is never the default.
+    expect(() => lookupSettingsFrom({ lookup_timeout_ms: '0' })).toThrow(/lookup_timeout_ms/);
+    expect(() => lookupSettingsFrom({ lookup_retries: '-1' })).toThrow(/lookup_retries/);
+    expect(() => lookupSettingsFrom({ lookup_failure_cache_ms: 'soon' })).toThrow(/lookup_failure_cache_ms/);
+    expect(() => lookupSettingsFrom({ lookup_timeout_ms: '' })).toThrow(/lookup_timeout_ms/);
+    expect(() => lookupSettingsFrom({ lookup_retries: '1.5' })).toThrow(/lookup_retries/);
     // The environment is not read: the old names mean nothing.
     expect(lookupSettingsFrom({ SLACK_LOOKUP_TIMEOUT_MS: '750' })).toEqual({ timeoutMs: 2000, retries: 0, failureCacheMs: 5000 });
   });
