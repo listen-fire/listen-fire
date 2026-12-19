@@ -53,6 +53,9 @@ pub struct HopRead {
     /// The most records the module answers a walk of this edge with; it cuts
     /// there (from 0.18 it says so, and a walk with no LIMIT within it fails).
     pub ceiling: Option<u64>,
+    /// The hop states no ORDER BY, or the edge's declared natural order
+    /// (`module_applies_order`): the module's first records are the walk's.
+    pub in_module_order: bool,
 }
 
 /// The record for the hop `step` off `from`, landing on `target`.
@@ -69,6 +72,11 @@ pub fn hop_read(typing: &Typing, from: &Position, step: &EdgeStep, target: Optio
         limited_by: limited_by(step, filtered_by),
         may_stop_early: may_stop_early(from, &HopOrder { step, capability: capability.as_ref(), target }),
         ceiling: capability.as_ref().and_then(|c| c.ceiling),
+        in_module_order: step
+            .cardinality
+            .as_ref()
+            .and_then(|c| Some((c.order_by.as_deref()?, c.order_direction)))
+            .is_none_or(|(key, direction)| module_applies_order(capability.as_ref(), key, direction)),
         expected_records: match from {
             Position::Meta { instance } => instance.schema.collections.get(&step.edge_type_id).and_then(|c| c.expected_records),
             _ => None,
@@ -96,16 +104,26 @@ pub fn filter_here_message(edge: &str, read: &HopRead, limit: Option<f64>) -> Op
 }
 
 /// The warning on a hop over an edge whose module cuts a walk at its own
-/// ceiling: `None` where the hop's LIMIT is within it. `limit` is the hop's LIMIT.
+/// ceiling: `None` where the hop's LIMIT is within it and its order is the
+/// module's own (the engine's `cut_answers` passes the same walks). `limit`
+/// is the hop's LIMIT.
 pub fn walk_ceiling_message(edge: &str, read: &HopRead, limit: Option<f64>) -> Option<String> {
     let ceiling = read.ceiling?;
-    if limit.is_some_and(|n| n <= ceiling as f64) {
+    let within = limit.is_some_and(|n| n <= ceiling as f64);
+    if within && read.in_module_order {
         return None;
     }
     let ceiling = grouped(ceiling);
-    Some(format!(
-        "Every run reads at most {ceiling} records of '{edge}', the module's own ceiling; with no LIMIT the run fails when there are more. Add a LIMIT of {ceiling} or less, or narrow the WHERE."
-    ))
+    let mut sentences = vec![match within {
+        true => format!("Every run reads at most {ceiling} records of '{edge}', the module's own ceiling; when there are more the run fails."),
+        false => format!(
+            "Every run reads at most {ceiling} records of '{edge}', the module's own ceiling; with no LIMIT the run fails when there are more. Add a LIMIT of {ceiling} or less, or narrow the WHERE."
+        ),
+    }];
+    if !read.in_module_order {
+        sentences.push("The module returns them in its own order, so the engine cannot sort past them: order by the edge's own order or narrow the WHERE.".to_string());
+    }
+    Some(sentences.join(" "))
 }
 
 /// The hop a record is worked out for, and the typing that knows its scope.
