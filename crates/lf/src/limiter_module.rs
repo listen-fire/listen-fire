@@ -589,12 +589,16 @@ pub(crate) mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let waited = tokio::task::LocalSet::new().block_on(&runtime, async {
             let request = Acquire { key: "k".into(), cost: 1, limits: Vec::new(), hold_ms: 1000 };
-            drop(crate::limiter::acquire(&limiter, &request).await.unwrap());
+            // The process's own table of releases on their way is shared with every test beside this one,
+            // and the wait is as long as the longest limit among them: this test counts in a table of its own.
+            let table = Arc::new(crate::limiter::Table::default());
+            let Grant::Granted { permit } = limiter.acquire_awaited(&request).await.unwrap() else { panic!("not granted") };
+            table.release_dropped(limiter.clone(), permit, |_| {});
             let started = std::time::Instant::now();
-            // As above: the exit's wait would release other tests' places at the limits door.
-            crate::limiter::releases_sent().await;
+            table.releases_sent().await;
             started.elapsed()
         });
+        // The wait ends at the client's limit; the slack is for a loaded machine only.
         assert!(waited < limit + Duration::from_millis(1000), "the wait on the way out took {waited:?}");
     }
 

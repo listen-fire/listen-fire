@@ -561,31 +561,14 @@ impl Drop for Held {
 /// A release that fails is only logged, since the permit's place lapses then anyway. With no
 /// runtime at hand, it is asked on this thread, under the limiter's own time limit.
 pub fn release_dropped(limiter: Arc<dyn Limiter>, permit: String, failed: impl FnOnce(LimiterError) + Send + 'static) {
-    match tokio::runtime::Handle::try_current() {
-        Ok(runtime) if limiter.released().is_none() => {
-            let sending = on_its_way(limiter.as_ref());
-            runtime.spawn(async move {
-                let released = limiter.release_awaited(&permit).await;
-                if let Err(error) = released {
-                    failed(error);
-                }
-                drop(sending);
-            });
-        }
-        _ => {
-            if let Err(error) = limiter.release(&permit) {
-                failed(error);
-            }
-        }
-    }
+    SENDING.release_dropped(limiter, permit, failed);
 }
 
 /// Counts a release to `limiter` in `SENDING` until the guard is dropped, so every way out of the
 /// process waits for it. Taken before the release exists where a permit may still be granted: the
 /// limits door's acquire, whose asker may be gone when its grant arrives (crate::limits_door).
 pub fn on_its_way(limiter: &dyn Limiter) -> OnItsWay {
-    let reached = limiter.reached().unwrap_or_else(|| Reached { name: "the limiter".into(), within: crate::role_contract::LIMITER.host_waits() });
-    SENDING.start(reached)
+    SENDING.on_its_way(limiter)
 }
 
 /// The releases handed to the runtime and not yet answered, each with the limiter it goes to.
@@ -598,7 +581,7 @@ struct Sending {
 /// The table of releases on their way, with the means to wait for it to empty. One table serves
 /// the process (`SENDING`); a test makes its own, so releases of other tests are not waited for.
 #[derive(Default)]
-struct Table {
+pub(crate) struct Table {
     sending: Mutex<Sending>,
     /// Told each time a release is answered: `wait` awaits it, `wait_blocking` waits on it.
     answered: Notify,
@@ -608,6 +591,40 @@ struct Table {
 static SENDING: std::sync::LazyLock<Arc<Table>> = std::sync::LazyLock::new(Arc::default);
 
 impl Table {
+    /// `release_dropped`, counted in this table.
+    pub(crate) fn release_dropped(self: &Arc<Self>, limiter: Arc<dyn Limiter>, permit: String, failed: impl FnOnce(LimiterError) + Send + 'static) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if limiter.released().is_none() => {
+                let sending = self.on_its_way(limiter.as_ref());
+                runtime.spawn(async move {
+                    let released = limiter.release_awaited(&permit).await;
+                    if let Err(error) = released {
+                        failed(error);
+                    }
+                    drop(sending);
+                });
+            }
+            _ => {
+                if let Err(error) = limiter.release(&permit) {
+                    failed(error);
+                }
+            }
+        }
+    }
+
+    fn on_its_way(self: &Arc<Self>, limiter: &dyn Limiter) -> OnItsWay {
+        let reached = limiter.reached().unwrap_or_else(|| Reached { name: "the limiter".into(), within: crate::role_contract::LIMITER.host_waits() });
+        self.start(reached)
+    }
+
+    /// `releases_sent` for the releases counted in this table.
+    pub(crate) async fn releases_sent(&self) {
+        let Some(bound) = self.bound().map(exit_bound_now) else { return };
+        for line in self.wait(bound).await {
+            eprintln!("{line}");
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Sending> {
         self.sending.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -694,10 +711,7 @@ fn unsent_line(limiter: &str, count: usize, waited: Duration) -> String {
 /// Awaited on the runtime that sends them, so it drives them meanwhile. The client's own limit ends
 /// each release first, so the bound is a backstop.
 pub async fn releases_sent() {
-    let Some(bound) = SENDING.bound().map(exit_bound_now) else { return };
-    for line in SENDING.wait(bound).await {
-        eprintln!("{line}");
-    }
+    SENDING.releases_sent().await;
 }
 
 /// The least the waits at exit may be given, whatever a deadline leaves: a release that is sent and
