@@ -53,8 +53,9 @@ pub enum SendError {
     Before(String),
     Secret(SecretError),
     Rpc(RpcError),
-    /// The run has made as many requests to outside systems as it may (crate::run_requests).
-    RequestLimit(String),
+    /// The run has made as many requests to outside systems as it may (crate::run_requests); `sent`: a request
+    /// of the call went out before the limit stopped it.
+    RequestLimit { message: String, sent: bool },
 }
 
 impl From<SecretError> for SendError {
@@ -66,7 +67,7 @@ impl From<SecretError> for SendError {
 impl From<SendError> for String {
     fn from(error: SendError) -> String {
         match error {
-            SendError::Before(message) | SendError::RequestLimit(message) => message,
+            SendError::Before(message) | SendError::RequestLimit { message, .. } => message,
             SendError::Secret(error) => error.message(),
             SendError::Rpc(error) => error.message(),
         }
@@ -84,7 +85,7 @@ impl From<SendError> for CallFailure {
             }
             SendError::Secret(error) => CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: None, code: None, refusal: None, unanswered: false },
             SendError::Rpc(error) => error.into(),
-            SendError::RequestLimit(message) => CallFailure::RequestLimit(message),
+            SendError::RequestLimit { message, sent } => CallFailure::RequestLimit { message, sent },
         }
     }
 }
@@ -128,6 +129,8 @@ pub struct InRun<'a> {
     pub state: StateOf<'a>,
     /// What the run's requests to outside systems are counted against: every call made inside a run is.
     pub requests: &'a std::sync::Arc<crate::run_requests::RunRequests>,
+    /// The record of one call's own requests, which `send` gives each call it makes; none on the run's way in.
+    pub call: Option<&'a std::sync::Arc<crate::run_requests::CallRequests>>,
 }
 
 impl std::fmt::Debug for InRun<'_> {
@@ -139,6 +142,11 @@ impl std::fmt::Debug for InRun<'_> {
 impl PartialEq for InRun<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id && std::sync::Arc::ptr_eq(self.documents, other.documents) && self.state == other.state && std::sync::Arc::ptr_eq(self.requests, other.requests)
+            && match (self.call, other.call) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -193,7 +201,7 @@ impl CallOrigin<'static> {
     /// A run whose session holds a store of its own in the temp folder; for tests of a table's rows.
     pub fn run_for_test(id: &'static str) -> CallOrigin<'static> {
         let documents: &'static std::sync::Arc<crate::documents::Documents> = Box::leak(Box::new(std::sync::Arc::new(crate::documents::Documents::new(&std::env::temp_dir().join("lf-call-origin-test")))));
-        CallOrigin::Run(InRun { id, documents, state: StateOf::none(), requests: crate::run_requests::RunRequests::for_test() })
+        CallOrigin::Run(InRun { id, documents, state: StateOf::none(), requests: crate::run_requests::RunRequests::for_test(), call: None })
     }
 }
 
@@ -203,6 +211,26 @@ impl<'a> CallOrigin<'a> {
         match self {
             CallOrigin::Run(in_run) => Some(in_run.requests),
             CallOrigin::Arrival | CallOrigin::Command(_) => None,
+        }
+    }
+
+    /// The record of this call's own requests, for a call `send` makes inside a run.
+    fn call_requests(self) -> Option<&'a std::sync::Arc<crate::run_requests::CallRequests>> {
+        match self {
+            CallOrigin::Run(in_run) => in_run.call,
+            CallOrigin::Arrival | CallOrigin::Command(_) => None,
+        }
+    }
+
+    /// The same origin, its calls' requests recorded on `call`.
+    fn recording_on<'b>(self, call: &'b std::sync::Arc<crate::run_requests::CallRequests>) -> CallOrigin<'b>
+    where
+        'a: 'b,
+    {
+        match self {
+            CallOrigin::Run(in_run) => CallOrigin::Run(InRun { call: Some(call), ..in_run }),
+            CallOrigin::Arrival => CallOrigin::Arrival,
+            CallOrigin::Command(state) => CallOrigin::Command(state),
         }
     }
 }
@@ -241,17 +269,17 @@ pub async fn send(
     let run = sending.origin.run_requests().cloned();
     let package = target.external.manifest.module_name().unwrap_or(module);
     if let Some(run) = &run {
-        run.room_for(package).map_err(SendError::RequestLimit)?;
+        run.room_for(package).map_err(|message| SendError::RequestLimit { message, sent: false })?;
     }
-    let refused_before = run.as_ref().map(|run| run.refusals());
+    let own = std::sync::Arc::new(crate::run_requests::CallRequests::default());
+    let sending = Sending { origin: sending.origin.recording_on(&own), ..sending };
     // Boxed: inline, the call's state is copied into every frame and future on
     // the way down from a segment, and a debug build's test thread overflowed.
     let sent = Box::pin(sent_as(target, credentials, credential, signer, sending)).await;
-    // A request the run's limit refused fails the call by the limit, whatever the module made of the refusal.
-    if let (Some(run), Some(before)) = (&run, refused_before)
-        && run.refusals() > before
+    if let Some(run) = &run
+        && let Some(failed) = failed_by_the_limit(&own, run, package)
     {
-        return Err(SendError::RequestLimit(run.reached(package)));
+        return Err(failed);
     }
     sent.map_err(|error| match (error, name) {
         // The module names its vendor, not the connection: a run's error must say which credential to fix.
@@ -260,6 +288,12 @@ pub async fn send(
         }
         (error, _) => error,
     })
+}
+
+/// A request of this call that the run's limit refused fails the call by the limit, whatever the module made of
+/// the refusal; a refusal of another call of the run does not.
+fn failed_by_the_limit(own: &crate::run_requests::CallRequests, run: &crate::run_requests::RunRequests, package: &str) -> Option<SendError> {
+    own.refused().then(|| SendError::RequestLimit { message: run.reached(package), sent: own.sent() })
 }
 
 async fn sent_as(
@@ -410,6 +444,8 @@ struct CountingFor<'a> {
     method: &'a str,
     /// The run the call is made inside, whose count a component's every request is taken from.
     run: Option<&'a std::sync::Arc<crate::run_requests::RunRequests>>,
+    /// The call's own record of its requests, which `send` reads after the call.
+    call: Option<&'a std::sync::Arc<crate::run_requests::CallRequests>>,
 }
 
 /// A module that declares `hostLimits` has each request to its provider counted, and not the call: a
@@ -417,7 +453,10 @@ struct CountingFor<'a> {
 /// one. Any other call is counted whole. A component's `manifest` call at start is lent no web request: it
 /// is made before listen-fire has read whether the module counts its requests.
 async fn counting(counting_for: CountingFor<'_>) -> Result<Counting, String> {
-    let CountingFor { target, caller, request, limiter, method, run } = counting_for;
+    let CountingFor { target, caller, request, limiter, method, run, call } = counting_for;
+    // A call not made through `send` has no one to read its record, but its requests are counted all the same.
+    #[cfg(feature = "wasm")]
+    let call = call.cloned().unwrap_or_default();
     #[cfg(feature = "wasm")]
     let component = matches!(target.reached, Reached::Component(_));
     #[cfg(feature = "wasm")]
@@ -426,11 +465,11 @@ async fn counting(counting_for: CountingFor<'_>) -> Result<Counting, String> {
     if component && target.limits.per_request {
         let opening = crate::request_gate::Opening { module: caller.module, credential: caller.credential.or(caller.install), request: request.clone(), limiter: limiter.clone() };
         let (gate, ticket) = crate::request_gate::HostGate::open(opening)?;
-        let requests = crate::request_gate::counted_for_the_run(crate::request_gate::ForTheRun { rate: Some(gate), run, module: package });
+        let requests = crate::request_gate::counted_for_the_run(crate::request_gate::ForTheRun { rate: Some(gate), run, call: &call, module: package });
         return Ok(Counting { counted: Counted::Requests(ticket), host_limits: None, requests });
     }
     #[cfg(not(feature = "wasm"))]
-    let _ = (caller, method, run);
+    let _ = (caller, method, run, call);
     let door = match (target.limits.per_request, target.reached.address()) {
         (true, Some(address)) => {
             let counting = crate::limits_door::Counting { module: caller.module, credential: caller.credential.or(caller.install), request: request.clone(), limiter: limiter.clone() };
@@ -442,7 +481,7 @@ async fn counting(counting_for: CountingFor<'_>) -> Result<Counting, String> {
     let requests = match (component, method == "manifest", run) {
         (true, true, _) => module_component::RequestLimits::Counted(std::sync::Arc::new(crate::request_gate::NoRequests)),
         // Not held to a rate, but each request it sends is still the run's.
-        (true, false, Some(run)) => crate::request_gate::counted_for_the_run(crate::request_gate::ForTheRun { rate: None, run: Some(run), module: package }),
+        (true, false, Some(run)) => crate::request_gate::counted_for_the_run(crate::request_gate::ForTheRun { rate: None, run: Some(run), call: &call, module: package }),
         (true, false, None) | (false, _, _) => module_component::RequestLimits::NotCounted,
     };
     let (counted, host_limits) = match door {
@@ -486,8 +525,8 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
     let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None, requests: 0 };
-    let run = sending.origin.run_requests();
-    let counted = match counting(CountingFor { target, caller: &caller, request: &request, limiter: &limiter, method: sending.method, run }).await {
+    let (run, call) = (sending.origin.run_requests(), sending.origin.call_requests());
+    let counted = match counting(CountingFor { target, caller: &caller, request: &request, limiter: &limiter, method: sending.method, run, call }).await {
         Ok(counted) => counted,
         Err(message) => return refused(message),
     };
@@ -904,6 +943,7 @@ mod counting_tests {
     use crate::json::Js;
     use crate::limiter::{Caller, Limiter, ModuleLimits, module_limits_of};
     use crate::request_gate::tests::{Scripted, hello_component, on_one_thread};
+    use crate::run_requests::{CallRequests, RunRequests};
 
     const DECLARES: &str = r#"{"hostLimits":true,"limits":[{"scope":"credential","concurrent":4}]}"#;
 
@@ -913,14 +953,15 @@ mod counting_tests {
     }
 
     /// `counted`, for a call made inside `run`.
-    async fn counted_in(limits: &ModuleLimits, method: &str, limiter: &Arc<Scripted>, run: Option<&Arc<crate::run_requests::RunRequests>>) -> Counting {
+    async fn counted_in(limits: &ModuleLimits, method: &str, limiter: &Arc<Scripted>, in_run: Option<(&Arc<RunRequests>, &Arc<CallRequests>)>) -> Counting {
+        let (run, call) = (in_run.map(|(run, _)| run), in_run.map(|(_, call)| call));
         let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("crm", "@acme/crm"), installed: None };
         let reached = Reached::Component(hello_component());
         let target = Target { external: &external, reached: &reached, declarations: &[], methods: &[], settings: &[], limits, inbound_url: None };
         let caller = Caller { module: "crm", install: None, credential: Some("alice_crm"), team: "local" };
         let request = caller.request(&limits.declared);
         let limiter: Arc<dyn Limiter> = limiter.clone();
-        counting(CountingFor { target: &target, caller: &caller, request: &request, limiter: &limiter, method, run }).await.ok().expect("counted")
+        counting(CountingFor { target: &target, caller: &caller, request: &request, limiter: &limiter, method, run, call }).await.ok().expect("counted")
     }
 
     /// Inside a run each request a component sends is one of the run's, whether or not the module declares
@@ -932,9 +973,10 @@ mod counting_tests {
             let declared = module_limits_of(&Js::parse(DECLARES.as_bytes()).unwrap()).unwrap();
             for limits in [declared, ModuleLimits::default()] {
                 let run = Arc::new(crate::run_requests::RunRequests::open(crate::run_requests::Opening { run_id: "r-1", limit: 2, before: 1, env: &|_| None }).unwrap());
+                let call = Arc::new(CallRequests::default());
                 let limiter = Arc::new(Scripted::default());
                 // The call's ticket is held while its requests ask, as `post` holds it until the call answers.
-                let Counting { counted: _ticket, requests, .. } = counted_in(&limits, "records.list", &limiter, Some(&run)).await;
+                let Counting { counted: _ticket, requests, .. } = counted_in(&limits, "records.list", &limiter, Some((&run, &call))).await;
                 let RequestLimits::Counted(gate) = requests else { panic!("a run's component requests are not counted") };
                 assert!(gate.key().ends_with("run r-1"), "{}", gate.key());
                 let by = Instant::now() + Duration::from_secs(5);
@@ -942,14 +984,52 @@ mod counting_tests {
                 let Err(NotAdmitted::PastCeiling(refused)) = gate.admit(by).await else { panic!("a request past the run's limit was let out") };
                 assert!(refused.starts_with("Run request limit reached: this run made 2 requests to outside systems"), "{refused}");
                 assert!(refused.contains("The next was to \"@acme/crm\"."), "{refused}");
-                assert_eq!((run.made_here(), run.refusals()), (1, 1));
+                assert_eq!((run.made_here(), call.sent(), call.refused()), (1, true, true));
             }
             // A manifest call is never the run's: it is made at start.
             let run = Arc::new(crate::run_requests::RunRequests::open(crate::run_requests::Opening { run_id: "r-1", limit: 2, before: 0, env: &|_| None }).unwrap());
-            let Counting { requests, .. } = counted_in(&ModuleLimits::default(), "manifest", &Arc::new(Scripted::default()), Some(&run)).await;
+            let Counting { requests, .. } = counted_in(&ModuleLimits::default(), "manifest", &Arc::new(Scripted::default()), Some((&run, &Arc::default()))).await;
             let RequestLimits::Counted(none) = requests else { panic!("a manifest call's requests are not refused") };
             assert!(none.admit(Instant::now() + Duration::from_secs(5)).await.is_err());
         });
+    }
+
+    /// Two calls of one run in flight, one refused at the limit: only the refused call fails by the limit, and the
+    /// other, which completed, is answered as it completed.
+    #[test]
+    fn a_call_fails_by_the_run_limit_only_by_its_own_refused_request() {
+        on_one_thread(async {
+            let run = Arc::new(RunRequests::open(crate::run_requests::Opening { run_id: "r-1", limit: 1, before: 0, env: &|_| None }).unwrap());
+            let (completed, refused) = (Arc::new(CallRequests::default()), Arc::new(CallRequests::default()));
+            let limiter = Arc::new(Scripted::default());
+            let Counting { requests: first, .. } = counted_in(&ModuleLimits::default(), "records.list", &limiter, Some((&run, &completed))).await;
+            let Counting { requests: second, .. } = counted_in(&ModuleLimits::default(), "records.list", &limiter, Some((&run, &refused))).await;
+            let (RequestLimits::Counted(first), RequestLimits::Counted(second)) = (first, second) else { panic!("a run's component requests are not counted") };
+            let by = Instant::now() + Duration::from_secs(5);
+            assert!(first.admit(by).await.is_ok());
+            assert!(second.admit(by).await.is_err());
+            assert!(super::failed_by_the_limit(&completed, &run, "@acme/crm").is_none(), "the completed call failed by another call's refusal");
+            let Some(super::SendError::RequestLimit { message, sent }) = super::failed_by_the_limit(&refused, &run, "@acme/crm") else { panic!("the refused call did not fail by the limit") };
+            assert!(message.starts_with("Run request limit reached"), "{message}");
+            assert!(!sent, "nothing of the refused call went out");
+        });
+    }
+
+    /// A write that sent a request and then had a later one refused may have been applied; one refused before
+    /// anything of it went out was not.
+    #[test]
+    fn a_write_the_limit_stopped_after_a_request_went_out_may_have_applied() {
+        use crate::segment::WriteOutcome;
+        let run = RunRequests::open(crate::run_requests::Opening { run_id: "r-1", limit: 1, before: 0, env: &|_| None }).unwrap();
+        let call = CallRequests::default();
+        call.take_one(&run, "@acme/crm").unwrap();
+        assert!(call.take_one(&run, "@acme/crm").is_err());
+        let failed: crate::remote::CallFailure = super::failed_by_the_limit(&call, &run, "@acme/crm").expect("failed by the limit").into();
+        assert_eq!(failed.name(), Some(crate::run_requests::RUN_REQUEST_LIMIT_NAME));
+        assert_eq!(WriteOutcome::of_failed("createRecord", &failed), Some(WriteOutcome::MayHaveApplied));
+        let unsent = crate::remote::CallFailure::RequestLimit { message: "stop".into(), sent: false };
+        assert_eq!(WriteOutcome::of_failed("createRecord", &unsent), Some(WriteOutcome::NotApplied));
+        assert_eq!(WriteOutcome::of_failed("records.list", &failed), None);
     }
 
     #[test]

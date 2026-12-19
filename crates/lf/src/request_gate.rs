@@ -314,6 +314,8 @@ mod gate {
     pub struct ForTheRun<'a> {
         pub rate: Option<HostGate>,
         pub run: Option<&'a Arc<crate::run_requests::RunRequests>>,
+        /// The call's own record of what the run's limit let out and refused.
+        pub call: &'a Arc<crate::run_requests::CallRequests>,
         /// The module's name as the run's failure names it.
         pub module: &'a str,
     }
@@ -321,7 +323,7 @@ mod gate {
     /// What a component call's requests ask: the module's declared limits alone outside a run; inside one, those
     /// limits first, when the module declares them, and then the run's count, each request counted once it has its place.
     pub fn counted_for_the_run(for_the_run: ForTheRun<'_>) -> RequestLimits {
-        let ForTheRun { rate, run, module } = for_the_run;
+        let ForTheRun { rate, run, call, module } = for_the_run;
         let Some(run) = run else {
             return match rate {
                 Some(rate) => RequestLimits::Counted(Arc::new(rate)),
@@ -333,13 +335,14 @@ mod gate {
             Some(rate) => format!("{}\nrun {}", rate.key(), run.run_id()),
             None => format!("run {}", run.run_id()),
         };
-        RequestLimits::Counted(Arc::new(RunGate { key, rate, run: run.clone(), module: module.to_owned() }))
+        RequestLimits::Counted(Arc::new(RunGate { key, rate, run: run.clone(), call: call.clone(), module: module.to_owned() }))
     }
 
     struct RunGate {
         key: String,
         rate: Option<HostGate>,
         run: Arc<crate::run_requests::RunRequests>,
+        call: Arc<crate::run_requests::CallRequests>,
         module: String,
     }
 
@@ -350,14 +353,14 @@ mod gate {
 
         fn admit(&self, by: Instant) -> Pin<Box<dyn Future<Output = Result<Box<dyn Admitted>, NotAdmitted>> + Send>> {
             let placing = self.rate.as_ref().map(|rate| rate.admit(by));
-            let (run, module) = (self.run.clone(), self.module.clone());
+            let (run, call, module) = (self.run.clone(), self.call.clone(), self.module.clone());
             Box::pin(async move {
                 let place: Box<dyn Admitted> = match placing {
                     Some(placing) => placing.await?,
                     None => Box::new(NoRate),
                 };
                 // A request past the run's limit is not sent; the place its rate gave is given back as it drops.
-                run.take_one(&module).map_err(NotAdmitted::PastCeiling)?;
+                call.take_one(&run, &module).map_err(NotAdmitted::PastCeiling)?;
                 Ok(place)
             })
         }

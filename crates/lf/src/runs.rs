@@ -1892,7 +1892,7 @@ impl Session {
             Ok(requests) => std::sync::Arc::new(requests),
             Err(refused) => return Ok((Err(Ended::Failed(refused.into())), Vec::new())),
         };
-        let mut adapters = SegmentAdapters::new(&segment_id, &externals, CallOrigin::Run(crate::credential_calls::InRun { id: run_id, documents: &self.documents, state: self.state_of(), requests: &requests }));
+        let mut adapters = SegmentAdapters::new(&segment_id, &externals, CallOrigin::Run(crate::credential_calls::InRun { id: run_id, documents: &self.documents, state: self.state_of(), requests: &requests, call: None }));
         adapters.ledger = Some(crate::loop_breaker::Ledger {
             store: &*self.store,
             run_id: run_id.to_string(),
@@ -3470,7 +3470,7 @@ mod tests {
     /// What a call in `session`'s run is lent for a write, written through and read back from the same place.
     fn write_in_a_run(session: &Session, run: &'static str, key: &str, value: &str) {
         use module_component::{StateAccess, StateStore};
-        let origin = CallOrigin::Run(crate::credential_calls::InRun { id: run, documents: &session.documents, state: session.state_of(), requests: crate::run_requests::RunRequests::for_test() });
+        let origin = CallOrigin::Run(crate::credential_calls::InRun { id: run, documents: &session.documents, state: session.state_of(), requests: crate::run_requests::RunRequests::for_test(), call: None });
         let credential = crate::state_lending::CarriedCredential { name: "drive_work", state_id: Some("3f1c2b8e-0000-4000-8000-000000000001") };
         let lent = crate::state_lending::lending(crate::state_lending::LendingFor { method: "createRecord", credential: Some(credential), module: "@lf/google-drive", origin });
         let StateAccess::ReadWrite(place) = lent.state else { panic!("not lent read and write") };

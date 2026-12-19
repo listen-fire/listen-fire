@@ -152,8 +152,9 @@ const VENDOR_FILE_REFUSED: &str = "VendorFileRefused";
 /// A call's failure, as the engine is answered with it (`AdapterCallError`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallFailure {
-    /// The run made as many requests to outside systems as one may (crate::run_requests).
-    RequestLimit(String),
+    /// The run made as many requests to outside systems as one may (crate::run_requests); `sent`: a request of
+    /// the call went out before the limit stopped it, so a write it made may have been applied.
+    RequestLimit { message: String, sent: bool },
     /// A vendor's file the host could not take whole (a status that is not a 2xx, a connection that failed
     /// or ended early, an answer too long or not finished in time): a failure of the read itself, where a
     /// module's own failure leaves the read to go on without the file.
@@ -177,7 +178,7 @@ impl CallFailure {
     pub(crate) fn before_the_write_was_sent(self) -> CallFailure {
         let not_applied = Some(module_wire::envelope::WRITE_NOT_APPLIED_CODE.to_owned());
         match self {
-            CallFailure::RequestLimit(_) => self,
+            CallFailure::RequestLimit { message, .. } => CallFailure::RequestLimit { message, sent: false },
             CallFailure::VendorFile(message) => CallFailure::Adapter { message, name: Some(VENDOR_FILE_REFUSED.to_owned()), status: None, code: not_applied, refusal: None, unanswered: false },
             // The refusal belongs to the fetch's own call, not to the write.
             CallFailure::Adapter { message, name, status, .. } => CallFailure::Adapter { message, name, status, code: not_applied, refusal: None, unanswered: false },
@@ -191,14 +192,14 @@ impl CallFailure {
 
     pub fn message(&self) -> &str {
         match self {
-            CallFailure::RequestLimit(message) | CallFailure::VendorFile(message) | CallFailure::Adapter { message, .. } => message,
+            CallFailure::RequestLimit { message, .. } | CallFailure::VendorFile(message) | CallFailure::Adapter { message, .. } => message,
         }
     }
 
     /// The module's error code, for a call the module itself answered failed.
     pub fn code(&self) -> Option<&str> {
         match self {
-            CallFailure::RequestLimit(_) | CallFailure::VendorFile(_) => None,
+            CallFailure::RequestLimit { .. } | CallFailure::VendorFile(_) => None,
             CallFailure::Adapter { code, .. } => code.as_deref(),
         }
     }
@@ -206,7 +207,7 @@ impl CallFailure {
     /// The call reached the module and ended without its answer.
     pub fn unanswered(&self) -> bool {
         match self {
-            CallFailure::RequestLimit(_) | CallFailure::VendorFile(_) => false,
+            CallFailure::RequestLimit { .. } | CallFailure::VendorFile(_) => false,
             CallFailure::Adapter { unanswered, .. } => *unanswered,
         }
     }
@@ -214,7 +215,7 @@ impl CallFailure {
     /// The kind of the refusal the module sent with its failure, if it did.
     pub fn refusal_kind(&self) -> Option<&str> {
         match self {
-            CallFailure::RequestLimit(_) | CallFailure::VendorFile(_) => None,
+            CallFailure::RequestLimit { .. } | CallFailure::VendorFile(_) => None,
             CallFailure::Adapter { refusal, .. } => refusal.as_ref()?.get("kind")?.as_str(),
         }
     }
@@ -222,7 +223,7 @@ impl CallFailure {
     /// The error the TypeScript engine raises for it is named so.
     pub fn name(&self) -> Option<&str> {
         match self {
-            CallFailure::RequestLimit(_) => Some(crate::run_requests::RUN_REQUEST_LIMIT_NAME),
+            CallFailure::RequestLimit { .. } => Some(crate::run_requests::RUN_REQUEST_LIMIT_NAME),
             CallFailure::VendorFile(_) => Some(VENDOR_FILE_REFUSED),
             CallFailure::Adapter { name, .. } => name.as_deref(),
         }
@@ -231,7 +232,7 @@ impl CallFailure {
     /// The answer's `error` (`AdapterCallError`).
     pub fn answer(&self) -> Js {
         match self {
-            CallFailure::RequestLimit(message) => Js::Obj(obj! { "kind" => Js::str("request_limit"), "message" => Js::str(message), "name" => Js::str(crate::run_requests::RUN_REQUEST_LIMIT_NAME) }),
+            CallFailure::RequestLimit { message, .. } => Js::Obj(obj! { "kind" => Js::str("request_limit"), "message" => Js::str(message), "name" => Js::str(crate::run_requests::RUN_REQUEST_LIMIT_NAME) }),
             CallFailure::VendorFile(message) => Js::Obj(obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message), "name" => Js::str(VENDOR_FILE_REFUSED) }),
             CallFailure::Adapter { message, name, status, code, refusal, unanswered: _ } => {
                 let mut out = obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message) };
@@ -994,7 +995,7 @@ impl<'s> SegmentAdapters<'s> {
         let run = self.origin().run_requests();
         let package = self.came_from(owner, handle).owner;
         if let Some(run) = run {
-            run.room_for(&package).map_err(CallFailure::RequestLimit)?;
+            run.room_for(&package).map_err(|message| CallFailure::RequestLimit { message, sent: false })?;
         }
         let reading = Reading { url: &url, limits: module_transport::Limits { bytes: bound, within }, counted: counted.as_ref(), run: run.map(|run| &**run) };
         let (bytes, fetched_type) = match fetch_owned_file(&self.running(owner).reach, adapter_type, reading).await {
@@ -1520,7 +1521,7 @@ mod tests {
         assert_eq!(WriteOutcome::of_failed("createRecord", &sent_nothing), Some(WriteOutcome::NotApplied));
         assert_eq!(sent_nothing.name(), Some(VENDOR_FILE_REFUSED));
         assert_eq!(sent_nothing.message(), "the vendor answered 404 for the file \"a.txt\"");
-        let limit = CallFailure::RequestLimit("stop".into());
+        let limit = CallFailure::RequestLimit { message: "stop".into(), sent: false };
         assert_eq!(limit.clone().before_the_write_was_sent(), limit);
     }
 
@@ -1536,7 +1537,7 @@ mod tests {
 
     #[test]
     fn a_failure_answers_as_an_adapter_call_error() {
-        let limit = CallFailure::RequestLimit("stop".into());
+        let limit = CallFailure::RequestLimit { message: "stop".into(), sent: false };
         assert_eq!(limit.answer().to_json(), r#"{"kind":"request_limit","message":"stop","name":"RunRequestLimitExceeded"}"#);
         assert_eq!(limit.name(), Some("RunRequestLimitExceeded"));
         let failed: CallFailure = RpcError::Transport { status: 502, method: "describe".into() }.into();

@@ -22,9 +22,6 @@ pub struct RunRequests {
     before: u64,
     /// What this segment made.
     here: AtomicU64,
-    /// Requests the limit refused while this segment ran: a call that had one refused failed by the limit,
-    /// whatever its module answered after.
-    refused: AtomicU64,
 }
 
 /// What a segment's count opens from.
@@ -47,7 +44,7 @@ impl RunRequests {
                 crate::project::DEFAULT_RUN_REQUESTS
             ));
         }
-        Ok(RunRequests { run_id: run_id.to_owned(), limit, before, here: AtomicU64::new(0), refused: AtomicU64::new(0) })
+        Ok(RunRequests { run_id: run_id.to_owned(), limit, before, here: AtomicU64::new(0) })
     }
 
     pub fn run_id(&self) -> &str {
@@ -78,19 +75,11 @@ impl RunRequests {
     }
 
     /// One request about to be sent for `next`, counted only when the run has room for it.
-    pub fn take_one(&self, next: &str) -> Result<(), String> {
+    fn take_one(&self, next: &str) -> Result<(), String> {
         let before = self.before;
         let limit = self.limit;
         let taken = self.here.try_update(Ordering::SeqCst, Ordering::SeqCst, |here| (before.saturating_add(here) < limit).then(|| here.saturating_add(1)));
-        taken.map(drop).map_err(|_| {
-            self.refused.fetch_add(1, Ordering::SeqCst);
-            self.reached(next)
-        })
-    }
-
-    /// How many requests the limit refused so far in this segment.
-    pub fn refusals(&self) -> u64 {
-        self.refused.load(Ordering::SeqCst)
+        taken.map(drop).map_err(|_| self.reached(next))
     }
 
     /// The run's failure, naming the module the refused request was for (its package name where it has one).
@@ -99,6 +88,34 @@ impl RunRequests {
             "Run request limit reached: this run made {} requests to outside systems, the most one run may make (lf.yaml's maxRunRequests). The next was to \"{next}\". If the run needs more, raise maxRunRequests in lf.yaml; otherwise narrow the walk with a WHERE or a LIMIT.",
             self.made()
         )
+    }
+}
+
+/// One call's own requests, as the run's limit let them out or refused them. A call fails by the limit only by a
+/// refusal of its own: another call of the run refused while this one was in flight leaves this one as it answered.
+#[derive(Debug, Default)]
+pub struct CallRequests {
+    sent: AtomicU64,
+    refused: AtomicU64,
+}
+
+impl CallRequests {
+    /// One request of this call about to be sent for `next`, taken from `run`'s count.
+    pub fn take_one(&self, run: &RunRequests, next: &str) -> Result<(), String> {
+        let taken = run.take_one(next);
+        let counter = if taken.is_ok() { &self.sent } else { &self.refused };
+        counter.fetch_add(1, Ordering::SeqCst);
+        taken
+    }
+
+    /// The limit refused a request of this call.
+    pub fn refused(&self) -> bool {
+        self.refused.load(Ordering::SeqCst) > 0
+    }
+
+    /// A request of this call went out before the limit stopped it: a write it made may have been applied.
+    pub fn sent(&self) -> bool {
+        self.sent.load(Ordering::SeqCst) > 0
     }
 }
 
@@ -136,10 +153,21 @@ mod tests {
     #[test]
     fn a_request_the_host_sends_is_counted_only_within_the_limit() {
         let run = opened(3, 1);
-        run.take_one("m").unwrap();
-        run.take_one("m").unwrap();
-        assert!(run.take_one("m").is_err());
-        assert_eq!((run.made(), run.made_here(), run.refusals()), (3, 2, 1));
+        let call = CallRequests::default();
+        call.take_one(&run, "m").unwrap();
+        call.take_one(&run, "m").unwrap();
+        assert!(call.take_one(&run, "m").is_err());
+        assert_eq!((run.made(), run.made_here(), call.sent(), call.refused()), (3, 2, true, true));
+    }
+
+    #[test]
+    fn a_refusal_belongs_to_the_call_whose_request_was_refused() {
+        let run = opened(1, 0);
+        let (completed, refused) = (CallRequests::default(), CallRequests::default());
+        completed.take_one(&run, "m").unwrap();
+        assert!(refused.take_one(&run, "m").is_err());
+        assert_eq!((completed.sent(), completed.refused()), (true, false));
+        assert_eq!((refused.sent(), refused.refused()), (false, true));
     }
 
     #[test]

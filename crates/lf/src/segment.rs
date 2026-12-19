@@ -279,6 +279,11 @@ impl WriteOutcome {
     /// The kind of a failed call: as the module's own code says, else, for a write that reached its
     /// module and ended without the module's answer, that it may have been applied.
     pub fn of_failed(method: &str, failed: &crate::remote::CallFailure) -> Option<WriteOutcome> {
+        // A write the run's limit stopped: applied only if a request of it went out first.
+        if let crate::remote::CallFailure::RequestLimit { sent, .. } = failed {
+            let outcome = if *sent { WriteOutcome::MayHaveApplied } else { WriteOutcome::NotApplied };
+            return WRITE_METHODS.contains(&method).then_some(outcome);
+        }
         let unanswered_write = failed.unanswered() && WRITE_METHODS.contains(&method);
         WriteOutcome::of(method, failed.code()).or(unanswered_write.then_some(WriteOutcome::MayHaveApplied))
     }
@@ -2032,7 +2037,7 @@ fn read_failure(name: Option<&str>, failed: crate::remote::CallFailure) -> HostF
     use crate::remote::CallFailure;
     match &failed {
         // The run's own failure, which `onError` never forgives: wrapped as a plain failure it would be forgiven.
-        CallFailure::RequestLimit(message) => HostFailure { message: message.clone(), name: failed.name().map(str::to_string), lease_lost: false, write: None, refused: None },
+        CallFailure::RequestLimit { message, .. } => HostFailure { message: message.clone(), name: failed.name().map(str::to_string), lease_lost: false, write: None, refused: None },
         // A file the host could not take whole is a broken file, not an empty one: reading on with no text would hide it.
         CallFailure::VendorFile(message) => failure(message.clone()),
         CallFailure::Adapter { message, .. } => failure(format!("the file \"{}\" could not be read: {message}", name.unwrap_or("a stored file"))),
@@ -2511,7 +2516,7 @@ mod tests {
     /// The run's request limit is the run's own failure: `onError` never forgives it, so a read that hits it keeps its name.
     #[test]
     fn a_read_that_hits_the_request_limit_keeps_the_limits_name_and_message() {
-        let hit = read_failure(Some("a.txt"), crate::remote::CallFailure::RequestLimit("the run made 2 requests".into()));
+        let hit = read_failure(Some("a.txt"), crate::remote::CallFailure::RequestLimit { message: "the run made 2 requests".into(), sent: false });
         assert_eq!(hit.name.as_deref(), Some("RunRequestLimitExceeded"));
         assert_eq!(hit.message, "the run made 2 requests");
     }
