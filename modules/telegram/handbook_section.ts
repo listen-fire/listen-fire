@@ -88,7 +88,8 @@ Put the bare link in the message text as well, so it is still there wherever the
 - **Expecting a bad keyboard to fail at save time.** Its contents are passed through untouched; Telegram is the one that validates them, at run time.
 - **Promising every message in a group.** What the bot sees depends on privacy mode and on being addressed.
 - **Sending to a chat the bot was never in.** Telegram refuses a message to a person who has not started the bot, and the run fails with Telegram's own error.
-- **Naming a chat on a reply.** A reply takes its chat from the message it answers, so a \`Chat Id\` on it is refused.`,
+- **Naming a chat on a reply.** A reply takes its chat from the message it answers, so \`listen-fire check\` refuses a \`Chat Id\` on it.
+- **Leaving the chat off a new message.** A write to \`-[:Messages]->\` needs its \`Chat Id\`, and \`listen-fire check\` refuses one without it.`,
   engineClaims: [
     {
       construct: 'a Telegram url button that opens a link, written on a reply',

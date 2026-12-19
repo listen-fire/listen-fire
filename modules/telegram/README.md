@@ -3,6 +3,12 @@
 Telegram as a module: the messages a bot receives, the replies and direct messages it sends, and the files that come on
 a message. `listen-fire connect @lf/telegram` takes the bot's token from @BotFather.
 
+## Writes
+
+- **A new message.** ``write tg-[:Messages]-> { `Chat Id`: "42", Text: "…" }`` sends to that chat. `Chat Id` is required, and `listen-fire check` refuses a write without it.
+- **A reply.** `write m-[:Replies]-> { Text: "…" }` threads under the message `m` and takes its chat from it. A reply is its own record type, `Reply`, which has no writable `Chat Id`, so `listen-fire check` refuses a reply that names one. The module still refuses both mistakes when a program runs, for a host that does not check.
+- **What a program reads is unchanged.** A listen on `Messages` still delivers a `Message`, with the same fields.
+
 ## Files
 
 The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a
