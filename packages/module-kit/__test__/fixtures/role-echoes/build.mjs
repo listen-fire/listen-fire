@@ -25,7 +25,15 @@ export async function buildOcrReading() {
   return out;
 }
 
+// The files module that keeps files (files_keeping.ts): the one the host's files role tests run.
+export async function buildFilesKeeping() {
+  const out = path.join(here, 'files-keeping.wasm');
+  await buildComponent({ entry: path.join(here, 'files_keeping_component.ts'), out, role: 'files' });
+  return out;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === 'ocr-reading') console.log(await buildOcrReading());
+  else if (process.argv[2] === 'files-keeping') console.log(await buildFilesKeeping());
   else for (const role of ROLES) console.log(await buildRoleEcho(role));
 }
