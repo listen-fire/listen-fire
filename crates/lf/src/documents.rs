@@ -932,7 +932,7 @@ impl Documents {
             }
             // The module is asked only of a key the host's checks give the tenant.
             Some(FilesModule::Installed(client)) => {
-                return self.tenants_key(tenant, object_uri).is_ok_and(|(key, _)| matches!(client.call("files.owns", crate::files_role::key_params(key)), Ok(Js::Bool(true))));
+                return self.tenants_key(tenant, object_uri).is_ok_and(|(key, _)| client.call("files.owns", crate::files_role::key_params(key)).is_ok_and(|answer| crate::files_role::owned(&answer)));
             }
             None => {}
         }

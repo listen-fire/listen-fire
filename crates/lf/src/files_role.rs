@@ -31,6 +31,11 @@ pub fn key_params(key: &str) -> Obj {
     obj! { "key" => Js::str(module_key(key)) }
 }
 
+/// An owns answer: `{ owns: true }`; anything else owns nothing. A role module answers an object.
+pub fn owned(answer: &Js) -> bool {
+    matches!(answer.get("owns"), Some(Js::Bool(true)))
+}
+
 /// A put's answer: `{ key }`, for the key asked. Anything else is the module's fault, after a call that
 /// may have stored the file.
 pub fn checked_put(client: &SlotClient, key: &str, answer: &Js) -> Result<(), String> {
@@ -170,7 +175,7 @@ mod tests {
                         held.insert(key.clone(), params.get("bytes").and_then(Js::as_str).unwrap_or_default().to_string());
                         Answer::Result(Js::Obj(obj! { "key" => Js::str(&key) }))
                     }
-                    "files.owns" => Answer::Result(Js::Bool(held.contains_key(&key))),
+                    "files.owns" => Answer::Result(Js::Obj(obj! { "owns" => Js::Bool(held.contains_key(&key)) })),
                     "files.open" => match held.get(&key) {
                         Some(bytes) => Answer::Result(Js::Obj(obj! { "key" => Js::str(&key), "bytes" => Js::str(bytes) })),
                         None => Answer::Error("not_found"),
@@ -297,7 +302,7 @@ mod tests {
         let dir = temp_dir();
         // A module that owns everything for everyone, and opens whatever key is asked as tenant A's file.
         let (documents, asked) = installed(&dir, |method, params| match method {
-            "files.owns" => Some(Answer::Result(Js::Bool(true))),
+            "files.owns" => Some(Answer::Result(Js::Obj(obj! { "owns" => Js::Bool(true) }))),
             "files.open" => Some(Answer::Result(Js::Obj(obj! { "key" => params.get("key").cloned().unwrap(), "bytes" => Js::str("QSdzIGJ5dGVz") }))),
             _ => None,
         });

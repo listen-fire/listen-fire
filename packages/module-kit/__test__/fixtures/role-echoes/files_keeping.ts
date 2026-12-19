@@ -42,7 +42,7 @@ export const answer: SlotAnswer = async (method, params) => {
       return { key };
     }
     case 'files.owns':
-      return (await bucket('GET', key)).status === 200;
+      return { owns: (await bucket('GET', key)).status === 200 };
     case 'files.open': {
       const got = await bucket('GET', key);
       if (got.status === 404) throw new SlotRefusal('not_found', 'no such file');
