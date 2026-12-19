@@ -81,6 +81,28 @@ pub(crate) struct Walking<'w> {
     pub(crate) held: &'w Cell<usize>,
 }
 
+/// What an EXISTS asks of its last hop's records as each page arrives: the
+/// first its member gate, the hop's WHERE and the EXISTS' own WHERE keep
+/// settles it true, and no page past it is asked for.
+pub(crate) struct Deciding<'d> {
+    pub(crate) gate: Option<&'d (MemberGate, Rc<Read>)>,
+    /// The scope the hop's WHERE reads in.
+    pub(crate) at: &'d Rc<Scope>,
+    /// The EXISTS' own WHERE, read in `scope` with the aliases the path crossed.
+    pub(crate) where_: Option<&'d Expression>,
+    pub(crate) scope: &'d Rc<Scope>,
+    pub(crate) aliases: &'d [(String, Binding)],
+}
+
+/// One hop of an EXISTS: the records it reached, whether one of them settled
+/// the EXISTS true as it was read, and the failure of a list its module cut,
+/// which stands only if nothing settles the EXISTS true.
+pub(crate) struct Stepped {
+    pub(crate) reached: Vec<Binding>,
+    pub(crate) found: bool,
+    pub(crate) cut: Option<Failure>,
+}
+
 /// The scope a path's next hop reads in: the walk's scope with the alias of
 /// every hop the path crossed, each naming that path's own record.
 pub(crate) fn path_scope(scope: &Rc<Scope>, aliases: &[(String, Binding)]) -> Rc<Scope> {
@@ -1397,44 +1419,87 @@ impl Run<'_> {
 
     /// `stepExistsCursor` from a record in a graph: the hop's `getRelated`
     /// with its pushdown, every record it answered (the gate and the WHERE
-    /// are the caller's).
-    pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, reads: &FieldReads, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    /// are the caller's); or, `deciding`, each record tested as its page
+    /// arrives, the first that settles the EXISTS ending the reading.
+    pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, reads: &FieldReads, span: &Js, deciding: Option<&Deciding<'_>>) -> Result<Stepped, Failure> {
         let (start, read) = (&from.position(), &from.read);
         let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
         let pushdown = self.pushdown_args(from, step, read, scope, reads, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
-        let related = if read.streams {
-            let mut pages = Pages::new(start, args);
-            let mut related = Vec::new();
-            while let Some(items) = self.next_page(read, &mut pages).await? {
-                related.extend(items.into_iter().map(|item| (get(&item, "position"), item)));
-            }
-            // The member gate and the WHERE are the caller's, so how many of
-            // these the hop keeps is not known here: a cut passes only where
-            // every record answered is kept.
-            let all_kept = step.expression_filter.is_none() && member_gate(step, from).is_none();
-            if pages.cut && !(all_kept && cut_answers(from, step, related.len())) {
-                return Err(walk_cut(from, step, read));
-            }
-            related
-        } else {
-            self.related_items(start, step, read, args).await?
+        let landed_of = |position: Js, item: &Js| {
+            let edge_properties = match get(item, "edgeProperties") {
+                Js::Undefined => None,
+                properties => Some(properties),
+            };
+            let landed = Landed::new(position, edge_properties, read.clone());
+            landed.declare(landing.clone());
+            landed.carry(Carried::of_item(item));
+            Rc::new(landed)
         };
-        crate::edge_count::enforce(from, step, related.len())?;
-        Ok(related
-            .into_iter()
-            .map(|(position, item)| {
-                let edge_properties = match get(&item, "edgeProperties") {
-                    Js::Undefined => None,
-                    properties => Some(properties),
-                };
-                let landed = Landed::new(position, edge_properties, read.clone());
-                landed.declare(landing.clone());
-                landed.carry(Carried::of_item(&item));
-                Rc::new(landed)
-            })
-            .collect())
+        if !read.streams {
+            let related = self.related_items(start, step, read, args).await?;
+            crate::edge_count::enforce(from, step, related.len())?;
+            let reached = related.into_iter().map(|(position, item)| Binding::Landed(landed_of(position, &item))).collect();
+            return Ok(Stepped { reached, found: false, cut: None });
+        }
+        // An edge that declares a count is held to it over every record it
+        // answered, so its EXISTS reads them all (as `early_stop` does).
+        let deciding = deciding.filter(|_| crate::edge_count::declared(read.graph.schema.as_ref(), from.read_as().as_deref(), step).is_none());
+        let mut pages = Pages::new(start, args);
+        let (mut related, mut answered) = (Vec::new(), 0);
+        while let Some(items) = self.next_page(read, &mut pages).await? {
+            for item in items {
+                answered += 1;
+                let landed = landed_of(get(&item, "position"), &item);
+                match deciding {
+                    Some(deciding) if self.settles(deciding, step, &landed, span).await? => return Ok(Stepped { reached: Vec::new(), found: true, cut: None }),
+                    Some(_) => {}
+                    None => related.push(landed),
+                }
+            }
+        }
+        crate::edge_count::enforce(from, step, answered)?;
+        let cut = match (pages.cut, step.cardinality.is_some()) {
+            (false, _) => None,
+            // An ORDER BY or a LIMIT keeps the first records of the whole
+            // list, so the cut decides now, as a walk's does. The member
+            // gate and the WHERE are the caller's, so how many of these the
+            // hop keeps is not known here: the cut passes only where every
+            // record answered is kept.
+            (true, true) => {
+                let all_kept = step.expression_filter.is_none() && member_gate(step, from).is_none();
+                if !(all_kept && cut_answers(from, step, related.len())) {
+                    return Err(walk_cut(from, step, read));
+                }
+                None
+            }
+            // Any record of a cut list is a record of the whole list, so
+            // the cut fails the EXISTS only if nothing settles it true.
+            (true, false) => Some(walk_cut(from, step, read)),
+        };
+        Ok(Stepped { reached: related.into_iter().map(Binding::Landed).collect(), found: false, cut })
+    }
+
+    /// Whether one record of an EXISTS' last hop settles it true: its
+    /// member gate admits it, the hop's WHERE keeps it, and the EXISTS'
+    /// own WHERE holds of the path it ends.
+    async fn settles(&self, deciding: &Deciding<'_>, step: &EdgeStep, landed: &Rc<Landed>, span: &Js) -> Result<bool, Failure> {
+        let binding = Binding::Landed(landed.clone());
+        if let Some((gate, read)) = deciding.gate
+            && !gate.admits(read.graph.schema.as_ref(), &landed.position())
+        {
+            return Ok(false);
+        }
+        if !self.hop_keeps_binding(step, &binding, deciding.at, span).await? {
+            return Ok(false);
+        }
+        let Some(where_) = deciding.where_ else { return Ok(true) };
+        let mut aliases = deciding.aliases.to_vec();
+        if let Some(alias) = &step.alias {
+            aliases.push((alias.clone(), binding.clone()));
+        }
+        self.decides(where_, &path_scope(deciding.scope, &aliases), scoped_at(&binding), span).await
     }
 
     /// ORDER BY / LIMIT over what one fetch kept (`apply_hop_order_limit`),
@@ -1455,7 +1520,7 @@ impl Run<'_> {
 
     /// One more record the walk holds (`Walking::held`), failing at the
     /// first past the limit on a list.
-    fn hold_one(&self, held: &Cell<usize>, step: &EdgeStep) -> Result<(), Failure> {
+    pub(crate) fn hold_one(&self, held: &Cell<usize>, step: &EdgeStep) -> Result<(), Failure> {
         held.set(held.get() + 1);
         let limit = self.input.limits.max_collection_items;
         if held.get() > limit {
@@ -2497,11 +2562,50 @@ mod paging_parity {
         assert_eq!(done["result"]["returned"], json!(["l", ["i0", "i1"]]), "{done}");
     }
 
-    /// EXISTS reads every record of its hop: a cut there fails by name.
+    /// `body` run against the module that pages, under `limits`.
+    fn run_body_limited(body: &str, limits: Json) -> Driven {
+        let source = format!("import {{ crm }} from adapters\nsrc = crm()\nfunction Go() {{\n{body}\n}}");
+        drive_limited(&source, Module { paged: true, honours: false, carries: Carries::Nothing }, limits)
+    }
+
+    /// An EXISTS that nothing settles true over a list its module cut fails
+    /// by name: the records past the cut might have held.
     #[test]
     fn an_exists_over_a_list_the_module_cut_fails_by_name() {
         let done = run_body("  return EXISTS(src-[c:Ceiling WHERE c.N > 50]->)");
         assert_eq!(done["failed"]["error"]["code"], json!("MOVENG_WALK_CUT"), "{done}");
+    }
+
+    /// The first record that holds settles an EXISTS true: no page past it
+    /// is asked for, and a cut list is no failure once it is settled.
+    #[test]
+    fn an_exists_is_true_at_the_first_record_that_holds() {
+        let driven = run_body_limited("  return EXISTS(src-[c:Items WHERE c.N == 5]->)", json!({}));
+        assert_eq!(driven.done["result"]["returned"], json!(true), "{}", driven.done);
+        assert_eq!(driven.pages.get("Items"), Some(&1), "{:?}", driven.pages);
+        let driven = run_body_limited("  return EXISTS(src-[c:Items]-> WHERE c.N == 150)", json!({}));
+        assert_eq!(driven.done["result"]["returned"], json!(true), "{}", driven.done);
+        assert_eq!(driven.pages.get("Items"), Some(&2), "{:?}", driven.pages);
+        let done = run_body("  return EXISTS(src-[c:Ceiling WHERE c.N == 1]->)");
+        assert_eq!(done["result"]["returned"], json!(true), "{done}");
+    }
+
+    /// Nothing holds and the module did not cut the list: false.
+    #[test]
+    fn an_exists_that_nothing_settles_over_a_whole_list_is_false() {
+        let driven = run_body_limited("  return EXISTS(src-[c:Items WHERE c.N > 5000]->)", json!({}));
+        assert_eq!(driven.done["result"]["returned"], json!(false), "{}", driven.done);
+        assert_eq!(driven.pages.get("Items"), Some(&(1000 / PAGE)), "{:?}", driven.pages);
+    }
+
+    /// The records an EXISTS keeps for its next hop are held to the list
+    /// limit, as a walk's are.
+    #[test]
+    fn the_records_an_exists_holds_for_its_next_hop_count_toward_the_list_limit() {
+        let driven = run_body_limited("  return EXISTS(src-[g:Groups]->-[c:Members WHERE c.N > 5000]->)", json!({ "maxCollectionItems": 1 }));
+        assert_eq!(driven.done["failed"]["error"]["code"], json!("MOVENG_LIMIT_COLLECTION_SIZE"), "{}", driven.done);
+        let driven = run_body_limited("  return EXISTS(src-[g:Groups]->-[c:Members WHERE c.N > 5000]->)", json!({ "maxCollectionItems": 2 }));
+        assert_eq!(driven.done["result"]["returned"], json!(false), "{}", driven.done);
     }
 
     #[test]

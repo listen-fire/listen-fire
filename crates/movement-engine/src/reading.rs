@@ -20,7 +20,7 @@ use crate::executor::join_all;
 use crate::js::Js;
 use crate::record;
 use crate::run::{Failure, Run};
-use crate::traverse::{Paths, path_scope};
+use crate::traverse::{Paths, Stepped, path_scope};
 
 type Reads<'s, T> = Pin<Box<dyn Future<Output = Result<T, Failure>> + 's>>;
 
@@ -638,10 +638,19 @@ impl Run<'_> {
             // own records to the hops after them and to the WHERE.
             let mut cursors: Paths = subjects.into_iter().map(|subject| (Vec::new(), subject)).collect();
             let reads = crate::carried::FieldReads::default().with_steps(steps).with_expression(where_);
-            for step in steps {
+            // The records its hops keep for the hops after them, held to the
+            // list limit as a walk's are; the last hop's are tested as they
+            // arrive and never held.
+            let held = Cell::new(0);
+            // A list its module cut, which fails the EXISTS only if nothing settles it true.
+            let mut cut = None;
+            for (index, step) in steps.iter().enumerate() {
                 let TraversalStep::Edge(step) = step else {
                     return Err(unsupported(&format!("'{}' hops inside EXISTS()", crate::traverse::step_type(step))));
                 };
+                // With no ORDER BY and no LIMIT any record that holds settles
+                // it; with either, only one of the first records of the whole list.
+                let deciding_hop = index + 1 == steps.len() && step.cardinality.is_none();
                 let mut next = Vec::new();
                 for (aliases, cursor) in &cursors {
                     let at = path_scope(scope, aliases);
@@ -649,14 +658,21 @@ impl Run<'_> {
                         Binding::Landed(landed) => crate::traverse::member_gate(step, landed).map(|g| (g, landed.read.clone())),
                         _ => None,
                     };
+                    let deciding = deciding_hop.then(|| crate::traverse::Deciding { gate: gate.as_ref(), at: &at, where_, scope, aliases });
+                    let stepped = self.step_cursor(cursor, step, &at, &reads, span, deciding.as_ref()).await?;
+                    if stepped.found {
+                        return Ok(true);
+                    }
+                    cut = cut.or(stepped.cut);
                     let mut kept = Vec::new();
-                    for landed in self.step_cursor(cursor, step, &at, &reads, span).await? {
+                    for landed in stepped.reached {
                         if let (Some((gate, read)), Binding::Landed(l)) = (&gate, &landed)
                             && !gate.admits(read.graph.schema.as_ref(), &l.position())
                         {
                             continue;
                         }
                         if self.hop_keeps_binding(step, &landed, &at, span).await? {
+                            self.hold_one(&held, step)?;
                             kept.push(landed);
                         }
                     }
@@ -673,23 +689,40 @@ impl Run<'_> {
                     break;
                 }
             }
-            if cursors.is_empty() {
-                return Ok(false);
-            }
-            let Some(where_) = where_ else { return Ok(true) };
-            for (aliases, cursor) in &cursors {
-                if self.decides(where_, &path_scope(scope, aliases), crate::traverse::scoped_at(cursor), span).await? {
-                    return Ok(true);
+            let found = match where_ {
+                _ if cursors.is_empty() => false,
+                None => true,
+                Some(where_) => {
+                    let mut found = false;
+                    for (aliases, cursor) in &cursors {
+                        if self.decides(where_, &path_scope(scope, aliases), crate::traverse::scoped_at(cursor), span).await? {
+                            found = true;
+                            break;
+                        }
+                    }
+                    found
                 }
+            };
+            match cut {
+                Some(failure) if !found => Err(failure),
+                _ => Ok(found),
             }
-            Ok(false)
         })
     }
 
     /// `stepExistsCursor`: one hop from a cursor, through the cursor's own
     /// read seam — a graph's (its fetch pushdown with it), an extraction's
     /// children, a node's edge, each of a list's records at once.
-    fn step_cursor<'s>(&'s self, cursor: &'s Binding, step: &'s EdgeStep, scope: &'s Rc<Scope>, reads: &'s crate::carried::FieldReads, span: &'s Js) -> Reads<'s, Vec<Binding>> {
+    fn step_cursor<'s>(
+        &'s self,
+        cursor: &'s Binding,
+        step: &'s EdgeStep,
+        scope: &'s Rc<Scope>,
+        reads: &'s crate::carried::FieldReads,
+        span: &'s Js,
+        deciding: Option<&'s crate::traverse::Deciding<'s>>,
+    ) -> Reads<'s, Stepped> {
+        let reached = |reached: Vec<Binding>| Stepped { reached, found: false, cut: None };
         Box::pin(async move {
             match cursor {
                 Binding::Landed(landed) => {
@@ -700,23 +733,24 @@ impl Run<'_> {
                             &format!("source adapter '{}' cannot traverse incoming edges", read.adapter_type),
                         ));
                     }
-                    let related = self.related(landed, step, scope, reads, span).await?;
-                    Ok(related.into_iter().map(Binding::Landed).collect())
+                    self.related(landed, step, scope, reads, span, deciding).await
                 }
-                Binding::Extracted { emission, .. } => Ok(emission
-                    .children_of(&step.edge_type_id)
-                    .iter()
-                    .map(|child| Binding::Extracted { emission: child.clone(), root: false, id: Identity::new() })
-                    .collect()),
-                Binding::Node(node) => Ok(node.borrow().landings(&step.edge_type_id)),
+                Binding::Extracted { emission, .. } => Ok(reached(
+                    emission.children_of(&step.edge_type_id).iter().map(|child| Binding::Extracted { emission: child.clone(), root: false, id: Identity::new() }).collect(),
+                )),
+                Binding::Node(node) => Ok(reached(node.borrow().landings(&step.edge_type_id))),
                 // `settledAll`: every record's hop at once, in order.
                 Binding::Positions(landings) => {
-                    let hops: Vec<_> = landings.iter().map(|landing| self.step_cursor(landing, step, scope, reads, span)).collect();
-                    let mut reached = Vec::new();
+                    let hops: Vec<_> = landings.iter().map(|landing| self.step_cursor(landing, step, scope, reads, span, deciding)).collect();
+                    let mut stepped = reached(Vec::new());
                     let mut failure = None;
                     for result in join_all(hops).await {
                         match result {
-                            Ok(found) => reached.extend(found),
+                            Ok(one) => {
+                                stepped.reached.extend(one.reached);
+                                stepped.found |= one.found;
+                                stepped.cut = stepped.cut.or(one.cut);
+                            }
                             // The first record's failure, unless a later one met a limit.
                             Err(error) => {
                                 if failure.as_ref().is_none_or(|held| matches!(error, Failure::Limit(_)) && !matches!(held, Failure::Limit(_))) {
@@ -727,15 +761,15 @@ impl Run<'_> {
                     }
                     match failure {
                         Some(error) => Err(error),
-                        None => Ok(reached),
+                        None => Ok(stepped),
                     }
                 }
-                Binding::Handle(handle) if is_old_edge(step) => Ok(Handle::old_landings(handle)),
+                Binding::Handle(handle) if is_old_edge(step) => Ok(reached(Handle::old_landings(handle))),
                 Binding::Handle(_) => {
                     let (start, _) = self.walk_start("handle", cursor).await?;
-                    self.step_cursor(&Binding::Landed(start), step, scope, reads, span).await
+                    self.step_cursor(&Binding::Landed(start), step, scope, reads, span, deciding).await
                 }
-                Binding::Value(value) => self.step_cursor(&Binding::Positions(record::walk_starts(&value.value)), step, scope, reads, span).await,
+                Binding::Value(value) => self.step_cursor(&Binding::Positions(record::walk_starts(&value.value)), step, scope, reads, span, deciding).await,
                 other => Err(unsupported(&format!("traversing '{}' from {} inside EXISTS()", step.edge_type_id, record::describe(other)))),
             }
         })
