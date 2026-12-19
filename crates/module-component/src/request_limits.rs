@@ -11,6 +11,20 @@ pub const MOST_REQUEST_WAIT: Duration = Duration::from_secs(120);
 /// How many requests of one call ask its gate at once; the rest wait their turn to ask.
 pub const ASKING_PER_CALL: usize = 8;
 
+/// What a host holds its counted calls' requests to: how long one request waits for a place, and how many
+/// requests of one call ask at once. The defaults are `MOST_REQUEST_WAIT` and `ASKING_PER_CALL`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestBounds {
+    pub most_wait: Duration,
+    pub asking_per_call: usize,
+}
+
+impl Default for RequestBounds {
+    fn default() -> Self {
+        RequestBounds { most_wait: MOST_REQUEST_WAIT, asking_per_call: ASKING_PER_CALL }
+    }
+}
+
 /// What the host lends a call's requests: nothing to ask, or a gate every request asks first.
 #[derive(Clone)]
 pub enum RequestLimits {

@@ -69,7 +69,7 @@ mod net;
 mod request_limits;
 mod state;
 
-pub use request_limits::{ASKING_PER_CALL, Admitted, MOST_REQUEST_WAIT, NotAdmitted, RequestGate, RequestLimits};
+pub use request_limits::{ASKING_PER_CALL, Admitted, MOST_REQUEST_WAIT, NotAdmitted, RequestBounds, RequestGate, RequestLimits};
 pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelAsks, ModelsDoor};
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
@@ -296,6 +296,8 @@ pub struct Loading {
     /// The most bytes one call may send to a vendor, counted with the bytes it moves as files
     /// (`BYTES_PER_CALL`). Lowered by the tests.
     pub sent_limit: u64,
+    /// What a counted call's requests are held to while they wait for a place.
+    pub request_bounds: RequestBounds,
 }
 
 /// Whether a module's package declares one capability the host lends per call. The component's
@@ -332,6 +334,7 @@ impl Loading {
             declared,
             module: "this module".to_owned(),
             sent_limit: BYTES_PER_CALL,
+            request_bounds: RequestBounds::default(),
         }
     }
 }
@@ -359,6 +362,7 @@ struct Loaded {
     stopping: Arc<Stopping>,
     module: Arc<str>,
     sent_limit: u64,
+    request_bounds: RequestBounds,
 }
 
 /// A stop asked of a module (by its host) or of one instance (the oldest of too many old ones): read by
@@ -589,8 +593,8 @@ struct LiveCall {
 }
 
 impl LiveCall {
-    fn new(counted: Counted, ending: watch::Sender<Ending>, limits: RequestLimits) -> Self {
-        LiveCall { counted, ending, limits, began: Instant::now(), asking: Arc::new(Semaphore::new(ASKING_PER_CALL)) }
+    fn new(counted: Counted, ending: watch::Sender<Ending>, limits: RequestLimits, asking_per_call: usize) -> Self {
+        LiveCall { counted, ending, limits, began: Instant::now(), asking: Arc::new(Semaphore::new(asking_per_call)) }
     }
 }
 
@@ -627,6 +631,9 @@ fn whose_request(live: &Live, named: Option<u64>) -> Belongs {
 /// Why a request that names no call is refused when several calls with different limits are in flight.
 const NAMES_NO_CALL_UNDER_LIMITS: &str = "listen-fire refused this request: it names no call, and calls counted under different limits are in flight";
 
+/// Why a request is refused when no call is in flight to count it under.
+const NO_CALL_TO_COUNT_UNDER: &str = "listen-fire refused this request: no call of this module is in flight to count it under";
+
 /// What a request asks before it is sent.
 enum Gating {
     NotCounted,
@@ -639,18 +646,23 @@ struct Placing {
     gate: Arc<dyn RequestGate>,
     asking: Arc<Semaphore>,
     call_ends: Instant,
+    most_wait: Duration,
 }
 
 /// The limits a request is counted under: those of the call it names when that call is in flight, else of the
 /// one call in flight, else of the calls in flight when they all share one gate key (or none is counted).
 /// Calls with different keys, or some counted and some not, leave an unnamed request refused: a guess would
 /// charge another credential's limits.
-fn gating_of(live: &Live, named: Option<u64>, deadline: Duration) -> Gating {
+fn gating_of(live: &Live, named: Option<u64>, deadline: Duration, most_wait: Duration) -> Gating {
     let live = live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let calls: Vec<&LiveCall> = match named.and_then(|id| live.get(&id)) {
         Some(call) => vec![call],
         None => live.values().collect(),
     };
+    // A second net: `whose_request` refused a request of no call already; one whose call ended since lands here.
+    if calls.is_empty() {
+        return Gating::Refused(NO_CALL_TO_COUNT_UNDER);
+    }
     let gates: Vec<(&Arc<dyn RequestGate>, &LiveCall)> = calls
         .iter()
         .filter_map(|call| match &call.limits {
@@ -664,18 +676,20 @@ fn gating_of(live: &Live, named: Option<u64>, deadline: Duration) -> Gating {
     }
     // The request ends with the last of the calls it may belong to, so it asks under that one.
     let (gate, last) = gates.iter().max_by_key(|(_, call)| call.began).copied().unwrap_or(gates[0]);
-    Gating::Counted(Placing { gate: gate.clone(), asking: last.asking.clone(), call_ends: last.began + deadline })
+    Gating::Counted(Placing { gate: gate.clone(), asking: last.asking.clone(), call_ends: last.began + deadline, most_wait })
 }
 
 impl Placing {
-    /// A place from the gate, waited for until the earlier of `MOST_REQUEST_WAIT` from now and the call's end.
-    /// The request takes one of its call's asking places first, within the same wait.
+    /// A place from the gate, waited for until the earlier of `most_wait` from now and the call's end.
+    /// The request takes one of its call's asking places first, within the same wait. The gate's own wait is
+    /// held to the same time: a gate that waits past it is dropped, and a place it grants after is dropped with it.
     async fn ask(self) -> Result<Box<dyn Admitted>, NotAdmitted> {
-        let by = (Instant::now() + MOST_REQUEST_WAIT).min(self.call_ends);
+        // A wait a host set too long to add to now is cut by the call's end alone.
+        let by = Instant::now().checked_add(self.most_wait).map_or(self.call_ends, |most| most.min(self.call_ends));
         let waited = |text: &str| NotAdmitted::PastCeiling(format!("listen-fire stopped waiting for a place for this request: {text}"));
         let turn = tokio::time::timeout_at(by.into(), self.asking.acquire()).await.map_err(|_| waited("the module's other requests were still asking"))?;
         let _asking = turn.map_err(|_| NotAdmitted::LimiterFailed("the call's asking places were closed".to_owned()))?;
-        self.gate.admit(by).await
+        tokio::time::timeout_at(by.into(), self.gate.admit(by)).await.map_err(|_| waited("its limits gave it no place in time"))?
     }
 }
 
@@ -847,7 +861,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -902,6 +916,7 @@ impl ComponentModule {
             stopping: Arc::default(),
             module: module.into(),
             sent_limit,
+            request_bounds,
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
@@ -952,6 +967,7 @@ impl ComponentModule {
             stopping: Arc::default(),
             module: loaded.module.clone(),
             sent_limit: loaded.sent_limit,
+            request_bounds: loaded.request_bounds,
         };
         Self { loaded: Rc::new(made), driver: RefCell::new(None) }
     }
@@ -1179,6 +1195,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let own_stop = store.data().own_stop.clone();
     let base_url_override = loaded.base_url_override.as_deref();
     let memory_limit = loaded.memory_limit;
+    let asking_per_call = loaded.request_bounds.asking_per_call;
     // Whether the module's own code trapped, which its connections are closed for, whatever else held.
     let trapped = std::cell::Cell::new(false);
     let failed = |trap: &wasmtime::Error| {
@@ -1220,7 +1237,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let counted = Counted::default();
                     let ending = watch::channel(Ending::Open).0;
                     let live = live.clone();
-                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall::new(counted.clone(), ending.clone(), limits));
+                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall::new(counted.clone(), ending.clone(), limits, asking_per_call));
                     // Every call is told its id, lent a header or not. The user's base address goes with it, as a
                     // module built before calls were named reads it from here, and only from here, once it is told an id.
                     if let Some(header) = header {
@@ -1387,7 +1404,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
         table: ResourceTable::new(),
         wasi: WasiCtx::builder().build(),
         http: WasiHttpCtx::new(),
-        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default(), live: Live::default(), module: loaded.module.clone(), sent_limit: loaded.sent_limit, deadline: loaded.deadline, logs: loaded.logs.clone() },
+        hooks: Hooks { reaches: loaded.reaches.clone(), lent: Lent::default(), ever_lent: Arc::default(), live: Live::default(), module: loaded.module.clone(), sent_limit: loaded.sent_limit, deadline: loaded.deadline, bounds: loaded.request_bounds, logs: loaded.logs.clone() },
         logs: loaded.logs.clone(),
         base_url_override: loaded.base_url_override.clone(),
         turns: Turns::now(),
@@ -1515,6 +1532,8 @@ struct Hooks {
     sent_limit: u64,
     /// How long a call lasts: its requests ask for a place no later than that.
     deadline: Duration,
+    /// How long a counted request waits for a place, and how many of one call ask at once.
+    bounds: RequestBounds,
     /// Where a refusal to place a request is told to the module.
     logs: Arc<Mutex<Logs>>,
 }
@@ -1629,7 +1648,7 @@ impl WasiHttpHooks for Hooks {
             Whose::Ended => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
             Whose::InFlight(past_deadline) => ends.past_deadline = Some(past_deadline),
         }
-        let placing = match gating_of(&self.live, named, self.deadline) {
+        let placing = match gating_of(&self.live, named, self.deadline, self.bounds.most_wait) {
             Gating::NotCounted => None,
             Gating::Counted(placing) => Some(placing),
             Gating::Refused(refused) => return Box::new(async move { Err(wasmtime_wasi_http::Error::InternalError(Some(refused.to_owned()))) }),
@@ -1721,8 +1740,8 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 #[cfg(test)]
 mod tests {
     use super::{
-        Belongs, Calls, Counted, Ending, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
-        with_host_part,
+        ASKING_PER_CALL, Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
+        gating_of, with_host_part,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::sync::watch;
@@ -1739,10 +1758,22 @@ mod tests {
         lent
     }
 
+    /// A call can end between `whose_request` placing a request under it and `gating_of` reading the calls
+    /// again: with none left in flight, the request is refused rather than sent without a gate.
+    #[test]
+    fn a_request_with_no_call_in_flight_to_count_it_under_is_refused() {
+        let second = std::time::Duration::from_secs(1);
+        let none = live_ids(&[]);
+        assert!(matches!(gating_of(&none, None, second, second), Gating::Refused(_)), "an unnamed request");
+        assert!(matches!(gating_of(&none, Some(7), second, second), Gating::Refused(_)), "a request naming a call that ended");
+        // One call not counted is in flight: its request is not counted, so the refusals above are for no call.
+        assert!(matches!(gating_of(&live_ids(&[7]), None, second, second), Gating::NotCounted));
+    }
+
     fn live_ids(ids: &[u64]) -> Live {
         let live = Live::default();
         for id in ids {
-            live.lock().unwrap().insert(*id, LiveCall::new(Counted::default(), watch::channel(Ending::Open).0, RequestLimits::NotCounted));
+            live.lock().unwrap().insert(*id, LiveCall::new(Counted::default(), watch::channel(Ending::Open).0, RequestLimits::NotCounted, ASKING_PER_CALL));
         }
         live
     }
@@ -1947,7 +1978,7 @@ mod tests {
         let live = Live::default();
         let counted: Vec<Counted> = ids.iter().map(|_| Counted::default()).collect();
         for (id, counted) in ids.iter().zip(&counted) {
-            live.lock().unwrap().insert(*id, LiveCall::new(counted.clone(), watch::channel(Ending::Open).0, RequestLimits::NotCounted));
+            live.lock().unwrap().insert(*id, LiveCall::new(counted.clone(), watch::channel(Ending::Open).0, RequestLimits::NotCounted, ASKING_PER_CALL));
         }
         (live, counted)
     }

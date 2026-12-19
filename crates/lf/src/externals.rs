@@ -1394,6 +1394,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         declared: crate::capabilities::declared_per_call(module_name, &capabilities),
         module: module_name.to_owned(),
         sent_limit: module_component::BYTES_PER_CALL,
+        request_bounds: module_component::RequestBounds::default(),
     };
     let loaded = match checked {
         Some(checked) => ComponentModule::load_bytes(&checked.bytes, loading),

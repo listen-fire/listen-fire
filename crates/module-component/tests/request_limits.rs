@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use module_component::{Admitted, ComponentError, ComponentModule, Declared, Declaration, FilesLending, HeaderName, HeaderValue, Lending, Loading, NotAdmitted, Reaches, RequestGate, RequestLimits};
+use module_component::{Admitted, ComponentError, ComponentModule, Declared, Declaration, FilesLending, HeaderName, HeaderValue, Lending, Loading, NotAdmitted, Reaches, RequestBounds, RequestGate, RequestLimits};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, oneshot};
@@ -308,15 +308,57 @@ fn a_request_past_its_ceiling_fails_as_connection_limit_reached_and_is_never_sen
         let gate = Arc::new(Fake::refusing("the limit of 900 a minute is spent for 3600 s"));
         let module = load_for_the_users_host();
         let answer = call_limited(&module, &fetch(address), "1 getRelated", counted(&gate)).await.unwrap();
-        assert!(answer.contains(r#""error""#) && answer.contains("limit"), "{answer}");
+        let failure: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(failure["code"], CONNECTION_LIMIT_REACHED, "{answer}");
         assert_eq!(accepted.get(), 0, "a refused request was sent");
         assert_eq!(gate.asked(), 1);
         assert_eq!(gate.held(), 0);
         let logs = module.take_logs();
         assert!(logs.iter().any(|line| line.message.contains("the limit of 900 a minute is spent for 3600 s")), "{logs:?}");
-        let failure: serde_json::Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(failure["attempts"], 1);
-        eprintln!("what the module read: {answer}");
+    });
+}
+
+/// The WASI case a request refused a place reads, as the fixture reports a failure's code.
+const CONNECTION_LIMIT_REACHED: &str = "connection-limit-reached";
+
+#[test]
+fn a_gate_that_never_answers_fails_the_request_at_its_ceiling_not_at_the_calls_end() {
+    on_listen_fires_runtime(async {
+        let (address, accepted) = serve(200, Duration::ZERO).await;
+        let gate = Arc::new(Fake::holding("k"));
+        let bounds = RequestBounds { most_wait: Duration::from_secs(1), ..RequestBounds::default() };
+        let loading = Loading { call_deadline: Duration::from_secs(20), request_bounds: bounds, ..Loading::new(the_users_host(), declares_state_and_files()) };
+        let module = load(loading);
+        let began = Instant::now();
+        let answer = call_limited(&module, &fetch(address), "1 getRelated", counted(&gate)).await.unwrap();
+        let failure: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(failure["code"], CONNECTION_LIMIT_REACHED, "{answer}");
+        assert!(began.elapsed() < Duration::from_secs(10), "the request waited past its ceiling: {:?}", began.elapsed());
+        assert_eq!((gate.waiting(), gate.held(), accepted.get()), (0, 0, 0), "the gate's wait was not dropped, or the request was sent");
+        let logs = module.take_logs();
+        assert!(logs.iter().any(|line| line.message.contains("its limits gave it no place in time")), "{logs:?}");
+    });
+}
+
+#[test]
+fn an_unnamed_request_with_a_counted_and_an_uncounted_call_in_flight_is_refused() {
+    on_listen_fires_runtime(async {
+        let (slow, _) = serve(200, Duration::ZERO).await;
+        let (quick, accepted) = serve(200, Duration::ZERO).await;
+        let gate = Arc::new(Fake::holding("credential-a"));
+        let module = load_for_the_users_host();
+        let counted_call = tokio::task::spawn_local({
+            let (module, limits, envelope) = (module.clone(), counted(&gate), fetch(slow));
+            async move { call_limited(&module, &envelope, "1 getRelated", limits).await }
+        });
+        until("the counted call's request asks its gate", || gate.waiting() == 1).await;
+        let untagged = format!(r#"{{"url":"http://{quick}/hello","untagged":true}}"#);
+        let answer = call_limited(&module, &untagged, "2 getRelated", RequestLimits::NotCounted).await.unwrap();
+        assert!(answer.contains("names no call, and calls counted under different limits are in flight"), "{answer}");
+        assert_eq!((accepted.get(), gate.asked()), (0, 1), "the unnamed request was sent, or asked the counted call's gate");
+        gate.release();
+        assert_eq!(counted_call.await.unwrap().unwrap(), "hi");
     });
 }
 
