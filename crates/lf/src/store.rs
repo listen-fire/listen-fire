@@ -786,6 +786,9 @@ pub struct Store {
 /// cost cap, in microdollars (the cost cap reads the difference).
 const SPEND_COLUMNS: &[&str] = &["spent_microdollars", "cost_cap_baseline_microdollars"];
 
+/// The requests to outside systems a run has made over all its segments.
+const REQUESTS_COLUMN: &str = "requests_made";
+
 impl Store {
     /// The state file at `path` as it is, to read: a read only connection that
     /// never creates the file and runs no statement that writes (not the WAL
@@ -869,6 +872,10 @@ impl Store {
             if !columns.iter().any(|c| c == column) {
                 db.execute_batch(&format!("alter table run add column {column} real not null default 0"))?;
             }
+        }
+        // Added to a state file written before the run limit counted requests across waits.
+        if !columns.iter().any(|c| c == REQUESTS_COLUMN) {
+            db.execute_batch(&format!("alter table run add column {REQUESTS_COLUMN} integer not null default 0"))?;
         }
         // Added to a state file written before a failing row's retries were capped.
         let work_columns = db
@@ -1162,6 +1169,16 @@ impl Store {
 
     pub fn add_run_spend(&self, run_id: &str, microdollars: f64) -> Result<()> {
         self.db.execute("update run set spent_microdollars = spent_microdollars + ? where id = ?", params![microdollars, run_id])?;
+        Ok(())
+    }
+
+    pub fn run_requests(&self, run_id: &str) -> Result<u64> {
+        let made: Option<i64> = self.db.query_row("select requests_made from run where id = ?", params![run_id], |r| r.get(0)).optional()?;
+        Ok(made.map_or(0, |n| n.max(0) as u64))
+    }
+
+    pub fn add_run_requests(&self, run_id: &str, requests: u64) -> Result<()> {
+        self.db.execute("update run set requests_made = requests_made + ? where id = ?", params![i64::try_from(requests).unwrap_or(i64::MAX), run_id])?;
         Ok(())
     }
 
@@ -2075,6 +2092,20 @@ mod tests {
         // A callback's body is no work since callbacks retired at 0.13, nor a settings listen's poll.
         assert!(matches!(store.enqueue("fire_callback", "k", &no_payload(), None), Err(StoreError::Invalid(_))));
         assert!(matches!(store.enqueue("poll_listen", "k", &no_payload(), None), Err(StoreError::Invalid(_))));
+    }
+
+    /// What a run asked of outside systems is kept in the store, so a run
+    /// resumed after a wait continues from its total.
+    #[test]
+    fn requests_add_up_across_segments() {
+        let (store, path) = state_file();
+        store.start_run(&RunStart { id: "run-1", file: "f", movement: "m", started_at: &iso(0), input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
+        assert_eq!(store.run_requests("run-1").unwrap(), 0);
+        store.add_run_requests("run-1", 40).unwrap();
+        store.add_run_requests("run-1", 2).unwrap();
+        assert_eq!(store.run_requests("run-1").unwrap(), 42);
+        assert_eq!(store.run_requests("no-such-run").unwrap(), 0);
+        assert_eq!(Store::open(&path).unwrap().run_requests("run-1").unwrap(), 42, "kept in the state file");
     }
 
     #[test]

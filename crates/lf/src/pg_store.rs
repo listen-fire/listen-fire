@@ -163,6 +163,7 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (20, include_str!("pg_store_schema_20.sql")),
     (21, include_str!("pg_store_schema_21.sql")),
     (22, include_str!("pg_store_schema_22.sql")),
+    (23, include_str!("pg_store_schema_23.sql")),
 ];
 
 /// The advisory lock the migrations run under: "lf-store" as a number.
@@ -850,6 +851,20 @@ impl RunHostStore for PgStore {
                || jsonb_build_object('costUsd', (coalesce((diagnostics ->> 'costMicrodollars')::float8, 0) + $2::float8) / 1000000)
              where id = $1::text::uuid and team_id = $3::text::uuid",
             &[&run_id, &microdollars, &self.tenant],
+        )?;
+        Ok(())
+    }
+
+    fn run_requests(&self, run_id: &str) -> Result<u64> {
+        let row = self.query_opt("select requests_made from lf.trigger_run where id = $1::text::uuid and team_id = $2::text::uuid", &[&run_id, &self.tenant])?;
+        Ok(row.map_or(0, |r| r.get::<_, i64>(0).max(0) as u64))
+    }
+
+    fn add_run_requests(&self, run_id: &str, requests: u64) -> Result<()> {
+        let requests = i64::try_from(requests).unwrap_or(i64::MAX);
+        self.execute(
+            "update lf.trigger_run set requests_made = requests_made + $2::int8 where id = $1::text::uuid and team_id = $3::text::uuid",
+            &[&run_id, &requests, &self.tenant],
         )?;
         Ok(())
     }
@@ -1910,6 +1925,22 @@ mod tests {
         let left: Vec<String> = store.query("select key from lf.work where key like '%' || $1", &[&tag]).unwrap().iter().map(|r| r.get(0)).collect();
         assert_eq!(left, [format!("wait-wake:{tag}")]);
         store.execute("delete from lf.work where key like '%' || $1", &[&tag]).unwrap();
+    }
+
+    /// The request count of a run adds up across segments in Postgres too.
+    /// Needs LF_TEST_PG.
+    #[test]
+    fn requests_add_up_across_segments() {
+        let Some(url) = std::env::var("LF_TEST_PG").ok().filter(|u| !u.is_empty()) else { return };
+        PgStore::migrate(&url).unwrap();
+        let store = PgStore::connect(&url, crate::backend::POSTGRES_TENANT).unwrap();
+        let run_id = uuid::Uuid::new_v4().to_string();
+        store.start_run(&RunStart { id: &run_id, file: "f", movement: "m", started_at: &crate::store::iso(0), input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
+        assert_eq!(store.run_requests(&run_id).unwrap(), 0);
+        store.add_run_requests(&run_id, 40).unwrap();
+        store.add_run_requests(&run_id, 2).unwrap();
+        assert_eq!(store.run_requests(&run_id).unwrap(), 42);
+        store.execute("delete from lf.trigger_run where id = $1::text::uuid", &[&run_id]).unwrap();
     }
 
     /// A receipt is its team's, and so is its run: the store's own tenant

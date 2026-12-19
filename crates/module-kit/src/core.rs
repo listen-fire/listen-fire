@@ -642,6 +642,9 @@ slot! {
         /// Microdollars spent since the spend baseline.
         "runs.spent" => fn spent(RunsSpent { run_id: String }) -> f64;
         "runs.addSpend" => fn add_spend(RunsAddSpend { run_id: String, microdollars: f64 }) -> ();
+        /// How many requests to outside systems the run has made, over all its segments.
+        "runs.requests" => fn requests(RunsRequests { run_id: String }) -> u64;
+        "runs.addRequests" => fn add_requests(RunsAddRequests { run_id: String, requests: u64 }) -> ();
         "runs.resetSpendBaseline" => fn reset_spend_baseline(RunsResetSpendBaseline { run_id: String }) -> ();
         "runs.requestCancel" => fn request_cancel(RunsRequestCancel { run_id: String, reason: Option<String> }) -> ();
         /// `None` when no cancel was asked.

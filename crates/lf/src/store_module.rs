@@ -46,6 +46,20 @@ impl ProcessStore {
         self.client.call(method, params).map_err(|error| self.refused(method, error))
     }
 
+    /// The two request count methods are new in 0.18: a module that has
+    /// not got them is named, because a run's limit cannot be kept without them.
+    fn call_requests(&self, method: &str, params: Obj) -> Result<Js> {
+        match self.client.call(method, params) {
+            Ok(answer) => Ok(answer),
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => Err(StoreError::Backend(format!(
+                "the store module {} does not answer {}, which listen-fire 0.18 needs",
+                self.client.label,
+                crate::protocol::method_with_minor(method)
+            ))),
+            Err(error) => Err(self.refused(method, error)),
+        }
+    }
+
     fn refused(&self, method: &str, error: crate::slot_client::SlotError) -> StoreError {
         if error.code == LEASE_LOST {
             let run_id = error.data.as_ref().and_then(|d| d.get("runId")).and_then(Js::as_str).unwrap_or_default();
@@ -192,6 +206,15 @@ impl RunHostStore for ProcessStore {
     }
     fn reset_spend_baseline(&self, run_id: &str) -> Result<()> {
         self.unit("runs.resetSpendBaseline", obj! { "runId" => s(run_id) })
+    }
+    fn run_requests(&self, run_id: &str) -> Result<u64> {
+        const METHOD: &str = "runs.requests";
+        let answer = self.call_requests(METHOD, obj! { "runId" => s(run_id) })?;
+        int(&answer).and_then(|n| u64::try_from(n).ok()).ok_or_else(|| self.malformed(METHOD, &answer))
+    }
+    fn add_run_requests(&self, run_id: &str, requests: u64) -> Result<()> {
+        let requests = i64::try_from(requests).unwrap_or(i64::MAX);
+        self.call_requests("runs.addRequests", obj! { "runId" => s(run_id), "requests" => Js::Num(requests.into()) }).map(drop)
     }
     fn trace_len(&self, run_id: &str) -> Result<i64> {
         let answer = self.call("runs.traceLength", obj! { "runId" => s(run_id) })?;

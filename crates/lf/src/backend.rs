@@ -215,6 +215,11 @@ pub trait RunHostStore {
     fn add_run_spend(&self, run_id: &str, microdollars: f64) -> Result<()>;
     /// The cap counts spend from here on: a run paused at its cap, resumed.
     fn reset_spend_baseline(&self, run_id: &str) -> Result<()>;
+    /// How many requests to outside systems the run has made across its
+    /// segments, so a run resumed after a wait continues from its total.
+    fn run_requests(&self, run_id: &str) -> Result<u64>;
+    /// Add the requests one segment made to the run's total.
+    fn add_run_requests(&self, run_id: &str, requests: u64) -> Result<()>;
     fn trace_len(&self, run_id: &str) -> Result<i64>;
     /// The run's trace entries in order, or None when this store does not
     /// hand them back (a store module's wire has no read for them).
@@ -529,6 +534,12 @@ impl RunHostStore for Store {
     }
     fn reset_spend_baseline(&self, run_id: &str) -> Result<()> {
         Store::reset_spend_baseline(self, run_id)
+    }
+    fn run_requests(&self, run_id: &str) -> Result<u64> {
+        Store::run_requests(self, run_id)
+    }
+    fn add_run_requests(&self, run_id: &str, requests: u64) -> Result<()> {
+        Store::add_run_requests(self, run_id, requests)
     }
 
     fn put_leaf(&self, run_id: &str, address: &str, reason: &str, wake_at: Option<&str>, state: &Js, fence: Option<&str>) -> Result<()> {

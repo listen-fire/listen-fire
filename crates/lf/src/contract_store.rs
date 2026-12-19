@@ -29,7 +29,7 @@ use crate::waits::{DeliveryArrivals, DeliveryWait, NewArrival, Noted, OpenWait, 
 /// The store slot's methods (docs/contracts/store-slot.md), as its manifest lists them.
 pub const STORE_METHODS: &[&str] = &[
     "store.open", "runs.start", "runs.requestCancel", "runs.status", "runs.complete", "runs.settle", "runs.markParked", "runs.get",
-    "runs.list", "runs.appendTrace", "runs.traceLength", "runs.spent", "runs.addSpend", "runs.resetSpendBaseline", "records.cancelRequest",
+    "runs.list", "runs.appendTrace", "runs.traceLength", "runs.spent", "runs.addSpend", "runs.resetSpendBaseline", "runs.requests", "runs.addRequests", "records.cancelRequest",
     "records.markFailed", "parks.putLeaf", "parks.claimLeaf", "parks.finishLeaf", "parks.leaves", "parks.deleteLeaves", "parks.commitSegment", "parks.owedRaces",
     "joins.recordJoin", "joins.decrementJoin", "joins.persistBranchExport", "joins.collectBranchExports", "joins.hasPendingJoins",
     "joins.frames", "joins.deleteFrames", "leases.claim", "leases.renew", "leases.release", "leases.dropRunState", "work.enqueue", "work.claimDue",
@@ -223,6 +223,12 @@ fn dispatch(store: &dyn RunHostStore, method: &str, p: &Params) -> Result<Js, Fa
         "runs.spent" => Ok(num(store.run_spent(p.str("runId")?)?)),
         "runs.addSpend" => {
             store.add_run_spend(p.str("runId")?, p.number("microdollars")?)?;
+            none
+        }
+        "runs.requests" => Ok(Js::Num(store.run_requests(p.str("runId")?)?.into())),
+        "runs.addRequests" => {
+            let requests = u64::try_from(p.int("requests")?).map_err(|_| Failure::Params("requests: expected a whole number of at least 0".into()))?;
+            store.add_run_requests(p.str("runId")?, requests)?;
             none
         }
         "runs.resetSpendBaseline" => {
@@ -623,6 +629,22 @@ mod tests {
 
     fn call(store: &dyn RunHostStore, method: &str, params: crate::json::Obj) -> Js {
         answer(store, method, &Js::from(params)).unwrap_or_else(|refusal| panic!("{method}: {}", refusal.message))
+    }
+
+    /// A run's request count crosses the store slot's wire as two methods,
+    /// and a count that is not a whole number of at least 0 is refused.
+    #[test]
+    fn runs_requests_round_trips_through_the_slot() {
+        let store = state_file();
+        let start = obj! { "id" => Js::str("run-1"), "file" => Js::str("f"), "movement" => Js::str("m"), "startedAt" => Js::str(iso(0)), "input" => Js::str("{}") };
+        call(&store, "runs.start", start);
+        assert_eq!(call(&store, "runs.requests", obj! { "runId" => Js::str("run-1") }).to_json(), "0");
+        call(&store, "runs.addRequests", obj! { "runId" => Js::str("run-1"), "requests" => Js::Num(7.into()) });
+        call(&store, "runs.addRequests", obj! { "runId" => Js::str("run-1"), "requests" => Js::Num(5.into()) });
+        assert_eq!(call(&store, "runs.requests", obj! { "runId" => Js::str("run-1") }).to_json(), "12");
+        let refused = answer(&store, "runs.addRequests", &Js::from(obj! { "runId" => Js::str("run-1"), "requests" => Js::Num((-1).into()) }));
+        assert!(refused.is_err(), "a negative count is refused");
+        assert_eq!(call(&store, "runs.requests", obj! { "runId" => Js::str("run-1") }).to_json(), "12");
     }
 
     /// A delivery's arrivals cross with it, and its wakes come back; a
