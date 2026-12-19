@@ -1,6 +1,6 @@
 # @listen-fire/mailgun
 
-Inbound email through Mailgun as a Listen-Fire module (`@lf/mailgun`). Mail sent to the address you set up at Mailgun, plus a key after a plus sign (`inbox+deals@yourdomain.example`), runs the listens that name that key. Each message has its sender, subject, body and attachments, the same fields [`@lf/resend`](../resend/README.md) gives.
+Inbound email through Mailgun as a Listen-Fire module (`@lf/mailgun`). Mail sent to the address you set up at Mailgun, plus a key after a plus sign (`inbox+deals@yourdomain.example`), runs the listens that name that key. Each message has its sender, subject, body and attachments, the same fields `@lf/resend` gives.
 
 ## Setting it up
 
@@ -40,8 +40,8 @@ function deal(m: <inbox-[:Emails]->>) {
 listen to inbox-[e:Emails WHERE e.Key == "deals"]-> fire deal
 ```
 
-The `Emails` edge, the `Email` record and its `Attachments` are the same as `@lf/resend`'s; [its README](../resend/README.md#what-a-movement-sees) lists them.
+The `Emails` edge, the `Email` record and its `Attachments` are the same as `@lf/resend`'s; the `@lf/resend` README lists them.
 
 ## Known gaps
 
-`listen-fire modules test` reads collections and makes records, and `@lf/mailgun` has neither: its only edge, `Emails`, is one a program listens to and cannot read. The module test kit does not exercise a module that only listens, so it reports a failure for this module whatever fake it is given. The module is tested by its own tests (`pnpm --filter @listen-fire/mailgun test`) and by the command test `mailgun.test.ts` in `apps/cli/src/__test__/`.
+`listen-fire modules test` reads collections and makes records, and `@lf/mailgun` has neither: its only edge, `Emails`, is one a program listens to and cannot read. The module test kit does not exercise a module that only listens, so it reports a failure for this module whatever fake it is given. The module is tested by its own tests (`pnpm --filter @listen-fire/mailgun test`) and by a command test in the listen-fire repository.

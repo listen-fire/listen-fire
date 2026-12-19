@@ -5,6 +5,16 @@ and the documents, images, audio and video that come on a message. `listen-fire 
 access token and the number's id. WhatsApp through Twilio is not read: a credential with a Twilio account in it is
 refused by name.
 
+The credential asks for:
+
+- `accessToken`: the Meta access token.
+- `phoneNumberId`: the id of the number it sends from.
+- `movementsPhoneNumberId` (optional): a second phone number id, in the same Meta app.
+- `baseUrl` (optional): the Graph API base address. Empty means Meta's own.
+- `webhookVerifyToken` (optional): the token Meta presents when the webhook is registered.
+
+Install it with `listen-fire add @lf/whatsapp`. The module reaches `graph.facebook.com`.
+
 ## Files
 
 The module is built as a WebAssembly component and declares `files`, so listen-fire lends each call a way to move a

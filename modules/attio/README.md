@@ -16,7 +16,8 @@ listen-fire credential add --module attio henry_attio --credential attio_token
 ```
 
 The credential `attio_token` holds `accessToken` and an optional `baseUrl`. The token
-is entered once and never refreshed.
+is entered once and never refreshed. The credential `attio` holds an optional `baseUrl` and `apiTokenId`, the id of the
+API token Attio assigns to the access token, which the sign in fills in.
 
 ## Connect with OAuth
 
@@ -58,7 +59,7 @@ write company-[:Files]-> { File: source.File }
 - **Served as a Node process** the module cannot read or create a file from a file argument in this release: the first
   call that needs them fails with `files are served to a module built as a component in this release`.
 
-`pnpm build:component` makes `dist/attio.wasm`. `listen-fire modules test modules/attio` runs the programs in
+`pnpm build:component` makes `dist/attio.wasm`. `listen-fire modules test .`, run in this folder, runs the programs in
 `kit-writes/` against the fake Attio, among them one that reads a file and one that attaches a file to a record.
 
 ## Listening

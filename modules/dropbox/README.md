@@ -2,7 +2,9 @@
 
 Dropbox as a module: browse folders and files, and save files into folders. Dropbox signs in with OAuth 2, so
 `listen-fire connect @lf/dropbox` asks for your Dropbox app's client id and secret, and
-`listen-fire credential add --module dropbox my_dropbox --credential dropbox` opens the sign in.
+`listen-fire credential add --module dropbox my_dropbox --credential dropbox` opens the sign in. Install it first with
+`listen-fire add @lf/dropbox`. The credential has one optional field, `baseUrl`, the address of the Dropbox API; empty
+means Dropbox's own. The module reaches `api.dropboxapi.com` and `content.dropboxapi.com`.
 
 ## Folders and files
 
@@ -42,5 +44,5 @@ write dbx-[:Files]-> { Name: "copied.txt", File: source.File }
 
 ## Trying it
 
-`pnpm build:component` makes `dist/dropbox.wasm`. `listen-fire modules test modules/dropbox` runs the programs in
+`pnpm build:component` makes `dist/dropbox.wasm`. `listen-fire modules test .`, run in this folder, runs the programs in
 `kit-writes/` against the fake Dropbox: they make a folder, make a file from text, copy a file, and read a file's text.

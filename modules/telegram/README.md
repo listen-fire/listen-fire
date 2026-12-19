@@ -1,7 +1,9 @@
 # @lf/telegram
 
 Telegram as a module: the messages a bot receives, the replies and direct messages it sends, and the files that come on
-a message. `listen-fire connect @lf/telegram` takes the bot's token from @BotFather.
+a message. Install it with `listen-fire add @lf/telegram`; `listen-fire connect @lf/telegram` takes the bot's token from @BotFather.
+
+The credential has two optional fields: `botToken`, the bot's token, and `baseUrl`, the address of the Telegram Bot API (empty means Telegram's own). The module reaches `api.telegram.org`.
 
 ## Writes
 

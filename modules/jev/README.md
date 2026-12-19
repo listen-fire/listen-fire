@@ -21,6 +21,8 @@ listen-fire connect @lf/jev
 listen-fire credential add --module @lf/jev typesafe   # the API key, and an address only for another Jev
 ```
 
+The credential asks for `apiKey`, the Jev API key, and `baseUrl` (optional), the address of the Jev API; empty means `https://api.typesafe.ai/v1`. The module reaches `api.typesafe.ai`.
+
 ## Cost, limits and failures
 
 - Each call answers what it cost (Jev's count of input tokens at $0.042 a million, rounded up to a whole microdollar, never zero), which counts against the run's cost cap like a model call. A call is not started once the run has spent its cap.

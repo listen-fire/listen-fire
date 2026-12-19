@@ -2,6 +2,23 @@
 
 Slack as a module: post messages, read the workspace (channels, members, history, threads), and listen to a channel's `Messages`, a message's `Reactions` and its `Interactions`. The handbook section (`handbook_section.ts`) is what an author reads; this file is for whoever runs the host.
 
+## Install and connect
+
+```
+listen-fire add @lf/slack
+listen-fire connect @lf/slack
+listen-fire credential add --module slack team_slack
+```
+
+The credential asks for:
+
+- `accessToken`: the bot token (`xoxb-…`).
+- `teamId` (optional): the workspace id.
+- `enterpriseId` (optional): the enterprise id.
+- `baseUrl` (optional): the address of the Slack Web API. Empty means Slack's own.
+
+The module reaches `slack.com` and `files.slack.com`.
+
 ## Settings
 
 Each Slack delivery (a message, a reaction, a press) may need two lookups the delivery does not carry: the channel's name (`conversations.info`, kept a minute) and the app's bot user (`auth.test`, kept an hour), which `Mentions App` compares. Slack wants an answer to a delivery within three seconds, so these lookups are bounded. A lookup that fails is not retried and does not hold the delivery: the arrival goes on without what it could not read, and a listen that needed it cannot be judged.

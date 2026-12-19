@@ -3,7 +3,9 @@
 Gmail as a module: one mailbox, its messages and labels, the mail you send, reply to and keep as drafts, and a poll for
 mail that arrives or is labelled. `listen-fire connect @lf/gmail` takes your Google OAuth client, and
 `listen-fire credential add` signs the mailbox in. Sign in under `gmail_drafts` instead of `gmail` to be asked for the
-compose scope, which a draft needs.
+compose scope, which a draft needs. Install it first with `listen-fire add @lf/gmail`.
+
+The sign in fills in the credential's fields: `mailbox` (the address), `method`, `granted_scopes` (the scopes Google granted), and the send and compose tokens with their refusal texts when the host holds them separately.
 
 The module is built as a WebAssembly component (`dist/gmail.wasm`) and reaches `gmail.googleapis.com`, plus the host of
 a base URL you give it.

@@ -19,6 +19,8 @@ The credential asks for:
 
 `listen-fire serve` prints the connection's URL when it starts: `/hooks/stripe/<credential>`, under `publicUrl` when `lf.yaml` names one. Add it as an endpoint in Stripe's dashboard (Developers, Webhooks), choose the events the program listens for, and copy the endpoint's signing secret into the credential.
 
+The module reaches `api.stripe.com`.
+
 ## What a movement sees
 
 ```
