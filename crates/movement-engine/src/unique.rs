@@ -300,24 +300,37 @@ pub fn has_fuzzy(constraints: &Js) -> bool {
 }
 
 /// What the rules decide with no judge (`arbitrateWithoutJudge`): `Some(None)`
-/// no match, `Some(Some(i))` candidate `i`, `None` only a judge can say.
-pub fn arbitrate_without_judge(asserted: &Js, candidates: &[Js], constraints: &Js) -> Option<Option<usize>> {
+/// no match, `Some(Some(i))` candidate `i`, `None` only a judge can say. A
+/// candidate's `exact` is its target's own verdict: `true` counts it exact,
+/// `false` never does, and absent leaves the comparison to the held
+/// constraints. Anything else is refused by name, never read as `false`.
+pub fn arbitrate_without_judge(asserted: &Js, candidates: &[Js], constraints: &Js) -> Result<Option<Option<usize>>, String> {
     if candidates.is_empty() {
-        return Some(None);
+        return Ok(Some(None));
     }
-    let exact: Vec<usize> = candidates
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| all_exact(constraints, asserted, &get(c, "data")))
-        .map(|(i, _)| i)
-        .collect();
+    let mut exact: Vec<usize> = Vec::new();
+    for (i, c) in candidates.iter().enumerate() {
+        let counts = match get(c, "exact") {
+            Js::Undefined => all_exact(constraints, asserted, &get(c, "data")),
+            Js::Bool(said) => said,
+            other => {
+                return Err(format!(
+                    "resolveEntity answered a candidate whose \"exact\" is {}, not true or false: a module says exact: true, exact: false, or leaves it out.",
+                    other.to_js_string()
+                ));
+            }
+        };
+        if counts {
+            exact.push(i);
+        }
+    }
     if exact.len() == 1 {
-        return Some(Some(exact[0]));
+        return Ok(Some(Some(exact[0])));
     }
     if candidates.len() == 1 && !has_fuzzy(constraints) {
-        return Some(Some(0));
+        return Ok(Some(Some(0)));
     }
-    None
+    Ok(None)
 }
 
 /// The locks an identity write takes (effect_locks.ts `identityLocks`): a
@@ -510,12 +523,51 @@ mod tests {
         let constraints = merge(&Js::Undefined, vec![branch(vec![("name".into(), false)])]);
         let asserted = object(&[("name", Js::str("Acme"))]);
         let candidate = |name: &str| object(&[("data", object(&[("name", Js::str(name))]))]);
-        assert_eq!(arbitrate_without_judge(&asserted, &[], &constraints), Some(None));
-        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("ACME")], &constraints), Some(Some(0)));
-        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("x"), candidate("acme")], &constraints), Some(Some(1)));
-        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("x"), candidate("y")], &constraints), None);
+        assert_eq!(arbitrate_without_judge(&asserted, &[], &constraints), Ok(Some(None)));
+        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("ACME")], &constraints), Ok(Some(Some(0))));
+        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("x"), candidate("acme")], &constraints), Ok(Some(Some(1))));
+        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("x"), candidate("y")], &constraints), Ok(None));
         let fuzzy = merge(&Js::Undefined, vec![branch(vec![("name".into(), true)])]);
-        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("Acme Inc")], &fuzzy), None);
+        assert_eq!(arbitrate_without_judge(&asserted, &[candidate("Acme Inc")], &fuzzy), Ok(None));
+    }
+
+    fn marked(name: &str, exact: Js) -> Js {
+        object(&[("data", object(&[("name", Js::str(name))])), ("exact", exact)])
+    }
+
+    #[test]
+    fn a_candidate_the_target_calls_exact_is_taken() {
+        let fuzzy = merge(&Js::Undefined, vec![branch(vec![("name".into(), true)])]);
+        let asserted = object(&[("name", Js::str("Acme"))]);
+        assert_eq!(arbitrate_without_judge(&asserted, &[marked("acme.example", Js::Bool(true))], &fuzzy), Ok(Some(Some(0))));
+        // Beside near candidates it is still the one exact candidate.
+        let near = marked("Acme Holdings", Js::Bool(false));
+        assert_eq!(arbitrate_without_judge(&asserted, &[near, marked("acme.example", Js::Bool(true))], &fuzzy), Ok(Some(Some(1))));
+    }
+
+    #[test]
+    fn a_candidate_the_target_calls_not_exact_is_never_taken_alone() {
+        let named = merge(&Js::Undefined, vec![branch(vec![("name".into(), false)])]);
+        let fuzzy = merge(&Js::Undefined, vec![branch(vec![("name".into(), true)])]);
+        let asserted = object(&[("name", Js::str("Acme"))]);
+        assert_eq!(arbitrate_without_judge(&asserted, &[marked("Acme", Js::Bool(false))], &fuzzy), Ok(None));
+        assert_eq!(arbitrate_without_judge(&asserted, &[marked("Acme", Js::Bool(false)), marked("x", Js::Bool(false))], &named), Ok(None));
+    }
+
+    #[test]
+    fn two_exact_candidates_go_to_the_judge() {
+        let fuzzy = merge(&Js::Undefined, vec![branch(vec![("name".into(), true)])]);
+        let asserted = object(&[("name", Js::str("Acme"))]);
+        assert_eq!(arbitrate_without_judge(&asserted, &[marked("a", Js::Bool(true)), marked("b", Js::Bool(true))], &fuzzy), Ok(None));
+    }
+
+    #[test]
+    fn an_exact_that_is_not_a_boolean_is_refused_by_name() {
+        let fuzzy = merge(&Js::Undefined, vec![branch(vec![("name".into(), true)])]);
+        let asserted = object(&[("name", Js::str("Acme"))]);
+        let refused = arbitrate_without_judge(&asserted, &[marked("Acme", Js::str("yes"))], &fuzzy).unwrap_err();
+        assert!(refused.contains("\"exact\" is yes, not true or false"), "{refused}");
+        assert!(arbitrate_without_judge(&asserted, &[marked("Acme", Js::Null)], &fuzzy).is_err());
     }
 
     #[test]

@@ -1282,7 +1282,7 @@ impl Run<'_> {
         // The target's WHERE runs last, on the smallest list: it reads each
         // candidate as the record it is.
         let candidates = if target.where_.is_empty() { shortlist } else { self.narrow_by_target_where(target, shortlist, scope).await? };
-        let (chosen, judge_unavailable) = match unique::arbitrate_without_judge(asserted, &candidates, constraints) {
+        let (chosen, judge_unavailable) = match unique::arbitrate_without_judge(asserted, &candidates, constraints).map_err(|message| thrown(Failure::Engine { class: crate::eval::ErrorClass::Error, message }))? {
             Some(decided) => (decided, None),
             None => self.judge(asserted, &candidates, &target.record_type, constraints).await?,
         };
