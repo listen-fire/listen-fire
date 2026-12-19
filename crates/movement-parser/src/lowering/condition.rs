@@ -88,6 +88,12 @@ impl Lowering {
     /// An IS marker: `<graph>`, `<graph-[:position]->>` (one plain hop), or
     /// an ADDRESS kept as its raw hop text for `eventAddressOfHops`.
     fn is_type(&self, type_: &TypeExpr) -> Lowered<IsType> {
+        if let TypeExpr::Named { array: true, at, .. } = type_ {
+            return refuse(format!(
+                "IS tests what one record is; a list type ('<{}>') is no record — test a member, or use List.includes",
+                self.slice(at.start, at.end)
+            ));
+        }
         let TypeExpr::Named { name, hops, field: None, array: false, .. } = type_ else {
             return refuse(IS_EXPECTS);
         };

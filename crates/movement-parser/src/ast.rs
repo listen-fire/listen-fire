@@ -952,6 +952,29 @@ pub enum ValueType {
     Nullable { of: Box<ValueType>, span: Span },
     /// `"Seed" | "Series A"`: one of the written text choices.
     Choices { options: Vec<String>, span: Span },
+    /// `crm-[:Company]->` in `<crm-[:Company]->[]>`, `Co | Note` in
+    /// `<(Co | Note)[]>`: a record type held as a value. Absence is the
+    /// `Nullable` around it, never the union's own.
+    #[serde(rename = "recordOf")]
+    RecordOf { of: RecordTypeRef, span: Span },
+}
+
+/// A record type written as a member of a value type: one address, or a
+/// union of record types.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum RecordTypeRef {
+    One(TypeRef),
+    Union(UnionTypeRef),
+}
+
+impl From<&RecordTypeRef> for ParamTypeRef {
+    fn from(record: &RecordTypeRef) -> Self {
+        match record {
+            RecordTypeRef::One(reference) => ParamTypeRef::Name(reference.clone()),
+            RecordTypeRef::Union(union) => ParamTypeRef::Union(union.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

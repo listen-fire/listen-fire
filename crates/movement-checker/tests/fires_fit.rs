@@ -962,3 +962,81 @@ fn a_parameter_that_may_be_absent_takes_an_absent_value() {
     let other = ask(waiting(record, vec![at(5, 3)]), Some("function Decide(r: <c-[:People]-> | null>) { }\n"), json!({}));
     assert_eq!((findings(&other).len(), counts(&other)), (1, (1, 0)), "{other:#}");
 }
+
+// ── a list of records: each member judged as a record parameter is ──
+
+/// A run of `Go` holding `xs` (typed `<was>`) fires `Decide(xs)`; the
+/// current `Decide` takes `<is>`.
+fn fires_a_list(was: &str, is: &str) -> Json {
+    hands("node Entry {\n  Name: <text>\n}\n", was, is)
+}
+
+#[test]
+fn a_list_of_records_still_fits_when_its_type_is_unchanged() {
+    for (was, is) in [
+        ("c-[:Companies]->[]", "c-[:Companies]->[]"),
+        ("c-[:Companies]->[]", "(c-[:Companies]-> | null)[]"),
+        ("c-[:Companies]->[]", "(c-[:Companies]-> | c-[:People]->)[]"),
+        ("(c-[:Companies]-> | null)[]", "(c-[:Companies]-> | null)[]"),
+        ("c-[:Companies]->[][]", "c-[:Companies]->[][]"),
+        ("{ cs: c-[:Companies]->[] }", "{ cs: c-[:Companies]->[] }"),
+    ] {
+        let answer = fires_a_list(was, is);
+        assert_eq!(verdict(&answer), FITS, "{was} → {is}: {answer:#}");
+    }
+}
+
+#[test]
+fn a_list_of_records_narrowed_to_another_type_is_a_misfit() {
+    for (was, is) in [
+        ("c-[:Companies]->[]", "c-[:People]->[]"),
+        ("(c-[:Companies]-> | null)[]", "c-[:Companies]->[]"),
+        ("(c-[:Companies]-> | c-[:People]->)[]", "c-[:Companies]->[]"),
+        ("c-[:Companies]->[][]", "c-[:People]->[][]"),
+        ("{ cs: c-[:Companies]->[] }", "{ cs: c-[:People]->[] }"),
+        ("c-[:Companies]->[]", "text[]"),
+        ("c-[:Companies]->[]", "c-[:Companies]->"),
+    ] {
+        let answer = fires_a_list(was, is);
+        assert_eq!(verdict(&answer), REFUSED, "{was} → {is}: {answer:#}");
+        assert!(message(&findings(&answer)[0]).contains("no longer takes") || message(&findings(&answer)[0]).contains("takes `"), "{answer:#}");
+    }
+    let answer = fires_a_list("c-[:Companies]->[]", "c-[:People]->[]");
+    let said = message(&findings(&answer)[0]);
+    assert!(said.contains("no longer takes") && said.contains("Company") && said.contains("Person"), "{said}");
+}
+
+/// A list of another system's records is a misfit; its system's records,
+/// connected again by another name, fit.
+#[test]
+fn a_list_of_records_is_judged_by_its_system() {
+    let other = "e = connect crm_module { region: \"eu\" }\n";
+    let old = format!("{other}function Decide(cs: <c-[:Companies]->[]>) {{ }}\nfunction Go(cs: <c-[:Companies]->[]>) {{\n  fire Decide(cs)\n}}\n");
+    let elsewhere = ask(waiting(&old, vec![at(6, 3)]), Some(&format!("{other}function Decide(cs: <e-[:Companies]->[]>) {{ }}\n")), json!({}));
+    assert_eq!(verdict(&elsewhere), REFUSED, "{elsewhere:#}");
+    let renamed = ask(waiting(&old, vec![at(6, 3)]), Some("d = connect crm_module\nfunction Decide(cs: <d-[:Companies]->[]>) { }\n"), json!({}));
+    assert_eq!(verdict(&renamed), FITS, "{renamed:#}");
+}
+
+/// A system's record stands for a declared node by its structure, in a list
+/// as alone. A list of a node is judged as a node parameter is: by the
+/// node's structure into the same node, and in doubt into a system's
+/// records, which the node's data never fits and a record standing for it may.
+#[test]
+fn a_list_of_records_meets_a_list_of_a_node() {
+    assert_eq!(verdict(&fires_a_list("c-[:Companies]->[]", "Entry[]")), FITS);
+    let old = "node Entry {\n  Name: <text>\n}\nnode Other {\n  Size: <number>\n}\nfunction Decide(es: <Entry[]>) { }\nfunction Go(cs: <c-[:Companies]->[]>) {\n  fire Decide(cs)\n}\n";
+    let answer = ask(waiting(old, vec![at(11, 3)]), Some("node Other {\n  Size: <number>\n}\nfunction Decide(es: <Other[]>) { }\n"), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+    assert_eq!(verdict(&fires_a_list("Entry[]", "Entry[]")), FITS);
+    assert_eq!(verdict(&fires_a_list("Entry[]", "c-[:Companies]->[]")), UNJUDGED);
+}
+
+/// A node the run built, in a list, arrives as data, which a list of a
+/// system's records never takes.
+#[test]
+fn a_node_the_run_built_in_a_list_misfits_a_list_of_a_system_s_records() {
+    let old = "function Decide(cs: <c-[:Companies]->[]>) { }\nfunction Go() {\n  n = node { Name: \"x\" }\n  fire Decide([n])\n}\n";
+    let answer = ask(waiting(old, vec![at(6, 3)]), Some(old), json!({}));
+    assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+}

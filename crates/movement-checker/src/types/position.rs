@@ -1354,12 +1354,20 @@ pub fn fields_needed_by(need: &NeedRef, reach: FieldsReach, seen: &mut Vec<(Need
 }
 
 /// `parameterNeedOf`: the parameter cell a position carries, through a gate.
+/// One of several records is a parameter's only where every member carries
+/// that parameter's one cell (a list parameter's union member does); records
+/// of different parameters joined are no one parameter.
 pub fn parameter_need_of(position: Option<&Position>) -> Option<NeedRef> {
     match position? {
         Position::MaybeEmpty(of) => parameter_need_of(Some(of)),
         Position::Position(record) => record.parameter.clone(),
         Position::Union(union) => union.parameter.clone(),
-        _ => None,
+        Position::OneOf(members) => {
+            let mut cells = members.iter().map(|member| parameter_need_of(Some(member)));
+            let first = cells.next()??;
+            cells.all(|cell| cell.is_some_and(|cell| Rc::ptr_eq(&cell, &first))).then_some(first)
+        }
+        Position::Meta { .. } | Position::Handle(_) | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => None,
     }
 }
 
@@ -1423,6 +1431,144 @@ pub fn without_parameter(position: Position) -> Position {
         Position::MaybeEmpty(of) => Position::MaybeEmpty(Box::new(without_parameter(*of))),
         Position::Position(record) => Position::Position(RecordPosition { parameter: None, ..record }),
         Position::Union(union) => Position::Union(UnionPosition { parameter: None, ..union }),
+        Position::OneOf(members) => Position::OneOf(members.into_iter().map(without_parameter).collect()),
         other => other,
+    }
+}
+
+/// Where in a parameter's value a record stands, as its cell is keyed and a
+/// diagnostic names it: the parameter itself (`es`, every member of a list
+/// alike) or one of its written record's keys (`box.es`).
+pub struct ParamPlace<'a> {
+    pub function: &'a str,
+    pub param: String,
+}
+
+/// `asParameter` through a parameter's value type: every record the value
+/// holds — a list's members at any depth, members that may be absent, a
+/// written record's keys, one of several records' members — carries the
+/// cell for its place, so a caller is held to what the body needs of each
+/// as it is for a record parameter.
+pub fn with_parameter_cells(ty: Ty, cells: &mut std::collections::HashMap<String, NeedRef>, place: &ParamPlace) -> Ty {
+    let inner = |of: &Ty, cells: &mut std::collections::HashMap<String, NeedRef>| Rc::new(with_parameter_cells(of.clone(), cells, place));
+    match ty {
+        Ty::List { of, unordered } => Ty::List { of: inner(&of, cells), unordered },
+        Ty::MaybeAbsent(of) => Ty::MaybeAbsent(inner(&of, cells)),
+        Ty::Branded { of, brands } => Ty::Branded { of: inner(&of, cells), brands },
+        Ty::Union(members) => Ty::Union(Rc::new(members.iter().map(|member| with_parameter_cells(member.clone(), cells, place)).collect())),
+        Ty::Tuple { of, rest } => Ty::Tuple {
+            of: Rc::new(of.iter().map(|slot| slot.clone().map(|slot| with_parameter_cells(slot, cells, place))).collect()),
+            rest: rest.map(|rest| super::field::TupleRest { of: rest.of.map(|of| Rc::new(with_parameter_cells((*of).clone(), cells, place))), ..rest }),
+        },
+        Ty::Dict { of, shape } => Ty::Dict {
+            of: inner(&of, cells),
+            shape: shape.map(|shape| {
+                Rc::new(
+                    shape
+                        .0
+                        .iter()
+                        .map(|(key, member)| {
+                            let at = ParamPlace { function: place.function, param: format!("{}.{key}", place.param) };
+                            (key.clone(), member.clone().map(|member| with_parameter_cells(member, cells, &at)))
+                        })
+                        .collect(),
+                )
+            }),
+        },
+        Ty::Record(Some(position)) => Ty::Record(Some(Rc::new(match (*position).clone() {
+            Position::OneOf(members) => Position::OneOf(members.into_iter().map(|member| as_parameter(member, cells, place.function, &place.param)).collect()),
+            position => as_parameter(position, cells, place.function, &place.param),
+        }))),
+        Ty::Record(None)
+        | Ty::Text
+        | Ty::Number
+        | Ty::Boolean
+        | Ty::Date
+        | Ty::Datetime
+        | Ty::File
+        | Ty::Json
+        | Ty::Absent
+        | Ty::Never
+        | Ty::Enum { .. }
+        | Ty::Owned(_)
+        | Ty::HeldRecord(_) => ty,
+    }
+}
+
+/// `withoutParameter` through a value: the records a value holds once it
+/// has left the body that took them, so a caller's use of what a function
+/// hands back is never filed against that function's callers. A part with
+/// no cell inside is kept, not copied: an inferred type shares its parts
+/// (a closure's return nests the last one's), and each is met once.
+pub fn without_parameter_cells(ty: Ty) -> Ty {
+    let mut kept = std::collections::HashMap::new();
+    stripped(&ty, &mut kept).unwrap_or(ty)
+}
+
+/// `ty` without its cells, or `None` where it holds none; every part is
+/// met once, by where it is held (`kept`).
+fn stripped(ty: &Ty, kept: &mut std::collections::HashMap<*const Ty, Option<Ty>>) -> Option<Ty> {
+    if let Some(done) = kept.get(&std::ptr::from_ref(ty)) {
+        return done.clone();
+    }
+    let done = stripped_once(ty, kept);
+    kept.insert(std::ptr::from_ref(ty), done.clone());
+    done
+}
+
+fn stripped_once(ty: &Ty, kept: &mut std::collections::HashMap<*const Ty, Option<Ty>>) -> Option<Ty> {
+    let part = |of: &Rc<Ty>, kept: &mut std::collections::HashMap<*const Ty, Option<Ty>>| stripped(of, kept).map(Rc::new);
+    match ty {
+        Ty::List { of, unordered } => part(of, kept).map(|of| Ty::List { of, unordered: *unordered }),
+        Ty::MaybeAbsent(of) => part(of, kept).map(Ty::MaybeAbsent),
+        Ty::Branded { of, brands } => part(of, kept).map(|of| Ty::Branded { of, brands: brands.clone() }),
+        Ty::Union(members) => {
+            let changed: Vec<Option<Ty>> = members.iter().map(|member| stripped(member, kept)).collect();
+            changed.iter().any(Option::is_some).then(|| Ty::Union(Rc::new(changed.into_iter().zip(members.iter()).map(|(new, old)| new.unwrap_or_else(|| old.clone())).collect())))
+        }
+        Ty::Tuple { of, rest } => {
+            let slots: Vec<Option<Ty>> = of.iter().map(|slot| slot.as_ref().and_then(|slot| stripped(slot, kept))).collect();
+            let rest_of = rest.as_ref().and_then(|rest| rest.of.as_ref()).and_then(|of| part(of, kept));
+            (slots.iter().any(Option::is_some) || rest_of.is_some()).then(|| Ty::Tuple {
+                of: Rc::new(slots.into_iter().zip(of.iter()).map(|(new, old)| new.or_else(|| old.clone())).collect()),
+                rest: rest.clone().map(|rest| super::field::TupleRest { of: rest_of.or(rest.of), ..rest }),
+            })
+        }
+        Ty::Dict { of, shape } => {
+            let new_of = part(of, kept);
+            let keys: Vec<Option<Ty>> = shape.iter().flat_map(|shape| shape.0.values()).map(|member| member.as_ref().and_then(|member| stripped(member, kept))).collect();
+            let keys_changed = keys.iter().any(Option::is_some);
+            (new_of.is_some() || keys_changed).then(|| Ty::Dict {
+                of: new_of.unwrap_or_else(|| of.clone()),
+                shape: match shape {
+                    Some(shape) if keys_changed => Some(Rc::new(keys.into_iter().zip(shape.0.iter()).map(|(new, (key, old))| (key.clone(), new.or_else(|| old.clone()))).collect())),
+                    _ => shape.clone(),
+                },
+            })
+        }
+        Ty::Record(Some(position)) => has_parameter_cell(position).then(|| Ty::Record(Some(Rc::new(without_parameter((**position).clone()))))),
+        Ty::Record(None)
+        | Ty::Text
+        | Ty::Number
+        | Ty::Boolean
+        | Ty::Date
+        | Ty::Datetime
+        | Ty::File
+        | Ty::Json
+        | Ty::Absent
+        | Ty::Never
+        | Ty::Enum { .. }
+        | Ty::Owned(_)
+        | Ty::HeldRecord(_) => None,
+    }
+}
+
+fn has_parameter_cell(position: &Position) -> bool {
+    match position {
+        Position::MaybeEmpty(of) => has_parameter_cell(of),
+        Position::Position(record) => record.parameter.is_some(),
+        Position::Union(union) => union.parameter.is_some(),
+        Position::OneOf(members) => members.iter().any(has_parameter_cell),
+        Position::Meta { .. } | Position::Handle(_) | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => false,
     }
 }

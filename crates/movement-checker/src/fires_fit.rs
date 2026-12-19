@@ -472,7 +472,7 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
     };
     let by_value = |refusal: &dyn Fn(&Ty, Option<&str>) -> Verdict, spelled: String| {
         let arg = handed.record.clone().map(|record| Ty::record(Some(record))).or_else(|| handed.value.clone());
-        let Some(arg) = arg else { return Judged::Unjudged };
+        let Some(arg) = arg.map(|arg| addressed_within(&arg, catalog)) else { return Judged::Unjudged };
         let exact = handed.record.is_none().then_some(handed.literal.as_deref()).flatten();
         let mut verdict = refusal(&arg, exact);
         // A record or a file the value may hold where its type cannot say
@@ -485,7 +485,7 @@ fn judge(handed: &Handed, param: &ClosureParam, arguing: &Arguing) -> Judged {
         said(verdict, spelled)
     };
     if let Some(field) = &param.plane.field {
-        return match Takes::of(field) {
+        return match Takes::of(&addressed_within(field, catalog)) {
             Takes::Nothing(why) => Judged::Misfit(format!("{parameter} {why}")),
             takes => by_value(&|arg, exact| value_refused(arg, exact, &takes), spell_type(field)),
         };
@@ -586,6 +586,26 @@ fn same_parameters(was: (&[WrittenParam], Option<&[ClosureParam]>), is: (&[Writt
     match (reads(was_written, was_typed, catalog), reads(is_written, is_typed, catalog)) {
         (Some(was), Some(is)) => was == is,
         _ => false,
+    }
+}
+
+/// `ty` with each record it holds addressed as the engine compares two
+/// systems (`as_the_engine_addresses`).
+fn addressed_within(ty: &Ty, catalog: &CatalogSnapshot) -> Ty {
+    let again = |ty: &Ty| addressed_within(ty, catalog);
+    let rc = |ty: &Ty| std::rc::Rc::new(again(ty));
+    match ty {
+        Ty::Record(Some(position)) if !position.is_closure() => Ty::record(Some(as_the_engine_addresses(position, catalog))),
+        Ty::List { of, unordered } => Ty::List { of: rc(of), unordered: *unordered },
+        Ty::MaybeAbsent(of) => Ty::MaybeAbsent(rc(of)),
+        Ty::Branded { of, brands } => Ty::Branded { of: rc(of), brands: brands.clone() },
+        Ty::Union(members) => Ty::Union(std::rc::Rc::new(members.iter().map(again).collect())),
+        Ty::Dict { of, shape } => Ty::Dict { of: rc(of), shape: shape.as_ref().map(|shape| std::rc::Rc::new(shape.0.iter().map(|(key, ty)| (key.clone(), ty.as_ref().map(again))).collect())) },
+        Ty::Tuple { of, rest } => Ty::Tuple {
+            of: std::rc::Rc::new(of.iter().map(|slot| slot.as_ref().map(again)).collect()),
+            rest: rest.as_ref().map(|rest| crate::types::field::TupleRest { at: rest.at, of: rest.of.as_deref().map(rc) }),
+        },
+        Ty::Record(_) | Ty::Text | Ty::Number | Ty::Boolean | Ty::Date | Ty::Datetime | Ty::File | Ty::Json | Ty::Absent | Ty::Never | Ty::Enum { .. } | Ty::Owned(_) | Ty::HeldRecord(_) => ty.clone(),
     }
 }
 
@@ -775,6 +795,10 @@ enum Takes {
     /// A record parameter, which data meets only as the structure of a
     /// declared node among what it takes (`nodes`).
     Record { nodes: bool },
+    /// A record a list's member or a key holds, judged as a record
+    /// parameter is (the engine's `Wanted::Record`, `Wanted::Node` with the
+    /// checker's position).
+    Member(MemberRecord),
     /// Nothing arrives that it takes, and why (the engine's
     /// `Wanted::Unjudged`, a refusal whatever arrives).
     Nothing(String),
@@ -801,6 +825,7 @@ impl Takes {
             // A brand narrows the type for the checker; the value is its base's.
             Ty::Branded { of, .. } => Takes::of(of),
             Ty::Record(Some(position)) if position.is_closure() => Takes::Nothing("takes a function, which no fire can hand to a new run".into()),
+            Ty::Record(Some(position)) => Takes::Member(MemberRecord((**position).clone())),
             Ty::MaybeAbsent(of) => Takes::OrAbsent(Box::new(Takes::of(of))),
             _ => Takes::Unknown,
         }
@@ -813,7 +838,9 @@ impl Takes {
             Takes::Text | Takes::Number | Takes::Boolean | Takes::Any | Takes::OneOf(_) | Takes::File | Takes::Record { .. } => true,
             Takes::List(item) | Takes::OrAbsent(item) => item.surely(),
             Takes::Object(keys) => keys.iter().all(|(_, _, takes)| takes.surely()),
-            Takes::Nothing(_) | Takes::Unknown => false,
+            // Two records read alike only by their systems' addresses, which
+            // a member's position is not compared by here: judged instead.
+            Takes::Member(_) | Takes::Nothing(_) | Takes::Unknown => false,
         }
     }
 
@@ -824,6 +851,34 @@ impl Takes {
             Takes::Nothing(_) => Takes::Unknown,
             takes => takes,
         }
+    }
+}
+
+/// The checker's position of a record a value type holds.
+struct MemberRecord(Position);
+
+/// Never alike: a parameter holding one is never read as unchanged
+/// (`Takes::surely`), so its fires are judged.
+impl PartialEq for MemberRecord {
+    fn eq(&self, _: &MemberRecord) -> bool {
+        false
+    }
+}
+
+/// A record that arrives in a list or under a key, against the record the
+/// parameter's type holds there, as `judge` holds a record argument to a
+/// record parameter. A node the run built or an extraction arrives as its
+/// data, which a declared node's fields judge by kind, and the types here
+/// do not describe.
+fn member_refused(record: &Position, param: &Position) -> Verdict {
+    let refused = || Verdict::Refuses(format!("`{}`", describe_position(record)));
+    if matches!(record, Position::Local(_) | Position::Extract { .. }) {
+        return if takes_only_systems_records(param) { refused() } else { Verdict::Unjudged };
+    }
+    match judge_record_handed(record, param) {
+        HandedFit::Fits => Verdict::Fits,
+        HandedFit::CannotSay => Verdict::Unjudged,
+        HandedFit::Misfit => refused(),
     }
 }
 
@@ -967,6 +1022,9 @@ fn value_refused(arg: &Ty, exact: Option<&str>, takes: &Takes) -> Verdict {
         // Data meets a record parameter only as a declared node's structure.
         (Ty::Dict { .. } | Ty::HeldRecord(_), Takes::Record { nodes: true }) => Verdict::Unjudged,
         (Ty::Record(_), Takes::Record { .. }) => Verdict::Unjudged,
+        (Ty::Record(Some(record)), Takes::Member(MemberRecord(param))) => member_refused(record, param),
+        (Ty::Record(None), Takes::Member(_)) => Verdict::Unjudged,
+        (Ty::Dict { .. } | Ty::HeldRecord(_), Takes::Member(MemberRecord(param))) if !takes_only_systems_records(param) => Verdict::Unjudged,
 
         // Every other pairing is another kind of value than the one taken.
         _ => refuses(arg),

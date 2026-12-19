@@ -1,0 +1,40 @@
+crm = connect #acme_crm using acme
+
+type Co = <crm-[:Company]->>
+node Label {
+  Name: <text>
+}
+
+function names(cs: <crm-[:Company]->[]>): <text> {
+  return Text.join(map(cs, (c) => c.Name), ",")
+}
+
+function many(cs: <Co[]>): <number> {
+  return count(cs)
+}
+
+function labels(ls: <Label[]>): <text> {
+  return Text.join(map(ls, (l) => l.Name), "+")
+}
+
+function present(cs: <(crm-[:Company]-> | null)[]>): <number> {
+  return count(cs.Name)
+}
+
+function comments(cs: <crm-[:Comment]->[]>): <number> {
+  return count(cs)
+}
+
+function later(cs: <crm-[:Company]->[]>) {
+  await sleep(1h)
+  write crm-[:Company]-> { Name: "after ${names(cs)}" }
+}
+
+function welcome(company: <crm-[:Company]->>) {
+  la = node { Name: "a" }
+  lb = node { Name: "b" }
+  write crm-[:Company]-> { Name: "list ${names([company, company])} many ${many([company])} labels ${labels([la, lb])} absent ${present([company, null])} empty ${many([])} walked ${comments(company-[:Comments]->)}" }
+  later([company, company])
+}
+
+listen to crm-[:Company]-> fire welcome

@@ -473,7 +473,7 @@ The example mounts the handler at `/customers/:tenant/mcp`, with the customer's 
 
 ## In a Rust program
 
-The engine is also a Rust crate, `listen-fire-engine` ([its README](../crates/movement-engine/README.md), and [`examples/rust-embed`](../examples/rust-embed)). The rules above hold there too:
+The engine is also a Rust crate, `listen-fire-engine` ([its README](../crates/movement-engine/README.md), and [`examples/rust-embed`](../examples/rust-embed)). A Rust program that keeps pieces of listen-fire inside its own file format (a condition in a state machine, say) checks and runs them through [`listen_fire::fragment`](embedding-fragments.md). The rules above hold there too:
 
 - An arrival is `Arrival::new(adapter, edge, Landing::new(recordType, fields))`, then `.about(..)` and `.occurred_at(..)`. `RunInput::new` takes it as the run's event.
 - `Listen::judge` reads the same `scoped` flag (`PlanArrival::scoped`).

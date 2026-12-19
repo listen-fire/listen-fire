@@ -13,4 +13,11 @@ describe('spellParamType', () => {
     expect(spellParamType({ graph: 'number', span })).toBe('number');
     expect(spellParamType({ graph: 'crm', hopsRaw: '-[:Companies]->', span })).toBe('crm-[:Companies]->');
   });
+
+  it('spells a list of records as written', () => {
+    const company = { graph: 'crm', hopsRaw: '-[:Company]->', span };
+    expect(spellParamType({ kind: 'list', of: { kind: 'recordOf', of: company, span }, span })).toBe('crm-[:Company]->[]');
+    expect(spellParamType({ kind: 'list', of: { kind: 'nullable', of: { kind: 'recordOf', of: company, span }, span }, span })).toBe('(crm-[:Company]-> | null)[]');
+    expect(spellParamType({ kind: 'list', of: { kind: 'recordOf', of: { kind: 'union', members: [{ graph: 'Co', span }, { graph: 'Note', span }], span }, span }, span })).toBe('(Co | Note)[]');
+  });
 });

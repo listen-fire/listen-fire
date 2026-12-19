@@ -857,11 +857,19 @@ impl Checker<'_> {
         let supplied = [members.carried.as_ref(), members.element.as_ref()];
         let supplied: &[Option<&Ty>] = if members.reduce { &supplied } else { &supplied[1..] };
         for (index, (param, _)) in params.iter().enumerate() {
+            let Some(given) = supplied.get(index).copied().flatten() else { continue };
             let need = crate::types::position::parameter_need_of(param.plane.pos.as_deref());
-            let member = supplied.get(index).copied().flatten().and_then(|ty| crate::types::field::record_in(Some(ty)).flatten());
-            let (Some(need), Some(member)) = (need, member) else { continue };
-            let at = format!("hands it to {callee} as '{}' (line {})", need.borrow().param, span.start.line);
-            let Some(shortfall) = self.fields_in_hand_shortfall(&need, &member, &at) else { continue };
+            let member = crate::types::field::record_in(Some(given)).flatten();
+            let mut handed: Vec<_> = need.zip(member).into_iter().collect();
+            if let Some(field) = &param.plane.field {
+                handed.extend(crate::families::arg_fit::records_at_cells(field, given));
+            }
+            let Some((shortfall, member)) = handed.into_iter().find_map(|(need, member)| {
+                let at = format!("hands it to {callee} as '{}' (line {})", need.borrow().param, span.start.line);
+                self.fields_in_hand_shortfall(&need, &member, &at).map(|shortfall| (shortfall, member))
+            }) else {
+                continue;
+            };
             self.report(
                 codes::CALL_ARG_OPAQUE_RECORD,
                 format!(

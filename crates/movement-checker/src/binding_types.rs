@@ -485,7 +485,8 @@ impl Checker<'_> {
 
     fn report_absent_in_value(&mut self, value: &ValueType, scope: ScopeId) {
         match value {
-            ValueType::Name { .. } | ValueType::Choices { .. } => {}
+            // A union's member that may be absent is refused as a union parameter's is (`alias_member_refusal`).
+            ValueType::Name { .. } | ValueType::Choices { .. } | ValueType::RecordOf { .. } => {}
             ValueType::List { of, .. } | ValueType::Branded { of, .. } => self.report_absent_in_value(of, scope),
             ValueType::Nullable { of, .. } => {
                 if let ValueType::Name { name, span } = of.as_ref() {
@@ -551,14 +552,18 @@ impl Checker<'_> {
         self.set_types(body, name, SymbolTypes { pos: plane.pos.map(|p| *p), field: plane.field, ..SymbolTypes::default() });
     }
 
-    /// `asParameter` on a parameter's plane: a record parameter carries its
-    /// function's cell for it, shared by every walk of the body.
+    /// `asParameter` on a parameter's plane: a record parameter, and every
+    /// record a value parameter holds, carries its function's cell for it,
+    /// shared by every walk of the body.
     pub fn parameter_plane(&self, of: &ParamOf, param: &str, plane: PlaneType) -> PlaneType {
-        let (Some(pos), Some(owner)) = (plane.pos.as_ref(), of.owner) else { return plane };
-        let pos = (**pos).clone();
+        let Some(owner) = of.owner else { return plane };
         let mut needs = self.param_needs.borrow_mut();
         let cells = needs.entry(owner).or_default();
-        PlaneType { pos: Some(Box::new(crate::types::position::as_parameter(pos, cells, &of.function, param))), field: plane.field }
+        let place = crate::types::position::ParamPlace { function: &of.function, param: param.to_string() };
+        PlaneType {
+            pos: plane.pos.map(|pos| Box::new(crate::types::position::as_parameter(*pos, cells, &of.function, param))),
+            field: plane.field.map(|field| crate::types::position::with_parameter_cells(field, cells, &place)),
+        }
     }
 
     /// `planeTypeOf`: a written type, on whichever plane it lives.
@@ -679,14 +684,28 @@ impl Checker<'_> {
         }
     }
 
+    /// The record a name names where a value type is written: a `type` alias
+    /// of a record or a union of records, or a declared node. An alias that
+    /// may be absent gives a maybe-empty position.
+    pub(crate) fn record_named(&self, name: &str, scope: ScopeId) -> Option<Position> {
+        match self.scopes.resolve(scope, name) {
+            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Shape => self.declared_root(id),
+            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Type => self.declared_plane_in(name, scope)?.pos.map(|pos| *pos),
+            _ => None,
+        }
+    }
+
     /// `valueMemberType`: a written value type (`<list of text>`,
     /// `<{ a: text, b?: number }>`, `<(c: <Company>) => <text>>`).
     pub fn value_member_type(&self, value: &ValueType, scope: ScopeId) -> Option<Ty> {
         match value {
-            ValueType::Name { name, .. } => Ty::from_scalar_name(name).or_else(|| self.declared_type_in(name, scope)),
+            ValueType::Name { name, .. } => Ty::from_scalar_name(name)
+                .or_else(|| self.declared_type_in(name, scope))
+                .or_else(|| self.record_named(name, scope).map(|position| crate::types::field::value_of_record(&position))),
             ValueType::List { of, .. } => self.value_member_type(of, scope).map(Ty::list),
             ValueType::Nullable { of, .. } => self.value_member_type(of, scope).map(maybe_absent),
             ValueType::Choices { options, .. } => Some(Ty::Enum { options: options.clone(), open: None }),
+            ValueType::RecordOf { of, .. } => self.plane_type_of(&ParamTypeRef::from(of), scope).pos.map(|position| crate::types::field::value_of_record(&position)),
             ValueType::Branded { of, brands, .. } => self.value_member_type(of, scope).map(|of| crate::types::field::branded(of, brands.iter().cloned())),
             ValueType::Record { keys, .. } => {
                 let mut shape = Vec::new();
@@ -867,6 +886,7 @@ fn names_in_value(value: &ValueType, names: &mut Vec<String>) {
     match value {
         ValueType::Name { name, .. } => names.push(name.clone()),
         ValueType::Choices { .. } => {}
+        ValueType::RecordOf { of, .. } => names_in_type(&ParamTypeRef::from(of), names),
         ValueType::List { of, .. } | ValueType::Nullable { of, .. } | ValueType::Branded { of, .. } => names_in_value(of, names),
         ValueType::Record { keys, .. } => keys.iter().for_each(|key| names_in_value(&key.type_, names)),
         ValueType::Closure { params, returns, .. } => {

@@ -427,6 +427,14 @@ A choice is written inline, or held by a name whose type says so. The checker do
   ```
 - From 0.17.1, `type` names any type, as TypeScript's alias does: `type Score = <number | null>`, then `<Score[]>` is `<(number | null)[]>`. Written choices are also written in place on a parameter, a return and a typed variable: `s: <"Seed" | "Series A"> = …`; a node's or an extraction's field takes them by a `type`'s name only. An alias that names itself is refused (`MOV_TYPE_ALIAS_CYCLE`).
 - An option the module says may hold more choices than it lists takes text, as before. So does a value the checker cannot type, a field read off a JSON value, as it does in a number or a text field. A value read from such an option is no choice: where fixed choices are taken it is plain text.
+- From 0.17.3, a list of records is a type: nothing that checked is refused, and no pin moves. A function takes the records of a walk:
+
+  ```
+  type Co = <crm-[:Company]->>
+  function a(cs: <crm-[:Company]->[]>) { … }
+  function b(cs: <Co[]>) { … }
+  function c(cs: <(Co | null)[]>) { … }
+  ```
 - `upgrade` rewrites nothing. Write the choices out, type the variable, or read the text as a date, by hand. The refusal holds the pin.
 
 ## 16. A field read off a date, a file or a list of them

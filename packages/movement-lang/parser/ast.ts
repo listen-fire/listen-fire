@@ -1395,6 +1395,10 @@ export type ValueTypeRef =
   | { kind: 'nullable'; of: ValueTypeMember; span: Span }
   /** `"Seed" | "Series A"`: one of the written text choices (0.17.1). */
   | { kind: 'choices'; options: string[]; span: Span }
+  /** `crm-[:Company]->` in `<crm-[:Company]->[]>`, `Co | Note` in
+   *  `<(Co | Note)[]>`: a record type held as a value. Absence is the
+   *  `nullable` around it, never the union's own. */
+  | { kind: 'recordOf'; of: TypeRef | UnionTypeRef; span: Span }
   /**
    * `<(c: <Company>) => <text>>` — a CLOSURE type,
    * TypeScript's function type: what each parameter takes and what calling it
@@ -1468,7 +1472,9 @@ export function spellValueType(type: ValueTypeMember): string {
       return type.name;
     case 'list':
       if (type.of.kind === 'closure') return `<${spellValueType(type.of)}>[]`;
-      return type.of.kind === 'nullable' || type.of.kind === 'choices' ? `(${spellValueType(type.of)})[]` : `${spellValueType(type.of)}[]`;
+      return type.of.kind === 'nullable' || type.of.kind === 'choices' || (type.of.kind === 'recordOf' && 'kind' in type.of.of)
+        ? `(${spellValueType(type.of)})[]`
+        : `${spellValueType(type.of)}[]`;
     case 'nullable':
       return `${spellValueType(type.of)} | null`;
     case 'choices':
@@ -1477,6 +1483,8 @@ export function spellValueType(type: ValueTypeMember): string {
       return `{ ${type.keys.map(key => `${key.name}${key.optional ? '?' : ''}: ${spellValueType(key.type)}`).join(', ')} }`;
     case 'closure':
       return `(${type.params.map(param => `${param.name}: <${param.type !== undefined ? spellParamType(param.type) : '?'}>`).join(', ')}) => <${spellParamType(type.returns)}>`;
+    case 'recordOf':
+      return spellParamType(type.of);
     case 'branded':
       return [spellValueType(type.of), ...[...new Set(type.brands)].sort().map((brand) => `Brand<${JSON.stringify(brand)}>`)].join(' & ');
   }

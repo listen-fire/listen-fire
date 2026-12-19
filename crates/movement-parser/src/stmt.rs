@@ -34,6 +34,13 @@ pub struct ParseError {
     pub loc: Loc,
 }
 
+impl ParseError {
+    /// The code a check reports for this error, as every listen-fire tool reports it.
+    pub fn code(&self) -> &'static str {
+        "MOV_PARSE"
+    }
+}
+
 pub type SResult<T> = Result<T, ParseError>;
 
 /// The statement forms that ACT. None of them is an expression, so none can
@@ -420,6 +427,21 @@ impl Parser {
         Ok(value)
     }
 
+    /// A piece read on its own (crate::fragment): the file's imports are not
+    /// in sight, as for a nested call.
+    pub(crate) fn reading_without_imports(&mut self) {
+        self.imports_unseen = true;
+    }
+
+    /// Nothing but blanks may follow what was read.
+    pub(crate) fn expect_end(&mut self, what: &str) -> SResult<()> {
+        self.skip_all_ws();
+        if !self.eof() {
+            return self.fail(format!("Expected {what} to end here, found {}", self.describe_here()));
+        }
+        Ok(())
+    }
+
     pub fn parse_program(&mut self) -> SResult<Program> {
         let mut statements = Vec::new();
         loop {
@@ -602,7 +624,7 @@ impl Parser {
     }
 
     /// All whitespace including newlines, plus `#`-comments.
-    fn skip_all_ws(&mut self) {
+    pub(crate) fn skip_all_ws(&mut self) {
         loop {
             if self.is(' ') || self.is('\t') || self.is('\r') || self.is('\n') {
                 self.pos += 1;
@@ -811,6 +833,16 @@ impl Parser {
                 (None, None)
             };
             rest.push(Marker { text: root, hops_raw, position, nullable: false, span: self.span_from(member_start), union_rest: Vec::new() });
+            let mark = self.pos;
+            self.skip_inline_ws();
+            if self.at_list_brackets() {
+                let members: Vec<String> = [&first].into_iter().chain(&rest).map(|member| format!("{}{}", member.text, member.hops_raw.as_deref().unwrap_or(""))).collect();
+                return self.fail(format!(
+                    "A type is one record, a union of records, or a list — a list of either is written with a grouping: '<({})[]>'",
+                    members.join(" | ")
+                ));
+            }
+            self.pos = mark;
         }
         self.skip_inline_ws();
         self.expect(">", "to close the union type")?;
@@ -4282,7 +4314,7 @@ impl Parser {
     }
 
     /// A parameter's (or a return's) written type, the opening `<` next.
-    fn read_param_type(&mut self, param_name: &str, context: Option<&str>) -> SResult<ParamTypeRef> {
+    pub(crate) fn read_param_type(&mut self, param_name: &str, context: Option<&str>) -> SResult<ParamTypeRef> {
         if let Some(value_type) = self.try_read_value_type_marker(param_name)? {
             return Ok(ParamTypeRef::Value(value_type));
         }
@@ -4399,7 +4431,7 @@ impl Parser {
             };
             self.pos = end;
             self.skip_inline_ws();
-            let is_list = self.is('[') && trim_start(self.src.slice(self.pos + 1, self.src.len())).first() == Some(&unit(']'));
+            let is_list = self.at_list_brackets() || self.at_record_list();
             let is_branded = self.at_brand();
             self.pos = start + 1;
             self.skip_inline_ws();
@@ -4422,6 +4454,7 @@ impl Parser {
             ValueType::Branded { of, brands, .. } => ValueType::Branded { of, brands, span },
             ValueType::Nullable { of, .. } => ValueType::Nullable { of, span },
             ValueType::Choices { options, .. } => ValueType::Choices { options, span },
+            ValueType::RecordOf { of, .. } => ValueType::RecordOf { of, span },
         }))
     }
 
@@ -4552,7 +4585,10 @@ impl Parser {
             ));
         } else {
             let name = self.read_name(&format!("a type name for the parameter '{param_name}'"))?;
-            ValueType::Name { name, span: self.span_from(start) }
+            match self.read_member_address(&name, start, param_name)? {
+                Some(reference) => ValueType::RecordOf { of: RecordTypeRef::One(reference), span: self.span_from(start) },
+                None => ValueType::Name { name, span: self.span_from(start) },
+            }
         };
         loop {
             let save = self.pos;
@@ -4573,16 +4609,80 @@ impl Parser {
     }
 
     /// `(number | null)` — TypeScript's grouping: the member it holds, which
-    /// may be absent. `(number)` is `number`.
+    /// may be absent. `(number)` is `number`. `(Co | Note)` is a union of
+    /// records, each member a name or an address.
     fn read_value_type_group(&mut self, param_name: &str) -> SResult<ValueType> {
         self.pos += 1;
         self.skip_all_ws();
         let start = self.pos;
         let member = self.read_value_type_member(param_name)?;
+        let member = match union_head(&member) {
+            Some(first) if self.at_union_bar() => self.read_value_record_union(first, start, param_name)?,
+            _ => member,
+        };
         let member = self.read_value_null_suffix(member, start)?;
         self.skip_all_ws();
         self.expect(")", "to close the grouping (e.g. '<(number | null)[]>')")?;
         Ok(member)
+    }
+
+    /// ` | Note | crm-[:Memo]->` after a grouping's first member: the rest
+    /// of a union of records, up to a `| null` the caller reads.
+    fn read_value_record_union(&mut self, first: TypeRef, start: usize, param_name: &str) -> SResult<ValueType> {
+        let mut members = vec![first];
+        loop {
+            let mark = self.pos;
+            self.skip_inline_ws();
+            if !self.try_consume("|") {
+                self.pos = mark;
+                break;
+            }
+            self.skip_inline_ws();
+            if self.at_word("null") {
+                self.pos = mark;
+                break;
+            }
+            let member_start = self.pos;
+            let name = self.read_name(&format!("a record type after '|' for the parameter '{param_name}' (e.g. <(crm-[:Memo]-> | crm-[:Remark]->)[]>)"))?;
+            let member = match self.read_member_address(&name, member_start, param_name)? {
+                Some(reference) => reference,
+                None => TypeRef { graph: name, position: None, hops_raw: None, field: None, nullable: None, span: self.span_from(member_start) },
+            };
+            members.push(member);
+        }
+        let span = self.span_from(start);
+        Ok(ValueType::RecordOf { of: RecordTypeRef::Union(UnionTypeRef { members, nullable: None, span }), span })
+    }
+
+    /// `crm-[:Company]->` inside a value type: the address after `root`,
+    /// or none where no hop follows the name.
+    fn read_member_address(&mut self, root: &str, start: usize, param_name: &str) -> SResult<Option<TypeRef>> {
+        let mark = self.pos;
+        self.skip_inline_ws();
+        if !self.starts_hop() {
+            self.pos = mark;
+            return Ok(None);
+        }
+        let (hops_raw, position) = self.read_type_address_hops(root, &format!("for the parameter '{param_name}'"), true)?;
+        Ok(Some(TypeRef { graph: root.to_string(), position, hops_raw: Some(hops_raw), field: None, nullable: None, span: self.span_from(start) }))
+    }
+
+    /// At `[]`, spaces allowed inside.
+    fn at_list_brackets(&self) -> bool {
+        self.is('[') && trim_start(self.src.slice(self.pos + 1, self.src.len())).first() == Some(&unit(']'))
+    }
+
+    /// At an address followed by `[]` (`-[:Company]->[]`): a list of
+    /// records. Reads nothing; an address that does not read is left to
+    /// the record type's reader to refuse as it always has.
+    fn at_record_list(&mut self) -> bool {
+        let mark = self.pos;
+        let is_list = self.starts_hop() && self.read_type_address_hops("", "", true).is_ok() && {
+            self.skip_inline_ws();
+            self.at_list_brackets()
+        };
+        self.pos = mark;
+        is_list
     }
 
     /// `"Seed" | "Series A"` — one of the written text choices. A list of
@@ -5245,7 +5345,7 @@ fn written_member(value: &ValueType) -> String {
     match value {
         ValueType::Name { name, .. } => name.clone(),
         ValueType::List { of, .. } => match of.as_ref() {
-            ValueType::Nullable { .. } => format!("({})[]", written_member(of)),
+            ValueType::Nullable { .. } | ValueType::RecordOf { of: RecordTypeRef::Union(_), .. } => format!("({})[]", written_member(of)),
             _ => format!("{}[]", written_member(of)),
         },
         ValueType::Nullable { of, .. } => format!("{} | null", written_member(of)),
@@ -5253,6 +5353,28 @@ fn written_member(value: &ValueType) -> String {
         ValueType::Record { .. } => "{ … }".to_string(),
         ValueType::Choices { options, .. } => options.iter().map(|option| format!("{option:?}")).collect::<Vec<_>>().join(" | "),
         ValueType::Closure { .. } => "a closure".to_string(),
+        ValueType::RecordOf { of: RecordTypeRef::One(reference), .. } => written_address(reference),
+        ValueType::RecordOf { of: RecordTypeRef::Union(union), .. } => union.members.iter().map(written_address).collect::<Vec<_>>().join(" | "),
+    }
+}
+
+fn written_address(reference: &TypeRef) -> String {
+    format!("{}{}", reference.graph, reference.hops_raw.as_deref().unwrap_or(""))
+}
+
+/// A grouping's first member as a union's first record type: a name or an
+/// address, nothing else.
+fn union_head(member: &ValueType) -> Option<TypeRef> {
+    match member {
+        ValueType::Name { name, span } => Some(TypeRef { graph: name.clone(), position: None, hops_raw: None, field: None, nullable: None, span: *span }),
+        ValueType::RecordOf { of: RecordTypeRef::One(reference), .. } => Some(reference.clone()),
+        ValueType::RecordOf { of: RecordTypeRef::Union(_), .. }
+        | ValueType::List { .. }
+        | ValueType::Record { .. }
+        | ValueType::Closure { .. }
+        | ValueType::Branded { .. }
+        | ValueType::Nullable { .. }
+        | ValueType::Choices { .. } => None,
     }
 }
 
@@ -5319,7 +5441,7 @@ impl Parser {
     /// `connect attio using acme { dryRun: true }`: the
     /// construction `attio(credentials: acme, dry_run: true)` the older language
     /// write, so nothing downstream learns a second form.
-    fn parse_connect(&mut self) -> SResult<ConstructionCall> {
+    pub(crate) fn parse_connect(&mut self) -> SResult<ConstructionCall> {
         let start = self.pos;
         self.pos += "connect".len();
         // Spaces only: a `#` here begins the module's name, not a comment

@@ -48,12 +48,12 @@ fn a_written_value_type_names_value_types_and_holds_no_closure() {
     assert_eq!(
         check(source),
         [
-            "MOV_UNKNOWN_TYPE_NAME 2:26-2:31 'Tonee' is not a value type — a list or record type holds values: a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type Tonee = <\"A\" | \"B\">`), or a list or record of them — did you mean 'Tone'?",
+            "MOV_UNKNOWN_TYPE_NAME 2:26-2:31 'Tonee' is no type in scope — a list or record type holds a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type Tonee = <…>`), a record type (`<crm-[:Company]->[]>`) or a declared node, or a list or record of them — did you mean 'Tone'?",
             "MOV_CLOSURE_NOT_DATA 2:33-2:62 the key 'go' is typed as a closure, and a closure is not data — keep it in a variable ('g = …', called as 'g()') or pass it as an argument ('all(f, g)', 'map(xs, (x) => …)')",
             "MOV_CLOSURE_NOT_DATA 2:71-2:87 a list's element is typed as a closure, and a closure is not data — keep it in a variable ('g = …', called as 'g()') or pass it as an argument ('all(f, g)', 'map(xs, (x) => …)')",
-            "MOV_UNKNOWN_TYPE_NAME 2:94-2:97 'txt' is not a value type — a list or record type holds values: a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type txt = <\"A\" | \"B\">`), or a list or record of them — did you mean 'text'?",
+            "MOV_UNKNOWN_TYPE_NAME 2:94-2:97 'txt' is no type in scope — a list or record type holds a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type txt = <…>`), a record type (`<crm-[:Company]->[]>`) or a declared node, or a list or record of them — did you mean 'text'?",
             "MOV_NAME_UNRESOLVED 2:110-2:116 Unknown name 'nmbr' — every name must be imported, bound by '=', a function parameter, or a traversal alias in scope",
-            "MOV_UNKNOWN_TYPE_NAME 3:20-3:25 'nmber' is not a value type — a list or record type holds values: a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type nmber = <\"A\" | \"B\">`), or a list or record of them — did you mean 'number'?",
+            "MOV_UNKNOWN_TYPE_NAME 3:20-3:25 'nmber' is no type in scope — a list or record type holds a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type nmber = <…>`), a record type (`<crm-[:Company]->[]>`) or a declared node, or a list or record of them — did you mean 'number'?",
         ]
     );
 }

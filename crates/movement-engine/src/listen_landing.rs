@@ -149,7 +149,7 @@ pub(crate) fn through_aliases<'p>(written: &str, alias: impl Fn(&str) -> Option<
             ValueType::Nullable { of, .. } => value(of, true, alias, depth),
             ValueType::Choices { options, .. } => (Err(options.clone()), absent),
             // A list, a record, a closure or a brand: no field takes one (the checker refuses it).
-            ValueType::List { .. } | ValueType::Record { .. } | ValueType::Closure { .. } | ValueType::Branded { .. } => (Ok(String::new()), absent),
+            ValueType::List { .. } | ValueType::Record { .. } | ValueType::Closure { .. } | ValueType::Branded { .. } | ValueType::RecordOf { .. } => (Ok(String::new()), absent),
         }
     }
     fn named<'p>(name: &str, absent: bool, alias: &dyn Fn(&str) -> Option<&'p ParamTypeRef>, depth: usize) -> (Result<String, Vec<String>>, bool) {

@@ -43,7 +43,7 @@ mod number_folds;
 mod typed_sorts;
 mod serve;
 #[cfg(test)]
-mod test_time;
+pub(crate) mod test_time;
 #[cfg(test)]
 mod text_joined;
 #[cfg(test)]
@@ -88,6 +88,7 @@ pub struct Hosts<'h> {
     modules: Option<&'h mut dyn Modules>,
     secrets: Option<&'h mut dyn Secrets>,
     clock: Option<&'h mut dyn Clock>,
+    runs: Option<&'h mut dyn Runs>,
     trace: Option<&'h mut dyn Trace>,
 }
 
@@ -128,6 +129,14 @@ impl<'h> Hosts<'h> {
         self.clock = Some(clock);
         self
     }
+    /// Without one, a `fire` fails its run: nothing here starts another.
+    pub fn runs(mut self, runs: &'h mut dyn Runs) -> Self {
+        self.runs = Some(runs);
+        self
+    }
+    pub(crate) fn has_runs(&self) -> bool {
+        self.runs.is_some()
+    }
     pub fn trace(mut self, trace: &'h mut dyn Trace) -> Self {
         self.trace = Some(trace);
         self
@@ -145,6 +154,9 @@ impl<'h> Hosts<'h> {
         }
         if self.modules.is_some() {
             serves.push("llm.transforms.invoke");
+        }
+        if self.runs.is_some() {
+            serves.push("runs.fire");
         }
         if self.store.as_deref().is_some_and(Store::keeps_parks) {
             serves.extend([
@@ -727,21 +739,77 @@ enum Entry<'a> {
 }
 
 async fn drive(hosts: &mut Hosts<'_>, input: &RunInput, entry: Entry<'_>) -> Result<Outcome, EmbedError> {
+    let driven = drive_entry(hosts, input, entry, Bounds::default()).await?;
+    Ok(outcome(&driven.done, &driven.failures))
+}
+
+/// What a crate caller bounds a run by, beyond what the engine bounds.
+#[derive(Default)]
+pub(crate) struct Bounds {
+    /// The most adapter and transform calls the run may make.
+    pub module_calls: Option<u64>,
+    /// No request is served at or past it.
+    pub deadline: Option<std::time::Instant>,
+    /// The result carries what the function returned.
+    pub records_returned: bool,
+}
+
+/// A run's raw end, for a crate caller that reads more of it than an
+/// [`Outcome`] says.
+pub(crate) struct Driven {
+    pub done: Json,
+    pub failures: Vec<HostFailure>,
+    /// The bound the run reached, if it reached one.
+    pub stopped: Option<crate::fragment::FragmentLimit>,
+}
+
+/// Run `input` to its end, refusing every request past `bounds`.
+pub(crate) async fn drive_bounded(hosts: &mut Hosts<'_>, input: &RunInput, bounds: Bounds) -> Result<Driven, EmbedError> {
+    drive_entry(hosts, input, Entry::Run, bounds).await
+}
+
+const MODULE_CALLS: [&str; 2] = ["adapters.call", "llm.transforms.invoke"];
+
+async fn drive_entry(hosts: &mut Hosts<'_>, input: &RunInput, entry: Entry<'_>, bounds: Bounds) -> Result<Driven, EmbedError> {
     let credential_ids = match credential_ids(hosts, input).await {
         Ok(ids) => ids,
-        Err(failure) => return Ok(Outcome::Failed(RunFailure { code: None, message: failure.message.clone(), host: Some(failure) })),
+        // As the engine reports a host failure before the body ran.
+        Err(failure) => return Ok(Driven { done: json!({ "thrown": { "message": failure.message, "hostError": 0 } }), failures: vec![failure], stopped: None }),
     };
-    let mut segment = crate::begin(&input_text(&hosts.serves(), input, &entry, credential_ids, "segment"))?;
+    let mut head = input_head(&hosts.serves(), input, &entry, credential_ids, "segment");
+    if bounds.records_returned {
+        head["recordsReturned"] = json!(true);
+    }
+    let mut segment = crate::begin(&with_catalog(head, input))?;
     let mut session = serve::Session::new(input.now.clone());
     let mut in_flight = InFlight::default();
+    let mut module_calls = 0u64;
+    let mut stopped = None;
     let mut step = segment.start()?;
     let done = loop {
         match step {
             Step::Done(done) => break done,
             Step::Pending(pending) => {
                 for request in pending {
-                    let serving = session.start(hosts, &request);
-                    in_flight.push(request.id, format!("{}.{}", request.family, request.method), serving);
+                    let label = format!("{}.{}", request.family, request.method);
+                    let counted = MODULE_CALLS.contains(&label.as_str());
+                    if stopped.is_none() {
+                        stopped = match (bounds.deadline, bounds.module_calls) {
+                            (Some(deadline), _) if std::time::Instant::now() >= deadline => Some(crate::fragment::FragmentLimit::Deadline),
+                            (_, Some(ceiling)) if counted && module_calls >= ceiling => Some(crate::fragment::FragmentLimit::ModuleCalls(ceiling)),
+                            _ => None,
+                        };
+                    }
+                    // Once a bound is reached every request is refused, so
+                    // code that tolerates one failed call cannot run on past it.
+                    let serving: serve::Serving = match stopped {
+                        Some(limit) => Box::pin(std::future::ready(Err(HostFailure::new(limit_message(limit))))),
+                        None => {
+                            module_calls += u64::from(counted);
+                            session.start(hosts, &request)
+                        }
+                    };
+                    in_flight.push(request.id, label, serving);
                 }
                 let Some((id, label, reply)) = in_flight.next().await else { return Err(EmbedError("the engine is waiting with no request in flight".into())) };
                 step = segment.answer(id, session.finish(&label, reply))?;
@@ -751,7 +819,14 @@ async fn drive(hosts: &mut Hosts<'_>, input: &RunInput, entry: Entry<'_>) -> Res
     // A call still out when the run ends (a race's loser) settles first, so
     // none outlives the run; its answer is no longer wanted.
     while in_flight.next().await.is_some() {}
-    Ok(outcome(&done, &session.failures))
+    Ok(Driven { done, failures: session.failures, stopped })
+}
+
+fn limit_message(limit: crate::fragment::FragmentLimit) -> String {
+    match limit {
+        crate::fragment::FragmentLimit::ModuleCalls(ceiling) => format!("the run reached its ceiling of {ceiling} module calls"),
+        crate::fragment::FragmentLimit::Deadline => "the run reached its deadline".into(),
+    }
 }
 
 /// The requests in flight, polled together and taken as each lands. Polled
@@ -801,7 +876,13 @@ async fn credential_ids(hosts: &mut Hosts<'_>, input: &RunInput) -> HostResult<s
     Ok(ids)
 }
 
+// The whole input in one text, as the tests compare it with the JSON route.
+#[cfg(test)]
 fn input_text(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_ids: serde_json::Map<String, Json>, segment_id: &str) -> String {
+    with_catalog(input_head(serves, input, entry, credential_ids, segment_id), input)
+}
+
+fn input_head(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_ids: serde_json::Map<String, Json>, segment_id: &str) -> Json {
     let mut spend = json!({ "priorMicrodollars": 0, "capBaselineMicrodollars": 0 });
     if let Some(cap) = input.cost_cap_microdollars {
         spend["capMicrodollars"] = json!(cap);
@@ -844,12 +925,16 @@ fn input_text(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_i
             }
         }
     }
-    // The catalog last, as its own text: its maps are read in their order.
+    head
+}
+
+/// The catalog last, as its own text: its maps are read in their order.
+fn with_catalog(head: Json, input: &RunInput) -> String {
     let head = head.to_string();
     format!("{},\"catalog\":{}}}", &head[..head.len() - 1], input.catalog.text)
 }
 
-fn outcome(done: &Json, failures: &[HostFailure]) -> Outcome {
+pub(crate) fn outcome(done: &Json, failures: &[HostFailure]) -> Outcome {
     if let Some(reason) = done.get("refused").or_else(|| done.get("declined")) {
         return Outcome::Refused(reason.as_str().unwrap_or_default().to_string());
     }
@@ -964,6 +1049,31 @@ mod tests {
             assert!(matches!(found[0].judge(&hit(twin, false), at_zero), ListenVerdict::Undecided { .. }), "{twin}, unscoped");
         }
         assert_eq!(found[0].judge(&hit("sword-cursed", true), at_zero), ListenVerdict::Fires, "the host listed the cursed sword and kept the hit to it");
+    }
+
+    #[derive(Default)]
+    struct Recorder {
+        asked: Vec<FireRequest>,
+    }
+    impl Runs for Recorder {
+        fn fire(&mut self, fire: FireRequest) -> HostFuture<FireAnswer> {
+            self.asked.push(fire);
+            ready(Ok(FireAnswer::Started("run_1".into())))
+        }
+    }
+
+    #[test]
+    fn hosts_with_a_runs_hook_serve_a_fire() {
+        let source = "import { email } from adapters\ninbox = connect email\nfunction g(msg: <inbox-[:message]->>) {\n  return msg.`subject`\n}\nfunction m(msg: <inbox-[:message]->>) {\n  fire g(msg)\n}\nlisten to inbox-[:message]-> fire m\n";
+        let input = RunInput { source: source.into(), ..input() };
+        let mut hook = Recorder::default();
+        let mut inbox = Inbox;
+        let outcome = block_on(run(&mut Hosts::new().adapters(&mut inbox).runs(&mut hook), &input)).unwrap();
+        assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        assert_eq!((hook.asked[0].function.as_str(), hook.asked[0].file.as_deref(), hook.asked[0].imported), ("g", None, false));
+        assert_eq!(hook.asked[0].args.len(), 1);
+        assert!(Hosts::new().serves().iter().all(|path| *path != "runs.fire"), "a host without the hook serves no fire");
+        assert!(Hosts::new().runs(&mut hook).serves().contains(&"runs.fire"));
     }
 
     /// A host with no store cannot park: the run fails naming what it

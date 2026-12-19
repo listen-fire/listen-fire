@@ -1,0 +1,11 @@
+import { acme_crm } from adapters
+import { acme } from credentials
+crm = connect acme_crm using acme
+
+function welcome(company: <crm-[:Company]->>) {
+  ys = [company, null]
+  zs = [[company], [company]]
+  write crm-[:Company]-> { Name: "absent ${count(ys.Name)} nested ${count(zs.Name)} walked ${count(zs-[:Comments]->)}" }
+}
+
+listen to crm-[:Company]-> fire welcome
