@@ -18,6 +18,14 @@ export async function buildRoleEcho(role) {
   return out;
 }
 
+// The ocr module that reads (ocr_reading.ts): the one the host's OCR role tests run.
+export async function buildOcrReading() {
+  const out = path.join(here, 'ocr-reading.wasm');
+  await buildComponent({ entry: path.join(here, 'ocr_reading_component.ts'), out, role: 'ocr' });
+  return out;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  for (const role of ROLES) console.log(await buildRoleEcho(role));
+  if (process.argv[2] === 'ocr-reading') console.log(await buildOcrReading());
+  else for (const role of ROLES) console.log(await buildRoleEcho(role));
 }

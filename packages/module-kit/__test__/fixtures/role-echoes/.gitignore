@@ -1,3 +1,5 @@
 # Built by build.mjs, which the tests run first.
 *-echo.wasm
 *-echo.wasm.*
+*-reading.wasm
+*-reading.wasm.*

@@ -15,7 +15,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { FILES_METHODS, JUDGE_METHODS, MODELS_METHODS, MOVEMENTS_METHODS, SECRETS_METHODS } from 'engine-contracts/slots';
+import { FILES_METHODS, JUDGE_METHODS, MODELS_METHODS, MOVEMENTS_METHODS, OCR_METHODS, SECRETS_METHODS } from 'engine-contracts/slots';
 import {
   SlotClient,
   browserSlotAnswer,
@@ -23,6 +23,7 @@ import {
   filesSlotCases,
   judgeSlotCases,
   modelsSlotCases,
+  ocrSlotCases,
   remoteBrowserSlot,
   serveSlot,
   startModule,
@@ -124,6 +125,36 @@ for (const { folder, vendor } of installedModels) {
       const cacheBefore = process.env.LF_CACHE_DIR;
       process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
       const module = await startModule(lfBinary(), ['--contract-models-slot', '--dir', at.dir]);
+      try {
+        await conformance.run(new SlotClient(module.address, {}));
+      } finally {
+        await module.close();
+        if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+        else process.env.LF_CACHE_DIR = cacheBefore;
+      }
+    });
+  }
+}
+
+// The installed ocr module of the kit's fixtures (role-echoes, `node build.mjs ocr-reading`), reached as
+// a run reaches it (`listen-fire --contract-ocr-slot`): it reads each file as the cases ask, with no
+// fake behind it, so the cases hold listen-fire's side of the wire, its cost rule included.
+{
+  let project: Promise<RoleModuleProject> | undefined;
+  const reading = async (): Promise<RoleModuleProject> => {
+    const wasm = join(resolve(__dirname, '../../../..'), 'packages/module-kit/__test__/fixtures/role-echoes/ocr-reading.wasm');
+    const manifest = { name: '@acme/reading', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], role: 'ocr', capabilities: [] };
+    const made = await roleModuleProject({ wasm, written: 'ocr=@acme/reading', manifest, settings: {} });
+    installedOpened.push(made);
+    return made;
+  };
+  for (const conformance of [...commonSlotCases('ocr', OCR_METHODS), ...ocrSlotCases]) {
+    test(`the installed ocr module of the kit's fixtures, over --contract-ocr-slot: ${conformance.name}`, async () => {
+      project ??= reading();
+      const at = await project;
+      const cacheBefore = process.env.LF_CACHE_DIR;
+      process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
+      const module = await startModule(lfBinary(), ['--contract-ocr-slot', '--dir', at.dir]);
       try {
         await conformance.run(new SlotClient(module.address, {}));
       } finally {
