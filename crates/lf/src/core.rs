@@ -552,7 +552,7 @@ pub fn not_found(missing: Missing<'_>) -> String {
             "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no wake in, so the slot takes a wake module (a process or a remote url) or stays empty"
         ),
         Slot::Ocr => format!(
-            "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no OCR in, so the slot takes an OCR module (a process or a remote url, such as @listen-fire/document-ai) or stays empty"
+            "{value} is not a folder in the externals folder whose lf-external.yaml says `kind: core` and `name: {value}`; listen-fire builds no OCR in, so the slot takes an OCR module (an installed one, such as ocr=@lf/gemini, a process or a remote url) or stays empty"
         ),
         Slot::Models | Slot::Judge | Slot::Store | Slot::Files | Slot::Limiter | Slot::Secrets | Slot::Movements => {
             let not_installed = installed_as.map_or_else(String::new, |name| format!(", not installed as {}", name.written()));
@@ -681,7 +681,16 @@ pub fn set_up(module: &CoreModule, setting_up: SettingUp<'_>) -> Result<Vec<Stri
             client.declared_settings()?;
             Ok(vec![format!("{} answered as a judge module", module.written())])
         }
-        (Fills::Installed(role), Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Ocr | Slot::Secrets | Slot::Movements) => {
+        (Fills::Installed(role), Slot::Ocr) => {
+            // Its manifest answer is read and checked, and no file is read.
+            let client = match reached {
+                Some(client) => client,
+                None => reach_installed(role, settings, Lends::Nothing)?,
+            };
+            client.declared_settings()?;
+            Ok(vec![format!("{} answered as an OCR module", module.written())])
+        }
+        (Fills::Installed(role), Slot::Store | Slot::Files | Slot::Browser | Slot::Wake | Slot::Secrets | Slot::Movements) => {
             Err(role_not_supported(&role.module, Doing::Run).to_string())
         }
         (Fills::Process(process), Slot::Limiter) => {
@@ -947,13 +956,15 @@ mod tests {
     #[test]
     fn a_module_installed_under_a_role_this_release_does_not_run_is_found_and_refused() {
         assert_eq!(
-            CoreChoice::of(&named(&[("ocr", "@lf/x")]), choosing(&[], &locked(&["ocr=@lf/x"]))).unwrap_err(),
-            "lf.yaml: core.ocr: ocr=@lf/x fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles. (MODULE_ROLE_NOT_SUPPORTED)"
+            CoreChoice::of(&named(&[("wake", "@lf/x")]), choosing(&[], &locked(&["wake=@lf/x"]))).unwrap_err(),
+            "lf.yaml: core.wake: wake=@lf/x fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles. (MODULE_ROLE_NOT_SUPPORTED)"
         );
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "an adapter is never found by a role: {refused}");
         let refused = CoreChoice::of(&named(&[("limiter", "@lf/postgres")]), choosing(&[], &locked(&["store=@lf/postgres"]))).unwrap_err();
         assert!(refused.contains("not installed as limiter=@lf/postgres"), "a module of another role is not found: {refused}");
+        let ocr = CoreChoice::of(&named(&[("ocr", "@lf/x")]), choosing(&[], &locked(&["ocr=@lf/x"]))).unwrap();
+        assert!(matches!(ocr.ocr.as_ref().map(|m| &m.fills), Some(Fills::Installed(role)) if role.module == parsed("ocr=@lf/x")), "an installed OCR module fills the ocr role");
         let found = CoreChoice::of(&named(&[("models", "@lf/anthropic")]), choosing(&[], &locked(&["models=@lf/anthropic"]))).unwrap();
         assert!(matches!(found.models.as_ref().map(|m| &m.fills), Some(Fills::Installed(role)) if role.module == parsed("models=@lf/anthropic")), "the installed module fills the role");
     }

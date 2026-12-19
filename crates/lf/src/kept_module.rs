@@ -116,7 +116,7 @@ impl KeptModule {
         let loading = Loading {
             reaches: Reaches { declared: reaches, user: Vec::new(), origins, any_host: reaches_any_host.is_some() },
             base_url_override,
-            call_deadline: contract.call_deadline,
+            call_deadline: contract.deadline(),
             cache_dir,
             contract: Contract::Role { export: contract.slot.export() },
             connecting,

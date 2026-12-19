@@ -17,13 +17,15 @@ use crate::slot_client::SlotClient;
 use crate::slot_server::{Listen, Refusal};
 
 pub async fn serve(module: &CoreModule, credentials: &Credentials, listen: Listen) -> Result<(), String> {
-    let process = match &module.fills {
-        crate::core::Fills::Process(process) => process,
+    let settings = crate::core::settings_of(credentials, module)?;
+    let ocr = Arc::new(match &module.fills {
+        crate::core::Fills::Process(process) => OcrModule::new(Arc::new(SlotClient::start("ocr", &module.name, process, &settings)?)),
         crate::core::Fills::BuiltIn => return Err(format!("{} is not a module listen-fire starts or reaches", module.name)),
-        crate::core::Fills::Installed(role) => return Err(crate::module_name::role_not_supported(&role.module, crate::module_name::Doing::Run).to_string()),
-    };
-    let client = SlotClient::start("ocr", &module.name, process, &crate::core::settings_of(credentials, module)?)?;
-    let ocr = Arc::new(OcrModule::new(Arc::new(client)));
+        crate::core::Fills::Installed(role) => {
+            let client = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?.answering_within(crate::role_contract::OCR.wait());
+            OcrModule::installed(Arc::new(client), crate::role_contract::file_max_bytes())
+        }
+    });
     let listed = ocr.client.call_async("manifest", Obj::new()).await?;
     let publishes = listed.get("methods").and_then(Js::as_array).is_some_and(|methods| methods.iter().any(|m| m.as_str() == Some(PRICES_METHOD)));
     let mut methods = OCR_METHODS.to_vec();

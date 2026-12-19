@@ -39,9 +39,12 @@ pub fn module() -> Option<Arc<OcrModule>> {
 }
 
 /// Fill the slot (crate::remote_slots `install`).
-pub fn install(client: Option<Arc<SlotClient>>) {
-    *OCR.write().unwrap_or_else(|p| p.into_inner()) = client.map(|client| Arc::new(OcrModule::new(client)));
+pub fn install(module: Option<OcrModule>) {
+    *OCR.write().unwrap_or_else(|p| p.into_inner()) = module.map(Arc::new);
 }
+
+/// The code of a file refused for being past what an installed role module is sent.
+pub const ROLE_FILE_TOO_LARGE: &str = "ROLE_FILE_TOO_LARGE";
 
 /// The ocr slot's module, and the price per page it publishes (`ocr.prices`),
 /// asked when first needed and kept for the process.
@@ -49,6 +52,8 @@ pub struct OcrModule {
     pub client: Arc<SlotClient>,
     /// `Some(None)` once asked of a module that publishes none.
     per_page: Mutex<Option<Option<f64>>>,
+    /// The most bytes of one file the module is sent: set for an installed module (crate::role_contract::file_max_bytes).
+    file_max_bytes: Option<u64>,
 }
 
 /// One file to read.
@@ -87,7 +92,12 @@ impl Refused {
 
 impl OcrModule {
     pub fn new(client: Arc<SlotClient>) -> OcrModule {
-        OcrModule { client, per_page: Mutex::new(None) }
+        OcrModule { client, per_page: Mutex::new(None), file_max_bytes: None }
+    }
+
+    /// An installed module, sent files of at most `file_max_bytes`.
+    pub fn installed(client: Arc<SlotClient>, file_max_bytes: u64) -> OcrModule {
+        OcrModule { client, per_page: Mutex::new(None), file_max_bytes: Some(file_max_bytes) }
     }
 
     /// The module's price of a page in dollars; None for a module that
@@ -116,6 +126,11 @@ impl OcrModule {
 
     /// One `ocr.read`.
     pub async fn read(&self, read: &Read<'_>) -> Result<Answer, Refused> {
+        if let Some(max) = self.file_max_bytes.filter(|max| read.bytes.len() as u64 > *max) {
+            let file = read.name.map_or_else(|| "a file".to_string(), crate::installed::shown);
+            let message = format!("{file} is {} bytes; a role module is sent at most {max} ({})", read.bytes.len(), crate::role_contract::FILE_MAX_BYTES_ENV);
+            return Err(Refused::Module(SlotError::refused_by_the_host(ROLE_FILE_TOO_LARGE, message)));
+        }
         let mut params = obj! {
             "bytes" => Js::Str(crate::http_out::base64(read.bytes)),
             "contentType" => Js::str(read.content_type),
@@ -403,4 +418,30 @@ mod tests {
             })
             .await;
     }
+    #[cfg(feature = "serve")]
+    #[tokio::test]
+    async fn a_file_past_the_role_cap_is_refused_before_the_module_sees_it() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let cap = crate::role_contract::DEFAULT_FILE_MAX_BYTES;
+                let (process, reads) = ocr_module(Ok(read_answer("x", 1, 1_500)), None).await;
+                let installed = OcrModule::installed(process.client.clone(), cap);
+                let at_the_cap = vec![0u8; cap as usize];
+                let read = Read { bytes: &at_the_cap, content_type: "image/png", name: Some("big.png"), label: "test" };
+                assert_eq!(installed.read(&read).await.unwrap().text, "x", "a file of exactly the cap is sent");
+                assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+                let past = vec![0u8; cap as usize + 1];
+                let read = Read { bytes: &past, content_type: "image/png", name: Some("big.png"), label: "test" };
+                let Err(Refused::Module(refused)) = installed.read(&read).await else { panic!("a file past the cap is refused") };
+                assert_eq!((refused.code.as_str(), refused.message.as_str()), (ROLE_FILE_TOO_LARGE, "big.png is 16777217 bytes; a role module is sent at most 16777216 (LF_ROLE_FILE_MAX_BYTES)"));
+                assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1, "the module never saw it");
+                // The module a process fills is held to no such cap: it keeps working as before.
+                assert_eq!(process.read(&read).await.unwrap().text, "x");
+                // Through the file-to-text path the refusal reads as why the file is unreadable.
+                let unreadable = file_text(Some(&installed), Scanned::Image, &past, "image/png", Some("big.png"), None).await.unwrap();
+                assert_eq!(unreadable.get("detail").and_then(Js::as_str), Some("an image is read by OCR; big.png is 16777217 bytes; a role module is sent at most 16777216 (LF_ROLE_FILE_MAX_BYTES)"));
+            })
+            .await;
+    }
+
 }

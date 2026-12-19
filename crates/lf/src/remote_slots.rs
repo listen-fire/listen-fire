@@ -44,10 +44,7 @@ pub async fn install(project: &crate::project::Project, credentials: &crate::sec
     };
     install_models(project, credentials)?;
     *JUDGE.write().unwrap_or_else(|p| p.into_inner()) = judge_module(project, credentials)?;
-    crate::ocr::install(match &core.ocr {
-        Some(module) => reach("ocr", module)?,
-        None => None,
-    });
+    crate::ocr::install(ocr_module(project, credentials)?);
     let held = match &core.browser {
         Some(module) => match reach("browser", module)? {
             Some(client) => Some(client.hold().await?),
@@ -78,6 +75,22 @@ pub fn models_module(project: &crate::project::Project, credentials: &crate::sec
     };
     let entry = crate::secrets::install_of(credentials, &module.written()).map(|entry| entry.name.clone());
     Ok(Some(Arc::new(ModelsModule::new(Arc::new(client), Counted { module: module.written(), entry }))))
+}
+
+/// The project's OCR module, when one fills the role: run as a process, or installed and kept for the
+/// process (crate::kept_module). A kept one is sent files up to `LF_ROLE_FILE_MAX_BYTES`; its web requests
+/// are not counted toward a run's (crate::run_requests), and its answer is not held to `maxAnswerBytes`.
+pub fn ocr_module(project: &crate::project::Project, credentials: &crate::secrets::Credentials) -> Result<Option<crate::ocr::OcrModule>, String> {
+    let Some(module) = &project.core.ocr else { return Ok(None) };
+    let settings = crate::core::settings_of(credentials, module)?;
+    Ok(Some(match &module.fills {
+        crate::core::Fills::BuiltIn => return Ok(None),
+        crate::core::Fills::Process(process) => crate::ocr::OcrModule::new(Arc::new(SlotClient::start("ocr", &module.name, process, &settings)?)),
+        crate::core::Fills::Installed(role) => {
+            let client = crate::core::reach_installed(role, &settings, crate::core::Lends::Nothing)?.answering_within(crate::role_contract::OCR.wait());
+            crate::ocr::OcrModule::installed(Arc::new(client), crate::role_contract::file_max_bytes())
+        }
+    }))
 }
 
 /// The project's judge module, when it is not the built in one: run as a process, or installed and kept

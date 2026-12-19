@@ -137,14 +137,14 @@ test('a module installed under a role this release does not run is refused by ch
   const lock = JSON.parse(readFileSync(join(at.dir, 'lf.lock'), 'utf8')) as { modules: Record<string, { manifest: Record<string, unknown> }> };
   const entry = lock.modules[WRITTEN];
   assert.ok(entry !== undefined);
-  entry.manifest.role = 'ocr';
-  lock.modules = { 'ocr=@acme/probe': entry };
+  entry.manifest.role = 'wake';
+  lock.modules = { 'wake=@acme/probe': entry };
   writeFileSync(join(at.dir, 'lf.lock'), `${JSON.stringify(lock, null, 2)}\n`);
-  writeFileSync(join(at.dir, 'lf.yaml'), readFileSync(join(at.dir, 'lf.yaml'), 'utf8').replace('limiter: "@acme/probe"', 'ocr: "@acme/probe"'));
+  writeFileSync(join(at.dir, 'lf.yaml'), readFileSync(join(at.dir, 'lf.yaml'), 'utf8').replace('limiter: "@acme/probe"', 'wake: "@acme/probe"'));
   const checked = await at.run('check');
   assert.equal(checked.code, 1, checked.out);
   assert.ok(
-    checked.out.includes('ocr=@acme/probe fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles. (MODULE_ROLE_NOT_SUPPORTED)'),
+    checked.out.includes('wake=@acme/probe fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles. (MODULE_ROLE_NOT_SUPPORTED)'),
     checked.out,
   );
 });

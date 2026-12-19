@@ -19,7 +19,7 @@ const ROLE = 'limiter=@lf/postgres';
 const PLAIN = '@lf/postgres';
 /** A role this release does not run. */
 /** A module of a role this release does not run. */
-const UNRUN = 'ocr=@lf/postgres';
+const UNRUN = 'wake=@lf/postgres';
 const WASM = Buffer.from('\0asm a module that fills a role');
 
 function manifest(version: string, fields: Record<string, unknown> = {}): Record<string, unknown> {
@@ -84,7 +84,7 @@ async function both(): Promise<Setup> {
 /** A project holding the OCR module at 1.0.0, added by name. */
 async function unrun(): Promise<Setup> {
   const fake = await registry();
-  fake.push(repositoryOf(UNRUN), '1.0.0', { manifest: manifest('1.0.0', { role: 'ocr' }), wasm: WASM });
+  fake.push(repositoryOf(UNRUN), '1.0.0', { manifest: manifest('1.0.0', { role: 'wake' }), wasm: WASM });
   const at = setup(fake);
   assert.equal((await run(at, 'add', UNRUN, '--yes')).code, 0);
   return at;
@@ -138,11 +138,11 @@ test('add of a role module prints the .gitignore note before the line saying to 
 
 test('add of a module whose role this release does not run says so last, and not to connect it', async () => {
   const fake = await registry();
-  fake.push(repositoryOf(UNRUN), '1.0.0', { manifest: manifest('1.0.0', { role: 'ocr' }), wasm: WASM });
+  fake.push(repositoryOf(UNRUN), '1.0.0', { manifest: manifest('1.0.0', { role: 'wake' }), wasm: WASM });
   const at = setup(fake);
   const added = await run(at, 'add', UNRUN, '--yes');
   assert.equal(added.code, 0, added.out);
-  assert.equal(added.out.trim().split('\n').at(-1), 'ocr=@lf/postgres fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles.');
+  assert.equal(added.out.trim().split('\n').at(-1), 'wake=@lf/postgres fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles.');
   assert.ok(!added.out.includes('next: listen-fire connect'), added.out);
 });
 
@@ -363,10 +363,10 @@ test('publish of a module that fills a role refuses a file that offers the adapt
 
 test('publish of a module whose role this release does not run says which roles it publishes, and sends nothing', async () => {
   const fake = await registry();
-  const folder = folderOf({ lf: { name: PLAIN, role: 'ocr' }, file: WASM });
+  const folder = folderOf({ lf: { name: PLAIN, role: 'wake' }, file: WASM });
   const refused = await publishing(folder, fake);
   assert.notEqual(refused.code, 0);
-  assert.ok(refused.out.includes('ocr=@lf/postgres fills the ocr role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models and judge roles. (MODULE_ROLE_NOT_SUPPORTED)'), refused.out);
+  assert.ok(refused.out.includes('wake=@lf/postgres fills the wake role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models, judge and ocr roles. (MODULE_ROLE_NOT_SUPPORTED)'), refused.out);
   assert.deepEqual(fake.requests, []);
 });
 
@@ -400,7 +400,7 @@ test('modules test of a folder that fills a role says the command does not work 
 });
 
 const CANNOT_RUN = 'limiter=@lf/postgres fills the limiter role. This command does not work with a module that fills a role yet.';
-const NOT_RUN = 'ocr=@lf/postgres fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles.';
+const NOT_RUN = 'wake=@lf/postgres fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles.';
 
 test('connect of a locked limiter module loads its file, refusing one that does not compile, and of one that is not locked says how to add it, fetching nothing', async () => {
   const at = await both();
@@ -450,7 +450,7 @@ test('modules show of a locked module whose role this release does not run print
   assert.equal(json.code, 0, json.out);
   const shown = JSON.parse(json.out);
   assert.equal(shown.module, UNRUN);
-  assert.equal(shown.role, 'ocr');
+  assert.equal(shown.role, 'wake');
   assert.equal(shown.version, '1.0.0');
   assert.equal(shown.runs, false);
   assert.deepEqual(shown.reaches, []);
@@ -458,7 +458,7 @@ test('modules show of a locked module whose role this release does not run print
 
   const text = await run(at, 'modules', 'show', UNRUN);
   assert.equal(text.code, 0, text.out);
-  assert.match(text.out, /^ocr=@lf\/postgres \(ocr role module\)$/m);
+  assert.match(text.out, /^wake=@lf\/postgres \(wake role module\)$/m);
   assert.match(text.out, /^version 1\.0\.0, from /m);
   assert.ok(text.out.includes(NOT_RUN), text.out);
   assert.ok(!existsSync(join(at.dir, '.lf/externals')), 'no module was started, so no state folder was made');

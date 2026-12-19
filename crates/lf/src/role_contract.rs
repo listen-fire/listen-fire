@@ -57,12 +57,18 @@ pub const OCR_DEADLINE_ENV: &str = "LF_ROLE_OCR_DEADLINE_MS";
 pub const WAKE_DEADLINE_ENV: &str = "LF_ROLE_WAKE_DEADLINE_MS";
 pub const FILES_DEADLINE_ENV: &str = "LF_ROLE_FILES_DEADLINE_MS";
 
+pub const FILE_MAX_BYTES_ENV: &str = "LF_ROLE_FILE_MAX_BYTES";
+
+/// The most bytes of one file the host sends an installed role module, or takes from one: 16 MiB.
+pub const DEFAULT_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
 /// The deadlines an operator set for the roles whose contracts carry an override, in milliseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Overrides {
     ocr: Option<u64>,
     wake: Option<u64>,
     files: Option<u64>,
+    file_max_bytes: Option<u64>,
 }
 
 static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
@@ -82,6 +88,7 @@ fn overrides_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Overrides, Stri
         ocr: number(OCR_DEADLINE_ENV, "how many milliseconds one call to an installed OCR module may take", 600_000)?,
         wake: number(WAKE_DEADLINE_ENV, "how many milliseconds one call to an installed wake module may take", 30_000)?,
         files: number(FILES_DEADLINE_ENV, "how many milliseconds one call to an installed files module may take", 120_000)?,
+        file_max_bytes: number(FILE_MAX_BYTES_ENV, "the most bytes of one file the host sends an installed role module", DEFAULT_FILE_MAX_BYTES)?,
     })
 }
 
@@ -104,8 +111,13 @@ impl RoleContract {
     }
 }
 
+/// The most bytes of one file the host sends an installed role module (the operator's `LF_ROLE_FILE_MAX_BYTES`, else 16 MiB).
+pub fn file_max_bytes() -> u64 {
+    OVERRIDES.get().and_then(|set| set.file_max_bytes).unwrap_or(DEFAULT_FILE_MAX_BYTES)
+}
+
 /// The roles whose installed modules this release runs.
-pub const RUNS: &[RoleContract] = &[LIMITER, MODELS, JUDGE];
+pub const RUNS: &[RoleContract] = &[LIMITER, MODELS, JUDGE, OCR];
 
 /// The adapter contract, with and without module state. Named here as well as in the module runtime
 /// because the light build, which has no runtime, still says which contract a module offers.
@@ -423,14 +435,15 @@ mod tests {
     }
 
     #[test]
-    fn the_new_roles_contracts_hold_their_deadlines_and_run_nothing_yet() {
+    fn the_new_roles_contracts_hold_their_deadlines_and_only_the_ocr_role_runs_yet() {
         assert_eq!((OCR.slot, OCR.call_deadline), (Slot::Ocr, Duration::from_secs(600)));
         assert_eq!((WAKE.slot, WAKE.call_deadline), (Slot::Wake, Duration::from_secs(30)));
         assert_eq!((FILES.slot, FILES.call_deadline), (Slot::Files, Duration::from_secs(120)));
         // Nothing sets the process's overrides in this test binary, so the deadline is the contract's own.
         assert_eq!((OCR.deadline(), WAKE.deadline(), FILES.deadline()), (Duration::from_secs(600), Duration::from_secs(30), Duration::from_secs(120)));
         assert_eq!(FILES.wait(), Duration::from_secs(125));
-        for slot in [Slot::Ocr, Slot::Wake, Slot::Files] {
+        assert!(runs(Slot::Ocr).is_some());
+        for slot in [Slot::Wake, Slot::Files] {
             assert!(runs(slot).is_none(), "{} is not run until a later task puts it in RUNS", slot.name());
         }
     }
@@ -442,14 +455,14 @@ mod tests {
     #[test]
     fn each_role_deadline_override_is_read_and_unset_ones_are_left() {
         let set = overrides_of(&reading(&[(OCR_DEADLINE_ENV, "900000"), (WAKE_DEADLINE_ENV, " 5000 "), (FILES_DEADLINE_ENV, "1")])).unwrap();
-        assert_eq!(set, Overrides { ocr: Some(900_000), wake: Some(5_000), files: Some(1) });
+        assert_eq!(set, Overrides { ocr: Some(900_000), wake: Some(5_000), files: Some(1), file_max_bytes: None });
         assert_eq!(overrides_of(&reading(&[])).unwrap(), Overrides::default());
-        assert_eq!(overrides_of(&reading(&[(WAKE_DEADLINE_ENV, "7000")])).unwrap(), Overrides { ocr: None, wake: Some(7_000), files: None });
+        assert_eq!(overrides_of(&reading(&[(WAKE_DEADLINE_ENV, "7000")])).unwrap(), Overrides { ocr: None, wake: Some(7_000), files: None, file_max_bytes: None });
     }
 
     #[test]
     fn a_role_deadline_override_that_is_not_a_positive_whole_number_refuses_the_start_by_its_name() {
-        for var in [OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV, FILES_DEADLINE_ENV] {
+        for var in [OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV, FILES_DEADLINE_ENV, FILE_MAX_BYTES_ENV] {
             for bad in ["0", "-5", "ten", "1.5", "30s"] {
                 let refused = overrides_of(&reading(&[(var, bad)])).unwrap_err();
                 assert!(refused.starts_with(&format!("{var}=\"{bad}\" is not a positive whole number.")), "{refused}");
@@ -459,7 +472,14 @@ mod tests {
     }
 
     #[test]
-    fn this_release_runs_installed_modules_in_the_limiter_models_and_judge_roles() {
+    fn the_file_cap_is_read_and_an_unset_one_is_left() {
+        assert_eq!(overrides_of(&reading(&[(FILE_MAX_BYTES_ENV, " 1048576 ")])).unwrap().file_max_bytes, Some(1_048_576));
+        assert_eq!(overrides_of(&reading(&[(FILE_MAX_BYTES_ENV, "")])).unwrap().file_max_bytes, None);
+        assert_eq!(DEFAULT_FILE_MAX_BYTES, 16_777_216);
+    }
+
+    #[test]
+    fn this_release_runs_installed_modules_in_the_limiter_models_judge_and_ocr_roles() {
         assert_eq!(runs(Slot::Limiter).map(|c| c.call_deadline), Some(Duration::from_secs(30)));
         // A model call may stream for minutes: ten minutes, the limit the client listen-fire had built in kept.
         assert_eq!(runs(Slot::Models).map(|c| c.call_deadline), Some(Duration::from_secs(600)));
@@ -467,15 +487,16 @@ mod tests {
         // The judge waits on one model call: past the host's wait for it, and its margin.
         assert_eq!(runs(Slot::Judge).map(|c| c.call_deadline), Some(Duration::from_secs(610)));
         assert_eq!(JUDGE.host_waits(), Duration::from_secs(615));
-        assert!(runs(Slot::Ocr).is_none());
-        assert_eq!(runs_in_words(), "the limiter, models and judge roles");
+        assert_eq!(runs(Slot::Ocr).map(|c| c.call_deadline), Some(Duration::from_secs(600)));
+        assert!(runs(Slot::Wake).is_none() && runs(Slot::Files).is_none());
+        assert_eq!(runs_in_words(), "the limiter, models, judge and ocr roles");
         assert_eq!(
-            role_not_supported(&parsed("ocr=@lf/document-ai"), Doing::Run).message,
-            "ocr=@lf/document-ai fills the ocr role. This release of listen-fire can run an installed module that fills a role only in the limiter, models and judge roles."
+            role_not_supported(&parsed("wake=@lf/cloud-tasks"), Doing::Run).message,
+            "wake=@lf/cloud-tasks fills the wake role. This release of listen-fire can run an installed module that fills a role only in the limiter, models, judge and ocr roles."
         );
         assert_eq!(
             role_not_supported(&parsed("store=@lf/pg"), Doing::Publish).message,
-            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models and judge roles."
+            "store=@lf/pg fills the store role. This release of listen-fire can publish an installed module that fills a role only in the limiter, models, judge and ocr roles."
         );
     }
 }

@@ -104,6 +104,11 @@ impl SlotError {
         SlotError { code: code.into(), message, data, decided: Decided::ByTheModule }
     }
 
+    /// A refusal the host decided before the module was asked: its message stands alone.
+    pub fn refused_by_the_host(code: &str, message: String) -> SlotError {
+        SlotError::refused(code, message)
+    }
+
     /// An error whose message stands alone (it names the module already):
     /// the module unreachable, or refused for its protocol.
     pub fn stands_alone(&self) -> bool {
