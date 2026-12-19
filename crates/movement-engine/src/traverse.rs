@@ -663,8 +663,15 @@ fn ordered_alike(from: &Landed, step: &EdgeStep) -> bool {
 /// and `only` state no limit, as neither bounds the walk), and the module
 /// paged in the walk's order, so the records before the cut hold the first.
 fn cut_answers(from: &Landed, step: &EdgeStep, kept: usize) -> bool {
-    let limit_met = step.cardinality.as_ref().and_then(|c| c.limit).is_some_and(|limit| kept as f64 >= limit.0);
-    limit_met && pages_in_walk_order(from, step)
+    limit_met(step.cardinality.as_ref().and_then(|c| c.limit).map(|limit| limit.0), kept) && pages_in_walk_order(from, step)
+}
+
+/// Whether `kept` records reach a LIMIT: a finite number of zero or more,
+/// as `early_stop` holds it. The grammar writes a LIMIT as digits, so
+/// nothing else reaches here from a program; a lowered walk from elsewhere
+/// that carries one is no LIMIT, and a cut walk does not pass by it.
+fn limit_met(limit: Option<f64>, kept: usize) -> bool {
+    limit.is_some_and(|limit| limit.is_finite() && limit >= 0.0 && kept as f64 >= limit)
 }
 
 /// The failure of a walk its module cut at its own ceiling (`cut_answers`
@@ -2606,6 +2613,23 @@ mod paging_parity {
         assert_eq!(driven.done["failed"]["error"]["code"], json!("MOVENG_LIMIT_COLLECTION_SIZE"), "{}", driven.done);
         let driven = run_body_limited("  return EXISTS(src-[g:Groups]->-[c:Members WHERE c.N > 5000]->)", json!({ "maxCollectionItems": 2 }));
         assert_eq!(driven.done["result"]["returned"], json!(false), "{}", driven.done);
+    }
+
+    /// A LIMIT a cut walk passes by is a finite number of zero or more: a
+    /// negative one, which `kept >= limit` would always meet, is none.
+    #[test]
+    fn a_cut_walk_passes_only_by_a_limit_of_zero_or_more() {
+        assert!(!super::limit_met(Some(-1.0), 0));
+        assert!(!super::limit_met(Some(f64::NAN), 3));
+        assert!(!super::limit_met(Some(f64::INFINITY), 3));
+        assert!(!super::limit_met(None, 3));
+        assert!(super::limit_met(Some(0.0), 0));
+        assert!(super::limit_met(Some(2.0), 3));
+        let done = walk_cut("src-[c:Ceiling LIMIT 0]->");
+        assert_eq!(done["result"]["returned"], json!(["l", []]), "{done}");
+        // The grammar has no negative LIMIT: `-1` is not digits.
+        let done = walk_cut("src-[c:Ceiling LIMIT -1]->");
+        assert!(done["failed"]["error"]["message"].as_str().unwrap().contains("Expected ']' to close the hop"), "{done}");
     }
 
     #[test]
