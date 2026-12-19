@@ -1987,6 +1987,25 @@ mod tests {
         assert!(allow("http://127.0.0.1:5123/attio"), "the user's own host stays reached on any scheme and port");
     }
 
+    /// The cases every program that runs a module's requests is held to, Rust's and Node's alike.
+    #[test]
+    fn the_shared_reach_cases_hold() {
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../../packages/engine-contracts/conformance/module-reach.json")).unwrap();
+        let hosts = |case: &serde_json::Value, field: &str| -> Vec<String> { case[field].as_array().unwrap().iter().map(|host| host.as_str().unwrap().to_owned()).collect() };
+        let cases = table["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        let differs: Vec<String> = cases
+            .iter()
+            .filter_map(|case| {
+                let url = case["url"].as_str().unwrap();
+                let reaches = Reaches { declared: hosts(case, "declared"), user: hosts(case, "user"), origins: Vec::new(), any_host: case["anyHost"].as_bool().unwrap() };
+                let allowed = url.parse::<http::Uri>().is_ok_and(|uri| reaches.allow(&uri));
+                (allowed != case["allowed"].as_bool().unwrap()).then(|| format!("{url} ({}): allowed is {allowed}", case["comment"].as_str().unwrap()))
+            })
+            .collect();
+        assert!(differs.is_empty(), "{} of the shared reach cases differ:\n{}", differs.len(), differs.join("\n"));
+    }
+
     /// The edges of the host check, each a row: the address a module asks for, and whether it is let
     /// through. A declared host is compared whole, without case, over HTTPS on port 443; the user's
     /// own host is compared whole, on any scheme and port. A URL `http` cannot read is refused.
