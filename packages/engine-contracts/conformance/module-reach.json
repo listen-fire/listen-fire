@@ -39,6 +39,10 @@
     {"comment":"reachesAnyHost: a URL with a backslash is refused","url":"https://files.example\\@api.attio.com/","declared":[],"anyHost":true,"user":[],"allowed":false},
     {"comment":"reachesAnyHost: a host with a percent escape is refused","url":"https://files%2eexample/","declared":[],"anyHost":true,"user":[],"allowed":false},
     {"comment":"a host the user gave, written in another letter case, is compared without case","url":"http://localhost:5123/attio","declared":["api.attio.com"],"anyHost":false,"user":["LOCALHOST"],"allowed":true},
-    {"comment":"a host the user gave is reached over https on another port","url":"https://api.attio.com:8443/v2","declared":["api.attio.com"],"anyHost":false,"user":["api.attio.com"],"allowed":true}
+    {"comment":"a host the user gave is reached over https on another port","url":"https://api.attio.com:8443/v2","declared":["api.attio.com"],"anyHost":false,"user":["api.attio.com"],"allowed":true},
+    {"comment":"user info before a declared host is not part of the host","url":"https://user@api.attio.com/v2","declared":["api.attio.com"],"anyHost":false,"user":[],"allowed":true},
+    {"comment":"an empty port on a declared host","url":"https://api.attio.com:/v2","declared":["api.attio.com"],"anyHost":false,"user":[],"allowed":true},
+    {"comment":"an address written short is not the declared address","url":"https://127.1/","declared":["127.0.0.1"],"anyHost":false,"user":[],"allowed":false},
+    {"comment":"an address written as one number is not the address the user gave","url":"http://2130706433:5123/","declared":[],"anyHost":false,"user":["127.0.0.1"],"allowed":false}
   ]
 }

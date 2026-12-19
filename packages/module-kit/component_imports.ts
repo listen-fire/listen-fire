@@ -72,7 +72,11 @@ export function hostsOfBaseUrl(url: string | undefined): string[] {
 export function urlAsTheHostReadsIt(text: string): URL {
   const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(text)?.[1] ?? '';
   if (/[\s\\\u0000-\u001f\u007f]/.test(text) || /[%\u0080-\uffff]/.test(authority)) throw new TypeError('a URL listen-fire\'s host does not read');
-  return new URL(text);
+  const url = new URL(text);
+  // An address written short (127.1) or as one number (2130706433) is rewritten by WHATWG to the dotted four; listen-fire's host compares the host as written.
+  const written = authority.slice(authority.lastIndexOf('@') + 1).replace(/:\d*$/, '').toLowerCase();
+  if (/^\d+(\.\d+){3}$/.test(url.hostname) && written !== url.hostname) throw new TypeError('a URL listen-fire\'s host does not read');
+  return url;
 }
 
 /** The hosts a module may reach: its package's, and its users'. */
