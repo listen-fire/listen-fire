@@ -101,12 +101,16 @@ impl SchemaView {
     /// `modules show --json`'s members.
     pub(crate) fn to_json(&self) -> Obj {
         let edge = |e: &DescribedEdge| {
-            obj! {
+            let mut edge = obj! {
                 "name" => Js::str(&e.name),
                 "target" => Js::str(e.target_name()),
                 "readable" => Js::Bool(e.can.read),
                 "listenable" => Js::Bool(e.can.fires),
+            };
+            if let Some(ceiling) = e.ceiling {
+                edge.insert("ceiling".into(), Js::Num(ceiling.into()));
             }
+            edge
         };
         let collection = |e: &DescribedEdge| {
             let mut collection = edge(e);
@@ -258,6 +262,22 @@ mod tests {
         assert!(!view(theme).read_only());
         let without_update = theme.replace(r#""supportsInPlaceUpdate":true"#, r#""supportsInPlaceUpdate":false"#);
         assert!(view(&without_update).read_only());
+    }
+
+    #[test]
+    fn an_edge_a_module_cuts_at_a_ceiling_says_so_in_its_line_and_in_the_json() {
+        let schema = r#"{"positions":{"Deal":{"properties":{"Name":"text"},"edges":{"Notes":{"target":"Deal","capability":{"supportsLimit":false,"ceiling":3}}}}},
+              "collections":{"Deals":{"target":"Deal","capability":{"supportsLimit":false,"ceiling":5}},"Others":{"target":"Deal"}}}"#;
+        let view = SchemaView::of("c", &Js::parse(schema.as_bytes()).unwrap()).unwrap();
+        let mut out = Vec::new();
+        view.lines(&mut out);
+        let said = out.join("\n");
+        assert!(said.contains("-[:Deals]-> Deal (at most 5 records)"), "{said}");
+        assert!(said.contains("-[:Notes]-> Deal (at most 3 records)"), "{said}");
+        assert!(!said.contains("-[:Others]-> Deal (at most"), "{said}");
+        let json = Js::Obj(view.to_json()).to_json();
+        assert!(json.contains(r#""ceiling":5"#) && json.contains(r#""ceiling":3"#), "{json}");
+        assert_eq!(json.matches("ceiling").count(), 2, "{json}");
     }
 
     #[test]

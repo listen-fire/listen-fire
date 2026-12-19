@@ -143,6 +143,27 @@ fn describing_follows_a_write_only_edge_off_a_record() {
     assert_eq!(lands(&walks.described("c-[:Channels]->-[:Posts]->-[:Presses]->")).as_deref(), Some("Press"));
 }
 
+/// An edge whose module cuts a walk at its own ceiling says so wherever the edge is described.
+#[test]
+fn an_edge_a_module_cuts_at_a_ceiling_says_the_ceiling_where_it_is_described() {
+    let schema = json!({
+        "positions": {
+            "Deal": { "properties": { "Name": "text" }, "edges": { "Notes": { "target": "Note", "capability": { "supportsLimit": false, "ceiling": 3 } }, "Owner": { "target": "Note" } } },
+            "Note": { "properties": { "Text": "text" }, "edges": {} }
+        },
+        "collections": { "Deals": { "target": "Deal", "capability": { "supportsLimit": false, "ceiling": 5 } } }
+    });
+    let walks = Walks(analysis_of(CONNECTED, &catalog_of(schema)));
+    let root = describe(&walks.described("c"));
+    assert_eq!(edge(&root, "Deals").ceiling, Some(5));
+    assert!(edge(&root, "Deals").hop().contains("(at most 5 records)"), "{}", edge(&root, "Deals").hop());
+    let deal = describe(&walks.described("c-[:Deals]->"));
+    assert_eq!(edge(&deal, "Notes").ceiling, Some(3));
+    assert!(edge(&deal, "Notes").hop().contains("(at most 3 records)"), "{}", edge(&deal, "Notes").hop());
+    assert_eq!(edge(&deal, "Owner").ceiling, None);
+    assert!(!edge(&deal, "Owner").hop().contains("at most"));
+}
+
 #[test]
 fn describing_follows_a_write_only_edge_off_a_connection_to_a_readable_type() {
     let typed = Walks::connected().described("c-[:Archive]->");
