@@ -307,7 +307,7 @@ async fn sent_as(
         _ => target.declarations.first(),
     };
     let Some(declaration) = declared else {
-        let Some(refresher) = fields_refresher(credential) else {
+        let Some(refresher) = fields_refresher(credential, sending.origin.run_requests()) else {
             let record = Record::of(current_fields(credential));
             let bearer = bearer_for(&record)?;
             return post(target, credentials, &sending, bearer.as_deref(), Presented::entry(credential, &record.fields)).await.answer.map_err(SendError::Rpc);
@@ -606,13 +606,17 @@ pub const TOKEN_URL_FIELD: &str = "token_url";
 
 /// listen-fire's own convention for a credential no manifest declares: `refresh_token`
 /// and `token_url` among its fields, the client in the form body.
-fn fields_refresher<'a>(credential: &Credential) -> Option<Box<Refresher<'a>>> {
+fn fields_refresher<'a>(credential: &Credential, run: Option<&std::sync::Arc<crate::run_requests::RunRequests>>) -> Option<Box<Refresher<'a>>> {
     let fields = current_fields(credential);
     let token_url = fields.get(TOKEN_URL_FIELD)?.clone();
     fields.get("refresh_token")?;
+    let run = run.cloned();
     Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
-        let token_url = token_url.clone();
-        Box::pin(async move { refresh_grant(&current, &token_url, Some(ClientAuth::Body), None).await })
+        let (token_url, run) = (token_url.clone(), run.clone());
+        Box::pin(async move {
+            count_refresh(run.as_deref());
+            refresh_grant(&current, &token_url, Some(ClientAuth::Body), None).await
+        })
     }))
 }
 
@@ -650,12 +654,24 @@ fn declared_refresher<'a>(
         }));
     }
     let oauth2 = declaration.oauth2()?.clone();
+    let run = sending.origin.run_requests().cloned();
     let own = client_from_fields(&current_fields(credential));
     let client: Option<ClientApp> = own.or_else(|| install_of(credentials, &credential.external).and_then(|i| client_from_fields(&current_fields(i))));
     Some(Box::new(move |current: Record| -> LocalFuture<'a, Result<Fields, String>> {
-        let (oauth2, client) = (oauth2.clone(), client.clone());
-        Box::pin(async move { refresh_grant(&current, &oauth2.token_url, oauth2.client_auth, client.as_ref()).await })
+        let (oauth2, client, run) = (oauth2.clone(), client.clone(), run.clone());
+        Box::pin(async move {
+            count_refresh(run.as_deref());
+            refresh_grant(&current, &oauth2.token_url, oauth2.client_auth, client.as_ref()).await
+        })
     }))
+}
+
+/// The request the host sends to a token endpoint is one of the run's requests. It is counted, not held to the
+/// module's rate limits: a refresh goes to the sign in server and must not wait behind the requests that wait on it.
+fn count_refresh(run: Option<&crate::run_requests::RunRequests>) {
+    if let Some(run) = run {
+        run.add(1);
+    }
 }
 
 fn string_fields(value: &Js) -> Option<Fields> {
@@ -844,6 +860,23 @@ mod tests {
         assert_eq!(sent.into_inner(), [("old".to_string(), Some(old_id.to_string())), ("new".to_string(), Some(new_id.to_string()))]);
         assert_eq!(loaded.state_id(), Some(old_id));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_token_refresh_the_host_sends_in_a_run_counts_as_one_request() {
+        use crate::run_requests::{Opening, RunRequests};
+        use crate::secrets::{Binding, Credential, Origin};
+        use crate::secrets_family::{Fields, Record};
+
+        let fields = Fields::from([("token_url".to_string(), "http://127.0.0.1:1/token".to_string()), ("refresh_token".to_string(), "r".to_string())]);
+        let credential = Credential { name: "k1".into(), external: "keeper".into(), binding: Binding::Legacy, fields: fields.clone(), origin: Origin { slot_ref: None, env_fields: Default::default() } };
+        let run = std::sync::Arc::new(RunRequests::open(Opening { run_id: "r-1", limit: 10, before: 3, env: &|_| None }).unwrap());
+        let refresher = super::fields_refresher(&credential, Some(&run)).unwrap();
+        let _ = refresher(Record::of(fields.clone())).await;
+        assert_eq!((run.made_here(), run.made()), (1, 4));
+        let outside = super::fields_refresher(&credential, None).unwrap();
+        let _ = outside(Record::of(fields)).await;
+        assert_eq!(run.made_here(), 1, "a refresh outside a run charges no run");
     }
 
     #[test]
