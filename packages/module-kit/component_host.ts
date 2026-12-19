@@ -908,8 +908,10 @@ function componentAdapter(input: {
           iterateRelatedPage: (related, cursor) => page(related, cursor),
           iterateRelated: async function* (related) {
             for (let cursor: unknown = undefined, first = true; first || cursor !== undefined; first = false) {
-              const { items, nextCursor } = await page(related, cursor);
+              const { items, nextCursor, more } = await page(related, cursor);
               yield* items;
+              // A stream has no member to say it was cut, and a walk read to its end must not look whole.
+              if (more) throw new Error(`module "${module}": its last page of ${pageMethod} says the module stopped at its own ceiling with records it did not answer, so the walk was cut`);
               cursor = nextCursor ?? undefined;
             }
           },

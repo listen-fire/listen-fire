@@ -331,6 +331,19 @@ describe('the origin of a call is read where the adapter method starts', () => {
   });
 });
 
+describe('the stream of pages says when the module cut its walk', () => {
+  it('fails after the last item of a last page that says more, as a page does not hide it', async () => {
+    const { adapter, options } = await adapterOver();
+    jest.spyOn(await loadComponent(keeperWasm, options), 'call').mockResolvedValue(answering({ result: { items: [], more: true } }));
+    const stream = adapter.iterateRelated?.(notes);
+    if (stream === undefined) throw new Error('the keeper offers no pages');
+    await expect(inCallOrigin(RUN, async () => {
+      for await (const _ of stream);
+    })).rejects.toThrow('cut');
+    expect(await inCallOrigin(RUN, () => adapter.iterateRelatedPage?.(notes))).toEqual({ items: [], more: true });
+  });
+});
+
 describe('a page asked for later is lent by where it is asked for', () => {
   // The pages of `iterateRelated` are asked for one `next()` at a time.
   async function iterating() {
