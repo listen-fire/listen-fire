@@ -85,7 +85,6 @@
   },
   "dependencies": {
     "@listen-fire/module-kit": "workspace:^",
-    "mime": "4.0.3",
     "zod": "4.6.7"
   },
   "peerDependencies": {
