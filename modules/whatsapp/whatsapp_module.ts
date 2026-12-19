@@ -32,12 +32,20 @@ const whatsappCredential = z.object({
   webhookVerifyToken: z.string().optional(),
 });
 
+/** The one field the Twilio way's credential held. */
+const TWILIO_ACCOUNT_FIELD = 'twilioAccountSid';
+
+/** A user who skipped the optional prompt in an older release may have it stored empty, which names no account. */
+function namesAnAccount(value: unknown): boolean {
+  return typeof value !== 'string' || value.trim().length > 0;
+}
+
 /** The credential as the module accepts it: a Meta access token and phone number id. One that names a Twilio account is refused by name, never read as a Meta credential. (A strict schema would refuse the fields a host adds to a credential, such as a webhook secret.) */
 export function readWhatsappCredential(fields: unknown): z.infer<typeof whatsappCredential> {
-  const twilio = typeof fields === 'object' && fields !== null ? Object.keys(fields).filter((key) => /twilio/i.test(key)) : [];
-  if (twilio.length > 0) {
+  const refused = typeof fields === 'object' && fields !== null && TWILIO_ACCOUNT_FIELD in fields && namesAnAccount(fields[TWILIO_ACCOUNT_FIELD]);
+  if (refused) {
     throw new Error(
-      `whatsapp: the credential names a Twilio account (${twilio.join(', ')}), and WhatsApp through Twilio is no longer supported. This module reaches WhatsApp through Meta's Cloud API only: connect it with a Meta access token and the phone number id it sends from.`,
+      `whatsapp: the credential names a Twilio account (${TWILIO_ACCOUNT_FIELD}), and WhatsApp through Twilio is no longer supported. This module reaches WhatsApp through Meta's Cloud API only: connect it with a Meta access token and the phone number id it sends from.`,
     );
   }
   const parsed = whatsappCredential.safeParse(fields);

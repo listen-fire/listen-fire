@@ -110,6 +110,29 @@ describe('@lf/whatsapp', () => {
     expect(message).not.toContain('secret-auth');
   });
 
+  it('refuses the old field by name and names no value', async () => {
+    const { adapter, calls } = load({ credential: credential({ ...OWN, twilioAccountSid: 'AC1' }) });
+    const error: unknown = await adapter.createRecord(reply({ from: '1' })).catch((failure: unknown) => failure);
+    const message = error instanceof Error ? error.message : '';
+    expect(calls).toEqual([]);
+    expect(message).toContain('(twilioAccountSid)');
+    expect(message).not.toContain('AC1');
+  });
+
+  it('accepts an empty old field beside good Meta fields, since it names no account', async () => {
+    for (const empty of ['', '  ']) {
+      const { adapter, calls } = load({ credential: credential({ ...OWN, twilioAccountSid: empty }) });
+      await adapter.createRecord(reply({ from: '1' }));
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it('accepts a field a host added whose name only resembles the old one', async () => {
+    const { adapter, calls } = load({ credential: credential({ ...OWN, notTwilioRelated: 'x' }) });
+    await adapter.createRecord(reply({ from: '1' }));
+    expect(calls).toHaveLength(1);
+  });
+
   it('owns the media its host exposed, and fetches only that', async () => {
     const host: WhatsappHost = { exposedFileUrl: (url) => url.startsWith('https://files.example/') };
     const { adapter, calls } = load({ credential: credential(OWN), host });
