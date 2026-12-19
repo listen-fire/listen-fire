@@ -1037,7 +1037,8 @@ impl<'s> SegmentAdapters<'s> {
         let bound = room.map_or(crate::documents::MAX_FILE_BYTES, |room| room.min(crate::documents::MAX_FILE_BYTES));
         let name = file.get("name").and_then(Js::as_str).unwrap_or(handle);
         let within = crate::module_hosts::call_timeout();
-        let reading = Reading { url: &url, limits: module_transport::Limits { bytes: bound, within } };
+        let counted = self.counted_read(owner)?;
+        let reading = Reading { url: &url, limits: module_transport::Limits { bytes: bound, within }, counted: counted.as_ref() };
         let (bytes, fetched_type) = match fetch_owned_file(&self.running(owner).reach, adapter_type, reading).await {
             Ok(fetched) => fetched,
             Err(module_transport::Failure::OverTheBound { declared }) => {
@@ -1057,10 +1058,27 @@ impl<'s> SegmentAdapters<'s> {
                 return Err(CallFailure::VendorFile(format!("the vendor closed the connection before the whole file \"{name}\" arrived ({arrived}{of} bytes)")));
             }
             Err(module_transport::Failure::Garbled(_)) => return Err(CallFailure::VendorFile(format!("the vendor's answer with the file \"{name}\" was not HTTP"))),
+            Err(module_transport::Failure::NoPlace(why)) => return Err(CallFailure::VendorFile(format!("listen-fire did not read the file \"{name}\": {why}"))),
             Err(module_transport::Failure::Other(message)) => return Err(CallFailure::VendorFile(message)),
         };
         let content_type = resolved.get("contentType").and_then(Js::as_str).map(str::to_string).or(fetched_type);
         Ok(Fetched::Bytes { bytes, content_type })
+    }
+
+    /// How the host's own read of a link `owner` answered is counted: at the module's declared limits, under
+    /// the credential entry the module's own call was made as, when the module counts each request (`hostLimits`).
+    fn counted_read(&self, owner: &Instance) -> Result<Option<CountedRead>, CallFailure> {
+        let running = self.running(owner);
+        if !running.limits.per_request {
+            return Ok(None);
+        }
+        let ext = self.externals;
+        let module = running.external.manifest.name.as_str();
+        let credential = owner.credential.map(|i| ext.credentials[i].name.as_str());
+        let caller = crate::credential_calls::caller_of(crate::credential_calls::CallerOf { module, credentials: ext.credentials, credential, team: ext.tenant });
+        let opening = crate::request_gate::Opening { module, credential: caller.credential.or(caller.install), request: caller.request(&running.limits.declared), limiter: crate::limiter::slot() };
+        let (asking, ticket) = crate::request_gate::Asking::open(opening).map_err(|why| CallFailure::adapter(format!("the limiter refused a read for \"{module}\": {why}")))?;
+        Ok(Some(CountedRead { asking, _ticket: ticket }))
     }
 
     /// A rehearsed instance's write: captured, never made. None for a call
@@ -1296,7 +1314,7 @@ async fn read_stored(documents: &crate::documents::Documents, tenant: &str, obje
 /// fetched it: a URL is no way around the hosts it may reach.
 #[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
 async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_>) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
-    let Reading { url, limits } = reading;
+    let Reading { url, limits, counted } = reading;
     if url.is_empty() {
         return Err(format!("the file module \"{adapter_type}\" answered resolveFileRef with no url").into());
     }
@@ -1304,14 +1322,49 @@ async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_
     if let Reach::Component(module) = reach {
         component_may_fetch(module, adapter_type, url)?;
     }
-    http_get(url, limits).await
+    match counted {
+        Some(counted) => http_get(url, limits, counted).await,
+        None => http_get(url, limits, &module_transport::Unasked).await,
+    }
 }
 
-/// What a file's URL is read for: the whole read ends within `limits.within` and takes at most `limits.bytes` of body.
+/// What a file's URL is read for: the whole read ends within `limits.within` and takes at most `limits.bytes` of
+/// body; each try asks `counted` for a place first, for a module that counts its requests.
 #[derive(Clone, Copy)]
 struct Reading<'a> {
     url: &'a str,
     limits: module_transport::Limits,
+    counted: Option<&'a CountedRead>,
+}
+
+/// A read the host makes for a module that counts each request: every try, the first and each one sent again,
+/// asks the module's limits for a place as the module's own requests do, and a 429 (or a 503 that names a
+/// wait) it is answered holds the module's throttle key.
+struct CountedRead {
+    asking: crate::request_gate::Asking,
+    /// Ends with the read, releasing a place a try still holds.
+    _ticket: crate::request_gate::CallTicket,
+}
+
+impl module_transport::EachTry for CountedRead {
+    type Held = crate::request_gate::Place;
+
+    async fn before(&self, by: std::time::Instant) -> Result<crate::request_gate::Place, module_transport::Failure> {
+        let by = std::time::Instant::now().checked_add(crate::request_gate::request_wait()).map_or(by, |most| most.min(by));
+        // A limiter that never answers is cut at the same time a refusal would come.
+        match tokio::time::timeout_at(by.into(), self.asking.place(by)).await {
+            Ok(Ok(place)) => Ok(place),
+            Ok(Err(refused)) => Err(module_transport::Failure::NoPlace(refused.text().to_owned())),
+            Err(_) => Err(module_transport::Failure::NoPlace(format!("listen-fire stopped waiting for a place for this request: the limits {} gave it no place in time", self.asking.whose()))),
+        }
+    }
+
+    fn after(&self, place: crate::request_gate::Place, result: &Result<module_transport::Answer, module_transport::Failure>) {
+        match result {
+            Ok(answer) => place.answered_with(answer.status, answer.retry_after.as_deref()),
+            Err(_) => drop(place),
+        }
+    }
 }
 
 /// Refused, as `wasi:http` refuses the component itself, unless `url` is an
@@ -1341,10 +1394,11 @@ fn component_may_fetch(module: &module_component::ComponentModule, adapter_type:
 
 /// A plain `GET` (over HTTP, HTTPS, or a module's socket: `http+unix://…`):
 /// the body, read within `limits`, and its content type.
-async fn http_get(url: &str, limits: module_transport::Limits) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
+async fn http_get(url: &str, limits: module_transport::Limits, each: &impl module_transport::EachTry) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
     use module_transport::Failure;
+    let retrying = module_transport::Retrying { url, headers: &[], limits, retries: module_transport::Retries::default() };
     // A link can hold the vendor's signed token: the address parser names the address it refused, so the link is taken out of what is said.
-    let answer = module_transport::get_retrying(url, &[], limits, module_transport::Retries::default()).await.map_err(|failure| match failure {
+    let answer = module_transport::get_retrying_asking(retrying, each).await.map_err(|failure| match failure {
         Failure::Other(message) => Failure::Other(message.replace(url, "the link")),
         Failure::Unreached(message) => Failure::Unreached(message.replace(url, "the link")),
         other => other,
@@ -1497,7 +1551,7 @@ mod tests {
     fn a_link_the_host_cannot_use_is_not_in_what_is_said_of_it() {
         on_one_thread(async {
             let limits = module_transport::Limits { bytes: 10, within: std::time::Duration::from_secs(2) };
-            let refused = http_get("ftp://vendor.example/a?sig=SIGNED-TOKEN", limits).await.unwrap_err();
+            let refused = http_get("ftp://vendor.example/a?sig=SIGNED-TOKEN", limits, &module_transport::Unasked).await.unwrap_err();
             let said = String::from(refused);
             assert!(said.contains("the link") && !said.contains("SIGNED-TOKEN") && !said.contains("vendor.example"), "{said}");
         });
@@ -1581,7 +1635,7 @@ mod tests {
     /// (crates/module-component/tests/fixture/hello, built with module-kit's tools).
     #[cfg(feature = "wasm")]
     fn reading(url: &str) -> Reading<'_> {
-        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) } }
+        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) }, counted: None }
     }
 
     fn hello(user: &[&str]) -> Reach {
@@ -1655,7 +1709,7 @@ mod tests {
                 Box::pin(async move { listener.accept().await.unwrap().0 })
             });
             // The same read an ordinary file read makes: its answer declares 2 bytes, and the bound is 1.
-            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), limits: module_transport::Limits { bytes: 1, within: std::time::Duration::from_secs(30) } }).await;
+            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), limits: module_transport::Limits { bytes: 1, within: std::time::Duration::from_secs(30) }, counted: None }).await;
             assert!(matches!(over, Err(module_transport::Failure::OverTheBound { declared: Some(2) })), "{over:?}");
         });
     }
@@ -1689,6 +1743,114 @@ mod tests {
             assert_eq!(refused, "the file module \"hello\" answered: this module may not reach anything over http+unix: the host refused the request");
             assert_eq!(accepted.get(), 0);
             let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A vendor on 127.0.0.1 answering every request with `answer`; how many requests it took.
+    #[cfg(feature = "wasm")]
+    async fn vendor(answer: &'static str) -> (u16, std::rc::Rc<Cell<usize>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let taken = std::rc::Rc::new(Cell::new(0));
+        let counted = taken.clone();
+        tokio::task::spawn_local(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                counted.set(counted.get() + 1);
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        (port, taken)
+    }
+
+    /// The places of `@acme/crm` under credential `alice_crm` at `limits`: a module's own call's, or the host's read's.
+    #[cfg(feature = "wasm")]
+    fn places(limits: &[crate::limiter::DeclaredLimit], limiter: &std::sync::Arc<dyn crate::limiter::Limiter>) -> (crate::request_gate::Asking, crate::request_gate::CallTicket) {
+        use crate::request_gate::tests::{CREDENTIAL, MODULE, caller};
+        crate::request_gate::Asking::open(crate::request_gate::Opening { module: MODULE, credential: Some(CREDENTIAL), request: caller().request(limits), limiter: limiter.clone() }).unwrap()
+    }
+
+    #[cfg(feature = "wasm")]
+    fn counted_reading<'a>(url: &'a str, within: std::time::Duration, counted: &'a CountedRead) -> Reading<'a> {
+        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within }, counted: Some(counted) }
+    }
+
+    #[cfg(feature = "wasm")]
+    fn concurrent_1() -> [crate::limiter::DeclaredLimit; 1] {
+        [crate::limiter::DeclaredLimit { scope: crate::limiter::Scope::Credential, rate: None, concurrent: Some(1) }]
+    }
+
+    #[cfg(feature = "wasm")]
+    fn memory_limiter() -> std::sync::Arc<dyn crate::limiter::Limiter> {
+        std::sync::Arc::new(crate::limiter::MemoryLimiter::with_random(|| 0.0))
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn the_hosts_read_of_a_link_waits_for_a_place_while_the_modules_own_request_holds_the_one() {
+        on_one_thread(async {
+            let (port, taken) = vendor("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi").await;
+            let limiter = memory_limiter();
+            let (own, _call) = places(&concurrent_1(), &limiter);
+            let in_flight = own.place(std::time::Instant::now() + std::time::Duration::from_secs(60)).await.ok().expect("the module's own request's place");
+            let (asking, ticket) = places(&concurrent_1(), &limiter);
+            let read = CountedRead { asking, _ticket: ticket };
+            let url = format!("http://127.0.0.1:{port}/file");
+            let reach = hello(&["127.0.0.1"]);
+            let reading = fetch_owned_file(&reach, "hello", counted_reading(&url, std::time::Duration::from_secs(30), &read));
+            let answering = async {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                assert_eq!(taken.get(), 0, "the host read the link while the module's own request held the one place");
+                drop(in_flight);
+            };
+            let (read, ()) = tokio::join!(reading, answering);
+            assert_eq!(read.unwrap().0, b"hi");
+            assert_eq!(taken.get(), 1);
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_429_on_the_hosts_read_of_a_link_holds_the_credentials_next_request() {
+        on_one_thread(async {
+            let (port, taken) = vendor("HTTP/1.1 429 Too Many Requests\r\nretry-after: 5\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+            let limiter = memory_limiter();
+            let (asking, ticket) = places(&concurrent_1(), &limiter);
+            let read = CountedRead { asking, _ticket: ticket };
+            let url = format!("http://127.0.0.1:{port}/file");
+            // Shorter than the wait the vendor names, so the read is not sent again.
+            let failed = fetch_owned_file(&hello(&["127.0.0.1"]), "hello", counted_reading(&url, std::time::Duration::from_secs(2), &read)).await;
+            assert!(matches!(failed, Err(module_transport::Failure::Status(429))), "{failed:?}");
+            assert_eq!(taken.get(), 1);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let (own, _call) = places(&concurrent_1(), &limiter);
+            let Err(crate::request_gate::Refused::PastCeiling(held)) = own.place(std::time::Instant::now() + std::time::Duration::from_secs(1)).await else {
+                panic!("the module's next request was given a place inside the vendor's 5 s")
+            };
+            assert!(held.contains("the next place opens in"), "{held}");
+        });
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn the_hosts_read_of_a_link_that_gets_no_place_in_time_fails_by_name_unsent() {
+        on_one_thread(async {
+            let (port, taken) = vendor("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi").await;
+            let limiter = memory_limiter();
+            let (own, _call) = places(&concurrent_1(), &limiter);
+            let _in_flight = own.place(std::time::Instant::now() + std::time::Duration::from_secs(60)).await.ok().expect("the module's own request's place");
+            let (asking, ticket) = places(&concurrent_1(), &limiter);
+            let read = CountedRead { asking, _ticket: ticket };
+            let url = format!("http://127.0.0.1:{port}/file");
+            let reach = hello(&["127.0.0.1"]);
+            let began = std::time::Instant::now();
+            let failed = fetch_owned_file(&reach, "hello", counted_reading(&url, std::time::Duration::from_secs(1), &read)).await;
+            let Err(module_transport::Failure::NoPlace(why)) = failed else { panic!("the read was not refused a place: {failed:?}") };
+            assert!(why.contains("\"@acme/crm\"") && why.contains("\"alice_crm\""), "{why}");
+            assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
+            assert_eq!(taken.get(), 0, "the vendor saw a read that had no place");
         });
     }
 

@@ -63,30 +63,33 @@ fn settings_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Settings, String
     Ok(Settings { request_wait_ms, asking_per_call, most_declared_limits })
 }
 
-#[cfg(feature = "wasm")]
-pub use gate::{CallTicket, HostGate, NoRequests, Opening, request_bounds};
+pub use asking::{Asking, CallTicket, Opening, Place, request_wait};
 
 #[cfg(feature = "wasm")]
-mod gate {
-    use std::pin::Pin;
+pub use asking::Refused;
+#[cfg(feature = "wasm")]
+pub use gate::{HostGate, NoRequests, request_bounds};
+
+/// How long one request waits for a place when the operator set nothing: the component's own default
+/// (`module_component::MOST_REQUEST_WAIT`), which a test holds equal, for a build with no components too.
+const MOST_REQUEST_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// A module's places asked one by one at its declared limits, under a ticket of the limits door's table
+/// (crate::limits_door): the requests listen-fire sends for a WebAssembly module, and the reads it makes
+/// itself of a link a module answered.
+mod asking {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-
-    use module_component::{Admitted, NotAdmitted, RequestBounds, RequestGate};
 
     use crate::limiter::{Acquire, LEAST_WAIT_MS, Limiter, NamedWait, ReadingWait, named_wait_or_least_ms, now_ms};
     use crate::limits_door::{Acquired, Throttling, Ticket, acquire_here, open_here, release_here, throttling_of};
 
-    /// What a component's counted call is held to, the component's defaults where the operator set nothing.
-    pub fn request_bounds() -> RequestBounds {
-        let (settings, default) = (super::settings(), RequestBounds::default());
-        RequestBounds {
-            most_wait: settings.request_wait_ms.map_or(default.most_wait, Duration::from_millis),
-            asking_per_call: settings.asking_per_call.unwrap_or(default.asking_per_call),
-        }
+    /// How long one request may wait for a place, the default where the operator set nothing.
+    pub fn request_wait() -> Duration {
+        super::settings().request_wait_ms.map_or(super::MOST_REQUEST_WAIT, Duration::from_millis)
     }
 
-    /// One call of a module, as its gate is opened for it.
+    /// One call of a module, as its places are opened for it.
     pub struct Opening<'a> {
         /// The external's name: what every key of the module begins with.
         pub module: &'a str,
@@ -96,8 +99,8 @@ mod gate {
         pub limiter: Arc<dyn Limiter>,
     }
 
-    /// The ticket of one call whose requests a gate counts. Ended when the call answers, releasing the
-    /// places the call still holds, though the gate (and a request being cut) may hold the ticket a little longer.
+    /// The ticket of one call whose requests are counted. Ended when the call answers, releasing the
+    /// places the call still holds, though its places (and a request being cut) may hold the ticket a little longer.
     pub struct CallTicket(Arc<Ticket>);
 
     impl Drop for CallTicket {
@@ -106,9 +109,23 @@ mod gate {
         }
     }
 
-    /// The gate a counted call's requests ask: each asks the limiter for a place under the call's ticket,
+    /// Why a request was given no place, in the words the module's log (or the run) is told.
+    pub enum Refused {
+        PastCeiling(String),
+        LimiterFailed(String),
+    }
+
+    impl Refused {
+        pub fn text(&self) -> &str {
+            match self {
+                Refused::PastCeiling(text) | Refused::LimiterFailed(text) => text,
+            }
+        }
+    }
+
+    /// What a counted call's requests ask: each asks the limiter for a place under the call's ticket,
     /// waiting at most until the time it is given.
-    pub struct HostGate {
+    pub struct Asking {
         ticket: Arc<Ticket>,
         /// Asked only whether it tells of a release, so a request waiting for a place asks again then.
         limiter: Arc<dyn Limiter>,
@@ -118,33 +135,32 @@ mod gate {
         key: String,
     }
 
-    impl HostGate {
-        /// The gate of one call, and its ticket for the call to end when it answers.
-        pub fn open(opening: Opening<'_>) -> Result<(HostGate, CallTicket), String> {
+    impl Asking {
+        /// The places of one call, and its ticket for the call to end when it answers.
+        pub fn open(opening: Opening<'_>) -> Result<(Asking, CallTicket), String> {
             let Opening { module, credential, request, limiter } = opening;
             let key = std::iter::once(request.key.as_str()).chain(request.limits.iter().map(|bucket| bucket.key.as_str())).collect::<Vec<_>>().join("\n");
             let ticket = Arc::new(open_here(module, request, limiter.clone())?);
-            let gate = HostGate { ticket: ticket.clone(), limiter, module: module.to_owned(), credential: credential.map(str::to_owned), key };
-            Ok((gate, CallTicket(ticket)))
+            let asking = Asking { ticket: ticket.clone(), limiter, module: module.to_owned(), credential: credential.map(str::to_owned), key };
+            Ok((asking, CallTicket(ticket)))
+        }
+
+        pub fn key(&self) -> &str {
+            &self.key
         }
 
         /// The module and credential entry a refusal names: these and nothing else.
-        fn whose(&self) -> String {
+        pub fn whose(&self) -> String {
             match &self.credential {
                 Some(credential) => format!("\"{}\" declares, for credential \"{credential}\"", self.module),
                 None => format!("\"{}\" declares", self.module),
             }
         }
-    }
 
-    impl RequestGate for HostGate {
-        fn key(&self) -> &str {
-            &self.key
-        }
-
-        fn admit(&self, by: Instant) -> Pin<Box<dyn Future<Output = Result<Box<dyn Admitted>, NotAdmitted>> + Send>> {
+        /// A place for one request, waited for until `by` at most.
+        pub fn place(&self, by: Instant) -> impl Future<Output = Result<Place, Refused>> + Send + 'static {
             let (ticket, limiter, whose) = (self.ticket.clone(), self.limiter.clone(), self.whose());
-            Box::pin(async move {
+            async move {
                 loop {
                     // Listening before asking, so a release between the refusal and the wait still wakes it.
                     let mut released = limiter.released().map(|released| Box::pin(released.notified()));
@@ -155,15 +171,14 @@ mod gate {
                         Acquired::Granted { permit } => {
                             // Taken now: the call may answer, ending its ticket, before the vendor's answer reaches the place.
                             let throttling = throttling_of(&ticket);
-                            let place: Box<dyn Admitted> = Box::new(Place { ticket, permit: Some(permit), throttling });
-                            return Ok(place);
+                            return Ok(Place { ticket, permit: Some(permit), throttling });
                         }
                         Acquired::Wait { retry_at_ms } => {
                             let wait = Duration::from_millis(u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0));
                             // A place that opens after the time this request may wait is refused now, not after waiting for it.
                             let Some(at) = Instant::now().checked_add(wait).filter(|at| *at <= by) else {
                                 let away = wait.as_secs_f64().ceil();
-                                return Err(NotAdmitted::PastCeiling(format!(
+                                return Err(Refused::PastCeiling(format!(
                                     "listen-fire held this request at the limits {whose}, and did not send it: the next place opens in {away} s, later than one request may wait"
                                 )));
                             };
@@ -174,27 +189,29 @@ mod gate {
                                 None => tokio::time::sleep_until(at.into()).await,
                             }
                         }
-                        Acquired::Ended => return Err(NotAdmitted::PastCeiling(format!("listen-fire did not send this request: its call has answered, so the limits {whose} no longer count it"))),
+                        Acquired::Ended => return Err(Refused::PastCeiling(format!("listen-fire did not send this request: its call has answered, so the limits {whose} no longer count it"))),
                         Acquired::Failed(error) => {
                             // The limiter's error can name where the limiter is, which the module's log must not carry.
                             eprintln!("listen-fire: the limiter failed while counting a request of {whose}: {error}");
-                            return Err(NotAdmitted::LimiterFailed(format!("listen-fire could not count this request against the limits {whose}, so it did not send it: the limiter failed")));
+                            return Err(Refused::LimiterFailed(format!("listen-fire could not count this request against the limits {whose}, so it did not send it: the limiter failed")));
                         }
                     }
                 }
-            })
+            }
         }
     }
 
     /// A place one request holds, released when it is dropped.
-    struct Place {
+    pub struct Place {
         ticket: Arc<Ticket>,
         permit: Option<String>,
         throttling: Option<Throttling>,
     }
 
-    impl Admitted for Place {
-        fn answered(mut self: Box<Self>, status: u16, retry_after: Option<&str>) {
+    impl Place {
+        /// The answer's head arrived with `status`: a 429, or a 503 with a `Retry-After`, holds the module's
+        /// throttle key before the place is given back.
+        pub fn answered_with(mut self, status: u16, retry_after: Option<&str>) {
             let Some(until_ms) = throttled_until(status, retry_after) else { return };
             let (Some(permit), Ok(runtime)) = (self.permit.take(), tokio::runtime::Handle::try_current()) else { return };
             let (ticket, throttling) = (self.ticket.clone(), self.throttling.take());
@@ -228,6 +245,64 @@ mod gate {
             _ => return None,
         };
         Some(now.saturating_add(wait))
+    }
+}
+
+#[cfg(feature = "wasm")]
+mod gate {
+    use std::pin::Pin;
+    use std::time::{Duration, Instant};
+
+    use module_component::{Admitted, NotAdmitted, RequestBounds, RequestGate};
+
+    use super::Refused;
+    use super::asking::{Asking, CallTicket, Opening, Place};
+
+    /// What a component's counted call is held to, the component's defaults where the operator set nothing.
+    pub fn request_bounds() -> RequestBounds {
+        let (settings, default) = (super::settings(), RequestBounds::default());
+        RequestBounds {
+            most_wait: settings.request_wait_ms.map_or(default.most_wait, Duration::from_millis),
+            asking_per_call: settings.asking_per_call.unwrap_or(default.asking_per_call),
+        }
+    }
+
+    /// The gate a counted call's requests ask: each asks the limiter for a place under the call's ticket,
+    /// waiting at most until the time it is given.
+    pub struct HostGate(Asking);
+
+    impl HostGate {
+        /// The gate of one call, and its ticket for the call to end when it answers.
+        pub fn open(opening: Opening<'_>) -> Result<(HostGate, CallTicket), String> {
+            let (asking, ticket) = Asking::open(opening)?;
+            Ok((HostGate(asking), ticket))
+        }
+    }
+
+    impl RequestGate for HostGate {
+        fn key(&self) -> &str {
+            self.0.key()
+        }
+
+        fn admit(&self, by: Instant) -> Pin<Box<dyn Future<Output = Result<Box<dyn Admitted>, NotAdmitted>> + Send>> {
+            let placing = self.0.place(by);
+            Box::pin(async move {
+                match placing.await {
+                    Ok(place) => {
+                        let place: Box<dyn Admitted> = Box::new(place);
+                        Ok(place)
+                    }
+                    Err(Refused::PastCeiling(text)) => Err(NotAdmitted::PastCeiling(text)),
+                    Err(Refused::LimiterFailed(text)) => Err(NotAdmitted::LimiterFailed(text)),
+                }
+            })
+        }
+    }
+
+    impl Admitted for Place {
+        fn answered(self: Box<Self>, status: u16, retry_after: Option<&str>) {
+            (*self).answered_with(status, retry_after);
+        }
     }
 
     /// What a component's `manifest` call at start is lent: every request refused. The call is made before
@@ -388,6 +463,11 @@ pub(crate) mod tests {
 
     fn concurrent(most: u64) -> [DeclaredLimit; 1] {
         [DeclaredLimit { scope: Scope::Credential, rate: None, concurrent: Some(most) }]
+    }
+
+    #[test]
+    fn the_hosts_own_reads_wait_as_long_as_a_components_requests_by_default() {
+        assert_eq!(super::MOST_REQUEST_WAIT, module_component::MOST_REQUEST_WAIT);
     }
 
     #[test]

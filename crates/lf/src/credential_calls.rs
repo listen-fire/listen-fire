@@ -419,6 +419,22 @@ async fn counting(counting_for: CountingFor<'_>) -> Result<Counting, String> {
     })
 }
 
+/// A call of a module, as the limiter counts it.
+pub struct CallerOf<'a> {
+    pub module: &'a str,
+    pub credentials: &'a Credentials,
+    /// The credential entry the call is made as.
+    pub credential: Option<&'a str>,
+    pub team: &'a str,
+}
+
+/// What a call of a module is counted as: its install's entry and the credential entry it is made as. The
+/// host's own reads for the module are counted as the same.
+pub fn caller_of(of: CallerOf<'_>) -> Caller<'_> {
+    let CallerOf { module, credentials, credential, team } = of;
+    Caller { module, install: install_of(credentials, module).map(|install| install.name.as_str()), credential, team }
+}
+
 /// One request, once the limiter slot grants it (crate::limiter): the
 /// module's declared limits, and any throttle its provider reported, hold it
 /// until then. A module that asks per provider request (`hostLimits`) is
@@ -428,7 +444,7 @@ async fn counting(counting_for: CountingFor<'_>) -> Result<Counting, String> {
 async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<'_>, bearer: Option<&str>, presented: Presented<'_>) -> Answered {
     let name = &target.external.manifest.name;
     let install = install_of(credentials, name);
-    let caller = Caller { module: name, install: install.map(|i| i.name.as_str()), credential: presented.credential.map(|c| c.name), team: sending.tenant };
+    let caller = caller_of(CallerOf { module: name, credentials, credential: presented.credential.map(|c| c.name), team: sending.tenant });
     let request = caller.request(&target.limits.declared);
     let limiter = crate::limiter::slot();
     let refused = |message: String| Answered { answer: Err(RpcError::Unreachable(format!("the limiter refused a call to \"{name}\": {message}"))), update: None, retry_after_ms: None };

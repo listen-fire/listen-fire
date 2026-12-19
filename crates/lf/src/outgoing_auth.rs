@@ -96,7 +96,7 @@ async fn google_identity_token(audience: &str) -> Result<String, String> {
     let answer = crate::module_transport::get_bounded(&url, &[("metadata-flavor".into(), "Google".into())], limits).await.map_err(|failure| match failure {
         crate::module_transport::Failure::OverTheBound { .. } => format!("no Google identity token for {audience}: the metadata server ({host}) answered more than {MOST_TOKEN_ANSWER_BYTES} bytes, which no token is"),
         crate::module_transport::Failure::TimedOut => format!("no Google identity token for {audience}: the metadata server ({host}) did not finish answering within {}", crate::module_hosts::seconds(limits.within)),
-        failure @ (crate::module_transport::Failure::Unreached(_) | crate::module_transport::Failure::Cut { .. } | crate::module_transport::Failure::Garbled(_) | crate::module_transport::Failure::Status(_) | crate::module_transport::Failure::Other(_)) => {
+        failure @ (crate::module_transport::Failure::Unreached(_) | crate::module_transport::Failure::Cut { .. } | crate::module_transport::Failure::Garbled(_) | crate::module_transport::Failure::Status(_) | crate::module_transport::Failure::NoPlace(_) | crate::module_transport::Failure::Other(_)) => {
             let e = String::from(failure);
             format!("no Google identity token for {audience}: the metadata server ({host}) could not be reached: {e}")
         }

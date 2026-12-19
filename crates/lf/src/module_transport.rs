@@ -121,6 +121,9 @@ pub enum Failure {
     Garbled(String),
     /// The answer's status is not a 2xx (the status it ended with, after any sending again).
     Status(u16),
+    /// The module's declared limits gave a try no place, so it was not sent: the text names the module
+    /// and the credential entry it is counted under.
+    NoPlace(String),
     Other(String),
 }
 
@@ -135,7 +138,7 @@ impl From<Failure> for String {
         match failure {
             Failure::OverTheBound { .. } => "the answer is longer than the read may take".to_string(),
             Failure::TimedOut => "the answer did not end in the time the read may take".to_string(),
-            Failure::Unreached(message) | Failure::Garbled(message) | Failure::Other(message) => message,
+            Failure::Unreached(message) | Failure::Garbled(message) | Failure::NoPlace(message) | Failure::Other(message) => message,
             Failure::Cut { .. } => "the connection ended before the whole answer arrived".to_string(),
             Failure::Status(status) => format!("the answer's status is {status}"),
         }
@@ -216,12 +219,49 @@ fn doubling_wait(retries: &Retries, failed: u32) -> std::time::Duration {
 /// that would reach the end of the time, or the most waiting, ends the retrying: the last answer or failure is
 /// the result.
 pub async fn get_retrying(url: &str, headers: &[(String, String)], limits: Limits, retries: Retries) -> Result<Answer, Failure> {
+    get_retrying_asking(Retrying { url, headers, limits, retries }, &Unasked).await
+}
+
+/// One read `get_retrying` sends, and sends again.
+pub struct Retrying<'a> {
+    pub url: &'a str,
+    pub headers: &'a [(String, String)],
+    pub limits: Limits,
+    pub retries: Retries,
+}
+
+/// What a read asks before each try is sent, and is told of each try's answer: for a read the host makes
+/// for a module that counts its requests, a place at the module's limits.
+pub trait EachTry {
+    type Held;
+    /// What the next try is sent under, waited for until `by` at most; a refusal ends the read unsent.
+    fn before(&self, by: std::time::Instant) -> impl Future<Output = Result<Self::Held, Failure>>;
+    /// The try's answer or failure, with what it was sent under.
+    fn after(&self, held: Self::Held, result: &Result<Answer, Failure>);
+}
+
+/// A read that asks nothing before its tries.
+pub struct Unasked;
+
+impl EachTry for Unasked {
+    type Held = ();
+    async fn before(&self, _: std::time::Instant) -> Result<(), Failure> {
+        Ok(())
+    }
+    fn after(&self, _: (), _: &Result<Answer, Failure>) {}
+}
+
+/// `get_retrying`, each try sent only once `each` lets it, the time it waits for that inside the one `limits.within`.
+pub async fn get_retrying_asking(retrying: Retrying<'_>, each: &impl EachTry) -> Result<Answer, Failure> {
+    let Retrying { url, headers, limits, retries } = retrying;
     let started = tokio::time::Instant::now();
     let mut waited = std::time::Duration::ZERO;
     let mut attempt = 1;
     loop {
+        let held = each.before((started + limits.within).into_std()).await?;
         let remaining = limits.within.saturating_sub(started.elapsed());
         let result = get_bounded(url, headers, Limits { within: remaining, ..limits }).await;
+        each.after(held, &result);
         let (wait, last) = match &result {
             Ok(answer) if passes(answer.status) => (asked_wait(answer).unwrap_or_else(|| doubling_wait(&retries, attempt)), result),
             Err(Failure::Unreached(_) | Failure::Cut { .. }) => (doubling_wait(&retries, attempt), result),
