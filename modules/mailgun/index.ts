@@ -15,8 +15,8 @@ import type { InboundCheck, InboundCheckInput } from 'movement-engine/public/ada
 import { EmailAdapter, type EmailSources } from './adapter';
 import { fetchMailgunAttachment } from './attachments';
 import { MAILGUN_CREDENTIAL, mailgunAccessFrom } from './credential';
-import { MAILGUN_SIGNING_FIELDS } from './form';
-import { checkMailgunInbound } from './inbound';
+import { MAILGUN_SETTING_DECLARATIONS, MAILGUN_SIGNING_FIELDS, signatureMaxAgeFrom } from './form';
+import { checkMailgunInbound, type MailgunInboundSources } from './inbound';
 import { EMAIL_MANIFEST } from './manifest';
 
 /** The adapter's sources over a module context. */
@@ -29,8 +29,15 @@ export function mailgunSourcesFrom(ctx: ModuleContext): EmailSources {
 /** The email adapter with Mailgun's door: each message Mailgun posts is an
  *  arrival on `Emails`. */
 export class MailgunAdapter extends EmailAdapter {
+  constructor(
+    sources: EmailSources,
+    private readonly inbound: MailgunInboundSources,
+  ) {
+    super(sources);
+  }
+
   async checkInbound(input: InboundCheckInput): Promise<InboundCheck> {
-    return checkMailgunInbound(input);
+    return checkMailgunInbound(input, this.inbound);
   }
 }
 
@@ -38,13 +45,19 @@ export const mailgunModule = defineModule({
   kind: 'adapter',
   name: '@lf/mailgun',
   manifest: EMAIL_MANIFEST,
+  // How old a post's signature may be: an operator sets it at connect (`--setting`).
+  settings: MAILGUN_SETTING_DECLARATIONS,
   credentials: [MAILGUN_CREDENTIAL],
   // An arrival on a root edge names no key (adapter protocol 2.6).
   protocolMinor: 6,
   // Mailgun signs by form fields, not a scheme the host knows: the module
   // checks it. A kept request holds none of the signing fields.
   inbound: { providerKey: 'mailgun', scheme: 'module', redactFields: [...MAILGUN_SIGNING_FIELDS] },
-  create: (ctx) => new MailgunAdapter(mailgunSourcesFrom(ctx)),
+  create: (ctx) =>
+    new MailgunAdapter(mailgunSourcesFrom(ctx), {
+      nowSeconds: () => Math.floor(Date.now() / 1000),
+      maxAgeSeconds: () => signatureMaxAgeFrom(ctx.config.constructionArgs),
+    }),
 });
 
 export default mailgunModule;

@@ -2,6 +2,7 @@
 // Mailgun sent it. Every refusal is final — a bad signature never becomes good
 // — so none of them answers with a code Mailgun would retry.
 
+import type { AdapterModuleDefinition } from 'module-kit/define';
 import { hmacSha256Hex, sameText } from 'module-kit/inbound';
 
 import type { EmailAttachment, EmailPayload } from './types';
@@ -44,6 +45,36 @@ export function readMailgunSignature(form: Record<string, unknown>): MailgunSign
  *  never verify. */
 export function mailgunSignatureVerifies(message: MailgunSignature, signingKey: string): boolean {
   return sameText(hmacSha256Hex(signingKey, message.timestamp + message.token), message.signature);
+}
+
+/** `signature_max_age_seconds`: how far a post's signed time may be from the module's clock, in either direction (300). */
+export const DEFAULT_SIGNATURE_MAX_AGE_SECONDS = 300;
+
+/** The settings an install may give, all optional. */
+export const MAILGUN_SETTING_DECLARATIONS: NonNullable<AdapterModuleDefinition['settings']> = [
+  { name: 'signature_max_age_seconds', label: 'Seconds a post\'s signed time may differ from this clock (300)', optional: true },
+];
+
+/** The limit from an install's settings. A value that is not a whole number of at least 1 throws, naming the setting: it is never replaced by the default. */
+export function signatureMaxAgeFrom(settings: Readonly<Record<string, string | undefined>>): number {
+  const raw = settings['signature_max_age_seconds'];
+  if (raw === undefined) return DEFAULT_SIGNATURE_MAX_AGE_SECONDS;
+  const seconds = /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(seconds) || seconds < 1) {
+    throw new Error(`@lf/mailgun: the setting signature_max_age_seconds must be a whole number of seconds, at least 1; it is ${JSON.stringify(raw)}.`);
+  }
+  return seconds;
+}
+
+/** Why a post's signed time is too far from the clock, or undefined when it is within `maxAgeSeconds`. Strict: only digits are a time. */
+export function signatureAgeRefusal(timestamp: string, options: { nowSeconds: number; maxAgeSeconds: number }): string | undefined {
+  const raise = `If this machine's clock is wrong, raise the connection's setting signature_max_age_seconds.`;
+  const signedAt = /^[0-9]+$/.test(timestamp) ? Number(timestamp) : NaN;
+  if (!Number.isSafeInteger(signedAt)) return `The signed time on this post is not a whole number of seconds since 1970. ${raise}`;
+  const age = options.nowSeconds - signedAt;
+  if (Math.abs(age) <= options.maxAgeSeconds) return undefined;
+  const when = age > 0 ? `${age} seconds ago` : `${-age} seconds in the future`;
+  return `The signature on this post was made ${when}, and the limit is ${options.maxAgeSeconds} seconds. ${raise}`;
 }
 
 /**

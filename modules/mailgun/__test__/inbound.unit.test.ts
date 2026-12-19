@@ -13,7 +13,9 @@ import { mailgunModule } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
-function load() {
+const NOW_SECONDS = 1760000000;
+
+function load(settings: Record<string, string> = {}) {
   const calls: string[] = [];
   const fetch: typeof globalThis.fetch = async (url) => {
     calls.push(String(url));
@@ -28,6 +30,7 @@ function load() {
     files: refusingFiles('no files'),
     kv: refusingKv('no kv'),
     validateResults: true,
+    constructionArgs: settings,
   });
   return { adapter: loaded.adapter, calls };
 }
@@ -47,8 +50,7 @@ function request(input: { body: string; headers?: Record<string, string>; secret
 
 const KEY = 'mailgun-signing-key';
 
-function form(key = KEY, headers: Record<string, string> = {}): string {
-  const timestamp = '1760000000';
+function form(key = KEY, headers: Record<string, string> = {}, timestamp = String(NOW_SECONDS)): string {
   const token = 'tok-1';
   const signature = createHmac('sha256', key).update(timestamp + token).digest('hex');
   return new URLSearchParams({
@@ -73,6 +75,13 @@ async function landed(input: InboundCheckInput): Promise<Record<string, unknown>
   if (arrival === undefined || 'gone' in arrival) throw new Error('no email arrived');
   return arrival.landing.fields;
 }
+
+beforeEach(() => {
+  jest.useFakeTimers({ now: NOW_SECONDS * 1000 });
+});
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 describe('@lf/mailgun checks its own inbound', () => {
   it('accepts a post signed with the key, as one email arriving on Emails under its plus-suffix', async () => {
@@ -172,5 +181,75 @@ describe('@lf/mailgun checks its own inbound', () => {
   it('takes no GET', async () => {
     const { adapter } = load();
     expect(await adapter.checkInbound!(request({ body: '', method: 'GET', secret: KEY }))).toEqual({ outcome: 'refused', status: 405 });
+  });
+});
+
+describe('@lf/mailgun refuses a post whose signed timestamp is far from its clock', () => {
+  const at = (secondsAgo: number) => String(NOW_SECONDS - secondsAgo);
+
+  it('refuses a post signed 301 seconds ago, saying the age, the limit and the setting to raise', async () => {
+    const { adapter } = load();
+    const answer = await adapter.checkInbound!(request({ body: form(KEY, {}, at(301)), secret: KEY }));
+    expect(answer).toMatchObject({ outcome: 'reply', status: 406 });
+    const text = answer.outcome === 'reply' && 'text' in answer ? answer.text : '';
+    expect(text).toBe(
+      'The signature on this post was made 301 seconds ago, and the limit is 300 seconds. If this machine\'s clock is wrong, raise the connection\'s setting signature_max_age_seconds.',
+    );
+  });
+
+  it('accepts a post signed 299 seconds ago', async () => {
+    const { adapter } = load();
+    expect((await adapter.checkInbound!(request({ body: form(KEY, {}, at(299)), secret: KEY }))).outcome).toBe('accepted');
+  });
+
+  it('refuses a post signed 301 seconds in the future, and accepts one 299 seconds ahead', async () => {
+    const { adapter } = load();
+    const refused = await adapter.checkInbound!(request({ body: form(KEY, {}, at(-301)), secret: KEY }));
+    expect(refused).toMatchObject({ outcome: 'reply', status: 406 });
+    const text = refused.outcome === 'reply' && 'text' in refused ? refused.text : '';
+    expect(text).toContain('301 seconds in the future');
+    expect((await adapter.checkInbound!(request({ body: form(KEY, {}, at(-299)), secret: KEY }))).outcome).toBe('accepted');
+  });
+
+  it.each([['12abc'], [''], ['-5'], ['1.5e9'], [' 1760000000'], ['99999999999999999999']])('refuses the timestamp %j, which is not a whole number of seconds', async (timestamp) => {
+    const { adapter } = load();
+    const answer = await adapter.checkInbound!(request({ body: form(KEY, {}, timestamp), secret: KEY }));
+    expect(answer.outcome).not.toBe('accepted');
+    expect(answer).toMatchObject({ status: 406 });
+  });
+
+  it('takes the limit from the setting: 3600 accepts a post 301 seconds old, and 60 refuses one 61 seconds old', async () => {
+    expect((await load({ signature_max_age_seconds: '3600' }).adapter.checkInbound!(request({ body: form(KEY, {}, at(301)), secret: KEY }))).outcome).toBe('accepted');
+    const refused = await load({ signature_max_age_seconds: '60' }).adapter.checkInbound!(request({ body: form(KEY, {}, at(61)), secret: KEY }));
+    expect(refused).toMatchObject({ outcome: 'reply', status: 406 });
+    expect(refused.outcome === 'reply' && 'text' in refused ? refused.text : '').toContain('the limit is 60 seconds');
+  });
+
+  it.each([['0'], ['-5'], ['ten'], ['1.5'], ['']])('fails by name on the setting %j, and does not use the default', async (value) => {
+    const { adapter } = load({ signature_max_age_seconds: value });
+    await expect(adapter.checkInbound!(request({ body: form(), secret: KEY }))).rejects.toThrow(/signature_max_age_seconds/);
+  });
+
+  it('keeps the host\'s own replayed request of any age', async () => {
+    const { adapter } = load();
+    const old = await adapter.checkInbound!({ ...request({ body: form(KEY, {}, at(86400 * 7)) }), replayed: true });
+    expect(old.outcome).toBe('accepted');
+    const future = await adapter.checkInbound!({ ...request({ body: form(KEY, {}, at(-86400)) }), replayed: true });
+    expect(future.outcome).toBe('accepted');
+  });
+
+  it('answers an unsigned old post as a bad signature, saying nothing of the clock', async () => {
+    const { adapter } = load();
+    expect(await adapter.checkInbound!(request({ body: form('wrong', {}, at(9999)), secret: KEY }))).toEqual({ outcome: 'refused', status: 406 });
+  });
+
+  it('prints no token, signature or key in a refusal', async () => {
+    const { adapter } = load();
+    const body = form(KEY, {}, at(500));
+    const answer = await adapter.checkInbound!(request({ body, secret: KEY }));
+    const shown = JSON.stringify(answer);
+    const signature = new URLSearchParams(body).get('signature') ?? '';
+    expect(signature).not.toBe('');
+    for (const secret of ['tok-1', signature, KEY]) expect(shown).not.toContain(secret);
   });
 });
