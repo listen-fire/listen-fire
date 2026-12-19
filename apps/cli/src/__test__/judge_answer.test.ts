@@ -152,7 +152,7 @@ test('an exact that is no boolean fails the run by name', () => {
   assert.equal(checked.code, 0, checked.out);
   const run = lf(dir, 'run', 'add', '--json');
   assert.notEqual(run.code, 0, run.out);
-  assert.match(run.out, /"exact" is "yes", not true or false/);
+  assert.match(run.out, /Remote adapter \\"companies\\" returned an unexpected shape from \\"resolveEntity\\"[^"]*expected boolean, received string at candidates\.1\.exact/);
   assert.deepEqual(asked(), []);
   assert.deepEqual(calls(dir), []);
 });
