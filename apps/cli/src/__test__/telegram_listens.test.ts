@@ -231,5 +231,5 @@ listen to bot-[m:Messages]-> fire send
   writeFileSync(join(dir, 'movements/heard.mvt'), program('write m-[:Replies]-> { `Chat Id`: "42", Text: "hello" }'));
   const named = lf(dir, 'check');
   assert.notEqual(named.code, 0, named.out);
-  assert.match(named.out, /error MOV_\w+ .*Chat Id/);
+  assert.match(named.out, /error MOV_WRITE_UNKNOWN_FIELD Reply has no field 'Chat Id'/);
 });
