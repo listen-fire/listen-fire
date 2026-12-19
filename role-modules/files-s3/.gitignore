@@ -1,0 +1,3 @@
+# Built by build.mjs.
+files-s3.wasm
+files-s3.wasm.*
