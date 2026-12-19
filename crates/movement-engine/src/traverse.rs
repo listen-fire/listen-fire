@@ -1376,6 +1376,10 @@ impl Run<'_> {
             return Ok(());
         }
         kept.push(landed);
+        let limit = self.input.limits.max_collection_items;
+        if kept.len() > limit {
+            return Err(Failure::Limit(crate::limits::LimitExceeded::kept_records(&step.edge_type_id, limit)));
+        }
         Ok(())
     }
 
@@ -2086,13 +2090,21 @@ mod paging_parity {
         env::object_of(vec![("position", position), ("fields", Js::object(fields))])
     }
 
-    fn drive_module(source: &str, Module { paged, honours, carries }: Module) -> Driven {
+    fn drive_module(source: &str, module: Module) -> Driven {
+        drive_limited(source, module, json!({}))
+    }
+
+    fn drive_with_limits(walk: &str, paged: bool, limits: Json) -> Driven {
+        drive_limited(&go(walk), Module { paged, honours: false, carries: Carries::Nothing }, limits)
+    }
+
+    fn drive_limited(source: &str, Module { paged, honours, carries }: Module, limits: Json) -> Driven {
         let fetches: RefCell<Vec<Js>> = RefCell::default();
         let field_reads: RefCell<Vec<String>> = RefCell::default();
         let input = json!({
             "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
             "now": "2026-12-11T12:00:00.000Z", "event": null, "movementName": "Go", "recordsReturned": true, "args": [],
-            "recording": { "level": "none" },
+            "recording": { "level": "none" }, "limits": limits,
             "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(),
         });
         let methods = if paged { json!(["getRelated", "getFieldValue", "iterateRelated", "iterateRelatedPage"]) } else { json!(["getRelated", "getFieldValue"]) };
@@ -2219,6 +2231,24 @@ mod paging_parity {
 
     fn ids(of: &[usize]) -> Vec<String> {
         of.iter().map(|i| format!("i{i}")).collect()
+    }
+
+    /// The walk fails at the first record kept past the list limit, while it
+    /// fetches: no later page is asked for.
+    #[test]
+    fn a_walk_fails_at_the_first_record_past_the_list_limit() {
+        for paged in [true, false] {
+            let mut input = json!({});
+            input["maxCollectionItems"] = json!(3);
+            let driven = drive_with_limits("src-[c:Items]->", paged, input);
+            let error = &driven.done["failed"]["error"];
+            assert_eq!(error["code"], json!("MOVENG_LIMIT_COLLECTION_SIZE"), "paged {paged}: {}", driven.done);
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with("the walk over 'Items' kept more than 3 records, the most one list may hold (MOVEMENT_MAX_COLLECTION_ITEMS). Add a LIMIT or a narrower WHERE."), "{message}");
+            if paged {
+                assert_eq!(driven.pages.get("Items"), Some(&1), "the first page held the fourth record");
+            }
+        }
     }
 
     #[test]

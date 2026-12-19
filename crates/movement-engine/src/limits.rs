@@ -68,6 +68,15 @@ impl LimitExceeded {
         LimitExceeded::new("MOVENG_LIMIT_STEPS", format!("this segment ran more than {limit} statements and expressions"))
     }
 
+    /// A walk's fetch kept one record past the limit on a list, before the
+    /// records became a list.
+    pub fn kept_records(walk: &str, limit: usize) -> LimitExceeded {
+        LimitExceeded::new(
+            "MOVENG_LIMIT_COLLECTION_SIZE",
+            format!("the walk over '{walk}' kept more than {limit} records, the most one list may hold (MOVEMENT_MAX_COLLECTION_ITEMS). Add a LIMIT or a narrower WHERE"),
+        )
+    }
+
     pub fn result(bytes: usize, limit: usize) -> LimitExceeded {
         LimitExceeded::new("MOVENG_LIMIT_RESULT_SIZE", format!("this segment's result is {bytes} bytes, over the limit of {limit}"))
     }
