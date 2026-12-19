@@ -30,6 +30,8 @@ pub struct ModuleFolder {
     pub version: semver::Version,
     pub wasm: PathBuf,
     pub reaches: Vec<String>,
+    /// Why the module cannot name its hosts (`lf.reachesAnyHost`), copied into the manifest unchanged.
+    pub reaches_any_host: Option<String>,
     pub capabilities: Vec<Capability>,
     pub source_url: Option<String>,
 }
@@ -432,8 +434,13 @@ pub fn read_module_folder(folder: &Path) -> Result<ModuleFolder, Refusal> {
             .ok_or_else(|| not_valid(name, "lf.reaches must list host names"))?,
         Some(_) => return Err(not_valid(name, "lf.reaches must be a list of host names")),
     };
+    let reaches_any_host = lf
+        .and_then(|lf| lf.get("reachesAnyHost"))
+        .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
+        .transpose()
+        .map_err(|why| not_valid(name, &why))?;
     let capabilities = declared_capabilities(name, lf)?;
-    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), role, version, wasm, reaches, capabilities, source_url: source_url_of(folder, &package)? })
+    Ok(ModuleFolder { folder: folder.to_path_buf(), name: name.to_string(), role, version, wasm, reaches, reaches_any_host, capabilities, source_url: source_url_of(folder, &package)? })
 }
 
 /// The capabilities a package's `lf` object declares.
@@ -537,6 +544,9 @@ pub fn manifest_text(parts: ManifestParts<'_>) -> Result<String, Refusal> {
     }
     if let Some(role) = module.role {
         manifest["role"] = json!(role.name());
+    }
+    if let Some(why) = &module.reaches_any_host {
+        manifest["reachesAnyHost"] = json!(why);
     }
     ModuleManifest::parse(&manifest).map_err(|why| not_valid(&module.name, &why))?;
     Ok(manifest.to_string())
@@ -664,16 +674,15 @@ impl Ready {
 
     /// What will be sent, before anything is.
     fn preview(&self, out: &mut dyn Write) -> Result<(), String> {
-        let reaches = match self.module.reaches.as_slice() {
-            [] => "It may send requests to no host of its own.".to_string(),
-            hosts => format!("It may send requests to: {}", hosts.join(", ")),
-        };
+        let reaches = crate::installed::request_lines(crate::installed::Reaching { hosts: &self.module.reaches, any_host: self.module.reaches_any_host.as_deref() });
         line(out, &format!("{} {}, to {}", self.module.name, self.module.version, self.at))?;
         if let Some(role) = self.module.role {
             line(out, &format!("It fills the {} role.", role.name()))?;
         }
         line(out, &format!("It runs inside listen-fire as a WebAssembly module. It needs adapter protocol {}.{}.", self.stated.protocol, self.stated.protocol_minor))?;
-        line(out, &reaches)?;
+        for reach in &reaches {
+            line(out, reach)?;
+        }
         if self.module.capabilities.contains(&Capability::Connect) {
             line(out, "It may open connections, only to addresses its operator gives in its settings.")?;
         }
@@ -725,6 +734,7 @@ impl Ready {
             "digest" => Js::str(&self.built.digest),
             "size" => Js::Num(self.size().into()),
             "reaches" => Js::strings(&self.module.reaches),
+            "reachesAnyHost" => self.module.reaches_any_host.as_deref().map_or(Js::Null, Js::str),
             "protocol" => Js::Num(self.stated.protocol.into()),
             "protocolMinor" => Js::Num(self.stated.protocol_minor.into()),
             "published" => Js::Bool(published),
@@ -770,7 +780,7 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     fn airtable() -> ModuleFolder {
-        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), role: None, version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], capabilities: vec![], source_url: None }
+        ModuleFolder { folder: "m".into(), name: "@lf/airtable".into(), role: None, version: semver::Version::parse("0.14.0").unwrap(), wasm: "m/dist/airtable.wasm".into(), reaches: vec!["api.airtable.com".into()], reaches_any_host: None, capabilities: vec![], source_url: None }
     }
     fn stated() -> Stated { Stated { protocol: 2, protocol_minor: 6, named: Named::AdapterType("airtable".into()) } }
 
@@ -923,7 +933,7 @@ mod tests {
         let bytes = std::fs::read(&wasm).unwrap_or_else(|e| {
             panic!("{} is not built ({e}). Build it: cd test-modules/pipedrive && corepack pnpm build:component", wasm.display())
         });
-        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), role: None, version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], capabilities: vec![], source_url: None };
+        let module = ModuleFolder { folder, name: "@lf/pipedrive".into(), role: None, version: semver::Version::new(0, 14, 0), wasm, reaches: vec!["api.pipedrive.com".into()], reaches_any_host: None, capabilities: vec![], source_url: None };
         (module, bytes)
     }
 
@@ -949,6 +959,7 @@ mod tests {
             version: semver::Version::new(1, 0, 0),
             wasm,
             reaches: vec![],
+            reaches_any_host: None,
             capabilities: vec![Capability::Connect],
             source_url: None,
         };
@@ -1079,6 +1090,33 @@ mod tests {
         assert_eq!(built.config_digest, format!("sha256:{}", hex(&Sha256::digest(&built.config))));
         let raw: serde_json::Value = serde_json::from_slice(&built.image_manifest).unwrap();
         assert_eq!(raw["annotations"]["org.opencontainers.image.source"], "https://github.com/listen-fire/modules");
+    }
+
+    #[test]
+    fn publish_copies_reaches_any_host_into_the_entry() {
+        let why = "Attio answers a file download with a signed link on a host its documentation does not name.";
+        let package = |value: &str| format!(r#"{{"version":"0.14.0","lf":{{"name":"@lf/attio","component":"dist/m.wasm","reaches":["api.attio.com"],"reachesAnyHost":{value}}}}}"#);
+        let module = read_module_folder(&made(Made { package: Some(&package(&serde_json::to_string(why).unwrap())), file: Some(8) })).unwrap();
+        assert_eq!(module.reaches_any_host.as_deref(), Some(why));
+        let text = manifest_text(ManifestParts { module: &module, stated: &stated() }).unwrap();
+        assert_eq!(
+            text,
+            format!(r#"{{"name":"@lf/attio","protocol":2,"protocolMinor":6,"reaches":["api.attio.com"],"reachesAnyHost":"{why}","runs":"component","version":"0.14.0"}}"#)
+        );
+        let built = build_entry(EntryParts { manifest_text: &text, wasm: b"x", source_url: None });
+        let entry = Entry::of_image_manifest(&built.image_manifest).unwrap();
+        let read = crate::installed::ModuleManifest::parse(&serde_json::from_str(&entry.manifest_text).unwrap()).unwrap();
+        assert!(matches!(read.runs, crate::installed::Runs::Component { reaches_any_host: Some(ref held), .. } if held == why), "{:?}", read.runs);
+        for value in ["true", r#""""#, &serde_json::to_string(&"a".repeat(301)).unwrap()] {
+            let refused = read_module_folder(&made(Made { package: Some(&package(value)), file: Some(8) })).unwrap_err();
+            assert_eq!((refused.code, refused.message.as_str()), ("PUBLISH_MANIFEST_INVALID", "the manifest for @lf/attio would not be valid: lf.reachesAnyHost must be a sentence that says why this module cannot name its hosts."), "{value}");
+        }
+        let mut preview = Vec::new();
+        let ready = Ready { module, at: Address::parse("ghcr.io/acme/attio").unwrap(), wasm: b"x".to_vec(), stated: stated(), built };
+        ready.preview(&mut preview).unwrap();
+        let preview = String::from_utf8(preview).unwrap();
+        assert!(preview.contains(&format!("It may send requests to any host. The module says why: {why}\nIt names: api.attio.com\n")), "{preview}");
+        assert_eq!(ready.to_json(false).get("reachesAnyHost").and_then(Js::as_str), Some(why));
     }
 
     #[test]
@@ -1367,6 +1405,7 @@ mod tests {
             "digest" => Js::str(digest),
             "size" => Js::Num(bytes.len().into()),
             "reaches" => Js::strings(["api.pipedrive.com"]),
+            "reachesAnyHost" => Js::Null,
             "protocol" => Js::Num(2.into()),
             "protocolMinor" => Js::Num(minor.into()),
             "published" => Js::Bool(false),

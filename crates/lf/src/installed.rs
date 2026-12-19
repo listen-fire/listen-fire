@@ -87,7 +87,9 @@ pub struct ModuleManifest {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Runs {
-    Component { reaches: Vec<String>, capabilities: Vec<Capability> },
+    /// `reaches_any_host`: the module's sentence of why it cannot name the hosts it reaches; when
+    /// present, its requests may go to any host over HTTPS on the default port.
+    Component { reaches: Vec<String>, reaches_any_host: Option<String>, capabilities: Vec<Capability> },
     Remote { url: String, reaches: Vec<String> },
     Mcp { url: String },
 }
@@ -124,6 +126,61 @@ fn reaches_field(raw: &Map<String, Value>) -> Result<Vec<String>, String> {
             .collect(),
         Some(_) => Err("the manifest's \"reaches\" must be a list of host names".to_string()),
     }
+}
+
+/// The most characters (Unicode scalar values, as Rust's `chars` and JavaScript's `[...text]` count
+/// them) of `reachesAnyHost`: one sentence, which `add` prints whole before its question. Not an
+/// operator's number: it is the package format's, the same in every reader and in the modules list.
+pub(crate) const REACHES_ANY_HOST_MOST_CHARACTERS: usize = 300;
+
+/// Why a package's or a manifest's `reachesAnyHost` is refused: anything but text of 1 to
+/// `REACHES_ANY_HOST_MOST_CHARACTERS` characters, `true` and `false` included.
+pub(crate) const REACHES_ANY_HOST_NOT_A_SENTENCE: &str = "lf.reachesAnyHost must be a sentence that says why this module cannot name its hosts";
+
+/// The one rule for `reachesAnyHost`, in every reader: `text` is the field's value when it is text,
+/// None when it is any other value. Its absence is the caller's: absent means the module names every
+/// host it reaches.
+pub(crate) fn reaches_any_host_sentence(text: Option<&str>) -> Result<String, String> {
+    match text {
+        Some(text) if (1..=REACHES_ANY_HOST_MOST_CHARACTERS).contains(&text.chars().count()) => Ok(text.to_owned()),
+        _ => Err(REACHES_ANY_HOST_NOT_A_SENTENCE.to_owned()),
+    }
+}
+
+/// What a module's package says it reaches: the hosts it names, and its sentence of why it cannot
+/// name them all, when it says so.
+pub(crate) struct Reaching<'a> {
+    pub hosts: &'a [String],
+    pub any_host: Option<&'a str>,
+}
+
+/// What a person reads of the hosts a module may reach before it is added or published. The
+/// module's sentence is escaped, not cut: the readers hold it to `REACHES_ANY_HOST_MOST_CHARACTERS`.
+pub(crate) fn request_lines(reaching: Reaching<'_>) -> Vec<String> {
+    let Reaching { hosts, any_host } = reaching;
+    match (any_host, hosts) {
+        (None, []) => vec!["It may send requests to no host of its own.".to_string()],
+        (None, hosts) => vec![format!("It may send requests to: {}", hosts.join(", "))],
+        (Some(why), []) => vec![format!("It may send requests to any host. The module says why: {}", escaped(why))],
+        (Some(why), hosts) => vec![format!("It may send requests to any host. The module says why: {}", escaped(why)), format!("It names: {}", hosts.join(", "))],
+    }
+}
+
+/// What `listen-fire modules` says a module reaches, after "reaches: ".
+pub(crate) fn reaches_text(reaching: Reaching<'_>) -> String {
+    let Reaching { hosts, any_host } = reaching;
+    match (any_host, hosts) {
+        (None, []) => "nothing".to_string(),
+        (None, hosts) => hosts.join(", "),
+        (Some(why), []) => format!("any host ({})", escaped(why)),
+        (Some(why), hosts) => format!("any host ({}); names {}", escaped(why), hosts.join(", ")),
+    }
+}
+
+fn reaches_any_host_field(raw: &Map<String, Value>) -> Result<Option<String>, String> {
+    raw.get("reachesAnyHost")
+        .map(|value| reaches_any_host_sentence(value.as_str()).map_err(|why| format!("the manifest's {}", why.strip_prefix("lf.").unwrap_or(&why))))
+        .transpose()
 }
 
 fn capabilities_field(raw: &Map<String, Value>) -> Result<Vec<Capability>, String> {
@@ -193,7 +250,7 @@ impl ModuleManifest {
                 .ok_or("the manifest's \"protocolMinor\" must be a whole number")?,
         };
         let runs = match string_field(raw, "runs")?.as_str() {
-            "component" => Runs::Component { reaches: reaches_field(raw)?, capabilities: capabilities_field(raw)? },
+            "component" => Runs::Component { reaches: reaches_field(raw)?, reaches_any_host: reaches_any_host_field(raw)?, capabilities: capabilities_field(raw)? },
             "remote" => Runs::Remote {
                 url: string_field(raw, "url")?,
                 reaches: reaches_field(raw)?,
@@ -521,6 +578,8 @@ pub struct Ready {
     /// Where the file was read from. Loading it again from here would run bytes nobody checked.
     pub wasm: PathBuf,
     pub reaches: Vec<String>,
+    /// Why the module cannot name its hosts, when its manifest says so (`reachesAnyHost`).
+    pub reaches_any_host: Option<String>,
     pub capabilities: Vec<Capability>,
     pub checked: Checked,
 }
@@ -541,7 +600,7 @@ impl fmt::Debug for Checked {
 
 impl fmt::Debug for Ready {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Ready").field("wasm", &self.wasm).field("reaches", &self.reaches).field("capabilities", &self.capabilities).field("checked", &self.checked).finish()
+        f.debug_struct("Ready").field("wasm", &self.wasm).field("reaches", &self.reaches).field("reaches_any_host", &self.reaches_any_host).field("capabilities", &self.capabilities).field("checked", &self.checked).finish()
     }
 }
 
@@ -705,8 +764,8 @@ impl Installed {
             code: "MODULE_KIND_NOT_INSTALLABLE",
             message: format!("{} {} {kind}. This release of listen-fire cannot install that kind of module yet.", self.name, self.locked.version),
         };
-        let (reaches, capabilities) = match manifest.runs {
-            Runs::Component { reaches, capabilities } => (reaches, capabilities),
+        let (reaches, reaches_any_host, capabilities) = match manifest.runs {
+            Runs::Component { reaches, reaches_any_host, capabilities } => (reaches, reaches_any_host, capabilities),
             Runs::Remote { .. } => return Err(not_installable("runs on a remote server (runs: remote)")),
             Runs::Mcp { .. } => return Err(not_installable("is settings for an MCP server (runs: mcp)")),
         };
@@ -731,7 +790,7 @@ impl Installed {
                 ),
             });
         }
-        Ok(Ready { wasm, reaches, capabilities, checked: Checked { bytes, checksum: found } })
+        Ok(Ready { wasm, reaches, reaches_any_host, capabilities, checked: Checked { bytes, checksum: found } })
     }
 }
 
@@ -1640,12 +1699,42 @@ mod tests {
     #[test]
     fn a_component_manifest_lists_the_capabilities_it_declares() {
         let manifest = |capabilities: serde_json::Value| ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": capabilities})).unwrap().runs;
-        assert_eq!(manifest(json!(["state"])), Runs::Component { reaches: vec![], capabilities: vec![Capability::State] });
-        assert_eq!(manifest(json!([])), Runs::Component { reaches: vec![], capabilities: vec![] });
+        assert_eq!(manifest(json!(["state"])), Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![Capability::State] });
+        assert_eq!(manifest(json!([])), Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![] });
         let without = ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component"})).unwrap();
-        assert_eq!(without.runs, Runs::Component { reaches: vec![], capabilities: vec![] });
+        assert_eq!(without.runs, Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![] });
         assert!(ModuleManifest::parse(&json!({"name": "@acme/keeper", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["tools"]})).is_err());
-        assert_eq!(manifest(json!(["files"])), Runs::Component { reaches: vec![], capabilities: vec![Capability::Files] });
+        assert_eq!(manifest(json!(["files"])), Runs::Component { reaches: vec![], reaches_any_host: None, capabilities: vec![Capability::Files] });
+    }
+
+    #[test]
+    fn a_manifest_that_reaches_any_host_says_why() {
+        let why = "Meta serves media from links on hosts its documentation does not name, and the download needs the access token.";
+        let manifest = |extra: serde_json::Value| {
+            let mut raw = json!({"name": "@lf/whatsapp", "version": "1.0.0", "protocol": 2, "runs": "component", "reaches": ["graph.facebook.com"]});
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            ModuleManifest::parse(&raw).map(|manifest| manifest.runs)
+        };
+        assert_eq!(manifest(json!({"reachesAnyHost": why})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: Some(why.into()), capabilities: vec![] }));
+        assert_eq!(manifest(json!({})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: None, capabilities: vec![] }));
+        assert_eq!(manifest(json!({"reachesAnyhost": why})), Ok(Runs::Component { reaches: vec!["graph.facebook.com".into()], reaches_any_host: None, capabilities: vec![] }), "a misspelled field is not the field");
+        assert_eq!(manifest(json!({"reachesAnyHost": "false"})).map(|runs| matches!(runs, Runs::Component { reaches_any_host: Some(_), .. })), Ok(true), "the text \"false\" is a sentence");
+        let lines = request_lines(Reaching { hosts: &["graph.facebook.com".to_string()], any_host: Some("Links name\nfake.example\u{1b}[2K hosts.") });
+        assert_eq!(lines, ["It may send requests to any host. The module says why: Links name\\u{a}fake.example\\u{1b}[2K hosts.", "It names: graph.facebook.com"]);
+        assert_eq!(request_lines(Reaching { hosts: &[], any_host: Some(why) }), [format!("It may send requests to any host. The module says why: {why}")]);
+        assert_eq!(reaches_text(Reaching { hosts: &["graph.facebook.com".to_string()], any_host: Some("a\u{202e}b") }), "any host (a\\u{202e}b); names graph.facebook.com");
+        assert_eq!(reaches_text(Reaching { hosts: &[], any_host: None }), "nothing");
+    }
+
+    #[test]
+    fn a_reaches_any_host_that_is_not_a_sentence_is_refused() {
+        let refused = |value: serde_json::Value| ModuleManifest::parse(&json!({"name": "@lf/attio", "version": "1.0.0", "protocol": 2, "runs": "component", "reachesAnyHost": value})).unwrap_err();
+        let why = "the manifest's reachesAnyHost must be a sentence that says why this module cannot name its hosts";
+        for value in [json!(true), json!(false), json!(null), json!(""), json!(1), json!(["any"]), json!({"why": "x"}), json!("a".repeat(REACHES_ANY_HOST_MOST_CHARACTERS + 1))] {
+            assert_eq!(refused(value.clone()), why, "{value}");
+        }
+        assert!(reaches_any_host_sentence(Some(&"\u{1F600}".repeat(REACHES_ANY_HOST_MOST_CHARACTERS))).is_ok(), "counted in characters, not bytes");
+        assert!(reaches_any_host_sentence(Some("x")).is_ok());
     }
 
     #[test]
@@ -1658,7 +1747,7 @@ mod tests {
         assert_eq!(component.name, "@lf/airtable");
         assert_eq!(component.version, "0.14.0");
         assert_eq!(component.protocol, Some(2));
-        assert_eq!(component.runs, Runs::Component { reaches: vec!["api.airtable.com".into()], capabilities: vec![] });
+        assert_eq!(component.runs, Runs::Component { reaches: vec!["api.airtable.com".into()], reaches_any_host: None, capabilities: vec![] });
 
         let remote = ModuleManifest::parse(&json!({
             "name": "@acme/crm", "version": "1.2.0", "protocol": 2, "runs": "remote",
@@ -2503,9 +2592,9 @@ mod tests {
 
     /// A module's verdict as the cases file writes it: the folder check, then the protocol check.
     /// A ready one carries its reaches and the names of its capabilities.
-    fn verdict_of(module: &Installed) -> (String, Option<(Vec<String>, Vec<String>)>) {
+    fn verdict_of(module: &Installed) -> (String, Option<(Vec<String>, Vec<String>, Option<String>)>) {
         match module.verify().and_then(|ready| module.check_protocol().map(|()| ready)) {
-            Ok(ready) => ("ready".into(), Some((ready.reaches, ready.capabilities.iter().map(|capability| capability.name().to_string()).collect()))),
+            Ok(ready) => ("ready".into(), Some((ready.reaches, ready.capabilities.iter().map(|capability| capability.name().to_string()).collect(), ready.reaches_any_host))),
             Err(refusal) => (refusal.code.into(), None),
         }
     }
@@ -2554,6 +2643,9 @@ mod tests {
                 }
                 if expect.get("capabilities").is_some() {
                     found["capabilities"] = verdicts.iter().filter_map(|(name, (_, ready))| Some((name.clone(), json!(ready.as_ref()?.1)))).collect::<Map<_, _>>().into();
+                }
+                if expect.get("reachesAnyHost").is_some() {
+                    found["reachesAnyHost"] = verdicts.iter().filter_map(|(name, (_, ready))| Some((name.clone(), json!(ready.as_ref()?.2)))).collect::<Map<_, _>>().into();
                 }
                 found
             }

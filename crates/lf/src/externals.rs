@@ -1363,15 +1363,16 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     let mut user: Vec<String> = own_base_urls.filter_map(|url| url::Url::parse(&url).ok()?.host_str().map(str::to_string)).collect();
     user.sort();
     user.dedup();
-    let DeclaredComponent { path, reaches, capabilities, checked } = declared;
+    let DeclaredComponent { path, reaches, reaches_any_host, capabilities, checked } = declared;
     let checksum = checked.as_ref().map(|checked| checked.checksum.as_str());
-    let key = LoadKey { path: &path, declared: &reaches, capabilities: &capabilities, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
+    let any_host = reaches_any_host.is_some();
+    let key = LoadKey { path: &path, declared: &reaches, any_host, capabilities: &capabilities, checksum, base_url_override: config.base_url_override, user: &user, call_deadline: config.call_deadline }.text();
     if let Some(loaded) = LOADED.with_borrow(|loaded| loaded.get(&key).cloned()) {
         return Ok(Reach::Component(loaded));
     }
     let module_name = external.package().unwrap_or(name);
     let loading = module_component::Loading {
-        reaches: module_component::Reaches { declared: reaches, user, origins: Vec::new(), any_host: false },
+        reaches: module_component::Reaches { declared: reaches, user, origins: Vec::new(), any_host },
         base_url_override: config.base_url_override.map(str::to_string),
         call_deadline: config.call_deadline,
         cache_dir: config.cache_dir.map(|dir| dir.join("components")),
@@ -1402,6 +1403,8 @@ struct LoadKey<'k> {
     path: &'k Path,
     /// The hosts the module declares: an installed module's come from `lf.lock`, which can change while its file does not.
     declared: &'k [String],
+    /// Whether the module declares `reachesAnyHost`: like its hosts, read from `lf.lock` for an installed module.
+    any_host: bool,
     /// What the package declares: the load is only good for the declaration it was compared with.
     capabilities: &'k [crate::capabilities::Capability],
     /// An installed module's checksum, of the bytes that were checked and are loaded.
@@ -1414,7 +1417,7 @@ struct LoadKey<'k> {
 #[cfg(feature = "wasm")]
 impl LoadKey<'_> {
     fn text(&self) -> String {
-        let shared = format!("{}\0{}\0{:?}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.capabilities, self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
+        let shared = format!("{}\0{}\0{}\0{:?}\0{}\0{}\0{:?}", self.path.display(), self.declared.join(","), self.any_host, self.capabilities, self.base_url_override.unwrap_or_default(), self.user.join(","), self.call_deadline);
         // `install` and `update` replace an installed file at the same path,
         // so the checksum tells the new file from the loaded one.
         match self.checksum {
@@ -1460,6 +1463,8 @@ pub fn cache_dir() -> Option<PathBuf> {
 struct DeclaredComponent {
     path: PathBuf,
     reaches: Vec<String>,
+    /// Why the module cannot name its hosts (`lf.reachesAnyHost`), when it says so.
+    reaches_any_host: Option<String>,
     capabilities: Vec<crate::capabilities::Capability>,
     /// An installed module's file as it was checked, loaded in place of reading `path` again.
     checked: Option<crate::installed::Checked>,
@@ -1469,7 +1474,7 @@ struct DeclaredComponent {
 impl DeclaredComponent {
     /// An installed module's file, once its folder matches `lf.lock`.
     fn installed(ready: crate::installed::Ready) -> DeclaredComponent {
-        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, capabilities: ready.capabilities, checked: Some(ready.checked) }
+        DeclaredComponent { path: ready.wasm, reaches: ready.reaches, reaches_any_host: ready.reaches_any_host, capabilities: ready.capabilities, checked: Some(ready.checked) }
     }
 
     /// Why `component` names no module of the release's, nor the kit's in its own project.
@@ -1494,13 +1499,18 @@ impl DeclaredComponent {
             return Err(refuse(format!("{component} declares no component (`lf.component` in {})", manifest_path.display())));
         };
         let reaches = declared.and_then(|lf| lf.get("reaches")).and_then(Js::as_array).map(|hosts| hosts.iter().filter_map(Js::as_str).map(str::to_string).collect()).unwrap_or_default();
+        let reaches_any_host = declared
+            .and_then(|lf| lf.get("reachesAnyHost"))
+            .map(|value| crate::installed::reaches_any_host_sentence(value.as_str()))
+            .transpose()
+            .map_err(|why| refuse(format!("{component}: {why}")))?;
         let capabilities = crate::capabilities::declared(declared).map_err(|why| refuse(format!("{component}: {why}")))?;
         let path = folder.join(file);
         if !path.is_file() {
             let package = manifest.get("name").and_then(Js::as_str).unwrap_or(component);
             return Err(refuse(format!("its component {} is not built: build it with `pnpm --filter {package} build:component`", path.display())));
         }
-        Ok(DeclaredComponent { path, reaches, capabilities, checked: None })
+        Ok(DeclaredComponent { path, reaches, reaches_any_host, capabilities, checked: None })
     }
 }
 
@@ -1866,6 +1876,28 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&folder).ok();
         assert!(refusal.starts_with("external \"airtable\": its component "), "{refusal}");
         assert!(refusal.ends_with("dist/airtable.wasm is not built: build it with `pnpm --filter @listen-fire/airtable build:component`"), "{refusal}");
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_project_folder_that_reaches_any_host_is_read_strictly() {
+        let folder = std::env::temp_dir().join(format!("lf-reaches-any-host-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("dist")).unwrap();
+        std::fs::write(folder.join("dist/attio.wasm"), b"not read here").unwrap();
+        let read = |reaches_any_host: &str| {
+            let package = format!(r#"{{"name":"@listen-fire/attio","lf":{{"component":"dist/attio.wasm","reaches":["api.attio.com"]{reaches_any_host}}}}}"#);
+            std::fs::write(folder.join("package.json"), package).unwrap();
+            DeclaredComponent::in_folder("attio", "@lf/attio", &folder).map(|declared| declared.reaches_any_host)
+        };
+        assert_eq!(read(""), Ok(None));
+        assert_eq!(read(r#","reachesAnyhost":"misspelled, so not read""#), Ok(None), "a misspelled field is not the field");
+        assert_eq!(read(r#","reachesAnyHost":"Attio answers a download with a signed link.""#), Ok(Some("Attio answers a download with a signed link.".to_owned())));
+        let refused = format!("external \"attio\": @lf/attio: {}", crate::installed::REACHES_ANY_HOST_NOT_A_SENTENCE);
+        for value in ["true", "false", r#""""#, "null", "1", r#"["any"]"#, &format!(r#""{}""#, "a".repeat(301))] {
+            assert_eq!(read(&format!(r#","reachesAnyHost":{value}"#)), Err(refused.clone()), "{value}");
+        }
+        assert!(read(&format!(r#","reachesAnyHost":"{}""#, "é".repeat(300))).is_ok(), "300 characters, counted as characters and not bytes");
+        std::fs::remove_dir_all(&folder).ok();
     }
 
     #[cfg(not(feature = "wasm"))]
@@ -2338,7 +2370,7 @@ pub(crate) mod tests {
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let first = lock_airtable(&root, b"the first file");
             place_airtable(&root, Placed { locked: &first, wasm: b"the first file" });
@@ -2352,13 +2384,38 @@ pub(crate) mod tests {
 
         #[cfg(feature = "wasm")]
         #[test]
+        fn a_component_loaded_for_named_hosts_is_not_reused_for_any_host() {
+            let root = temp_root();
+            let project = test_project(&root);
+            let ready_now = || scan_externals(&project).unwrap()[0].installed.as_ref().unwrap().verify().unwrap();
+            let key_of = |ready: &crate::installed::Ready| {
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+            };
+            let mut locked = lock_airtable(&root, b"the file");
+            place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
+            let named = ready_now();
+            assert_eq!(named.reaches_any_host, None);
+            locked.manifest["reachesAnyHost"] = serde_json::json!("Airtable names no host for this.");
+            let mut lock = Lock::default();
+            lock.modules.insert(AIRTABLE.into(), locked.clone());
+            lock.write(&root).unwrap();
+            place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });
+            let any = ready_now();
+            assert_eq!(any.reaches_any_host.as_deref(), Some("Airtable names no host for this."));
+            assert_eq!((&named.reaches, &named.checked.checksum), (&any.reaches, &any.checked.checksum), "the same file and hosts");
+            assert_ne!(key_of(&named), key_of(&any), "one load for named hosts, another for any host, either way round");
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        #[cfg(feature = "wasm")]
+        #[test]
         fn an_installed_module_whose_hosts_change_in_the_lock_is_not_served_from_the_first_load() {
             let root = temp_root();
             let project = test_project(&root);
             let key_now = || {
                 let found = scan_externals(&project).unwrap();
                 let ready = found[0].installed.as_ref().unwrap().verify().unwrap();
-                LoadKey { path: &ready.wasm, declared: &ready.reaches, capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
+                LoadKey { path: &ready.wasm, declared: &ready.reaches, any_host: ready.reaches_any_host.is_some(), capabilities: &ready.capabilities, checksum: Some(&ready.checked.checksum), base_url_override: None, user: &[], call_deadline: std::time::Duration::from_secs(1) }.text()
             };
             let mut locked = lock_airtable(&root, b"the file");
             place_airtable(&root, Placed { locked: &locked, wasm: b"the file" });

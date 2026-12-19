@@ -202,7 +202,7 @@ test('publish sends the module, prints what to list, and add by name accepts it'
 test('publish --json answers in one object: a dry run, a publish, and the same version again', async () => {
   const { fake, address, env, to } = await fresh();
   const folder = pipedrive();
-  const entry = { module: '@lf/pipedrive', version: '0.14.0', address: `${address}/listen-fire/modules/pipedrive`, checksum, size, reaches: ['api.pipedrive.com'], protocol: 2, protocolMinor: STATED };
+  const entry = { module: '@lf/pipedrive', version: '0.14.0', address: `${address}/listen-fire/modules/pipedrive`, checksum, size, reaches: ['api.pipedrive.com'], reachesAnyHost: null, protocol: 2, protocolMinor: STATED };
   const dry = await publish([folder, '--dry-run', '--json', ...to], env);
   assert.equal(dry.code, 0, dry.out);
   const { digest, ...dryRest } = JSON.parse(dry.out);

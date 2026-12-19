@@ -918,7 +918,7 @@ mod tests {
     #[test]
     fn the_settings_a_kept_module_is_sent_leave_out_lf_tls_roots() {
         let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../module-component/tests/fixture/role-probe/role-probe.wasm")).expect("the role probe is built");
-        let ready = crate::installed::Ready { wasm: PathBuf::from("role-probe.wasm"), reaches: Vec::new(), capabilities: vec![crate::capabilities::Capability::Connect], checked: crate::installed::Checked { bytes, checksum: String::new() } };
+        let ready = crate::installed::Ready { wasm: PathBuf::from("role-probe.wasm"), reaches: Vec::new(), reaches_any_host: None, capabilities: vec![crate::capabilities::Capability::Connect], checked: crate::installed::Checked { bytes, checksum: String::new() } };
         let kept = crate::kept_module::KeptModule::start(crate::kept_module::Keeping {
             written: "limiter=@acme/probe",
             ready,
