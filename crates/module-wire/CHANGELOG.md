@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `PROTOCOL_MINOR` is 12: adapter protocol 2.12 names an answer's `requests`, a page's `more`, an edge's `ceiling` and the host's answer cap. A host behaviour, so `PROTOCOL_MINORS` gains no row.
+- `REQUESTS_MEMBER` and `answered_requests`: read the `requests` an answer states, a whole number of 0 or more, and nothing else. Additive, within adapter protocol 2.
+- The results check takes `more: true` on the last page of a related page. Additive, within adapter protocol 2.
+
 ## 0.13.2 - 2026-12-12
 
 - `REFUSAL_MEMBER`: the member of a `write_not_applied` error that names the kind of refusal a program may handle, `refusal: { kind, fields? }` (listen-fire 0.17.1). A host passes it on whole.
