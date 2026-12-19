@@ -1,10 +1,11 @@
 # @listen-fire/github
 
-GitHub as a Listen-Fire module (`@lf/github`, bundled with `listen-fire`). A program listens to your notifications feed (review requests, mentions, assignments) and walks from each one to the pull request or issue it is about. It reads repositories, pull requests, issues, comments and labels as records joined by edges, and it can comment and add a label.
+GitHub as a Listen-Fire module (`@lf/github`). A program listens to your notifications feed (review requests, mentions, assignments) and walks from each one to the pull request or issue it is about. It reads repositories, pull requests, issues, comments and labels as records joined by edges, and it can comment and add a label.
 
 ## Setting it up
 
 ```
+listen-fire add @lf/github
 listen-fire connect @lf/github
 listen-fire credential add --module github henry_github
 ```

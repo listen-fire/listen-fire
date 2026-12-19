@@ -1,10 +1,11 @@
 # @listen-fire/resend
 
-Inbound email through Resend as a Listen-Fire module (`@lf/resend`, bundled with `listen-fire`). Mail sent to the address you set up at Resend, plus a key after a plus sign (`inbox+deals@yourdomain.example`), runs the listens that name that key. Each message has its sender, subject, body and attachments. [`@lf/mailgun`](../mailgun/README.md) gives the same fields for mail received through Mailgun.
+Inbound email through Resend as a Listen-Fire module (`@lf/resend`). Mail sent to the address you set up at Resend, plus a key after a plus sign (`inbox+deals@yourdomain.example`), runs the listens that name that key. Each message has its sender, subject, body and attachments. [`@lf/mailgun`](../mailgun/README.md) gives the same fields for mail received through Mailgun.
 
 ## Setting it up
 
 ```
+listen-fire add @lf/resend
 listen-fire connect @lf/resend --webhook-secret <the webhook's whsec_ secret>
 listen-fire credential add --module resend mail
 ```

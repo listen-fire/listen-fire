@@ -1,10 +1,11 @@
 # @listen-fire/webhook
 
-Incoming webhooks from any sender as a Listen-Fire module (`@lf/webhook`, bundled with `listen-fire`). Each connection is one URL; its credential says how deliveries to it are signed. The program declares only what a delivery carries. For Stripe, [`@lf/stripe`](../stripe/README.md) types its events, objects and amounts for you.
+Incoming webhooks from any sender as a Listen-Fire module (`@lf/webhook`). Each connection is one URL; its credential says how deliveries to it are signed. The program declares only what a delivery carries. For Stripe, [`@lf/stripe`](../stripe/README.md) types its events, objects and amounts for you.
 
 ## Setting it up
 
 ```
+listen-fire add @lf/webhook
 listen-fire connect @lf/webhook
 listen-fire credential add --module webhook StripeHook
 ```

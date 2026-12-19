@@ -1,6 +1,6 @@
 # @listen-fire/mcp
 
-Any remote [MCP](https://modelcontextprotocol.io) server as a Listen-Fire module (`@lf/mcp`, bundled with `listen-fire`). The module is fixed: a connection carries only data, the server's URL and how to sign in. Nothing a connection says starts a process: the module reaches servers over streamable HTTP only.
+Any remote [MCP](https://modelcontextprotocol.io) server as a Listen-Fire module (`@lf/mcp`). The module is fixed: a connection carries only data, the server's URL and how to sign in. Nothing a connection says starts a process: the module reaches servers over streamable HTTP only.
 
 ## What a movement sees
 
@@ -46,6 +46,7 @@ A property's `null` alternative (`["string", "null"]`) is dropped. `listen-fire 
 Install it once per project, then add one credential per server. `listen-fire connect` asks whether to set up an OAuth app (no by default; `--yes` sets none up), since a token needs none.
 
 ```sh
+listen-fire add @lf/mcp
 listen-fire connect @lf/mcp
 listen-fire credential add --module @lf/mcp linear --credential mcp_token
 ```

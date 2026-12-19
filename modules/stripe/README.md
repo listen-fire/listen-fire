@@ -1,10 +1,11 @@
 # @listen-fire/stripe
 
-Stripe as a Listen-Fire module (`@lf/stripe`, bundled with `listen-fire`). A program listens to Stripe's events (a failed payment or charge, a new or canceled subscription, a new customer) and walks from each one to the invoice, subscription, customer or charge it is about. It reads customers, invoices, subscriptions and charges as records joined by edges. Every amount is in major units of its currency. It writes nothing to Stripe.
+Stripe as a Listen-Fire module (`@lf/stripe`). A program listens to Stripe's events (a failed payment or charge, a new or canceled subscription, a new customer) and walks from each one to the invoice, subscription, customer or charge it is about. It reads customers, invoices, subscriptions and charges as records joined by edges. Every amount is in major units of its currency. It writes nothing to Stripe.
 
 ## Setting it up
 
 ```
+listen-fire add @lf/stripe
 listen-fire connect @lf/stripe
 listen-fire credential add --module stripe stripe_account
 ```
