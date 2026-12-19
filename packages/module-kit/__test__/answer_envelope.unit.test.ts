@@ -12,6 +12,7 @@ import { answerEnvelope, type EnvelopeHost } from '../answer_envelope';
 import { componentAdapter } from '../component_entry';
 import { defineModule } from '../define';
 import { refusingFiles, refusingKv } from '../in_process';
+import { retryingFetch } from '../retry_fetch';
 import { createModuleProtocolHandler } from '../module_server';
 
 const quietLog = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -72,7 +73,7 @@ test('the served module and answerEnvelope give the same answer', async () => {
   const unknown = await answerEnvelope(definition, { tenant: 't', envelope: envelope('noSuchMethod') }, host);
   expect(unknown.body).toMatchObject({ ok: false, error: { code: 'method_not_implemented' } });
   const thrown = await answerEnvelope(definition, { tenant: 't', envelope: envelope('describe', { typeId: 'boom' }) }, host);
-  expect(thrown.body).toEqual({ ok: false, error: { code: 'adapter_error', message: 'the provider fell over', retryable: true } });
+  expect(thrown.body).toEqual({ ok: false, error: { code: 'adapter_error', message: 'the provider fell over', retryable: true }, requests: 0 });
 });
 
 test('a component entry answers as the served module does', async () => {
@@ -85,7 +86,7 @@ test('a component entry answers as the served module does', async () => {
 test('a component entry refuses kv by name', async () => {
   const component = componentAdapter(definition, { log: () => undefined });
   const answer = JSON.parse(await component.handle('t', JSON.stringify(envelope('describe', { typeId: 'kv' }))));
-  expect(answer).toEqual({ ok: false, error: { code: 'adapter_error', message: '`kv` is not available to a WebAssembly module yet', retryable: true } });
+  expect(answer).toEqual({ ok: false, error: { code: 'adapter_error', message: '`kv` is not available to a WebAssembly module yet', retryable: true }, requests: 0 });
 });
 
 test.each([
@@ -139,3 +140,68 @@ function vi_never(): () => never {
     throw new Error('the host import was asked');
   };
 }
+
+// A module whose `describe` sends the requests its type id names, to the provider or to the host's own address.
+const PROVIDER = 'https://api.example.com/things';
+const DOOR = { url: 'http://127.0.0.1:7777/api/limits', ticket: 't-1' };
+
+const sending = defineModule({
+  ...definition,
+  create: (ctx) => ({
+    ...definition.create(ctx),
+    describe: async (typeId: string) => {
+      const retrying = retryingFetch(ctx.fetch, { sleep: async () => undefined, random: () => 0 });
+      if (typeId === 'two') {
+        await ctx.fetch(PROVIDER);
+        await ctx.fetch(PROVIDER);
+      }
+      if (typeId === 'retried') await retrying(PROVIDER);
+      if (typeId === 'own') await ctx.fetch(DOOR.url);
+      if (typeId === 'fails') {
+        await ctx.fetch(PROVIDER);
+        throw new Error('the provider fell over');
+      }
+      return null;
+    },
+  }),
+});
+
+function fetching(statuses: number[] = []) {
+  const sent: string[] = [];
+  const impl: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    sent.push(url);
+    if (url === DOOR.url) {
+      const question: Record<string, unknown> = JSON.parse(String(init?.body ?? '{}'));
+      return Response.json(question.op === 'acquire' ? { outcome: 'granted', permit: 'p' } : {});
+    }
+    return new Response('{}', { status: statuses.shift() ?? 200 });
+  };
+  return { impl, sent };
+}
+
+async function requestsOf(typeId: string, options: { door: boolean; statuses?: number[] }) {
+  const { impl, sent } = fetching(options.statuses);
+  const sentEnvelope = { ...envelope('describe', { typeId }), ...(options.door ? { hostLimits: DOOR } : {}) };
+  const answer = await answerEnvelope(sending, { tenant: 't', envelope: sentEnvelope }, { ...host, fetch: impl });
+  return { body: answer.body, providerRequests: sent.filter((url) => url === PROVIDER).length };
+}
+
+test.each([true, false])('an answer states the requests its fetches made, retries included (door: %s)', async (door) => {
+  const two = await requestsOf('two', { door });
+  expect(two.body).toMatchObject({ ok: true, requests: 2 });
+  const retried = await requestsOf('retried', { door, statuses: [503, 503] });
+  expect(retried.providerRequests).toBe(3);
+  expect(retried.body).toMatchObject({ ok: true, requests: 3 });
+  expect((await requestsOf('T', { door })).body).toMatchObject({ ok: true, requests: 0 });
+});
+
+test.each([true, false])('a failed call states its requests too (door: %s)', async (door) => {
+  const failed = await requestsOf('fails', { door });
+  expect(failed.body).toMatchObject({ ok: false, error: { message: 'the provider fell over' }, requests: 1 });
+});
+
+test('a fetch to the host\'s own address is not counted', async () => {
+  const own = await requestsOf('own', { door: true });
+  expect(own.body).toMatchObject({ ok: true, requests: 0 });
+});

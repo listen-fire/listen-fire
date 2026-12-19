@@ -3,7 +3,7 @@
 // call now?", waits as long as the host says, releases the permit once the
 // answer is in, and reports a 429 (with its Retry-After), or a 503 that carries one, as a throttle. One
 // call to the module can become several provider requests and retries; each
-// is counted, and the module never sees a counter. A host that hands no door
+// is counted (`onRequest`, for the answer's `requests`), and the module never sees a counter. A host that hands no door
 // on the call (a platform loading the module in process, an embedder, a host
 // that counts the call itself) leaves `ctx.fetch` as it is.
 //
@@ -24,11 +24,22 @@ export interface LimitedFetchOptions {
   sleep?: (ms: number) => Promise<void>;
   /** Default: `Date.now`, for an HTTP-date Retry-After (`vendorWaitMs`). */
   now?: () => number;
+  /** Called once for each request sent to the provider, a retry included. A
+   *  call that hands no door is counted too: the count is the host's, whether
+   *  or not the module declares `hostLimits`. */
+  onRequest?: () => void;
 }
 
 /** `fetch` asking `door` before each request; `fetch` itself without one. */
 export function limitedFetch(fetchImpl: typeof fetch, door: WireHostLimitsDoorShape | undefined, options: LimitedFetchOptions = {}): typeof fetch {
-  if (door === undefined) return fetchImpl;
+  const { onRequest } = options;
+  if (door === undefined) {
+    if (onRequest === undefined) return fetchImpl;
+    return (input, init) => {
+      onRequest();
+      return fetchImpl(input, init);
+    };
+  }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   const now = options.now ?? Date.now;
   const doorOrigin = new URL(door.url).origin;
@@ -52,6 +63,7 @@ export function limitedFetch(fetchImpl: typeof fetch, door: WireHostLimitsDoorSh
     // The host's own doors and files are not the provider.
     if (new URL(requestUrl(input)).origin === doorOrigin) return fetchImpl(input, init);
     const permit = await acquire();
+    onRequest?.();
     try {
       const response = await fetchImpl(input, init);
       // Before the release, so a request waiting on this permit sees the quiet.

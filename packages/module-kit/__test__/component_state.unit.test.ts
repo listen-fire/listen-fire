@@ -112,7 +112,7 @@ test('a scoped component answers a call whose method reads ctx.kv from the lent 
   });
   const component = componentScopedAdapter(definition, { log: () => undefined });
   const envelope = JSON.stringify({ protocolVersion: PROTOCOL_VERSION, cacheScopeId: 's', method: 'invokePlugin', params: { name: 'seen', config: {}, extractedContext: {} } });
-  expect(JSON.parse(await component.handle(fake.cx, 'local', envelope))).toEqual({ ok: true, result: { data: { value: 'held' } } });
+  expect(JSON.parse(await component.handle(fake.cx, 'local', envelope))).toEqual({ ok: true, result: { data: { value: 'held' } }, requests: 0 });
 });
 
 test('two calls in flight each read the handle their own call was lent', async () => {

@@ -360,7 +360,7 @@ describe('resolveFileRef', () => {
     const fake = fakeHost();
     const adapter = componentScopedAdapter(definition, { log: () => undefined, files: fake.imports });
     const answer = JSON.parse(await adapter.handle(HANDLE, 'local', envelope));
-    expect(answer).toEqual({ ok: true, result: { stored: STORED, contentType: 'text/plain' } });
+    expect(answer).toEqual({ ok: true, result: { stored: STORED, contentType: 'text/plain' }, requests: 0 });
     expect(fake.record.puts).toHaveLength(1);
     expect([fake.record.puts[0].name, fake.record.puts[0].contentType]).toEqual(['vendor.txt', 'text/plain']);
     expect(fake.record.puts[0].chunks.map((chunk) => chunk.length)).toEqual([65_536, 34_464]);

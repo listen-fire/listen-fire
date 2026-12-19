@@ -315,6 +315,11 @@ export function writeFailureUnder(err: unknown): { code: typeof WRITE_NOT_APPLIE
  *  cannot read costs the call a logged one second hold, not its whole answer. */
 export const WireRetryAfter = z.unknown().optional();
 
+/** How many web requests the call sent, a whole number of 0 or more. Anything
+ *  else reads as absent (the host then counts the call as one request), as a
+ *  cost line that cannot be read is dropped. */
+export const WireRequestCount = z.number().int().nonnegative().optional().catch(undefined);
+
 // `credentialUpdate` rides a failure too: a module that refreshed and was then
 // refused must still hand back the rotated refresh token, or it is lost.
 // `cost` rides a failure too: money spent is spent. `retryAfter` rides either:
@@ -325,6 +330,7 @@ export const RpcResponse = z.discriminatedUnion('ok', [
     result: z.unknown().optional(),
     credentialUpdate: WireCredentialUpdate.optional(),
     cost: z.array(WireCostLine).optional(),
+    requests: WireRequestCount,
     retryAfter: WireRetryAfter,
   }),
   z.object({
@@ -332,6 +338,7 @@ export const RpcResponse = z.discriminatedUnion('ok', [
     error: RpcError,
     credentialUpdate: WireCredentialUpdate.optional(),
     cost: z.array(WireCostLine).optional(),
+    requests: WireRequestCount,
     retryAfter: WireRetryAfter,
   }),
 ]);

@@ -50,10 +50,10 @@ test('a plugin definition behind the entry answers manifest with its functions',
 
 test('a plugin definition behind the entry answers invokePlugin', async () => {
   const answer = JSON.parse(await component.handle('t', envelope('invokePlugin', { name: 'shout', config: { text: 'hi' }, extractedContext: {} })));
-  expect(answer).toEqual({ ok: true, result: { data: { value: 'HI' } } });
+  expect(answer).toEqual({ ok: true, result: { data: { value: 'HI' } }, requests: 0 });
 });
 
 test('a function that asks for what a component cannot lend is refused in the adapter words', async () => {
   const answer = JSON.parse(await component.handle('t', envelope('invokePlugin', { name: 'kv', config: {}, extractedContext: {} })));
-  expect(answer).toEqual({ ok: false, error: { code: 'adapter_error', message: '`kv` is not available to a WebAssembly module yet', retryable: true } });
+  expect(answer).toEqual({ ok: false, error: { code: 'adapter_error', message: '`kv` is not available to a WebAssembly module yet', retryable: true }, requests: 0 });
 });

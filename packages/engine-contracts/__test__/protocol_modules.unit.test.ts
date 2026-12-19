@@ -66,6 +66,14 @@ describe('a version-2 message from before the module additions', () => {
     expect(RpcResponse.parse(failure)).toEqual(failure);
   });
 
+  it('reads the requests an answer states as a whole number, and drops anything else as absent', () => {
+    expect(RpcResponse.parse({ ok: true, requests: 3 })).toEqual({ ok: true, requests: 3 });
+    expect(RpcResponse.parse({ ok: true, requests: 0 })).toEqual({ ok: true, requests: 0 });
+    for (const unread of [-1, 1.5, '3', null, {}]) {
+      expect(RpcResponse.parse({ ok: true, requests: unread })).toEqual({ ok: true });
+    }
+  });
+
   it('validates: an error with a refusal member, and keeps it', () => {
     const refused = { ok: false, error: { code: 'write_not_applied', message: 'held', retryable: false, refusal: { kind: 'LegalHold', fields: { caseId: 'C-7' } } } };
     expect(RpcResponse.parse(refused)).toEqual(refused);

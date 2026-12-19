@@ -130,6 +130,7 @@ export async function answerCheckedRequest(
   const updates = new Map<string, Record<string, string>>();
   const credential = requestCredential(definition, request, updates);
   const costs: WireCostLineShape[] = [];
+  let requests = 0;
   const spend: ModuleSpend = { charge: (line) => void costs.push(line) };
   const models = typeof host.models === 'function' ? host.models(spend) : host.models;
   const ocr = typeof host.ocr === 'function' ? host.ocr(spend) : host.ocr;
@@ -142,7 +143,7 @@ export async function answerCheckedRequest(
         tenant,
         credential,
         spend,
-        fetch: limitedFetch(host.fetch, request.hostLimits),
+        fetch: limitedFetch(host.fetch, request.hostLimits, { onRequest: () => void (requests += 1) }),
         log: host.log,
         files: host.files,
         kv: host.kv,
@@ -159,7 +160,7 @@ export async function answerCheckedRequest(
       }),
     );
   } catch (err) {
-    return { status: 200, body: errorAnswer(request.method, err) };
+    return { status: 200, body: { ...errorAnswer(request.method, err), requests: 0 } };
   }
 
   const { exposeFile, storeFile } = host;
@@ -183,7 +184,8 @@ export async function answerCheckedRequest(
   const body: RpcResponseShape =
     answered?.body ?? errorEnvelope('method_not_implemented', `Module ${definition.name} does not implement "${request.method}".`, false);
   const status = answered?.status ?? 200;
-  const withCost: RpcResponseShape = costs.length === 0 ? body : { ...body, cost: costs };
+  // Stated on every answer, 0 included: a module that sent none says so, and the host need not guess.
+  const withCost: RpcResponseShape = { ...body, ...(costs.length === 0 ? {} : { cost: costs }), requests };
   const changed = updates.get(credential.name);
   if (changed === undefined) return { status, body: withCost };
   return { status, body: { ...withCost, credentialUpdate: { name: credential.name, fields: changed } } };
