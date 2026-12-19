@@ -99,6 +99,19 @@ fn external_record_ref() -> S {
     obj(vec![req("adapterType", S::Str), req("externalId", S::Str), opt("recordType", S::Str), opt("url", S::Str), req("data", record(S::Unknown))])
 }
 
+/// `WireResolveCandidate`: a record, and the target's own verdict that its
+/// rule found exactly it.
+fn resolve_candidate() -> S {
+    obj(vec![
+        req("adapterType", S::Str),
+        req("externalId", S::Str),
+        opt("recordType", S::Str),
+        opt("url", S::Str),
+        req("data", record(S::Unknown)),
+        opt("exact", S::Bool),
+    ])
+}
+
 fn wire_file_ref() -> S {
     obj(vec![
         opt("__brand", S::Literal("FileRef")),
@@ -244,7 +257,7 @@ fn result_schema(method: &str) -> Option<S> {
             opt("nextCursor", S::Unknown),
         ])),
         // `resolveEntity` coerces a bare array first (`preprocess`).
-        "resolveEntity" => obj(vec![req("candidates", arr(external_record_ref()))]),
+        "resolveEntity" => obj(vec![req("candidates", arr(resolve_candidate()))]),
         "getFieldValue" | "invokeFieldFunction" => S::Unknown,
         "getRelated" => arr(related_result()),
         "iterateRelated" | "iterateRelatedPage" => related_page(),
@@ -594,6 +607,16 @@ mod tests {
     #[test]
     fn resolve_entity_takes_a_bare_array_of_candidates() {
         assert_eq!(check("resolveEntity", "a", &js("[]")).unwrap().to_json(), r#"{"candidates":[]}"#);
+    }
+
+    #[test]
+    fn a_candidate_keeps_its_exact_and_refuses_one_that_is_no_boolean() {
+        let candidate = |exact: &str| format!(r#"{{"candidates":[{{"adapterType":"a","externalId":"1","data":{{}}{exact}}}]}}"#);
+        for kept in [candidate(r#","exact":true"#), candidate(r#","exact":false"#), candidate("")] {
+            assert_eq!(check("resolveEntity", "a", &js(&kept)).unwrap().to_json(), kept);
+        }
+        let refused = check("resolveEntity", "a", &js(&candidate(r#","exact":"yes""#))).unwrap_err();
+        assert!(refused.contains("candidates.0.exact"), "{refused}");
     }
 
     #[test]
