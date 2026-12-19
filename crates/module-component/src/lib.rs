@@ -302,6 +302,9 @@ pub struct Loading {
     pub sent_limit: u64,
     /// What a counted call's requests are held to while they wait for a place.
     pub request_bounds: RequestBounds,
+    /// The most calls one instance runs at once; a call past it waits its turn in the order sent, while its
+    /// caller's own wait runs on. None: no bound.
+    pub calls_at_once: Option<usize>,
 }
 
 /// Whether a module's package declares one capability the host lends per call. The component's
@@ -339,6 +342,7 @@ impl Loading {
             module: "this module".to_owned(),
             sent_limit: BYTES_PER_CALL,
             request_bounds: RequestBounds::default(),
+            calls_at_once: None,
         }
     }
 }
@@ -367,6 +371,7 @@ struct Loaded {
     module: Arc<str>,
     sent_limit: u64,
     request_bounds: RequestBounds,
+    calls_at_once: Option<usize>,
 }
 
 /// A stop asked of a module (by its host) or of one instance (the oldest of too many old ones): read by
@@ -875,7 +880,7 @@ impl ComponentModule {
 
     fn compile(compiling: Compiling<'_>) -> Result<Self, ComponentError> {
         let Compiling { bytes, doing, loading } = compiling;
-        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds } = loading;
+        let Loading { reaches, base_url_override, call_deadline, cache_dir, contract, connecting, models, memory_limit, declared, module, sent_limit, request_bounds, calls_at_once } = loading;
         match (&contract, &connecting) {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
@@ -931,6 +936,7 @@ impl ComponentModule {
             module: module.into(),
             sent_limit,
             request_bounds,
+            calls_at_once,
         };
         Ok(Self { loaded: Rc::new(loaded), driver: RefCell::new(None) })
     }
@@ -982,6 +988,7 @@ impl ComponentModule {
             module: loaded.module.clone(),
             sent_limit: loaded.sent_limit,
             request_bounds: loaded.request_bounds,
+            calls_at_once: loaded.calls_at_once,
         };
         Self { loaded: Rc::new(made), driver: RefCell::new(None) }
     }
@@ -1210,6 +1217,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let base_url_override = loaded.base_url_override.as_deref();
     let memory_limit = loaded.memory_limit;
     let request_bounds = loaded.request_bounds;
+    let calls_at_once = loaded.calls_at_once;
     // Whether the module's own code trapped, which its connections are closed for, whatever else held.
     let trapped = std::cell::Cell::new(false);
     let failed = |trap: &wasmtime::Error| {
@@ -1318,10 +1326,11 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     }
                 };
                 in_flight.push(call(first));
-                // Once every sender is gone, or a call passed its deadline, the instance serves the calls in
-                // flight, then ends.
+                // Once every sender is gone, or a call passed its deadline (the queue is closed then), the instance
+                // serves the calls in flight and those already sent, then ends.
                 let mut open = true;
                 loop {
+                    let room = calls_at_once.is_none_or(|most| in_flight.len() < most);
                     tokio::select! {
                         biased;
                         () = stopping.stopped() => {
@@ -1332,7 +1341,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             queue.close();
                             return another_ran_past(deadline);
                         }
-                        job = queue.recv(), if open && !old.get() => match job {
+                        job = queue.recv(), if open && room => match job {
                             Some(job) => in_flight.push(call(job)),
                             None => open = false,
                         },
@@ -1343,17 +1352,14 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             }
                             Ended::PastDeadline if !old.get() => {
                                 old.set(true);
-                                // The module's next call starts a fresh instance; one sent before this was seen is served here.
+                                // The module's next call starts a fresh instance; one sent before this was seen is served here, in its turn.
                                 queue.close();
-                                while let Ok(job) = queue.try_recv() {
-                                    in_flight.push(call(job));
-                                }
                                 running.made_old(own_stop.clone());
                             }
                             Ended::PastDeadline | Ended::Done => {}
                         }
                     }
-                    if (!open || old.get()) && in_flight.is_empty() {
+                    if !open && in_flight.is_empty() {
                         return ComponentError::Crashed("the instance stopped".to_owned());
                     }
                 }

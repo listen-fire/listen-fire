@@ -86,6 +86,7 @@ Separate from the bounds above: what keeps a host's calls to modules and models 
   - `LF_ROLE_WAKE_DEADLINE_MS` (default 30000): how long one call to an installed wake module may take.
   - `LF_ROLE_FILES_DEADLINE_MS` (default 120000): how long one call to an installed files module may take.
   - `LF_ROLE_FILE_MAX_BYTES` (default 16777216): the most bytes of one file the host sends an installed role module. An installed OCR module's answer is held to the same cap as base64 plus 64 KiB; a longer one fails the read as `ROLE_ANSWER_TOO_LARGE`.
+  - `LF_ROLE_CALLS_IN_FLIGHT` (default 8): the most calls one kept copy of an installed role module runs at once. A call past it waits its turn, and its wait counts toward the time listen-fire waits for its answer.
 - Model requests: the models modules (`models=@lf/anthropic`, `models=@lf/openai`, `models=@lf/gemini`) declare 8 in flight at once for each credential.
 
 ## How each is kept

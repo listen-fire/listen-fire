@@ -126,6 +126,7 @@ impl KeptModule {
             module: written.to_owned(),
             sent_limit: module_component::BYTES_PER_CALL,
             request_bounds: module_component::RequestBounds::default(),
+            calls_at_once: Some(crate::role_contract::calls_at_once()),
         };
         let bytes = checked.bytes;
         let (jobs, queue) = mpsc::unbounded_channel();

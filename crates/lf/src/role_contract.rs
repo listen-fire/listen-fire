@@ -59,6 +59,12 @@ pub const FILES_DEADLINE_ENV: &str = "LF_ROLE_FILES_DEADLINE_MS";
 
 pub const FILE_MAX_BYTES_ENV: &str = "LF_ROLE_FILE_MAX_BYTES";
 
+pub const CALLS_IN_FLIGHT_ENV: &str = "LF_ROLE_CALLS_IN_FLIGHT";
+
+/// The most calls one kept copy of a role module runs at once: one 16 MiB file is about 70 MB in a module, and a
+/// copy may hold 1 GiB. A call past it waits its turn, within the host's own wait for its answer.
+pub const DEFAULT_CALLS_IN_FLIGHT: u64 = 8;
+
 /// The most bytes of one file the host sends an installed role module, or takes from one: 16 MiB.
 pub const DEFAULT_FILE_MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -75,6 +81,7 @@ struct Overrides {
     wake: Option<u64>,
     files: Option<u64>,
     file_max_bytes: Option<u64>,
+    calls_in_flight: Option<u64>,
 }
 
 static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
@@ -97,6 +104,7 @@ fn overrides_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Overrides, Stri
         wake: number(WAKE_DEADLINE_ENV, "how many milliseconds one call to an installed wake module may take", 30_000)?,
         files: number(FILES_DEADLINE_ENV, "how many milliseconds one call to an installed files module may take", 120_000)?,
         file_max_bytes: number(FILE_MAX_BYTES_ENV, "the most bytes of one file the host sends an installed role module", DEFAULT_FILE_MAX_BYTES)?,
+        calls_in_flight: number(CALLS_IN_FLIGHT_ENV, "the most calls one kept copy of an installed role module runs at once", DEFAULT_CALLS_IN_FLIGHT)?,
     })
 }
 
@@ -122,6 +130,12 @@ impl RoleContract {
 /// The most bytes of one file the host sends an installed role module (the operator's `LF_ROLE_FILE_MAX_BYTES`, else 16 MiB).
 pub fn file_max_bytes() -> u64 {
     OVERRIDES.get().and_then(|set| set.file_max_bytes).unwrap_or(DEFAULT_FILE_MAX_BYTES)
+}
+
+/// The most calls one kept copy of an installed role module runs at once (the operator's `LF_ROLE_CALLS_IN_FLIGHT`, else 8).
+pub fn calls_at_once() -> usize {
+    let most = OVERRIDES.get().and_then(|set| set.calls_in_flight).unwrap_or(DEFAULT_CALLS_IN_FLIGHT);
+    usize::try_from(most).unwrap_or(usize::MAX)
 }
 
 /// The code of a file refused for being past what an installed role module is sent.
@@ -486,14 +500,14 @@ mod tests {
     #[test]
     fn each_role_deadline_override_is_read_and_unset_ones_are_left() {
         let set = overrides_of(&reading(&[(OCR_DEADLINE_ENV, "900000"), (WAKE_DEADLINE_ENV, " 5000 "), (FILES_DEADLINE_ENV, "1")])).unwrap();
-        assert_eq!(set, Overrides { ocr: Some(900_000), wake: Some(5_000), files: Some(1), file_max_bytes: None });
+        assert_eq!(set, Overrides { ocr: Some(900_000), wake: Some(5_000), files: Some(1), file_max_bytes: None, calls_in_flight: None });
         assert_eq!(overrides_of(&reading(&[])).unwrap(), Overrides::default());
-        assert_eq!(overrides_of(&reading(&[(WAKE_DEADLINE_ENV, "7000")])).unwrap(), Overrides { ocr: None, wake: Some(7_000), files: None, file_max_bytes: None });
+        assert_eq!(overrides_of(&reading(&[(WAKE_DEADLINE_ENV, "7000")])).unwrap(), Overrides { ocr: None, wake: Some(7_000), files: None, file_max_bytes: None, calls_in_flight: None });
     }
 
     #[test]
     fn a_role_deadline_override_that_is_not_a_positive_whole_number_refuses_the_start_by_its_name() {
-        for var in [OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV, FILES_DEADLINE_ENV, FILE_MAX_BYTES_ENV] {
+        for var in [OCR_DEADLINE_ENV, WAKE_DEADLINE_ENV, FILES_DEADLINE_ENV, FILE_MAX_BYTES_ENV, CALLS_IN_FLIGHT_ENV] {
             for bad in ["0", "-5", "ten", "1.5", "30s"] {
                 let refused = overrides_of(&reading(&[(var, bad)])).unwrap_err();
                 assert!(refused.starts_with(&format!("{var}=\"{bad}\" is not a positive whole number.")), "{refused}");
@@ -507,6 +521,13 @@ mod tests {
         assert_eq!(overrides_of(&reading(&[(FILE_MAX_BYTES_ENV, " 1048576 ")])).unwrap().file_max_bytes, Some(1_048_576));
         assert_eq!(overrides_of(&reading(&[(FILE_MAX_BYTES_ENV, "")])).unwrap().file_max_bytes, None);
         assert_eq!(DEFAULT_FILE_MAX_BYTES, 16_777_216);
+    }
+
+    #[test]
+    fn the_calls_a_kept_role_module_runs_at_once_are_8_unless_the_operator_sets_another_number() {
+        assert_eq!(overrides_of(&reading(&[(CALLS_IN_FLIGHT_ENV, " 3 ")])).unwrap().calls_in_flight, Some(3));
+        assert_eq!(overrides_of(&reading(&[])).unwrap().calls_in_flight, None);
+        assert_eq!(DEFAULT_CALLS_IN_FLIGHT, 8);
     }
 
     #[test]

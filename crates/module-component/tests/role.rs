@@ -349,6 +349,28 @@ fn a_call_past_its_time_limit_closes_every_connection_of_its_instance_and_the_ne
     });
 }
 
+/// One call holds the instance's only place (it waits on a peer that never answers, to its deadline): the call
+/// sent after it waits its turn, then is answered. With two places it is answered at once.
+#[test]
+fn a_call_past_the_calls_an_instance_runs_at_once_waits_its_turn() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        for (places, waits) in [(1, true), (2, false)] {
+            let module = std::rc::Rc::new(limiter(Loading { calls_at_once: Some(places), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(2)) }));
+            let holding = tokio::task::spawn_local({
+                let module = module.clone();
+                let hang = to("127.0.0.1", silent.port, "");
+                async move { ask(&module, "probe.hang", &hang).await }
+            });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let started = Instant::now();
+            assert_eq!(ask(&module, "probe.state", "{}").await.unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "{places} places");
+            assert_eq!(started.elapsed() >= Duration::from_millis(1500), waits, "{places} places: answered after {:?}", started.elapsed());
+            assert_eq!(holding.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(2)));
+        }
+    });
+}
+
 /// A module its host stopped: the call running on it is interrupted at once, long before its deadline,
 /// and no copy of it starts after.
 #[test]
