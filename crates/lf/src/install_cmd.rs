@@ -377,9 +377,10 @@ pub async fn update(project: &Project, updating: Updating<'_>) -> Result<i32, St
                 let holder = if module.locked.listed { "the modules list's" } else { "the registry's" };
                 said.push(Said::plain(format!("{}: {}, and {holder} newest in {range} is {newest}. Left as it is.", module.name, module.locked.version)))
             }
-            Ok(Updated::Moved { to, locked, note, forgotten }) => {
+            Ok(Updated::Moved { to, locked, note, forgotten, reason }) => {
                 notes.extend(note);
                 said.extend(forgotten.map(Said::plain));
+                said.extend(reason.map(Said::plain));
                 let from = &module.locked.version;
                 if dry_run {
                     said.push(Said::plain(format!("{}: would go from {from} to {to}", module.name)));
@@ -431,8 +432,9 @@ enum Updated {
     Withdrawn { newest: Version },
     /// `locked` is the entry to keep once the module's folder holds the new version;
     /// `note` the line saying `.gitignore` was left alone, when it was;
-    /// `forgotten` the line saying the state the old version kept was deleted, when it was.
-    Moved { to: String, locked: Locked, note: Option<String>, forgotten: Option<String> },
+    /// `forgotten` the line saying the state the old version kept was deleted, when it was;
+    /// `reason` the line giving both sentences, when each version declares one and they differ.
+    Moved { to: String, locked: Locked, note: Option<String>, forgotten: Option<String>, reason: Option<String> },
 }
 
 struct UpdateOne<'a> {
@@ -518,7 +520,18 @@ async fn update_one(project: &Project, one: UpdateOne<'_>) -> Result<Updated, Re
         true => None,
         false => fetch_and_place(project, Fetching { client, at, entry: &entry, named_by: NamedBy::RegistryEntry, edits_gitignore: true }).await?,
     };
-    Ok(Updated::Moved { to: version, locked: updated, note, forgotten })
+    // The reach is any host before and after, so nothing new is granted; the sentence is for a person who wants to know why it changed.
+    let reason = match (reaches_any_host_of(&held_manifest.runs), reaches_any_host_of(&entry.manifest.runs)) {
+        (Some(was), Some(now)) if was != now => Some(format!(
+            "{name}: {version} gives another reason than {} for sending requests to any host. {} said: {} {version} says: {}",
+            locked.version,
+            locked.version,
+            installed::escaped(was),
+            installed::escaped(now)
+        )),
+        _ => None,
+    };
+    Ok(Updated::Moved { to: version, locked: updated, note, forgotten, reason })
 }
 
 struct Listed<'a> {

@@ -227,6 +227,28 @@ test('an update to a version that reaches any host is refused', async () => {
   assert.equal((lockOf(at.dir).modules['@lf/airtable']?.manifest as Record<string, unknown> | undefined)?.reachesAnyHost, why);
 });
 
+test('an update whose reason for reaching any host changed goes ahead and prints both sentences escaped', async () => {
+  const fake = await registry();
+  const held = 'Airtable answers an attachment with a link on a host its documentation does not name.';
+  const changed = 'Airtable now answers with a link on a host it does not name.\u001b[2K‮';
+  fake.push(REPOSITORY, '0.14.3', component('0.14.3', { reachesAnyHost: held }));
+  const at = project(fake);
+  list.follow('@lf/airtable', fake, ['api.airtable.com'], { reachesAnyHost: held });
+  await add(at, '@lf/airtable');
+  list.follow('@lf/airtable', fake, ['api.airtable.com'], { reachesAnyHost: changed });
+  fake.push(REPOSITORY, '0.14.4', component('0.14.4', { reachesAnyHost: changed }));
+  const run = await update(at);
+  assert.equal(run.code, 0, run.out);
+  assert.ok(
+    run.out.includes(
+      `@lf/airtable: 0.14.4 gives another reason than 0.14.3 for sending requests to any host. 0.14.3 said: ${held} 0.14.4 says: Airtable now answers with a link on a host it does not name.\\u{1b}[2K\\u{202e}`,
+    ),
+    run.out,
+  );
+  assert.ok(!run.out.includes('\u001b'), 'nothing of the sentence reaches the screen unescaped');
+  assert.equal(lockedVersion(at.dir), '0.14.4');
+});
+
 test('update of a module added by its address advises adding that address at the new version', async () => {
   const fake = await registry();
   // A name the list does not hold, so only its address can add it.
