@@ -647,20 +647,31 @@ pub async fn run_segment(host: &SegmentHost<'_>, input: SegmentInput<'_>) -> Res
     let text = input_text(host, &input).map_err(|message| Ended::Failed(message.into()))?;
     let wall_clock = segment_wall_clock().map_err(|message| Ended::Failed(message.into()))?;
     let done = drive(host, &text, wall_clock).await;
-    // What it spent is the run's whatever the segment came to: the money is gone.
+    // What it spent is the run's whatever the segment came to: the money is gone. So are the requests it made:
+    // the next segment of the run starts from the total.
     let spent: f64 = host.spent.borrow().values().sum::<f64>() + host.late.close() as f64;
-    if spent > 0.0 {
-        host.store.add_run_spend(&host.run_id, spent).map_err(|e| Ended::Failed(e.to_string().into()))?;
-    }
-    // So are the requests it made: the next segment of the run starts from the total.
-    if let Some(requests) = host.adapters.origin().run_requests()
-        && requests.made_here() > 0
-    {
-        host.store.add_run_requests(&host.run_id, requests.made_here()).map_err(|e| Ended::Failed(e.to_string().into()))?;
-    }
+    let requests = host.adapters.origin().run_requests().map_or(0, |requests| requests.made_here());
+    add_run_totals(host.store, &host.run_id, RunTotals { spent, requests }).map_err(|message| Ended::Failed(message.into()))?;
     match done {
         Ok(done) => read_result(host, &done),
         Err(Fault(message)) => Err(Ended::Failed(message.into())),
+    }
+}
+
+/// What one segment adds to its run's account.
+struct RunTotals {
+    spent: f64,
+    requests: u64,
+}
+
+/// Each total is added whether or not the other's add failed; every failure is reported.
+fn add_run_totals(store: &dyn RunHostStore, run_id: &str, totals: RunTotals) -> Result<(), String> {
+    let spend = (totals.spent > 0.0).then(|| store.add_run_spend(run_id, totals.spent));
+    let requests = (totals.requests > 0).then(|| store.add_run_requests(run_id, totals.requests));
+    let failures: Vec<String> = [spend, requests].into_iter().flatten().filter_map(Result::err).map(|e| e.to_string()).collect();
+    match failures.is_empty() {
+        true => Ok(()),
+        false => Err(failures.join("; ")),
     }
 }
 
@@ -2094,6 +2105,26 @@ mod tests {
         assert_eq!(question["constraints"], json!({ "any": [{ "all": [{ "field": "Name", "fuzzy": true }] }] }));
         assert_eq!(question["recordType"], json!("Company"));
         assert_eq!(question["segmentId"], json!("s1"));
+    }
+
+    /// A run whose spend cannot be added still gets its requests added: the state file refuses the spend by a trigger.
+    #[test]
+    fn a_failed_spend_add_does_not_skip_the_requests_add() {
+        use crate::store::RunStart;
+        let dir = std::env::temp_dir().join(format!("lf-totals-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.db");
+        let store = crate::store::Store::open(&path).unwrap();
+        store.start_run(&RunStart { id: "run-1", file: "f", movement: "m", started_at: "2026-01-01T00:00:00.000Z", input: "{}", delivery_id: None, team_id: None, fired_by: None }).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("create trigger refuse_spend before update of spent_microdollars on run begin select raise(abort, 'spend refused'); end;")
+            .unwrap();
+        let failure = add_run_totals(&store, "run-1", RunTotals { spent: 5.0, requests: 7 }).unwrap_err();
+        assert!(failure.contains("spend refused"), "{failure}");
+        assert_eq!(store.run_requests("run-1").unwrap(), 7);
+        assert_eq!(add_run_totals(&store, "run-1", RunTotals { spent: 0.0, requests: 0 }), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
