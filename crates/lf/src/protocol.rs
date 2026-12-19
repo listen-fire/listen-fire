@@ -404,6 +404,10 @@ fn component_fault(module: &Module<'_>, method: &str, error: module_component::C
         ComponentError::TimedOut(limit) => {
             RpcError::Unanswered(format!("module \"{name}\" did not answer \"{method}\" within {} (lf.yaml's `callTimeout` allows longer)", crate::module_hosts::seconds(limit)))
         }
+        ComponentError::WaitedOut(limit) => RpcError::Unanswered(format!(
+            "module \"{name}\" did not answer \"{method}\": the call waited its turn at the module and the time ran out ({})",
+            crate::module_hosts::seconds(limit)
+        )),
         ComponentError::Crashed(trap) => {
             log_line(module, "error", &format!("crashed during \"{method}\": {trap}"));
             RpcError::Unanswered(format!("module \"{name}\" crashed during \"{method}\" (its log has the trace); it starts afresh on the next call"))

@@ -371,6 +371,56 @@ fn a_call_past_the_calls_an_instance_runs_at_once_waits_its_turn() {
     });
 }
 
+/// A call whose caller gave up while it waited is never run: the call sent after it is answered when the first ends.
+#[test]
+fn a_call_whose_caller_gave_up_while_it_waited_is_never_run() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = std::rc::Rc::new(limiter(Loading { calls_at_once: Some(1), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(1)) }));
+        ask(&module, "probe.state", "{}").await.unwrap();
+        let hang = to("127.0.0.1", silent.port, "");
+        let holding = tokio::task::spawn_local({
+            let module = module.clone();
+            let hang = hang.clone();
+            async move { ask(&module, "probe.hang", &hang).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A call that would hold the instance for its whole time, if it ran.
+        let abandoned = tokio::task::spawn_local({
+            let module = module.clone();
+            async move { ask(&module, "probe.hang", &hang).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        abandoned.abort();
+        let _ = abandoned.await;
+        let started = Instant::now();
+        assert_eq!(ask(&module, "probe.state", "{}").await.unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#);
+        assert!(started.elapsed() < Duration::from_millis(1500), "answered {:?} after it was sent: the abandoned call ran", started.elapsed());
+        assert_eq!(holding.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+    });
+}
+
+/// A call that waited half its deadline for its turn gets the other half, not a fresh deadline.
+#[test]
+fn a_call_that_waited_for_its_turn_runs_for_the_time_left_of_its_deadline() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = std::rc::Rc::new(limiter(Loading { calls_at_once: Some(1), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(1)) }));
+        ask(&module, "probe.state", "{}").await.unwrap();
+        let hang = to("127.0.0.1", silent.port, "");
+        let holding = tokio::task::spawn_local({
+            let module = module.clone();
+            let hang = hang.clone();
+            async move { ask(&module, "probe.hang", &hang).await }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let sent = Instant::now();
+        assert_eq!(ask(&module, "probe.hang", &hang).await.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+        assert!(sent.elapsed() >= Duration::from_millis(900) && sent.elapsed() < Duration::from_millis(1300), "ended {:?} after it was sent", sent.elapsed());
+        assert_eq!(holding.await.unwrap().unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
+    });
+}
+
 /// A module its host stopped: the call running on it is interrupted at once, long before its deadline,
 /// and no copy of it starts after.
 #[test]

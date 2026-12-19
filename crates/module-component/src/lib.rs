@@ -114,6 +114,9 @@ pub enum ComponentError {
     Crashed(String),
     /// The call did not answer within its deadline.
     TimedOut(Duration),
+    /// The call's deadline ended while it waited for its turn on a copy that runs only so many calls at
+    /// once: the module was never asked for it.
+    WaitedOut(Duration),
     /// The instance asked for more memory than one instance may have, this many bytes: it is dropped,
     /// and the next call starts a fresh one.
     OutOfMemory(usize),
@@ -138,6 +141,7 @@ impl fmt::Display for ComponentError {
         match self {
             Self::Load(message) | Self::Crashed(message) => f.write_str(message),
             Self::TimedOut(deadline) => write!(f, "the module did not answer within {}s", deadline.as_secs_f64()),
+            Self::WaitedOut(deadline) => write!(f, "the call waited its turn at the module and the time ran out: the module did not answer within {}s", deadline.as_secs_f64()),
             Self::OutOfMemory(most) => write!(f, "the module asked for more memory than the {most} bytes one copy of it may have; the copy was dropped"),
             Self::ReadCutShort(cut) | Self::FailedAfterReadCutShort { cut, .. } => cut.fmt(f),
         }
@@ -404,28 +408,29 @@ impl Stopping {
 /// is stopped at once.
 const OLD_COPIES_PER_MODULE: usize = 2;
 
-/// When each call in flight on one instance began, so the epoch check can tell a call that ran past
-/// its deadline while its guest code still runs.
+/// When each call in flight on one instance must end, so the epoch check can tell a call that ran past
+/// its deadline while its guest code still runs. A call that waited for its turn ends at its deadline
+/// counted from when it was sent.
 #[derive(Clone, Default)]
 struct CallsInFlight(Arc<Mutex<HashMap<u64, Instant>>>);
 
 impl CallsInFlight {
-    fn began(&self, id: u64) {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, Instant::now());
+    fn began(&self, id: u64, left: Duration) {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, Instant::now() + left);
     }
 
     fn ended(&self, id: u64) {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
     }
 
-    /// There are calls in flight, and every one of them is past `deadline`: none is left to wait for.
-    fn every_one_past(&self, deadline: Duration) -> bool {
+    /// There are calls in flight, and every one of them is past its deadline: none is left to wait for.
+    fn every_one_past(&self) -> bool {
         let calls = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        !calls.is_empty() && calls.values().all(|began| began.elapsed() > deadline)
+        !calls.is_empty() && calls.values().all(|ends| Instant::now() > *ends)
     }
 
-    fn is_past(&self, id: u64, deadline: Duration) -> bool {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&id).is_some_and(|began| began.elapsed() >= deadline)
+    fn is_past(&self, id: u64) -> bool {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&id).is_some_and(|ends| Instant::now() >= *ends)
     }
 }
 
@@ -557,6 +562,8 @@ struct Asked {
 /// One call waiting for the instance.
 struct Job {
     asked: Asked,
+    /// When the caller sent it: its deadline counts from here, queue wait included.
+    sent: Instant,
     answer: oneshot::Sender<Result<String, ComponentError>>,
 }
 
@@ -1054,7 +1061,7 @@ impl ComponentModule {
 
     async fn send(&self, asked: Asked) -> Result<Vec<u8>, ComponentError> {
         let (answer, answered) = oneshot::channel();
-        self.instance().send(Job { asked, answer }).unwrap_or_else(|unsent| {
+        self.instance().send(Job { asked, sent: Instant::now(), answer }).unwrap_or_else(|unsent| {
             let _ = unsent.0.answer.send(Err(ComponentError::Crashed("the instance stopped".to_owned())));
         });
         match answered.await {
@@ -1248,8 +1255,8 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
             let serving = async {
                 let mut next_id = 0u64;
                 let mut in_flight = FuturesUnordered::new();
-                let mut call = |job: Job| {
-                    let Job { asked: Asked { tenant, envelope, header, lending, files, limits }, answer } = job;
+                let mut call = |job: Job, left: Duration| {
+                    let Job { asked: Asked { tenant, envelope, header, lending, files, limits }, answer, .. } = job;
                     let id = next_id;
                     next_id += 1;
                     owed.borrow_mut().insert(id, answer);
@@ -1272,13 +1279,13 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         Entry::Scoped(_) => handles.open(lending, files, logs.clone(), counted.clone()),
                     };
                     let calls_in_flight = calls_in_flight.clone();
-                    calls_in_flight.began(id);
+                    calls_in_flight.began(id, left);
                     async move {
                         let called = match (entry, &opened) {
-                            (Entry::Plain(handle), _) => tokio::time::timeout(deadline, handle.call_concurrent(accessor, (tenant, envelope))).await,
-                            (Entry::Role(handle), _) => tokio::time::timeout(deadline, handle.call_concurrent(accessor, (envelope,))).await,
+                            (Entry::Plain(handle), _) => tokio::time::timeout(left, handle.call_concurrent(accessor, (tenant, envelope))).await,
+                            (Entry::Role(handle), _) => tokio::time::timeout(left, handle.call_concurrent(accessor, (envelope,))).await,
                             (Entry::Scoped(handle), Some(opened)) => {
-                                tokio::time::timeout(deadline, handle.call_concurrent(accessor, (opened.handle(), tenant, envelope))).await
+                                tokio::time::timeout(left, handle.call_concurrent(accessor, (opened.handle(), tenant, envelope))).await
                             }
                             // Fatal, so the next call starts a fresh instance,
                             // which numbers its handles afresh.
@@ -1308,7 +1315,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             Ok(Err(trap)) => {
                                 let why = failed(&trap);
                                 let others = match &why {
-                                    ComponentError::TimedOut(_) => another_ran_past(deadline),
+                                    ComponentError::TimedOut(_) | ComponentError::WaitedOut(_) => another_ran_past(deadline),
                                     ComponentError::Load(_) | ComponentError::Crashed(_) | ComponentError::OutOfMemory(_) | ComponentError::ReadCutShort(_) | ComponentError::FailedAfterReadCutShort { .. } => {
                                         ComponentError::Crashed("an earlier call crashed the instance".to_owned())
                                     }
@@ -1325,12 +1332,22 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         ended
                     }
                 };
-                in_flight.push(call(first));
+                // Calls past the bound wait here, in the order sent. A call's deadline counts from when it was sent.
+                // The call that started the instance is timed from when the instance is made: the start has its own time limit.
+                let mut waiting = std::collections::VecDeque::from([Job { sent: Instant::now(), ..first }]);
                 // Once every sender is gone, or a call passed its deadline (the queue is closed then), the instance
                 // serves the calls in flight and those already sent, then ends.
                 let mut open = true;
                 loop {
-                    let room = calls_at_once.is_none_or(|most| in_flight.len() < most);
+                    while calls_at_once.is_none_or(|most| in_flight.len() < most) {
+                        let Some(job) = waiting.pop_front() else { break };
+                        if let Some((job, left)) = turn_of(job, deadline) {
+                            in_flight.push(call(job, left));
+                        }
+                    }
+                    if !open && in_flight.is_empty() && waiting.is_empty() {
+                        return ComponentError::Crashed("the instance stopped".to_owned());
+                    }
                     tokio::select! {
                         biased;
                         () = stopping.stopped() => {
@@ -1341,8 +1358,8 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             queue.close();
                             return another_ran_past(deadline);
                         }
-                        job = queue.recv(), if open && room => match job {
-                            Some(job) => in_flight.push(call(job)),
+                        job = queue.recv(), if open => match job {
+                            Some(job) => waiting.push_back(job),
                             None => open = false,
                         },
                         Some(ended) = in_flight.next(), if !in_flight.is_empty() => match ended {
@@ -1358,9 +1375,6 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                             }
                             Ended::PastDeadline | Ended::Done => {}
                         }
-                    }
-                    if !open && in_flight.is_empty() {
-                        return ComponentError::Crashed("the instance stopped".to_owned());
                     }
                 }
             };
@@ -1378,7 +1392,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     });
     for (id, owed) in owed.borrow_mut().drain() {
         // A call that had itself run out its time is told so, whatever ended the instance.
-        let answer = if calls_in_flight.is_past(id, deadline) { ComponentError::TimedOut(deadline) } else { why.clone() };
+        let answer = if calls_in_flight.is_past(id) { ComponentError::TimedOut(deadline) } else { why.clone() };
         let _ = owed.send(Err(answer));
     }
 }
@@ -1397,6 +1411,20 @@ fn stopped_by_its_host() -> ComponentError {
 /// taken for a failure.
 fn answers_failure(answer: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(answer).ok().and_then(|envelope| envelope.get("ok").and_then(serde_json::Value::as_bool)) == Some(false)
+}
+
+/// A queued call at its turn: its caller is gone, or its deadline (counted from when it was sent) has ended, and
+/// it is dropped with what it carried and never run; else it runs, for the time its deadline has left.
+fn turn_of(job: Job, deadline: Duration) -> Option<(Job, Duration)> {
+    if job.answer.is_closed() {
+        return None;
+    }
+    let left = deadline.saturating_sub(job.sent.elapsed());
+    if left.is_zero() {
+        let _ = job.answer.send(Err(ComponentError::WaitedOut(deadline)));
+        return None;
+    }
+    Some((job, left))
 }
 
 /// Answers `first` and every call queued behind it with `error`; no instance serves them.
@@ -1451,7 +1479,7 @@ async fn instantiate(loaded: &Loaded, net: Arc<net::Table>) -> Result<(Store<Gue
     store.epoch_deadline_callback(move |store| {
         let guest = store.data();
         let stopped = guest.stopping.is_stopped() || guest.own_stop.is_stopped();
-        if stopped || guest.turns.since() > deadline || guest.calls.every_one_past(deadline) {
+        if stopped || guest.turns.since() > deadline || guest.calls.every_one_past() {
             guest.stopped.store(true, Ordering::Relaxed);
             return Ok(UpdateDeadline::Interrupt);
         }
@@ -1778,7 +1806,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 mod tests {
     use super::{
         Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
-        gating_of, with_host_part,
+        gating_of, with_host_part, ComponentError, FilesLending, Job, Lending, turn_of,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2210,5 +2238,44 @@ mod tests {
         assert!(matches!(lengths(&["7", "7"]), LengthHeaders::Length(7)));
         assert!(matches!(lengths(&["0", "7"]), LengthHeaders::Disagree));
         assert!(matches!(lengths(&["7", "7", "8"]), LengthHeaders::Disagree));
+    }
+
+    fn queued(sent: std::time::Instant) -> (Job, tokio::sync::oneshot::Receiver<Result<String, ComponentError>>) {
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let asked = super::Asked {
+            tenant: String::new(),
+            envelope: "{}".to_owned(),
+            header: None,
+            lending: Lending::refusing("no state"),
+            files: FilesLending::Refused("no files".to_owned()),
+            limits: RequestLimits::NotCounted,
+        };
+        (Job { asked, sent, answer }, answered)
+    }
+
+    /// A call whose deadline ended while it waited is answered as timed out waiting, never run.
+    #[test]
+    fn a_queued_call_past_its_deadline_is_answered_waited_out_and_not_run() {
+        let deadline = std::time::Duration::from_secs(2);
+        let (job, mut answered) = queued(std::time::Instant::now() - std::time::Duration::from_secs(3));
+        assert!(turn_of(job, deadline).is_none());
+        assert_eq!(answered.try_recv().unwrap(), Err(ComponentError::WaitedOut(deadline)));
+    }
+
+    /// A call whose caller left is dropped at its turn, with no answer to send.
+    #[test]
+    fn a_queued_call_whose_caller_left_is_dropped_not_run() {
+        let (job, answered) = queued(std::time::Instant::now());
+        drop(answered);
+        assert!(turn_of(job, std::time::Duration::from_secs(2)).is_none());
+    }
+
+    /// A call that waited half its deadline runs for the other half.
+    #[test]
+    fn a_queued_call_that_waited_half_its_deadline_runs_for_the_other_half() {
+        let deadline = std::time::Duration::from_secs(10);
+        let (job, _answered) = queued(std::time::Instant::now() - std::time::Duration::from_secs(5));
+        let (_, left) = turn_of(job, deadline).unwrap();
+        assert!(left <= std::time::Duration::from_secs(5) && left > std::time::Duration::from_millis(4900), "{left:?}");
     }
 }

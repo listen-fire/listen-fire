@@ -807,7 +807,7 @@ pub(crate) fn component_failure(label: &str, error: module_component::ComponentE
     use module_component::ComponentError;
     let message = crate::installed::shown(&error.to_string());
     match error {
-        ComponentError::TimedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
+        ComponentError::TimedOut(_) | ComponentError::WaitedOut(_) => SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp },
         ComponentError::ReadCutShort(cut) | ComponentError::FailedAfterReadCutShort { cut, .. } => {
             let message = crate::installed::shown(&cut.said_for(label));
             SlotError { code: UNANSWERED_CODE.into(), message, data: None, decided: Decided::HostGaveUp }
