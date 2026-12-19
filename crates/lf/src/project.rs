@@ -72,6 +72,9 @@ struct ProjectFile {
     /// The most runs started by `fire` that may be open at once.
     #[serde(rename = "fireLimit")]
     fire_limit: Option<serde_yaml::Value>,
+    /// The most requests to outside systems one run may make.
+    #[serde(rename = "maxRunRequests")]
+    max_run_requests: Option<serde_yaml::Value>,
 }
 
 /// The most records a listen's earlier hops may match when lf.yaml says
@@ -125,6 +128,17 @@ fn fire_limit_of(value: Option<&serde_yaml::Value>, at: &str) -> Result<usize, S
         .filter(|limit| *limit >= 1)
         .and_then(|limit| usize::try_from(limit).ok())
         .ok_or_else(|| format!("{at}: fireLimit: a whole number, at least 1, of the runs started by `fire` that may be open at once (default {DEFAULT_FIRE_LIMIT})"))
+}
+
+/// The most requests to outside systems one run may make when lf.yaml says nothing (`maxRunRequests`).
+pub const DEFAULT_RUN_REQUESTS: u64 = 10_000;
+
+fn run_request_limit_of(value: Option<&serde_yaml::Value>, at: &str) -> Result<u64, String> {
+    let Some(value) = value else { return Ok(DEFAULT_RUN_REQUESTS) };
+    value
+        .as_u64()
+        .filter(|limit| *limit >= 1)
+        .ok_or_else(|| format!("{at}: maxRunRequests: a whole number, at least 1, of the requests one run may make to outside systems (default {DEFAULT_RUN_REQUESTS})"))
 }
 
 #[derive(Deserialize)]
@@ -247,6 +261,9 @@ pub struct Project {
     /// The most runs started by `fire` that may be open, running or parked,
     /// at once (lf.yaml's `fireLimit`): a fire past it fails its run.
     pub fire_limit: usize,
+    /// The most requests to outside systems one run may make, over all its
+    /// segments (lf.yaml's `maxRunRequests`): the call past it fails the run.
+    pub run_request_limit: u64,
 }
 
 /// `maxRunCostUsd` as the platform reads `MOVEMENT_MAX_RUN_COST_USD`
@@ -370,6 +387,7 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
     let loop_window_ms = loop_window_of(file.loop_window.as_ref(), "lf.yaml")?;
     let loop_depth = loop_depth_of(file.loop_depth.as_ref(), "lf.yaml")?;
     let fire_limit = fire_limit_of(file.fire_limit.as_ref(), "lf.yaml")?;
+    let run_request_limit = run_request_limit_of(file.max_run_requests.as_ref(), "lf.yaml")?;
     if file.store.is_some() {
         return Err(format!(
             "{}: store: run state is kept by the store module now: `core: {{ store: \"@builtin/postgres\" }}` (or @builtin/sqlite, the default), set up with `listen-fire connect store=@builtin/postgres`",
@@ -424,6 +442,7 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
         loop_window_ms,
         loop_depth,
         fire_limit,
+        run_request_limit,
         root: dir,
     })
 }
@@ -602,6 +621,20 @@ mod tests {
             assert_eq!(
                 fire_limit_of(Some(&value(bad)), "lf.yaml"),
                 Err("lf.yaml: fireLimit: a whole number, at least 1, of the runs started by `fire` that may be open at once (default 10000)".to_string()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_request_limit_is_read_like_fire_limit() {
+        let value = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+        assert_eq!(run_request_limit_of(None, "lf.yaml"), Ok(10_000));
+        assert_eq!(run_request_limit_of(Some(&value("3")), "lf.yaml"), Ok(3));
+        for bad in ["0", "-1", "1.5", "\"10k\"", "\"3\"", "x", "null", "[]"] {
+            assert_eq!(
+                run_request_limit_of(Some(&value(bad)), "lf.yaml"),
+                Err("lf.yaml: maxRunRequests: a whole number, at least 1, of the requests one run may make to outside systems (default 10000)".to_string()),
                 "{bad}"
             );
         }

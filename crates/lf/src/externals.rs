@@ -1797,6 +1797,7 @@ pub(crate) mod tests {
             loop_window_ms: crate::project::DEFAULT_LOOP_WINDOW_MS,
             loop_depth: crate::project::DEFAULT_LOOP_DEPTH,
             fire_limit: crate::project::DEFAULT_FIRE_LIMIT,
+            run_request_limit: crate::project::DEFAULT_RUN_REQUESTS,
             resend_window: Default::default(),
         }
     }
