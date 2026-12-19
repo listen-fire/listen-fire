@@ -422,6 +422,36 @@ pub(crate) mod tests {
         (address, seen)
     }
 
+    /// A server on 127.0.0.1 answering `hi` after `delay`, or sooner dropping a request whose sender closed
+    /// its connection; the most requests it held at once.
+    async fn serve_until_closed(delay: Duration) -> (SocketAddr, Rc<Cell<usize>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (now, most) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let seen = most.clone();
+        tokio::task::spawn_local(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let (now, most) = (now.clone(), most.clone());
+                tokio::task::spawn_local(async move {
+                    now.set(now.get() + 1);
+                    most.set(most.get().max(now.get()));
+                    let _ = socket.read(&mut [0u8; 4096]).await;
+                    let mut rest = [0u8; 64];
+                    tokio::select! {
+                        () = tokio::time::sleep(delay) => {
+                            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nhi").await;
+                        }
+                        _ = socket.read(&mut rest) => {}
+                    }
+                    now.set(now.get() - 1);
+                });
+            }
+        });
+        (address, seen)
+    }
+
     async fn call(module: &ComponentModule, envelope: &str, limits: RequestLimits) -> String {
         let calling = Calling { tenant: "local", envelope: envelope.as_bytes(), header: None, lending: Lending::refusing("none"), files: FilesLending::not_lent("records.list"), limits };
         String::from_utf8(module.call_with(calling).await.unwrap()).unwrap()
@@ -486,6 +516,37 @@ pub(crate) mod tests {
             for _ in 0..4 {
                 assert!(matches!(limiter.acquire(&caller().request(&concurrent(4))).unwrap(), Grant::Granted { .. }));
             }
+        });
+    }
+
+    /// An unnamed request asks under the newest call in flight; when that call answers first, the request is
+    /// cut with it, so the place its call's ticket gave back is not still in use at the vendor.
+    #[test]
+    fn an_unnamed_request_ends_with_the_call_it_was_placed_under() {
+        on_one_thread(async {
+            let (address, most) = serve_until_closed(Duration::from_millis(2_000)).await;
+            let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
+            let module = hello_component();
+            let (older_gate, _older_ticket) = gate_over(&concurrent(1), limiter.clone());
+            let older = tokio::task::spawn_local({
+                let module = module.clone();
+                let envelope = format!(r#"{{"url":"http://{address}/slow","untagged":true,"after":300}}"#);
+                async move { call(&module, &envelope, RequestLimits::Counted(Arc::new(older_gate))).await }
+            });
+            // The newer call begins once the older one has, is in flight when the older one's unnamed request
+            // asks, and answers at 700 ms with a request its host may not reach, which asks for no place.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (newer_gate, newer_ticket) = gate_over(&concurrent(1), limiter.clone());
+            let newer = call(&module, r#"{"url":"http://not-reached.example/x","after":600}"#, RequestLimits::Counted(Arc::new(newer_gate))).await;
+            assert!(newer.contains("error"), "{newer}");
+            // As listen-fire does when a call answers: its ticket ends, giving back the places on it.
+            drop(newer_ticket);
+            let (third_gate, _third_ticket) = gate_over(&concurrent(1), limiter.clone());
+            let third = call(&module, &format!(r#"{{"url":"http://{address}/third"}}"#), RequestLimits::Counted(Arc::new(third_gate))).await;
+            assert_eq!(third, "hi");
+            let older = older.await.unwrap();
+            assert!(older.contains("error"), "the unnamed request was not cut with the call it was placed under: {older}");
+            assert_eq!(most.get(), 1, "the vendor held two requests at once under concurrent: 1");
         });
     }
 

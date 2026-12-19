@@ -647,6 +647,8 @@ struct Placing {
     asking: Arc<Semaphore>,
     call_ends: Instant,
     most_wait: Duration,
+    /// The ending of the call it asks under, whose ticket holds its place.
+    ending: watch::Receiver<Ending>,
 }
 
 /// The limits a request is counted under: those of the call it names when that call is in flight, else of the
@@ -676,7 +678,7 @@ fn gating_of(live: &Live, named: Option<u64>, deadline: Duration, most_wait: Dur
     }
     // The request ends with the last of the calls it may belong to, so it asks under that one.
     let (gate, last) = gates.iter().max_by_key(|(_, call)| call.began).copied().unwrap_or(gates[0]);
-    Gating::Counted(Placing { gate: gate.clone(), asking: last.asking.clone(), call_ends: last.began + deadline, most_wait })
+    Gating::Counted(Placing { gate: gate.clone(), asking: last.asking.clone(), call_ends: last.began + deadline, most_wait, ending: last.ending.subscribe() })
 }
 
 impl Placing {
@@ -1642,7 +1644,7 @@ impl WasiHttpHooks for Hooks {
         // Every body is counted whatever length it declares: a declared length is the module's word.
         let limit = self.sent_limit;
         request = request.map(|body| http_body_util::BodyExt::boxed_unsync(Counting { body, counted, limit, host, cut: false }));
-        let mut ends = Ends { endings, past_deadline: None };
+        let mut ends = Ends { endings, past_deadline: None, placed_under: None };
         match swap_call_header(request.headers_mut(), &Calls { lent: &self.lent, live: &self.live, ever_lent: &self.ever_lent }) {
             Whose::Unnamed => {}
             Whose::Ended => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
@@ -1658,11 +1660,15 @@ impl WasiHttpHooks for Hooks {
 }
 
 /// The signals that end a request: each call it is charged to returning or passing its deadline (the
-/// request ends with the last of several), and the deadline of the call whose lent header it went out with.
+/// request ends with the last of several), the deadline of the call whose lent header it went out with,
+/// and the end of the call it asked a place under.
 #[derive(Clone)]
 struct Ends {
     endings: Vec<watch::Receiver<Ending>>,
     past_deadline: Option<watch::Receiver<bool>>,
+    /// A counted request's place is on the ticket of the call it asked under, and that ticket ends with the
+    /// call, giving the place back: the request ends then, though another call it is charged to runs on.
+    placed_under: Option<watch::Receiver<Ending>>,
 }
 
 impl Ends {
@@ -1675,9 +1681,16 @@ impl Ends {
                 None => false,
             }
         };
+        let placed_under = async {
+            match self.placed_under.as_mut() {
+                Some(ending) => Some(ending.wait_for(|ending| *ending != Ending::Open).await.map_or(Ending::Returned, |ended| *ended)),
+                None => None,
+            }
+        };
         tokio::select! {
             ended = calls => if ended.contains(&Ending::PastDeadline) { CALL_PAST_DEADLINE } else { CALL_ENDED },
             true = deadline => CALL_PAST_DEADLINE,
+            Some(ended) = placed_under => if ended == Ending::PastDeadline { CALL_PAST_DEADLINE } else { CALL_ENDED },
         }
     }
 }
@@ -1697,6 +1710,7 @@ async fn sent_when_placed(sending: Sending, placing: Option<Placing>, mut ends: 
     let place = match placing {
         None => None,
         Some(placing) => {
+            ends.placed_under = Some(placing.ending.clone());
             let placed = tokio::select! {
                 placed = placing.ask() => placed,
                 said = ends.ended() => return Err(wasmtime_wasi_http::Error::InternalError(Some(said.to_owned()))),
