@@ -1,16 +1,16 @@
 // The role's answers, through the slot envelope rules the component answers by,
 // against a fake Chat Completions API: the request fields the host sends (E2's
 // widened contract), the prices and cost lines the shared client bills by
-// (modules/anthropic/pricing.ts), the install's model settings, and no part of
+// (packages/anthropic/pricing.ts), the install's model settings, and no part of
 // the key in any failure.
 
 import { PROTOCOL_VERSION } from 'engine-contracts';
 import { ModelsCallAnswer, ModelsPricesAnswer } from 'engine-contracts/slots';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../../modules/anthropic/behaviour.json';
-import pricing from '../../../modules/anthropic/prices.json';
-import { costMicrodollars as sharedCost } from '../../../modules/anthropic/pricing';
+import behaviour from '../../../packages/anthropic/behaviour.json';
+import pricing from '../../../packages/anthropic/prices.json';
+import { costMicrodollars as sharedCost } from '../../../packages/anthropic/pricing';
 import { BEHAVIOUR_BACKOFF } from '../openai';
 import { MANIFEST, costMicrodollars, modelsAnswer, type Reaching } from '../models';
 import { fakeChatApi, streamOf, type Chunks, type Fake, type Scripted } from './fake_chat_api';

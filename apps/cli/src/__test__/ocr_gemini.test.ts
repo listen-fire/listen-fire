@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
-import pricing from '../../../../modules/anthropic/prices.json';
+import pricing from '../../../../packages/anthropic/prices.json';
 import { fakeGeminiApi, filePartOf, replyOf, type Fake } from '../../../../role-modules/ocr-gemini/__test__/fake_gemini_api';
 import { companies, project } from './example';
 import { geminiOcrModule, withRoleModules, type RoleModuleProject } from './role_module';

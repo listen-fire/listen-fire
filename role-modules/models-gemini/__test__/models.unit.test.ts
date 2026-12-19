@@ -1,7 +1,7 @@
 // The role's answers, through the slot envelope rules the component answers by,
 // against a fake Gemini API: the request fields the host sends (E2's widened
 // contract), the prices and cost lines the shared client bills by
-// (modules/anthropic/pricing.ts), the install's model settings, the answers
+// (packages/anthropic/pricing.ts), the install's model settings, the answers
 // the repository's own models module gives for the same calls, and no part of
 // the key in any failure.
 
@@ -10,9 +10,9 @@ import { MODELS_METHODS, ModelsCallAnswer, ModelsCallRequest, ModelsPricesAnswer
 import { SlotClient, commonSlotCases, modelsSlotCases, serveSlot, type ServedSlot } from 'module-runtime/module-wire';
 import { answerSlotRequest } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../../modules/anthropic/behaviour.json';
-import pricing from '../../../modules/anthropic/prices.json';
-import { costMicrodollars as sharedCost } from '../../../modules/anthropic/pricing';
+import behaviour from '../../../packages/anthropic/behaviour.json';
+import pricing from '../../../packages/anthropic/prices.json';
+import { costMicrodollars as sharedCost } from '../../../packages/anthropic/pricing';
 import { fakeGemini } from '../../../modules/models/__test__/fake_vendors';
 import { callModel as referenceCall, readInstall as referenceInstall } from '../../../modules/models/models';
 import { chatProviderOf } from '../../../packages/model-providers/chat';

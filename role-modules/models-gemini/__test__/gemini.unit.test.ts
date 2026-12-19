@@ -2,9 +2,9 @@
 // the one the repository's provider (packages/model-providers/providers/gemini.ts)
 // sends through the Google SDK, the replies it reads held equal to the
 // provider's assembly of the same chunks, and the retries of
-// modules/anthropic/behaviour.json (the numbers the shared client retries by).
+// packages/anthropic/behaviour.json (the numbers the shared client retries by).
 
-import behaviour from '../../../modules/anthropic/behaviour.json';
+import behaviour from '../../../packages/anthropic/behaviour.json';
 import { fakeGemini, FAKE_TEXT } from '../../../modules/models/__test__/fake_vendors';
 import { chatProviderOf } from '../../../packages/model-providers/chat';
 import { assertSchemaIsNotRecursive, toAnthropicMessage } from '../../../packages/model-providers/providers/gemini';

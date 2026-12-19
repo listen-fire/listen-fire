@@ -2,7 +2,7 @@
 // request per turn, read whole and reassembled from its server sent events; a
 // reply cut off at the output ceiling continued where it stopped; a reply that
 // spent the whole ceiling thinking asked again one effort lower; a failed
-// request retried with the delays of modules/anthropic/behaviour.json.
+// request retried with the delays of packages/anthropic/behaviour.json.
 //
 // The module keeps no count of requests in flight: it declares its limit in
 // its manifest, and the host keeps it around each call.
@@ -15,7 +15,7 @@
 // appears in the key taken out (`withoutKey`). A key rewritten in some other
 // way (reversed, spelled out, split apart) is not caught.
 
-import behaviour from '../../modules/anthropic/behaviour.json';
+import behaviour from '../../packages/anthropic/behaviour.json';
 
 const API_VERSION = '2023-06-01';
 /** A request that has not finished after this long has hung (the SDK's own default timeout). */

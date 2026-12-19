@@ -1,7 +1,7 @@
 // The ocr role's answers over the Gemini API: `ocr.read` and `ocr.prices`
 // (docs/contracts/ocr-slot.md). The file goes inline to the install's model
 // with an instruction to transcribe it, and the answer is priced from the
-// table the shared client bills from (modules/anthropic/prices.json), by the
+// table the shared client bills from (packages/anthropic/prices.json), by the
 // token counts the reply carries. Which Gemini model reads is the install's:
 // its `model_map` line for `claude-sonnet-5` (the model a call named `sonnet`
 // goes to), else its `model`, else `gemini-3.8-flash`.
@@ -20,8 +20,8 @@ import {
 } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../modules/anthropic/behaviour.json';
-import pricing from '../../modules/anthropic/prices.json';
+import behaviour from '../../packages/anthropic/behaviour.json';
+import pricing from '../../packages/anthropic/prices.json';
 
 import { ReadFailure, generate, withoutKey, type Transport } from './gemini_read';
 
@@ -147,7 +147,7 @@ function readInstall(settings: Record<string, unknown>): Install {
   const model = mapLines(text(settings, 'model_map')).get(READER_NAME) ?? text(settings, 'model') ?? DEFAULT_MODEL;
   const price = priceFor(model);
   if (price === undefined) {
-    throw new SlotRefusal('bad_setting', `a file is read on ${PROVIDER}/${model}, which has no price: name a priced model (modules/anthropic/prices.json lists them)`);
+    throw new SlotRefusal('bad_setting', `a file is read on ${PROVIDER}/${model}, which has no price: name a priced model (packages/anthropic/prices.json lists them)`);
   }
   return {
     model,

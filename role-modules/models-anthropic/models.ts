@@ -1,5 +1,5 @@
 // The models role's answers over the Anthropic client: `models.call` and
-// `models.prices`, priced from @lf/anthropic's table (modules/anthropic/
+// `models.prices`, priced from @lf/anthropic's table (packages/anthropic/
 // prices.json), which the build reads.
 
 import { chatModelNames } from 'engine-contracts/model_names';
@@ -16,8 +16,8 @@ import {
 } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../modules/anthropic/behaviour.json';
-import pricing from '../../modules/anthropic/prices.json';
+import behaviour from '../../packages/anthropic/behaviour.json';
+import pricing from '../../packages/anthropic/prices.json';
 
 import { ChatFailure, chatDetailed, withoutKey, type ChatOptions, type TokenCounts, type Transport } from './anthropic';
 

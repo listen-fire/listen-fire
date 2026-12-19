@@ -2,10 +2,10 @@
 // /v1beta/models/<model>:generateContent`, the file inline, the answer read
 // whole. The key goes in the `x-goog-api-key` header, so no address holds it.
 // A failed request is retried with the attempts and delays of
-// modules/anthropic/behaviour.json (the numbers the shared client retries by):
+// packages/anthropic/behaviour.json (the numbers the shared client retries by):
 // only a timeout, a conflict, a 429, a 5xx or a lost connection is retried.
 
-import behaviour from '../../modules/anthropic/behaviour.json';
+import behaviour from '../../packages/anthropic/behaviour.json';
 
 const API_VERSION = 'v1beta';
 const CONNECT_FAILED = 'could not connect to the Gemini API';

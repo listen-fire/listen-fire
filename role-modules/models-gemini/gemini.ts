@@ -4,7 +4,7 @@
 // `streamGenerateContent` request per turn, read whole and reassembled from
 // its server sent events; a reply cut off at the output ceiling continued
 // where it stopped; a structured answer asked for as one forced function call;
-// a failed request retried with the delays of modules/anthropic/behaviour.json
+// a failed request retried with the delays of packages/anthropic/behaviour.json
 // (the numbers the shared client retries by, whichever vendor it speaks to).
 //
 // The module keeps no count of requests in flight: it declares its limit in
@@ -21,7 +21,7 @@
 // appears in the key taken out (`withoutKey`). A key rewritten in some other
 // way (reversed, spelled out, split apart) is not caught.
 
-import behaviour from '../../modules/anthropic/behaviour.json';
+import behaviour from '../../packages/anthropic/behaviour.json';
 
 /** A request that has not finished after this long has hung. The SDK sets no time limit of its own; this one only ends a request nothing will answer. */
 export const REQUEST_TIMEOUT_MS = 600_000;

@@ -1,6 +1,6 @@
 // The models role's answers over the Gemini API: `models.call` and
 // `models.prices`, priced from the table the shared client bills from
-// (modules/anthropic/prices.json). Which Gemini model answers each name a call
+// (packages/anthropic/prices.json). Which Gemini model answers each name a call
 // may write is the install's: its `model_map` line, else its `model`, else
 // `gemini-3.8-flash` (modules/models/models.ts's own default for this vendor).
 
@@ -18,8 +18,8 @@ import {
 } from 'engine-contracts/slots';
 import { SlotRefusal, type SlotAnswer } from 'module-runtime/module_wire/slot_answer';
 
-import behaviour from '../../modules/anthropic/behaviour.json';
-import pricing from '../../modules/anthropic/prices.json';
+import behaviour from '../../packages/anthropic/behaviour.json';
+import pricing from '../../packages/anthropic/prices.json';
 
 import { ChatFailure, chatDetailed, chatStructured, type ChatOptions, type Effort, type TokenCounts, type Transport, withoutKey } from './gemini';
 
@@ -132,7 +132,7 @@ function readInstall(settings: Record<string, unknown>): Install {
   for (const name of chatModelNames) {
     const wire = own.get(name) ?? fallback;
     if (priceFor(`${PROVIDER}/${wire}`) === undefined) {
-      throw new SlotRefusal('bad_setting', `models sends ${name} to ${PROVIDER}/${wire}, which has no price: name a priced model (modules/anthropic/prices.json lists them)`);
+      throw new SlotRefusal('bad_setting', `models sends ${name} to ${PROVIDER}/${wire}, which has no price: name a priced model (packages/anthropic/prices.json lists them)`);
     }
     wireModels.set(name, wire);
   }

@@ -1,6 +1,6 @@
 // A reply with no choices is the call's to answer as a reply it cannot read.
 
-import behaviour from '../../../modules/anthropic/behaviour.json';
+import behaviour from '../../../packages/anthropic/behaviour.json';
 import { ChatFailure, chatDetailed, type ChatOptions } from '../openai';
 import { fakeChatApi, streamOf, transportTo, type Fake, type Scripted } from './fake_chat_api';
 
