@@ -75,6 +75,9 @@ struct ProjectFile {
     /// The most requests to outside systems one run may make.
     #[serde(rename = "maxRunRequests")]
     max_run_requests: Option<serde_yaml::Value>,
+    /// The most bytes one answer from a module may be.
+    #[serde(rename = "maxAnswerBytes")]
+    max_answer_bytes: Option<serde_yaml::Value>,
 }
 
 /// The most records a listen's earlier hops may match when lf.yaml says
@@ -139,6 +142,17 @@ fn run_request_limit_of(value: Option<&serde_yaml::Value>, at: &str) -> Result<u
         .as_u64()
         .filter(|limit| *limit >= 1)
         .ok_or_else(|| format!("{at}: maxRunRequests: a whole number, at least 1, of the requests one run may make to outside systems (default {DEFAULT_RUN_REQUESTS})"))
+}
+
+/// The most bytes one answer from a module may be when lf.yaml says nothing (`maxAnswerBytes`).
+pub const DEFAULT_ANSWER_BYTES: u64 = 16 * 1024 * 1024;
+
+fn answer_bytes_of(value: Option<&serde_yaml::Value>, at: &str) -> Result<u64, String> {
+    let Some(value) = value else { return Ok(DEFAULT_ANSWER_BYTES) };
+    value
+        .as_u64()
+        .filter(|bytes| *bytes >= 1)
+        .ok_or_else(|| format!("{at}: maxAnswerBytes: a whole number, at least 1, of the bytes one answer from a module may be (default {DEFAULT_ANSWER_BYTES})"))
 }
 
 #[derive(Deserialize)]
@@ -264,6 +278,8 @@ pub struct Project {
     /// The most requests to outside systems one run may make, over all its
     /// segments (lf.yaml's `maxRunRequests`): the call past it fails the run.
     pub run_request_limit: u64,
+    /// The most bytes one answer from a module may be (lf.yaml's `maxAnswerBytes`): a longer one fails its call.
+    pub answer_bytes: u64,
 }
 
 /// `maxRunCostUsd` as the platform reads `MOVEMENT_MAX_RUN_COST_USD`
@@ -388,6 +404,7 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
     let loop_depth = loop_depth_of(file.loop_depth.as_ref(), "lf.yaml")?;
     let fire_limit = fire_limit_of(file.fire_limit.as_ref(), "lf.yaml")?;
     let run_request_limit = run_request_limit_of(file.max_run_requests.as_ref(), "lf.yaml")?;
+    let answer_bytes = answer_bytes_of(file.max_answer_bytes.as_ref(), "lf.yaml")?;
     if file.store.is_some() {
         return Err(format!(
             "{}: store: run state is kept by the store module now: `core: {{ store: \"@builtin/postgres\" }}` (or @builtin/sqlite, the default), set up with `listen-fire connect store=@builtin/postgres`",
@@ -443,6 +460,7 @@ fn load_pinned(from: &Path, older_key_loads: bool) -> Result<Project, String> {
         loop_depth,
         fire_limit,
         run_request_limit,
+        answer_bytes,
         root: dir,
     })
 }
@@ -621,6 +639,20 @@ mod tests {
             assert_eq!(
                 fire_limit_of(Some(&value(bad)), "lf.yaml"),
                 Err("lf.yaml: fireLimit: a whole number, at least 1, of the runs started by `fire` that may be open at once (default 10000)".to_string()),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn answer_bytes_is_read_like_fire_limit() {
+        let value = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+        assert_eq!(answer_bytes_of(None, "lf.yaml"), Ok(16_777_216));
+        assert_eq!(answer_bytes_of(Some(&value("1024")), "lf.yaml"), Ok(1024));
+        for bad in ["0", "-1", "1.5", "\"16MiB\"", "lots"] {
+            assert_eq!(
+                answer_bytes_of(Some(&value(bad)), "lf.yaml"),
+                Err("lf.yaml: maxAnswerBytes: a whole number, at least 1, of the bytes one answer from a module may be (default 16777216)".to_string()),
                 "{bad}"
             );
         }

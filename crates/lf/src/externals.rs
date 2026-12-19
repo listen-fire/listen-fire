@@ -894,6 +894,7 @@ fn retired_setting_refusal(listen: &Obj, install: Option<&Credential>) -> Option
 /// project's start is its slowest module's, not the sum of them.
 pub async fn start_externals(project: &Project, externals: &[External], credentials: &Credentials, tenant: &str) -> Result<Vec<RunningExternal>, String> {
     crate::module_hosts::configure(project.module_idle_timeout, project.call_timeout);
+    crate::module_hosts::configure_answer_limit(project.answer_bytes);
     // Every process registered before any starts, so the shared host
     // starts once with all its modules.
     let mut starting = Vec::new();
@@ -1798,6 +1799,7 @@ pub(crate) mod tests {
             loop_depth: crate::project::DEFAULT_LOOP_DEPTH,
             fire_limit: crate::project::DEFAULT_FIRE_LIMIT,
             run_request_limit: crate::project::DEFAULT_RUN_REQUESTS,
+            answer_bytes: crate::project::DEFAULT_ANSWER_BYTES,
             resend_window: Default::default(),
         }
     }

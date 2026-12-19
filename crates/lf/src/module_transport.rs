@@ -157,10 +157,12 @@ pub struct Posting<'a> {
     pub headers: &'a [(String, String)],
     pub body: Vec<u8>,
     pub sent: &'a mut bool,
+    /// The most bytes of answer to take: one past it is cut where it passes, frame by frame.
+    pub bound: Option<u64>,
 }
 
-pub async fn post_noting_sent(Posting { base_url, headers, body, sent }: Posting<'_>) -> Result<Answer, String> {
-    Ok(send(hyper::Method::POST, base_url, headers, body, sent, None).await?)
+pub async fn post_noting_sent(Posting { base_url, headers, body, sent, bound }: Posting<'_>) -> Result<Answer, Failure> {
+    send(hyper::Method::POST, base_url, headers, body, sent, bound).await
 }
 
 /// What one bounded read may take: at most `bytes` of body, ended within `within` from the start.
@@ -492,6 +494,41 @@ mod tests {
     fn on_one_thread<F: std::future::Future>(future: F) -> F::Output {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         tokio::task::LocalSet::new().block_on(&runtime, future)
+    }
+
+    /// A module that answers a hundred bytes every twenty milliseconds with no end: the call timeout is long.
+    #[test]
+    fn a_slow_answer_is_cut_at_the_bound_not_held_whole() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        on_one_thread(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://127.0.0.1:{}/rpc", listener.local_addr().unwrap().port());
+            let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+            let noted = closed.clone();
+            tokio::task::spawn_local(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let _ = stream.read(&mut [0u8; 4096]).await;
+                if stream.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n").await.is_err() {
+                    return;
+                }
+                let hard_stop = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                while tokio::time::Instant::now() < hard_stop {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    let chunk = format!("64\r\n{}\r\n", "x".repeat(100));
+                    if stream.write_all(chunk.as_bytes()).await.is_err() {
+                        noted.set(true);
+                        return;
+                    }
+                }
+            });
+            let started = tokio::time::Instant::now();
+            let mut sent = false;
+            let cut = post_noting_sent(Posting { base_url: &url, headers: &[], body: Vec::new(), sent: &mut sent, bound: Some(1000) }).await;
+            assert!(matches!(cut, Err(Failure::OverTheBound { .. })), "{cut:?}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert!(closed.get(), "the connection was dropped at the bound");
+        });
     }
 
     #[test]

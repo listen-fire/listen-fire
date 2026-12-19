@@ -47,6 +47,17 @@ pub fn configure(idle_timeout: Duration, call_timeout: Duration) {
     CALL_TIMEOUT_MS.store(call_timeout.as_millis() as u64, Ordering::Relaxed);
 }
 
+static ANSWER_BYTES: AtomicU64 = AtomicU64::new(crate::project::DEFAULT_ANSWER_BYTES);
+
+pub fn configure_answer_limit(bytes: u64) {
+    ANSWER_BYTES.store(bytes, Ordering::Relaxed);
+}
+
+/// The most bytes one answer from a module may be (lf.yaml's `maxAnswerBytes`).
+pub fn answer_limit() -> u64 {
+    ANSWER_BYTES.load(Ordering::Relaxed)
+}
+
 pub fn call_timeout() -> Duration {
     Duration::from_millis(CALL_TIMEOUT_MS.load(Ordering::Relaxed))
 }

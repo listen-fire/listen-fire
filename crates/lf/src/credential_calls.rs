@@ -544,6 +544,11 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
     if let Some(run) = run {
         run.add(answered.requests);
     }
+    // A served module's address is all the protocol layer knew to call it by.
+    let mut answered = answered;
+    if let Err(RpcError::AnswerTooLarge { module, .. }) = &mut answered.answer {
+        *module = target.external.manifest.module_name().unwrap_or(name).to_string();
+    }
     #[cfg(feature = "wasm")]
     let answered = refuse_unstored(answered, sending.method, name, &|file| stored_here.holds(file));
     #[cfg(not(feature = "wasm"))]

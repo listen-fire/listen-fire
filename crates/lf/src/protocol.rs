@@ -223,7 +223,12 @@ pub enum RpcError {
     Protocol { code: String, message: String, method: String, refusal: Option<Js> },
     /// `RemoteResponseShapeError`: an answer that is not the protocol's.
     Shape(String),
+    /// An answer longer than lf.yaml's `maxAnswerBytes`: refused without being read, or cut as it came.
+    AnswerTooLarge { module: String, method: String, limit: u64 },
 }
+
+/// The name of the failure of a module's answer past `maxAnswerBytes`.
+pub const ANSWER_TOO_LARGE_NAME: &str = "ModuleAnswerTooLarge";
 
 /// The kind of a module's refusal: non empty text, in an object. Anything else
 /// is no refusal.
@@ -240,6 +245,9 @@ impl RpcError {
                 Some(kind) => format!("Remote adapter error for method \"{method}\": {code} ({kind}) — {message}"),
                 None => format!("Remote adapter error for method \"{method}\": {code} — {message}"),
             },
+            RpcError::AnswerTooLarge { module, method, limit } => format!(
+                "\"{module}\" answered {method} with more than {limit} bytes, the most one answer may be (lf.yaml's maxAnswerBytes). Read fewer records at a time (a LIMIT, a narrower WHERE), or raise maxAnswerBytes."
+            ),
         }
     }
 
@@ -250,6 +258,7 @@ impl RpcError {
             RpcError::Transport { .. } => "RemoteTransportError",
             RpcError::Protocol { .. } => "RemoteProtocolError",
             RpcError::Shape(_) => "RemoteResponseShapeError",
+            RpcError::AnswerTooLarge { .. } => ANSWER_TOO_LARGE_NAME,
         }
     }
 
@@ -335,6 +344,9 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
     let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
     let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending, files, limits };
     let answer = match component.call_with(calling).await {
+        Ok(bytes) if bytes.len() as u64 > crate::module_hosts::answer_limit() => {
+            Err(RpcError::AnswerTooLarge { module: module.package.to_string(), method: call.method.to_string(), limit: crate::module_hosts::answer_limit() })
+        }
         Ok(bytes) => read_answer(&call, &bytes, &mut beside),
         Err(module_component::ComponentError::FailedAfterReadCutShort { answer, cut }) => failed_after_cut_short(&module, &call, answer.as_bytes(), &cut, &mut beside),
         Err(error) => Err(component_fault(&module, call.method, error)),
@@ -423,6 +435,7 @@ fn write_failure_after_cut_short(module: &str, method: &str, cut: &module_compon
         RpcError::Protocol { code, message, method, refusal } if code == WRITE_NOT_APPLIED_CODE || code == WRITE_MAY_HAVE_APPLIED_CODE => RpcError::Protocol { code, message, method, refusal },
         RpcError::Protocol { message, refusal, .. } => may_have_applied(message, refusal),
         RpcError::Unreachable(message) | RpcError::Unanswered(message) | RpcError::Shape(message) => may_have_applied(message, None),
+        too_large @ RpcError::AnswerTooLarge { .. } => may_have_applied(too_large.message(), None),
         RpcError::Transport { status, .. } => may_have_applied(format!("module \"{module}\" answered \"{method}\" with status {status}"), None),
     }
 }
@@ -476,8 +489,13 @@ async fn post(call: Call<'_>, carried: Carried, beside: &mut Beside) -> Result<J
     if let Some(label) = call.kit_label {
         headers.push((KIT_CALL_HEADER.to_string(), label.to_string()));
     }
-    let posting = crate::module_transport::Posting { base_url: call.base_url, headers: &headers, body: body.to_string().into_bytes(), sent: &mut beside.sent };
-    let answer = crate::module_transport::post_noting_sent(posting).await.map_err(|e| unreachable(&e))?;
+    let limit = crate::module_hosts::answer_limit();
+    let posting = crate::module_transport::Posting { base_url: call.base_url, headers: &headers, body: body.to_string().into_bytes(), sent: &mut beside.sent, bound: Some(limit) };
+    let answer = match crate::module_transport::post_noting_sent(posting).await {
+        Ok(answer) => answer,
+        Err(crate::module_transport::Failure::OverTheBound { .. }) => return Err(RpcError::AnswerTooLarge { module: call.base_url.to_string(), method: call.method.to_string(), limit }),
+        Err(failure) => return Err(unreachable(&String::from(failure))),
+    };
     if !(200..300).contains(&answer.status) {
         return Err(RpcError::Transport { status: answer.status, method: call.method.to_string() });
     }
@@ -538,6 +556,17 @@ mod tests {
         let received: serde_json::Value = serde_json::from_str(&envelope).unwrap();
         let taken_out = received["params"]["fields"]["Docs"][0]["deeper"]["file"].clone();
         assert_eq!(crate::files_lending::file_values(&params), vec![taken_out]);
+    }
+
+    #[test]
+    fn an_answer_past_the_limit_is_named_and_says_what_to_raise() {
+        let error = RpcError::AnswerTooLarge { module: "@lf/airtable".into(), method: "getRelated".into(), limit: 16_777_216 };
+        assert_eq!(error.name(), "ModuleAnswerTooLarge");
+        assert_eq!(
+            error.message(),
+            "\"@lf/airtable\" answered getRelated with more than 16777216 bytes, the most one answer may be (lf.yaml's maxAnswerBytes). Read fewer records at a time (a LIMIT, a narrower WHERE), or raise maxAnswerBytes."
+        );
+        assert!(matches!(crate::remote::CallFailure::from(error), crate::remote::CallFailure::Adapter { code: None, name: Some(name), .. } if name == "ModuleAnswerTooLarge"));
     }
 
     /// A served module's call past its limit is `Unanswered` once its request was sent, and `Unreachable`

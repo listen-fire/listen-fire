@@ -260,7 +260,7 @@ impl From<RpcError> for CallFailure {
     fn from(error: RpcError) -> CallFailure {
         let (code, refusal) = match &error {
             RpcError::Protocol { code, message, refusal, .. } => (Some(code.clone()), refusal.as_ref().and_then(|r| refusal_detail(r, message))),
-            RpcError::Unreachable(_) | RpcError::Unanswered(_) | RpcError::Transport { .. } | RpcError::Shape(_) => (None, None),
+            RpcError::Unreachable(_) | RpcError::Unanswered(_) | RpcError::Transport { .. } | RpcError::Shape(_) | RpcError::AnswerTooLarge { .. } => (None, None),
         };
         let unanswered = matches!(error, RpcError::Unanswered(_));
         CallFailure::Adapter { message: error.message(), name: Some(error.name().to_string()), status: error.status(), code, refusal, unanswered }
