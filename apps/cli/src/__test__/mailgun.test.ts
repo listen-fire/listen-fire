@@ -50,8 +50,8 @@ interface Said {
 const HELLO: Said = { sender: 'ada@example.com', subject: 'Hello', body: 'Hi' };
 
 /** One message to `recipient`, posted to the module's door as Mailgun signs it. */
-function sentTo(dir: string, recipient: string, id = recipient, said: Said = HELLO, key = SIGNING_KEY): ReturnType<typeof lf> {
-  const timestamp = String(Math.floor(Date.now() / 1000));
+function sentTo(dir: string, recipient: string, id = recipient, said: Said = HELLO, key = SIGNING_KEY, signedSecondsAgo = 0): ReturnType<typeof lf> {
+  const timestamp = String(Math.floor(Date.now() / 1000) - signedSecondsAgo);
   const token = `tok-${id}`;
   const signature = createHmac('sha256', key).update(timestamp + token).digest('hex');
   const form = new URLSearchParams({ sender: said.sender, recipient, To: recipient, subject: said.subject, 'body-plain': said.body, 'Message-Id': `<m-${id}>`, timestamp, token, signature, ...(said.through !== undefined ? { 'X-Forwarded-For': said.through } : {}) });
@@ -60,10 +60,10 @@ function sentTo(dir: string, recipient: string, id = recipient, said: Said = HEL
   return lf(dir, 'run', '--webhook', 'mailgun', '--body', file, '--header', 'content-type:application/x-www-form-urlencoded');
 }
 
-async function intake(listens = INTAKE, secret: string | null = SIGNING_KEY): Promise<string> {
+async function intake(listens = INTAKE, secret: string | null = SIGNING_KEY, settings: string[] = []): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'lf-mailgun-'));
   assert.equal(lf(dir, 'init', dir).code, 0);
-  const connected = await ok(lfAsked(dir, ['connect', '@lf/mailgun', ...(secret !== null ? ['--webhook-secret', secret] : [])], { answers: [''] }));
+  const connected = await ok(lfAsked(dir, ['connect', '@lf/mailgun', ...(secret !== null ? ['--webhook-secret', secret] : []), ...settings.flatMap((setting) => ['--setting', setting])], { answers: ['', ''] }));
   assert.match(connected, /connected mailgun/);
   assert.match(connected, /works without a user credential/);
   writeFileSync(join(dir, 'movements/intake.mvt'), listens);
@@ -213,4 +213,16 @@ test('a post signed with another key, or posted to a connection with no signing 
   const refused = sentTo(unsecured, 'inbox+deals@acme.test', 'unsecured');
   assert.doesNotMatch(refused.out, /returned/);
   assert.match(refused.out, /Webhook refused by its module for subscription mailgun/);
+});
+
+test('a post signed ten minutes ago runs nothing, until the connection raises signature_max_age_seconds', async () => {
+  const dir = await intake();
+  const old = sentTo(dir, 'inbox+deals@acme.test', 'old', HELLO, SIGNING_KEY, 600);
+  assert.doesNotMatch(old.out, /returned/);
+  // The door answers 406 with the age and the limit as its text; this command prints only the status.
+  assert.match(old.out, /delivery refused: .* \(406\)/);
+  assert.match(sentTo(dir, 'inbox+deals@acme.test', 'fresh', HELLO, SIGNING_KEY, 299).out, /returned "deal: Hello"/);
+
+  const raised = await intake(INTAKE, SIGNING_KEY, ['signature_max_age_seconds=3600']);
+  assert.match(sentTo(raised, 'inbox+deals@acme.test', 'old', HELLO, SIGNING_KEY, 600).out, /returned "deal: Hello"/);
 });
