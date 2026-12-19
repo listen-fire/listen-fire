@@ -10,4 +10,4 @@ A reply is now its own record type, `Reply`, written along `Replies` from a mess
 
 - A program that writes to `-[:Messages]->` with no `Chat Id` passed `listen-fire check` before and now fails it with `MOV_WRITE_MISSING_REQUIRED_FIELD`. It also failed when it ran.
 - A program that writes a reply with a `Chat Id` passed `check` before and now fails it. It also failed when it ran.
-- A handle returned by a reply write is a `Reply`, where it was a `Message`. A function whose parameter is typed `<bot-[:Messages]->>` no longer takes it.
+- A handle returned by a reply write is a `Reply`, where it was a `Message`. A function whose parameter is typed `<bot-[:Messages]->>` no longer takes it. Type the parameter as `<m-[:Replies]->>`, where `m` is the message the reply was written to.
