@@ -81,7 +81,7 @@ const dm = (adapter: ReturnType<typeof load>['adapter'], fields: Record<string, 
 const reply = (adapter: ReturnType<typeof load>['adapter'], fields: Record<string, unknown>) =>
   adapter.createRecord({
     mutationContext,
-    recordType: 'Message',
+    recordType: 'Reply',
     fields,
     parentLinks: [{ recordType: 'Message', externalId: '5', edgeName: 'Replies', data: { chat_id: '777' } }],
   } as never);
@@ -112,7 +112,7 @@ describe('@lf/telegram', () => {
     ['an unreadable credential', noCredential('nothing connected')],
   ])('with %s, reads still answer and a send refuses by name', async (_name, given) => {
     const { adapter, calls } = load({ credential: given });
-    await expect(adapter.listEntryPoints()).resolves.toHaveLength(2);
+    await expect(adapter.listEntryPoints()).resolves.toHaveLength(3);
     await expect(dm(adapter)).rejects.toThrow(/no usable Telegram bot token for this install/);
     expect(calls).toEqual([]);
   });
@@ -127,6 +127,29 @@ describe('@lf/telegram', () => {
     ]);
   });
 
+  it('says a new message must name its chat and a reply may not, so the checker can refuse both before a run', async () => {
+    const { adapter } = load({ credential: credential({ botToken: 'T' }) });
+    const chat = (type: Awaited<ReturnType<typeof adapter.describe>>) => type?.fields.find((f) => f.displayName === 'Chat Id');
+    expect(chat(await adapter.describe('Message'))).toMatchObject({ writable: true, required: true });
+    expect(chat(await adapter.describe('Reply'))).toMatchObject({ writable: false });
+    const message = await adapter.describe('Message');
+    expect(message?.references.find((r) => r.name === 'Replies')?.targetTypeId).toBe('telegram:reply');
+    const reply = await adapter.describe('Reply');
+    expect(reply?.references.map((r) => r.name)).toEqual(['Replies']);
+    expect(reply?.fields.filter((f) => f.writable).map((f) => f.displayName)).toEqual(['Text', 'Reply Markup']);
+  });
+
+  it('a reply to a reply goes to the same chat, threaded under it', async () => {
+    const { adapter, calls } = load({ credential: credential({ botToken: 'T' }) });
+    await adapter.createRecord({
+      mutationContext,
+      recordType: 'Reply',
+      fields: { Text: 'again' },
+      parentLinks: [{ recordType: 'Reply', externalId: '9', edgeName: 'Replies', data: { chat_id: '777' } }],
+    } as never);
+    expect(calls).toHaveLength(1);
+  });
+
   it('a direct message with no chat id is refused, and so is a reply that names one, before anything is sent', async () => {
     const { adapter, calls } = load({ credential: credential({ botToken: 'T' }) });
     await expect(dm(adapter, { Text: 'hi' })).rejects.toThrow(/sent from the root needs a `Chat Id`/);
@@ -138,7 +161,7 @@ describe('@lf/telegram', () => {
   it('knows no linked people: no Linked User type, no Sender hop, no Sender Email, and an arrival carries no address', async () => {
     const { adapter } = load({ credential: credential({ botToken: 'T' }) });
     const entries = await adapter.listEntryPoints();
-    expect(entries.map((e) => e.typeId)).toEqual(['telegram:message', 'telegram:attachment']);
+    expect(entries.map((e) => e.typeId)).toEqual(['telegram:message', 'telegram:reply', 'telegram:attachment']);
     await expect(adapter.describe('Linked User')).resolves.toBeNull();
     const message = await adapter.describe('Message');
     expect(message?.fields.map((f) => f.displayName)).not.toContain('Sender Email');

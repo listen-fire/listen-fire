@@ -203,3 +203,33 @@ listen to bot-[m:Messages WHERE m.\`Chat Id\` == "42"]-> fire relay
   assert.ok(bodies.some((b) => b.chat_id === '99' && b.text === 'Ada says: hello' && !('reply_to_message_id' in b)), JSON.stringify(bodies));
   assert.ok(bodies.some((b) => b.chat_id === '42' && b.text === 'Passed on.' && b.reply_to_message_id === 1), JSON.stringify(bodies));
 });
+
+test('check refuses a new message that names no Chat Id and a reply that names one, and accepts both right forms', async () => {
+  const program = (write: string) => `import { telegram } from adapters
+import { tg } from credentials
+
+bot = connect telegram using tg
+
+function send(m: <bot-[:Messages]->>) {
+  ${write}
+}
+
+listen to bot-[m:Messages]-> fire send
+`;
+  const dir = await telegramProject(program('write bot-[:Messages]-> { `Chat Id`: "42", Text: "hello" }'));
+  const right = lf(dir, 'check');
+  assert.equal(right.code, 0, right.out);
+  writeFileSync(join(dir, 'movements/heard.mvt'), program('write m-[:Replies]-> { Text: "hello" }'));
+  const reply = lf(dir, 'check');
+  assert.equal(reply.code, 0, reply.out);
+
+  writeFileSync(join(dir, 'movements/heard.mvt'), program('write bot-[:Messages]-> { Text: "hello" }'));
+  const noChat = lf(dir, 'check');
+  assert.notEqual(noChat.code, 0, noChat.out);
+  assert.match(noChat.out, /MOV_WRITE_MISSING_REQUIRED_FIELD Message requires a field this write never sets: 'Chat Id'/);
+
+  writeFileSync(join(dir, 'movements/heard.mvt'), program('write m-[:Replies]-> { `Chat Id`: "42", Text: "hello" }'));
+  const named = lf(dir, 'check');
+  assert.notEqual(named.code, 0, named.out);
+  assert.match(named.out, /error MOV_\w+ .*Chat Id/);
+});

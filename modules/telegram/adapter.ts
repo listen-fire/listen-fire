@@ -50,9 +50,51 @@ import {
   TELEGRAM_EDGE_NAMES,
   TELEGRAM_MESSAGE_DISPLAY_NAME,
   TELEGRAM_MESSAGE_TYPE_ID,
+  TELEGRAM_REPLY_DISPLAY_NAME,
+  TELEGRAM_REPLY_TYPE_ID,
   type TelegramAttachment,
   type TelegramMessagePayload,
 } from './types';
+
+/** What a message or a reply carries to Telegram: the same body either way. */
+const SENDABLE_FIELDS: SchemaTypeDescriptor['fields'] = [
+  {
+    fieldId: 'text',
+    displayName: 'Text',
+    kind: 'string',
+    writable: true,
+    required: true,
+    uiHint: 'textarea',
+    description:
+      'The message text. On an inbound message: the received text (or the media ' +
+      'caption; empty for caption-less media). On a send: the message body — required.',
+  },
+  {
+    fieldId: 'reply_markup',
+    displayName: 'Reply Markup',
+    kind: 'json',
+    // ONE object — Telegram's `reply_markup` is a single object whose
+    // `inline_keyboard` holds the rows, not a list at the top level.
+    writable: true,
+    // Send-side only: buttons ride the outbound message. A received
+    // message never reads one back, so declaring it readable would leak
+    // an always-null property (the File duality fix, 2026-07-13).
+    readable: false,
+    required: false,
+    description:
+      'Telegram\'s `reply_markup`, exactly as the Bot API spells it — passed ' +
+      'through verbatim (no wrapping, no typed shape here; a malformed keyboard ' +
+      'surfaces as a loud Telegram error at run time). Usually an inline ' +
+      'keyboard: rows of buttons, each `{ text, url }` (opens a link). A ' +
+      '`{ text, callback_data }` button reaches no run. ' +
+      'Buttons compose with everything else on the send. ' +
+      'Build strings with "${…}" interpolation (never `+`, which is numeric ' +
+      'addition). Example:\n' +
+      '{ inline_keyboard: [\n' +
+      '  [ { text: "Open the report", url: "https://example.com/report" } ],\n' +
+      '] }',
+  },
+];
 
 /**
  * What the adapter reaches Telegram and the host through. The host decides
@@ -104,6 +146,13 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         listenable: true,
         delivery: 'connection',
         identity: 'Id',
+      },
+      {
+        typeId: TELEGRAM_REPLY_TYPE_ID,
+        displayName: TELEGRAM_REPLY_DISPLAY_NAME,
+        writable: false,
+        // Reached only via a message's `Replies` — no root collection.
+        readable: false,
       },
       {
         typeId: TELEGRAM_ATTACHMENT_TYPE_ID,
@@ -173,43 +222,8 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
         fields: [
           { fieldId: 'id', displayName: 'Id', kind: 'string', writable: false, required: false, description: 'Names an arriving message across chats: `<Chat Id>:<Message Id>`, since Telegram numbers a message within its chat. The same on every redelivery.' },
           { fieldId: 'message_id', displayName: 'Message Id', kind: 'string', writable: false, required: true, description: 'The Telegram message id, within its chat.' },
-          {
-            fieldId: 'text',
-            displayName: 'Text',
-            kind: 'string',
-            writable: true,
-            required: true,
-            uiHint: 'textarea',
-            description:
-              'The message text. On an inbound message: the received text (or the media ' +
-              'caption; empty for caption-less media). On a send: the message body — required.',
-          },
-          {
-            fieldId: 'reply_markup',
-            displayName: 'Reply Markup',
-            kind: 'json',
-            // ONE object — Telegram's `reply_markup` is a single object whose
-            // `inline_keyboard` holds the rows, not a list at the top level.
-            writable: true,
-            // Send-side only: buttons ride the outbound message. A received
-            // message never reads one back, so declaring it readable would leak
-            // an always-null property (the File duality fix, 2026-07-13).
-            readable: false,
-            required: false,
-            description:
-              'Telegram\'s `reply_markup`, exactly as the Bot API spells it — passed ' +
-              'through verbatim (no wrapping, no typed shape here; a malformed keyboard ' +
-              'surfaces as a loud Telegram error at run time). Usually an inline ' +
-              'keyboard: rows of buttons, each `{ text, url }` (opens a link). A ' +
-              '`{ text, callback_data }` button reaches no run. ' +
-              'Buttons compose with everything else on the send. ' +
-              'Build strings with "${…}" interpolation (never `+`, which is numeric ' +
-              'addition). Example:\n' +
-              '{ inline_keyboard: [\n' +
-              '  [ { text: "Open the report", url: "https://example.com/report" } ],\n' +
-              '] }',
-          },
-          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: true, required: false, description: 'The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == "42"`). A message sent from the root (`write tg-[:Messages]->`) needs it: the module refuses the write without it. A private chat\'s id is the person\'s user id. A reply takes its chat from the message it answers, and the module refuses a reply that names one.' },
+          ...SENDABLE_FIELDS,
+          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: true, required: true, description: 'The id of the chat the message belongs to — what a listen narrows to one chat by (`m.`Chat Id` == "42"`). A message sent from the root (`write tg-[:Messages]->`) must name it, and `listen-fire check` refuses one that does not. A private chat\'s id is the person\'s user id. A reply (`-[:Replies]->`) is a `Reply`, which takes its chat from the message it answers and has no writable `Chat Id`.' },
           { fieldId: 'chat_type', displayName: 'Chat Type', kind: 'string', writable: false, required: false, description: 'private / group / supergroup / channel.' },
           { fieldId: 'sender_id', displayName: 'Sender Id', kind: 'string', writable: false, required: false, description: 'The numeric id of the user who sent the message.' },
           { fieldId: 'sender_username', displayName: 'Sender Username', kind: 'string', writable: false, required: false, description: 'The @username of the sender, when set.' },
@@ -231,7 +245,7 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
           },
           {
             fieldId: 'replies',
-            targetTypeId: TELEGRAM_MESSAGE_TYPE_ID,
+            targetTypeId: TELEGRAM_REPLY_TYPE_ID,
             cardinality: 'many',
             direction: 'outgoing',
             name: TELEGRAM_EDGE_NAMES.replies,
@@ -240,6 +254,32 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
             description:
               'Send a reply threaded under this message (write-only — the Bot API cannot ' +
               'list replies). The chat and the reply target come from this message.',
+          },
+        ],
+      };
+    }
+    if (typeId === TELEGRAM_REPLY_TYPE_ID) {
+      return {
+        typeId: TELEGRAM_REPLY_TYPE_ID,
+        displayName: TELEGRAM_REPLY_DISPLAY_NAME,
+        description:
+          'A reply threaded under a message, written on its `Replies` edge. The chat and the reply ' +
+          'target come from the message it answers, so it names no `Chat Id`.',
+        fields: [
+          { fieldId: 'message_id', displayName: 'Message Id', kind: 'string', writable: false, required: false, description: 'The Telegram message id of the reply, within its chat.' },
+          ...SENDABLE_FIELDS,
+          { fieldId: 'chat_id', displayName: 'Chat Id', kind: 'string', writable: false, required: false, description: 'The chat the reply was sent in: the chat of the message it answers. Read only; a reply cannot name one.' },
+        ],
+        references: [
+          {
+            fieldId: 'replies',
+            targetTypeId: TELEGRAM_REPLY_TYPE_ID,
+            cardinality: 'many',
+            direction: 'outgoing',
+            name: TELEGRAM_EDGE_NAMES.replies,
+            writable: true,
+            readable: false,
+            description: 'Send a reply threaded under this reply (write-only). The chat comes from the message it answers.',
           },
         ],
       };
@@ -464,7 +504,7 @@ export class TelegramAdapter extends BaseAdapter implements Adapter {
     }
     const parentTypeId = await this.resolveTypeRef(parent.recordType);
     const edge = naturalName(parent.edgeName);
-    if (parentTypeId === TELEGRAM_MESSAGE_TYPE_ID && edge === TELEGRAM_EDGE_NAMES.replies) {
+    if ((parentTypeId === TELEGRAM_MESSAGE_TYPE_ID || parentTypeId === TELEGRAM_REPLY_TYPE_ID) && edge === TELEGRAM_EDGE_NAMES.replies) {
       const chatId =
         typeof parent.data?.chat_id === 'string' && parent.data.chat_id.length > 0
           ? parent.data.chat_id

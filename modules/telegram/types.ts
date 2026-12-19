@@ -13,11 +13,18 @@ export const TELEGRAM_ADAPTER_TYPE = 'telegram';
 /** Top-level type id for an inbound Telegram message record. */
 export const TELEGRAM_MESSAGE_TYPE_ID = 'telegram:message';
 
+/** Type id for a reply written along a message's `Replies`: its own type, so
+ *  the checker can say a reply names no chat while a new message must. */
+export const TELEGRAM_REPLY_TYPE_ID = 'telegram:reply';
+
 /** Type id for the per-attachment record (one position per document/photo). */
 export const TELEGRAM_ATTACHMENT_TYPE_ID = 'telegram:attachment';
 
 /** The natural name of the record a listen on `Messages` delivers. */
 export const TELEGRAM_MESSAGE_DISPLAY_NAME = 'Message';
+
+/** The natural name of the record a reply is written as. */
+export const TELEGRAM_REPLY_DISPLAY_NAME = 'Reply';
 
 /** Natural type name for an attachment — the pretty name positions carry.
  *  No system prefix (rule 5, adapters/CLAUDE.md): the instance already says
