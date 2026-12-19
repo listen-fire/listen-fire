@@ -1,0 +1,62 @@
+# @lf/evertrace
+
+Evertrace as a module: read the signals Evertrace raises about founders, run a program when a new signal or a new list entry appears, and keep saved searches and lists.
+
+## Install and connect
+
+```
+listen-fire add @lf/evertrace
+listen-fire connect @lf/evertrace
+listen-fire credential add --module evertrace my_evertrace
+```
+
+The credential asks for:
+
+- `apiKey`: your Evertrace API key.
+- `baseUrl` (optional): the address of the Evertrace API. Empty means `https://api.evertrace.ai`.
+
+The module reaches `api.evertrace.ai`. It has no other settings. How often a listen looks for new items is `pollEvery` in `lf.yaml`, five minutes by default.
+
+## What a program can read and write
+
+The connection has `Signals`, `Searches` and `Lists`. A signal has `Experiences` and `Educations`, each leading on to the `Company` or `School` Evertrace matched. A list has `Entries`, and a signal has the same memberships as `List Entries`.
+
+```
+ev = connect `@lf/evertrace` using my_evertrace
+
+function screen_signal(run: <manual-[:Invocations]->>) {
+  signal = only(ev-[s:Signals WHERE s.Name == "Marcus Webb"]->)
+  if (signal == null) { fail("no signal Marcus Webb") }
+  write signal { Screened: true }
+}
+
+listen to manual-[:Invocations]-> fire screen_signal
+```
+
+- Walking `Signals` has no default time window. Give the `WHERE` a `Discovered At` lower bound and a `Score` floor.
+- `Name`, `Score`, `Country`, `City`, `Region`, `Gender`, `Age`, `Tags` and `Source` reach Evertrace. Other tests are applied to what comes back.
+- A signal's `Screened` and `Viewed` are fields on the signal. `Viewed: false` is refused, since Evertrace has no way to un-view.
+- `Lists` and `Searches` can be created, renamed and deleted. Writing a search's `Filters` replaces the whole set.
+- A list entry needs both ends, so it is written along both edges at once: `write (list-[:Entries]->, signal-[:`List Entries`]->) { }`. Adding the same pair twice does not add a second entry. `delete` removes an entry.
+- A program cannot create a signal. Evertrace finds them itself.
+
+## Listening
+
+```
+listen to evertrace-[s:Signals WHERE s.`Saved Search` == "Stealth in Europe" AND s.Score >= 8]-> fire triage
+listen to evertrace-[e:`List Entries` WHERE e.`List Name` == "Pipeline"]-> fire file_it
+```
+
+- A listen on `Signals` fires once for each signal Evertrace created since the last look. `Saved Search` names a saved search by title or id.
+- A listen on `List Entries` fires once for each signal added to a list. `Signal`, `List` and `Added At` say what was added, where and when. Leave out `List Name` to hear every list.
+- The first look sets the mark and delivers nothing, so going live does not replay old items.
+- A change to an existing signal does not fire.
+
+## Limits
+
+- A read that fails with a server error, a lost connection or a rate limit is tried up to four times. A write is tried again only after a rate limit or when the connection was never made. Any other failure of a write says it may have been applied.
+- After a rate limit the module waits the seconds Evertrace states in `Retry-After`, or 2 seconds when it states none. All the waiting on one request adds up to at most 60 seconds, and a longer wait fails the call at once.
+
+## Licence
+
+Apache License 2.0 (the `license` field of `package.json`).
