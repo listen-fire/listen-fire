@@ -1334,6 +1334,14 @@
       "expect": {"modules": {"@acme/crm": "MODULE_KIND_NOT_INSTALLABLE"}}
     },
     {
+      "case": "a remote entry's reachesAnyHost is not read, whatever it holds: it is refused by its kind",
+      "files": {
+        "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "protocol": 2, "reachesAnyHost": true, "runs": "remote", "version": "0.14.1", "url": "https://crm.example.com"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},
+        "lf-modules/@acme/crm/lf-module.json": {"json": {"name": "@acme/crm", "protocol": 2, "reachesAnyHost": true, "runs": "remote", "version": "0.14.1", "url": "https://crm.example.com"}}
+      },
+      "expect": {"modules": {"@acme/crm": "MODULE_KIND_NOT_INSTALLABLE"}}
+    },
+    {
       "case": "an mcp entry is a kind this release does not install, and its reaches is ignored",
       "files": {
         "lf.lock": {"json": {"lockVersion": 1, "modules": {"@acme/crm": {"digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "manifest": {"name": "@acme/crm", "reaches": ["Not A Host"], "runs": "mcp", "url": "https://mcp.example.com", "version": "0.14.1"}, "range": "0.14", "source": "ghcr.io/acme/crm", "version": "0.14.1"}}}},

@@ -553,7 +553,8 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
     locked = { runs, manifest: { ...read, ...(protocol === undefined ? {} : { protocol }), reaches: [], reachesAnyHost: null, capabilities: [] } };
   } else {
     const reaches = readReaches(fields.get('reaches'), notManifest);
-    const reachesAnyHost = readReachesAnyHost(fields.get('reachesAnyHost'), notManifest);
+    // As listen-fire reads it: only a component's; a remote module is refused by its kind whatever it holds.
+    const reachesAnyHost = runs === 'component' ? readReachesAnyHost(fields.get('reachesAnyHost'), notManifest) : null;
     // As listen-fire reads it: only a component's, after its reaches.
     const capabilities = runs === 'component' ? readCapabilities(fields.get('capabilities'), notManifest) : [];
     if (protocol === undefined) throw notManifest('the manifest has no "protocol", which a component or remote module needs');
