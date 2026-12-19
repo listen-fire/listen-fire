@@ -1900,7 +1900,9 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   `burst`, optional and only with `calls`, is how many calls may go at once:
   a whole number from 1 to 95% of `calls` less one; without it, a quarter of
   95% of `calls`. `concurrent` caps calls at once. The host holds a call until it is within all of them (its
-  [limiter slot](limiter-slot.md)).
+  [limiter slot](limiter-slot.md)). A module declares at most 16 limits; with
+  more, `listen-fire` refuses to start it and names `LF_MODULE_DECLARED_LIMITS`,
+  the setting that raises that number.
 - **The limits door.** One call to a module can become several requests to
   its provider, plus retries. A module that declares `"hostLimits": true`
   (its author's choice, never implied by `limits`; see the last bullet)
@@ -1951,6 +1953,50 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   - A host that loads modules in process (the platform) or an embedder that
     hands no door is unchanged: `ctx.fetch` is then the plain fetch, and the
     host counts calls as before.
+  - **A module run as a WebAssembly component** has no door. When it declares
+    `hostLimits`, `listen-fire` counts each web request the component makes,
+    itself, before sending it, and does not count the call as a whole:
+    - A request counts under the same limits and scopes as a call would: the
+      module's `limits`, per credential, module, install or team, as the
+      module's connection resolves them. The module sees no counter.
+    - The request waits for a place, for at most the longest wait: 120 seconds
+      (`LF_MODULE_REQUEST_WAIT_MS`), or until its call's own time limit if that
+      comes first. A place that opens only after that, a limit such as one call
+      a day that is already spent, fails the request at once and does not wait
+      to find out.
+    - A request that waited out the longest wait, or whose limiter failed, is
+      not sent. The component's fetch fails with the WASI error
+      `connection-limit-reached`. The module kit throws it as an error with the
+      code `LF_LIMIT_REACHED`, which `retryingFetch` never retries, since the
+      host has already waited; a write that met it is reported as not applied.
+      The module's log gets a line that says why. When a limit held the request,
+      the line names the module and the credential entry.
+    - A 429, or a 503 with a `Retry-After`, from the provider holds that
+      credential's next requests until the wait it names is over, read by the
+      rule under Throttle below. A 429 with no `Retry-After` holds them for 1
+      second.
+    - A limiter that fails (the limiter module is down, or answers an error)
+      fails the request with `connection-limit-reached`. The request is never
+      sent uncounted.
+    - At most 8 requests of one call ask the limiter at once
+      (`LF_MODULE_REQUESTS_ASKING`); the others wait for one of those to
+      finish, within the same longest wait.
+    - A component may make no web request while it answers its `manifest` call.
+      This holds for every component, with or without `hostLimits`: the host
+      has not yet read what the manifest declares. A request made then fails
+      with `connection-limit-reached`, and the component does not start if its
+      manifest call needs it.
+    - An external's name may not contain a bar `|`. The name begins every rate
+      limit key, and a bar would let one name end where another begins.
+    - **A module names which of its own calls in flight a request belongs to.**
+      The kit's `ctx.fetch` names the call; a request that names none is
+      counted under the one call in flight, and is refused when calls counted
+      under different limits are in flight (two credentials of one module, say).
+      So one running copy of a module that serves two credentials at once can
+      name the wrong call, and spend one credential's allowance on the other's
+      work. `listen-fire` treats one copy of a module as trusted with every
+      tenant that connects it, and does not check which call a module names.
+    - Without `hostLimits`, a component is counted per call, as before.
 - **The records door.** A module listen-fire started may read the host's facts
   about its own runs, waits and releases at
   `POST {host}/api/public/adapter/{module}/records`, under the host token, as
@@ -2016,7 +2062,7 @@ A module built with the module kit may be compiled to a WebAssembly component an
 - **Logs.** A component's own log lines go to the host process's console, once per instance, not to a connection's log.
 - **In `listen-fire`.** Compiled code is kept under `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere; a cache that cannot be used is compiled past. The light build (no WebAssembly) refuses a component with "this build of listen-fire has no WebAssembly support".
 - **In Node.** Loading a component needs Node 24.20 or later (older Node is refused by name) and two optional peers of `module-kit`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`; without them the load is refused with that command. Requests go out through the embedder's own `ctx.fetch` on its main thread. That `ctx.fetch` must honour `redirect: 'manual'`: an answer it reached by following a redirect is refused by name. There is no per-call deadline: a component that loops forever freezes the embedder, as an in-process TypeScript module would.
-- **Not lent yet.** `listen-fire` refuses, by name, a component whose manifest declares limits counted per provider request (`hostLimits`), and an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). Node passes `hostLimits` on to the embedder, which counts them as it does for any module. In Node, a write of an attachment through a component is refused, since the Node host exposes no stored file at a URL.
+- **Not lent yet.** `listen-fire` refuses, by name, an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). In Node, a module's `hostLimits` is passed on to the embedder, which counts them as it does for any module, and a write of an attachment through a component is refused, since the Node host exposes no stored file at a URL.
 
 ## Paging
 
