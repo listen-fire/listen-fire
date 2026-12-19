@@ -194,6 +194,7 @@ A module runs on your machine with your permissions: it can read and write what 
 
 - listen-fire starts a module when a run or a check needs it, and stops it after `moduleIdleTimeout` seconds unused (in `lf.yaml`, default 300).
 - One call to a module may take `callTimeout` seconds (default 600). A module loaded as a WebAssembly file whose call passes it takes no new call on that copy, and its next call starts in a fresh copy, so what it kept in memory between calls is gone ([what every loaded module is held to](contracts/role-modules.md#what-every-loaded-module-is-held-to)).
+- A run may make `maxRunRequests` requests to outside systems (in `lf.yaml`, default 10,000, kept across its waits), and one answer from a module may be `maxAnswerBytes` long (default 16777216). A run over the first fails with `RunRequestLimitExceeded` and a module's answer over the second with `ModuleAnswerTooLarge`. Both sit beside `maxRunCostUsd`, which bounds what a run spends ([run limits](contracts/run-limits.md)).
 - A module shares one Node process with others when it comes from the release's own folder, or when its `lf-external.yaml` says `trusted: true`. Its name decides nothing. Every other module gets a process of its own.
 - `runtime: node 24` in `lf-external.yaml` says what the module runs on. `listen-fire check` tells you if this machine lacks it or has an older version.
 - In a module's `env:` values, `{lf}` is replaced with the module's own folder, `.lf/externals/<name>/`, for its state and logs.

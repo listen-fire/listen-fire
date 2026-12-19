@@ -8,6 +8,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - **Renamed:** the parts built into listen-fire, which are now named for the role they fill, and the Slack module's three environment variables, which are now settings.
 - **Changed meaning:** the Affinity module asks no model, so it finds the record a write lands on by its own rules.
 - **Stricter:** every Postgres address listen-fire reads requires TLS and checks the certificate, unless it says `sslmode=disable`.
+- **Limits:** a run's limit counts requests to outside systems, not calls to modules; a module's answer is refused above 16 MiB; a walk a module cut at its own ceiling fails; a store module answers two more methods.
 
 ## Contents
 
@@ -22,6 +23,7 @@ Most of what 0.18 changes is in the modules a program connects, not in the langu
 - [9. Postgres addresses require TLS unless they say `sslmode=disable`](#9-postgres-addresses-require-tls-unless-they-say-sslmodedisable)
 - [10. The Anthropic client is a module you add](#10-the-anthropic-client-is-a-module-you-add)
 - [11. A write that timed out needs `--force` to run again](#11-a-write-that-timed-out-needs---force-to-run-again)
+- [12. A run's limits count requests, and a cut walk fails](#12-a-runs-limits-count-requests-and-a-cut-walk-fails)
 
 ## 1. How the pin moves
 
@@ -481,3 +483,16 @@ Run `listen-fire connect models=@lf/anthropic` once with them set.
 ## 11. A write that timed out needs `--force` to run again
 
 A write to a module can end without the module's answer. For a module built as a WebAssembly component, its call ran past `callTimeout`, its copy was stopped, or the module trapped. For a module served as its own process, its request was sent and not answered within `callTimeout`. The write may have been made all the same. Such a failed run is now marked `writeFailed: mayHaveApplied`, as a write the module itself says may have been applied is. `listen-fire runs rerun <run>` then refuses it, and `listen-fire runs rerun <run> --force` runs it again. Before, the run carried no mark and ran again without a word, so the write could be made twice. A read that times out is not marked. A write that never reached a module served as its own process (connection refused, the process not there) is not marked either.
+
+## 12. A run's limits count requests, and a cut walk fails
+
+One limit used to stand for three costs: a run failed after 2,000 calls to modules, whatever the calls cost. A program that read three fields of each deal failed at 334 deals. In 0.18 each cost has its own limit. What to change:
+
+- **The limit of a run counts requests to outside systems.** The default is 10,000 per run, across its waits, and a failed run says `RunRequestLimitExceeded`. A program that failed at 2,000 calls now runs further. To set another number, write `maxRunRequests` in `lf.yaml`, beside `maxRunCostUsd`. A value that cannot be read stops `listen-fire` when it starts, naming the setting. The failure `AdapterCallCeilingExceeded` is gone: change anything that looked for it. A run at the limit fails and does not wait; run it again. See [run limits](../contracts/run-limits.md#requests-to-outside-systems) for what counts.
+- **Unset `REMOTE_ADAPTER_MAX_CALLS_PER_RUN`.** It is retired. A host that still sets it refuses every run, naming it. Put the number in `maxRunRequests` instead if you need one.
+- **One answer from a module is refused above 16 MiB.** The failure is `ModuleAnswerTooLarge`, and before it the answer was read whole with no bound. To change the size, write `maxAnswerBytes` in `lf.yaml`, a number of bytes. A write whose answer is refused after the request was sent reads as one that may have been applied, so `--force` is needed to run it again ([section 11](#11-a-write-that-timed-out-needs---force-to-run-again)).
+- **A walk a module cut at its own ceiling fails.** A module may say its list was cut and holds more. A walk with no `LIMIT`, or one it did not reach in an order the module applies, now fails with `MOVENG_WALK_CUT` where it used to end short without a word. Add a `LIMIT` with an `ORDER BY`, narrow the `WHERE`, or raise the module's ceiling setting. `listen-fire check` warns of such a walk before the run (`MOV_WALK_CEILING`). Gmail is the first: a walk of `Messages` stops at 100 messages unless the `search_ceiling` setting is raised; `search_pages` bounds the pages one walk reads.
+- **A store module answers `runs.requests` and `runs.addRequests`.** A store module built outside this repository must add the two methods ([the store slot](../contracts/store-slot.md)). A run fails by name when it does not. The Postgres store adds a column in its migration 23.
+- **A walk's kept records count while it fetches.** A walk that keeps more than `MOVEMENT_MAX_COLLECTION_ITEMS` records (1,000,000 by default) fails while it fetches, naming the walk, instead of after every record is in memory.
+
+The embed host and the fragment API have no request limit in 0.18.
