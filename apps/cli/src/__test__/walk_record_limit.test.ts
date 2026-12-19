@@ -35,7 +35,7 @@ function walking(): string {
 }
 
 function run(dir: string, limit: string | undefined): { code: number | null; out: string } {
-  const env = { ...process.env, NODE_NO_WARNINGS: '1' };
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_NO_WARNINGS: '1' };
   if (limit === undefined) delete env.MOVEMENT_MAX_COLLECTION_ITEMS;
   else env.MOVEMENT_MAX_COLLECTION_ITEMS = limit;
   const result = spawnSync(...lfCommand(['run', 'go']), { cwd: dir, encoding: 'utf8', env });
