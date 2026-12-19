@@ -214,7 +214,7 @@ fn a_case_with_a_field_the_runner_does_not_know_is_an_error() {
     assert!(checked_case(&case(step(json!({ "expect": { "text": ["a"] } })))).unwrap_err().contains("text"));
 }
 
-/// The keeper's package declares state; each call is lent what its lending carries, and no files.
+/// The keeper's package declares state and files: each call is lent what its lending carries.
 fn declares_state_and_files() -> module_component::Declared {
     module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared }
 }
