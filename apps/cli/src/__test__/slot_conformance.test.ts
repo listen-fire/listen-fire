@@ -167,6 +167,36 @@ for (const { folder, vendor } of installedModels) {
   }
 }
 
+// The installed files module of the kit's fixtures (role-echoes, `node build.mjs files-keeping`), behind the
+// host's file store (`listen-fire --contract-files-slot`): it keeps files in its memory under the keys the
+// store builds, so the cases hold the store's checks and its handles to the meaning they hold any files module to.
+{
+  let project: Promise<RoleModuleProject> | undefined;
+  const keeping = async (): Promise<RoleModuleProject> => {
+    const wasm = join(resolve(__dirname, '../../../..'), 'packages/module-kit/__test__/fixtures/role-echoes/files-keeping.wasm');
+    const manifest = { name: '@acme/keeping', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], role: 'files', capabilities: [] };
+    const made = await roleModuleProject({ wasm, written: 'files=@acme/keeping', manifest, settings: {} });
+    installedOpened.push(made);
+    return made;
+  };
+  for (const conformance of [...commonSlotCases('files', FILES_METHODS), ...filesSlotCases]) {
+    test(`the installed files module of the kit's fixtures, over --contract-files-slot: ${conformance.name}`, async () => {
+      project ??= keeping();
+      const at = await project;
+      const cacheBefore = process.env.LF_CACHE_DIR;
+      process.env.LF_CACHE_DIR = at.env.LF_CACHE_DIR;
+      const module = await startModule(lfBinary(), ['--contract-files-slot', '--dir', at.dir]);
+      try {
+        await conformance.run(new SlotClient(module.address, {}));
+      } finally {
+        await module.close();
+        if (cacheBefore === undefined) delete process.env.LF_CACHE_DIR;
+        else process.env.LF_CACHE_DIR = cacheBefore;
+      }
+    });
+  }
+}
+
 // The installed ocr module in role-modules/ocr-gemini, reached the same way, behind a fake Gemini API
 // on loopback: the cases hold the module's reads and refusals as the host sees them over the wire.
 {
