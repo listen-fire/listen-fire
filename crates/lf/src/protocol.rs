@@ -20,7 +20,7 @@ pub use module_wire::envelope::{ADAPTER_TEAM_HEADER, CREDENTIAL_REFUSED_CODE, PR
 
 /// The highest minor of adapter protocol 2 this listen-fire speaks: it reads a module
 /// stating 2.0 to 2.`SPEAKS_MINOR` (`PROTOCOL_MINOR`).
-pub const SPEAKS_MINOR: u64 = 12;
+pub const SPEAKS_MINOR: u64 = 13;
 
 /// The module a refusal names: an external, or a core module of a slot, with
 /// its package and version when listen-fire found its `package.json`.

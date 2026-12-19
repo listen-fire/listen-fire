@@ -1039,8 +1039,23 @@ export interface ResolveEntityResult {
    *   1 candidate → match it (single result is unambiguous by definition)
    *   N candidates → the engine arbitrates (exactness over the held
    *     constraints, then the LLM judge over each candidate's `data`)
+   *
+   * A candidate may say whether it is exact (`ResolveCandidate.exact`).
    */
-  candidates: ExternalRecordRef[];
+  candidates: ResolveCandidate[];
+}
+
+/**
+ * A `resolveEntity` candidate. `exact` is the target's own verdict, for a
+ * rule richer than "equal, case ignored":
+ *   true   → the target's own rule found this record; taken without the
+ *            judge when it is the only exact candidate
+ *   false  → never taken without the judge, even when its fields are equal
+ *   absent → the engine compares the held constraints, as before
+ * Two exact candidates go to the judge. Anything but a boolean fails the call.
+ */
+export interface ResolveCandidate extends ExternalRecordRef {
+  exact?: boolean;
 }
 
 export interface GetFieldValueInput {

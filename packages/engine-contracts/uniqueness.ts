@@ -118,24 +118,43 @@ export function constraintsHaveFuzzyEntry(constraints: UniquenessConstraints): b
 
 /**
  * The part of identity arbitration the rules decide with no model: no
- * candidates is no match (create); exactly one all-exact candidate wins; a sole
+ * candidates is no match (create); exactly one exact candidate wins; a sole
  * candidate of constraints with no fuzzy entry wins. Undefined ⇒ only a judge
  * can say (`arbitrateEntityCandidates`).
+ *
+ * A candidate's `exact` is its target's own verdict: `true` counts it exact,
+ * `false` never does, absent leaves the comparison to the held constraints.
+ * Anything else throws by name; it is never read as `false`.
  */
 export function arbitrateWithoutJudge(input: {
   asserted: Record<string, unknown>;
-  candidates: ReadonlyArray<{ data: Record<string, unknown> }>;
+  candidates: ReadonlyArray<{ data: Record<string, unknown>; exact?: unknown }>;
   constraints: UniquenessConstraints;
   languageVersion: LanguageVersion;
 }): number | null | undefined {
   if (input.candidates.length === 0) return null;
   const { asserted, languageVersion } = input;
   const exactIdxs = input.candidates
-    .map((c, i) =>
-      candidateIsAllExact(input.constraints, { asserted, candidate: c.data, languageVersion }) ? i : -1,
-    )
+    .map((c, i) => (candidateCountsAsExact(c, { constraints: input.constraints, asserted, languageVersion }) ? i : -1))
     .filter((i) => i >= 0);
   if (exactIdxs.length === 1) return exactIdxs[0];
   if (input.candidates.length === 1 && !constraintsHaveFuzzyEntry(input.constraints)) return 0;
   return undefined;
+}
+
+function candidateCountsAsExact(
+  candidate: { data: Record<string, unknown>; exact?: unknown },
+  held: { constraints: UniquenessConstraints; asserted: Record<string, unknown>; languageVersion: LanguageVersion },
+): boolean {
+  if (candidate.exact === undefined) {
+    return candidateIsAllExact(held.constraints, {
+      asserted: held.asserted,
+      candidate: candidate.data,
+      languageVersion: held.languageVersion,
+    });
+  }
+  if (typeof candidate.exact === 'boolean') return candidate.exact;
+  throw new Error(
+    `resolveEntity answered a candidate whose "exact" is ${JSON.stringify(candidate.exact)}, not true or false: a module says exact: true, exact: false, or leaves it out.`,
+  );
 }

@@ -314,9 +314,12 @@ pub fn arbitrate_without_judge(asserted: &Js, candidates: &[Js], constraints: &J
             Js::Undefined => all_exact(constraints, asserted, &get(c, "data")),
             Js::Bool(said) => said,
             other => {
+                let shown = match &other {
+                    Js::String(text) => js::json_quote(&text.to_string()),
+                    _ => other.to_js_string(),
+                };
                 return Err(format!(
-                    "resolveEntity answered a candidate whose \"exact\" is {}, not true or false: a module says exact: true, exact: false, or leaves it out.",
-                    other.to_js_string()
+                    "resolveEntity answered a candidate whose \"exact\" is {shown}, not true or false: a module says exact: true, exact: false, or leaves it out."
                 ));
             }
         };
@@ -566,7 +569,7 @@ mod tests {
         let fuzzy = merge(&Js::Undefined, vec![branch(vec![("name".into(), true)])]);
         let asserted = object(&[("name", Js::str("Acme"))]);
         let refused = arbitrate_without_judge(&asserted, &[marked("Acme", Js::str("yes"))], &fuzzy).unwrap_err();
-        assert!(refused.contains("\"exact\" is yes, not true or false"), "{refused}");
+        assert!(refused.contains("\"exact\" is \"yes\", not true or false"), "{refused}");
         assert!(arbitrate_without_judge(&asserted, &[marked("Acme", Js::Null)], &fuzzy).is_err());
     }
 
