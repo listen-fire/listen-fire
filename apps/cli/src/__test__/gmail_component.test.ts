@@ -73,6 +73,26 @@ function forward_attachment(run: <manual-[:Invocations]->>) {
 
 listen to manual-[:Invocations]-> fire forward_attachment
 `,
+  count_all: `${PRELUDE}
+function count_all(run: <manual-[:Invocations]->>) {
+  ones = mail-[m:Messages]-> {
+    return 1
+  }
+  return { count: Number.sum(ones) }
+}
+
+listen to manual-[:Invocations]-> fire count_all
+`,
+  count_twenty: `${PRELUDE}
+function count_twenty(run: <manual-[:Invocations]->>) {
+  ones = mail-[m:Messages ORDER BY m.Date DESC LIMIT 20]-> {
+    return 1
+  }
+  return { count: Number.sum(ones) }
+}
+
+listen to manual-[:Invocations]-> fire count_twenty
+`,
   got: `${PRELUDE}
 function got(m: <mail-[:Messages]->>) {
   return { subject: m.Subject }
@@ -196,6 +216,71 @@ test("a component's requests are counted by the host, one per request it sends",
       past.out.includes('Run request limit reached: this run made 4 requests to outside systems, the most one run may make (lf.yaml\'s maxRunRequests). The next was to "@lf/gmail".'),
       past.out,
     );
+  } finally {
+    await fake.stop();
+  }
+});
+
+/** A mailbox of 150 messages, which is more than the module's ceiling of 100. */
+async function mailboxOf150(fake: Awaited<ReturnType<typeof fakeChannels>>): Promise<void> {
+  for (let at = 0; at < 150; at += 1) await fake.message({ id: `m-${at}`, subject: `Message ${at}`, from: 'Rita <rita@acme.example>', bodyText: 'Hi.' });
+}
+
+test('a walk of Messages with no LIMIT fails by name past the ceiling', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    written(dir);
+    await mailboxOf150(fake);
+    const checked = await run(dir, 'check');
+    assert.ok(checked.out.includes("MOV_WALK_CEILING") && checked.out.includes("Every run reads at most 100 records of 'Messages', the module's own ceiling"), checked.out);
+    const walked = await run(dir, 'run', 'count_all');
+    assert.notEqual(walked.code, 0, walked.out);
+    assert.ok(walked.out.includes('MOVENG_WALK_CUT'), walked.out);
+    assert.ok(walked.out.includes("The walk over 'Messages' stopped at"), walked.out);
+    assert.ok(walked.out.includes("raise the module's ceiling setting"), walked.out);
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('search_ceiling 200 reads all 150', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail', 'henry_mail', { search_ceiling: '200' });
+    written(dir);
+    await mailboxOf150(fake);
+    const walked = await run(dir, 'run', 'count_all');
+    assert.equal(walked.code, 0, walked.out);
+    assert.deepEqual((await shown(dir, 'count_all')).record.value, { count: 150 });
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('LIMIT 20 reads 20 and passes', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail');
+    written(dir);
+    await mailboxOf150(fake);
+    const walked = await run(dir, 'run', 'count_twenty');
+    assert.equal(walked.code, 0, walked.out);
+    assert.deepEqual((await shown(dir, 'count_twenty')).record.value, { count: 20 });
+  } finally {
+    await fake.stop();
+  }
+});
+
+test('a setting that cannot be read fails the call by name', { timeout: 5 * 60_000 }, async () => {
+  const fake = await fakeChannels();
+  try {
+    const { dir } = await gmailProject(fake, 'gmail', 'henry_mail', { search_ceiling: 'lots' });
+    written(dir);
+    await fake.message({ id: 'm-1', subject: 'Hello', from: 'Ben <ben@other.example>', bodyText: 'Hi.' });
+    const walked = await run(dir, 'run', 'count_all');
+    assert.notEqual(walked.code, 0, walked.out);
+    assert.ok(walked.out.includes('Gmail setting search_ceiling: a whole number from 1 to 500 (default 100), got "lots"'), walked.out);
   } finally {
     await fake.stop();
   }

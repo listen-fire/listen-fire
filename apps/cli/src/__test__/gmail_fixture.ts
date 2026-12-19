@@ -58,13 +58,14 @@ export async function fakeChannels(): Promise<Fake> {
 /** A project with Gmail installed against the fake and the mailbox signed in
  *  as `name` (henry_mail unless a test names its own), under the credential
  *  named (`gmail`, or `gmail_drafts` for a sign-in that also asks for the
- *  compose scope). Returns the scope the sign-in asked for. */
-export async function gmailProject(fake: Fake, credential: 'gmail' | 'gmail_drafts', name = 'henry_mail'): Promise<{ dir: string; asked: string }> {
+ *  compose scope), with the module settings given (`--setting`). Returns the
+ *  scope the sign-in asked for. */
+export async function gmailProject(fake: Fake, credential: 'gmail' | 'gmail_drafts', name = 'henry_mail', settings: Record<string, string> = {}): Promise<{ dir: string; asked: string }> {
   const F = fake.url;
   const dir = join(mkdtempSync(join(tmpdir(), 'lf-gmail-')), 'gmail-project');
   assert.equal(lfSync(join(dir, '..'), 'init', 'gmail-project').code, 0);
   const connected = await ok(
-    lf(dir, ['connect', '@lf/gmail', '--yes', '--base-url', F, '--oauth-authorize-url', `${F}/oauth/authorize`, '--oauth-token-url', `${F}/oauth/token`, '--client-id', 'lf-gmail-app', '--client-secret', 'lf-gmail-secret', '--redirect-port', '0']),
+    lf(dir, ['connect', '@lf/gmail', '--yes', '--base-url', F, '--oauth-authorize-url', `${F}/oauth/authorize`, '--oauth-token-url', `${F}/oauth/token`, '--client-id', 'lf-gmail-app', '--client-secret', 'lf-gmail-secret', '--redirect-port', '0', ...Object.entries(settings).flatMap(([key, value]) => ['--setting', `${key}=${value}`])]),
   );
   assert.match(connected, /connected gmail/);
   // The mailbox, then the optional fields a host fills for a delegated mailbox.
