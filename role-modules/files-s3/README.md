@@ -25,7 +25,7 @@ Every number the module fixes has a default and an override on the connection. A
 - `request_timeout_ms` (optional): how long one request to the store may take. Default 100000, under the 120 seconds the host gives a files call (`LF_ROLE_FILES_DEADLINE_MS`).
 - `base_url_override` (asked by `listen-fire connect` for every role module that reaches a vendor): the address of a store that is not AWS (MinIO, Cloudflare R2, a test fake), such as `http://127.0.0.1:9000`. The bucket is then always in the path, after the address's own path. The module is lent that address's origin besides the hosts below.
 
-listen-fire runs at most 8 calls at once on one copy of a files module (`LF_ROLE_FILES_CALLS_IN_FLIGHT`). A call past that waits its turn within its 120 seconds, and fails saying it waited for its turn if the time runs out first.
+listen-fire runs at most 8 calls at once on one copy of a files module (`LF_ROLE_FILES_CALLS_IN_FLIGHT`). A call past that waits its turn within its 120 seconds, and fails saying it waited for its turn if the time runs out first, at that moment even while every place is held. At most 32 calls may wait (`LF_ROLE_FILES_CALLS_WAITING`); one that arrives past that is refused at once saying the module is busy.
 
 ## What it reaches
 

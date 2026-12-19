@@ -28,7 +28,7 @@ The module reaches `generativelanguage.googleapis.com`, or the base URL the host
 
 ## Limits
 
-The manifest declares at most 8 requests at once for each key. Neither the module nor listen-fire keeps that limit: listen-fire keeps a module's declared limits for an adapter, not for a role module. listen-fire runs at most 8 calls at once on one copy of a scans module (`LF_ROLE_OCR_CALLS_IN_FLIGHT`); a call past that waits its turn within its 600 seconds, and fails saying it waited for its turn if the time runs out first. One copy serves every tenant.
+The manifest declares at most 8 requests at once for each key. Neither the module nor listen-fire keeps that limit: listen-fire keeps a module's declared limits for an adapter, not for a role module. listen-fire runs at most 8 calls at once on one copy of a scans module (`LF_ROLE_OCR_CALLS_IN_FLIGHT`); a call past that waits its turn within its 600 seconds, and fails saying it waited for its turn if the time runs out first, at that moment even while every place is held. At most 32 calls may wait (`LF_ROLE_OCR_CALLS_WAITING`); one that arrives past that is refused at once saying the module is busy. One copy serves every tenant.
 
 listen-fire ends an ocr call at 600 seconds (`LF_ROLE_OCR_DEADLINE_MS`), and sends a role module a file of at most 16 MiB (`LF_ROLE_FILE_MAX_BYTES`). The file reaches the module as base64 in the call, and the module holds it in memory (one copy may hold 1 GiB). A run's requests are not counted against `maxRunRequests` for a role module; its cost is the only meter.
 
