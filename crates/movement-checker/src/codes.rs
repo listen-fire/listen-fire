@@ -331,6 +331,9 @@ pub const META_UNKNOWN_KEY: &str = "MOV_META_UNKNOWN_KEY";
 pub const HOP_FILTER_UNSUPPORTED: &str = "MOV_HOP_FILTER_UNSUPPORTED";
 pub const HOP_FILTER_RESIDUAL: &str = "MOV_HOP_FILTER_RESIDUAL";
 pub const HOP_FILTER_ENGINE: &str = "MOV_HOP_FILTER_ENGINE";
+/// From 0.18: a hop over an edge whose module cuts a walk at its own
+/// ceiling, with no LIMIT within it; the run fails when there are more.
+pub const WALK_CEILING: &str = "MOV_WALK_CEILING";
 /// A traversal over an edge its module declares unbounded, with no filter
 /// the module takes that bounds it.
 pub const UNBOUNDED_EDGE: &str = "MOV_UNBOUNDED_EDGE";

@@ -299,6 +299,11 @@ pub struct EdgeCapability {
     pub supports_limit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub natural_order: Option<NaturalOrder>,
+    /// The most records a walk of this edge answers: the module cuts it
+    /// there and, from 0.18, says so (a page's `more`). Absent: the module
+    /// states no ceiling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

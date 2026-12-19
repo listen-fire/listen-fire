@@ -50,6 +50,9 @@ pub struct HopRead {
     /// the catalog says: whether the module hands over pages is not in it.
     pub may_stop_early: bool,
     pub expected_records: Option<u64>,
+    /// The most records the module answers a walk of this edge with; it cuts
+    /// there (from 0.18 it says so, and a walk with no LIMIT within it fails).
+    pub ceiling: Option<u64>,
 }
 
 /// The record for the hop `step` off `from`, landing on `target`.
@@ -65,6 +68,7 @@ pub fn hop_read(typing: &Typing, from: &Position, step: &EdgeStep, target: Optio
         filtered_by,
         limited_by: limited_by(step, filtered_by),
         may_stop_early: may_stop_early(from, &HopOrder { step, capability: capability.as_ref(), target }),
+        ceiling: capability.as_ref().and_then(|c| c.ceiling),
         expected_records: match from {
             Position::Meta { instance } => instance.schema.collections.get(&step.edge_type_id).and_then(|c| c.expected_records),
             _ => None,
@@ -89,6 +93,19 @@ pub fn filter_here_message(edge: &str, read: &HopRead, limit: Option<f64>) -> Op
         });
     }
     Some(sentences.join(" "))
+}
+
+/// The warning on a hop over an edge whose module cuts a walk at its own
+/// ceiling: `None` where the hop's LIMIT is within it. `limit` is the hop's LIMIT.
+pub fn walk_ceiling_message(edge: &str, read: &HopRead, limit: Option<f64>) -> Option<String> {
+    let ceiling = read.ceiling?;
+    if limit.is_some_and(|n| n <= ceiling as f64) {
+        return None;
+    }
+    let ceiling = grouped(ceiling);
+    Some(format!(
+        "Every run reads at most {ceiling} records of '{edge}', the module's own ceiling; with no LIMIT the run fails when there are more. Add a LIMIT of {ceiling} or less, or narrow the WHERE."
+    ))
 }
 
 /// The hop a record is worked out for, and the typing that knows its scope.

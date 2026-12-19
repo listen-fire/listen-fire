@@ -102,6 +102,13 @@ export interface EdgeCapability {
    * which an edge declaring this should also carry.
    */
   naturalOrder?: NaturalOrder;
+  /**
+   * The most records a walk of this edge answers: the module cuts it there
+   * and says so on its last page (`more`). The checker warns a hop over it
+   * with no LIMIT within the number (`MOV_WALK_CEILING`), because a walk the
+   * module cut fails when the program stated no limit.
+   */
+  ceiling?: number;
 }
 
 /** One field and one direction — the order an edge's records arrive in. */

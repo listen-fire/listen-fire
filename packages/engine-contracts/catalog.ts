@@ -765,6 +765,7 @@ const edgeCapabilitySchema = z.object({
   naturalOrder: z
     .object({ field: z.string(), direction: z.enum(['asc', 'desc']) })
     .optional(),
+  ceiling: z.number().int().positive().optional(),
 }) satisfies z.ZodType<EdgeCapability>;
 
 /**

@@ -1118,6 +1118,7 @@ pub fn observe_hop(typing: &mut Typing, from: Option<&Position>, step: &EdgeStep
     // A wait reads nothing of a system's root: the engine waits off a record.
     if fetched && !typing.address && !typing.awaited {
         report_filter_here(typing, from, step, target_schema.as_ref());
+        report_walk_ceiling(typing, from, step, target_schema.as_ref());
     }
     let Some(capability) = edge_capability_for(from, edge) else { return };
     let root = matches!(from, Position::Meta { .. });
@@ -1315,6 +1316,19 @@ fn report_filter_here(typing: &mut Typing, from: &Position, step: &EdgeStep, tar
     let limit = step.cardinality.as_ref().and_then(|c| c.limit).map(|n| n.0);
     if let Some(message) = filter_here_message(&step.edge_type_id, &read, limit) {
         typing.report_with(codes::HOP_FILTER_ENGINE, message, Severity::Warning);
+    }
+}
+
+/// A fetched hop over an edge whose module cuts a walk at its own ceiling:
+/// from 0.18 the run fails when the module says there were more and the
+/// hop's LIMIT was not reached, so a hop with no LIMIT within the ceiling is
+/// warned before the run.
+fn report_walk_ceiling(typing: &mut Typing, from: &Position, step: &EdgeStep, target: Option<&PositionSchema>) {
+    use crate::families::hop_read::{hop_read, walk_ceiling_message};
+    let read = hop_read(typing, from, step, target);
+    let limit = step.cardinality.as_ref().and_then(|c| c.limit).map(|n| n.0);
+    if let Some(message) = walk_ceiling_message(&step.edge_type_id, &read, limit) {
+        typing.report_with(codes::WALK_CEILING, message, Severity::Warning);
     }
 }
 

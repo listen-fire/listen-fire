@@ -243,6 +243,7 @@ interface EdgeCapability {
   order?: 'bounded' | 'native';
   supportsLimit: boolean;
   naturalOrder?: NaturalOrder;
+  ceiling?: number;                               // the most records a walk of the edge answers (0.18): the module cuts there and says so; the checker warns a hop with no LIMIT within it (`MOV_WALK_CEILING`)
 }
 
 interface NaturalOrder {
