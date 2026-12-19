@@ -8,12 +8,13 @@ Signing in is unchanged for you: listen-fire holds the refresh token and hands t
 
 A write now says whether it was applied. A send or a draft that Google refuses with a 4xx was not applied, including the refusal when the mailbox holds no send or compose scope. A 408, a 5xx, a redirect, an answer that cannot be read and a connection lost after the request went out may have been applied, and listen-fire does not send them again. Requests do not follow a redirect, and the access token is left out of every error text.
 
-A walk of a mailbox's messages now asks for the next page when Gmail answers a page of fewer than asked for, until it has the walk's limit (or 100 messages with no limit). Before, it stopped after the first page without saying so. A walk that has read 20 pages, still has a token and holds fewer messages than it asked for now fails, saying how many pages it read and how many messages it found. A walk with no limit still returns at most 100 messages, the newest first.
+A walk of a mailbox's messages now asks for the next page when Gmail answers a page of fewer than asked for, until it has the walk's limit (or 100 messages with no limit). Before, it stopped after the first page without saying so. A walk with no limit still returns at most 100 messages, the newest first.
 
 The text of a message that has only an HTML body now comes from a converter in the module, because the `html-to-text` package cannot be bundled into a component. It reads the HTML in one pass, so a message built to be slow to read, with tags or comments that never end, takes time in step with its size.
 
 ### Breaking
 
+- A walk of a mailbox's messages that has read 20 pages, still has a token and holds fewer messages than it asked for now fails, saying how many pages it read and how many messages it found. Before, it returned the messages it had found.
 - The text of a message that has only an HTML body can differ from before, because a new converter makes it. It was recorded against `html-to-text` on 54 inputs a mail client sends, and it matches that package on each except these:
   - Only the 252 character names of HTML 4 (and `&apos;`) decode, each with its closing `;`. `&check;`, a name with no `;` such as `&amp`, and a number that is not a character such as `&#xD800;` stay as written. The package decodes the names of HTML 5 and turns such a number into U+FFFD.
   - Quotations more than 16 deep and lists more than 16 deep read as part of the one around them, and so do blocks past 2,000 open at once. The package nests them all.
