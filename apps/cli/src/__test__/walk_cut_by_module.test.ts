@@ -1,0 +1,58 @@
+// A page that says `more` is a walk the module cut at its own ceiling: with no
+// LIMIT, or a LIMIT the walk did not reach, the run fails naming the walk. The
+// fake module (ceiling_module) answers three records and `more`.
+
+import './no_module_process';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+import { lfCommand, project } from './example';
+
+function program(clause: string): string {
+  return `deals = connect #deals
+
+function go(run: <manual-[:Invocations]->>) {
+  ids = deals-[d:Deals${clause}]-> {
+    return d.Id
+  }
+  fail("read the deals")
+}
+
+listen to manual-[:Invocations]-> fire go
+`;
+}
+
+function run(clause: string): { code: number | null; out: string } {
+  const dir = project();
+  rmSync(join(dir, 'movements/companies.mvt'));
+  const folder = join(dir, 'externals/deals');
+  mkdirSync(folder, { recursive: true });
+  copyFileSync(resolve(__dirname, 'ceiling_module/serve.mjs'), join(folder, 'serve.mjs'));
+  writeFileSync(join(folder, 'lf-external.yaml'), 'name: deals\nkind: adapter\ncommand: [node, serve.mjs]\n');
+  writeFileSync(join(dir, 'movements/go.mvt'), program(clause));
+  const result = spawnSync(...lfCommand(['run', 'go']), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+  return { code: result.status, out: `${result.stdout}${result.stderr}` };
+}
+
+test('a walk the module cut, with no LIMIT, fails with MOVENG_WALK_CUT naming the walk', () => {
+  const { code, out } = run('');
+  assert.equal(code, 1, out);
+  assert.ok(out.includes('MOVENG_WALK_CUT'), out);
+  assert.ok(out.includes("The walk over 'Deals' stopped at"), out);
+  assert.ok(!out.includes('read the deals'), out);
+});
+
+test('a LIMIT the walk reached before the cut passes', () => {
+  const { code, out } = run(' ORDER BY d.Id LIMIT 2');
+  assert.equal(code, 1, out);
+  assert.ok(out.includes('read the deals'), out);
+});
+
+test('a LIMIT the walk did not reach fails with MOVENG_WALK_CUT', () => {
+  const { code, out } = run(' ORDER BY d.Id LIMIT 5');
+  assert.equal(code, 1, out);
+  assert.ok(out.includes('MOVENG_WALK_CUT'), out);
+});
