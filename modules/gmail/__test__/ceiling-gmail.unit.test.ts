@@ -142,6 +142,16 @@ describe('a walk of Messages past the module\'s ceiling', () => {
     );
   });
 
+  it('refuses by name a cursor whose count is negative, not whole or not finite', async () => {
+    const { client } = mailboxOf(150, 40);
+    const refusal = 'GmailAdapter: the cursor of a walk of Messages is not one this module gave.';
+    for (const count of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      for (const cursor of [{ found: count, pages: 0 }, { found: 0, pages: count }]) {
+        await expect(adapterWith(client).iterateRelatedPage(walk(), cursor)).rejects.toThrow(refusal);
+      }
+    }
+  });
+
   it('declares the ceiling on its edge, as the entry point and as the mailbox\'s own edge', async () => {
     const entry = gmailEntryPoints(200).find((point) => point.collectionName === 'Messages');
     expect(entry?.capability?.ceiling).toBe(200);

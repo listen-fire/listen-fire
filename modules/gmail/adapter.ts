@@ -98,12 +98,17 @@ interface SearchCursor {
 
 const FIRST_SEARCH_PAGE: SearchCursor = { found: 0, pages: 0 };
 
+/** A count the cursor carries is one this module made: a whole number of zero or more. */
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function searchCursorOf(value: unknown): SearchCursor {
   if (value === undefined || value === null) return FIRST_SEARCH_PAGE;
   const token: unknown = typeof value === 'object' ? Reflect.get(value, 'token') : undefined;
   const found: unknown = typeof value === 'object' ? Reflect.get(value, 'found') : undefined;
   const pages: unknown = typeof value === 'object' ? Reflect.get(value, 'pages') : undefined;
-  if (typeof found !== 'number' || typeof pages !== 'number' || (token !== undefined && typeof token !== 'string')) {
+  if (!isCount(found) || !isCount(pages) || (token !== undefined && typeof token !== 'string')) {
     throw new AdapterBadRequestError('GmailAdapter: the cursor of a walk of Messages is not one this module gave.');
   }
   return { ...(token !== undefined ? { token } : {}), found, pages };
