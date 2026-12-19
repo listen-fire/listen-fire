@@ -171,6 +171,22 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
+  it('keeps a copy loaded for named hosts apart from one loaded for any host, and still refuses plain http to a host it did not name', async () => {
+    const server = await holding(1);
+    try {
+      const named = await loadComponent(HELLO, { reaches: [] });
+      const anyHost = await loadComponent(HELLO, { reaches: [], reachesAnyHost: true });
+      expect(anyHost).not.toBe(named);
+      expect(await loadComponent(HELLO, { reaches: [], reachesAnyHost: true })).toBe(anyHost);
+      const answer = JSON.parse(await anyHost.call(context(), envelope({ url: `${server.url}/hello`, retrying: true })));
+      expect(answer).toMatchObject({ code: 'LF_POLICY_REFUSAL', attempts: 1 });
+      expect(answer.error).toMatch(/may not reach 127\.0\.0\.1/);
+      expect(server.requests()).toBe(0);
+    } finally {
+      server.close();
+    }
+  });
+
   it("reaches the host of the call's own base URL, on any scheme and port, through its ctx.fetch", async () => {
     const server = await holding(1);
     try {

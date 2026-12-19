@@ -68,18 +68,20 @@ export function hostsOfBaseUrl(url: string | undefined): string[] {
 export interface ReachableHosts {
   declared: readonly string[];
   user: readonly string[];
+  /** The package declares `lf.reachesAnyHost`: any host over HTTPS on the default port. */
+  anyHost: boolean;
 }
 
 /**
- * Whether a module may reach `url`: a host its package declares, over HTTPS on
- * the default port only; or the host of a base URL its user gave, on any
+ * Whether a module may reach `url`: a host its package declares, or any host
+ * when it declares `reachesAnyHost`, over HTTPS on the default port only; or the host of a base URL its user gave, on any
  * scheme and port. The rule of `listen-fire`'s host (module-component's
  * `Reaches`), so both refuse the same requests.
  */
 export function mayReach(url: Pick<URL, 'protocol' | 'hostname' | 'port'>, hosts: ReachableHosts): boolean {
   const named = (list: readonly string[]) => list.some((allowed) => allowed.toLowerCase() === url.hostname);
   const httpsDefault = url.protocol === 'https:' && url.port === '';
-  return named(hosts.user) || (httpsDefault && named(hosts.declared));
+  return named(hosts.user) || (httpsDefault && (hosts.anyHost || named(hosts.declared)));
 }
 
 /** What a module's request came to: its answer, or why it was refused. */
@@ -172,7 +174,7 @@ function headerEntries(headers: Headers, encoder: TextEncoder): Array<[string, U
 }
 
 /** `wasi:http/client`'s `send`: the call it names, then that call's own fetch as the module may fetch (`fetchAsModule`). */
-function client(shim: HttpShim, declared: readonly string[], calls: InstanceCalls) {
+function client(shim: HttpShim, reaching: { declared: readonly string[]; anyHost: boolean }, calls: InstanceCalls) {
   return {
     async send(request: unknown): Promise<unknown> {
       const consumed = shim.consumeBody(request);
@@ -205,7 +207,7 @@ function client(shim: HttpShim, declared: readonly string[], calls: InstanceCall
           url,
           authority: hostname,
           fetch: call.fetch,
-          hosts: { declared, user: [...calls.userHosts] },
+          hosts: { ...reaching, user: [...calls.userHosts] },
           init: async () => {
             const body: unknown = consumed === null ? undefined : await invoke(consumed, 'readAll');
             return {
@@ -413,8 +415,8 @@ function logAt(log: ModuleLog, line: { level: string; message: string }): void {
 }
 
 /** Every import a component built from module-kit's world has, by interface. */
-export function componentImports(input: { shim: HttpShim; reaches: readonly string[]; calls: InstanceCalls; log?: ModuleLog }): Record<string, Record<string, unknown>> {
-  const { shim, reaches, calls, log = INSTANCE_LOG } = input;
+export function componentImports(input: { shim: HttpShim; reaches: readonly string[]; reachesAnyHost: boolean; calls: InstanceCalls; log?: ModuleLog }): Record<string, Record<string, unknown>> {
+  const { shim, reaches, reachesAnyHost, calls, log = INSTANCE_LOG } = input;
   const monotonicNow = () => process.hrtime.bigint();
   return {
     'lf:module/host': {
@@ -453,7 +455,7 @@ export function componentImports(input: { shim: HttpShim; reaches: readonly stri
     },
     'wasi:filesystem/preopens': { getDirectories: () => [] },
     'wasi:filesystem/types': { Descriptor: NoneLent, filesystemErrorCode: () => undefined },
-    'wasi:http/client': client(shim, reaches, calls),
+    'wasi:http/client': client(shim, { declared: reaches, anyHost: reachesAnyHost }, calls),
     'wasi:http/types': shim.types,
     'wasi:io/error': { Error: IoError },
     'wasi:io/poll': {

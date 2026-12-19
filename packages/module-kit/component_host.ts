@@ -58,6 +58,9 @@ export interface ComponentLoading {
    *  brought (its `ctx.config.baseUrlOverride`, its credential's `baseUrl`)
    *  is reached too, on any scheme and port, by every call after it. */
   reaches?: readonly string[];
+  /** The package declares `lf.reachesAnyHost`: its requests may go to any host
+   *  over HTTPS on the default port. Default false. */
+  reachesAnyHost?: boolean;
   /** What the module's package says (lf.name, lf.capabilities). Absent: it declares no capabilities. */
   declared?: { package: string; capabilities: readonly string[] };
   /** Default 300000. */
@@ -345,7 +348,7 @@ function loadingKey(source: ComponentSource, options: ComponentLoading): string 
     logId = logIds.get(log) ?? ++logsSeen;
     logIds.set(log, logId);
   }
-  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.declared ?? null, options.callDeadlineMs ?? null, logId]);
+  return JSON.stringify([source.key, [...(options.reaches ?? [])], options.declared ?? null, options.reachesAnyHost === true, options.callDeadlineMs ?? null, logId]);
 }
 
 /**
@@ -427,9 +430,10 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
   const { name, shown } = source;
   const { declared, log, callDeadlineMs = CALL_DEADLINE_MS } = loading;
   const reaches = [...(loading.reaches ?? [])];
+  const reachesAnyHost = loading.reachesAnyHost === true;
   const component = await transpile(source);
   const calls: InstanceCalls = { running: new Map(), userHosts: new Set() };
-  const imports = componentImports({ shim: (await loadTools()).shim, reaches, calls, ...(log !== undefined ? { log } : {}) });
+  const imports = componentImports({ shim: (await loadTools()).shim, reaches, reachesAnyHost, calls, ...(log !== undefined ? { log } : {}) });
   const missing = component.imports.filter((imported) => imported !== CALL_SCOPE && !Object.hasOwn(imports, imported));
   if (missing.length > 0) {
     throw new Error(`the WebAssembly module ${shown} imports ${missing.join(', ')}, which this host does not lend: build it against module-kit's world`);
@@ -530,7 +534,7 @@ async function instantiated(source: ComponentSource, loading: ComponentLoading):
       } catch {
         throw new Error(`module "${name}" handed its host a URL that does not parse`);
       }
-      const fetched = await fetchAsModule({ url: parsed, fetch: ctx.fetch, hosts: { declared: reaches, user: [...calls.userHosts] } });
+      const fetched = await fetchAsModule({ url: parsed, fetch: ctx.fetch, hosts: { declared: reaches, anyHost: reachesAnyHost, user: [...calls.userHosts] } });
       switch (fetched.kind) {
         case 'answered':
           return fetched.response;

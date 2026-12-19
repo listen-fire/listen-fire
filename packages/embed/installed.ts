@@ -42,6 +42,8 @@ export interface VerifiedModule {
   role: WireCoreSlotShape | undefined;
   version: string;
   reaches: readonly string[];
+  /** Its manifest's sentence of why it may reach any host, or null. */
+  reachesAnyHost: string | null;
   /** What its lock manifest declares it is lent (`"capabilities"`). */
   capabilities: readonly string[];
   bytes: Uint8Array;
@@ -81,9 +83,9 @@ export async function loadInstalledModules(folder: string): Promise<PackagedModu
     }
   }
   return Promise.all(
-    ready.map(async ({ name, bytes, reaches, capabilities }) => {
+    ready.map(async ({ name, bytes, reaches, reachesAnyHost, capabilities }) => {
       const bare = name.slice(name.lastIndexOf('/') + 1);
-      const module = await loadComponentBytes(bytes, { name: bare, shown: `lf-modules/${name}/module.wasm`, reaches, declared: { package: name, capabilities } });
+      const module = await loadComponentBytes(bytes, { name: bare, shown: `lf-modules/${name}/module.wasm`, reaches, reachesAnyHost: reachesAnyHost !== null, declared: { package: name, capabilities } });
       return { module, package: name };
     }),
   );
@@ -226,7 +228,7 @@ async function verifyModule(locked: LockedModule, paths: { modulesFolder: string
       `${name} ${version} needs adapter protocol ${major}.${minor}. @listen-fire/embed speaks ${MANIFEST_PROTOCOL_VERSION}.0 to ${MANIFEST_PROTOCOL_VERSION}.${PROTOCOL_MINOR}. ${remedy}`,
     );
   }
-  return { name, role: locked.role, version, reaches: manifest.reaches, capabilities: manifest.capabilities, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
+  return { name, role: locked.role, version, reaches: manifest.reaches, reachesAnyHost: manifest.reachesAnyHost, capabilities: manifest.capabilities, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
 }
 
 // Node's text for a failed call ends with the path, which is the caller's; the

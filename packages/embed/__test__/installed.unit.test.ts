@@ -29,7 +29,7 @@ interface ModuleLockCase {
   files?: Record<string, CaseFile>;
   folders?: string[];
   links?: Record<string, string>;
-  expect: { lock: string; naming?: string } | { modules: Record<string, string>; reaches?: Record<string, string[]>; capabilities?: Record<string, string[]> };
+  expect: { lock: string; naming?: string } | { modules: Record<string, string>; reaches?: Record<string, string[]>; reachesAnyHost?: Record<string, string | null>; capabilities?: Record<string, string[]> };
 }
 
 interface ModuleLockCases {
@@ -100,6 +100,10 @@ describe('the shared lock cases', () => {
     if (expected.reaches !== undefined) {
       const reaches = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, [...verdict.ready.reaches]]] : [])));
       expect(reaches).toEqual(expected.reaches);
+    }
+    if (expected.reachesAnyHost !== undefined) {
+      const reachesAnyHost = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, verdict.ready.reachesAnyHost]] : [])));
+      expect(reachesAnyHost).toEqual(expected.reachesAnyHost);
     }
     if (expected.capabilities !== undefined) {
       const capabilities = Object.fromEntries([...verdicts].flatMap(([name, verdict]) => ('ready' in verdict ? [[name, [...verdict.ready.capabilities]]] : [])));
@@ -290,7 +294,7 @@ describe('verifyInstalled', () => {
     const dir = project();
     const reads = jest.mocked(fsPromises.readFile);
     const verdict = (await verifyInstalled(join(dir, 'lf-modules'))).get('@lf/hello');
-    expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], capabilities: [], bytes: new Uint8Array(HELLO) } });
+    expect(verdict).toEqual({ ready: { name: '@lf/hello', version: HELLO_ENTRY.version, reaches: [], reachesAnyHost: null, capabilities: [], bytes: new Uint8Array(HELLO) } });
     expect(reads.mock.calls.filter(([path]) => path === join(dir, 'lf-modules/@lf/hello/module.wasm'))).toHaveLength(1);
   });
 
@@ -322,8 +326,9 @@ const AIRTABLE_WASM = readFileSync(join(__dirname, '../../../modules/airtable/di
 const AIRTABLE_CHECKSUM = sha256(AIRTABLE_WASM);
 const AIRTABLE_REACHES = ['api.airtable.com'];
 
-function lockedModule(name: string, wasm: Uint8Array, written: Uint8Array = wasm) {
-  const manifest = { name, protocol: 2, runs: 'component', version: '0.1.0' };
+function lockedModule(name: string, wasm: Uint8Array, options: { written?: Uint8Array; reachesAnyHost?: string } = {}) {
+  const { written = wasm, reachesAnyHost } = options;
+  const manifest = { name, protocol: 2, runs: 'component', version: '0.1.0', ...(reachesAnyHost === undefined ? {} : { reachesAnyHost }) };
   return {
     entry: {
       checksum: sha256(wasm),
@@ -343,12 +348,12 @@ function lockedModule(name: string, wasm: Uint8Array, written: Uint8Array = wasm
 }
 
 // `changed` is a module whose file on disk differs by one byte from the one the lock pins.
-function airtableProject(options: { also?: string; changed?: string } = {}): string {
+function airtableProject(options: { also?: string; changed?: string; reachesAnyHost?: string } = {}): string {
   const dir = freshFolder();
   const flipped = Buffer.from(AIRTABLE_WASM);
   flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 1;
   const wanted = ['@lf/airtable', ...(options.also !== undefined ? [options.also] : [])];
-  const modules = wanted.map((name) => lockedModule(name, AIRTABLE_WASM, name === options.changed ? flipped : AIRTABLE_WASM));
+  const modules = wanted.map((name) => lockedModule(name, AIRTABLE_WASM, { written: name === options.changed ? flipped : AIRTABLE_WASM, ...(options.reachesAnyHost === undefined ? {} : { reachesAnyHost: options.reachesAnyHost }) }));
   writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 1, modules: Object.fromEntries(modules.map((m) => [m.entry.manifest.name, m.entry])) }, null, 2));
   for (const module of modules) module.write(dir);
   return dir;
@@ -373,9 +378,16 @@ describe('loadInstalledModules', () => {
       name: 'airtable',
       shown: 'lf-modules/@lf/airtable/module.wasm',
       reaches: AIRTABLE_REACHES,
+      reachesAnyHost: false,
       declared: { package: '@lf/airtable', capabilities: [] },
     });
     expect(fromPath).not.toHaveBeenCalled();
+  });
+
+  it('a module whose manifest says why it reaches any host is loaded for any host', async () => {
+    const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
+    await loadInstalledModules(join(airtableProject({ reachesAnyHost: 'The vendor serves files from hosts it does not name.' }), 'lf-modules'));
+    expect(fromBytes.mock.calls[0]?.[1]).toMatchObject({ reaches: AIRTABLE_REACHES, reachesAnyHost: true });
   });
 
   it('a remote or mcp module refuses the load and loads nothing', async () => {

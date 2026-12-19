@@ -7,9 +7,46 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { loadComponentBytes } from '../component_host';
-import { fetchAsModule, getRandomBytes, importedNames, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION } from '../component_imports';
+import { fetchAsModule, getRandomBytes, importedNames, mayReach, MOST_RANDOM_BYTES_PER_CALL, RANDOM_VERSION } from '../component_imports';
 
-const hosts = { declared: ['api.airtable.com'], user: ['127.0.0.1'] };
+const hosts = { declared: ['api.airtable.com'], user: ['127.0.0.1'], anyHost: false };
+
+interface ReachCase {
+  comment: string;
+  url: string;
+  declared: string[];
+  anyHost: boolean;
+  user: string[];
+  allowed: boolean;
+}
+
+const REACH_CASES: { cases: ReachCase[] } = JSON.parse(readFileSync(path.join(__dirname, '../../engine-contracts/conformance/module-reach.json'), 'utf8'));
+
+function reachable(url: string, reaching: { declared: string[]; anyHost: boolean; user: string[] }): boolean {
+  try {
+    return mayReach(new URL(url), reaching);
+  } catch {
+    return false;
+  }
+}
+
+test('the shared reach cases hold', () => {
+  expect(REACH_CASES.cases.length).toBeGreaterThan(0);
+  for (const { comment, url, declared, anyHost, user, allowed } of REACH_CASES.cases) {
+    expect([comment, reachable(url, { declared, anyHost, user })]).toEqual([comment, allowed]);
+  }
+});
+
+test('a URL a module hands its host to fetch may reach any host when the module may, and only then', async () => {
+  const any = recording();
+  const reached = await fetchAsModule({ url: new URL('https://files.example/signed'), fetch: any.fetch, hosts: { ...hosts, anyHost: true } });
+  expect(reached.kind).toBe('answered');
+  const named = recording();
+  expect(await fetchAsModule({ url: new URL('https://files.example/signed'), fetch: named.fetch, hosts })).toEqual({ kind: 'denied', what: 'files.example' });
+  expect(named.asked).toEqual([]);
+  const plain = recording();
+  expect(await fetchAsModule({ url: new URL('http://files.example/signed'), fetch: plain.fetch, hosts: { ...hosts, anyHost: true } })).toEqual({ kind: 'denied', what: 'files.example' });
+});
 
 function recording(answer: () => Response = () => new Response('ok')): { fetch: typeof fetch; asked: Array<{ url: string; redirect: RequestRedirect | undefined }> } {
   const asked: Array<{ url: string; redirect: RequestRedirect | undefined }> = [];

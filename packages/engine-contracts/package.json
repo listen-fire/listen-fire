@@ -19,6 +19,7 @@
     "./conformance": "./conformance/index.ts",
     "./slots": "./slots/index.ts",
     "./conformance/module-lock.json": "./conformance/module-lock.json",
+    "./conformance/module-reach.json": "./conformance/module-reach.json",
     "./package.json": "./package.json",
     "./*": "./*.ts"
   },
@@ -58,6 +59,7 @@
         "default": "./dist/slots/index.js"
       },
       "./conformance/module-lock.json": "./dist/conformance/module-lock.json",
+      "./conformance/module-reach.json": "./dist/conformance/module-reach.json",
       "./*": {
         "types": "./dist/*.d.ts",
         "default": "./dist/*.js"
