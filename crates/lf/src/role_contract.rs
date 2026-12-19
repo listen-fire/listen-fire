@@ -79,8 +79,10 @@ struct Overrides {
 
 static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
 
-/// Reads the three deadline overrides with `read` (the environment, at start). A value that is set and
+/// Reads the three deadline overrides and the file cap with `read` (the environment, at start). A value that is set and
 /// is not a positive whole number refuses the start by its variable's name; it is never taken as the default.
+/// Only the command line tool's start calls this: any other entry (the fragment API, a test harness)
+/// runs on the defaults, and a second call keeps the first call's values.
 pub fn configure(read: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let overrides = overrides_of(read)?;
     // A process configures once; a second reading (the tests' own) keeps the first.
