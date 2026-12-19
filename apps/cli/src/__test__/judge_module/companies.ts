@@ -3,7 +3,10 @@
 // exactly goes to the judge. It holds two companies with near names, and
 // answers both as candidates for any name. What it holds is kept in the JSON
 // file named by LF_TEST_COMPANIES_STATE; every create and update it is asked
-// for is appended to the log named by LF_TEST_COMPANIES_CALLS.
+// for is appended to the log named by LF_TEST_COMPANIES_CALLS. When
+// LF_TEST_COMPANIES_EXACT holds JSON, the second company is answered with it
+// as its `exact` (the target's own verdict), so a test can mark a near name
+// exact, or send a value that is no boolean.
 
 // A module of its own, so its names never meet another fake's in the type-check.
 export {};
@@ -45,6 +48,9 @@ const companyType = {
   uniquenessConstraints: { any: [{ all: [{ field: 'Name', fuzzy: true }] }] },
 };
 
+const EXACT = process.env.LF_TEST_COMPANIES_EXACT;
+const exactOf = (company: Company): { exact?: unknown } => (EXACT !== undefined && company.id === 'co-2' ? { exact: JSON.parse(EXACT) } : {});
+
 const dataOf = (company: Company) => ({ Name: company.Name, Domain: company.Domain });
 
 module.exports = defineModule({
@@ -60,7 +66,7 @@ module.exports = defineModule({
     listEntryPoints: async () => [{ typeId: 'Company', displayName: 'Company', collectionName: 'Companies', readable: true, writable: true }],
     describe: async (typeId: string) => (String(typeId).toLowerCase() === 'company' ? companyType : null),
     resolveEntity: async () => ({
-      candidates: readState().map((company) => ({ adapterType: 'companies', externalId: company.id, data: dataOf(company) })),
+      candidates: readState().map((company) => ({ adapterType: 'companies', externalId: company.id, data: dataOf(company), ...exactOf(company) })),
     }),
     readRecord: async ({ externalId }: { externalId: string }) => {
       const held = readState().find((c) => c.id === externalId);

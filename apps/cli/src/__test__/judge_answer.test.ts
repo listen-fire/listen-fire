@@ -18,7 +18,7 @@ process.env.LF_SERVE_MODULE ??= join(REPO, 'apps/cli/node_modules/.bin/serve-mod
 const MODULE_KIT = join(REPO, 'packages/module-kit');
 
 /** The example project with the companies module and one program, `add`, writing the company "Acme". */
-function companiesProject(): string {
+function companiesProject(env: Record<string, string> = {}): string {
   const dir = project();
   rmSync(join(dir, 'movements'), { recursive: true });
   mkdirSync(join(dir, 'movements'));
@@ -31,7 +31,7 @@ function companiesProject(): string {
       name: 'companies',
       kind: 'adapter',
       module: './companies.ts',
-      env: { LF_TEST_MODULE_KIT: MODULE_KIT, LF_TEST_COMPANIES_STATE: join(dir, 'companies-state.json'), LF_TEST_COMPANIES_CALLS: join(dir, 'companies-calls.log') },
+      env: { LF_TEST_MODULE_KIT: MODULE_KIT, LF_TEST_COMPANIES_STATE: join(dir, 'companies-state.json'), LF_TEST_COMPANIES_CALLS: join(dir, 'companies-calls.log'), ...env },
     }),
   );
   writeFileSync(
@@ -118,6 +118,43 @@ test('the judge picks none: the company is created, and no note says the judge w
   assert.equal(shown.code, 0, shown.out);
   assert.match(shown.out, /create companies Company co-3: /);
   assert.doesNotMatch(shown.out, /judge unavailable|created rather than merged/);
+});
+
+test('a candidate the module marks exact is taken without the judge, and the same write unmarked asks it', () => {
+  const marked = companiesProject({ LF_TEST_COMPANIES_EXACT: 'true' });
+  const asked = withJudgeModule(marked, 0);
+  const { runId } = ran(marked);
+  assert.deepEqual(asked(), [], 'the judge was not asked');
+  assert.deepEqual(calls(marked), [['updateRecord', 'co-2']]);
+  const shown = lf(marked, 'runs', 'show', runId);
+  assert.equal(shown.code, 0, shown.out);
+  assert.doesNotMatch(shown.out, /judge unavailable/);
+
+  const unmarked = companiesProject();
+  const askedUnmarked = withJudgeModule(unmarked, 0);
+  ran(unmarked);
+  assert.equal(askedUnmarked().length, 1, 'without the mark the judge is asked');
+  assert.deepEqual(calls(unmarked), [['updateRecord', 'co-1']]);
+});
+
+test('a candidate marked not exact is never taken without the judge', () => {
+  const dir = companiesProject({ LF_TEST_COMPANIES_EXACT: 'false' });
+  const asked = withJudgeModule(dir, { index: null });
+  ran(dir);
+  assert.equal(asked().length, 1);
+  assert.deepEqual(calls(dir), [['createRecord', 'co-3']]);
+});
+
+test('an exact that is no boolean fails the run by name', () => {
+  const dir = companiesProject({ LF_TEST_COMPANIES_EXACT: '"yes"' });
+  const asked = withJudgeModule(dir, 0);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  const run = lf(dir, 'run', 'add', '--json');
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, /"exact" is "yes", not true or false/);
+  assert.deepEqual(asked(), []);
+  assert.deepEqual(calls(dir), []);
 });
 
 /** The one write's line in `runs show`, and its note in the run's record. */
