@@ -75,7 +75,7 @@ mod gate {
     use module_component::{Admitted, NotAdmitted, RequestBounds, RequestGate};
 
     use crate::limiter::{Acquire, LEAST_WAIT_MS, Limiter, NamedWait, ReadingWait, named_wait_or_least_ms, now_ms};
-    use crate::limits_door::{Acquired, Ticket, acquire_here, open_here, release_here, throttle_here};
+    use crate::limits_door::{Acquired, Throttling, Ticket, acquire_here, open_here, release_here, throttling_of};
 
     /// What a component's counted call is held to, the component's defaults where the operator set nothing.
     pub fn request_bounds() -> RequestBounds {
@@ -153,7 +153,9 @@ mod gate {
                     }
                     match acquire_here(&ticket).await {
                         Acquired::Granted { permit } => {
-                            let place: Box<dyn Admitted> = Box::new(Place { ticket, permit: Some(permit) });
+                            // Taken now: the call may answer, ending its ticket, before the vendor's answer reaches the place.
+                            let throttling = throttling_of(&ticket);
+                            let place: Box<dyn Admitted> = Box::new(Place { ticket, permit: Some(permit), throttling });
                             return Ok(place);
                         }
                         Acquired::Wait { retry_at_ms } => {
@@ -188,16 +190,19 @@ mod gate {
     struct Place {
         ticket: Arc<Ticket>,
         permit: Option<String>,
+        throttling: Option<Throttling>,
     }
 
     impl Admitted for Place {
         fn answered(mut self: Box<Self>, status: u16, retry_after: Option<&str>) {
             let Some(until_ms) = throttled_until(status, retry_after) else { return };
             let (Some(permit), Ok(runtime)) = (self.permit.take(), tokio::runtime::Handle::try_current()) else { return };
-            let ticket = self.ticket.clone();
+            let (ticket, throttling) = (self.ticket.clone(), self.throttling.take());
             // The key is held before the place is given back, so the next request finds the hold.
             runtime.spawn(async move {
-                throttle_here(&ticket, until_ms).await;
+                if let Some(throttling) = throttling {
+                    throttling.hold_until(until_ms).await;
+                }
                 release_here(&ticket, &permit);
             });
         }
@@ -354,6 +359,7 @@ pub(crate) mod tests {
         pub failure: Option<&'static str>,
         pub acquired: AtomicUsize,
         pub released: Mutex<Vec<String>>,
+        pub throttled: Mutex<Vec<(String, i64)>>,
     }
 
     impl Limiter for Scripted {
@@ -364,7 +370,8 @@ pub(crate) mod tests {
             self.released.lock().unwrap().push(permit.to_owned());
             Ok(())
         }
-        fn throttle(&self, _: &str, _: i64) -> Result<(), LimiterError> {
+        fn throttle(&self, key: &str, until_ms: i64) -> Result<(), LimiterError> {
+            self.throttled.lock().unwrap().push((key.to_owned(), until_ms));
             Ok(())
         }
         fn acquire_awaited<'a>(&'a self, _: &'a Acquire) -> Awaited<'a, Grant> {
@@ -412,6 +419,23 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(600)).await;
             assert_eq!(limiter.acquired.load(Ordering::SeqCst), 1);
             assert_eq!(*limiter.released.lock().unwrap(), ["p-0"], "the late place was not released while the call is still open");
+        });
+    }
+
+    #[test]
+    fn a_429_is_recorded_though_the_call_has_already_answered() {
+        on_one_thread(async {
+            let limiter = Arc::new(Scripted::default());
+            let (gate, ticket) = gate_over(&concurrent(4), limiter.clone());
+            let place = gate.admit(Instant::now() + Duration::from_secs(60)).await.ok().expect("a place");
+            // The module's call answers (as a module that throws on a 429 does) before the vendor's answer is read.
+            drop(ticket);
+            drop(gate);
+            place.answered(429, Some("30"));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let throttled = limiter.throttled.lock().unwrap().clone();
+            assert_eq!(throttled.len(), 1, "the 429 was not recorded: {throttled:?}");
+            assert!(throttled[0].1 >= crate::limiter::now_ms() + 20_000, "held for too short a wait: {throttled:?}");
         });
     }
 

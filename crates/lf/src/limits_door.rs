@@ -139,12 +139,25 @@ pub fn release_here(ticket: &Ticket, permit: &str) {
     }
 }
 
-/// `throttle` at the door, asked in this process: the ticket's throttle key is held until `until_ms`.
-/// A ticket whose call has ended holds nothing more.
-pub async fn throttle_here(ticket: &Ticket, until_ms: i64) {
-    let Some((module, key, limiter)) = open().get(&ticket.ticket).map(|call| (call.module.clone(), call.request.key.clone(), call.limiter.clone())) else { return };
-    if let Err(error) = limiter.throttle_awaited(&key, until_ms).await {
-        eprintln!("listen-fire: the limiter did not take a throttle of \"{module}\": {error}");
+/// What a throttle needs of a ticket, taken while the ticket is open so the throttle can still be
+/// recorded after the call has answered and the ticket is gone.
+pub struct Throttling {
+    module: String,
+    key: String,
+    limiter: Arc<dyn Limiter>,
+}
+
+/// The throttle key and limiter of an open ticket; none once its call has ended.
+pub fn throttling_of(ticket: &Ticket) -> Option<Throttling> {
+    open().get(&ticket.ticket).map(|call| Throttling { module: call.module.clone(), key: call.request.key.clone(), limiter: call.limiter.clone() })
+}
+
+impl Throttling {
+    /// `throttle` at the door, asked in this process: the throttle key is held until `until_ms`.
+    pub async fn hold_until(&self, until_ms: i64) {
+        if let Err(error) = self.limiter.throttle_awaited(&self.key, until_ms).await {
+            eprintln!("listen-fire: the limiter did not take a throttle of \"{}\": {error}", self.module);
+        }
     }
 }
 
