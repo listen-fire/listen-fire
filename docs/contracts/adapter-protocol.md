@@ -2010,6 +2010,13 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
     - A request that names no call is counted under the newest call in flight.
       When that call answers, the request is cut with it, even if an older call
       that was running when the request began is still running.
+    - The Node host (`loadComponentModule`, an embedder) differs from `listen-fire` in
+      three ways. It counts no request itself: each goes through the call's
+      `ctx.fetch`, so the longest wait of 120 seconds and the cap of 8 asking
+      requests are the embedder's own, not the host's. It refuses a request
+      that names no call, where `listen-fire` counts it under the newest call
+      in flight. And it refuses a request that names a call that has answered,
+      as `listen-fire` does.
     - A component may make no web request while it answers its `manifest` call.
       This holds for every component, with or without `hostLimits`: the host
       has not yet read what the manifest declares. A request made then fails
