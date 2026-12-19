@@ -399,7 +399,7 @@ pub(crate) mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
         });
-        let reaches = Reaches { declared: Vec::new(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new() };
+        let reaches = Reaches { declared: Vec::new(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false };
         Rc::new(ComponentModule::load(wasm, Loading::new(reaches, Declared { state: Declaration::Declared, files: Declaration::Declared })).unwrap())
     }
 

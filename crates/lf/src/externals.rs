@@ -1371,7 +1371,7 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
     }
     let module_name = external.package().unwrap_or(name);
     let loading = module_component::Loading {
-        reaches: module_component::Reaches { declared: reaches, user, origins: Vec::new() },
+        reaches: module_component::Reaches { declared: reaches, user, origins: Vec::new(), any_host: false },
         base_url_override: config.base_url_override.map(str::to_string),
         call_deadline: config.call_deadline,
         cache_dir: config.cache_dir.map(|dir| dir.join("components")),

@@ -1646,7 +1646,7 @@ mod tests {
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             std::path::PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
         });
-        let reaches = module_component::Reaches { declared: vec!["api.airtable.com".into()], user: user.iter().map(|host| host.to_string()).collect(), origins: Vec::new() };
+        let reaches = module_component::Reaches { declared: vec!["api.airtable.com".into()], user: user.iter().map(|host| host.to_string()).collect(), origins: Vec::new(), any_host: false };
         Reach::Component(std::rc::Rc::new(module_component::ComponentModule::load(wasm, module_component::Loading::new(reaches, module_component::Declared { state: module_component::Declaration::Declared, files: module_component::Declaration::Declared })).unwrap()))
     }
 

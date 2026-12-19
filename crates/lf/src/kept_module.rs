@@ -114,7 +114,7 @@ impl KeptModule {
         // service on its host.
         let origins = base_url_override.as_deref().and_then(Origin::of).into_iter().collect();
         let loading = Loading {
-            reaches: Reaches { declared: reaches, user: Vec::new(), origins },
+            reaches: Reaches { declared: reaches, user: Vec::new(), origins, any_host: false },
             base_url_override,
             call_deadline: contract.call_deadline,
             cache_dir,

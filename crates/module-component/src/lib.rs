@@ -212,6 +212,10 @@ pub struct Reaches {
     /// The origin of a base URL a role module's operator gave it: that scheme,
     /// host and port only, on any path.
     pub origins: Vec<Origin>,
+    /// Whether its package declares `lf.reachesAnyHost`: it cannot name the hosts it reaches, so any
+    /// host is let through over HTTPS on the default port, as a declared host is. The scheme and port
+    /// are still checked; the address a name resolves to is not, as for a declared host.
+    pub any_host: bool,
 }
 
 /// A scheme, host and port: what a role module's base address override lends it.
@@ -246,7 +250,7 @@ impl Reaches {
         let named = |hosts: &[String]| hosts.iter().any(|allowed| allowed.eq_ignore_ascii_case(host));
         let https_default = uri.scheme() == Some(&http::uri::Scheme::HTTPS) && uri.port_u16().is_none_or(|port| port == 443);
         let lent_origin = Origin::of_uri(uri).is_some_and(|origin| self.origins.contains(&origin));
-        named(&self.user) || lent_origin || (https_default && named(&self.declared))
+        named(&self.user) || lent_origin || (https_default && (self.any_host || named(&self.declared)))
     }
 }
 
@@ -1939,7 +1943,7 @@ mod tests {
     }
 
     fn reaches() -> Reaches {
-        Reaches { declared: vec!["api.airtable.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new() }
+        Reaches { declared: vec!["api.airtable.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new(), any_host: false }
     }
 
     #[test]
@@ -1952,12 +1956,43 @@ mod tests {
         assert!(!allow("https://api.airtable.com./v0/meta"));
     }
 
+    fn reaches_any_host() -> Reaches {
+        Reaches { declared: vec!["api.attio.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new(), any_host: true }
+    }
+
+    #[test]
+    fn a_module_that_reaches_any_host_is_allowed_any_host_over_https_on_the_default_port() {
+        let allow = |uri: &str| reaches_any_host().allow(&uri.parse().unwrap());
+        assert!(allow("https://api.attio.com/v2/files/1/download"));
+        assert!(allow("https://files.example/signed?token=1"));
+        assert!(allow("https://FILES.example:443/signed"));
+        assert!(allow("https://10.0.0.5/"), "the address a name resolves to is not checked, as for a declared host");
+        assert!(allow("https://[::1]/"));
+        assert!(!reaches().allow(&"https://files.example/signed".parse().unwrap()), "a module that does not declare it names every host");
+        let none_named = Reaches { declared: Vec::new(), ..reaches_any_host() };
+        assert!(none_named.allow(&"https://files.example/signed".parse().unwrap()), "the flag alone lets a host through");
+        let nothing = Reaches { declared: Vec::new(), user: Vec::new(), origins: Vec::new(), any_host: false };
+        assert!(!nothing.allow(&"https://files.example/signed".parse().unwrap()), "an empty list still means no host");
+    }
+
+    #[test]
+    fn a_module_that_reaches_any_host_is_refused_http_and_other_ports() {
+        let allow = |uri: &str| reaches_any_host().allow(&uri.parse().unwrap());
+        assert!(!allow("http://files.example/signed"));
+        assert!(!allow("http://files.example:443/signed"));
+        assert!(!allow("https://files.example:8443/signed"));
+        assert!(!allow("https://files.example:80/signed"));
+        assert!(!allow("http://api.attio.com/v2"));
+        assert!(!allow("/signed"));
+        assert!(allow("http://127.0.0.1:5123/attio"), "the user's own host stays reached on any scheme and port");
+    }
+
     /// The edges of the host check, each a row: the address a module asks for, and whether it is let
     /// through. A declared host is compared whole, without case, over HTTPS on port 443; the user's
     /// own host is compared whole, on any scheme and port. A URL `http` cannot read is refused.
     #[test]
     fn the_host_check_at_its_edges() {
-        let reaches = Reaches { declared: vec!["api.openai.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new() };
+        let reaches = Reaches { declared: vec!["api.openai.com".into()], user: vec!["127.0.0.1".into()], origins: Vec::new(), any_host: false };
         let rows: [(&str, bool); 16] = [
             ("https://api.openai.com/v1/chat", true),
             ("https://API.OpenAI.COM/v1/chat", true),
@@ -1988,6 +2023,7 @@ mod tests {
             declared: vec!["api.openai.com".into()],
             user: Vec::new(),
             origins: ["http://127.0.0.1:8080/v1", "https://Proxy.Example/v1"].iter().filter_map(|url| Origin::of(url)).collect(),
+            any_host: false,
         };
         let rows: [(&str, bool); 15] = [
             ("http://127.0.0.1:8080/v1/chat", true),

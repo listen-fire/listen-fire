@@ -240,7 +240,7 @@ fn fetch(address: SocketAddr) -> String {
 }
 
 fn the_users_host() -> Reaches {
-    Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new() }
+    Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false }
 }
 
 fn declares_state_and_files() -> Declared {
@@ -289,7 +289,7 @@ fn a_request_refused_by_reaches_never_asks_the_gate() {
     on_listen_fires_runtime(async {
         let (address, accepted) = serve(200, Duration::ZERO).await;
         let gate = Arc::new(Fake::new("k"));
-        let airtable_only = Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![], origins: Vec::new() };
+        let airtable_only = Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![], origins: Vec::new(), any_host: false };
         let module = load(Loading::new(airtable_only, declares_state_and_files()));
         let answer = call_limited(&module, &fetch(address), "1 getRelated", counted(&gate)).await.unwrap();
         assert!(answer.contains("LF_POLICY_REFUSAL"), "{answer}");

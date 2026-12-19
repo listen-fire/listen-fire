@@ -836,7 +836,7 @@ impl Vendor {
 
 /// A module that reaches 127.0.0.1 and may send `most` bytes a call.
 fn sending_to_loopback(most: u64) -> ComponentModule {
-    let reaches = Reaches { declared: Vec::new(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new() };
+    let reaches = Reaches { declared: Vec::new(), user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false };
     filer(Loading { reaches, sent_limit: most, module: "@acme/filer".to_owned(), ..loading() })
 }
 

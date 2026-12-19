@@ -541,16 +541,16 @@ fn a_role_module_is_lent_fetch_to_the_hosts_it_may_reach_and_refused_the_rest() 
     on_listen_fires_runtime(async {
         let (port, accepted) = answering_hi().await;
         let call = format!(r#"{{"fetch":"http://127.0.0.1:{port}/x"}}"#);
-        let unlisted = models(Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![], origins: Vec::new() });
+        let unlisted = models(Reaches { declared: vec!["api.airtable.com".to_owned()], user: vec![], origins: Vec::new(), any_host: false });
         let refused = ask_slot(&unlisted, "models.call", &call).await.unwrap();
         assert!(refused.contains(&format!("this module may not reach 127.0.0.1:{port}: the host refused the request")), "{refused}");
         assert_eq!(accepted.get(), 0);
-        let listed = models(Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new() });
+        let listed = models(Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false });
         assert_eq!(ask_slot(&listed, "models.call", &call).await.unwrap(), r#"{"ok":true,"result":{"fetched":"hi"}}"#);
         assert_eq!(accepted.get(), 1);
         // An override's origin: its port, on any path; another port of its host is refused by host and port.
         let (other, reached) = answering_hi().await;
-        let origin = models(Reaches { declared: vec![], user: vec![], origins: Origin::of(&format!("http://127.0.0.1:{port}/v1")).into_iter().collect() });
+        let origin = models(Reaches { declared: vec![], user: vec![], origins: Origin::of(&format!("http://127.0.0.1:{port}/v1")).into_iter().collect(), any_host: false });
         let elsewhere = format!(r#"{{"fetch":"http://127.0.0.1:{port}/admin"}}"#);
         assert_eq!(ask_slot(&origin, "models.call", &elsewhere).await.unwrap(), r#"{"ok":true,"result":{"fetched":"hi"}}"#);
         assert_eq!(accepted.get(), 2);
@@ -597,7 +597,7 @@ fn a_redirect_from_a_host_the_module_may_reach_to_one_it_may_not_sends_no_second
         for status in [301, 302, 303, 307, 308] {
             let (other, accepted) = answering_hi().await;
             let allowed = redirecting_to(status, format!("http://localhost:{other}/second")).await;
-            let module = models(Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new() });
+            let module = models(Reaches { declared: vec![], user: vec!["127.0.0.1".to_owned()], origins: Vec::new(), any_host: false });
             let answered = ask_slot(&module, "models.call", &format!(r#"{{"fetch":"http://127.0.0.1:{allowed}/first"}}"#)).await.unwrap();
             eprintln!("redirected by {status}: {answered}");
             assert_eq!(accepted.get(), 0, "{status}: the host it may not reach was sent no request: {answered}");
