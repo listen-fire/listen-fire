@@ -5,6 +5,8 @@
 // through it. No request leaves this machine and no key is real.
 
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import pricing from '../../../../packages/anthropic/prices.json';
@@ -52,6 +54,8 @@ test("a scanned PDF's text reaches extract through ocr=@lf/gemini, and the run i
   assert.equal(sent?.mimeType, 'application/pdf');
   assert.equal(sent?.data, DECK.toString('base64'));
   assert.deepEqual(spent(at.dir), [COST]);
+  const stored = ['state.db', 'state.db-wal'].map((name) => join(at.dir, '.lf', name)).filter(existsSync).map((path) => readFileSync(path).toString('latin1')).join('');
+  assert.ok(!stored.includes(KEY) && !run.out.includes(KEY), 'the key is in the run\'s text or what the state database holds, its traces among them');
 });
 
 test('a read Gemini billed and then stopped at the output ceiling leaves the file unreadable, and the run is charged what it cost', async () => {

@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
@@ -133,7 +133,12 @@ test('a fired file stored on S3 and read back by a later step', async () => {
   );
 });
 
-test('a request with a wrong signature fails by name, and no run text holds the secret', async () => {
+/** Everything the project's state database holds, its run traces among them, as text. */
+function stored({ dir }: Project): string {
+  return ['state.db', 'state.db-wal'].map((name) => join(dir, '.lf', name)).filter(existsSync).map((path) => readFileSync(path).toString('latin1')).join('');
+}
+
+test('a request with a wrong signature fails by name, and no run text or trace holds the secret', async () => {
   const s3 = await store();
   const project = await withS3(s3, { secret_access_key: 'another/Secret+Key/not/the/stores/0000' });
   const ran = await runs(project, 'made', '  write far-[:Notes]-> { Text: "put:hello there" }');
@@ -141,7 +146,10 @@ test('a request with a wrong signature fails by name, and no run text holds the 
   assert.ok(ran.out.includes('files.put: the store answered 403 (SignatureDoesNotMatch)'), ran.out);
   assert.equal(s3.objects.size, 0);
   assert.deepEqual(s3.seen.map((seen) => seen.signed), [false]);
-  for (const secret of [TEST_SECRET_ACCESS_KEY, 'another/Secret+Key/not/the/stores/0000']) assert.ok(!ran.out.includes(secret), 'the secret is in the run\'s text');
+  for (const secret of [TEST_SECRET_ACCESS_KEY, 'another/Secret+Key/not/the/stores/0000']) {
+    assert.ok(!ran.out.includes(secret), 'the secret is in the run\'s text');
+    assert.ok(!stored(project).includes(secret), 'the secret is in what the state database holds');
+  }
 });
 
 test('a put that was sent and not answered keeps its row, and files collect deletes the object', async () => {
