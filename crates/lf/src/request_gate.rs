@@ -84,6 +84,9 @@ mod asking {
     use crate::limiter::{Acquire, LEAST_WAIT_MS, Limiter, NamedWait, ReadingWait, named_wait_or_least_ms, now_ms};
     use crate::limits_door::{Acquired, Throttling, Ticket, acquire_here, open_here, release_here, throttling_of};
 
+    /// The least time between two asks of one request: a floor under a limiter's fault, an answer for a time already past, so no operator sets it.
+    pub(crate) const LEAST_PAUSE_BETWEEN_ASKS: Duration = Duration::from_millis(5);
+
     /// How long one request may wait for a place, the default where the operator set nothing.
     pub fn request_wait() -> Duration {
         super::settings().request_wait_ms.map_or(super::MOST_REQUEST_WAIT, Duration::from_millis)
@@ -174,7 +177,7 @@ mod asking {
                             return Ok(Place { ticket, permit: Some(permit), throttling });
                         }
                         Acquired::Wait { retry_at_ms } => {
-                            let wait = Duration::from_millis(u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0));
+                            let wait = Duration::from_millis(u64::try_from(retry_at_ms.saturating_sub(now_ms())).unwrap_or(0)).max(LEAST_PAUSE_BETWEEN_ASKS);
                             // A place that opens after the time this request may wait is refused now, not after waiting for it.
                             let Some(at) = Instant::now().checked_add(wait).filter(|at| *at <= by) else {
                                 let away = wait.as_secs_f64().ceil();
@@ -547,6 +550,40 @@ pub(crate) mod tests {
             let older = older.await.unwrap();
             assert!(older.contains("error"), "the unnamed request was not cut with the call it was placed under: {older}");
             assert_eq!(most.get(), 1, "the vendor held two requests at once under concurrent: 1");
+        });
+    }
+
+    /// A limiter whose every answer is "ask again now"; how often it was asked.
+    #[derive(Default)]
+    struct AlwaysNow {
+        acquired: AtomicUsize,
+    }
+
+    impl Limiter for AlwaysNow {
+        fn acquire(&self, _: &Acquire) -> Result<Grant, LimiterError> {
+            self.acquired.fetch_add(1, Ordering::SeqCst);
+            Ok(Grant::Refused { retry_at_ms: 0 })
+        }
+        fn release(&self, _: &str) -> Result<(), LimiterError> {
+            Ok(())
+        }
+        fn throttle(&self, _: &str, _: i64) -> Result<(), LimiterError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_limiter_answering_a_time_already_past_is_not_asked_in_a_tight_loop() {
+        on_one_thread(async {
+            let limiter = Arc::new(AlwaysNow::default());
+            let (gate, _ticket) = gate_over(&concurrent(1), limiter.clone());
+            let asking = gate.admit(Instant::now() + Duration::from_secs(60));
+            assert!(tokio::time::timeout(Duration::from_millis(500), asking).await.is_err(), "a limiter that never grants gave a place");
+            let asked = limiter.acquired.load(Ordering::SeqCst);
+            assert!(asked >= 2, "it was not asked again: {asked}");
+            let most = 500 / super::asking::LEAST_PAUSE_BETWEEN_ASKS.as_millis() + 10;
+            let asked = u128::try_from(asked).unwrap();
+            assert!(asked <= most, "asked {asked} times in 500 ms, more than {most}");
         });
     }
 
