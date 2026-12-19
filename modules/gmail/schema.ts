@@ -17,6 +17,7 @@ import type { SchemaEntryPoint, SchemaFieldDescriptor, SchemaTypeDescriptor } fr
 
 import { META_RECORD_TYPE } from 'engine-contracts/catalog';
 import { SYSTEM_LABEL_NAMES } from './label_names';
+import { GMAIL_SEARCH_CEILING_DEFAULT } from './settings';
 import {
   GMAIL_ATTACHMENT_DISPLAY_NAME,
   GMAIL_ATTACHMENT_TYPE_ID,
@@ -67,10 +68,10 @@ export const GMAIL_DRAFT_RULE =
   'unsent, threaded as a reply is. Drafts work only where the mailbox was ' +
   'signed in with drafts enabled (the `gmail_drafts` credential).';
 
-/** How many messages one unbounded `Messages` walk will fetch. Every message
- *  costs its own request, so the ceiling is low on purpose — an author who
- *  wants more narrows the search rather than paging the mailbox. */
-export const GMAIL_SEARCH_CEILING = 100;
+/** How many messages one `Messages` walk answers before the module says there
+ *  were more. Every message costs its own request, so the default is low on
+ *  purpose; an install may raise it (`searchCeiling`, `settings.ts`). */
+export const GMAIL_SEARCH_CEILING = GMAIL_SEARCH_CEILING_DEFAULT;
 
 /** The field Gmail's search is sorted by — named once, because the mailbox
  *  search declares its natural order by it. */
@@ -81,6 +82,7 @@ const MESSAGES_DESCRIPTION =
   '`From`, `To`, `Cc`, `From Address`, `To Addresses`, `Cc Addresses`, `Labels`, `Date` or `Body` becomes a Gmail search, so a narrow ' +
   'walk costs one search rather than a scan; anything else is applied after the ' +
   `fetch. A walk with no LIMIT returns at most ${GMAIL_SEARCH_CEILING} messages, the newest first. ` +
+  `A walk the module cut at that ceiling fails when the mailbox holds more (an install can raise it with its \`search_ceiling\` setting). ` +
   `A LIMIT above ${GMAIL_SEARCH_CEILING} is refused: narrow the search rather than expecting the whole mailbox. Every message is its own ` +
   'request, so `ORDER BY Date DESC LIMIT n` — the order Gmail already answers ' +
   'in — costs n requests when the WHERE tests only `Query ==` and ' +
@@ -120,7 +122,7 @@ export const GMAIL_MAILBOX_SEARCH = {
  * collection would be a read that could only ever return nothing. The entry
  * stays published so the name resolver and `describe` still know the type.
  */
-export function gmailEntryPoints(): SchemaEntryPoint[] {
+export function gmailEntryPoints(ceiling: number = GMAIL_SEARCH_CEILING): SchemaEntryPoint[] {
   return [
     {
       typeId: GMAIL_MESSAGE_TYPE_ID,
@@ -135,7 +137,7 @@ export function gmailEntryPoints(): SchemaEntryPoint[] {
       // One edge, two promises: the mailbox can be searched, and each message
       // added to it arrives on it.
       listenable: true,
-      capability: GMAIL_MAILBOX_SEARCH,
+      capability: { ...GMAIL_MAILBOX_SEARCH, ceiling },
       delivery: 'polled',
       pollEverySeconds: GMAIL_POLL_EVERY_SECONDS,
       cursor: true,
@@ -174,7 +176,7 @@ export function gmailEntryPoints(): SchemaEntryPoint[] {
 
 /** The mailbox meta node — what this connection IS, and the edges leaving it.
  *  The one thing no `describe` can answer, so the adapter states it. */
-export const GMAIL_ROOT: SchemaTypeDescriptor = {
+const GMAIL_ROOT_AT_DEFAULT_CEILING: SchemaTypeDescriptor = {
   typeId: META_RECORD_TYPE,
   displayName: GMAIL_MAILBOX_DISPLAY_NAME,
   description:
@@ -232,6 +234,19 @@ export const GMAIL_ROOT: SchemaTypeDescriptor = {
     },
   ],
 };
+
+/** The root, its `Messages` edge declaring the ceiling the install set: the
+ *  checker warns a walk with no LIMIT within it before the run. */
+export function gmailRoot(ceiling: number): SchemaTypeDescriptor {
+  return {
+    ...GMAIL_ROOT_AT_DEFAULT_CEILING,
+    references: GMAIL_ROOT_AT_DEFAULT_CEILING.references.map((reference) =>
+      reference.fieldId === GMAIL_MESSAGES_COLLECTION ? { ...reference, capability: { ...GMAIL_MAILBOX_SEARCH, ceiling } } : reference,
+    ),
+  };
+}
+
+export const GMAIL_ROOT: SchemaTypeDescriptor = gmailRoot(GMAIL_SEARCH_CEILING);
 
 /** The search a listen narrows by: Gmail parses it, so it is compared with
  *  `==` only. An arrival carries the search its poll made, and a walk's
@@ -412,10 +427,11 @@ const DESCRIPTORS: Record<string, SchemaTypeDescriptor> = {
 
 /** The mailbox meta descriptor — the same node `edgesFrom` roots at, but
  *  addressed by type id (author-time introspection reaches it that way). */
-export const GMAIL_MAILBOX_DESCRIPTOR: SchemaTypeDescriptor = {
-  ...GMAIL_ROOT,
-  typeId: GMAIL_MAILBOX_TYPE_ID,
-};
+export function gmailMailboxDescriptor(ceiling: number): SchemaTypeDescriptor {
+  return { ...gmailRoot(ceiling), typeId: GMAIL_MAILBOX_TYPE_ID };
+}
+
+export const GMAIL_MAILBOX_DESCRIPTOR: SchemaTypeDescriptor = gmailMailboxDescriptor(GMAIL_SEARCH_CEILING);
 
 /** `describe` over an already-resolved INTERNAL type id. Null for an id this
  *  adapter does not own. */

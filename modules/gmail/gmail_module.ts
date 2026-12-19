@@ -15,6 +15,7 @@ import { refuseAttachedFile } from './attachments';
 import { GMAIL_CREDENTIAL, GMAIL_DRAFTS_CREDENTIAL, gmailClientFrom } from './credential';
 import { GMAIL_MANIFEST } from './manifest';
 import { GmailPollSource } from './poll';
+import { GMAIL_SETTING_DECLARATIONS, gmailSettingsFrom } from './settings';
 import { GMAIL_POLL_EVERY_SECONDS } from './types';
 
 /** `@lf/gmail`: the module the Node entry (`index.ts`) and the component (`component.ts`) both serve. */
@@ -23,13 +24,15 @@ export function defineGmailModule() {
     kind: 'adapter',
     name: '@lf/gmail',
     manifest: GMAIL_MANIFEST,
+    // How far one walk of `Messages` reads; a value that cannot be read fails the call (`settings.ts`).
+    settings: GMAIL_SETTING_DECLARATIONS,
     credentials: [GMAIL_CREDENTIAL, GMAIL_DRAFTS_CREDENTIAL],
     // Adapter protocol 2.6: `Messages` and `Labelings` are listenable edges, polled.
     protocolMinor: 6,
     poll: { intervalSeconds: GMAIL_POLL_EVERY_SECONDS },
     create: (ctx) => {
       const client = gmailClientFrom(ctx);
-      const adapter = new GmailAdapter({ client, readFile: refuseAttachedFile, log: ctx.log });
+      const adapter = new GmailAdapter({ client, readFile: refuseAttachedFile, log: ctx.log, settings: gmailSettingsFrom(ctx.config.constructionArgs) });
       const source = new GmailPollSource(client);
       return Object.assign(adapter, {
         poll: async (input: PollEdgeInput) => {

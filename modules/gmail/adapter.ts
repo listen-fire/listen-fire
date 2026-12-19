@@ -21,6 +21,7 @@ import type {
   GetRelatedInput,
   ParentLink,
   ReadInput,
+  RelatedPage,
   RelatedResult,
   WriteInput,
   WriteResult,
@@ -40,21 +41,21 @@ import { AdapterBadRequestError } from 'module-kit/adapter_protocol';
 import { uniformWalk } from 'module-kit/adapter/hop';
 import { naturalName } from 'module-kit/adapter/name_resolution';
 import { moduleFileRef } from 'module-kit/files';
-import { GmailApiError, type GmailApiClient, type GmailMessageRef } from './api_client';
+import { GmailApiError, type GmailApiClient } from './api_client';
 import { GMAIL_ATTACHMENTS_UNSUPPORTED } from './attachments';
 import { LabelNames } from './label_names';
 import { decodeGmailMessage, type GmailMessageRecord } from './mime';
 import { appliesWhereExactly, gmailQueryFromWhere, gmailQueryOfWhere } from './filter';
 import { GMAIL_MANIFEST } from './manifest';
 import {
-  GMAIL_MAILBOX_DESCRIPTOR,
   GMAIL_MAILBOX_SEARCH,
-  GMAIL_ROOT,
-  GMAIL_SEARCH_CEILING,
   describeGmailType,
   gmailEntryPoints,
+  gmailMailboxDescriptor,
   gmailMessageFieldName,
+  gmailRoot,
 } from './schema';
+import { GMAIL_DEFAULT_SETTINGS, type GmailSettings } from './settings';
 import {
   GMAIL_ADAPTER_TYPE,
   GMAIL_ATTACHMENT_DISPLAY_NAME,
@@ -83,14 +84,40 @@ export interface GmailAdapterHost {
   /** The bytes of a file a send was handed. */
   readFile: (ref: FileRef) => Promise<Uint8Array>;
   log: ModuleLog;
+  /** How far one walk reads; the module's defaults when absent. */
+  settings?: GmailSettings;
+}
+
+/** Where a walk of `Messages` stands between two pages: the token Gmail gave,
+ *  the messages already answered and the pages already read. */
+interface SearchCursor {
+  token?: string;
+  found: number;
+  pages: number;
+}
+
+const FIRST_SEARCH_PAGE: SearchCursor = { found: 0, pages: 0 };
+
+function searchCursorOf(value: unknown): SearchCursor {
+  if (value === undefined || value === null) return FIRST_SEARCH_PAGE;
+  const token: unknown = typeof value === 'object' ? Reflect.get(value, 'token') : undefined;
+  const found: unknown = typeof value === 'object' ? Reflect.get(value, 'found') : undefined;
+  const pages: unknown = typeof value === 'object' ? Reflect.get(value, 'pages') : undefined;
+  if (typeof found !== 'number' || typeof pages !== 'number' || (token !== undefined && typeof token !== 'string')) {
+    throw new AdapterBadRequestError('GmailAdapter: the cursor of a walk of Messages is not one this module gave.');
+  }
+  return { ...(token !== undefined ? { token } : {}), found, pages };
 }
 
 export class GmailAdapter extends BaseAdapter implements Adapter {
   readonly adapterType = GMAIL_ADAPTER_TYPE;
   readonly supportedTriggers = GMAIL_MANIFEST.supportedTriggers;
 
+  private readonly settings: GmailSettings;
+
   constructor(private readonly host: GmailAdapterHost) {
     super();
+    this.settings = host.settings ?? GMAIL_DEFAULT_SETTINGS;
   }
 
   private client(): Promise<GmailApiClient> {
@@ -100,12 +127,12 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
   // ── 1. Schema introspection ────────────────────────────────────────────
 
   async listEntryPoints(): Promise<SchemaEntryPoint[]> {
-    return gmailEntryPoints();
+    return gmailEntryPoints(this.settings.searchCeiling);
   }
 
   async describe(typeRef: string): Promise<SchemaTypeDescriptor | null> {
     if (typeRef === ADAPTER_META_TYPE_ID || typeRef === GMAIL_MAILBOX_TYPE_ID) {
-      return GMAIL_MAILBOX_DESCRIPTOR;
+      return gmailMailboxDescriptor(this.settings.searchCeiling);
     }
     return describeGmailType(await this.resolveTypeRef(typeRef));
   }
@@ -114,7 +141,7 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
     return uniformWalk({
       adapterType: GMAIL_ADAPTER_TYPE,
       at: position,
-      root: GMAIL_ROOT,
+      root: gmailRoot(this.settings.searchCeiling),
       describe: (typeId) => this.describe(typeId),
     });
   }
@@ -152,7 +179,7 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
     // type to resolve an edge against), so match it before the per-type edge
     // resolver, which would drift on the typeless meta position.
     if (input.position.recordType === META_RECORD_TYPE) {
-      return input.fieldId === GMAIL_MESSAGES_COLLECTION ? this.searchMessages(input) : [];
+      return input.fieldId === GMAIL_MESSAGES_COLLECTION ? this.searchAllPages(input) : [];
     }
 
     const edgeId = await this.resolveEdgeReadId(input.position.recordType, input.fieldId);
@@ -170,21 +197,58 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
   }
 
   /**
-   * The mailbox's search. The WHERE reaches Gmail's `q` and the LIMIT its page
-   * size; what is not pushable is left to the engine, so the result is exact
-   * regardless of how much travelled — only the amount fetched changes.
+   * One page of a walk. The mailbox's search is read a Gmail page at a time, so
+   * a LIMIT the engine has met stops the walk before the next page, and a walk
+   * cut at the ceiling says so on its last page (`more`) instead of ending as
+   * if the mailbox held no more. Any other walk is `getRelated`'s, in one page.
+   */
+  async iterateRelatedPage(input: GetRelatedInput, cursor?: unknown): Promise<RelatedPage> {
+    const searches =
+      input.position.adapterType === GMAIL_ADAPTER_TYPE &&
+      input.direction === 'outgoing' &&
+      input.position.recordType === META_RECORD_TYPE &&
+      input.fieldId === GMAIL_MESSAGES_COLLECTION;
+    if (!searches) return { items: await this.getRelated(input) };
+    const page = await this.searchPage(input, searchCursorOf(cursor));
+    return {
+      items: page.items,
+      ...(page.next !== undefined ? { nextCursor: page.next } : {}),
+      ...(page.more === true ? { more: true as const } : {}),
+    };
+  }
+
+  /** The whole search in one answer, for a caller that does not page: the ceiling still ends it, without saying more. */
+  private async searchAllPages(input: GetRelatedInput): Promise<RelatedResult[]> {
+    const items: RelatedResult[] = [];
+    for (let cursor: SearchCursor | undefined = FIRST_SEARCH_PAGE; cursor !== undefined; ) {
+      const page = await this.searchPage(input, cursor);
+      items.push(...page.items);
+      cursor = page.next;
+    }
+    return items;
+  }
+
+  /**
+   * One Gmail page of the mailbox's search. The WHERE reaches Gmail's `q` and
+   * the LIMIT its page size; what is not pushable is left to the engine, so the
+   * result is exact regardless of how much travelled — only the amount fetched
+   * changes.
    *
    * Gmail returns IDS, so every message is a second request. That is why the
    * ceiling is here rather than left to the caller: an unbounded walk over a
    * real mailbox is tens of thousands of requests, and stopping at a page is
    * the honest bound (`describe` says so).
    */
-  private async searchMessages(input: GetRelatedInput): Promise<RelatedResult[]> {
+  private async searchPage(
+    input: GetRelatedInput,
+    cursor: SearchCursor,
+  ): Promise<{ items: RelatedResult[]; next?: SearchCursor; more?: boolean }> {
+    const { searchCeiling, searchPages } = this.settings;
     // Refused before any request, and whether or not the LIMIT would ride along:
     // a program that asks for more than the ceiling is told, not given less.
-    if (input.limit !== undefined && input.limit > GMAIL_SEARCH_CEILING) {
+    if (input.limit !== undefined && input.limit > searchCeiling) {
       throw new AdapterBadRequestError(
-        `Gmail returns at most ${GMAIL_SEARCH_CEILING} messages in one walk, and this walk asks for ${input.limit}. Ask for ${GMAIL_SEARCH_CEILING} or fewer, or narrow the search.`,
+        `Gmail returns at most ${searchCeiling} messages in one walk, and this walk asks for ${input.limit}. Ask for ${searchCeiling} or fewer, or narrow the search.`,
       );
     }
     const client = await this.client();
@@ -201,41 +265,37 @@ export class GmailAdapter extends BaseAdapter implements Adapter {
         field: gmailMessageFieldName(input.orderBy.fieldId) ?? input.orderBy.fieldId,
         direction: input.orderBy.direction,
       });
-    const cap = Math.min(
-      inSourceOrder ? (limit ?? GMAIL_SEARCH_CEILING) : GMAIL_SEARCH_CEILING,
-      GMAIL_SEARCH_CEILING,
-    );
+    const cap = Math.min(inSourceOrder ? (limit ?? searchCeiling) : searchCeiling, searchCeiling);
 
-    const messages = await this.pagesOfMessages(client, { query, cap });
+    // A page is asked for only while fewer than `cap` are in hand, and never
+    // more than `cap` less what is in hand: Gmail may answer fewer than asked
+    // for and say so with a token.
+    const listed = await client.listMessages({
+      ...(query !== undefined ? { query } : {}),
+      maxResults: cap - cursor.found,
+      ...(cursor.token !== undefined ? { pageToken: cursor.token } : {}),
+    });
+    const refs = bounded(listed.messages, cap - cursor.found);
+    const found = cursor.found + refs.length;
+    const pages = cursor.pages + 1;
     const records = await new LabelNames(client).named(
-      await Promise.all(messages.map(async (ref) => decodeGmailMessage(await client.getMessage(ref.id)))),
+      await Promise.all(refs.map(async (ref) => decodeGmailMessage(await client.getMessage(ref.id)))),
     );
     const searched = gmailQueryOfWhere(input.where);
-    return records.map((record) => messagePosition(searched === undefined ? record : { ...record, query: searched }));
-  }
+    const items = records.map((record) => messagePosition(searched === undefined ? record : { ...record, query: searched }));
 
-  /**
-   * The message ids a search finds, up to `cap`, following Gmail's
-   * `nextPageToken`: Gmail may answer a page of fewer than asked for and say
-   * so with a token. A page is asked for only while fewer than `cap` are in
-   * hand, and never more than `cap` less what is in hand.
-   */
-  private async pagesOfMessages(client: GmailApiClient, input: { query: string | undefined; cap: number }): Promise<GmailMessageRef[]> {
-    const found: GmailMessageRef[] = [];
-    let pageToken: string | undefined;
-    for (let pages = 0; pages < MAX_SEARCH_PAGES; pages += 1) {
-      const page = await client.listMessages({
-        ...(input.query !== undefined ? { query: input.query } : {}),
-        maxResults: input.cap - found.length,
-        ...(pageToken !== undefined ? { pageToken } : {}),
-      });
-      found.push(...page.messages);
-      pageToken = page.nextPageToken;
-      if (pageToken === undefined || found.length >= input.cap) return bounded(found, input.cap);
+    const token = listed.nextPageToken;
+    if (token === undefined) return { items };
+    // The walk ends here with Gmail holding more. At the module's own ceiling
+    // that is said; at a LIMIT the program asked for, it is what was asked.
+    if (found >= cap) return { items, more: cap === searchCeiling };
+    // A page can be empty and still carry a token, and a walk must end.
+    if (pages >= searchPages) {
+      throw new Error(
+        `Gmail answered this walk in pages too small to finish it: after ${searchPages} pages it had found ${found} of the ${cap} messages asked for, and still had a token for more. Narrow the search.`,
+      );
     }
-    throw new Error(
-      `Gmail answered this walk in pages too small to finish it: after ${MAX_SEARCH_PAGES} pages it had found ${found.length} of the ${input.cap} messages asked for, and still had a token for more. Narrow the search.`,
-    );
+    return { items, next: { token, found, pages } };
   }
 
   // ── 4. Read-back by id ─────────────────────────────────────────────────
@@ -379,9 +439,6 @@ function labelledMessage(data: Record<string, unknown>): RelatedResult[] {
   const message = Object.fromEntries(Object.entries(data).filter(([key]) => !LABELING_OWN_FIELDS.has(key)));
   return [{ position: makeStablePosition({ adapterType: GMAIL_ADAPTER_TYPE, recordType: GMAIL_MESSAGE_DISPLAY_NAME, recordId: id, data: message }) }];
 }
-
-/** Pages one search may take: a page can be empty and still carry a token, and a walk must end. */
-const MAX_SEARCH_PAGES = 20;
 
 /** What a labeling holds besides its message's fields. */
 const LABELING_OWN_FIELDS = new Set(['labelingId', 'label', 'labelType', 'query', 'Id', 'Label', 'Label Type', 'Query']);

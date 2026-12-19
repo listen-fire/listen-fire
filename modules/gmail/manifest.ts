@@ -59,7 +59,7 @@ toRita = gmail-[m:Messages WHERE List.includes(m.\`To Addresses\`, "rita@acme.co
 
 \`Text.includes\` on \`Subject\`, \`From\` and \`Body\` matches whole words, as Gmail's own search does: \`Text.includes(m.Subject, "inv")\` does not find "Invoice 12", and \`Text.includes(m.Subject, "invoice")\` does.
 
-\`Subject\`, \`From\`, \`To\`, \`Cc\`, the three address fields, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search, and the engine checks every message that comes back against the whole WHERE. A walk with no \`LIMIT\` returns at most ${GMAIL_SEARCH_CEILING} messages, the newest first, and a \`LIMIT\` above ${GMAIL_SEARCH_CEILING} is refused, because every message costs its own request. Gmail answers newest first. \`ORDER BY Date DESC LIMIT n\` costs n requests when the WHERE tests only \`Query ==\` and \`List.includes(m.Labels, …)\`, which Gmail answers exactly. With any other test, Gmail's search finds more than the WHERE keeps, so the walk reads up to ${GMAIL_SEARCH_CEILING} messages and the engine keeps the first n that pass. Any other \`ORDER BY\` also reads up to ${GMAIL_SEARCH_CEILING} and sorts them here.
+\`Subject\`, \`From\`, \`To\`, \`Cc\`, the three address fields, \`Labels\`, \`Date\` and \`Body\` reach Gmail's own search, and the engine checks every message that comes back against the whole WHERE. A walk with no \`LIMIT\` returns at most ${GMAIL_SEARCH_CEILING} messages, the newest first, and fails when the mailbox holds more (the connection's \`search_ceiling\` setting raises that, to 500 at most); a \`LIMIT\` above the ceiling is refused, because every message costs its own request. Gmail answers newest first. \`ORDER BY Date DESC LIMIT n\` costs n requests when the WHERE tests only \`Query ==\` and \`List.includes(m.Labels, …)\`, which Gmail answers exactly. With any other test, Gmail's search finds more than the WHERE keeps, so the walk reads up to ${GMAIL_SEARCH_CEILING} messages and the engine keeps the first n that pass. Any other \`ORDER BY\` also reads up to ${GMAIL_SEARCH_CEILING} and sorts them here.
 
 ### attachments
 
@@ -143,7 +143,7 @@ export const GMAIL_MANIFEST: AdapterManifest = {
     `as they arrived. ${GMAIL_WRITE_RULE} A send sets \`To\`, \`Subject\` and ` +
     '`Body`; a reply needs only a body. Subject, From, To, Cc, From Address, To Addresses, Cc Addresses, Labels, Date and ' +
     'Body reach Gmail’s own search; a walk with no LIMIT returns at most ' +
-    `${GMAIL_SEARCH_CEILING} messages, the newest first, and a LIMIT above ${GMAIL_SEARCH_CEILING} is refused. Listen ` +
+    `${GMAIL_SEARCH_CEILING} messages, the newest first, and fails when the mailbox holds more; a LIMIT above the ceiling is refused. Listen ` +
     'on `Messages` for mail added to the mailbox, narrowed by ' +
     '`List.includes(m.Labels, "INBOX")` (sent mail and drafts are added too; add ' +
     '`OR List.includes(m.Labels, "SPAM")` when mail that must not be missed can land ' +
@@ -169,7 +169,7 @@ export const GMAIL_MANIFEST: AdapterManifest = {
     'Nothing fires on an edit or a label removed.',
   supportedTriggers: ['poll'],
   methods: [
-    'listEntryPoints', 'describe', 'edgesFrom', 'getFieldValue', 'getRelated',
+    'listEntryPoints', 'describe', 'edgesFrom', 'getFieldValue', 'getRelated', 'iterateRelatedPage',
     'readRecord', 'resolveFileRef', 'createRecord',
   ],
   requiredCredentialType: 'GOOGLE_GMAIL',

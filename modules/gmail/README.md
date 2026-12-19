@@ -47,7 +47,8 @@ a list more than 16 deep reads as part of the one around it.
 
 ## Limits
 
-- A walk of `Messages` with no `LIMIT` returns at most 100 messages, the newest first.
-- A `LIMIT` above 100 is refused before any request, with the ceiling in the message; ask for 100 or fewer, or narrow the search.
-- Gmail may answer in pages smaller than asked for; the walk follows each page's token. A walk that has read 20 pages, still has a token and holds fewer messages than it asked for fails, saying how many pages and messages.
+- A walk of `Messages` reads at most 100 messages, the newest first. When the mailbox holds more and the program's `LIMIT` was not reached, the walk fails (`MOVENG_WALK_CUT`) instead of ending short. Add a `LIMIT`, narrow the `WHERE`, or raise the ceiling with the `search_ceiling` setting (a whole number from 1 to 500).
+- A `LIMIT` above the ceiling is refused before any request, with the ceiling in the message; ask for the ceiling or fewer, or narrow the search.
+- Gmail may answer in pages smaller than asked for; the walk follows each page's token. A walk that has read 20 pages, still has a token and holds fewer messages than it asked for fails, saying how many pages and messages. The `search_pages` setting (a whole number of at least 1) changes the 20.
+- A setting that is not a whole number in its range fails the call, naming the setting and the value; it never falls back to the default.
 - A message to send is at most 25 MiB.
