@@ -211,6 +211,12 @@ describe('@lf/mailgun refuses a post whose signed timestamp is far from its cloc
     expect((await adapter.checkInbound!(request({ body: form(KEY, {}, at(-299)), secret: KEY }))).outcome).toBe('accepted');
   });
 
+  it('accepts a post signed exactly 300 seconds ago, and one exactly 300 seconds ahead: the limit itself is within it', async () => {
+    const { adapter } = load();
+    expect((await adapter.checkInbound!(request({ body: form(KEY, {}, at(300)), secret: KEY }))).outcome).toBe('accepted');
+    expect((await adapter.checkInbound!(request({ body: form(KEY, {}, at(-300)), secret: KEY }))).outcome).toBe('accepted');
+  });
+
   it.each([['12abc'], [''], ['-5'], ['1.5e9'], [' 1760000000'], ['99999999999999999999']])('refuses the timestamp %j, which is not a whole number of seconds', async (timestamp) => {
     const { adapter } = load();
     const answer = await adapter.checkInbound!(request({ body: form(KEY, {}, timestamp), secret: KEY }));
