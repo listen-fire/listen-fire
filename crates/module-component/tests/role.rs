@@ -514,6 +514,33 @@ fn a_call_past_the_calls_that_may_wait_is_refused_at_once() {
     });
 }
 
+/// A module its host stopped answers the call that waited for a place with the same reason as the call that held it.
+#[test]
+fn a_module_stopped_by_its_host_answers_the_calls_still_waiting_with_the_reason() {
+    on_listen_fires_runtime(async {
+        let silent = Listener::open("127.0.0.1", Serves::Silent).await;
+        let module = std::rc::Rc::new(limiter(Loading { calls_at_once: Some(1), ..lent_within(connects(&[("127.0.0.1", silent.port)]), Duration::from_secs(60)) }));
+        ask(&module, "probe.state", "{}").await.unwrap();
+        let hang = to("127.0.0.1", silent.port, "");
+        let spawn_hang = || {
+            tokio::task::spawn_local({
+                let (module, hang) = (module.clone(), hang.clone());
+                async move { ask(&module, "probe.hang", &hang).await }
+            })
+        };
+        let holding = spawn_hang();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let waiting = spawn_hang();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(module.calls_waiting(), 1);
+        module.stop();
+        let stopped = ComponentError::Crashed("listen-fire stopped this copy of the module".to_owned());
+        assert_eq!(holding.await.unwrap().unwrap_err(), stopped);
+        assert_eq!(waiting.await.unwrap().unwrap_err(), stopped);
+        assert_eq!(module.calls_waiting(), 0);
+    });
+}
+
 /// A call that waited half its deadline for its turn gets the other half, not a fresh deadline.
 #[test]
 fn a_call_that_waited_for_its_turn_runs_for_the_time_left_of_its_deadline() {

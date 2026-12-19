@@ -1296,7 +1296,11 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     };
     // Whether a call on it passed its deadline, so its connections are closed for that reason as it ends.
     let old = std::cell::Cell::new(false);
+    // Calls waiting for a place, kept outside the instance's run like `owed`, so an instance that ends answers them with why.
+    let mut backlog = std::collections::VecDeque::new();
     let run = {
+        let queue = &mut queue;
+        let waiting = &mut backlog;
         let owed = owed.clone();
         let stopping = stopping.clone();
         let own_stop = own_stop.clone();
@@ -1385,13 +1389,13 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                 };
                 // Calls past the bound wait here, in the order sent. A call's deadline counts from when it was sent.
                 // The call that started the instance is timed from when the instance is made: the start has its own time limit.
-                let mut waiting = std::collections::VecDeque::from([Job { sent: Instant::now(), ..first }]);
+                waiting.push_back(Job { sent: Instant::now(), ..first });
                 // Once every sender is gone, or a call passed its deadline (the queue is closed then), the instance
                 // serves the calls in flight and those already sent, then ends.
                 let mut open = true;
                 let mut counted = WaitingCount { instances: &running_instances, shown: 0 };
                 loop {
-                    sweep(&mut waiting, deadline);
+                    sweep(waiting, deadline);
                     while calls_at_once.is_none_or(|most| in_flight.len() < most) {
                         let Some(job) = waiting.pop_front() else { break };
                         if let Some((job, left)) = turn_of(job, deadline) {
@@ -1422,7 +1426,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                         } => {}
                         job = queue.recv(), if open => match job {
                             Some(job) => {
-                                sweep(&mut waiting, deadline);
+                                sweep(waiting, deadline);
                                 match calls_waiting.filter(|most| waiting.len() >= *most) {
                                     Some(_) => {
                                         let _ = job.answer.send(Err(ComponentError::Busy { running: in_flight.len(), waiting: waiting.len() }));
@@ -1460,6 +1464,14 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
         (false, true) => Closed::TimeLimit,
         (false, false) => Closed::Unloaded,
     });
+    // A call that waited for a place, or was sent as the instance ended, is answered with the reason, not left to a dropped channel.
+    queue.close();
+    while let Ok(job) = queue.try_recv() {
+        backlog.push_back(job);
+    }
+    for job in backlog {
+        let _ = job.answer.send(Err(why.clone()));
+    }
     for (id, owed) in owed.borrow_mut().drain() {
         // A call that had itself run out its time is told so, whatever ended the instance.
         let answer = if calls_in_flight.is_past(id) { ComponentError::TimedOut(deadline) } else { why.clone() };
