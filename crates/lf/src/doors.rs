@@ -2655,7 +2655,7 @@ pub(crate) mod tests {
             let set = session.file_set();
             let secrets = session.secrets();
             let externals = session.externals_in(&set, &secrets);
-            let origin = crate::credential_calls::CallOrigin::Run(crate::credential_calls::InRun { id: "run-1", documents: &session.documents, state: session.state_of() });
+            let origin = crate::credential_calls::CallOrigin::Run(crate::credential_calls::InRun { id: "run-1", documents: &session.documents, state: session.state_of(), requests: crate::run_requests::RunRequests::for_test() });
             let adapters = crate::remote::SegmentAdapters::new("segment-1", &externals, origin);
             let vendor = crate::obj! { "__brand" => Js::str("FileRef"), "name" => Js::str("report.pdf"), "source" => Js::Obj(crate::obj! { "adapterType" => Js::str("kitfiles"), "handle" => Js::str("h-1") }) };
             let args = [Js::Obj(crate::obj! { "kind" => Js::str("recordValue"), "value" => Js::Obj(crate::obj! { "kind" => Js::str("file"), "file" => Js::Obj(vendor) }) })];

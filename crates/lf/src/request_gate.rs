@@ -70,7 +70,7 @@ pub use asking::{Asking, CallTicket, Opening, Place, request_wait};
 #[cfg(feature = "wasm")]
 pub use asking::Refused;
 #[cfg(feature = "wasm")]
-pub use gate::{HostGate, NoRequests, request_bounds};
+pub use gate::{ForTheRun, HostGate, NoRequests, counted_for_the_run, request_bounds};
 
 /// How long one request waits for a place when the operator set nothing: the component's own default
 /// (`module_component::MOST_REQUEST_WAIT`), which a test holds equal, for a build with no components too.
@@ -255,7 +255,9 @@ mod gate {
     use std::pin::Pin;
     use std::time::{Duration, Instant};
 
-    use module_component::{Admitted, NotAdmitted, RequestBounds, RequestGate};
+    use std::sync::Arc;
+
+    use module_component::{Admitted, NotAdmitted, RequestBounds, RequestGate, RequestLimits};
 
     use super::Refused;
     use super::asking::{Asking, CallTicket, Opening, Place};
@@ -306,6 +308,66 @@ mod gate {
         fn answered(self: Box<Self>, status: u16, retry_after: Option<&str>) {
             (*self).answered_with(status, retry_after);
         }
+    }
+
+    /// A component call made inside a run: the gate its requests ask, when the module declares limits, and the run whose count each takes.
+    pub struct ForTheRun<'a> {
+        pub rate: Option<HostGate>,
+        pub run: Option<&'a Arc<crate::run_requests::RunRequests>>,
+        /// The module's name as the run's failure names it.
+        pub module: &'a str,
+    }
+
+    /// What a component call's requests ask: the module's declared limits alone outside a run; inside one, those
+    /// limits first, when the module declares them, and then the run's count, each request counted once it has its place.
+    pub fn counted_for_the_run(for_the_run: ForTheRun<'_>) -> RequestLimits {
+        let ForTheRun { rate, run, module } = for_the_run;
+        let Some(run) = run else {
+            return match rate {
+                Some(rate) => RequestLimits::Counted(Arc::new(rate)),
+                None => RequestLimits::NotCounted,
+            };
+        };
+        // Calls of one run may share an unnamed request; calls of two runs never do, since neither run could be charged for certain.
+        let key = match &rate {
+            Some(rate) => format!("{}\nrun {}", rate.key(), run.run_id()),
+            None => format!("run {}", run.run_id()),
+        };
+        RequestLimits::Counted(Arc::new(RunGate { key, rate, run: run.clone(), module: module.to_owned() }))
+    }
+
+    struct RunGate {
+        key: String,
+        rate: Option<HostGate>,
+        run: Arc<crate::run_requests::RunRequests>,
+        module: String,
+    }
+
+    impl RequestGate for RunGate {
+        fn key(&self) -> &str {
+            &self.key
+        }
+
+        fn admit(&self, by: Instant) -> Pin<Box<dyn Future<Output = Result<Box<dyn Admitted>, NotAdmitted>> + Send>> {
+            let placing = self.rate.as_ref().map(|rate| rate.admit(by));
+            let (run, module) = (self.run.clone(), self.module.clone());
+            Box::pin(async move {
+                let place: Box<dyn Admitted> = match placing {
+                    Some(placing) => placing.await?,
+                    None => Box::new(NoRate),
+                };
+                // A request past the run's limit is not sent; the place its rate gave is given back as it drops.
+                run.take_one(&module).map_err(NotAdmitted::PastCeiling)?;
+                Ok(place)
+            })
+        }
+    }
+
+    /// The place of a request no declared limit holds.
+    struct NoRate;
+
+    impl Admitted for NoRate {
+        fn answered(self: Box<Self>, _: u16, _: Option<&str>) {}
     }
 
     /// What a component's `manifest` call at start is lent: every request refused. The call is made before

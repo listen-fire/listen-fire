@@ -3,8 +3,8 @@
 //! filter nothing, `Vendors` (which states no size) and `Small` (about 40
 //! records), and holds as many vendors as the test says. `check` warns on the
 //! walk over `Vendors` and says nothing of the one over `Small`. `run` stops
-//! at the run's limit on calls to modules: the limit is the child process's
-//! own `REMOTE_ADAPTER_MAX_CALLS_PER_RUN`, never this test process's.
+//! at the run's limit on requests (lf.yaml's `maxRunRequests`): the module
+//! states no requests, so each call to it counts one.
 //!
 //! The module may send the fields a walk names with each vendor: then the
 //! walk's WHERE reads them with no call per vendor.
@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use module_kit::*;
 use serde_json::Value;
 
-const CEILING: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
+/// The retired ceiling: a child process never inherits it, since a host that sets it refuses every run.
+const RETIRED_CEILING: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
 
 /// The adapter: how many vendors `Vendors` holds, set by the test before a
 /// run, and how many of the fields a fetch names it sends with each record
@@ -171,12 +172,11 @@ fn function(body: &str) -> String {
 
 struct Project {
     root: PathBuf,
-    /// The run's limit on module calls, given to each child process and to no other.
-    ceiling: Option<&'static str>,
 }
 
 impl Project {
-    fn new(port: u16, name: &str, movement: &str, ceiling: Option<&'static str>) -> Project {
+    /// `limit`: lf.yaml's `maxRunRequests`; none, the default.
+    fn new(port: u16, name: &str, movement: &str, limit: Option<&'static str>) -> Project {
         let root = std::env::temp_dir().join(format!("lf-hop-read-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&root).ok();
         assert!(Command::new(env!("CARGO_BIN_EXE_listen-fire")).arg("init").arg(&root).output().unwrap().status.success());
@@ -185,15 +185,16 @@ impl Project {
         std::fs::write(root.join("externals/shop/lf-external.yaml"), format!("name: shop\nkind: adapter\nprotocol: 2\nurl: http://127.0.0.1:{port}/shop\n")).unwrap();
         std::fs::write(root.join("movements/m.mvt"), movement).unwrap();
         std::fs::create_dir_all(root.join("events")).unwrap();
-        Project { root, ceiling }
+        if let Some(limit) = limit {
+            let yaml = std::fs::read_to_string(root.join("lf.yaml")).unwrap();
+            std::fs::write(root.join("lf.yaml"), format!("{yaml}\nmaxRunRequests: {limit}\n")).unwrap();
+        }
+        Project { root }
     }
 
     fn lf(&self, args: &[&str]) -> (i32, String) {
         let mut command = Command::new(env!("CARGO_BIN_EXE_listen-fire"));
-        command.args(args).current_dir(&self.root).env_remove(CEILING);
-        if let Some(ceiling) = self.ceiling {
-            command.env(CEILING, ceiling);
-        }
+        command.args(args).current_dir(&self.root).env_remove(RETIRED_CEILING);
         let out = command.output().unwrap();
         (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
     }
@@ -266,7 +267,7 @@ fn a_run_stops_at_the_limit_the_walk_reads_past_and_completes_under_it() {
     shop.vendors.store(300, Ordering::SeqCst);
     let run = project.run("over");
     assert_eq!(run["status"], "failed", "{run}");
-    assert!(run["error"].as_str().is_some_and(|e| e.contains("call ceiling reached")), "{run}");
+    assert!(run["error"].as_str().is_some_and(|e| e.contains("Run request limit reached: this run made 100 requests to outside systems")), "{run}");
 
     // Well under it: the run completes.
     shop.vendors.store(20, Ordering::SeqCst);
@@ -321,13 +322,13 @@ fn a_program_answers_alike_whether_the_module_sends_the_fields_or_is_asked() {
 }
 
 /// A walk of 300 vendors whose block reads a field each vendor came with and
-/// then writes, under a limit on calls that the writes and the one list call
+/// then writes, under a limit on requests that the writes and the one list call
 /// fit in with no room for a read of each vendor after the first: the run
 /// completes only if no later vendor's read becomes a call.
-fn reads_then_writes_each(name: &str, block: &str, ceiling: &'static str) -> Shop {
+fn reads_then_writes_each(name: &str, block: &str, limit: &'static str) -> Shop {
     let shop = Shop::default();
     let walk = function(&format!("  w-[v:Vendors]-> {{\n{block}  }}\n"));
-    let project = Project::new(serve(shop.clone()), name, &walk, Some(ceiling));
+    let project = Project::new(serve(shop.clone()), name, &walk, Some(limit));
     shop.vendors.store(300, Ordering::SeqCst);
     shop.sends.store(ALL, Ordering::SeqCst);
     let run = project.run(name);

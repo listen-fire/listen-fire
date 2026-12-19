@@ -7,8 +7,8 @@
 //! a written file exposed at a URL the external fetches, a file read back
 //! (only at a field the external's own catalog declares a file, or a
 //! resource's `fileRef`) named as one this install owns. Every answer is held
-//! to its protocol schema (module_wire::results), every call counts against
-//! the segment's ceiling (`REMOTE_ADAPTER_MAX_CALLS_PER_RUN`), and a
+//! to its protocol schema (module_wire::results), every request a call inside
+//! a run makes counts against the run's limit (crate::run_requests), and a
 //! rehearsed instance (`dryRun`) captures its writes instead of making them
 //! (`engine/dry_run_adapter.ts`).
 
@@ -91,19 +91,11 @@ pub(crate) const OPTIONAL_REMOTE_METHODS: &[&str] = &[
     "awaitKeys",
 ];
 
-/// Whether a call to a module counts against the run's ceiling on calls to modules.
-#[derive(Clone, Copy)]
-enum Counting {
-    Counted,
-    Free,
-}
-
 struct FromOwner<'a> {
     file: &'a Obj,
     owner: &'a Instance,
     adapter_type: &'a str,
     handle: &'a str,
-    counting: Counting,
     /// The most bytes of the file the caller can take, when that is less than a file's own limit.
     room: Option<u64>,
 }
@@ -144,20 +136,6 @@ impl From<String> for FireUnfetched {
 /// `RESOURCES_REFERENCE_FIELD_ID`.
 const RESOURCES_REFERENCE_FIELD_ID: &str = "_resources";
 
-/// The ceiling's knob and default (`segment_scope.ts`).
-const CEILING_ENV: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
-const DEFAULT_CEILING: u64 = 2000;
-
-/// The most calls to modules one run makes.
-fn call_ceiling() -> u64 {
-    ceiling_from(std::env::var(CEILING_ENV).ok().as_deref())
-}
-
-fn ceiling_from(raw: Option<&str>) -> u64 {
-    let ceiling = raw.and_then(|v| v.parse::<f64>().ok()).filter(|n| n.is_finite() && *n > 0.0);
-    ceiling.map(|n| n as u64).unwrap_or(DEFAULT_CEILING)
-}
-
 /// What the host's adapters reach: the project's started externals, the
 /// credentials they are called under, and the document store files cross by.
 pub struct Externals<'s> {
@@ -174,8 +152,8 @@ const VENDOR_FILE_REFUSED: &str = "VendorFileRefused";
 /// A call's failure, as the engine is answered with it (`AdapterCallError`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallFailure {
-    /// The segment made as many calls as one may.
-    Ceiling(String),
+    /// The run made as many requests to outside systems as one may (crate::run_requests).
+    RequestLimit(String),
     /// A vendor's file the host could not take whole (a status that is not a 2xx, a connection that failed
     /// or ended early, an answer too long or not finished in time): a failure of the read itself, where a
     /// module's own failure leaves the read to go on without the file.
@@ -198,7 +176,7 @@ impl CallFailure {
     pub(crate) fn before_the_write_was_sent(self) -> CallFailure {
         let not_applied = Some(module_wire::envelope::WRITE_NOT_APPLIED_CODE.to_owned());
         match self {
-            CallFailure::Ceiling(_) => self,
+            CallFailure::RequestLimit(_) => self,
             CallFailure::VendorFile(message) => CallFailure::Adapter { message, name: Some(VENDOR_FILE_REFUSED.to_owned()), status: None, code: not_applied, refusal: None, unanswered: false },
             // The refusal belongs to the fetch's own call, not to the write.
             CallFailure::Adapter { message, name, status, .. } => CallFailure::Adapter { message, name, status, code: not_applied, refusal: None, unanswered: false },
@@ -212,14 +190,14 @@ impl CallFailure {
 
     pub fn message(&self) -> &str {
         match self {
-            CallFailure::Ceiling(message) | CallFailure::VendorFile(message) | CallFailure::Adapter { message, .. } => message,
+            CallFailure::RequestLimit(message) | CallFailure::VendorFile(message) | CallFailure::Adapter { message, .. } => message,
         }
     }
 
     /// The module's error code, for a call the module itself answered failed.
     pub fn code(&self) -> Option<&str> {
         match self {
-            CallFailure::Ceiling(_) | CallFailure::VendorFile(_) => None,
+            CallFailure::RequestLimit(_) | CallFailure::VendorFile(_) => None,
             CallFailure::Adapter { code, .. } => code.as_deref(),
         }
     }
@@ -227,7 +205,7 @@ impl CallFailure {
     /// The call reached the module and ended without its answer.
     pub fn unanswered(&self) -> bool {
         match self {
-            CallFailure::Ceiling(_) | CallFailure::VendorFile(_) => false,
+            CallFailure::RequestLimit(_) | CallFailure::VendorFile(_) => false,
             CallFailure::Adapter { unanswered, .. } => *unanswered,
         }
     }
@@ -235,7 +213,7 @@ impl CallFailure {
     /// The kind of the refusal the module sent with its failure, if it did.
     pub fn refusal_kind(&self) -> Option<&str> {
         match self {
-            CallFailure::Ceiling(_) | CallFailure::VendorFile(_) => None,
+            CallFailure::RequestLimit(_) | CallFailure::VendorFile(_) => None,
             CallFailure::Adapter { refusal, .. } => refusal.as_ref()?.get("kind")?.as_str(),
         }
     }
@@ -243,7 +221,7 @@ impl CallFailure {
     /// The error the TypeScript engine raises for it is named so.
     pub fn name(&self) -> Option<&str> {
         match self {
-            CallFailure::Ceiling(_) => Some("AdapterCallCeilingExceeded"),
+            CallFailure::RequestLimit(_) => Some(crate::run_requests::RUN_REQUEST_LIMIT_NAME),
             CallFailure::VendorFile(_) => Some(VENDOR_FILE_REFUSED),
             CallFailure::Adapter { name, .. } => name.as_deref(),
         }
@@ -252,7 +230,7 @@ impl CallFailure {
     /// The answer's `error` (`AdapterCallError`).
     pub fn answer(&self) -> Js {
         match self {
-            CallFailure::Ceiling(message) => Js::Obj(obj! { "kind" => Js::str("call_ceiling"), "message" => Js::str(message) }),
+            CallFailure::RequestLimit(message) => Js::Obj(obj! { "kind" => Js::str("request_limit"), "message" => Js::str(message), "name" => Js::str(crate::run_requests::RUN_REQUEST_LIMIT_NAME) }),
             CallFailure::VendorFile(message) => Js::Obj(obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message), "name" => Js::str(VENDOR_FILE_REFUSED) }),
             CallFailure::Adapter { message, name, status, code, refusal, unanswered: _ } => {
                 let mut out = obj! { "kind" => Js::str("adapter_error"), "message" => Js::str(message) };
@@ -332,8 +310,6 @@ pub struct SegmentAdapters<'s> {
     externals: &'s Externals<'s>,
     instances: RefCell<Vec<std::rc::Rc<Instance>>>,
     ids: RefCell<HashMap<String, String>>,
-    /// Calls made to externals so far (the ceiling's count).
-    calls: Cell<u64>,
     /// Ids a rehearsal invented, so a parent naming one reads as rehearsed.
     minted: RefCell<HashSet<String>>,
     /// The writes a rehearsed instance captured (`CapturedWrite`), in order.
@@ -385,7 +361,6 @@ impl<'s> SegmentAdapters<'s> {
             externals,
             instances: RefCell::new(Vec::new()),
             ids: RefCell::new(HashMap::new()),
-            calls: Cell::new(0),
             minted: RefCell::new(HashSet::new()),
             captured: RefCell::new(Vec::new()),
             committed: RefCell::new(Vec::new()),
@@ -529,15 +504,9 @@ impl<'s> SegmentAdapters<'s> {
         Js::Obj(out)
     }
 
-    /// One protocol call under the instance's credential, counted against the
-    /// segment's ceiling, its answer held to the method's schema.
+    /// One protocol call under the instance's credential, its answer held to the method's schema. Inside a run,
+    /// the requests it makes are the run's (`credential_calls::send`).
     async fn rpc(&self, instance: &Instance, method: &str, params: Js) -> Result<Js, CallFailure> {
-        self.count()?;
-        self.rpc_uncounted(instance, method, params).await
-    }
-
-    /// A call the host makes for its own purpose, which the run's ceiling on calls to modules does not count.
-    async fn rpc_uncounted(&self, instance: &Instance, method: &str, params: Js) -> Result<Js, CallFailure> {
         let ext = self.externals;
         let running = self.running(instance);
         let credential: Option<&Credential> = instance.credential.map(|i| &ext.credentials[i]);
@@ -557,18 +526,6 @@ impl<'s> SegmentAdapters<'s> {
         let raw = send(&target, ext.credentials, credential, signer, sending).await?;
         wire_results::check(method, &running.external.manifest.name, &raw)
             .map_err(|message| CallFailure::Adapter { message, name: Some("RemoteResponseShapeError".into()), status: None, code: None, refusal: None, unanswered: false })
-    }
-
-    fn count(&self) -> Result<(), CallFailure> {
-        let ceiling = call_ceiling();
-        let next = self.calls.get() + 1;
-        if next > ceiling {
-            return Err(CallFailure::Ceiling(format!(
-                "Remote adapter call ceiling reached: this run made {ceiling} Remote adapter API calls, the limit set by {CEILING_ENV}. The run was stopped in case something was looping."
-            )));
-        }
-        self.calls.set(next);
-        Ok(())
     }
 
     /// `adapters.call`: the method's result as data, or its failure.
@@ -901,14 +858,9 @@ impl<'s> SegmentAdapters<'s> {
 
     /// A file in a fire's arguments, as the fired run is to be handed it: the descriptor of a file the host
     /// holds, or the bytes of one that still lives at a vendor, fetched through its module's `resolveFileRef`.
-    /// The calls made here are the host's own: the run's ceiling on calls to modules does not count them.
+    /// Its requests (the owner's `resolveFileRef`, and the host's own read of a link it answered) are the firing run's.
     /// An error is the reason, for a message that names the file.
     pub(crate) async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
-        self.fetch_to_store(file, room, Counting::Free).await
-    }
-
-    /// `fetch_for_fire`, for a caller that says whether the call to the owner counts against the run's ceiling.
-    async fn fetch_to_store(&self, file: &Obj, room: u64, counting: Counting) -> Result<FireFetched, FireUnfetched> {
         let name = file.get("name").and_then(Js::as_str).unwrap_or("file").to_string();
         match owner_of(file.get("source")) {
             Some(Owner::Document { .. }) => Ok(FireFetched::Held(file.clone())),
@@ -919,7 +871,7 @@ impl<'s> SegmentAdapters<'s> {
                     [owner] => owner,
                     _ => return Err(format!("more than one connection of its module \"{adapter_type}\" is connected here, so none owns it").into()),
                 };
-                let from = FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting, room: Some(room) };
+                let from = FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, room: Some(room) };
                 let fetched = self.fetch_from_owner(from).await.map_err(|e| e.message().to_string())?;
                 Ok(match fetched {
                     Fetched::PastTheRoom { declared } => return Err(FireUnfetched::PastTheRoom { declared }),
@@ -970,7 +922,7 @@ impl<'s> SegmentAdapters<'s> {
                 let [owner] = owners.as_slice() else {
                     return Err(CallFailure::adapter(format!("no one instance of '{adapter_type}' in this segment owns the file {handle}")));
                 };
-                match self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, counting: Counting::Counted, room: None }).await? {
+                match self.fetch_from_owner(FromOwner { file, owner, adapter_type: &adapter_type, handle: &handle, room: None }).await? {
                     Fetched::Held { object_uri, content_type, .. } => {
                         let CallOrigin::Run(in_run) = self.origin() else { return Err(CallFailure::adapter("a stored copy is read inside a run")) };
                         Ok((read_stored(in_run.documents, ext.tenant, &object_uri).await?, content_type))
@@ -997,7 +949,7 @@ impl<'s> SegmentAdapters<'s> {
     /// A vendor file's bytes from the instance that owns it: a copy this run already holds, the file the
     /// owner's own put stored, or the bytes at the url the owner answered.
     async fn fetch_from_owner(&self, from: FromOwner<'_>) -> Result<Fetched, CallFailure> {
-        let FromOwner { file, owner, adapter_type, handle, counting, room } = from;
+        let FromOwner { file, owner, adapter_type, handle, room } = from;
         let ext = self.externals;
         if !self.has(owner, "resolveFileRef") {
             return Err(CallFailure::adapter(format!("the '{adapter_type}' adapter does not implement resolveFileRef")));
@@ -1018,10 +970,7 @@ impl<'s> SegmentAdapters<'s> {
             reference.insert("source".into(), on_wire);
         }
         let asked = Js::Obj(obj! { "ref" => Js::Obj(reference) });
-        let resolved = match counting {
-            Counting::Counted => self.rpc(owner, "resolveFileRef", asked).await?,
-            Counting::Free => self.rpc_uncounted(owner, "resolveFileRef", asked).await?,
-        };
+        let resolved = self.rpc(owner, "resolveFileRef", asked).await?;
         // Outside a run a `stored` answer never gets here: the call's own record is empty, so the
         // answer is refused as a file the call did not store before the host reads it.
         if let (Some(stored), CallOrigin::Run(in_run)) = (resolved.get("stored"), self.origin()) {
@@ -1038,7 +987,12 @@ impl<'s> SegmentAdapters<'s> {
         let name = file.get("name").and_then(Js::as_str).unwrap_or(handle);
         let within = crate::module_hosts::call_timeout();
         let counted = self.counted_read(owner)?;
-        let reading = Reading { url: &url, limits: module_transport::Limits { bytes: bound, within }, counted: counted.as_ref() };
+        let run = self.origin().run_requests();
+        let package = self.came_from(owner, handle).owner;
+        if let Some(run) = run {
+            run.room_for(&package).map_err(CallFailure::RequestLimit)?;
+        }
+        let reading = Reading { url: &url, limits: module_transport::Limits { bytes: bound, within }, counted: counted.as_ref(), run: run.map(|run| &**run) };
         let (bytes, fetched_type) = match fetch_owned_file(&self.running(owner).reach, adapter_type, reading).await {
             Ok(fetched) => fetched,
             Err(module_transport::Failure::OverTheBound { declared }) => {
@@ -1257,12 +1211,12 @@ fn stored_to_wire(file: &Obj, stored: Option<&Obj>) -> Js {
     Js::Obj(out)
 }
 
-/// Fetches a write's files for the store, each call counted against the run's ceiling as the fetch of a write's file always was.
+/// Fetches a write's files for the store: its requests are the run's, as a fire's are.
 struct ForAWrite<'a, 's>(&'a SegmentAdapters<'s>);
 
 impl crate::fire_files::FetchesForFire for ForAWrite<'_, '_> {
     async fn fetch_for_fire(&self, file: &Obj, room: u64) -> Result<FireFetched, FireUnfetched> {
-        self.0.fetch_to_store(file, room, Counting::Counted).await
+        self.0.fetch_for_fire(file, room).await
     }
 }
 
@@ -1314,7 +1268,7 @@ async fn read_stored(documents: &crate::documents::Documents, tenant: &str, obje
 /// fetched it: a URL is no way around the hosts it may reach.
 #[cfg_attr(not(feature = "wasm"), allow(unused_variables))]
 async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_>) -> Result<(Vec<u8>, Option<String>), module_transport::Failure> {
-    let Reading { url, limits, counted } = reading;
+    let Reading { url, limits, counted, run } = reading;
     if url.is_empty() {
         return Err(format!("the file module \"{adapter_type}\" answered resolveFileRef with no url").into());
     }
@@ -1322,10 +1276,7 @@ async fn fetch_owned_file(reach: &Reach, adapter_type: &str, reading: Reading<'_
     if let Reach::Component(module) = reach {
         component_may_fetch(module, adapter_type, url)?;
     }
-    match counted {
-        Some(counted) => http_get(url, limits, counted).await,
-        None => http_get(url, limits, &module_transport::Unasked).await,
-    }
+    http_get(url, limits, &HostRead { rate: counted, run }).await
 }
 
 /// What a file's URL is read for: the whole read ends within `limits.within` and takes at most `limits.bytes` of
@@ -1335,6 +1286,37 @@ struct Reading<'a> {
     url: &'a str,
     limits: module_transport::Limits,
     counted: Option<&'a CountedRead>,
+    /// The run the read is made for: each try it sends is one of its requests.
+    run: Option<&'a crate::run_requests::RunRequests>,
+}
+
+/// What each try of the host's read of a link asks and counts: a place at the module's limits, when it counts
+/// each request, and one of the run's requests, for every module.
+struct HostRead<'a> {
+    rate: Option<&'a CountedRead>,
+    run: Option<&'a crate::run_requests::RunRequests>,
+}
+
+impl module_transport::EachTry for HostRead<'_> {
+    type Held = Option<crate::request_gate::Place>;
+
+    async fn before(&self, by: std::time::Instant) -> Result<Self::Held, module_transport::Failure> {
+        let place = match self.rate {
+            Some(rate) => Some(module_transport::EachTry::before(rate, by).await?),
+            None => None,
+        };
+        // Checked before the read began: a try sent again after it crossed the limit is still counted, and sent.
+        if let Some(run) = self.run {
+            run.add(1);
+        }
+        Ok(place)
+    }
+
+    fn after(&self, place: Self::Held, result: &Result<module_transport::Answer, module_transport::Failure>) {
+        if let (Some(rate), Some(place)) = (self.rate, place) {
+            module_transport::EachTry::after(rate, place, result);
+        }
+    }
 }
 
 /// A read the host makes for a module that counts each request: every try, the first and each one sent again,
@@ -1485,15 +1467,6 @@ mod tests {
         assert!(!is_stored_for_a_write(&file_made(None, None)), "neither goes as its metadata");
     }
 
-    #[test]
-    fn the_ceiling_reads_a_positive_number_and_otherwise_the_default() {
-        assert_eq!(ceiling_from(None), 2000);
-        assert_eq!(ceiling_from(Some("100")), 100);
-        for refused in ["0", "abc", "-3"] {
-            assert_eq!(ceiling_from(Some(refused)), 2000, "{refused}");
-        }
-    }
-
     /// Two walks find a call's files: this module's (which files a write sends, to rewrite each in
     /// the wire's spelling) and the lending's (which files the module may read, over the rewritten
     /// value). A file the first rewrites and the second misses would be one the module is sent and
@@ -1543,8 +1516,8 @@ mod tests {
         assert_eq!(WriteOutcome::of_failed("createRecord", &sent_nothing), Some(WriteOutcome::NotApplied));
         assert_eq!(sent_nothing.name(), Some(VENDOR_FILE_REFUSED));
         assert_eq!(sent_nothing.message(), "the vendor answered 404 for the file \"a.txt\"");
-        let ceiling = CallFailure::Ceiling("stop".into());
-        assert_eq!(ceiling.clone().before_the_write_was_sent(), ceiling);
+        let limit = CallFailure::RequestLimit("stop".into());
+        assert_eq!(limit.clone().before_the_write_was_sent(), limit);
     }
 
     #[test]
@@ -1559,8 +1532,9 @@ mod tests {
 
     #[test]
     fn a_failure_answers_as_an_adapter_call_error() {
-        let ceiling = CallFailure::Ceiling("stop".into());
-        assert_eq!(ceiling.answer().to_json(), r#"{"kind":"call_ceiling","message":"stop"}"#);
+        let limit = CallFailure::RequestLimit("stop".into());
+        assert_eq!(limit.answer().to_json(), r#"{"kind":"request_limit","message":"stop","name":"RunRequestLimitExceeded"}"#);
+        assert_eq!(limit.name(), Some("RunRequestLimitExceeded"));
         let failed: CallFailure = RpcError::Transport { status: 502, method: "describe".into() }.into();
         assert_eq!(
             failed.answer().to_json(),
@@ -1635,7 +1609,7 @@ mod tests {
     /// (crates/module-component/tests/fixture/hello, built with module-kit's tools).
     #[cfg(feature = "wasm")]
     fn reading(url: &str) -> Reading<'_> {
-        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) }, counted: None }
+        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within: std::time::Duration::from_secs(30) }, counted: None, run: None }
     }
 
     fn hello(user: &[&str]) -> Reach {
@@ -1709,7 +1683,7 @@ mod tests {
                 Box::pin(async move { listener.accept().await.unwrap().0 })
             });
             // The same read an ordinary file read makes: its answer declares 2 bytes, and the bound is 1.
-            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), limits: module_transport::Limits { bytes: 1, within: std::time::Duration::from_secs(30) }, counted: None }).await;
+            let over = fetch_owned_file(&Reach::Url("http://127.0.0.1:1".into()), "hello", Reading { url: &format!("http://127.0.0.1:{port}/file"), limits: module_transport::Limits { bytes: 1, within: std::time::Duration::from_secs(30) }, counted: None, run: None }).await;
             assert!(matches!(over, Err(module_transport::Failure::OverTheBound { declared: Some(2) })), "{over:?}");
         });
     }
@@ -1774,7 +1748,7 @@ mod tests {
 
     #[cfg(feature = "wasm")]
     fn counted_reading<'a>(url: &'a str, within: std::time::Duration, counted: &'a CountedRead) -> Reading<'a> {
-        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within }, counted: Some(counted) }
+        Reading { url, limits: module_transport::Limits { bytes: crate::documents::MAX_FILE_BYTES, within }, counted: Some(counted), run: None }
     }
 
     #[cfg(feature = "wasm")]

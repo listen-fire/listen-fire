@@ -652,6 +652,12 @@ pub async fn run_segment(host: &SegmentHost<'_>, input: SegmentInput<'_>) -> Res
     if spent > 0.0 {
         host.store.add_run_spend(&host.run_id, spent).map_err(|e| Ended::Failed(e.to_string().into()))?;
     }
+    // So are the requests it made: the next segment of the run starts from the total.
+    if let Some(requests) = host.adapters.origin().run_requests()
+        && requests.made_here() > 0
+    {
+        host.store.add_run_requests(&host.run_id, requests.made_here()).map_err(|e| Ended::Failed(e.to_string().into()))?;
+    }
     match done {
         Ok(done) => read_result(host, &done),
         Err(Fault(message)) => Err(Ended::Failed(message.into())),
@@ -1690,6 +1696,16 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         Ok(None) => return Ok(Err(failure(format!("plugin \"{plugin}\" cannot run: no plugin external in this project serves it")))),
         Err(message) => return Ok(Err(failure(message))),
     };
+    // Checked here as well as where every call is sent, so the run fails by the limit's name.
+    let package = running.external.manifest.module_name().unwrap_or(&running.external.manifest.name).to_owned();
+    let past_the_limit = || {
+        let requests = host.adapters.origin().run_requests()?;
+        let refused = requests.room_for(&package).err()?;
+        Some(HostFailure { message: refused, name: Some(crate::run_requests::RUN_REQUEST_LIMIT_NAME.to_owned()), lease_lost: false, write: None, refused: None })
+    };
+    if let Some(reached) = past_the_limit() {
+        return Ok(Err(reached));
+    }
     let params = json!({ "name": declared, "config": crate::wire::json_of_js(&config), "extractedContext": crate::wire::json_of_js(&extracted) });
     let call = crate::externals::ModuleCall {
         credentials: externals.credentials,
@@ -1710,7 +1726,14 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     };
     let answer = match answer {
         Ok(answer) => answer,
-        Err(unanswered) => return failed(String::from(unanswered)),
+        Err(unanswered) => {
+            // A plugin component whose request the run's limit refused fails the run by that limit.
+            if let Some(reached) = past_the_limit() {
+                charge_run(host, &spent).map_err(Fault)?;
+                return Ok(Err(reached));
+            }
+            return failed(String::from(unanswered));
+        }
     };
     let Js::Obj(answered) = &answer else {
         return failed(format!("plugin \"{plugin}\": invokePlugin answered something other than an object"));
@@ -1998,7 +2021,7 @@ fn read_failure(name: Option<&str>, failed: crate::remote::CallFailure) -> HostF
     use crate::remote::CallFailure;
     match &failed {
         // The run's own failure, which `onError` never forgives: wrapped as a plain failure it would be forgiven.
-        CallFailure::Ceiling(message) => HostFailure { message: message.clone(), name: failed.name().map(str::to_string), lease_lost: false, write: None, refused: None },
+        CallFailure::RequestLimit(message) => HostFailure { message: message.clone(), name: failed.name().map(str::to_string), lease_lost: false, write: None, refused: None },
         // A file the host could not take whole is a broken file, not an empty one: reading on with no text would hide it.
         CallFailure::VendorFile(message) => failure(message.clone()),
         CallFailure::Adapter { message, .. } => failure(format!("the file \"{}\" could not be read: {message}", name.unwrap_or("a stored file"))),
@@ -2454,12 +2477,12 @@ mod tests {
         assert!(said.starts_with("the file \"a.txt\" could not be read: ") && said.contains("no one instance of 'crm'"), "{said}");
     }
 
-    /// The run's call ceiling is the run's own failure: `onError` never forgives it, so a read that hits it keeps its name.
+    /// The run's request limit is the run's own failure: `onError` never forgives it, so a read that hits it keeps its name.
     #[test]
-    fn a_read_that_hits_the_call_ceiling_keeps_the_ceilings_name_and_message() {
-        let hit = read_failure(Some("a.txt"), crate::remote::CallFailure::Ceiling("the run made 2 calls".into()));
-        assert_eq!(hit.name.as_deref(), Some("AdapterCallCeilingExceeded"));
-        assert_eq!(hit.message, "the run made 2 calls");
+    fn a_read_that_hits_the_request_limit_keeps_the_limits_name_and_message() {
+        let hit = read_failure(Some("a.txt"), crate::remote::CallFailure::RequestLimit("the run made 2 requests".into()));
+        assert_eq!(hit.name.as_deref(), Some("RunRequestLimitExceeded"));
+        assert_eq!(hit.message, "the run made 2 requests");
     }
 
     /// Any other failure to get a file's bytes is a plain failure naming the file, which `onError` may forgive.

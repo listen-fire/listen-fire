@@ -284,6 +284,10 @@ pub struct Answered {
     pub answer: Result<Js, RpcError>,
     pub update: Option<Js>,
     pub retry_after_ms: Option<u64>,
+    /// The requests to outside systems the call made, for the run it is made in (crate::run_requests): what a
+    /// served module's answer states, one when it states none, none when the request never reached it. A
+    /// component's are counted by the host as it sends them, so its answer's own number is not read.
+    pub requests: u64,
 }
 
 pub async fn post_rpc_carrying(call: Call<'_>, carried: Carried) -> Answered {
@@ -295,7 +299,9 @@ pub async fn post_rpc_carrying(call: Call<'_>, carried: Carried) -> Answered {
         Ok(answer) => answer,
         Err(_) => Err(not_answered_within(&base_url, &method, limit, beside.sent)),
     };
-    Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
+    // The host takes the module's word for its number, as it takes the rest of its answer.
+    let requests = beside.requests.unwrap_or(u64::from(beside.sent));
+    Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms, requests }
 }
 
 fn not_answered_within(base_url: &str, method: &str, limit: std::time::Duration, sent: bool) -> RpcError {
@@ -337,7 +343,7 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
         log_line(&module, &line.level, &line.message);
     }
     crate::module_log::call_taken();
-    Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms }
+    Answered { answer, update: beside.update, retry_after_ms: beside.retry_after_ms, requests: 0 }
 }
 
 /// As serve-module writes a module's log: one JSON line each, on stderr.
@@ -427,6 +433,8 @@ struct Beside {
     retry_after_ms: Option<u64>,
     /// The request reached the connection to the module: a call that goes unanswered after it may have been acted on.
     sent: bool,
+    /// The requests the answer states its call made (`requests`), when it states a whole number.
+    requests: Option<u64>,
 }
 
 /// The request envelope's headers: the content type, the calling team, the
@@ -496,6 +504,7 @@ fn read_answer(call: &Call<'_>, bytes: &[u8], beside: &mut Beside) -> Result<Js,
     beside.update = envelope.get("credentialUpdate").cloned();
     beside.retry_after_ms = retry_after_ms(call, envelope.get("retryAfter"));
     record_cost(&envelope);
+    beside.requests = module_wire::envelope::answered_requests(&envelope);
     match envelope.get("ok") {
         Some(Js::Bool(true)) => Ok(envelope.get("result").cloned().unwrap_or(Js::Null)),
         Some(Js::Bool(false)) => {
