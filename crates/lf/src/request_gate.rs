@@ -1,7 +1,7 @@
 //! A WebAssembly module's web requests counted one by one against the limits it declares, when it declares
 //! `hostLimits`. listen-fire sends each such request for the module (module_component), so it asks the
 //! limiter itself, on the call's ticket in the limits door's table (crate::limits_door), where a module
-//! served by Node asks at the door. Also the three numbers an operator sets for this in the environment,
+//! served by Node asks at the door. Also the four numbers an operator sets for this in the environment,
 //! read once at start.
 
 use crate::segment::{DeploymentNumber, positive_whole_of};
@@ -10,30 +10,33 @@ use crate::segment::{DeploymentNumber, positive_whole_of};
 pub const REQUEST_WAIT_ENV: &str = "LF_MODULE_REQUEST_WAIT_MS";
 /// How many requests of one call ask the limiter at once.
 pub const REQUESTS_ASKING_ENV: &str = "LF_MODULE_REQUESTS_ASKING";
+/// How many requests of one call wait for a place at once.
+pub const REQUESTS_WAITING_ENV: &str = "LF_MODULE_REQUESTS_WAITING";
 /// How many limits one module's manifest may declare.
 pub const DECLARED_LIMITS_ENV: &str = "LF_MODULE_DECLARED_LIMITS";
 
 /// Each declared limit is a bucket per credential, install and tenant; every module in the repository declares two or fewer.
 pub const MOST_DECLARED_LIMITS: u64 = 16;
 
-/// The numbers an operator set. A wait or an asking count left unset is the component's own default
-/// (`module_component::RequestBounds`).
+/// The numbers an operator set. A wait, an asking count or a waiting count left unset is the component's own
+/// default (`module_component::RequestBounds`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     request_wait_ms: Option<u64>,
     asking_per_call: Option<usize>,
+    waiting_per_call: Option<usize>,
     pub most_declared_limits: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { request_wait_ms: None, asking_per_call: None, most_declared_limits: MOST_DECLARED_LIMITS }
+        Settings { request_wait_ms: None, asking_per_call: None, waiting_per_call: None, most_declared_limits: MOST_DECLARED_LIMITS }
     }
 }
 
 static SETTINGS: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
 
-/// Reads the three numbers with `read` (the environment, at start). A value that is set and cannot be
+/// Reads the four numbers with `read` (the environment, at start). A value that is set and cannot be
 /// read refuses the start by its variable's name; it is never taken as the default.
 pub fn configure(read: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     let settings = settings_of(read)?;
@@ -50,17 +53,16 @@ pub fn settings() -> Settings {
 fn settings_of(read: &dyn Fn(&str) -> Option<String>) -> Result<Settings, String> {
     let number = |var: &str, what: &str, example: u64| positive_whole_of(DeploymentNumber { var, raw: read(var).as_deref(), what, example });
     let request_wait_ms = number(REQUEST_WAIT_ENV, "how many milliseconds one web request of a WebAssembly module may wait at its declared limits", 120_000)?;
-    let asking_per_call = match number(REQUESTS_ASKING_ENV, "how many web requests of one module call ask the limiter at once", 8)? {
-        None => None,
-        Some(asking) => Some(
-            usize::try_from(asking)
-                .ok()
-                .filter(|asking| *asking <= tokio::sync::Semaphore::MAX_PERMITS)
-                .ok_or_else(|| format!("{REQUESTS_ASKING_ENV}=\"{asking}\" is above {}, the most it can be. Set it lower, or leave it unset for the default.", tokio::sync::Semaphore::MAX_PERMITS))?,
-        ),
+    // A count of places a call holds: no more than a semaphore holds.
+    let places = |var: &str, what: &str, example: u64| -> Result<Option<usize>, String> {
+        let Some(places) = number(var, what, example)? else { return Ok(None) };
+        let within = usize::try_from(places).ok().filter(|places| *places <= tokio::sync::Semaphore::MAX_PERMITS);
+        within.map(Some).ok_or_else(|| format!("{var}=\"{places}\" is above {}, the most it can be. Set it lower, or leave it unset for the default.", tokio::sync::Semaphore::MAX_PERMITS))
     };
+    let asking_per_call = places(REQUESTS_ASKING_ENV, "how many web requests of one module call ask the limiter at once", 8)?;
+    let waiting_per_call = places(REQUESTS_WAITING_ENV, "how many web requests of one module call wait for a place at its limits at once", 256)?;
     let most_declared_limits = number(DECLARED_LIMITS_ENV, "how many limits one module's manifest may declare", MOST_DECLARED_LIMITS)?.unwrap_or(MOST_DECLARED_LIMITS);
-    Ok(Settings { request_wait_ms, asking_per_call, most_declared_limits })
+    Ok(Settings { request_wait_ms, asking_per_call, waiting_per_call, most_declared_limits })
 }
 
 pub use asking::{Asking, CallTicket, Opening, Place, request_wait};
@@ -264,6 +266,7 @@ mod gate {
         RequestBounds {
             most_wait: settings.request_wait_ms.map_or(default.most_wait, Duration::from_millis),
             asking_per_call: settings.asking_per_call.unwrap_or(default.asking_per_call),
+            waiting_per_call: settings.waiting_per_call.unwrap_or(default.waiting_per_call),
         }
     }
 
@@ -323,7 +326,7 @@ mod gate {
 
 #[cfg(test)]
 mod settings_tests {
-    use super::{DECLARED_LIMITS_ENV, REQUEST_WAIT_ENV, REQUESTS_ASKING_ENV, Settings, settings_of};
+    use super::{DECLARED_LIMITS_ENV, REQUEST_WAIT_ENV, REQUESTS_ASKING_ENV, REQUESTS_WAITING_ENV, Settings, settings_of};
 
     fn read_from(set: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |var| set.iter().find(|(name, _)| *name == var).map(|(_, value)| (*value).to_owned())
@@ -332,8 +335,8 @@ mod settings_tests {
     #[test]
     fn an_operators_numbers_are_taken_and_none_set_leaves_the_defaults() {
         assert_eq!(settings_of(&read_from(&[])).unwrap(), Settings::default());
-        let set = settings_of(&read_from(&[(REQUEST_WAIT_ENV, "1500"), (REQUESTS_ASKING_ENV, "2"), (DECLARED_LIMITS_ENV, "3")])).unwrap();
-        assert_eq!(set, Settings { request_wait_ms: Some(1_500), asking_per_call: Some(2), most_declared_limits: 3 });
+        let set = settings_of(&read_from(&[(REQUEST_WAIT_ENV, "1500"), (REQUESTS_ASKING_ENV, "2"), (REQUESTS_WAITING_ENV, "40"), (DECLARED_LIMITS_ENV, "3")])).unwrap();
+        assert_eq!(set, Settings { request_wait_ms: Some(1_500), asking_per_call: Some(2), waiting_per_call: Some(40), most_declared_limits: 3 });
         // The cap an operator sets is the one a manifest is held to.
         let three = crate::json::Js::parse(br#"{"limits":[{"scope":"module","concurrent":1},{"scope":"module","concurrent":2},{"scope":"module","concurrent":3}]}"#).unwrap();
         assert_eq!(crate::limiter::limits_within(&three, set.most_declared_limits).unwrap().len(), 3);
@@ -343,15 +346,17 @@ mod settings_tests {
 
     #[test]
     fn a_number_that_cannot_be_read_refuses_the_start_by_its_name() {
-        for var in [REQUEST_WAIT_ENV, REQUESTS_ASKING_ENV, DECLARED_LIMITS_ENV] {
+        for var in [REQUEST_WAIT_ENV, REQUESTS_ASKING_ENV, REQUESTS_WAITING_ENV, DECLARED_LIMITS_ENV] {
             for bad in ["0", "-3", "ten", "1.5"] {
                 let read = move |asked: &str| (asked == var).then(|| bad.to_owned());
                 let refused = settings_of(&read).unwrap_err();
                 assert!(refused.starts_with(&format!("{var}=\"{bad}\" is not a positive whole number.")), "{var}={bad}: {refused}");
             }
         }
-        let read = |asked: &str| (asked == REQUESTS_ASKING_ENV).then(|| u64::MAX.to_string());
-        assert!(settings_of(&read).unwrap_err().starts_with(&format!("{REQUESTS_ASKING_ENV}=\"{}\" is above", u64::MAX)));
+        for var in [REQUESTS_ASKING_ENV, REQUESTS_WAITING_ENV] {
+            let read = move |asked: &str| (asked == var).then(|| u64::MAX.to_string());
+            assert!(settings_of(&read).unwrap_err().starts_with(&format!("{var}=\"{}\" is above", u64::MAX)));
+        }
     }
 }
 

@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use wasmtime::component::{Component, Linker, Resource, ResourceTable, TypedFunc};
 use wasmtime::error::Context as _;
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store, UpdateDeadline};
@@ -69,7 +69,7 @@ mod net;
 mod request_limits;
 mod state;
 
-pub use request_limits::{ASKING_PER_CALL, Admitted, MOST_REQUEST_WAIT, NotAdmitted, RequestBounds, RequestGate, RequestLimits};
+pub use request_limits::{ASKING_PER_CALL, Admitted, MOST_REQUEST_WAIT, NotAdmitted, RequestBounds, RequestGate, RequestLimits, REQUESTS_WAITING_PER_CALL};
 pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelAsks, ModelsDoor};
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
@@ -590,11 +590,14 @@ struct LiveCall {
     began: Instant,
     /// The places of this call that ask its gate at once.
     asking: Arc<Semaphore>,
+    /// The places of this call's requests waiting for a place at once, asking or not.
+    waiting: Arc<Semaphore>,
 }
 
 impl LiveCall {
-    fn new(counted: Counted, ending: watch::Sender<Ending>, limits: RequestLimits, asking_per_call: usize) -> Self {
-        LiveCall { counted, ending, limits, began: Instant::now(), asking: Arc::new(Semaphore::new(asking_per_call)) }
+    fn new(counted: Counted, ending: watch::Sender<Ending>, limits: RequestLimits, bounds: RequestBounds) -> Self {
+        let (asking, waiting) = (Arc::new(Semaphore::new(bounds.asking_per_call)), Arc::new(Semaphore::new(bounds.waiting_per_call)));
+        LiveCall { counted, ending, limits, began: Instant::now(), asking, waiting }
     }
 }
 
@@ -639,6 +642,8 @@ enum Gating {
     NotCounted,
     Counted(Placing),
     Refused(&'static str),
+    /// The call it would ask under already has this many requests waiting for a place.
+    TooManyWaiting(usize),
 }
 
 /// The gate a request asks, the asking places of the call it asks under, and when that call ends.
@@ -649,13 +654,15 @@ struct Placing {
     most_wait: Duration,
     /// The ending of the call it asks under, whose ticket holds its place.
     ending: watch::Receiver<Ending>,
+    /// Its place among the call's requests waiting for a place, given back once it is placed or refused.
+    _waiting: OwnedSemaphorePermit,
 }
 
 /// The limits a request is counted under: those of the call it names when that call is in flight, else of the
 /// one call in flight, else of the calls in flight when they all share one gate key (or none is counted).
 /// Calls with different keys, or some counted and some not, leave an unnamed request refused: a guess would
 /// charge another credential's limits.
-fn gating_of(live: &Live, named: Option<u64>, deadline: Duration, most_wait: Duration) -> Gating {
+fn gating_of(live: &Live, named: Option<u64>, deadline: Duration, bounds: RequestBounds) -> Gating {
     let live = live.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let calls: Vec<&LiveCall> = match named.and_then(|id| live.get(&id)) {
         Some(call) => vec![call],
@@ -678,7 +685,8 @@ fn gating_of(live: &Live, named: Option<u64>, deadline: Duration, most_wait: Dur
     }
     // The request ends with the last of the calls it may belong to, so it asks under that one.
     let (gate, last) = gates.iter().max_by_key(|(_, call)| call.began).copied().unwrap_or(gates[0]);
-    Gating::Counted(Placing { gate: gate.clone(), asking: last.asking.clone(), call_ends: last.began + deadline, most_wait, ending: last.ending.subscribe() })
+    let Ok(waiting) = last.waiting.clone().try_acquire_owned() else { return Gating::TooManyWaiting(bounds.waiting_per_call) };
+    Gating::Counted(Placing { gate: gate.clone(), asking: last.asking.clone(), call_ends: last.began + deadline, most_wait: bounds.most_wait, ending: last.ending.subscribe(), _waiting: waiting })
 }
 
 impl Placing {
@@ -1197,7 +1205,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
     let own_stop = store.data().own_stop.clone();
     let base_url_override = loaded.base_url_override.as_deref();
     let memory_limit = loaded.memory_limit;
-    let asking_per_call = loaded.request_bounds.asking_per_call;
+    let request_bounds = loaded.request_bounds;
     // Whether the module's own code trapped, which its connections are closed for, whatever else held.
     let trapped = std::cell::Cell::new(false);
     let failed = |trap: &wasmtime::Error| {
@@ -1239,7 +1247,7 @@ async fn drive(loaded: Rc<Loaded>, mut queue: mpsc::UnboundedReceiver<Job>) {
                     let counted = Counted::default();
                     let ending = watch::channel(Ending::Open).0;
                     let live = live.clone();
-                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall::new(counted.clone(), ending.clone(), limits, asking_per_call));
+                    live.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, LiveCall::new(counted.clone(), ending.clone(), limits, request_bounds));
                     // Every call is told its id, lent a header or not. The user's base address goes with it, as a
                     // module built before calls were named reads it from here, and only from here, once it is told an id.
                     if let Some(header) = header {
@@ -1650,10 +1658,15 @@ impl WasiHttpHooks for Hooks {
             Whose::Ended => return Box::new(async { Err(wasmtime_wasi_http::Error::InternalError(Some(CALL_ENDED.to_owned()))) }),
             Whose::InFlight(past_deadline) => ends.past_deadline = Some(past_deadline),
         }
-        let placing = match gating_of(&self.live, named, self.deadline, self.bounds.most_wait) {
+        let placing = match gating_of(&self.live, named, self.deadline, self.bounds) {
             Gating::NotCounted => None,
             Gating::Counted(placing) => Some(placing),
             Gating::Refused(refused) => return Box::new(async move { Err(wasmtime_wasi_http::Error::InternalError(Some(refused.to_owned()))) }),
+            Gating::TooManyWaiting(most) => {
+                let refused = format!("listen-fire refused this request at once, unsent: {most} requests of its call were already waiting for a place");
+                self.logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push("warn".to_owned(), refused);
+                return Box::new(async { Err(wasmtime_wasi_http::Error::ConnectionLimitReached) });
+            }
         };
         Box::new(sent_when_placed(Sending { request, options, processed }, placing, ends, self.logs.clone()))
     }
@@ -1754,7 +1767,7 @@ async fn ending_with_its_calls(sent: Pin<Sent>, mut ends: Ends, place: Option<Bo
 #[cfg(test)]
 mod tests {
     use super::{
-        ASKING_PER_CALL, Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
+        Belongs, Calls, Counted, Ending, Gating, LOG_LINE_BYTES, LOG_LINES, LengthHeaders, Lent, LentCall, Live, LiveCall, Logs, Origin, Reaches, RequestBounds, RequestLimits, Whose, charge, declared_length, named_call, swap_call_header, whose_request,
         gating_of, with_host_part,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1778,16 +1791,16 @@ mod tests {
     fn a_request_with_no_call_in_flight_to_count_it_under_is_refused() {
         let second = std::time::Duration::from_secs(1);
         let none = live_ids(&[]);
-        assert!(matches!(gating_of(&none, None, second, second), Gating::Refused(_)), "an unnamed request");
-        assert!(matches!(gating_of(&none, Some(7), second, second), Gating::Refused(_)), "a request naming a call that ended");
+        assert!(matches!(gating_of(&none, None, second, RequestBounds::default()), Gating::Refused(_)), "an unnamed request");
+        assert!(matches!(gating_of(&none, Some(7), second, RequestBounds::default()), Gating::Refused(_)), "a request naming a call that ended");
         // One call not counted is in flight: its request is not counted, so the refusals above are for no call.
-        assert!(matches!(gating_of(&live_ids(&[7]), None, second, second), Gating::NotCounted));
+        assert!(matches!(gating_of(&live_ids(&[7]), None, second, RequestBounds::default()), Gating::NotCounted));
     }
 
     fn live_ids(ids: &[u64]) -> Live {
         let live = Live::default();
         for id in ids {
-            live.lock().unwrap().insert(*id, LiveCall::new(Counted::default(), watch::channel(Ending::Open).0, RequestLimits::NotCounted, ASKING_PER_CALL));
+            live.lock().unwrap().insert(*id, LiveCall::new(Counted::default(), watch::channel(Ending::Open).0, RequestLimits::NotCounted, RequestBounds::default()));
         }
         live
     }
@@ -1992,7 +2005,7 @@ mod tests {
         let live = Live::default();
         let counted: Vec<Counted> = ids.iter().map(|_| Counted::default()).collect();
         for (id, counted) in ids.iter().zip(&counted) {
-            live.lock().unwrap().insert(*id, LiveCall::new(counted.clone(), watch::channel(Ending::Open).0, RequestLimits::NotCounted, ASKING_PER_CALL));
+            live.lock().unwrap().insert(*id, LiveCall::new(counted.clone(), watch::channel(Ending::Open).0, RequestLimits::NotCounted, RequestBounds::default()));
         }
         (live, counted)
     }

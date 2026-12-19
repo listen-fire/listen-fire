@@ -485,3 +485,33 @@ fn a_request_dropped_while_it_waits_for_its_gate_leaves_no_place_held() {
         assert_eq!(accepted.get(), 0);
     });
 }
+
+/// What the module's log says of a request refused because its call already has as many waiting as it may.
+const TOO_MANY_WAITING: &str = "requests of its call were already waiting for a place";
+
+#[test]
+fn no_more_than_256_requests_of_one_call_wait_for_a_place_and_the_rest_are_refused_at_once() {
+    on_listen_fires_runtime(async {
+        let (address, accepted) = serve(200, Duration::ZERO).await;
+        let gate = Arc::new(Fake::holding("k"));
+        let module = load_for_the_users_host();
+        let thousand = format!(r#"{{"url":"http://{address}/hello","fan":1000}}"#);
+        let answer = call_limited(&module, &thousand, "1 getRelated", counted(&gate)).await.unwrap();
+        let failure: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(failure["code"], CONNECTION_LIMIT_REACHED, "{answer}");
+        let logs = module.take_logs();
+        let refused = logs.iter().filter(|line| line.message.contains(TOO_MANY_WAITING)).count();
+        assert_eq!(refused, 1000 - 256, "the host let more or fewer than 256 wait: {:?}", logs.last());
+        until("the call's waiting requests are dropped with it", || gate.waiting() == 0).await;
+        assert_eq!((gate.held(), accepted.get()), (0, 0));
+        // Every waiting place came back with the call: the next call's 256 all wait, and are sent once the gate opens.
+        let calling = tokio::task::spawn_local({
+            let (module, limits, envelope) = (module.clone(), counted(&gate), format!(r#"{{"url":"http://{address}/hello","fan":256}}"#));
+            async move { call_limited(&module, &envelope, "2 getRelated", limits).await }
+        });
+        until("8 of them ask", || gate.waiting() == 8).await;
+        gate.release();
+        assert_eq!(calling.await.unwrap().unwrap(), vec!["hi"; 256].join(","));
+        assert!(!module.take_logs().iter().any(|line| line.message.contains(TOO_MANY_WAITING)));
+    });
+}
