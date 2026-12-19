@@ -1035,7 +1035,7 @@ impl Run<'_> {
             let (kept, read_pages) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at, held: walking.held }, &at, span).await?;
             walking.pages.set(walking.pages.get() + read_pages);
             let fetched = kept.len();
-            let ordered = self.ordered(kept, step, &at, span).await?;
+            let ordered = self.ordered(cursor, kept, step, &at, span).await?;
             // What the path's LIMIT dropped the walk no longer holds.
             walking.held.set(walking.held.get() - (fetched - ordered.len()));
             for landed in ordered {
@@ -1253,7 +1253,7 @@ impl Run<'_> {
         let pushdown = self.pushdown_args(start, step, &read, scope, &FieldReads::default(), span).await?;
         let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::records));
         let (kept, _) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at, held: &Cell::new(0) }, scope, span).await?;
-        self.ordered(kept, step, scope, span).await
+        self.ordered(start, kept, step, scope, span).await
     }
 
     /// What one hop's fetch is asked beyond its edge (`hop_pushdown`):
@@ -1511,9 +1511,16 @@ impl Run<'_> {
 
     /// ORDER BY / LIMIT over what one fetch kept (`apply_hop_order_limit`),
     /// each key read off its record (all at once, as `sortByOrderKey`'s
-    /// `Promise.all` reads them).
-    async fn ordered(&self, kept: Vec<Rc<Landed>>, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
+    /// `Promise.all` reads them). A hop the module pages in the walk's own
+    /// order (`pages_in_walk_order`) is not sorted again: the engine's
+    /// comparison of text or dates can differ from the module's, and the
+    /// module's first N are the walk's.
+    async fn ordered(&self, from: &Landed, kept: Vec<Rc<Landed>>, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Rc<Landed>>, Failure> {
         let cardinality = step.cardinality.as_ref();
+        if pages_in_walk_order(from, step) {
+            let plan = order_limit::apply_hop_limit(kept.len(), cardinality);
+            return Ok(plan.into_iter().map(|i| kept[i].clone()).collect());
+        }
         let keys = match cardinality.and_then(|c| c.order_by.as_deref()) {
             Some(key) => {
                 let reads: Vec<_> = kept.iter().map(|landed| self.order_key(key, step, landed.clone(), scope, span)).collect();
@@ -2670,11 +2677,30 @@ mod paging_parity {
         assert_eq!(run(rows[0].0, true).0, ids(&[0, 10, 20, 30, 40]));
         assert_eq!(run(rows[2].0, true).0, ids(&[990, 980, 970, 960, 950]));
         assert_eq!(run(rows[4].0, true).0, ids(&[990, 980, 970, 960, 950]), "Other runs against N");
-        assert_eq!(run(rows[3].0, true).0, ids(&[500, 510, 520, 530, 540]), "the engine's text order puts the capitals first");
-        assert_eq!(run(rows[10].0, true).0, ids(&[1]), "the engine's text order puts a half second before the whole one");
+        assert_eq!(run(rows[3].0, true).0, ids(&[0, 10, 20, 30, 40]), "the module's text order is kept, not the engine's, which puts the capitals first");
+        assert_eq!(run(rows[10].0, true).0, ids(&[0]), "the module's date order is kept, not the engine's, which puts a half second before the whole one");
         assert_eq!(run(rows[11].0, true).0, ids(&[0, 10, 20, 30, 40]), "the order is descending in N, the module pages it so");
-        assert_eq!(run(rows[13].0, true).0, ids(&[0, 1, 2, 4, 5]), "a record with no N sorts last");
+        assert_eq!(run(rows[13].0, true).0, ids(&[0, 1, 2, 3, 4]), "the module's order is kept, not the engine's, which puts a record with no N last");
         assert!(run(rows[14].0, true).0.is_empty());
+    }
+
+    /// A walk in the edge's natural order keeps the order the module
+    /// returned and takes its first N, whatever the field's type: the engine
+    /// does not sort again with a comparison that can differ from the
+    /// module's. The same with a WHERE the engine applies itself.
+    #[test]
+    fn a_walk_in_the_modules_order_keeps_that_order_and_takes_its_first_records() {
+        let rows: [(&str, Vec<usize>); 4] = [
+            ("src-[c:Named ORDER BY c.Name LIMIT 5]->", vec![0, 1, 2, 3, 4]),
+            ("src-[c:Named WHERE c.Keep == true ORDER BY c.Name LIMIT 5]->", vec![0, 10, 20, 30, 40]),
+            ("src-[c:Dated ORDER BY c.At LIMIT 3]->", vec![0, 1, 2]),
+            ("src-[c:Dated WHERE c.Id != \"i1\" ORDER BY c.At LIMIT 3]->", vec![0, 2, 3]),
+        ];
+        for (walk, expected) in rows {
+            for paged in [true, false] {
+                assert_eq!(run(walk, paged).0, ids(&expected), "paged {paged}: {walk}");
+            }
+        }
     }
 
     /// An edge declared to hold one record fails a run that reads two of

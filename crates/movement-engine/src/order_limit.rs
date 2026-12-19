@@ -247,6 +247,16 @@ pub fn apply_hop_order_limit(count: usize, cardinality: Option<&Cardinality>, ke
     order
 }
 
+/// The indices of the first records a hop's LIMIT keeps, in the order they
+/// arrived: for a hop whose records are already in the walk's order.
+pub fn apply_hop_limit(count: usize, cardinality: Option<&Cardinality>) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    if let Some(limit) = cardinality.and_then(|c| c.limit) {
+        order.truncate(slice_end(limit.0, order.len()));
+    }
+    order
+}
+
 /// `slice(0, limit)`'s end: the limit truncated toward zero, counted from
 /// the end when negative, clamped to the list.
 fn slice_end(limit: f64, len: usize) -> usize {
