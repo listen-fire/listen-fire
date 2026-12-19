@@ -451,7 +451,7 @@ async fn post(target: &Target<'_>, credentials: &Credentials, sending: &Sending<
         #[cfg(feature = "wasm")]
         files: Some(files),
         #[cfg(feature = "wasm")]
-        requests: Some(requests),
+        requests,
     };
     // The platform in front of a served module checks its outgoing auth; a
     // component has nothing in front of it.

@@ -211,7 +211,7 @@ async fn manifest_answer_within(starting: Starting<'_>, limit: Duration) -> Resu
     let component = ComponentModule::load_bytes(bytes, starting_loading(limit)).map_err(|e| ManifestFault::Ours(escaped(&e.to_string())))?;
     let external = external_name_of(&module.name);
     let call = Call { base_url: &external, bearer: None, team_id: LOCAL_TENANT, method: "manifest", cache_scope_id: "<none>", params: json!({}), auth: None, kit_label: None };
-    let calling = call_component_carrying(&component, Module { name: &external, package: &module.name }, call, Carried::default());
+    let calling = call_component_carrying(&component, Module { name: &external, package: &module.name }, call, Carried::nothing_but(module_component::RequestLimits::Counted(std::sync::Arc::new(crate::request_gate::NoRequests))));
     let answered = within(limit, calling).await?;
     let answer = answered.answer.map_err(fault_of)?;
     standing_of(&answer, module)?;

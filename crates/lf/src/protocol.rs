@@ -131,7 +131,6 @@ pub fn kit_call_label(method: &str) -> Option<String> {
 /// What a request carries beside its params: the one credential the
 /// connection names, the install's settings, and the limits door the
 /// module asks before each request to its provider (crate::limits_door).
-#[derive(Default)]
 pub struct Carried {
     pub credential: Option<serde_json::Value>,
     pub settings: Option<serde_json::Value>,
@@ -146,9 +145,17 @@ pub struct Carried {
     #[cfg(feature = "wasm")]
     pub files: Option<module_component::FilesLending>,
     /// What a component's web requests for this call ask before they are sent (crate::request_gate);
-    /// never part of the envelope. None counts none of them: a call counted as a whole, or lent no host.
+    /// never part of the envelope. Every caller says whether they are counted: a missing gate is never read as "not counted".
     #[cfg(feature = "wasm")]
-    pub requests: Option<module_component::RequestLimits>,
+    pub requests: module_component::RequestLimits,
+}
+
+#[cfg(feature = "wasm")]
+impl Carried {
+    /// A call that carries nothing beside its params, its component's requests held as `requests` says.
+    pub fn nothing_but(requests: module_component::RequestLimits) -> Carried {
+        Carried { credential: None, settings: None, host_limits: None, inbound: None, state: None, files: None, requests }
+    }
 }
 
 tokio::task_local! {
@@ -317,7 +324,7 @@ pub async fn call_component_carrying(component: &module_component::ComponentModu
     let mut beside = Beside::default();
     let lending = carried.state.take().unwrap_or_else(|| module_component::Lending::refusing("this call lends no module state"));
     let files = carried.files.take().unwrap_or_else(|| module_component::FilesLending::not_lent(call.method));
-    let limits = carried.requests.take().unwrap_or(module_component::RequestLimits::NotCounted);
+    let limits = carried.requests.clone();
     let body = request_body(&call, carried).to_string();
     let header = call.kit_label.and_then(|label| Some((module_component::HeaderName::from_static(KIT_CALL_HEADER), module_component::HeaderValue::from_str(label).ok()?)));
     let calling = module_component::Calling { tenant: call.team_id, envelope: body.as_bytes(), header, lending, files, limits };
@@ -518,7 +525,7 @@ mod tests {
         let file = json!({ "__brand": "FileRef", "name": "a.txt", "contentType": "text/plain", "size": 3, "source": { "ownerAdapterType": "document-store", "handle": "lf-files:movement-files/local/x/a.txt" }, "url": "http://127.0.0.1:1/files/x" });
         let params = json!({ "fields": { "Docs": [{ "deeper": { "file": file } }] }, "parentLinks": [] });
         let call = Call { base_url: "x", bearer: None, team_id: "local", method: "createRecord", cache_scope_id: "s", params: params.clone(), auth: None, kit_label: None };
-        let envelope = request_body(&call, Carried::default()).to_string();
+        let envelope = request_body(&call, Carried::nothing_but(module_component::RequestLimits::NotCounted)).to_string();
         let received: serde_json::Value = serde_json::from_str(&envelope).unwrap();
         let taken_out = received["params"]["fields"]["Docs"][0]["deeper"]["file"].clone();
         assert_eq!(crate::files_lending::file_values(&params), vec![taken_out]);
