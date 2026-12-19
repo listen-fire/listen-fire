@@ -14,7 +14,7 @@ const manifest = {
   methods: ['manifest', 'listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'iterateRelatedPage'],
 };
 
-const entryPoints = [{ typeId: 'Deal', displayName: 'Deal', writable: false, readable: true, collectionName: 'Deals' }];
+const entryPoints = [{ typeId: 'Deal', displayName: 'Deal', writable: false, readable: true, collectionName: 'Deals', capability: { filter: 'bounded', order: 'bounded', supportsLimit: true, ceiling: 3 } }];
 
 const types = {
   Deal: { fields: [{ fieldId: 'Id', displayName: 'Id', kind: 'string', writable: false, required: false }], references: [] },

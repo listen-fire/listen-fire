@@ -25,7 +25,7 @@ listen to manual-[:Invocations]-> fire go
 `;
 }
 
-function run(clause: string): { code: number | null; out: string } {
+function run(clause: string, command = 'run'): { code: number | null; out: string } {
   const dir = project();
   rmSync(join(dir, 'movements/companies.mvt'));
   const folder = join(dir, 'externals/deals');
@@ -33,7 +33,7 @@ function run(clause: string): { code: number | null; out: string } {
   copyFileSync(resolve(__dirname, 'ceiling_module/serve.mjs'), join(folder, 'serve.mjs'));
   writeFileSync(join(folder, 'lf-external.yaml'), 'name: deals\nkind: adapter\ncommand: [node, serve.mjs]\n');
   writeFileSync(join(dir, 'movements/go.mvt'), program(clause));
-  const result = spawnSync(...lfCommand(['run', 'go']), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
+  const result = spawnSync(...lfCommand(command === 'check' ? ['check'] : [command, 'go']), { cwd: dir, encoding: 'utf8', env: { ...process.env, NODE_NO_WARNINGS: '1' } });
   return { code: result.status, out: `${result.stdout}${result.stderr}` };
 }
 
@@ -55,4 +55,12 @@ test('a LIMIT the walk did not reach fails with MOVENG_WALK_CUT', () => {
   const { code, out } = run(' ORDER BY d.Id LIMIT 5');
   assert.equal(code, 1, out);
   assert.ok(out.includes('MOVENG_WALK_CUT'), out);
+});
+
+test('listen-fire check warns a walk with no LIMIT over the module\'s ceiling, and not one within it', () => {
+  const unlimited = run('', 'check');
+  assert.ok(unlimited.out.includes('MOV_WALK_CEILING'), unlimited.out);
+  assert.ok(unlimited.out.includes("Every run reads at most 3 records of 'Deals', the module's own ceiling"), unlimited.out);
+  const limited = run(' ORDER BY d.Id LIMIT 2', 'check');
+  assert.ok(!limited.out.includes('MOV_WALK_CEILING'), limited.out);
 });
