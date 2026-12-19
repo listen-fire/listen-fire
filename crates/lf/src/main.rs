@@ -251,6 +251,7 @@ mod store_module;
 mod stored_files;
 mod store_wire;
 mod subscriptions;
+mod token_settings;
 mod units;
 mod upgrade;
 mod waiting_report;
@@ -553,6 +554,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 }
 
 async fn run(argv: Vec<String>) -> Result<i32, String> {
+    // Before `credential`, which reads a module's declarations too.
+    token_settings::configure(&|var| std::env::var(var).ok())?;
     if let Some(code) = credential_cmd::dispatch(&argv).await {
         return code;
     }

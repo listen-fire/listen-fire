@@ -731,10 +731,11 @@ fn update_of(adapter_type: &str, update: &Js) -> Result<(String, Fields), String
 }
 
 /// The fields of a module's update the host stores: the declaration's own
-/// (`accepted_fields`), and never, from a component, one the host reads as
-/// its user's configuration (`externals::CONFIGURATION_FIELDS`): a base URL
-/// would widen what the component may reach, and the others would redirect
-/// what the host does for it.
+/// (`accepted_fields`, which refuses a `jwtBearer` credential's signing and
+/// token fields from a module however it is reached), and never, from a
+/// component, one the host reads as its user's configuration
+/// (`externals::CONFIGURATION_FIELDS`): a base URL would widen what the
+/// component may reach, and the others would redirect what the host does for it.
 fn stored_fields(target: &Target<'_>, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
     let adapter_type = &target.external.manifest.name;
     #[cfg(feature = "wasm")]
@@ -946,6 +947,28 @@ mod counting_tests {
     use crate::run_requests::{CallRequests, RunRequests};
 
     const DECLARES: &str = r#"{"hostLimits":true,"limits":[{"scope":"credential","concurrent":4}]}"#;
+
+    #[test]
+    fn a_module_cannot_update_a_claim_or_address_field() {
+        let manifest = r#"{"credentials":[{ "name": "gh_app", "kind": "jwtBearer",
+            "fields": [{ "name": "app_id", "secret": false }, { "name": "installation_id", "secret": false }, { "name": "private_key" }],
+            "jwtBearer": { "key": "private_key", "algorithm": "RS256", "claims": { "iss": { "field": "app_id" } }, "audience": "none", "statementSeconds": 540,
+              "tokenAddress": [{ "text": "https://api.github.com/" }, { "text": "app/installations/" }, { "field": "installation_id" }, { "text": "/access_tokens" }],
+              "statementIn": "bearerHeader", "answer": { "token": "token", "expiresAt": "expires_at" } } }]}"#;
+        let declaration = crate::oauth2::declarations_of(&Js::parse(manifest.as_bytes()).unwrap()).unwrap().remove(0);
+        let external = External { dir: "/x".into(), manifest: ExternalManifest::of_component("gh", "@acme/gh"), installed: None };
+        let limits = ModuleLimits::default();
+        let component = Reached::Component(hello_component());
+        let process = Reached::Served(crate::module_hosts::Lease::remote("http://127.0.0.1:1/"));
+        for reached in [&component, &process] {
+            let target = Target { external: &external, reached, declarations: &[], methods: &[], settings: &[], limits: &limits, inbound_url: None };
+            let update = crate::secrets_family::Fields::from([("installation_id".to_string(), "another".to_string())]);
+            assert_eq!(
+                super::stored_fields(&target, &declaration, update).unwrap_err(),
+                "CREDENTIAL_UPDATE_REFUSED: module \"gh\" answered an update to its credential's installation_id: listen-fire signs with them, and only the person who connected the credential sets them"
+            );
+        }
+    }
 
     /// How `post` counts one call of the hello component as the external `crm`, made as `alice_crm`.
     async fn counted(limits: &ModuleLimits, method: &str, limiter: &Arc<Scripted>) -> Counting {

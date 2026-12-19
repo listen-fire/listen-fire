@@ -29,7 +29,7 @@ use crate::project::Project;
 use crate::sources::Parsed;
 use crate::credential_calls::{CallOrigin, Sending, Target, send};
 use crate::installed::{Installed, Refusal, installed_modules};
-use crate::oauth2::{Declaration, declarations_of, refuse_reserved_fields};
+use crate::oauth2::{Declaration, DeclaredBy, PackageHosts, declarations_of, refuse_declarations};
 use crate::protocol::{Package, Speaker, shape_error};
 use crate::secrets::{Credential, Credentials, credential_for, install_of, signer_of};
 
@@ -63,7 +63,7 @@ pub enum ReadAs {
 /// the host does on its behalf. The allowed-hosts union reads its base URLs
 /// from this list, so the two cannot drift apart.
 #[cfg_attr(not(feature = "wasm"), allow(dead_code))]
-pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 12] = [
+pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 17] = [
     (CREDENTIAL_BASE_URL_FIELD, ReadAs::ReachableBaseUrl),
     (BASE_URL_OVERRIDE_FIELD, ReadAs::ReachableBaseUrl),
     (AUTHORIZE_URL_OVERRIDE_FIELD, ReadAs::HostSetting),
@@ -76,6 +76,11 @@ pub const CONFIGURATION_FIELDS: [(&str, ReadAs); 12] = [
     (crate::secrets::MODULE_KEY, ReadAs::HostSetting),
     (crate::secrets::CREDENTIAL_KEY, ReadAs::HostSetting),
     (crate::secrets::STATE_ID_FIELD, ReadAs::HostSetting),
+    (crate::oauth2::TOKEN_DECLARATION_FIELD, ReadAs::HostSetting),
+    (crate::oauth2::TOKEN_KEY_FIELD_FIELD, ReadAs::HostSetting),
+    (crate::oauth2::TOKEN_KEPT_FIELDS_FIELD, ReadAs::HostSetting),
+    (crate::oauth2::TOKEN_ATTEMPTED_AT_FIELD, ReadAs::HostSetting),
+    (crate::oauth2::TOKEN_LAST_FAILURE_FIELD, ReadAs::HostSetting),
 ];
 
 /// Whether the host reads `field` as its user's configuration.
@@ -89,20 +94,29 @@ fn install_field<'c>(install: Option<&'c Credential>, field: &str) -> Option<&'c
 }
 
 /// The declarations with the install's OAuth endpoints in place of the
-/// manifest's, when it names any.
-fn with_install_endpoints(mut declarations: Vec<Declaration>, install: Option<&Credential>) -> Vec<Declaration> {
+/// manifest's, when it names any: a `jwtBearer` credential's whole token
+/// address is replaced by the token one.
+fn with_install_endpoints(module: &str, mut declarations: Vec<Declaration>, install: Option<&Credential>) -> Result<Vec<Declaration>, String> {
     let (authorize, token) = (install_field(install, AUTHORIZE_URL_OVERRIDE_FIELD), install_field(install, TOKEN_URL_OVERRIDE_FIELD));
     for declaration in &mut declarations {
-        if let crate::oauth2::DeclarationKind::OAuth2(oauth2) = &mut declaration.kind {
-            if let Some(url) = authorize {
-                oauth2.authorize_url = url.to_string();
+        match &mut declaration.kind {
+            crate::oauth2::DeclarationKind::OAuth2(oauth2) => {
+                if let Some(url) = authorize {
+                    oauth2.authorize_url = url.to_string();
+                }
+                if let Some(url) = token {
+                    oauth2.token_url = url.to_string();
+                }
             }
-            if let Some(url) = token {
-                oauth2.token_url = url.to_string();
+            crate::oauth2::DeclarationKind::JwtBearer(jwt) => {
+                if let Some(url) = token {
+                    crate::oauth2::token_address_override(module, jwt, url)?;
+                }
             }
+            crate::oauth2::DeclarationKind::Static => {}
         }
     }
-    declarations
+    Ok(declarations)
 }
 
 pub const EXTERNAL_MANIFEST: &str = "lf-external.yaml";
@@ -569,6 +583,16 @@ pub enum Reach {
 }
 
 impl Reach {
+    /// What a WebAssembly module's package lists of the hosts it reaches (`lf.reaches`), and whether it
+    /// declares `lf.reachesAnyHost`; None for a module served as a process or at a URL.
+    pub fn package_hosts(&self) -> Option<(Vec<String>, bool)> {
+        match self {
+            Reach::Url(_) | Reach::Process(_) => None,
+            #[cfg(feature = "wasm")]
+            Reach::Component(module) => Some((module.reaches().declared.clone(), module.reaches().any_host)),
+        }
+    }
+
     /// Where one call goes: its address, its process started when it is not
     /// up, or its component.
     pub async fn lease(&self) -> Result<Reached, String> {
@@ -958,10 +982,12 @@ async fn start_external(starting: Starting<'_>, credentials: &Credentials, tenan
     if manifest.adapter_type != *name {
         return Err(format!("external folder \"{name}\" serves \"{}\"; the names must agree", manifest.adapter_type));
     }
-    let declared = declarations_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
-    refuse_reserved_fields(name, &declared)?;
+    let declared = declarations_of(&raw).map_err(|error| error.text(name, |expected| shape_error("manifest", name, &raw, expected)))?;
+    let hosts = reach.package_hosts();
+    let component = hosts.as_ref().map(|(hosts, any_host)| PackageHosts { hosts, any_host: *any_host });
+    refuse_declarations(&DeclaredBy { module: name, package: external.package().unwrap_or(name), component, methods: &manifest.methods }, &declared)?;
     let settings = setting_names(name, &raw)?;
-    let credential_declarations = with_install_endpoints(declared, install);
+    let credential_declarations = with_install_endpoints(name, declared, install)?;
     let limits = crate::limiter::module_limits_of(&raw).map_err(|expected| shape_error("manifest", name, &raw, &expected))?;
     if let Some(refusal) = retired_setting_refusal(&manifest.listen, install) {
         return Err(refusal);

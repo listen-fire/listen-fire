@@ -612,6 +612,7 @@ fn credential_line(declaration: &Declaration) -> String {
         DeclarationKind::Static => "fields".to_string(),
         DeclarationKind::OAuth2(oauth) if oauth.scopes.is_empty() => "OAuth 2 sign-in".to_string(),
         DeclarationKind::OAuth2(oauth) => format!("OAuth 2 sign-in, scopes {}", oauth.scopes.join(" ")),
+        DeclarationKind::JwtBearer(jwt) => format!("a key listen-fire signs with, its token from {}", jwt.token_host().unwrap_or_default()),
     };
     // An OAuth 2 credential's tokens are the sign-in's; the fields are what else it holds.
     let fields: Vec<String> = declaration.fields.iter().map(|f| if f.optional == Some(true) { format!("{}?", f.name) } else { f.name.clone() }).collect();

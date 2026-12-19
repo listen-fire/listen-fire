@@ -1098,6 +1098,11 @@ impl ComponentModule {
         self.loaded.component.component_type().exports(&self.loaded.engine).map(|(name, _)| name.to_owned()).collect()
     }
 
+    /// The hosts the module was loaded to reach.
+    pub fn reaches(&self) -> &Reaches {
+        &self.loaded.reaches
+    }
+
     /// Whether the module could itself reach `uri` through `wasi:http`: an
     /// http or https URL to a host it may reach. A URL the module hands its
     /// host to fetch (a file's) is fetched only when this holds, so the host

@@ -39,7 +39,132 @@ pub enum ClientAuth {
 pub enum DeclarationKind {
     Static,
     OAuth2(OAuth2Declaration),
+    JwtBearer(JwtBearerDeclaration),
 }
+
+/// `WireJwtBearerDeclaration`: how listen-fire makes the credential's token.
+/// It signs a statement with the `key` field and exchanges it at the token
+/// address (RFC 7523). Data the host compares and copies, never a template.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JwtBearerDeclaration {
+    /// The declared field that holds the private key: never sent to the module.
+    pub key: String,
+    pub algorithm: SigningAlgorithm,
+    /// In the order the manifest lists them.
+    pub claims: Vec<(String, Claim)>,
+    pub audience: Audience,
+    pub statement_seconds: u32,
+    /// The first part is fixed text holding the whole origin.
+    pub token_address: Vec<AddressPart>,
+    pub statement_in: StatementIn,
+    pub exchange_headers: Vec<(String, String)>,
+    pub answer: TokenAnswer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningAlgorithm {
+    Rs256,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Claim {
+    Text(String),
+    Field { name: String, optional: bool },
+}
+
+/// What `aud` is set to, from the one address the statement is posted to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    TokenAddress,
+    TokenOrigin,
+    TokenHost,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AddressPart {
+    Text(String),
+    Field(String),
+}
+
+/// Where the signed statement goes on the exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementIn {
+    /// `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=…`
+    AssertionForm,
+    /// `Authorization: Bearer …`, with an empty body.
+    BearerHeader,
+}
+
+/// How the exchange's answer reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenAnswer {
+    pub token: String,
+    /// None: the host's longest lifetime.
+    pub lifetime: Option<Lifetime>,
+    /// Other answer fields copied onto the credential and sent to the module.
+    pub keep: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lifetime {
+    /// The answer's field holding seconds.
+    ExpiresIn(String),
+    /// The answer's field holding an ISO time.
+    ExpiresAt(String),
+}
+
+impl JwtBearerDeclaration {
+    /// Every field the signing reads: the key, and each field a claim or the token address names.
+    pub fn signing_fields(&self) -> impl Iterator<Item = &str> {
+        let claims = self.claims.iter().filter_map(|(_, claim)| match claim {
+            Claim::Field { name, .. } => Some(name.as_str()),
+            Claim::Text(_) => None,
+        });
+        let address = self.token_address.iter().filter_map(|part| match part {
+            AddressPart::Field(name) => Some(name.as_str()),
+            AddressPart::Text(_) => None,
+        });
+        std::iter::once(self.key.as_str()).chain(claims).chain(address)
+    }
+
+    /// Every field the host writes from the exchange's answer: the token, its end, and the kept fields.
+    pub fn answer_fields(&self) -> impl Iterator<Item = &str> {
+        JWT_BEARER_TOKEN_FIELDS.into_iter().chain(self.answer.keep.iter().map(String::as_str))
+    }
+
+    /// The token address's host, from its first part (fixed text holding the whole origin).
+    pub fn token_host(&self) -> Option<String> {
+        match self.token_address.first()? {
+            AddressPart::Text(text) => whole_origin(text)?.host_str().map(str::to_string),
+            AddressPart::Field(_) => None,
+        }
+    }
+}
+
+/// The host fields stored beside a `jwtBearer` credential: the digest of the
+/// declaration `connect` approved, the key field's name and the kept fields'
+/// names it stored with it, and the last attempt at a token and its failure.
+pub const TOKEN_DECLARATION_FIELD: &str = "lf_token_declaration";
+pub const TOKEN_KEY_FIELD_FIELD: &str = "lf_token_key_field";
+pub const TOKEN_KEPT_FIELDS_FIELD: &str = "lf_token_kept_fields";
+pub const TOKEN_ATTEMPTED_AT_FIELD: &str = "lf_token_attempted_at";
+pub const TOKEN_LAST_FAILURE_FIELD: &str = "lf_token_last_failure";
+
+/// The token fields the host writes on a `jwtBearer` credential: there is no refresh token.
+pub const JWT_BEARER_TOKEN_FIELDS: [&str; 2] = ["access_token", "expires_at"];
+
+/// The error name of a declaration the host refuses when it reads a manifest.
+pub const DECLARATION_REFUSED: &str = "CREDENTIAL_DECLARATION_REFUSED";
+/// The error name of a module's update to a field the host signs with.
+pub const UPDATE_REFUSED: &str = "CREDENTIAL_UPDATE_REFUSED";
+
+/// Headers listen-fire sets on the exchange itself, or that carry a credential.
+const RESERVED_EXCHANGE_HEADERS: [&str; 10] =
+    ["authorization", "host", "content-length", "cookie", "proxy-authorization", "x-serverless-authorization", "transfer-encoding", "te", "connection", "user-agent"];
+
+/// The claims listen-fire sets from the address and the clock.
+const HOST_CLAIMS: [&str; 4] = ["aud", "iat", "exp", "nbf"];
 
 /// `WireCredentialDeclaration`: a credential the module needs.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,27 +178,143 @@ impl Declaration {
     pub fn oauth2(&self) -> Option<&OAuth2Declaration> {
         match &self.kind {
             DeclarationKind::OAuth2(o) => Some(o),
-            DeclarationKind::Static => None,
+            DeclarationKind::Static | DeclarationKind::JwtBearer(_) => None,
         }
     }
+
+    pub fn jwt_bearer(&self) -> Option<&JwtBearerDeclaration> {
+        match &self.kind {
+            DeclarationKind::JwtBearer(j) => Some(j),
+            DeclarationKind::Static | DeclarationKind::OAuth2(_) => None,
+        }
+    }
+}
+
+/// Why a manifest's credentials were not taken: not the protocol's shape, or a shape the host refuses.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeclarationError {
+    Shape(String),
+    /// Names the member and never a value.
+    Refused(String),
+}
+
+impl From<&str> for DeclarationError {
+    fn from(expected: &str) -> Self {
+        DeclarationError::Shape(expected.to_string())
+    }
+}
+
+impl From<String> for DeclarationError {
+    fn from(expected: String) -> Self {
+        DeclarationError::Shape(expected)
+    }
+}
+
+impl DeclarationError {
+    /// The text a refusal of `module`'s manifest says: a shape error in the words `shape` gives, else the refusal by name.
+    pub fn text(self, module: &str, shape: impl FnOnce(&str) -> String) -> String {
+        match self {
+            DeclarationError::Shape(expected) => shape(&expected),
+            DeclarationError::Refused(why) => format!("{DECLARATION_REFUSED}: module \"{module}\": {why}"),
+        }
+    }
+}
+
+/// What a module's package lets its credentials declare, beside the manifest itself.
+pub struct DeclaredBy<'d> {
+    /// The external's name.
+    pub module: &'d str,
+    /// The package a refusal names (`@lf/cloud-tasks`), else the external's name.
+    pub package: &'d str,
+    /// The hosts a WebAssembly module's package lists. None for a module served as a process or at a URL.
+    pub component: Option<PackageHosts<'d>>,
+    /// The methods the manifest lists.
+    pub methods: &'d [String],
+}
+
+/// What a WebAssembly module's package declares it reaches.
+pub struct PackageHosts<'h> {
+    /// `lf.reaches`.
+    pub hosts: &'h [String],
+    /// `lf.reachesAnyHost`.
+    pub any_host: bool,
 }
 
 /// The token fields every OAuth 2 credential holds (`OAUTH2_TOKEN_FIELDS`).
 pub const OAUTH2_TOKEN_FIELDS: [&str; 3] = ["access_token", "refresh_token", "expires_at"];
 
 /// The `credentials` of a manifest answer, held to the protocol's schema.
-pub fn declarations_of(manifest: &Js) -> Result<Vec<Declaration>, String> {
+pub fn declarations_of(manifest: &Js) -> Result<Vec<Declaration>, DeclarationError> {
     let Some(raw) = manifest.get("credentials") else { return Ok(Vec::new()) };
     let items = raw.as_array().ok_or("credentials: expected an array")?;
     items.iter().map(declaration_of).collect()
 }
 
-/// The credential fields a module may declare: not the one the host keeps for itself.
-pub fn refuse_reserved_fields(module: &str, declarations: &[Declaration]) -> Result<(), String> {
-    let reserved = crate::secrets::STATE_ID_FIELD;
-    if declarations.iter().flat_map(|d| &d.fields).any(|f| f.name.eq_ignore_ascii_case(reserved)) {
-        return Err(format!("module \"{module}\" declares a credential field named {reserved}, which listen-fire keeps for itself"));
+/// What a module's declarations may say given its package and its methods,
+/// for every kind of module: no field named as one listen-fire keeps, and a
+/// `jwtBearer` credential only from a module whose token address its package
+/// lists and that cannot send the token anywhere it likes.
+pub fn refuse_declarations(declaring: &DeclaredBy<'_>, declarations: &[Declaration]) -> Result<(), String> {
+    let DeclaredBy { module, package, component, methods } = declaring;
+    if let Some(field) = declarations.iter().flat_map(|d| &d.fields).find(|f| is_lf_name(&f.name)) {
+        let named = field.name.to_ascii_lowercase();
+        return Err(format!("{DECLARATION_REFUSED}: module \"{module}\" declares a credential field named {named}, which listen-fire keeps for itself"));
     }
+    let refused = |why: String| format!("{DECLARATION_REFUSED}: module \"{module}\": {why}");
+    for jwt in declarations.iter().filter_map(Declaration::jwt_bearer) {
+        if methods.iter().any(|m| m == "refreshCredential") {
+            return Err(refused(format!("credentials.kind: {package} answers refreshCredential, so it cannot declare a jwtBearer credential, whose token listen-fire makes")));
+        }
+        let Some(hosts) = component else { continue };
+        if hosts.any_host {
+            return Err(refused(format!("credentials.kind: {package} may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent")));
+        }
+        let host = jwt.token_host().unwrap_or_default();
+        if !hosts.hosts.iter().any(|listed| listed.eq_ignore_ascii_case(&host)) {
+            return Err(refused(format!("credentials.jwtBearer.tokenAddress: {host} is not among the hosts {package} lists")));
+        }
+    }
+    Ok(())
+}
+
+/// A name listen-fire keeps for itself on a credential entry, in any case.
+fn is_lf_name(name: &str) -> bool {
+    name.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("lf_"))
+}
+
+/// A field the host writes or reads as its own: never one a claim or a token address may name, nor a kept answer field.
+fn is_host_field(name: &str) -> bool {
+    is_lf_name(name) || crate::externals::is_configuration(name) || JWT_BEARER_TOKEN_FIELDS.contains(&name)
+}
+
+/// The origin `text` begins with, whole and followed by `/`, with no user name or password; parsed once.
+fn whole_origin(text: &str) -> Option<url::Url> {
+    let url = url::Url::parse(text).ok()?;
+    let plain = url.username().is_empty() && url.password().is_none() && url.host_str().is_some();
+    (plain && text.starts_with(&format!("{}/", url.origin().ascii_serialization()))).then_some(url)
+}
+
+/// The install's `oauth_token_url` in place of a `jwtBearer` credential's
+/// declared token address. The operator typed it, so it may name a host the
+/// package does not list, or plain HTTP to this machine.
+pub fn token_address_override(module: &str, jwt: &mut JwtBearerDeclaration, url: &str) -> Result<(), String> {
+    let field = crate::externals::TOKEN_URL_OVERRIDE_FIELD;
+    if jwt.token_address.iter().any(|part| matches!(part, AddressPart::Field(_))) {
+        return Err(format!("module \"{module}\": the install's {field} replaces the whole token address, so it is taken only when every part of the declared address is fixed text"));
+    }
+    let Some(parsed) = whole_origin(url) else {
+        return Err(format!("module \"{module}\": the install's {field} must start with the whole origin, https://host/"));
+    };
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    };
+    if !(parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback)) {
+        return Err(format!("module \"{module}\": the install's {field} must be https, or http to this machine (127.0.0.1, [::1] or localhost)"));
+    }
+    jwt.token_address = vec![AddressPart::Text(url.to_string())];
     Ok(())
 }
 
@@ -92,7 +333,7 @@ fn bool_at(value: &Js, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
-fn declaration_of(raw: &Js) -> Result<Declaration, String> {
+fn declaration_of(raw: &Js) -> Result<Declaration, DeclarationError> {
     let name = string_at(raw, "name")?.filter(|n| !n.is_empty()).ok_or("credentials.name: expected a credential name")?;
     let fields = raw
         .get("fields")
@@ -147,24 +388,193 @@ fn declaration_of(raw: &Js) -> Result<Declaration, String> {
                 authorize_params,
             })
         }
-        _ => return Err("credentials.kind: expected static or oauth2".into()),
+        Some("jwtBearer") => DeclarationKind::JwtBearer(jwt_bearer_of(raw.get("jwtBearer").ok_or("credentials.jwtBearer: expected an object")?, &fields)?),
+        _ => return Err("credentials.kind: expected static, oauth2 or jwtBearer".into()),
     };
     Ok(Declaration { name, kind, fields })
 }
 
+fn closed<T: Copy>(value: &Js, key: &str, names: &[(&str, T)]) -> Result<T, DeclarationError> {
+    let given = value.get(key).and_then(Js::as_str);
+    let expected = || names.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+    names.iter().find(|(name, _)| Some(*name) == given).map(|(_, chosen)| *chosen).ok_or_else(|| format!("credentials.jwtBearer.{key}: expected one of {}", expected()).into())
+}
+
+/// A field a claim or the token address may name: declared, marked `"secret": false`, and none the host keeps or signs with.
+fn plain_field<'f>(fields: &'f [DeclaredField], key: &str, name: &str) -> Option<&'f DeclaredField> {
+    fields.iter().find(|f| f.name == name && f.secret == Some(false) && f.name != key && !is_host_field(name))
+}
+
+fn not_plain(member: &str, field: &str) -> DeclarationError {
+    DeclarationError::Refused(format!(
+        "{member}: names {field}, which is secret, the key or a field listen-fire keeps; a claim or an address may only name a declared field marked \"secret\": false"
+    ))
+}
+
+/// A `jwtBearer` block, read as data and held to section 4's rules (plans SIGN-DESIGN.md).
+fn jwt_bearer_of(raw: &Js, fields: &[DeclaredField]) -> Result<JwtBearerDeclaration, DeclarationError> {
+    let refused = |why: String| Err(DeclarationError::Refused(why));
+    if let Some(token_field) = fields.iter().find(|f| JWT_BEARER_TOKEN_FIELDS.contains(&f.name.as_str())) {
+        return refused(format!("credentials.fields: {} is written by listen-fire on a jwtBearer credential, so it cannot be declared", token_field.name));
+    }
+    let key = string_at(raw, "key")?.filter(|k| !k.is_empty()).ok_or("credentials.jwtBearer.key: expected a field name")?;
+    if !fields.iter().any(|f| f.name == key && f.secret != Some(false)) {
+        return refused(format!("credentials.jwtBearer.key: names {key}, which is not a declared secret field"));
+    }
+    let algorithm = closed(raw, "algorithm", &[("RS256", SigningAlgorithm::Rs256)])?;
+
+    let Some(Js::Obj(raw_claims)) = raw.get("claims") else { return Err("credentials.jwtBearer.claims: expected an object".into()) };
+    let mut claims = Vec::new();
+    for (claim, value) in raw_claims {
+        if HOST_CLAIMS.contains(&claim.as_str()) {
+            return refused("credentials.jwtBearer.claims: aud, iat, exp and nbf are set by listen-fire, not declared".to_string());
+        }
+        let expected = || format!("credentials.jwtBearer.claims.{claim}: expected {{ \"text\": … }} or {{ \"field\": …, \"optional\"?: true }}");
+        let read = match (string_at(value, "text").map_err(|_| expected())?, string_at(value, "field").map_err(|_| expected())?) {
+            (Some(text), None) if value.get("optional").is_none() => Claim::Text(text),
+            (None, Some(field)) => {
+                if plain_field(fields, &key, &field).is_none() {
+                    return Err(not_plain(&format!("credentials.jwtBearer.claims.{claim}"), &field));
+                }
+                Claim::Field { name: field, optional: bool_at(value, "optional").map_err(|_| expected())?.unwrap_or(false) }
+            }
+            _ => return Err(expected().into()),
+        };
+        claims.push((claim.clone(), read));
+    }
+
+    let audience = closed(
+        raw,
+        "audience",
+        &[("tokenAddress", Audience::TokenAddress), ("tokenOrigin", Audience::TokenOrigin), ("tokenHost", Audience::TokenHost), ("none", Audience::None)],
+    )?;
+    let seconds = match raw.get("statementSeconds") {
+        Some(Js::Num(n)) => n.as_u64(),
+        _ => None,
+    };
+    let statement_seconds = seconds
+        .filter(|s| (1..=3600).contains(s))
+        .and_then(|s| u32::try_from(s).ok())
+        .ok_or("credentials.jwtBearer.statementSeconds: expected a whole number from 1 to 3600")?;
+
+    let parts = raw.get("tokenAddress").and_then(Js::as_array).filter(|parts| !parts.is_empty()).ok_or("credentials.jwtBearer.tokenAddress: expected a list of parts")?;
+    let mut token_address = Vec::new();
+    for part in parts {
+        let expected = || "credentials.jwtBearer.tokenAddress: expected parts { \"text\": … } or { \"field\": … }".to_string();
+        token_address.push(match (string_at(part, "text").map_err(|_| expected())?, string_at(part, "field").map_err(|_| expected())?) {
+            (Some(text), None) => AddressPart::Text(text),
+            (None, Some(field)) => match plain_field(fields, &key, &field) {
+                Some(_) => AddressPart::Field(field),
+                None => return Err(not_plain("credentials.jwtBearer.tokenAddress", &field)),
+            },
+            _ => return Err(expected().into()),
+        });
+    }
+    let first = match &token_address[0] {
+        AddressPart::Text(text) => whole_origin(text),
+        AddressPart::Field(_) => None,
+    };
+    let Some(first) = first else {
+        return refused("credentials.jwtBearer.tokenAddress: the first part must be fixed text that starts with the whole origin, https://host/".to_string());
+    };
+    if first.scheme() != "https" {
+        return refused(format!(
+            "credentials.jwtBearer.tokenAddress: the address must be https; plain http is taken only from the install's {}",
+            crate::externals::TOKEN_URL_OVERRIDE_FIELD
+        ));
+    }
+
+    let statement_in = closed(raw, "statementIn", &[("assertionForm", StatementIn::AssertionForm), ("bearerHeader", StatementIn::BearerHeader)])?;
+    let exchange_headers = match raw.get("exchangeHeaders") {
+        None => Vec::new(),
+        Some(Js::Obj(map)) => map
+            .iter()
+            .map(|(name, value)| value.as_str().map(|value| (name.clone(), value.to_string())).ok_or("credentials.jwtBearer.exchangeHeaders: expected strings".into()))
+            .collect::<Result<Vec<_>, DeclarationError>>()?,
+        Some(_) => return Err("credentials.jwtBearer.exchangeHeaders: expected an object".into()),
+    };
+    for (name, value) in &exchange_headers {
+        let token_characters = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        if !token_characters || !value.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+            return refused("credentials.jwtBearer.exchangeHeaders: a header name must be HTTP token characters and its value visible ASCII".to_string());
+        }
+        if RESERVED_EXCHANGE_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+            return refused(format!("credentials.jwtBearer.exchangeHeaders: {name} is set by listen-fire or carries a credential, so it cannot be declared"));
+        }
+    }
+
+    let raw_answer = raw.get("answer").ok_or("credentials.jwtBearer.answer: expected an object")?;
+    let token = string_at(raw_answer, "token").map_err(|_| "credentials.jwtBearer.answer.token: expected a field name")?.filter(|t| !t.is_empty()).ok_or("credentials.jwtBearer.answer.token: expected a field name")?;
+    let non_empty = |key: &str| -> Result<Option<String>, DeclarationError> {
+        let expected = format!("credentials.jwtBearer.answer.{key}: expected a field name");
+        match string_at(raw_answer, key).map_err(|_| expected.clone())? {
+            Some(name) if name.is_empty() => Err(expected.into()),
+            other => Ok(other),
+        }
+    };
+    let lifetime = match (non_empty("expiresIn")?, non_empty("expiresAt")?) {
+        (None, None) => None,
+        (Some(seconds), None) => Some(Lifetime::ExpiresIn(seconds)),
+        (None, Some(time)) => Some(Lifetime::ExpiresAt(time)),
+        (Some(_), Some(_)) => return Err("credentials.jwtBearer.answer: expected expiresIn or expiresAt, not both".into()),
+    };
+    let keep = match raw_answer.get("keep") {
+        None => Vec::new(),
+        Some(names) => names
+            .as_array()
+            .and_then(|names| names.iter().map(|n| n.as_str().filter(|n| !n.is_empty()).map(str::to_string)).collect::<Option<Vec<_>>>())
+            .ok_or("credentials.jwtBearer.answer.keep: expected an array of field names")?,
+    };
+    let jwt = JwtBearerDeclaration { key, algorithm, claims, audience, statement_seconds, token_address, statement_in, exchange_headers, answer: TokenAnswer { token, lifetime, keep } };
+
+    let most = crate::token_settings::settings().most_kept_fields;
+    if u64::try_from(jwt.answer.keep.len()).unwrap_or(u64::MAX) > most {
+        return refused(format!("credentials.jwtBearer.answer.keep: keeps {} fields, more than {most} ({})", jwt.answer.keep.len(), crate::token_settings::MOST_KEPT_FIELDS_ENV));
+    }
+    let answer_names = [Some(jwt.answer.token.as_str()), jwt.answer.lifetime.as_ref().map(|l| match l {
+        Lifetime::ExpiresIn(name) | Lifetime::ExpiresAt(name) => name.as_str(),
+    })];
+    for (at, kept) in jwt.answer.keep.iter().enumerate() {
+        let named_in_block = jwt.signing_fields().any(|f| f == kept) || answer_names.contains(&Some(kept.as_str())) || jwt.answer.keep[..at].contains(kept);
+        if named_in_block || fields.iter().any(|f| &f.name == kept) || is_host_field(kept) {
+            return refused(format!(
+                "credentials.jwtBearer.answer.keep: {kept} is a declared field, a name used elsewhere in the declaration or a field listen-fire keeps; a kept answer field must be a new name"
+            ));
+        }
+    }
+    Ok(jwt)
+}
+
 /// The fields of a stored credential a module that declares it is sent: the
 /// ones it names, and the token fields of an `oauth2` one (`declaredFields`).
+/// A `jwtBearer` one's key stays with the host; its token and kept answer fields go.
 pub fn declared_fields(declaration: &Declaration, fields: &Fields) -> Fields {
     let mut names: Vec<&str> = declaration.fields.iter().map(|f| f.name.as_str()).collect();
-    if declaration.oauth2().is_some() {
-        names.extend(OAUTH2_TOKEN_FIELDS);
+    match &declaration.kind {
+        DeclarationKind::Static => {}
+        DeclarationKind::OAuth2(_) => names.extend(OAUTH2_TOKEN_FIELDS),
+        DeclarationKind::JwtBearer(jwt) => {
+            names.retain(|name| *name != jwt.key);
+            names.extend(jwt.answer_fields());
+        }
     }
     names.into_iter().filter_map(|n| fields.get(n).map(|v| (n.to_string(), v.clone()))).collect()
 }
 
 /// The fields of an update the host stores: the declaration's own. Any other
 /// is refused, naming the fields and never their values (`acceptedFields`).
+/// Of a `jwtBearer` credential, no field the signing reads nor any the host
+/// writes from the exchange, from any module however it is reached.
 pub fn accepted_fields(adapter_type: &str, declaration: &Declaration, fields: Fields) -> Result<Fields, String> {
+    if let Some(jwt) = declaration.jwt_bearer() {
+        let held: Vec<&str> = fields.keys().map(String::as_str).filter(|name| jwt.signing_fields().chain(jwt.answer_fields()).any(|f| f == *name)).collect();
+        if !held.is_empty() {
+            return Err(format!(
+                "{UPDATE_REFUSED}: module \"{adapter_type}\" answered an update to its credential's {}: listen-fire signs with them, and only the person who connected the credential sets them",
+                held.join(", ")
+            ));
+        }
+    }
     let declared = |name: &str| declaration.fields.iter().any(|f| f.name == name) || (declaration.oauth2().is_some() && OAUTH2_TOKEN_FIELDS.contains(&name));
     let foreign: Vec<&str> = fields.keys().map(String::as_str).filter(|n| !declared(n)).collect();
     if !foreign.is_empty() {
@@ -200,7 +610,7 @@ pub async fn refresh_grant(_: &crate::secrets_family::Record, _: &str, _: Option
 mod tests {
     use super::*;
 
-    fn declared(json: &str) -> Result<Vec<Declaration>, String> {
+    fn declared(json: &str) -> Result<Vec<Declaration>, DeclarationError> {
         declarations_of(&Js::parse(format!("{{\"credentials\": {json}}}").as_bytes()).unwrap())
     }
 
@@ -209,17 +619,295 @@ mod tests {
         let read = declared(r#"[{ "name": "acme", "kind": "oauth2", "fields": [{ "name": "workspace", "secret": false }], "oauth2": { "authorizeUrl": "https://a.test/authorize", "tokenUrl": "https://a.test/token", "scopes": ["crm.read"], "pkce": true } }]"#).unwrap();
         assert_eq!(read[0].name, "acme");
         assert_eq!(read[0].oauth2().unwrap().scopes, vec!["crm.read".to_string()]);
-        assert!(declared(r#"[{ "name": "x", "kind": "magic", "fields": [] }]"#).is_err());
+        assert_eq!(declared(r#"[{ "name": "x", "kind": "magic", "fields": [] }]"#), Err(DeclarationError::Shape("credentials.kind: expected static, oauth2 or jwtBearer".into())));
         assert!(declared(r#"[{ "name": "x", "kind": "oauth2", "fields": [], "oauth2": { "authorizeUrl": "nope", "tokenUrl": "https://a.test/t" } }]"#).is_err());
+    }
+
+    fn declaring<'d>(methods: &'d [String], component: Option<PackageHosts<'d>>) -> DeclaredBy<'d> {
+        DeclaredBy { module: "wake", package: "@lf/cloud-tasks", component, methods }
     }
 
     #[test]
     fn a_module_cannot_declare_the_field_the_host_keeps_for_itself() {
-        let refused = |name: &str| refuse_reserved_fields("acme", &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
+        let refused = |name: &str| refuse_declarations(&declaring(&[], None), &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
         for name in ["lf_state_id", "LF_State_Id"] {
-            assert_eq!(refused(name).unwrap_err(), "module \"acme\" declares a credential field named lf_state_id, which listen-fire keeps for itself");
+            assert_eq!(refused(name).unwrap_err(), "CREDENTIAL_DECLARATION_REFUSED: module \"wake\" declares a credential field named lf_state_id, which listen-fire keeps for itself");
         }
         assert_eq!(refused("token"), Ok(()));
+        assert_eq!(refused("baseUrl"), Ok(()), "a base URL is the person's to type");
+    }
+
+    #[test]
+    fn a_process_module_cannot_declare_a_host_field() {
+        let refused = |name: &str| refuse_declarations(&declaring(&[], None), &declared(&format!(r#"[{{ "name": "c", "kind": "static", "fields": [{{ "name": "{name}" }}] }}]"#)).unwrap());
+        for name in [TOKEN_DECLARATION_FIELD, TOKEN_KEY_FIELD_FIELD, TOKEN_KEPT_FIELDS_FIELD, TOKEN_ATTEMPTED_AT_FIELD, TOKEN_LAST_FAILURE_FIELD, "LF_Token_Declaration", "lf_anything"] {
+            let lower = name.to_ascii_lowercase();
+            assert_eq!(refused(name).unwrap_err(), format!("CREDENTIAL_DECLARATION_REFUSED: module \"wake\" declares a credential field named {lower}, which listen-fire keeps for itself"));
+            assert!(lower == "lf_anything" || crate::externals::is_configuration(&lower), "{lower} is a field no module may update either");
+        }
+    }
+
+    const GOOGLE_FIELDS: &str = r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "subject", "secret": false, "optional": true }]"#;
+    const GOOGLE: &str = r#"{ "key": "private_key", "algorithm": "RS256",
+        "claims": { "iss": { "field": "client_email" }, "scope": { "text": "https://www.googleapis.com/auth/cloud-platform" }, "sub": { "field": "subject", "optional": true } },
+        "audience": "tokenAddress", "statementSeconds": 300,
+        "tokenAddress": [{ "text": "https://oauth2.googleapis.com/token" }], "statementIn": "assertionForm",
+        "answer": { "token": "access_token", "expiresIn": "expires_in" } }"#;
+    const GITHUB_FIELDS: &str = r#"[{ "name": "app_id", "secret": false }, { "name": "installation_id", "secret": false }, { "name": "private_key" }]"#;
+    const GITHUB: &str = r#"{ "key": "private_key", "algorithm": "RS256",
+        "claims": { "iss": { "field": "app_id" } }, "audience": "none", "statementSeconds": 540,
+        "tokenAddress": [{ "text": "https://api.github.com/" }, { "text": "app/installations/" }, { "field": "installation_id" }, { "text": "/access_tokens" }],
+        "statementIn": "bearerHeader",
+        "exchangeHeaders": { "accept": "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+        "answer": { "token": "token", "expiresAt": "expires_at" } }"#;
+
+    /// One `jwtBearer` credential with `fields`, its block `block` changed by `change` (a member set to a JSON value, or removed when None).
+    fn jwt(fields: &str, block: &str, change: &[(&str, Option<&str>)]) -> Result<Declaration, DeclarationError> {
+        let mut block = Js::parse(block.as_bytes()).unwrap();
+        let Js::Obj(map) = &mut block else { unreachable!() };
+        for (member, value) in change {
+            match value {
+                Some(value) => map.insert(member.to_string(), Js::parse(value.as_bytes()).unwrap()),
+                None => map.shift_remove(*member),
+            };
+        }
+        declared(&format!(r#"[{{ "name": "google_service_account", "kind": "jwtBearer", "fields": {fields}, "jwtBearer": {} }}]"#, block.to_json())).map(|mut read| read.remove(0))
+    }
+
+    fn google(change: &[(&str, Option<&str>)]) -> Result<Declaration, DeclarationError> {
+        jwt(GOOGLE_FIELDS, GOOGLE, change)
+    }
+
+    fn refusal(why: &str) -> Result<Declaration, DeclarationError> {
+        Err(DeclarationError::Refused(why.to_string()))
+    }
+
+    #[test]
+    fn a_jwt_bearer_declaration_is_read_and_held_to_the_schema() {
+        let read = google(&[]).unwrap();
+        let held = read.jwt_bearer().unwrap();
+        assert_eq!(held.key, "private_key");
+        assert_eq!(held.algorithm, SigningAlgorithm::Rs256);
+        assert_eq!(
+            held.claims,
+            vec![
+                ("iss".to_string(), Claim::Field { name: "client_email".into(), optional: false }),
+                ("scope".to_string(), Claim::Text("https://www.googleapis.com/auth/cloud-platform".into())),
+                ("sub".to_string(), Claim::Field { name: "subject".into(), optional: true }),
+            ]
+        );
+        assert_eq!((held.audience, held.statement_seconds, held.statement_in), (Audience::TokenAddress, 300, StatementIn::AssertionForm));
+        assert_eq!(held.token_address, vec![AddressPart::Text("https://oauth2.googleapis.com/token".into())]);
+        assert_eq!(held.answer, TokenAnswer { token: "access_token".into(), lifetime: Some(Lifetime::ExpiresIn("expires_in".into())), keep: Vec::new() });
+        assert_eq!(held.token_host().as_deref(), Some("oauth2.googleapis.com"));
+        assert!(read.oauth2().is_none());
+
+        let github = jwt(GITHUB_FIELDS, GITHUB, &[]).unwrap();
+        let github = github.jwt_bearer().unwrap();
+        assert_eq!((github.audience, github.statement_in), (Audience::None, StatementIn::BearerHeader));
+        assert_eq!(github.token_address[2], AddressPart::Field("installation_id".into()));
+        assert_eq!(github.exchange_headers, vec![("accept".to_string(), "application/vnd.github+json".to_string()), ("x-github-api-version".to_string(), "2022-11-28".to_string())]);
+        assert_eq!(github.answer.lifetime, Some(Lifetime::ExpiresAt("expires_at".into())));
+        assert_eq!(github.token_host().as_deref(), Some("api.github.com"));
+
+        let salesforce = r#"{ "key": "private_key", "algorithm": "RS256",
+            "claims": { "iss": { "field": "consumer_key" }, "sub": { "field": "username" } }, "audience": "tokenOrigin", "statementSeconds": 180,
+            "tokenAddress": [{ "text": "https://login.salesforce.com/" }, { "text": "services/oauth2/token" }], "statementIn": "assertionForm",
+            "answer": { "token": "access_token", "keep": ["instance_url"] } }"#;
+        let salesforce = jwt(r#"[{ "name": "consumer_key", "secret": false }, { "name": "username", "secret": false }, { "name": "private_key" }]"#, salesforce, &[]).unwrap();
+        let salesforce = salesforce.jwt_bearer().unwrap();
+        assert_eq!((salesforce.audience, salesforce.answer.lifetime.clone(), salesforce.answer.keep.clone()), (Audience::TokenOrigin, None, vec!["instance_url".to_string()]));
+
+        let shape = |change: &[(&str, Option<&str>)], expected: &str| assert_eq!(google(change), Err(DeclarationError::Shape(expected.into())), "{change:?}");
+        shape(&[("algorithm", Some(r#""HS256""#))], "credentials.jwtBearer.algorithm: expected one of RS256");
+        shape(&[("algorithm", None)], "credentials.jwtBearer.algorithm: expected one of RS256");
+        shape(&[("audience", Some(r#""anyone""#))], "credentials.jwtBearer.audience: expected one of tokenAddress, tokenOrigin, tokenHost, none");
+        shape(&[("statementIn", Some(r#""query""#))], "credentials.jwtBearer.statementIn: expected one of assertionForm, bearerHeader");
+        for seconds in ["0", "3601", "1.5", r#""300""#, "-1"] {
+            shape(&[("statementSeconds", Some(seconds))], "credentials.jwtBearer.statementSeconds: expected a whole number from 1 to 3600");
+        }
+        shape(&[("tokenAddress", Some("[]"))], "credentials.jwtBearer.tokenAddress: expected a list of parts");
+        shape(&[("tokenAddress", Some(r#"[{ "text": "https://a.test/", "field": "subject" }]"#))], "credentials.jwtBearer.tokenAddress: expected parts { \"text\": … } or { \"field\": … }");
+        shape(&[("claims", Some(r#"{ "iss": { "text": "x", "optional": true } }"#))], "credentials.jwtBearer.claims.iss: expected { \"text\": … } or { \"field\": …, \"optional\"?: true }");
+        shape(&[("claims", Some(r#"{ "iss": "client_email" }"#))], "credentials.jwtBearer.claims.iss: expected { \"text\": … } or { \"field\": …, \"optional\"?: true }");
+        shape(&[("answer", Some(r#"{ "token": "access_token", "expiresIn": "a", "expiresAt": "b" }"#))], "credentials.jwtBearer.answer: expected expiresIn or expiresAt, not both");
+        shape(&[("answer", Some(r#"{ "token": "" }"#))], "credentials.jwtBearer.answer.token: expected a field name");
+        shape(&[("exchangeHeaders", Some(r#"{ "accept": 1 }"#))], "credentials.jwtBearer.exchangeHeaders: expected strings");
+        assert_eq!(declared(r#"[{ "name": "g", "kind": "jwtBearer", "fields": [] }]"#), Err(DeclarationError::Shape("credentials.jwtBearer: expected an object".into())));
+
+        assert_eq!(google(&[("key", Some(r#""client_email""#))]), refusal("credentials.jwtBearer.key: names client_email, which is not a declared secret field"));
+        assert_eq!(google(&[("key", Some(r#""nowhere""#))]), refusal("credentials.jwtBearer.key: names nowhere, which is not a declared secret field"));
+        for claim in ["aud", "iat", "exp", "nbf"] {
+            assert_eq!(
+                google(&[("claims", Some(&format!(r#"{{ "{claim}": {{ "text": "x" }} }}"#)))]),
+                refusal("credentials.jwtBearer.claims: aud, iat, exp and nbf are set by listen-fire, not declared")
+            );
+        }
+        assert_eq!(
+            jwt(r#"[{ "name": "private_key" }, { "name": "access_token" }]"#, GOOGLE, &[("claims", Some("{}"))]),
+            refusal("credentials.fields: access_token is written by listen-fire on a jwtBearer credential, so it cannot be declared")
+        );
+    }
+
+    fn not_plain_text(member: &str, field: &str) -> Result<Declaration, DeclarationError> {
+        refusal(&format!("{member}: names {field}, which is secret, the key or a field listen-fire keeps; a claim or an address may only name a declared field marked \"secret\": false"))
+    }
+
+    #[test]
+    fn a_claim_or_address_field_must_be_declared_and_not_secret() {
+        let fields = r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "client_secret" }, { "name": "marked", "secret": true },
+            { "name": "baseUrl", "secret": false }, { "name": "client_id", "secret": false }]"#;
+        let claimed = |field: &str| jwt(fields, GOOGLE, &[("claims", Some(&format!(r#"{{ "sub": {{ "field": "{field}" }} }}"#)))]);
+        for field in ["undeclared", "client_secret", "marked", "baseUrl", "client_id"] {
+            assert_eq!(claimed(field), not_plain_text("credentials.jwtBearer.claims.sub", field), "{field}");
+        }
+        assert!(claimed("client_email").is_ok());
+        let addressed = |field: &str| jwt(fields, GOOGLE, &[("claims", Some("{}")), ("tokenAddress", Some(&format!(r#"[{{ "text": "https://oauth2.googleapis.com/" }}, {{ "field": "{field}" }}]"#)))]);
+        for field in ["undeclared", "client_secret", "marked", "baseUrl", "client_id"] {
+            assert_eq!(addressed(field), not_plain_text("credentials.jwtBearer.tokenAddress", field), "{field}");
+        }
+        assert!(addressed("client_email").is_ok());
+    }
+
+    #[test]
+    fn a_claim_naming_the_key_is_refused() {
+        assert_eq!(google(&[("claims", Some(r#"{ "iss": { "field": "private_key" } }"#))]), not_plain_text("credentials.jwtBearer.claims.iss", "private_key"));
+        let addressed = google(&[("tokenAddress", Some(r#"[{ "text": "https://oauth2.googleapis.com/" }, { "field": "private_key" }]"#))]);
+        assert_eq!(addressed, not_plain_text("credentials.jwtBearer.tokenAddress", "private_key"));
+        let key_marked_plain = jwt(r#"[{ "name": "client_email", "secret": false }, { "name": "private_key", "secret": false }]"#, GOOGLE, &[("claims", Some(r#"{ "iss": { "field": "private_key" } }"#))]);
+        assert_eq!(key_marked_plain, refusal("credentials.jwtBearer.key: names private_key, which is not a declared secret field"));
+    }
+
+    #[test]
+    fn the_token_host_must_be_fixed_text_among_the_package_hosts() {
+        let first_part = "credentials.jwtBearer.tokenAddress: the first part must be fixed text that starts with the whole origin, https://host/";
+        for address in [
+            r#"[{ "field": "client_email" }, { "text": "/token" }]"#,
+            r#"[{ "text": "https://oauth2.googleapis.com" }]"#,
+            r#"[{ "text": "https://oauth2.googleapis.com" }, { "text": "/token" }]"#,
+            r#"[{ "text": "https://me:pw@oauth2.googleapis.com/token" }]"#,
+            r#"[{ "text": "https://OAuth2.googleapis.com/token" }]"#,
+            r#"[{ "text": "oauth2.googleapis.com/token" }]"#,
+        ] {
+            assert_eq!(google(&[("tokenAddress", Some(address))]), refusal(first_part), "{address}");
+        }
+        assert_eq!(
+            google(&[("tokenAddress", Some(r#"[{ "text": "http://127.0.0.1:9000/token" }]"#))]),
+            refusal("credentials.jwtBearer.tokenAddress: the address must be https; plain http is taken only from the install's oauth_token_url")
+        );
+
+        let read = vec![google(&[]).unwrap()];
+        let listed = ["cloudtasks.googleapis.com".to_string(), "OAuth2.googleapis.com".to_string()];
+        let unlisted = ["cloudtasks.googleapis.com".to_string()];
+        let check = |hosts: &[String]| refuse_declarations(&declaring(&[], Some(PackageHosts { hosts, any_host: false })), &read);
+        assert_eq!(check(&listed), Ok(()));
+        assert_eq!(check(&unlisted).unwrap_err(), "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.jwtBearer.tokenAddress: oauth2.googleapis.com is not among the hosts @lf/cloud-tasks lists");
+        assert_eq!(refuse_declarations(&declaring(&[], None), &read), Ok(()), "a module served as its own process names no hosts");
+
+        let mut held = google(&[]).unwrap().jwt_bearer().unwrap().clone();
+        assert_eq!(token_address_override("wake", &mut held, "http://127.0.0.1:9000/fake/token"), Ok(()), "the operator's own, to a fake on this machine");
+        assert_eq!(held.token_address, vec![AddressPart::Text("http://127.0.0.1:9000/fake/token".into())]);
+        let mut held = google(&[]).unwrap().jwt_bearer().unwrap().clone();
+        assert_eq!(
+            token_address_override("wake", &mut held, "http://oauth.example/token").unwrap_err(),
+            "module \"wake\": the install's oauth_token_url must be https, or http to this machine (127.0.0.1, [::1] or localhost)"
+        );
+        assert_eq!(token_address_override("wake", &mut held, "https://oauth.example").unwrap_err(), "module \"wake\": the install's oauth_token_url must start with the whole origin, https://host/");
+        let mut github = jwt(GITHUB_FIELDS, GITHUB, &[]).unwrap().jwt_bearer().unwrap().clone();
+        assert_eq!(
+            token_address_override("gh", &mut github, "https://ghe.example/token").unwrap_err(),
+            "module \"gh\": the install's oauth_token_url replaces the whole token address, so it is taken only when every part of the declared address is fixed text"
+        );
+    }
+
+    #[test]
+    fn reaches_any_host_cannot_declare_jwt_bearer() {
+        let read = vec![google(&[]).unwrap()];
+        let hosts = ["oauth2.googleapis.com".to_string()];
+        assert_eq!(
+            refuse_declarations(&declaring(&[], Some(PackageHosts { hosts: &hosts, any_host: true })), &read).unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks may reach any host, so it cannot declare a jwtBearer credential, whose token it would be sent"
+        );
+        let static_only = declared(r#"[{ "name": "c", "kind": "static", "fields": [{ "name": "token" }] }]"#).unwrap();
+        assert_eq!(refuse_declarations(&declaring(&[], Some(PackageHosts { hosts: &[], any_host: true })), &static_only), Ok(()));
+    }
+
+    #[test]
+    fn a_kept_answer_field_must_be_a_new_name() {
+        let kept = |names: &str| google(&[("answer", Some(&format!(r#"{{ "token": "access_token", "expiresIn": "expires_in", "keep": {names} }}"#)))]);
+        let refused = |name: &str| refusal(&format!(
+            "credentials.jwtBearer.answer.keep: {name} is a declared field, a name used elsewhere in the declaration or a field listen-fire keeps; a kept answer field must be a new name"
+        ));
+        for name in ["subject", "client_email", "private_key", "access_token", "expires_at", "expires_in", "lf_token_declaration", "baseUrl", "client_id"] {
+            assert_eq!(kept(&format!(r#"["{name}"]"#)), refused(name), "{name}");
+        }
+        assert_eq!(kept(r#"["instance_url", "instance_url"]"#), refused("instance_url"));
+        assert_eq!(
+            kept(r#"["a", "b", "c", "d", "e"]"#),
+            refusal("credentials.jwtBearer.answer.keep: keeps 5 fields, more than 4 (LF_TOKEN_MOST_KEPT_FIELDS)")
+        );
+        assert_eq!(kept(r#"["instance_url"]"#).unwrap().jwt_bearer().unwrap().answer.keep, vec!["instance_url".to_string()]);
+    }
+
+    #[test]
+    fn a_reserved_exchange_header_is_refused() {
+        let headed = |headers: &str| google(&[("exchangeHeaders", Some(headers))]);
+        for name in ["authorization", "Host", "content-length", "COOKIE", "proxy-authorization", "x-serverless-authorization", "transfer-encoding", "te", "connection", "User-Agent"] {
+            assert_eq!(
+                headed(&format!(r#"{{ "{name}": "x" }}"#)),
+                refusal(&format!("credentials.jwtBearer.exchangeHeaders: {name} is set by listen-fire or carries a credential, so it cannot be declared"))
+            );
+        }
+        let malformed = refusal("credentials.jwtBearer.exchangeHeaders: a header name must be HTTP token characters and its value visible ASCII");
+        for headers in [r#"{ "x y": "v" }"#, r#"{ "": "v" }"#, r#"{ "x-a": "line\nbreak" }"#, r#"{ "x-a": "naïve" }"#, r#"{ "x-a": "a b" }"#] {
+            assert_eq!(headed(headers), malformed, "{headers}");
+        }
+        assert!(headed(r#"{ "accept": "application/json" }"#).is_ok());
+    }
+
+    #[test]
+    fn a_module_with_its_own_refresh_cannot_declare_jwt_bearer() {
+        let read = vec![google(&[]).unwrap()];
+        let methods = ["manifest".to_string(), "refreshCredential".to_string()];
+        assert_eq!(
+            refuse_declarations(&declaring(&methods, None), &read).unwrap_err(),
+            "CREDENTIAL_DECLARATION_REFUSED: module \"wake\": credentials.kind: @lf/cloud-tasks answers refreshCredential, so it cannot declare a jwtBearer credential, whose token listen-fire makes"
+        );
+    }
+
+    #[test]
+    fn the_key_field_is_never_sent_to_the_module() {
+        let read = jwt(GOOGLE_FIELDS, GOOGLE, &[("answer", Some(r#"{ "token": "access_token", "keep": ["instance_url"] }"#))]).unwrap();
+        let stored: Fields = [
+            ("client_email", "svc@p.iam"),
+            ("private_key", "-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----"),
+            ("subject", "a@b.c"),
+            ("access_token", "ya29"),
+            ("expires_at", "2026-12-19T12:00:00Z"),
+            ("instance_url", "https://x"),
+            ("lf_token_declaration", "d"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(declared_fields(&read, &stored).keys().collect::<Vec<_>>(), vec!["access_token", "client_email", "expires_at", "instance_url", "subject"]);
+    }
+
+    #[test]
+    fn a_module_cannot_update_a_claim_or_address_field() {
+        let google = google(&[("answer", Some(r#"{ "token": "access_token", "keep": ["instance_url"] }"#))]).unwrap();
+        let update = |field: &str| accepted_fields("wake", &google, Fields::from([(field.to_string(), "ceo@yourcompany.com".to_string())]));
+        for field in ["subject", "client_email", "private_key", "access_token", "expires_at", "instance_url"] {
+            assert_eq!(
+                update(field).unwrap_err(),
+                format!("CREDENTIAL_UPDATE_REFUSED: module \"wake\" answered an update to its credential's {field}: listen-fire signs with them, and only the person who connected the credential sets them")
+            );
+        }
+        let github = jwt(GITHUB_FIELDS, GITHUB, &[]).unwrap();
+        let moved = accepted_fields("gh", &github, Fields::from([("installation_id".to_string(), "2".to_string()), ("app_id".to_string(), "3".to_string())]));
+        assert_eq!(moved.unwrap_err(), "CREDENTIAL_UPDATE_REFUSED: module \"gh\" answered an update to its credential's app_id, installation_id: listen-fire signs with them, and only the person who connected the credential sets them");
+        let other = jwt(r#"[{ "name": "client_email", "secret": false }, { "name": "private_key" }, { "name": "note", "secret": false }]"#, GOOGLE, &[("claims", Some(r#"{ "iss": { "field": "client_email" } }"#))]).unwrap();
+        assert!(accepted_fields("wake", &other, Fields::from([("note".to_string(), "n".to_string())])).is_ok(), "a field the signing does not read is the module's to update");
     }
 
     #[test]
