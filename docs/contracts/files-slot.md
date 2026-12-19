@@ -26,13 +26,26 @@ type StoredFile = {
 ```
 
 - **`objectUri`** is the module's own handle. Two puts of one name are two documents.
-- **A host reads only what a tenant owns**: it asks `files.owns` before `files.open`.
+- **A host reads only what a tenant owns**: it asks a module run as a process `files.owns` before `files.open`.
 - **A file's own limit** is 104857600 bytes (100 MB) wherever it is kept; the 16 MiB above is the smaller limit that applies through a module.
 - **A refusal**: `files.open` of a document never stored is refused (any code).
-- **A put the store may hold**: an installed module answers `files.put` with the code `may_have_stored` when the request was sent and no answer came, the answer could not be read, or the store answered a status of 500 or more; the host then keeps the file's row, as for a put that ended with no answer, and `listen-fire files collect` deletes the key, while any other code tells the host nothing was stored.
-- **`files.delete` is optional**, offered by listing it in the manifest's `methods`. `listen-fire files collect` deletes a file a module holds only through it, passing the objectUri the module named at `files.put` and the tenant of the file's row. A delete of an object that is not there answers with the code `not_found` (or succeeds): either counts as done. Any other failure leaves the file's row, and the collector goes on to the next file. A module that does not list `files.delete` has nothing deleted from it, and no row for a file it holds is deleted.
+- **`files.delete` is optional** for a module run as a process, offered by listing it in the manifest's `methods`. `listen-fire files collect` deletes a file a module holds only through it, passing the objectUri the module named at `files.put` and the tenant of the file's row. A delete of an object that is not there answers with the code `not_found` (or succeeds): either counts as done. Any other failure leaves the file's row, and the collector goes on to the next file. A module that does not list `files.delete` has nothing deleted from it, and no row for a file it holds is deleted.
 - **A module that moves a file's bytes as a stream** is a different thing from a files module: [module-files.md](module-files.md) says which calls it is lent, the limits, and when `listen-fire files collect` deletes a stored file through `files.delete`.
 - Shapes: `packages/engine-contracts/slots/files.ts`.
+
+## An installed module
+
+A module installed under the files role (`files=@publisher/name`, a WebAssembly component) is asked by a key the host builds, `<tenant>/<uuid>/<name>`, never by a handle of its own, and must list all four methods.
+
+| method | params | result |
+|---|---|---|
+| `files.put` | `{ key, contentType, bytes }` | `{ key }`, the key asked |
+| `files.owns` | `{ key }` | `{ owns }` |
+| `files.open` | `{ key }` | `{ key, bytes }`, the key asked |
+| `files.delete` | `{ key }` | nothing; `not_found` counts as done |
+
+- **The host checks a read itself**: a tenant reads only a key of its own that its table of stored files has a row for, and an opened file only at the size the row records; the module is asked no `files.owns` for it.
+- **A put the store may hold**: the module answers `files.put` with the code `may_have_stored` when the request was sent and no answer came, the answer could not be read, or the store answered a status of 500 or more; the host then keeps the file's row, as for a put that ended with no answer, and `listen-fire files collect` deletes the key, while any other code tells the host nothing was stored.
 
 ## Conformance
 

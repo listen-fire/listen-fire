@@ -323,6 +323,14 @@ describe('a read that fails', () => {
     expect(costOf(body)).toEqual(billed(usage));
   });
 
+  test('an answer with no candidate is a failure, not empty text, and carries what its prompt cost', async () => {
+    const api = await fake([{ status: 200, body: JSON.stringify({ usageMetadata: { promptTokenCount: 5 } }) }]);
+    const body = await ask(reachingTo(api.url), 'ocr.read', pdfParams);
+    expect(refusalOf(body)).toEqual({ code: 'module_error', message: 'the Gemini API answered no candidate for the file' });
+    expect(api.seen).toHaveLength(1);
+    expect(costOf(body)).toEqual(billed({ prompt: 5, candidates: 0 }));
+  });
+
   test('a failure that carried no token counts carries no cost', async () => {
     const body = await ask(reachingTo((await fake([{ status: 401, body: '{}' }])).url), 'ocr.read', pdfParams);
     expect(refusalOf(body).code).toBe('module_error');

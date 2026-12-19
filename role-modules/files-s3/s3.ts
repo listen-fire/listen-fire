@@ -183,9 +183,10 @@ const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
 /**
  * One signed request. The request is built whole, its address, headers and signature, before anything is sent, so a
  * throw while building is an ordinary refusal; a request that was then not answered in time, or whose sending
- * failed, throws `NoAnswer`; any answer, a failure too, is returned.
+ * failed, throws `NoAnswer`; any answer, a failure too, is handed to `read`. `request_timeout_ms` holds until `read` ends, its
+ * reading of the answer's body included.
  */
-async function send(install: Install, reaching: Reaching, request: { method: string; key: string; body?: Uint8Array; contentType?: string }): Promise<Reply> {
+async function send<T>(install: Install, reaching: Reaching, request: { method: string; key: string; body?: Uint8Array; contentType?: string }, read: (reply: Reply) => Promise<T>): Promise<T> {
   const { scheme, host, root } = address(install, reaching.baseUrl);
   const path = `${root}/${encodedPath(request.key)}`;
   const payloadHash = toHex(sha256(request.body ?? new Uint8Array(0)));
@@ -207,17 +208,23 @@ async function send(install: Install, reaching: Reaching, request: { method: str
   const timedOut = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new NoAnswer(`no answer within the request_timeout_ms setting, ${install.requestTimeoutMs} ms`)), install.requestTimeoutMs);
   });
+  // Raced again by every body read; one nobody races still settles without an unhandled rejection.
+  timedOut.catch(() => undefined);
   try {
-    const answered = await Promise.race([reaching.fetch(url, { method: request.method, headers, body: request.body, redirect: 'manual' }), timedOut]);
+    let answered;
+    try {
+      answered = await Promise.race([reaching.fetch(url, { method: request.method, headers, body: request.body, redirect: 'manual' }), timedOut]);
+    } catch (error) {
+      if (error instanceof NoAnswer) throw error;
+      throw new NoAnswer(`the connection to the store failed (${error instanceof Error ? error.message : String(error)})`);
+    }
     const length = Number(answered.headers.get('content-length'));
-    return {
-      status: answered.status,
-      contentLength: Number.isSafeInteger(length) && answered.headers.get('content-length') !== null ? length : undefined,
-      body: async () => new Uint8Array(await Promise.race([answered.arrayBuffer(), timedOut])),
-    };
-  } catch (error) {
-    if (error instanceof NoAnswer) throw error;
-    throw new NoAnswer(`the connection to the store failed (${error instanceof Error ? error.message : String(error)})`);
+    const fetched = answered;
+    return await read({
+      status: fetched.status,
+      contentLength: Number.isSafeInteger(length) && fetched.headers.get('content-length') !== null ? length : undefined,
+      body: async () => new Uint8Array(await Promise.race([fetched.arrayBuffer(), timedOut])),
+    });
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -261,67 +268,68 @@ async function put(params: Record<string, unknown>, install: Install, reaching: 
   const body = fromBase64(params.bytes);
   if (body === undefined) throw new SlotRefusal('bad_request', 'files.put: bytes: expected the file, base64');
   const contentType = typeof params.contentType === 'string' && params.contentType !== '' ? params.contentType : 'application/octet-stream';
-  let reply: Reply;
   try {
-    reply = await send(install, reaching, { method: 'PUT', key, body, contentType });
+    await send(install, reaching, { method: 'PUT', key, body, contentType }, async (reply) => {
+      // S3 can keep the object and still answer 500 or 503.
+      if (reply.status >= 500) throw new SlotRefusal(MAY_HAVE_STORED_CODE, await failureText(reply));
+      if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
+    });
   } catch (error) {
     if (!(error instanceof NoAnswer)) throw error;
     // Sent, or on its way: the object may be in the bucket, so the host keeps the file's row for the collector.
     throw new SlotRefusal(MAY_HAVE_STORED_CODE, `the put of ${JSON.stringify(key)} was sent to the store and was not answered (${error.message})`);
   }
-  // S3 can keep the object and still answer 500 or 503.
-  if (reply.status >= 500) throw new SlotRefusal(MAY_HAVE_STORED_CODE, await failureText(reply));
-  if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
   return { key: params.key };
 }
 
 async function owns(params: Record<string, unknown>, install: Install, reaching: Reaching): Promise<Record<string, unknown>> {
   const key = keyOf(params, install);
-  let reply: Reply;
   try {
-    reply = await send(install, reaching, { method: 'HEAD', key });
+    return await send(install, reaching, { method: 'HEAD', key }, async (reply) => {
+      if (reply.status === 404) return { owns: false };
+      if (reply.status >= 200 && reply.status < 300) return { owns: true };
+      throw await refused(reply);
+    });
   } catch (error) {
     throw noAnswerRefusal(error, 'files.owns could not ask the store');
   }
-  if (reply.status === 404) return { owns: false };
-  if (reply.status >= 200 && reply.status < 300) return { owns: true };
-  throw await refused(reply);
 }
 
 async function open(params: Record<string, unknown>, install: Install, reaching: Reaching): Promise<Record<string, unknown>> {
   const key = keyOf(params, install);
-  let reply: Reply;
+  const tooLarge = (size: number) => new SlotRefusal('file_too_large', `the object is ${size} bytes; this module opens at most ${install.maxFileBytes} bytes of one file (the max_file_bytes setting)`);
   try {
-    reply = await send(install, reaching, { method: 'GET', key });
+    return await send(install, reaching, { method: 'GET', key }, async (reply) => {
+      if (reply.status === 404) throw new SlotRefusal('not_found', `no object ${JSON.stringify(key)} in the bucket`);
+      if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
+      if (reply.contentLength !== undefined && reply.contentLength > install.maxFileBytes) throw tooLarge(reply.contentLength);
+      let bytes: Uint8Array;
+      try {
+        bytes = await reply.body();
+      } catch (error) {
+        if (error instanceof NoAnswer) throw error;
+        throw new SlotRefusal('store_unreachable', `files.open could not read the store's answer: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (bytes.length > install.maxFileBytes) throw tooLarge(bytes.length);
+      return { key: params.key, bytes: toBase64(bytes) };
+    });
   } catch (error) {
     throw noAnswerRefusal(error, 'files.open could not ask the store');
   }
-  if (reply.status === 404) throw new SlotRefusal('not_found', `no object ${JSON.stringify(key)} in the bucket`);
-  if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
-  const tooLarge = (size: number) => new SlotRefusal('file_too_large', `the object is ${size} bytes; this module opens at most ${install.maxFileBytes} bytes of one file (the max_file_bytes setting)`);
-  if (reply.contentLength !== undefined && reply.contentLength > install.maxFileBytes) throw tooLarge(reply.contentLength);
-  let bytes: Uint8Array;
-  try {
-    bytes = await reply.body();
-  } catch (error) {
-    throw new SlotRefusal('store_unreachable', `files.open could not read the store's answer: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (bytes.length > install.maxFileBytes) throw tooLarge(bytes.length);
-  return { key: params.key, bytes: toBase64(bytes) };
 }
 
 async function remove(params: Record<string, unknown>, install: Install, reaching: Reaching): Promise<null> {
   const key = keyOf(params, install);
-  let reply: Reply;
   try {
-    reply = await send(install, reaching, { method: 'DELETE', key });
+    return await send(install, reaching, { method: 'DELETE', key }, async (reply) => {
+      // S3 answers a delete of an absent object 204 as well; a store that answers 404 means the same.
+      if (reply.status === 404) throw new SlotRefusal('not_found', `no object ${JSON.stringify(key)} in the bucket`);
+      if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
+      return null;
+    });
   } catch (error) {
     throw noAnswerRefusal(error, 'files.delete could not ask the store');
   }
-  // S3 answers a delete of an absent object 204 as well; a store that answers 404 means the same.
-  if (reply.status === 404) throw new SlotRefusal('not_found', `no object ${JSON.stringify(key)} in the bucket`);
-  if (reply.status < 200 || reply.status >= 300) throw await refused(reply);
-  return null;
 }
 
 // ── The secrets, taken out of any text that leaves ──────────────────────────

@@ -35,6 +35,8 @@ export interface FakeS3 {
   failNext(status: number, body: string): void;
   /** Every request waits this long before it is answered. */
   delayAnswers(ms: number): void;
+  /** A GET's headers are sent at once and its body this long after. */
+  delayBodies(ms: number): void;
   close(): Promise<void>;
 }
 
@@ -76,6 +78,7 @@ export async function fakeS3(): Promise<FakeS3> {
   let dropPut = false;
   let failing: { status: number; body: string } | undefined;
   let delay = 0;
+  let bodyDelay = 0;
   const server = http.createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on('data', (chunk: Buffer) => chunks.push(chunk));
@@ -117,6 +120,10 @@ export async function fakeS3(): Promise<FakeS3> {
             const held = objects.get(key);
             if (held === undefined) return answer(404, XML('NoSuchKey', 'The specified key does not exist.'));
             response.writeHead(200, { 'content-type': held.contentType ?? 'application/octet-stream', 'content-length': String(held.body.length) });
+            if (request.method === 'GET' && bodyDelay > 0) {
+              response.flushHeaders();
+              await new Promise((resolve) => setTimeout(resolve, bodyDelay));
+            }
             return response.end(request.method === 'HEAD' ? undefined : held.body);
           }
           case 'DELETE':
@@ -138,6 +145,7 @@ export async function fakeS3(): Promise<FakeS3> {
     dropNextPutAnswer: () => void (dropPut = true),
     failNext: (status, body) => void (failing = { status, body }),
     delayAnswers: (ms) => void (delay = ms),
+    delayBodies: (ms) => void (bodyDelay = ms),
     close: () => new Promise<void>((resolve) => {
       server.closeAllConnections();
       server.close(() => resolve());

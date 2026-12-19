@@ -2,11 +2,11 @@
 
 The files role (the store behind stored and fired files) filled by an S3 compatible store, as a TypeScript module that the module kit builds into a WebAssembly component. It replaces the Node form `modules/s3-files`; it uses no AWS SDK and reads no AWS role, environment variable or file of the machine.
 
-- It exports `lf:module/files@0.1.0` and answers `files.put`, `files.owns`, `files.open` and `files.delete` ([the files slot's contract for an installed module](../../docs/contracts/files-slot.md)).
+- It exports `lf:module/files@0.1.0` and answers `files.put`, `files.owns`, `files.open` and `files.delete` ([the files slot's contract for an installed module](../../docs/contracts/files-slot.md#an-installed-module)).
 - Every call carries one `key` that the host built (`<tenant>/<uuid>/<name>`). The module stores an object under exactly that key, behind the connection's `key_prefix` when it has one, and reads, checks and deletes exactly that key. It never builds a key from anything else, never lists the bucket, and never follows a redirect: a redirect answer is a refusal that names the settings to check.
 - The host already checks every key. The module checks again, because it is the last hand before the store: a key with a `..` part, an empty or `.` part, a leading `/`, a NUL or another control character is refused as `bad_key` before any request.
 - `files.put` is one `PUT` of the whole file. It answers `{ key }`. `files.owns` is a `HEAD` (`{ owns }`; a 404 is `false`). `files.open` is a `GET` (`{ key, bytes }`; a 404 is `not_found`). `files.delete` is a `DELETE`; S3 answers 204 for an object that is not there, and a store that answers 404 is read as `not_found`, which the host counts as done.
-- The bytes cross as base64 in the call, as the contract says. The module holds one file in memory at a time.
+- The bytes cross as base64 in the call, as the contract says. The module holds each file in memory while its call runs, so one file for each call in flight.
 
 ## What is stored where
 

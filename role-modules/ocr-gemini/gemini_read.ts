@@ -199,6 +199,7 @@ function answerOf(body: string): Read {
   }
   const finish = textOf(field(first, 'finishReason'));
   if (finish === undefined && text === '' && prompt === undefined) return { ok: false, error: { kind: 'connection', message: NO_ANSWER, retryable: true } };
+  if (first === undefined) return { ok: false, error: { kind: 'answer', message: 'the Gemini API answered no candidate for the file' }, usage };
   if (finish === 'MAX_TOKENS') return { ok: false, error: { kind: 'truncated', message: 'the reply stopped at its token ceiling' }, usage };
   if (finish !== undefined && finish !== 'STOP') {
     const why = textOf(field(first, 'finishMessage'));

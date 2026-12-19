@@ -293,6 +293,15 @@ describe('the settings', () => {
     expect(refusalOf(await ask(reach, 'files.open', { key: KEY }, small))).toEqual({ code: 'file_too_large', message: 'the object is 13 bytes; this module opens at most 8 bytes of one file (the max_file_bytes setting)' });
   });
 
+  test('request_timeout_ms ends the wait for an answer\'s body too', async () => {
+    const fake = await store();
+    await put(reaching(fake.url));
+    fake.delayBodies(400);
+    const refused = refusalOf(await ask(reaching(fake.url), 'files.open', { key: KEY }, settings({ request_timeout_ms: '60' })));
+    expect(refused.code).toBe('store_unreachable');
+    expect(refused.message).toContain('no answer within the request_timeout_ms setting, 60 ms');
+  });
+
   test('request_timeout_ms ends the wait for a store that does not answer', async () => {
     const fake = await store();
     fake.delayAnswers(400);
